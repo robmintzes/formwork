@@ -23,6 +23,7 @@ class Window:
 
     def __init__(self):
         self.sent, self.queue, self.closed, self._allow_close, self._disposed = [], [], False, False, False
+        self.asked = 0          # Escapes that went to the page
         self.Dispatcher = types.SimpleNamespace(BeginInvoke=lambda priority, action: self.queue.append(action))
 
     def post_event(self, name, data=None):
@@ -40,6 +41,9 @@ class Window:
 
     def _on_window_closing(self, sender, args):
         args.Cancel = not self._allow_close      # a guarded page is asked, and takes the request
+
+    def _on_preview_key_down(self, sender, args):
+        self.asked += 1
 
     def show(self):
         pass

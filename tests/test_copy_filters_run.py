@@ -4,6 +4,7 @@ behind the kit's real bridge. The plan's words and the run's report have tests o
 from __future__ import annotations
 
 import json
+import types
 import unittest
 from unittest import mock
 
@@ -369,6 +370,19 @@ class StopTests(ToolCase):
         self.assertEqual(len(self.alerts), 1)
         self.assertIn("Copied 2 filters to 1 template.", self.alerts[0])
         self.assertIn("Changed: Finish Plan", self.alerts[0])
+
+    def test_escape_stops_a_run_unless_the_activity_drawer_is_open(self):
+        def press(key="Escape"):
+            self.window._on_preview_key_down(self.window, types.SimpleNamespace(Key=key, Handled=False))
+            return self.window.asked, len(self.events("copy_stopping"))
+        self.assertEqual(press(), (1, 0))                             # no run: the page's, as in any tool
+        self.begin()
+        self.call("drawer", is_open=True)
+        self.assertEqual(press(), (2, 0))                             # the page closes the drawer, and says so
+        self.call("drawer", is_open=False)
+        self.assertEqual(press("Tab"), (3, 0))
+        self.assertEqual(press(), (3, 1))
+        self.assertEqual(self.drain()["status"], "canceled")
 
     def test_a_stop_belongs_to_one_run(self):
         self.begin()

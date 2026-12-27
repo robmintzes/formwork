@@ -151,6 +151,7 @@ class CopyFiltersWindow(WebToolWindow):
         self._run = None           # the run in progress, or None: see execute
         self._steps = None         # the generator a run steps through, one template per dispatcher callback
         self._stop = False
+        self._drawer_open = False
         self._started_over = False # the page was loaded again during a run, and no longer knows about it
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1240, 800
@@ -168,8 +169,9 @@ class CopyFiltersWindow(WebToolWindow):
         WebToolWindow._on_window_closing(self, sender, args)
 
     def _on_preview_key_down(self, sender, args):
-        """Escape during a run is a Stop at once, without waiting for the page to say so."""
-        if self._run is not None and args.Key == Key.Escape:
+        """Escape during a run is a Stop at once, without waiting for the page to say so. With the Activity
+        drawer open it is the drawer's: the page closes that first."""
+        if self._run is not None and not self._drawer_open and args.Key == Key.Escape:
             args.Handled = True
             self._ask_to_stop()
             return
@@ -185,6 +187,12 @@ class CopyFiltersWindow(WebToolWindow):
             self._ask_to_stop()
             return {"closed": False, "message": STOPPING}
         return WebToolWindow.close_window(self)
+
+    @expose
+    def drawer(self, is_open=False):
+        """The page opened or closed its Activity drawer; see _on_preview_key_down."""
+        self._drawer_open = is_open is True
+        return True
 
     # -- reading the model --------------------------------------------------------
     def _read_inventory(self):
@@ -241,7 +249,7 @@ class CopyFiltersWindow(WebToolWindow):
     def init_data(self):
         """{"sources", "groups", "noun"}: read when the window opens, and again after each run."""
         if self._run is not None:
-            self._started_over = True
+            self._started_over, self._drawer_open = True, False
             raise RuntimeError(RUN_ACTIVE)
         snapshot = self._read_inventory()
         self._last_plan = None
