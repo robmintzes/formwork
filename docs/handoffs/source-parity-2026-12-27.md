@@ -3,7 +3,7 @@
 Branches, each stacked on the one before: `robmintzes/source-parity` (foundation, PR #11),
 `robmintzes/workspace-kit-array` (shared kit and Array Along Path, PR #12),
 `robmintzes/gpl-tools` (a license per tool, and Reload, PR #14),
-`robmintzes/pattern-studio` (Pattern Studio, and the kit it needs).
+`robmintzes/pattern-studio` (Pattern Studio, and the kit it needs, PR #15).
 
 ## Goal
 
@@ -35,14 +35,13 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 
 ## Open
 
-1. **Live runs, ready to do.** `D:/Live Check/BIMxBert` holds the PR #12 version, and Rob's pyRevit
+1. **Live runs, ready to do.** `D:/Live Check/BIMxBert` holds the PR #15 version, and Rob's pyRevit
    loads that folder (settings backed up beside the original as
    `pyRevit_config.ini.bak-2026-12-27-before-bimxbert-live-check`). In Revit 2024 to 2027: Web Tool
-   Demo first, then Array Along Path, whose list is at the end of its guide (`doc.md`). Nothing
-   generated here has run in Revit yet.
+   Demo first, then Array Along Path, Pattern Studio and Reload. Each tool's list is at the end of its
+   guide (`docs/toolbar/tools/` there). Nothing generated here has run in Revit yet.
 2. The Array Along Path bugs that the source tool shares are reported there as issue #874.
-3. The licensed tools: Reload and Pattern Studio are built and reviewed. Pattern Studio needs the live list at
-   the end of its guide; neither is in `D:/Live Check/BIMxBert` yet. Next are Copy Filters, InPlace to
+3. The licensed tools: Reload and Pattern Studio are built and reviewed. Next are Copy Filters, InPlace to
    Loadable and Renumber Along Path, then Legend Labels and 3D by Workset once they are cleared.
 4. Then Spline to Arcs, Segment Slicer, Grid Bubbles, Crop Adjust, and the review-table tools.
 
