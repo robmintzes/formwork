@@ -1,0 +1,172 @@
+"""The shared preview workspace, and what every ported tool must have in common."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import types
+import unittest
+
+from formwork_engine.adapters import web_host
+from formwork_engine.adapters.tool_port import render_tool
+from formwork_engine.config import SURFACE_REQUIRES, SURFACES
+from formwork_engine.diagnostics import Diagnostics
+from formwork_engine.profile import load_profile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import preview_tool  # noqa: E402
+
+PROFILES = ("bimxbert", "quillmoor")
+
+
+def profile(name):
+    diags = Diagnostics()
+    loaded = load_profile(ROOT / "profiles" / name, diags)
+    assert loaded is not None and not diags.has_errors
+    return loaded
+
+
+def assets(name):
+    files = {f.path.rsplit("/", 1)[-1]: f.content for f in web_host.render(profile(name)).files if "/assets/" in f.path}
+    return {key: value.decode("utf-8") for key, value in files.items() if key.endswith((".css", ".js", ".svg"))}
+
+
+class ToolContractTests(unittest.TestCase):
+    def test_every_port_is_a_registered_surface_that_requires_the_kit(self):
+        self.assertTrue(preview_tool.TOOLS)
+        for surface, tool in preview_tool.TOOLS.items():
+            with self.subTest(tool=surface):
+                self.assertIn(surface, SURFACES)
+                self.assertEqual(set(SURFACE_REQUIRES[surface]), {"pyrevit-sample", "web-host", "ui-kit"})
+                schema = json.loads((ROOT / "schemas/firm-config.v1.schema.json").read_text(encoding="utf-8"))
+                self.assertIn(surface, schema["properties"]["surfaces"]["items"]["enum"])
+                self.assertIn("live Revit", tool.live_gate)
+
+    def test_pages_load_only_the_kit_and_their_own_files(self):
+        for name in PROFILES:
+            loaded = profile(name)
+            kit = {f.path.rsplit("/", 1)[-1] for f in web_host.render(loaded).files if "/assets/" in f.path}
+            for surface, tool in preview_tool.TOOLS.items():
+                with self.subTest(profile=name, tool=surface):
+                    files = {f.path.rsplit("/", 1)[-1]: f for f in render_tool(loaded, tool).files}
+                    page = files["tool.html"].content.decode("utf-8")
+                    self.assertNotRegex(page, r"<style|<script>| style=| on\w+=")
+                    for target in re.findall(r'(?:src|href)="([^"]+)"', page):
+                        host, _, file = target.rpartition("/")
+                        if host:
+                            self.assertEqual(host, "https://{}-assets.test".format(loaded.config.technical.namespace))
+                            self.assertIn(file, kit)
+                        else:
+                            self.assertIn(file, files)
+
+    def test_the_browser_review_page_needs_no_virtual_host(self):
+        for surface, tool in preview_tool.TOOLS.items():
+            with self.subTest(tool=surface):
+                pages = preview_tool.site(profile("bimxbert"), tool)
+                html = pages["tool.html"].decode("utf-8")
+                self.assertNotIn("-assets.test", html)
+                for target in re.findall(r'(?:src|href)="/?([^"]+)"', html):
+                    self.assertIn(target, pages)
+
+
+class WorkspaceStyleTests(unittest.TestCase):
+    def test_colors_and_type_come_from_the_firms_tokens(self):
+        for name in PROFILES:
+            with self.subTest(profile=name):
+                css = assets(name)["workspace.css"]
+                self.assertNotRegex(css, r"#[0-9a-fA-F]{3,8}\b|rgba?\(")
+                self.assertIn("var(--{}-color-accent-default)".format(name), css)
+                # Text is a token, or a display size: never the 9 to 11 px of the first port.
+                for size in re.findall(r"font(?:-size)?:[^;{}]*?\b(\d+(?:\.\d+)?)px", css):
+                    self.assertGreaterEqual(float(size), 12, size)
+        self.assertNotEqual(assets("bimxbert")["workspace.css"], assets("quillmoor")["workspace.css"])
+
+    def test_every_class_a_page_uses_is_styled_somewhere(self):
+        for surface, tool in preview_tool.TOOLS.items():
+            with self.subTest(tool=surface):
+                pages = preview_tool.site(profile("bimxbert"), tool)
+                css = "".join(pages[k].decode("utf-8") for k in ("_assets/tool.css", "_assets/workspace.css", "tool.css"))
+                used = {c for group in re.findall(r'class="([^"]+)"', pages["tool.html"].decode("utf-8")) for c in group.split()}
+                self.assertEqual({c for c in used if not re.search(r"\." + re.escape(c) + r"(?![\w-])", css)}, set())
+
+
+@unittest.skipUnless(shutil.which("node"), "Node required")
+class SharedScriptTests(unittest.TestCase):
+    def run_node(self, code):
+        result = subprocess.run(["node", "-"], input=code, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-1500:])
+
+    def test_canvas_navigation_contract(self):
+        self.run_node(r'''
+const assert = require("node:assert/strict");
+let clock = 0;
+function target() { const on = {}; return {on, addEventListener: (n, f) => (on[n] = on[n] || []).push(f),
+  removeEventListener: (n, f) => { on[n] = (on[n] || []).filter(g => g !== f); }, fire: (n, e) => (on[n] || []).slice().forEach(f => f(e))}; }
+const window = target(); const performance = {now: () => clock};
+''' + assets("bimxbert")["canvas-nav.js"] + r'''
+const nav = window.CanvasNavigation, surface = target(); surface.contains = () => true;
+let fits = 0; const dispose = nav.attachFit(surface, () => fits++);
+const plain = {closest: () => null};
+function click(button, move) {
+  surface.fire("pointerdown", {button, pointerId: 1, clientX: 10, clientY: 10, target: plain}); clock += 40;
+  if (move) window.fire("pointermove", {pointerId: 1, clientX: 40, clientY: 10});
+  window.fire("pointerup", {button, pointerId: 1, clientX: 10, clientY: 10, target: plain}); clock += 100;
+}
+click(1); assert.equal(fits, 0); click(1); assert.equal(fits, 1);           // double middle-click fits
+click(1); click(1, true); assert.equal(fits, 1);                           // a pan never does
+clock += 1000; click(0); click(0); assert.equal(fits, 1);                  // the left button belongs to the tool
+click(1); clock += 1000; click(1); assert.equal(fits, 1);                  // too slow
+assert.ok(nav.isPan({button: 1})); assert.ok(!nav.isPan({button: 0}));
+assert.ok(nav.wheelFactor({deltaY: -100, deltaMode: 0}, 1) > 1); assert.ok(nav.wheelFactor({deltaY: 3, deltaMode: 1}, 1) < 1);
+assert.equal(1e9 * nav.wheelFactor({deltaY: -100, deltaMode: 0}, 1e9), 1e9);  // clamped
+dispose(); clock += 1000; click(1); click(1); assert.equal(fits, 1);
+''')
+
+    def test_a_pane_width_is_bounded_and_remembered(self):
+        self.run_node(r'''
+const assert = require("node:assert/strict");
+const store = {}; const localStorage = {getItem: k => k in store ? store[k] : null, setItem: (k, v) => { store[k] = v; }};
+const document = {readyState: "complete", querySelectorAll: () => [], querySelector: () => null, addEventListener() {}, body: {}};
+const window = {addEventListener() {}, document}; const navigator = {};
+''' + assets("bimxbert")["tool-ui.js"] + r'''
+const on = {}, attrs = {}, css = {};
+const handle = {offsetWidth: 9, addEventListener: (n, f) => { on[n] = f; }, setAttribute: (k, v) => { attrs[k] = v; }, focus() {},
+  classList: {add() {}, remove() {}}, setPointerCapture() {}};
+const layout = {clientWidth: 1200, style: {setProperty: (k, v) => { css[k] = v; }}};
+const wire = () => window.bimxbertui.wireResizablePane(handle, {layout, pane: {getBoundingClientRect: () => ({width: parseFloat(css["--ws-rail"])})},
+  property: "--ws-rail", storageKey: "k", initial: 340, min: 280, max: 520, mainMin: 370});
+wire(); assert.equal(css["--ws-rail"], "340px");
+const press = (key, shiftKey) => on.keydown({key, shiftKey, preventDefault() {}});
+press("ArrowRight"); assert.equal(css["--ws-rail"], "356px"); press("End"); assert.equal(css["--ws-rail"], "520px");
+press("ArrowRight", true); assert.equal(css["--ws-rail"], "520px"); press("Home"); assert.equal(attrs["aria-valuenow"], "280");
+assert.equal(store.k, "280"); wire(); assert.equal(css["--ws-rail"], "280px"); press("Enter"); assert.equal(css["--ws-rail"], "340px");
+on.pointerdown({button: 0, clientX: 100, pointerId: 1, preventDefault() {}}); on.pointermove({clientX: 160}); on.pointerup();
+assert.equal(css["--ws-rail"], "400px"); assert.equal(store.k, "400");
+layout.clientWidth = 700; press("End"); assert.equal(css["--ws-rail"], (700 - 370 - 9) + "px");   // the preview keeps its room
+''')
+
+
+class PreviewFrameTests(unittest.TestCase):
+    def test_a_turned_view_maps_there_and_back(self):
+        source = next(f.content for f in web_host.render(profile("bimxbert")).files if f.path.endswith("/preview_frame.py"))
+        module = types.ModuleType("preview_frame")
+        exec(compile(source.decode("utf-8"), "preview_frame.py", "exec"), module.__dict__)
+        plan = module.PreviewFrame(module.view_axes((1, 0, 0), (0, 1, 0), (0, 0, 1)))
+        self.assertTrue(plan.identity)
+        self.assertEqual(plan.to_page((3, 4, 5)), [3, 4, 5])
+        turned = module.PreviewFrame(module.view_axes((0.6, 0.8, 0), (-0.8, 0.6, 0), (0, 0, 1)))
+        self.assertFalse(turned.identity)
+        for got, want in zip(turned.to_model(turned.to_page((3, 4, 5))), (3, 4, 5)):
+            self.assertAlmostEqual(got, want)
+        # An elevation of a plan curve keeps the tool's own frame.
+        self.assertIsNone(module.view_axes((1, 0, 0), (0, 0, 1), (0, 0, 1)))
+
+
+if __name__ == "__main__":
+    unittest.main()
