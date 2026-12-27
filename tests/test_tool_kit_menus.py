@@ -658,6 +658,17 @@ press("v"); press("ArrowDown"); press("ArrowRight", {ctrlKey: true});
 assert.deepEqual(pageKeys, ["v", "ArrowDown", "ArrowRight"]);
 ''')
 
+    def test_after_a_mouse_press_the_arrows_stay_with_the_page(self):
+        self.run_node(kit() + self.BAR + r'''
+pointerClick(select);
+assert.ok(!press("ArrowLeft").defaultPrevented); assert.equal(document.activeElement, select);
+assert.deepEqual(pageKeys, ["ArrowLeft"]);                                   // the page nudges the drawing
+tabTo(line); dispatch(add(make("div")), "pointerdown");                     // a click on the drawing, focus left behind
+assert.ok(!press("ArrowRight").defaultPrevented);
+press("Tab"); tabTo(select);
+assert.ok(press("ArrowRight").defaultPrevented); assert.equal(document.activeElement, line);
+''')
+
     def test_the_stop_moves_off_a_button_that_is_no_longer_shown(self):
         self.run_node(kit() + self.BAR + r'''
 tabTo(split); line.hidden = true; select.setAttribute("aria-pressed", "false");

@@ -589,6 +589,15 @@
   // The stop stays where the keyboard left it, or starts on the pressed button. Call
   // refresh() after showing or hiding buttons.
   //   var bar = ui.wireToolbar(group);   // {refresh()}
+  // After a mouse press the arrows stay with the page, until Tab is used again: a press
+  // can leave focus on a button while the person has moved on to the drawing.
+  var pointed = false;
+
+  if (window.addEventListener) {
+    window.addEventListener("pointerdown", function () { pointed = true; }, true);
+    window.addEventListener("keydown", function (event) { if (event.key === "Tab") pointed = false; }, true);
+  }
+
   function wireToolbar(group) {
     var current = null;
     group.setAttribute("role", "toolbar");
@@ -604,7 +613,7 @@
     }
     group.addEventListener("focusin", function (event) { refresh(event.target); });
     group.addEventListener("keydown", function (event) {
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (pointed || event.ctrlKey || event.metaKey || event.altKey) return;
       var list = items(), at = list.indexOf(document.activeElement);
       if (at < 0) return;
       var to = { ArrowLeft: (at + list.length - 1) % list.length, ArrowRight: (at + 1) % list.length,
