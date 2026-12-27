@@ -305,7 +305,12 @@ def edit_blockers(doc, payload, name, is_model, existing):
     if payload.get("create_guide_view"):
         guide = _marked_guide_view(doc, name, kind)
         if guide is not None:
-            labeled.append((doc.GetElement(eid(guide["id"])), "The guide view '{}'".format(guide["name"])))
+            view = doc.GetElement(eid(guide["id"]))
+            labeled.append((view, "The guide view '{}'".format(guide["name"])))
+            if getattr(doc, "IsWorkshared", False):
+                inside = "Part of the guide view '{}'".format(guide["name"])
+                found = _edit_blockers(doc, [(element, inside) for element in _refreshed_elements(doc, view, payload)])
+                return _edit_blockers(doc, labeled) + found[:1]     # one line's reason is enough
     return _edit_blockers(doc, labeled)
 
 
@@ -487,14 +492,14 @@ def _owned(doc, view, element_class):
 
 
 def _attached(doc, elements):
-    """Dimensions, tags and notes other people hung on these elements. Revit deletes them too."""
+    """The dimensions, tags and notes other people hung on these elements. Revit deletes them too."""
     mine, found = set(eid_int(element.Id) for element in elements), {}
     for element in elements:
         for element_id in element.GetDependentElements(None):
-            key = eid_int(element_id)
-            if key not in mine and isinstance(doc.GetElement(element_id), (Dimension, IndependentTag, TextNote)):
-                found[key] = True
-    return len(found)
+            other = doc.GetElement(element_id)
+            if eid_int(element_id) not in mine and isinstance(other, (Dimension, IndependentTag, TextNote)):
+                found[eid_int(element_id)] = other
+    return list(found.values())
 
 
 def _delete(doc, elements):
@@ -716,23 +721,25 @@ def _draw_shapes(doc, view, placed):
     return curves, refused
 
 
+def _owned_by(doc, view, element_ids, classes):
+    """The elements among these ids that still exist, are of these classes, and belong to the view."""
+    view_key = eid_int(view.Id)
+    elements = [doc.GetElement(element_id) for element_id in element_ids or ()]
+    return [element for element in elements
+            if element is not None and isinstance(element, classes) and eid_int(element.OwnerViewId) == view_key]
+
+
 def _replace_picked(doc, view, picked_ids):
     """Delete the linework picked from this view, which the drawing replaces.
 
     Only detail curves this view owns, and only those that still exist (lines
-    an earlier run drew are already gone). Returns how many were deleted.
+    an earlier run drew are already gone). Returns how many were deleted, and
+    how many dimensions, tags and notes went with them.
     """
-    view_key = eid_int(view.Id)
-    doomed = []
-    for key in picked_ids or ():
-        element = doc.GetElement(eid(key))
-        if element is None or not isinstance(element, DetailCurve):
-            continue
-        if eid_int(element.OwnerViewId) != view_key:
-            continue
-        doomed.append(element)
+    doomed = _owned_by(doc, view, [eid(key) for key in picked_ids or ()], DetailCurve)
+    attached = len(_attached(doc, doomed))
     _delete(doc, doomed)
-    return len(doomed)
+    return len(doomed), attached
 
 
 def _draw_region(doc, view, region_type_id, x0, y0, view_width, view_height):
@@ -833,18 +840,25 @@ def _clear_guide_drawing(doc, view, drawn_ids):
     in its mark; the owner check keeps them out.) Returns how many dimensions,
     tags and notes went with the old lines, because Revit removes those too.
     """
-    view_key = eid_int(view.Id)
-    doomed = []
-    for element_id in drawn_ids or ():
-        element = doc.GetElement(element_id)
-        if element is None or not isinstance(element, (DetailCurve, FilledRegion)):
-            continue
-        if eid_int(element.OwnerViewId) != view_key:
-            continue
-        doomed.append(element)
-    attached = _attached(doc, doomed)
+    doomed = _owned_by(doc, view, drawn_ids, (DetailCurve, FilledRegion))
+    attached = len(_attached(doc, doomed))
     _delete(doc, doomed)
     return attached
+
+
+def _refreshed_elements(doc, view, payload):
+    """What a refresh changes inside its guide view: the lines and region an earlier run drew,
+    the lines the drawing was picked from, whatever is attached to those, and the planes the
+    view was made with and the dimensions between them."""
+    mark = storage.read_guide_mark(storage.guide_view_schema(), view) or {}
+    found = _owned_by(doc, view, mark.get("drawn_ids"), (DetailCurve, FilledRegion))
+    if payload.get("source_view_id") == eid_int(view.Id):
+        found += _owned_by(doc, view, [eid(int(key)) for key in payload.get("source_picked_ids") or ()], DetailCurve)
+    found += _attached(doc, found)
+    planes = set(eid_int(key) for key in mark.get("plane_ids") or ())
+    found += [plane for key, plane in _guide_planes(doc, view).items() if key in planes]
+    return found + [dimension for dimension in _owned(doc, view, Dimension)
+                    if _referenced_keys(dimension) and _referenced_keys(dimension) <= planes]
 
 
 def _build_guide_view(doc, anchor, pattern_name, target_key, region_type_id,
@@ -894,13 +908,11 @@ def _build_guide_view(doc, anchor, pattern_name, target_key, region_type_id,
     transaction = Transaction(doc, "Pattern Studio Guide View")
     transaction.Start()
     try:
+        attached = 0
         if refresh:
             view = views[choice["key"]]
             attached = _clear_guide_drawing(doc, view, (marks.get(choice["key"]) or {}).get("drawn_ids"))
             notes.append(guide_view.refresh_note(_element_name(view)))
-            if attached:
-                warnings.append("Redrawing the guide view removed {} that someone had attached to its old lines.".format(
-                    "1 dimension, tag or note" if attached == 1 else "{} dimensions, tags or notes".format(attached)))
         else:
             if anchor is not None:
                 view = _duplicate_anchor(doc, anchor, choice["name"])
@@ -925,7 +937,11 @@ def _build_guide_view(doc, anchor, pattern_name, target_key, region_type_id,
         replaced = 0
         if (refresh and source_view_id is not None
                 and int(eid_int(view.Id)) == int(source_view_id)):
-            replaced = _replace_picked(doc, view, replace_ids)
+            replaced, more = _replace_picked(doc, view, replace_ids)
+            attached += more
+        if attached:
+            warnings.append("Redrawing the guide view removed {} that someone had attached to its old lines.".format(
+                "1 dimension, tag or note" if attached == 1 else "{} dimensions, tags or notes".format(attached)))
         if shapes is not None:
             placed, skipped = guide_view.place_shapes(
                 shapes, unit, x0, y0, k, doc.Application.ShortCurveTolerance)

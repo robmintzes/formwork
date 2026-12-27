@@ -81,7 +81,10 @@ def element(id_, **values):
 
 
 def document(**statuses):
-    return types.SimpleNamespace(events=[], modal=[], statuses=statuses, IsFamilyDocument=False, region_type="a type")
+    made = types.SimpleNamespace(events=[], modal=[], statuses=statuses, IsFamilyDocument=False, region_type="a type",
+                                 IsValidObject=True, Title="Tower")
+    made.Equals = lambda other: other is made
+    return made
 
 
 @contextlib.contextmanager
@@ -222,6 +225,19 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(lines[2], ((0.0, 0.5), (1.0, 0.5)))
             self.assertIn("completely outside the repeat cell", script.plan.check_payload(over)[1][0])
 
+    def test_a_line_that_only_nicks_the_cell_is_outside_it_and_not_a_dot(self):
+        with tool() as script:
+            for unit, size in (("in", 12.0), ("mm", 304.8)):
+                k = size / 12.0
+                nick = {"a": {"x": 10.99998 * k, "y": -1 * k}, "b": {"x": 13.99998 * k, "y": 2 * k}}
+                payload = dict(PAYLOAD, unit=unit, cell={"width": size, "height": size},
+                               lines=[{"a": {"x": 0, "y": 6 * k}, "b": {"x": size, "y": 6 * k}}, nick])
+                errors, warnings = script.plan.check_payload(payload)
+                self.assertEqual((errors, len(warnings)), ([], 1), unit)
+                self.assertIn("completely outside the repeat cell", warnings[0])
+                lines, _, ignored, _, _ = script.plan.compile_lines(payload)
+                self.assertEqual((len(lines), ignored, len(script.plan._compiled_line_shapes(payload))), (1, 1, 1), unit)
+
     def test_what_the_engine_turns_or_drops_is_said_before_the_run(self):
         with tool() as script:
             engine_warnings = script.plan.engine_warnings
@@ -344,7 +360,7 @@ class RunTests(unittest.TestCase):
 
                 def show(self):
                     pass
-            doc = types.SimpleNamespace(IsReadOnly=False, IsModifiable=False, IsValidObject=True, Equals=lambda other: True)
+            doc = types.SimpleNamespace(IsReadOnly=False, IsModifiable=False, IsValidObject=True, Title="Tower", Equals=lambda other: other is doc)
             uidoc = types.SimpleNamespace(Selection=types.SimpleNamespace(GetElementIds=lambda: []))
             shown = []
             failed = {"status": "failed", "log": ["No changes were kept: owned by Bob"]}
@@ -357,6 +373,16 @@ class RunTests(unittest.TestCase):
                 with mock.patch.object(script, "create_pattern", lambda *a: {"status": "partial", "log": []}):
                     script.main()
                 self.assertEqual(opened, [None])   # something was kept: done
+
+                # Another document came to the front as the window closed: nothing runs, nothing is lost.
+                class Switched(Window):
+                    def show(self):
+                        script.revit.doc = document()
+                del opened[:], shown[:]
+                with mock.patch.object(script, "PatternStudioWindow", Switched), mock.patch.object(script.revit, "doc", doc):
+                    script.main()
+                self.assertEqual(([entry and entry["document"] for entry in opened], shown), ([None, {"name": "Grid"}, {"name": "Grid"}], []))
+                self.assertIn("Go back to 'Tower'", opened[1]["message"])
 
     def test_a_guide_view_warning_is_the_guide_views_alone(self):
         result, _, _ = self.run_tool(guide=lambda *a, **k: {"id": 70, "name": "Grid", "log": [], "warnings": ["Its planes are missing."]})
@@ -372,7 +398,8 @@ class RunTests(unittest.TestCase):
 
 class WindowTests(unittest.TestCase):
     def window(self, script, **changes):
-        window = script.PatternStudioWindow(document(), None, None)
+        script.revit.doc = document()   # the active document
+        window = script.PatternStudioWindow(script.revit.doc, None, None)
         for name, value in changes.items():
             setattr(window, name, value)
         return window
@@ -406,6 +433,21 @@ class WindowTests(unittest.TestCase):
         body = text[text.index("class PatternStudioWindow"):text.index("def original_grids")]
         self.assertNotIn("Transaction", body)
         self.assertLess(text.index("        window.show()"), text.index("result = create_pattern("))
+
+    def test_a_run_waits_for_its_own_project_instead_of_losing_the_drawing(self):
+        with tool() as script, mock.patch.multiple(script.reader, find_pattern=lambda *a: None, edit_blockers=lambda *a: [], opened_note=lambda *a: None):
+            window = self.window(script)
+            self.assertTrue(window.validate(PAYLOAD)["valid"])
+            own, script.revit.doc = script.revit.doc, document()
+            self.assertIn("Go back to 'Tower'", window.validate(PAYLOAD)["errors"][0])
+            script.revit.doc = own
+            window.validate(PAYLOAD)
+            script.revit.doc = None                             # switched between the check and the run
+            with self.assertRaisesRegex(ValueError, "Another document is active"):
+                window.execute(PAYLOAD, {"name": "Grid"})
+            own.IsValidObject = False
+            self.assertIn("Save pattern file", window.validate(PAYLOAD)["errors"][0])
+            self.assertIsNone(window.pending)
 
     def test_a_project_without_the_template_view_can_still_have_a_guide_view(self):
         with tool() as script:
@@ -544,7 +586,66 @@ class GuideAndRegionTests(unittest.TestCase):
             note, mark = reader.Dimension(), reader.DetailCurve()
             line = element(5, GetDependentElements=lambda every: [types.SimpleNamespace(Value=key) for key in (5, 6, 7)])
             doc = types.SimpleNamespace(GetElement=lambda key: {6: note, 7: mark}.get(key.Value))
-            self.assertEqual(reader._attached(doc, [line]), 1)   # the dimension counts; Revit's own parts of a line don't
+            self.assertEqual(reader._attached(doc, [line]), [note])   # the dimension counts; Revit's own parts of a line don't
+
+    def test_a_refresh_says_when_someones_dimension_went_with_a_picked_line(self):
+        with tool() as script:
+            reader = script.reader
+            view, other, note = element(7), element(8), reader.Dimension()
+
+            def line(id_, owner):
+                made = reader.DetailCurve()
+                made.Id, made.OwnerViewId = types.SimpleNamespace(Value=id_), owner.Id
+                made.GetDependentElements = lambda every: [types.SimpleNamespace(Value=6)]
+                return made
+            model = {4: line(4, other), 5: line(5, view), 6: note}
+            gone = []
+            doc = types.SimpleNamespace(GetElement=lambda key: model.get(key.Value))
+            with mock.patch.multiple(reader, eid=lambda key: types.SimpleNamespace(Value=key), _delete=lambda doc, elements: gone.extend(elements)):
+                self.assertEqual(reader._replace_picked(doc, view, [4, 5, 99]), (1, 1))
+            self.assertEqual(gone, [model[5]])       # the other view's line stays
+        text = (TEMPLATE_DIR / "pattern_studio/revit.py.tmpl").read_text(encoding="utf-8")
+        body = text[text.index("def _build_guide_view"):]
+        self.assertLess(body.index("replaced, more = _replace_picked("), body.index("Redrawing the guide view removed"))
+
+    def test_someone_editing_what_a_refresh_changes_blocks_it_before_the_run(self):
+        with tool() as script:
+            reader = script.reader
+            view, owners = element(7), {}
+            line, region, plane, note, theirs = reader.DetailCurve(), reader.FilledRegion(), reader.ReferencePlane(), reader.Dimension(), reader.Dimension()
+            model = {7: view, 11: line, 12: region, 13: plane, 14: note, 15: theirs, 16: reader.DetailCurve(), 99: reader.ReferencePlane()}
+            for key, made in model.items():
+                made.Id, made.OwnerViewId = types.SimpleNamespace(Value=key), view.Id
+                made.GetDependentElements = lambda every: []
+            model[16].OwnerViewId = types.SimpleNamespace(Value=8)     # a copied view's mark can name another view's lines
+            for dimension, keys in ((note, (13,)), (theirs, (99,))):
+                dimension.References = [types.SimpleNamespace(ElementId=types.SimpleNamespace(Value=key)) for key in keys]
+            ids = [types.SimpleNamespace(Value=key) for key in (11, 12, 16)]
+            doc = types.SimpleNamespace(IsWorkshared=True, Application=types.SimpleNamespace(Username="me"), GetElement=lambda key: model.get(key.Value))
+            sharing = types.SimpleNamespace(GetModelUpdatesStatus=lambda *a: None,
+                                            GetWorksharingTooltipInfo=lambda doc, id_: types.SimpleNamespace(Owner=owners.get(id_.Value, "")))
+            payload = dict(PAYLOAD, create_region_type=False)
+            with mock.patch.multiple(reader, eid=lambda key: types.SimpleNamespace(Value=key), WorksharingUtils=sharing,
+                                     ModelUpdatesStatus=types.SimpleNamespace(UpdatedInCentral=1, DeletedInCentral=2),
+                                     _marked_guide_view=lambda *a: {"id": 7, "name": "Grid guide"}, _owned=lambda *a: [note, theirs],
+                                     _guide_planes=lambda *a: {13: plane, 99: model[99]}), \
+                    mock.patch.object(reader.storage, "guide_view_schema", lambda: "schema"), \
+                    mock.patch.object(reader.storage, "read_guide_mark", lambda *a: {"drawn_ids": ids, "plane_ids": [plane.Id]}):
+                self.assertEqual(reader.edit_blockers(doc, payload, "Grid", True, None), [])
+                for key in (11, 12, 13, 14):
+                    owners.clear()
+                    owners[key] = "Bob"
+                    found = reader.edit_blockers(doc, payload, "Grid", True, None)
+                    self.assertEqual(len(found), 1, key)
+                    self.assertIn("Part of the guide view 'Grid guide' is being edited by Bob", found[0])
+                owners.clear()
+                owners.update({15: "Bob", 16: "Bob", 99: "Bob"})   # nothing the run touches
+                self.assertEqual(reader.edit_blockers(doc, payload, "Grid", True, None), [])
+                model[16].OwnerViewId = view.Id                  # now it is a line picked from this view
+                mark = {"drawn_ids": [], "plane_ids": []}
+                with mock.patch.object(reader.storage, "read_guide_mark", lambda *a: mark):
+                    self.assertEqual(reader.edit_blockers(doc, payload, "Grid", True, None), [])
+                    self.assertEqual(len(reader.edit_blockers(doc, dict(payload, source_view_id=7, source_picked_ids=[16]), "Grid", True, None)), 1)
 
 
 if __name__ == "__main__":

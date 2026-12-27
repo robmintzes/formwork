@@ -178,11 +178,15 @@ class PatternStudioWindow(WebToolWindow):
             plan.safe_file_name(name))
 
     # -- the run ----------------------------------------------------------------
+    def _check(self, payload):
+        away = document_away(self.doc)
+        return {"errors": [away], "warnings": [], "notices": [], "dropped": 0} if away else check_run(self.doc, payload)
+
     @expose
     def validate(self, payload=None):
         """``errors`` stop the run; ``warnings`` are asked about, because they change what Revit
         gets; ``notices`` only say what an update reaches."""
-        check = check_run(self.doc, payload)
+        check = self._check(payload)
         self.checked_key = None if check["errors"] else (plan.pattern_name(payload), pattern_key(self.doc, payload))
         return {"valid": not check["errors"], "errors": check["errors"], "warnings": check["warnings"], "notices": check["notices"]}
 
@@ -192,7 +196,7 @@ class PatternStudioWindow(WebToolWindow):
         the drawing as a pattern file, to bring back if Revit refuses the pattern."""
         if self.pending is not None:
             raise ValueError("A pattern has already been submitted.")
-        check = check_run(self.doc, payload)
+        check = self._check(payload)
         if check["errors"]:
             raise ValueError(" ".join(check["errors"]))
         replaces = pattern_key(self.doc, payload)
@@ -203,6 +207,15 @@ class PatternStudioWindow(WebToolWindow):
             raise ValueError("The drawing names lines that were not picked for it. Import the linework again.")
         self.pending = dict(check, payload=payload, document=document, replaces=replaces)
         return {"accepted": True}
+
+
+def document_away(doc):
+    """Why a run can't write to the window's own document now, or None."""
+    if not doc.IsValidObject:
+        return "The document this window was opened from is closed. Use Save pattern file to keep the drawing."
+    if revit.doc is None or not revit.doc.Equals(doc):
+        return "Another document is active in Revit. Go back to '{}', then press the button again.".format(doc.Title)
+    return None
 
 
 def original_grids(payload):
@@ -416,8 +429,15 @@ def main():
             return
         if window.pending is None:
             return
-        if not doc.IsValidObject or revit.doc is None or not revit.doc.Equals(doc):
-            forms.alert("The project was closed or switched while the window was open, so nothing was created.", title=TITLE)
+        if not doc.IsValidObject:
+            forms.alert("The document was closed before the pattern was written, so nothing was created.", title=TITLE)
+            return
+        away = document_away(doc)
+        if away and window.pending["document"]:
+            source, restore = None, {"document": window.pending["document"], "message": away}
+            continue
+        if away:
+            forms.alert(away, title=TITLE)
             return
         result = create_pattern(doc, window.pending)
         try:

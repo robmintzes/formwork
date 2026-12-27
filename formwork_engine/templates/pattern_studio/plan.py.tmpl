@@ -87,8 +87,12 @@ def dropped_warning(shapes, segments):
         plural(shapes, "shape", "shapes"), plural(segments, "short segment", "short segments"))
 
 
-def _clip_segment_to_cell(start, end, width, height):
-    """Clip a line segment to the repeat cell using Liang-Barsky bounds."""
+def _clip_segment_to_cell(start, end, width, height, shortest):
+    """Clip a line segment to the repeat cell using Liang-Barsky bounds.
+
+    None when it stays outside, or when what is inside is no longer than ``shortest``:
+    the engine would turn that into a dot in every repeat.
+    """
     ax, ay = start
     bx, by = end
     dx = bx - ax
@@ -115,7 +119,7 @@ def _clip_segment_to_cell(start, end, width, height):
     )
     if math.hypot(clipped[1][0] - clipped[0][0],
                   clipped[1][1] - clipped[0][1]) <= max(
-                      width, height, 1.0) * 1.0e-9:
+                      max(width, height, 1.0) * 1.0e-9, shortest):
         return None
     trimmed = lower > 1.0e-9 or upper < 1.0 - 1.0e-9
     return clipped, trimmed
@@ -137,7 +141,7 @@ def compile_lines(payload):
     for line in payload.get("lines") or []:
         start = (float(line["a"]["x"]) * factor, float(line["a"]["y"]) * factor)
         end = (float(line["b"]["x"]) * factor, float(line["b"]["y"]) * factor)
-        clipped = _clip_segment_to_cell(start, end, width, height)
+        clipped = _clip_segment_to_cell(start, end, width, height, MIN_LENGTH)
         if clipped is None:
             ignored_count += 1
             continue
@@ -158,7 +162,7 @@ def _compiled_line_shapes(payload):
     for index, line in enumerate(payload.get("lines") or []):
         start = (float(line["a"]["x"]) * factor, float(line["a"]["y"]) * factor)
         end = (float(line["b"]["x"]) * factor, float(line["b"]["y"]) * factor)
-        if _clip_segment_to_cell(start, end, width, height) is not None:
+        if _clip_segment_to_cell(start, end, width, height, MIN_LENGTH) is not None:
             shapes.append(_shape_of(line, index))
     return shapes
 
@@ -326,7 +330,7 @@ def check_payload(payload):
             continue
         shape = _shape_of(line, index)
         totals[shape] = totals.get(shape, 0) + 1
-        if _clip_segment_to_cell(start, end, width, height) is None:
+        if _clip_segment_to_cell(start, end, width, height, MIN_LENGTH / factor) is None:
             ignored += 1
             outside[shape] = outside.get(shape, 0) + 1
         else:
