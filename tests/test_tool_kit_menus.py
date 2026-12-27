@@ -1,0 +1,458 @@
+"""The web kit's menus, hover cards and command search, run in Node on a stand-in document."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import unittest
+
+from tests.test_tool_ports import PROFILES, assets
+
+# Enough of a document for the kit: a tree, selectors of one compound each, event
+# capture and bubbling, focus events, and timers the test moves by hand. A key press
+# that is not canceled clicks a focused button, as a browser does.
+STAND_IN = r'''
+const assert = require("node:assert/strict");
+let timers = [], timerId = 0, now = 0, keyboard = false;
+const setTimeout = (fn, ms) => { timers.push({id: ++timerId, at: now + (ms || 0), fn}); return timerId; };
+const clearTimeout = id => { timers = timers.filter(t => t.id !== id); };
+function tick(ms) {
+  now += ms;
+  for (;;) {
+    const due = timers.filter(t => t.at <= now).sort((a, b) => a.at - b.at)[0];
+    if (!due) return;
+    clearTimeout(due.id);
+    due.fn();
+  }
+}
+function matches(el, selector) {
+  return selector.split(",").some(part => {
+    part = part.trim();
+    if (part === ":focus-visible") return el === document.activeElement && keyboard;
+    const m = part.match(/^([a-z]*)((?:\.[\w-]+)*)((?:\[[^\]]+\])*)$/);
+    if (!m) throw new Error("stand-in selector: " + part);
+    if (m[1] && el.tagName !== m[1]) return false;
+    if (m[2] && !m[2].slice(1).split(".").every(c => el.classList.contains(c))) return false;
+    return (m[3].match(/\[[^\]]+\]/g) || []).every(a => {
+      const [name, value] = a.slice(1, -1).split("=");
+      return el.hasAttribute(name) && (value === undefined || el.getAttribute(name) === value.replace(/"/g, ""));
+    });
+  });
+}
+class El {
+  constructor(tagName) {
+    Object.assign(this, {tagName, attrs: {}, children: [], parentNode: null, on: [], style: {}, hidden: false,
+      value: "", text: "", rect: {left: 10, top: 10, right: 110, bottom: 40, width: 100, height: 30}});
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  get id() { return this.attrs.id || ""; }
+  set id(v) { this.attrs.id = v; }
+  get className() { return this.attrs.class || ""; }
+  set className(v) { this.attrs.class = v; }
+  get classList() {
+    const el = this, list = () => el.className.split(" ").filter(Boolean);
+    return {contains: c => list().includes(c), add: c => { if (!list().includes(c)) el.className = [...list(), c].join(" "); },
+      remove: c => { el.className = list().filter(x => x !== c).join(" "); }};
+  }
+  get textContent() { return this.text + this.children.map(c => c.textContent).join(""); }
+  set textContent(v) { this.children = []; this.text = String(v); }
+  get firstChild() { return this.children[0] || null; }
+  appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; }
+  removeChild(c) { this.children.splice(this.children.indexOf(c), 1); c.parentNode = null; return c; }
+  contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
+  closest(s) { for (let n = this; n && n !== document; n = n.parentNode) if (matches(n, s)) return n; return null; }
+  matches(s) { return matches(this, s); }
+  querySelectorAll(s) {
+    const found = [];
+    (function walk(n) { n.children.forEach(c => { if (matches(c, s)) found.push(c); walk(c); }); })(this);
+    return found;
+  }
+  querySelector(s) { return this.querySelectorAll(s)[0] || null; }
+  addEventListener(name, fn, capture) { this.on.push({name, fn, capture: !!capture}); }
+  removeEventListener(name, fn, capture) { this.on = this.on.filter(l => !(l.name === name && l.fn === fn && l.capture === !!capture)); }
+  getBoundingClientRect() { return this.rect; }
+  scrollIntoView(options) { this.scrolled = options; }
+  select() { this.selected = true; }
+  focus(options) { this.focusOptions = options; moveFocus(this); }
+  blur() { if (document.activeElement === this) moveFocus(document.body); }
+}
+function dispatch(target, type, props, bubbles = true) {
+  const event = Object.assign({type, target, defaultPrevented: false, stopped: false, halted: false,
+    preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; },
+    stopImmediatePropagation() { this.stopped = this.halted = true; }}, props);
+  const up = [];
+  for (let n = target.parentNode; n; n = n.parentNode) up.push(n);
+  const run = (node, capture) => {
+    if (event.stopped) return;
+    for (const l of node.on.filter(l => l.name === type && (capture === null || l.capture === capture))) {
+      l.fn(event);
+      if (event.halted) return;
+    }
+  };
+  up.slice().reverse().forEach(n => run(n, true));
+  run(target, null);
+  if (bubbles) up.forEach(n => run(n, false));
+  return event;
+}
+const document = new El("document");
+document.body = document.appendChild(new El("body"));
+document.activeElement = document.body;
+document.readyState = "complete";
+document.createElement = tag => new El(tag);
+document.getElementById = id => document.querySelectorAll("[id]").find(el => el.id === id) || null;
+const window = {innerWidth: 1000, innerHeight: 700, addEventListener() {}, document}, navigator = {};
+function moveFocus(to) {
+  const from = document.activeElement;
+  if (from === to) return;
+  document.activeElement = to;
+  const gained = to === document.body ? null : to, lost = from === document.body ? null : from;
+  if (lost) { dispatch(lost, "blur", {relatedTarget: gained}, false); dispatch(lost, "focusout", {relatedTarget: gained}); }
+  if (gained) dispatch(gained, "focusin", {relatedTarget: lost});
+}
+function make(tag, cls, attrs, ...children) {
+  const el = new El(tag);
+  if (cls) el.className = cls;
+  Object.entries(attrs || {}).forEach(([k, v]) => el.setAttribute(k, v));
+  children.forEach(c => typeof c === "string" ? (el.text += c) : el.appendChild(c));
+  return el;
+}
+const add = el => document.body.appendChild(el);
+const click = el => dispatch(el, "click");
+// A mouse press moves focus to what it lands on and draws no focus ring.
+function pointerClick(el) { keyboard = false; dispatch(el, "pointerdown"); moveFocus(el); return click(el); }
+function press(key, more, el = document.activeElement) {
+  keyboard = true;
+  const event = dispatch(el, "keydown", Object.assign({key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false}, more));
+  if (!event.defaultPrevented && el.tagName === "button" && (key === "Enter" || key === " ")) click(el);
+  return event;
+}
+function tabTo(el) { keyboard = true; moveFocus(el); }
+const pageKeys = [];
+document.addEventListener("keydown", e => pageKeys.push(e.key));
+'''
+
+# A menu button, three items (one unavailable) and a checkbox item, then a second menu.
+MENUS = r'''
+const item = (label, attrs) => make("button", "ws-menu__item", Object.assign({role: "menuitem"}, attrs), label);
+const button = add(make("button", "ws-tool", {id: "mirror"}, "Mirror"));
+const axis = item("Pick axis", {id: "pick"}), off = item("Draw axis", {"aria-disabled": "true"});
+const left = item("Left-right", {id: "x"}), ledge = item("Ledge"), up = item("Up-down");
+const cell = make("button", "ws-menu__item ws-menu__item--check", {role: "menuitemcheckbox", "aria-checked": "false"}, "Relative to cell");
+const menu = add(make("div", "ws-menu", {id: "mirror-list"}, axis, off, left, ledge, up, cell));
+const chosen = [];
+const handle = ui.wireMenuButton(button, menu, {onChoose: el => chosen.push(el.textContent)});
+const other = add(make("button", "ws-tool", {}, "Fill"));
+const otherMenu = add(make("div", "ws-menu", {}, item("Hatch")));
+const otherHandle = ui.wireMenuButton(other, otherMenu);
+'''
+
+CARDS = r'''
+const save = make("button", "ws-cmd", {title: "old tooltip", "data-card-title": "Save", "data-card-code": "Ctrl+S",
+  "data-card-body": "Saves the pattern.", "data-card-how": "Press it.", "aria-describedby": "note"}, "Save");
+const move = make("button", "ws-cmd", {"data-card-title": "Move", "aria-disabled": "true", "data-card-unavailable": "Select shapes first."}, "Move");
+const copy = make("button", "ws-cmd", {"data-card-title": "Copy", "aria-disabled": "true"}, "Copy");
+const input = make("input", "", {type: "checkbox"});
+const label = make("label", "ws-check", {"data-card-title": "Lock"}, input);
+const root = add(make("div", "", {}, save, move, copy, label));
+const cards = ui.wireHoverCards(root);
+const card = () => document.getElementById("ws-card");
+const open = () => !!card() && !card().hidden;
+const text = cls => card().querySelector("." + cls) && card().querySelector("." + cls).textContent;
+const over = el => dispatch(el, "pointerover"), out = (el, to) => dispatch(el, "pointerout", {relatedTarget: to || null});
+'''
+
+SEARCH = r'''
+const input = make("input", "ws-search__input", {id: "find", type: "search"});
+const wrap = add(make("div", "ws-search", {}, input));
+const ran = [];
+let ready = false, escaped = 0;
+const run = entry => ran.push(entry.id);
+const entries = [
+  {id: "scale-setting", label: "Scale drawing with cell", kind: "setting", where: "Pattern step", run},
+  {id: "rescale", label: "Set image scale", kind: "command", run},
+  {id: "stretch", label: "Stretch", kind: "command", synonyms: ["rescale", "upscale"], run},
+  {id: "scale", label: "Scale", kind: "command", code: "RE", where: "Modify", run},
+  {id: "move", label: "Move", kind: "command", code: "MV", run, available: () => ready, unavailableText: "Select shapes first"},
+  {id: "trim", label: "Trim corner", kind: "command", synonyms: ["extend"], run},
+];
+const search = ui.wireCommandSearch(input, entries, {onEscape: () => escaped++});
+const box = wrap.querySelector(".ws-search__results");
+const rows = () => box.querySelectorAll("[role=option]");
+const labels = () => rows().map(r => r.querySelector(".ws-search__label").textContent);
+const type = value => { input.value = value; dispatch(input, "input"); };
+'''
+
+
+def kit(name: str = "bimxbert") -> str:
+    return STAND_IN + assets(name)["tool-ui.js"] + "\nconst ui = window." + name + "ui;\n"
+
+
+@unittest.skipUnless(shutil.which("node"), "Node required")
+class NodeCase(unittest.TestCase):
+    def run_node(self, code: str) -> None:
+        result = subprocess.run(["node", "-"], input=code, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-2000:])
+
+
+class MenuTests(NodeCase):
+    def test_a_menu_button_says_what_it_controls(self):
+        self.run_node(kit() + MENUS + r'''
+assert.equal(button.getAttribute("aria-haspopup"), "menu");
+assert.equal(button.getAttribute("aria-expanded"), "false");
+assert.equal(button.getAttribute("aria-controls"), "mirror-list");
+assert.equal(menu.getAttribute("role"), "menu");
+assert.equal(menu.getAttribute("aria-labelledby"), "mirror");
+assert.equal(menu.hidden, true);
+assert.ok([axis, off, left, ledge, up, cell].every(i => i.tabIndex === -1));
+assert.ok(otherMenu.id && otherMenu.id !== menu.id);                       // a menu with no id gets one
+''')
+
+    def test_arrows_home_end_and_letters_move_through_the_menu(self):
+        self.run_node(kit() + MENUS + r'''
+const at = () => document.activeElement;
+pointerClick(button);
+assert.equal(button.getAttribute("aria-expanded"), "true"); assert.equal(menu.hidden, false); assert.equal(at(), axis);
+press("ArrowDown"); assert.equal(at(), left);                             // the unavailable item is passed over
+press("ArrowUp"); assert.equal(at(), axis); press("ArrowUp"); assert.equal(at(), cell);
+press("ArrowDown"); assert.equal(at(), axis);                             // and round again
+press("End"); assert.equal(at(), cell); press("Home"); assert.equal(at(), axis);
+press("l"); assert.equal(at(), left); press("L", {shiftKey: true}); assert.equal(at(), ledge);
+press("l"); assert.equal(at(), left); press("u"); assert.equal(at(), up);
+press("z"); assert.equal(at(), up);
+assert.deepEqual(pageKeys, []);                                           // the page's shortcuts saw none of it
+assert.ok(!press("z", {ctrlKey: true}).defaultPrevented); assert.deepEqual(pageKeys, ["z"]);
+''')
+
+    def test_choosing_closes_the_menu_and_a_toggle_stays_open(self):
+        self.run_node(kit() + MENUS + r'''
+tabTo(button); press("Enter");
+assert.equal(menu.hidden, false); assert.equal(document.activeElement, axis);
+press("Enter");
+assert.deepEqual(chosen, ["Pick axis"]); assert.equal(menu.hidden, true); assert.equal(document.activeElement, button);
+press(" "); press("End"); press(" ");
+assert.equal(cell.getAttribute("aria-checked"), "true"); assert.equal(menu.hidden, false); assert.equal(document.activeElement, cell);
+press(" "); assert.equal(cell.getAttribute("aria-checked"), "false"); assert.equal(chosen.length, 3);
+pointerClick(off); assert.equal(chosen.length, 3); assert.equal(menu.hidden, false);       // unavailable
+pointerClick(left); assert.equal(chosen[3], "Left-right"); assert.equal(menu.hidden, true); assert.equal(document.activeElement, button);
+''')
+
+    def test_escape_tab_and_presses_outside_close_it(self):
+        self.run_node(kit() + MENUS + r'''
+tabTo(button); press("ArrowUp"); assert.equal(document.activeElement, cell);
+const escape = press("Escape");
+assert.ok(escape.defaultPrevented); assert.equal(menu.hidden, true); assert.equal(button.getAttribute("aria-expanded"), "false");
+assert.equal(document.activeElement, button); assert.deepEqual(pageKeys, []);
+press("ArrowDown"); const tab = press("Tab");
+assert.equal(menu.hidden, true); assert.ok(!tab.defaultPrevented);
+assert.equal(document.activeElement, button);                             // Tab carries on from the button
+pointerClick(button); pointerClick(button); assert.equal(menu.hidden, true);              // a second press closes
+pointerClick(button); dispatch(add(make("div")), "pointerdown"); assert.equal(menu.hidden, true);
+pointerClick(button); tabTo(add(make("input"))); assert.equal(menu.hidden, true);         // focus moved elsewhere
+pointerClick(button); pointerClick(other); assert.equal(menu.hidden, true); assert.equal(otherMenu.hidden, false);
+assert.equal(ui.closeMenus(), true); assert.equal(otherMenu.hidden, true); assert.equal(document.activeElement, other);
+assert.equal(ui.closeMenus(), false);
+handle.open(); assert.ok(handle.isOpen()); handle.close(); assert.ok(!handle.isOpen()); assert.equal(document.activeElement, button);
+assert.equal(handle.menu, menu);
+''')
+
+    def test_an_unavailable_menu_button_stays_shut(self):
+        self.run_node(kit() + MENUS + r'''
+button.setAttribute("aria-disabled", "true");
+tabTo(button); press("Enter"); press(" "); press("ArrowDown"); click(button); handle.open();
+assert.equal(menu.hidden, true); assert.equal(button.getAttribute("aria-expanded"), "false");
+''')
+
+    def test_a_menu_turns_back_at_the_window_edge(self):
+        self.run_node(kit() + MENUS + r'''
+button.rect = {left: 950, right: 990, top: 660, bottom: 690, width: 40, height: 30};
+menu.getBoundingClientRect = () => ({width: 200, height: 120, right: parseFloat(menu.style.left) + 200, bottom: parseFloat(menu.style.top) + 120});
+handle.open();
+assert.equal(menu.style.left, "790px"); assert.equal(menu.style.top, "536px");
+''')
+
+
+class HoverCardTests(NodeCase):
+    def test_a_card_opens_after_a_pause_and_leaves_with_the_pointer(self):
+        self.run_node(kit() + CARDS + r'''
+assert.equal(save.getAttribute("title"), null);
+over(save); tick(299); assert.ok(!open()); tick(1); assert.ok(open());
+assert.equal(card().getAttribute("role"), "tooltip"); assert.equal(card().className, "ws-card");
+assert.equal(text("ws-card__title"), "Save"); assert.equal(text("ws-card__code"), "Ctrl+S");
+assert.equal(text("ws-card__body"), "Saves the pattern."); assert.equal(text("ws-card__how"), "Press it.");
+assert.equal(text("ws-card__unavailable"), null);
+assert.equal(save.getAttribute("aria-describedby"), "note ws-card");
+assert.equal(document.activeElement, document.body);                        // it never takes focus
+out(save, save); assert.ok(open());                                         // still inside
+out(save); assert.ok(!open()); assert.equal(save.getAttribute("aria-describedby"), "note");
+over(save); tick(100); out(save); tick(1000); assert.ok(!open());
+over(save); tick(300); dispatch(save, "pointerdown"); assert.ok(!open());
+assert.equal(document.querySelectorAll(".ws-card").length, 1);             // one card serves the page
+''')
+
+    def test_a_card_opens_at_once_for_the_keyboard_and_not_for_the_mouse(self):
+        self.run_node(kit() + CARDS + r'''
+pointerClick(save); assert.ok(!open());
+over(save); tick(300); assert.ok(open()); out(save); assert.ok(!open());   // a clicked button does not hold it
+tabTo(move); assert.ok(open()); assert.equal(text("ws-card__unavailable"), "Select shapes first.");
+assert.equal(move.getAttribute("aria-describedby"), "ws-card");
+out(move); assert.ok(open());                                               // keyboard focus holds it
+tabTo(copy); assert.equal(text("ws-card__title"), "Copy"); assert.equal(text("ws-card__unavailable"), "Not available right now.");
+assert.equal(move.getAttribute("aria-describedby"), null);
+tabTo(add(make("input"))); assert.ok(!open());
+tabTo(input); assert.equal(text("ws-card__title"), "Lock");
+assert.equal(input.getAttribute("aria-describedby"), "ws-card");           // the control that has focus is the one described
+cards.close(); assert.ok(!open()); assert.equal(input.getAttribute("aria-describedby"), null);
+assert.equal(cards.close(), false);
+save.setAttribute("title", "again"); cards.refresh(); assert.equal(save.getAttribute("title"), null);
+''')
+
+    def test_escape_is_taken_only_while_a_card_is_open(self):
+        self.run_node(kit() + CARDS + r'''
+tabTo(save);
+const first = press("Escape"); assert.ok(first.defaultPrevented); assert.ok(!open()); assert.deepEqual(pageKeys, []);
+const second = press("Escape"); assert.ok(!second.defaultPrevented); assert.deepEqual(pageKeys, ["Escape"]);
+''')
+
+    def test_an_unavailable_command_refuses_its_click_and_still_says_why(self):
+        self.run_node(kit() + CARDS + r'''
+const clicks = [];
+[save, move, copy].forEach(b => b.addEventListener("click", () => clicks.push(b.textContent)));
+const inner = move.appendChild(make("span", "", {}, "icon"));
+pointerClick(move); pointerClick(inner); tabTo(copy); press("Enter"); press(" ");
+assert.deepEqual(clicks, []); assert.equal(document.activeElement, copy);
+pointerClick(save); assert.deepEqual(clicks, ["Save"]);
+const bare = add(make("button", "ws-cmd", {"aria-disabled": "true"}));      // no card yet: still refused
+bare.addEventListener("click", () => clicks.push("bare")); click(bare);
+move.removeAttribute("aria-disabled"); click(move); assert.deepEqual(clicks, ["Save", "Moveicon"]);
+''')
+
+    def test_a_menu_button_card_never_covers_its_menu(self):
+        self.run_node(kit() + MENUS + r'''
+button.setAttribute("data-card-title", "Mirror");
+const root = add(make("div")); root.appendChild(button);
+ui.wireHoverCards(root);
+const open = () => { const c = document.getElementById("ws-card"); return !!c && !c.hidden; };
+tabTo(button); assert.ok(open());
+press("Enter"); assert.ok(!open()); assert.equal(menu.hidden, false);
+press("Escape"); assert.ok(open());                                         // focus is back, so is the card
+pointerClick(button); assert.ok(!open());
+dispatch(button, "pointerover"); tick(300); assert.ok(!open());
+''')
+
+
+class CommandSearchTests(NodeCase):
+    def test_results_rank_commands_before_settings(self):
+        self.run_node(kit() + SEARCH + r'''
+assert.equal(input.getAttribute("role"), "combobox"); assert.equal(input.getAttribute("aria-autocomplete"), "list");
+assert.equal(input.getAttribute("aria-expanded"), "false"); assert.equal(input.getAttribute("aria-controls"), box.id);
+assert.equal(box.getAttribute("role"), "listbox"); assert.equal(box.hidden, true);
+type("scale");
+assert.deepEqual(labels(), ["Scale", "Set image scale", "Stretch", "Scale drawing with cell"]);
+assert.deepEqual(box.querySelectorAll(".ws-search__group").map(g => g.textContent), ["Commands", "Settings"]);
+assert.equal(input.getAttribute("aria-expanded"), "true"); assert.equal(box.hidden, false);
+type("re"); assert.equal(labels()[0], "Scale");                             // an exact code leads
+type("corner trim"); assert.deepEqual(labels(), ["Trim corner"]);
+type("trim ext"); assert.deepEqual(labels(), ["Trim corner"]);
+type("  "); assert.equal(box.hidden, true); assert.equal(rows().length, 0);
+''')
+
+    def test_arrows_move_and_enter_runs_what_is_available(self):
+        self.run_node(kit() + SEARCH + r'''
+const selected = () => rows().findIndex(r => r.getAttribute("aria-selected") === "true");
+tabTo(input); type("scale");
+assert.equal(selected(), 0); assert.equal(input.getAttribute("aria-activedescendant"), rows()[0].id);
+press("ArrowUp"); assert.equal(selected(), 0); press("ArrowDown"); assert.equal(selected(), 1);
+for (let i = 0; i < 9; i++) press("ArrowDown"); assert.equal(selected(), 3);
+press("ArrowUp"); press("ArrowUp"); press("Enter");
+assert.deepEqual(ran, ["rescale"]); assert.equal(input.value, ""); assert.equal(box.hidden, true);
+assert.equal(document.activeElement, document.body); assert.equal(input.getAttribute("aria-activedescendant"), null);
+tabTo(input); type("move");
+assert.equal(rows()[0].getAttribute("aria-disabled"), "true");
+assert.equal(rows()[0].querySelector(".ws-search__note").textContent, "Select shapes first");
+press("Enter"); click(rows()[0]); assert.deepEqual(ran, ["rescale"]); assert.equal(input.value, "move");
+ready = true; press("Enter"); assert.deepEqual(ran, ["rescale", "move"]);
+tabTo(input); type("scale");
+const down = dispatch(rows()[1], "mousedown"); assert.ok(down.defaultPrevented);           // the field keeps focus
+click(rows()[1]); assert.deepEqual(ran, ["rescale", "move", "rescale"]);
+''')
+
+    def test_escape_clears_the_field_then_leaves_it(self):
+        self.run_node(kit() + SEARCH + r'''
+tabTo(input); type("scale"); assert.ok(search.isActive());
+const first = press("Escape"); assert.ok(first.defaultPrevented); assert.equal(input.value, ""); assert.equal(box.hidden, true);
+assert.equal(document.activeElement, input); assert.equal(escaped, 0);
+press("Escape"); assert.equal(document.activeElement, document.body); assert.equal(escaped, 1); assert.ok(!search.isActive());
+assert.equal(search.escape(), false); assert.deepEqual(pageKeys, []);
+tabTo(input); type("trim"); tabTo(add(make("button"))); assert.equal(box.hidden, true); assert.ok(!search.isActive());
+tabTo(input); press("ArrowDown"); assert.equal(box.hidden, false); assert.deepEqual(labels(), ["Trim corner"]);
+''')
+
+    def test_the_hotkey_empty_results_and_new_entries(self):
+        self.run_node(kit() + SEARCH + r'''
+const event = press("K", {ctrlKey: true}, document.body);
+assert.ok(event.defaultPrevented); assert.equal(document.activeElement, input); assert.ok(input.selected);
+type("zzz"); assert.equal(box.querySelector(".ws-search__empty").textContent, "No command or setting matches.");
+assert.equal(document.querySelector(".sr-only").textContent, "No command or setting matches.");
+press("Enter"); assert.deepEqual(ran, []);
+search.setEntries([{id: "z", label: "Zzz", kind: "command", run}]); assert.deepEqual(labels(), ["Zzz"]);
+search.close(); assert.equal(box.hidden, true); tabTo(document.body); search.open(); assert.equal(document.activeElement, input);
+const second = add(make("input"));
+ui.wireCommandSearch(second, [], {hotkey: null});
+assert.equal(second.getAttribute("role"), "combobox");
+assert.ok(second.parentNode.querySelector(".ws-search__results"));
+assert.equal(document.on.filter(l => l.name === "keydown" && l.capture).length, 1);
+''')
+
+
+class RevealAndPaneTests(NodeCase):
+    def test_a_found_setting_is_shown_focused_and_marked_for_a_while(self):
+        self.run_node(kit() + r'''
+const field = add(make("input"));
+ui.revealSetting(field);
+assert.deepEqual(field.scrolled, {block: "nearest"}); assert.deepEqual(field.focusOptions, {preventScroll: true});
+assert.equal(document.activeElement, field); assert.ok(field.classList.contains("ws-reveal"));
+tick(1499); assert.ok(field.classList.contains("ws-reveal")); tick(1); assert.ok(!field.classList.contains("ws-reveal"));
+ui.revealSetting(field, {ms: 50}); tick(50); assert.ok(!field.classList.contains("ws-reveal"));
+ui.revealSetting(null);
+''')
+
+    def test_a_pane_can_sit_after_its_handle(self):
+        self.run_node(kit() + r'''
+assert.deepEqual(ui.wireResizablePane.edges, ["start", "end"]);
+const css = {}, handle = add(make("div"));
+handle.offsetWidth = 9; handle.setPointerCapture = () => {};
+const layout = {clientWidth: 1200, style: {setProperty: (k, v) => { css[k] = v; }}};
+window.localStorage = null;
+ui.wireResizablePane(handle, {layout, pane: {getBoundingClientRect: () => ({width: parseFloat(css["--w"])})},
+  property: "--w", storageKey: "k", edge: "end", initial: 300, min: 240, max: 520});
+press("ArrowLeft", {}, handle); assert.equal(css["--w"], "316px");
+dispatch(handle, "pointerdown", {button: 0, clientX: 500, pointerId: 1}); dispatch(handle, "pointermove", {clientX: 540});
+assert.equal(css["--w"], "276px");
+''')
+
+
+class KitSurfaceTests(unittest.TestCase):
+    def test_every_class_the_script_gives_is_styled(self):
+        for name in PROFILES:
+            with self.subTest(profile=name):
+                files = assets(name)
+                css = files["tool.css"] + files["workspace.css"]
+                given = set(re.findall(r"\bws-(?:menu|card|search|reveal|cmd)[\w-]*", files["tool-ui.js"]))
+                # ws-cmd is the tool's own command button; the kit only refuses its click.
+                given -= {"ws-cmd"}
+                self.assertGreater(len(given), 12)
+                self.assertEqual({c for c in given if not re.search(r"\." + re.escape(c) + r"(?![\w-])", css)}, set())
+
+    def test_the_kit_names_no_firm(self):
+        for name in PROFILES:
+            for file in ("tool-ui.js", "workspace.css"):
+                with self.subTest(profile=name, file=file):
+                    self.assertNotRegex(assets(name)[file], r"(?i)rockwell|rgdt|\brg\b|\brg-|data-rg")
+
+
+if __name__ == "__main__":
+    unittest.main()
