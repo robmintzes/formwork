@@ -5,6 +5,8 @@ Usage:
 
 Compare committed file states, not working files. For changed files, line counts
 are the net diff; the history lists commits at the selected ref but not the pin.
+An entry may name "folders" too: a file that appeared there since the pin, and that no
+entry tracks, is reported as new, because a tool often grows by gaining files.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ STATUS_LABELS = {
     "changed": "changed",
     "deleted": "deleted",
     "missing_at_pin": "missing at pin",
+    "new": "new",
 }
 
 
@@ -79,6 +82,9 @@ def load_manifest(path: Path) -> dict:
                     raise ValueError(f"{entry_id}: invalid relative target path: {target!r}")
                 if not (ROOT / target).is_file():
                     raise ValueError(f"{entry_id}: target file does not exist: {target}")
+        folders = entry.get("folders", [])
+        if not isinstance(folders, list) or not all(_relative_path(folder) for folder in folders):
+            raise ValueError(f"{entry_id}: folders must be relative, forward-slash paths")
     return manifest
 
 
@@ -138,6 +144,11 @@ def _compare_file(repo: Path, pin: str, ref: str, file: dict) -> dict:
     }
 
 
+def _files_under(repo: Path, commit: str, folder: str) -> set[str]:
+    listing = _git(repo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit, "--", folder + "/")
+    return {path for path in listing.split("\0") if path}
+
+
 def compare(repo: Path, ref: str, manifest: dict) -> dict:
     try:
         repo = repo / _git(repo, "rev-parse", "--show-cdup").rstrip("\r\n")
@@ -146,9 +157,13 @@ def compare(repo: Path, ref: str, manifest: dict) -> dict:
     ref_commit = _resolve_commit(repo, ref, "ref")
     entries = []
     totals = dict.fromkeys(STATUS_LABELS, 0)
+    tracked = {file["source"] for entry in manifest["entries"] for file in entry["files"]}
     for entry in manifest["entries"]:
         pin = _resolve_commit(repo, entry["commit"], f"pinned commit for {entry['id']}")
         files = [_compare_file(repo, pin, ref_commit, file) for file in entry["files"]]
+        for folder in entry.get("folders", []):
+            added = _files_under(repo, ref_commit, folder) - _files_under(repo, pin, folder) - tracked
+            files.extend({"source": source, "targets": [], "status": "new"} for source in sorted(added))
         for file in files:
             totals[file["status"]] += 1
         entries.append({**entry, "files": files})

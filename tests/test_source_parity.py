@@ -58,6 +58,12 @@ class SourceParityTests(unittest.TestCase):
         cls.head = cls.commit("Remove and add unrelated files", "2026-01-04")
         cls.git("update-ref", "refs/remotes/origin/main", cls.head)
 
+        # One more commit, then back to HEAD, so the counts above stay as they are.
+        cls.grown = "folder & files/grown later.py"
+        cls.write(cls.grown, "new module\n")
+        cls.with_growth = cls.commit("Split a module out", "2026-01-05")
+        cls.git("reset", "--quiet", "--hard", cls.head)
+
         target = "docs/product/RELEASE_RECORD.md"
         cls.manifest = {
             "schema_version": 1,
@@ -118,14 +124,14 @@ class SourceParityTests(unittest.TestCase):
         self.assertIn(f"{self.first_change[:7]} 2026-01-02 {self.first_subject}", out)
         self.assertIn(f"{self.second_change[:7]} 2026-01-03 Replace second line", out)
         self.assertNotIn("Remove and add unrelated files", out)
-        self.assertTrue(out.endswith("Total: 1 unchanged, 1 changed, 1 deleted, 1 missing at pin\n"))
+        self.assertTrue(out.endswith("Total: 1 unchanged, 1 changed, 1 deleted, 1 missing at pin, 0 new\n"))
 
     def test_json_reports_same_statuses_and_history_and_defaults_to_head(self) -> None:
         code, out, err = self.run_cli("--json")
         self.assertEqual((code, err), (0, ""))
         report = json.loads(out)
         self.assertEqual((report["ref"], report["ref_commit"]), ("HEAD", self.head))
-        self.assertEqual(report["totals"], {"unchanged": 1, "changed": 1, "deleted": 1, "missing_at_pin": 1})
+        self.assertEqual(report["totals"], {"unchanged": 1, "changed": 1, "deleted": 1, "missing_at_pin": 1, "new": 0})
         files = {file["source"]: file for file in report["entries"][0]["files"]}
         self.assertEqual(files[self.unchanged]["status"], "unchanged")
         self.assertEqual(files[self.deleted]["status"], "deleted")
@@ -137,6 +143,28 @@ class SourceParityTests(unittest.TestCase):
             {"sha": self.second_change[:7], "date": "2026-01-03", "subject": "Replace second line"},
             {"sha": self.first_change[:7], "date": "2026-01-02", "subject": self.first_subject},
         ])
+
+    def test_reports_files_that_appeared_in_a_watched_folder(self) -> None:
+        manifest = copy.deepcopy(self.manifest)
+        entry = manifest["entries"][0]
+        entry["files"] = [{"source": self.unchanged, "targets": ["docs/product/RELEASE_RECORD.md"]}]
+        entry["folders"] = ["folder & files"]
+        path = self.temp / "watched.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(self.run_cli("--check", manifest=path)[0], 0)  # nothing new at HEAD
+        code, out, _ = self.run_cli("--check", "--ref", self.with_growth, manifest=path)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{self.grown}: new", out)
+        self.assertNotIn(self.changed, out)  # there at the pin, so not new
+        # Tracking the file is what clears it.
+        entry["files"].append({"source": self.grown, "targets": ["docs/product/RELEASE_RECORD.md"]})
+        entry["commit"] = self.with_growth
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(self.run_cli("--check", "--ref", self.with_growth, manifest=path)[0], 0)
+        entry["folders"] = ["../outside"]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "folders must be relative"):
+            source_parity.load_manifest(path)
 
     def test_check_exit_code_for_each_status(self) -> None:
         path = self.temp / "single-file.json"

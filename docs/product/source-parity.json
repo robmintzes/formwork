@@ -133,6 +133,7 @@
       "id": "R07",
       "title": "Array Along Path and native motion pilot",
       "commit": "538006ac3747d65ffdcd773cb7466ec229c36f61",
+      "folders": ["RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton"],
       "files": [
         {
           "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/script.py",
