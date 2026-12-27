@@ -37,8 +37,11 @@ types come from the control itself, so they always belong to the Core it binds.
 
 Closing. Escape and the close box close the window. A tool whose page holds work the
 user could lose sets ``guard_close = True``: Escape then reaches the page as a
-cancelable ``{{ ns }}:escape`` event, and an unclaimed Escape or the close box as
-``{{ ns }}:close-request``; the page decides, and calls ``close_window`` to finish.
+cancelable ``{{ ns }}:escape`` event, and an unclaimed Escape or the close box as a
+cancelable ``{{ ns }}:close-request``. A page that takes a request calls
+``preventDefault()`` (``window.{{ ns }}.onCloseRequest(fn)`` does it), decides, and calls
+``close_window`` to finish. When nothing takes it, the window closes: a page that failed
+to load, or whose script is broken, cannot hold the window open.
 
 Threading. ``WebMessageReceived`` fires on the window's dispatcher thread, which
 for pyRevit-hosted windows is Revit's main thread, one event at a time. Exposed
@@ -88,6 +91,7 @@ ASSETS_DIR = os.path.join(HERE, "assets")
 INIT_TIMEOUT_SECONDS = 20
 ENV_POLL_MILLISECONDS = 50
 HUNG_PAGE_SECONDS = 2.0  # a close request unanswered for this long means a hung page
+ANSWER_POLL_MILLISECONDS = 30
 
 # WebView2 needs a writable user data folder; the default (beside the host
 # executable) is read-only under Revit's install folder. One sub-folder per Revit
@@ -98,13 +102,14 @@ USER_DATA_ROOT = os.path.join(
 )
 
 
-# What a guarded window (``guard_close``) sends the page on Escape: a cancelable
-# escape event first, so an open menu or a half-drawn shape can take it, then a
-# close request only when nothing did.
-CLOSE_REQUEST_SCRIPT = "window.dispatchEvent(new CustomEvent('{{ ns }}:close-request'));"
-ESCAPE_SCRIPT = (
-    "(function(){var e=new CustomEvent('{{ ns }}:escape',{cancelable:true});"
-    "window.dispatchEvent(e);if(!e.defaultPrevented){" + CLOSE_REQUEST_SCRIPT + "}})();")
+# What a guarded window (``guard_close``) runs in the page. Each returns true when the
+# page took the event. Escape offers itself first, so an open menu or a half-drawn shape
+# can take it, and becomes a close request only when nothing did.
+_OFFER = ("function(n){var e=new CustomEvent('{{ ns }}:'+n,{cancelable:true});"
+          "window.dispatchEvent(e);return e.defaultPrevented;}")
+CLOSE_REQUEST_SCRIPT = "(" + _OFFER + ")('close-request')"
+ESCAPE_SCRIPT = "(function(o){return o('escape')||o('close-request');})(" + _OFFER + ")"
+PAGE_TOOK_IT = "true"  # ExecuteScriptAsync answers in JSON
 
 
 class WebView2HostError(Exception):
@@ -206,6 +211,24 @@ def _bound_core(control_assembly):
         return None
 
 
+def _core_can_be_used(folder):
+    """False when a Core already loaded rules out the pair in ``folder``.
+
+    .NET 8 and later keep one version per load context and refuse an older one. Loading the
+    control to find that out would leave it there for good and break the next add-in.
+    """
+    loaded = _loaded_assemblies(support.CORE_ASSEMBLY)
+    if not loaded or _default_load_context() is None:
+        return True  # nothing in the way, or .NET Framework, which keeps versions side by side
+    try:
+        path = os.path.join(folder, support.CORE_ASSEMBLY + ".dll")
+        needed = System.Reflection.AssemblyName.GetAssemblyName(path).Version
+        return loaded[0].GetName().Version >= needed
+    except Exception as exc:
+        log("WARN: could not compare WebView2 versions: {0}", exc)
+        return False
+
+
 def find_control_assembly(tool_title="This tool"):
     """(control assembly, Core assembly): a pair that has been seen to bind.
 
@@ -225,7 +248,7 @@ def find_control_assembly(tool_title="This tool"):
     if folder is None and not loaded:
         log("WebView2 assemblies missing: {0}; searched {1}", missing, directories)
         raise WebView2HostError(support.missing_message(tool_title, missing, directories))
-    if folder is not None:
+    if folder is not None and _core_can_be_used(folder):
         # LoadFrom, not clr.AddReferenceToFileAndPath: that one ends in Assembly.LoadFile,
         # which on .NET 8 and later puts the copy in a load context of its own. _bound_core
         # loads the Core that sits beside it.
@@ -238,6 +261,9 @@ def find_control_assembly(tool_title="This tool"):
             core = _bound_core(control)
             if core is not None:
                 return control, core
+    present = _loaded_assemblies(support.CORE_ASSEMBLY) + _loaded_assemblies(support.WPF_ASSEMBLY)
+    for item in present:
+        log("WV2 already loaded: {0} v{1} <- {2}", item.GetName().Name, _version_of(item), _assembly_location(item))
     raise WebView2HostError(support.conflict_message(
         tool_title, [_version_of(item) for item in _loaded_assemblies(support.CORE_ASSEMBLY)]))
 
@@ -305,9 +331,8 @@ class WebToolWindow(forms.WPFWindow):
         self._env_task = None
         self._env_poll = None
         self._process_recovery_attempted = False
-        self._page_ready = False    # the page has loaded and can answer a close request
-        self._navigation = None     # id of the last navigation allowed for the page
-        self._asked = None          # (task, time) of the oldest unanswered close or Escape request
+        self._asked = []            # (task, time) of close and Escape requests not yet answered
+        self._answer_poll = None
         self._allow_close = False   # the page (or the host) has decided to close
         self._core_handlers = []
 
@@ -486,15 +511,11 @@ class WebToolWindow(forms.WPFWindow):
         self._pre_init_queue = []
 
     def _on_navigation_completed(self, sender, args):
-        """Track whether a page is there to answer. The end of a blocked navigation is not
-        news about the page, so only the last allowed one counts."""
+        """The page has painted over the opening note; take the note out of the way."""
         try:
-            if self._navigation is not None and args.NavigationId != self._navigation:
-                return
             self.OpeningNote.Visibility = Visibility.Collapsed
-            self._page_ready = bool(args.IsSuccess)
-            if not self._page_ready:
-                log("ERROR: the page did not load: {0}", getattr(args, "WebErrorStatus", "unknown"))
+            if not args.IsSuccess:  # also the end of a blocked navigation or download
+                log("Navigation did not finish: {0}", getattr(args, "WebErrorStatus", "unknown"))
         except Exception as exc:
             log("WARN: navigation handling failed: {0}", exc)
 
@@ -541,7 +562,7 @@ class WebToolWindow(forms.WPFWindow):
 
         # Required: if any of these cannot be attached, the caller closes the window.
         self._subscribe(core, "NavigationStarting", self._on_navigation_starting)
-        self._subscribe(core, "FrameNavigationStarting", self._on_frame_navigation_starting)
+        self._subscribe(core, "FrameNavigationStarting", self._on_navigation_starting)
         self._subscribe(core, "NewWindowRequested", self._on_new_window)
         self._subscribe(core, "DownloadStarting", self._on_download_starting)
         self._subscribe(core, "PermissionRequested", self._on_permission_requested)
@@ -554,17 +575,9 @@ class WebToolWindow(forms.WPFWindow):
     # ------------------------------------------------------------ Policy
 
     def _on_navigation_starting(self, sender, args):
-        """The page's own navigations. A blocked one leaves the page as it is."""
-        if self._on_frame_navigation_starting(sender, args):
-            self._navigation = args.NavigationId
-            self._page_ready = False
-
-    def _on_frame_navigation_starting(self, sender, args):
-        if support.is_allowed_uri(args.Uri):
-            return True
-        args.Cancel = True
-        log("BLOCKED navigation to {0}", args.Uri)
-        return False
+        if not support.is_allowed_uri(args.Uri):
+            args.Cancel = True
+            log("BLOCKED navigation to {0}", args.Uri)
 
     def _on_new_window(self, sender, args):
         args.Handled = True
@@ -589,29 +602,50 @@ class WebToolWindow(forms.WPFWindow):
         self._cleanup()
 
     def _ask_page(self, script):
-        """Run a close or Escape script in the page; False when no page can answer.
+        """Put a close or Escape request to the page; False when none can be asked.
 
-        A page that still has not run an earlier request after a couple of seconds is hung,
-        and a hung page does not get to keep the window open when the user tries again.
+        True means an answer is on its way: ``_on_answer_poll`` closes the window unless
+        the page took the request. A request still unanswered after a couple of seconds
+        means a hung page, and the user's next try closes the window without it.
         """
-        if not (self.guard_close and self._page_ready):
+        if not (self.guard_close and self._init_done):
             return False
-        if self._asked is not None and self._asked[0].IsCompleted:
-            self._asked = None
-        if self._asked is not None and time.time() - self._asked[1] > HUNG_PAGE_SECONDS:
+        if self._asked and time.time() - self._asked[0][1] > HUNG_PAGE_SECONDS:
             log("The page has not answered an earlier close request; closing without it")
             return False
         try:
-            core = self.WebView.CoreWebView2
-            if core is None:
-                return False
-            task = core.ExecuteScriptAsync(script)
-            if self._asked is None:
-                self._asked = (task, time.time())
+            self._asked.append((self.WebView.CoreWebView2.ExecuteScriptAsync(script), time.time()))
+            if self._answer_poll is None:
+                self._answer_poll = DispatcherTimer()
+                self._answer_poll.Interval = TimeSpan.FromMilliseconds(ANSWER_POLL_MILLISECONDS)
+                self._answer_poll.Tick += self._on_answer_poll
+            self._answer_poll.Start()
             return True
         except Exception as exc:
             log("WARN: could not reach the page: {0}", exc)
             return False
+
+    def _on_answer_poll(self, sender, args):
+        while self._asked and self._asked[0][0].IsCompleted:
+            task = self._asked.pop(0)[0]
+            if task.IsFaulted or task.IsCanceled or task.Result != PAGE_TOOK_IT:
+                log("Nothing in the page took the close request; closing")
+                self._stop_answer_poll()
+                self._allow_close = True
+                self.Close()
+                return
+        if not self._asked:
+            self._answer_poll.Stop()
+
+    def _stop_answer_poll(self):
+        self._asked = []
+        if self._answer_poll is not None:
+            try:
+                self._answer_poll.Stop()
+                self._answer_poll.Tick -= self._on_answer_poll
+            except Exception:
+                pass
+            self._answer_poll = None
 
     def _on_window_closing(self, sender, args):
         """Let a guarded page decide. A page that cannot answer never traps the user."""
@@ -642,6 +676,7 @@ class WebToolWindow(forms.WPFWindow):
         log("Cleaning up WebToolWindow resources...")
         self._stop_watchdog()
         self._stop_env_poll()
+        self._stop_answer_poll()
         for step in (
             self._detach_window_handlers,
             self._detach_control_handlers,
@@ -692,7 +727,6 @@ class WebToolWindow(forms.WPFWindow):
         if "RenderProcess" not in kind and "BrowserProcessExited" not in kind:
             log("WebView2 failure is not reload-recoverable; automatic reload skipped")
             return
-        self._page_ready = False  # until a reload succeeds there is no page to ask
         if self._process_recovery_attempted:
             log("WebView2 renderer recovery already attempted; reload suppressed")
             try:

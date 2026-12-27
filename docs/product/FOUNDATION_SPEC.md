@@ -778,14 +778,18 @@ Revit):
   folder. Files are only ever taken as a pair from one folder. Each candidate has to bind its
   Core through reflection before a control is created: another add-in can have loaded an older
   Core alone, .NET 8 and later keep one version per load context, and a control that cannot
-  bind throws from its finalizer, which ends the Revit process. When nothing binds, the user
+  bind throws from its finalizer, which ends the Revit process. The versions are compared
+  before the control is loaded, because a refused one would stay in Revit's load context and
+  break the next add-in. When nothing binds, the user
   gets a message naming the loaded version. The log lists the version and path of both halves
   and warns when they do not match.
 - **Closing.** Escape and the close box close the window. With `guard_close = True` the page
   is asked first: Escape arrives as a cancelable `<namespace>:escape` event, and an unclaimed
-  Escape or the close box as `<namespace>:close-request`. A page that has not loaded, failed
-  to load, lost its renderer, or has left an earlier request unanswered for two seconds cannot
-  hold the window open.
+  Escape or the close box as a cancelable `<namespace>:close-request`. The page takes a request
+  with `preventDefault()`, or through `onCloseRequest(fn)` in `bridge.js`. When nothing takes
+  it, the window closes, so a page that failed to load, lost its renderer or has a broken
+  script cannot hold the window open. A page that leaves a request unanswered for two seconds
+  is taken as hung, and the user's next try closes the window.
 - **Failures.** A failure raises `WebView2HostError` with a
   message naming the missing files and the folders searched; the tool's `main` shows it
   and exits. An initialization failure or the 20-second watchdog shows a message that

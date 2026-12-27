@@ -79,7 +79,7 @@ window.addEventListener("bimxbert:escape", function (event) {
     seen.push("escape");
     if (seen.length === 1) event.preventDefault();
 });
-window.addEventListener("bimxbert:close-request", function () {
+bimxbert.onCloseRequest(function () {
     seen.push("close");
     bimxbert.call("report", {seen: seen}).then(function () { bimxbert.close(); });
 });
@@ -87,6 +87,13 @@ document.fonts.load("600 20px 'Barlow Condensed'").then(function (fonts) {
     bimxbert.call("ready", {fonts: fonts.length});
 });
 """
+
+# Loads, reports ready, then starts a download, which the host blocks. The page is still
+# there with its work, so it must still be asked.
+DOWNLOAD_JS = PAGE_JS.replace(
+    "bimxbert.call(\"ready\"", "location.href = \"draft.zip\"; bimxbert.call(\"ready\"")
+# The rest of the page's script never ran, so nobody listens for a close request.
+BROKEN_JS = "bimxbert.call(\"ready\", {fonts: 1}); undefinedFunction();"
 
 WEB_HOST_SCRIPT = """\
 import os
@@ -133,25 +140,28 @@ def body():
             html_file = case["html"]
             title = "Web host test"
             guard_close = True
-            navigation_finished = False
 
             @expose
             def ready(self, fonts=None):
                 result.update(ready=True, fonts=fonts)
-                self.exercise_escape()
+                self.finish_loading()
                 return True
 
             def _on_navigation_completed(self, sender, args):
                 super(Tool, self)._on_navigation_completed(sender, args)
-                self.navigation_finished = True
-                self.exercise_escape()
+                self.navigations = getattr(self, "navigations", 0) + 1
+                self.finish_loading()
 
-            def exercise_escape(self):
-                # The font-ready message and NavigationCompleted can arrive in
-                # either order. Only the latter enables the host's Escape guard.
-                if not (self.navigation_finished and result.get("ready")) or "note" in result:
+            def finish_loading(self):
+                # The font-ready message and NavigationCompleted can arrive in either
+                # order. A blocked download completes a second navigation.
+                if getattr(self, "navigations", 0) < case["navigations"] or not result.get("ready") or "note" in result:
                     return
                 result["note"] = str(self.OpeningNote.Visibility)
+                if case["close_box"]:
+                    # Outside this handler, as a click on the close box would be.
+                    self.Dispatcher.BeginInvoke(System.Action(self.Close))
+                    return
                 first, second = Escape(), Escape()
                 self._on_preview_key_down(self, first)
                 self._on_preview_key_down(self, second)
@@ -169,6 +179,10 @@ def body():
             # A control that could not bind would end the process from its finalizer.
             System.GC.Collect()
             System.GC.WaitForPendingFinalizers()
+            # The refusal must not have left a control behind that blocks the next add-in.
+            from System.Reflection import Assembly
+            wpf = Assembly.LoadFrom(os.path.join(case["preload"][0][1], "Microsoft.Web.WebView2.Wpf.dll"))
+            result["next_addin"] = str(wpf.GetName().Version)
             return
         control = window.WebView.GetType().Assembly
         result.update(control=str(control.GetName().Version),
@@ -288,7 +302,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         cls.html = cls.base / "tool" / "tool.html"
         cls.html.parent.mkdir()
         cls.html.write_text(PAGE_HTML, encoding="ascii")
-        cls.html.with_name("tool.js").write_text(PAGE_JS, encoding="ascii")
+        cls.html.with_name("draft.zip").write_bytes(b"PK\x05\x06" + b"\0" * 18)  # an empty archive
         cls.workspace = workspace
 
     def _engine(self, runtime: str) -> Path:
@@ -343,7 +357,10 @@ class IronPythonWebHostTests(unittest.TestCase):
             control = Path(result["control_from"]).resolve()
             self.assertFalse(control.is_relative_to(pyrevit_bin.parent), details)
 
-    def _host_run(self, runtime: str, year: int, *order: str | tuple, refused: bool = False) -> tuple[dict, str, Path]:
+    def _host_run(
+        self, runtime: str, year: int, *order: str | tuple, refused: bool = False,
+        page: str = PAGE_JS, navigations: int = 1, close_box: bool = False,
+    ) -> tuple[dict, str, Path]:
         """Open the tool after the given preloads. A step is "revit", "pyrevit" or "isolated"
         for a whole pair, or (how, whose, file names) for part of one."""
         engine = self._engine(runtime)
@@ -367,11 +384,12 @@ class IronPythonWebHostTests(unittest.TestCase):
                 self.skipTest(f"Revit {whose} not found")
             return how, str(folder), names
 
-        appdata = self.base / self._testMethodName
+        appdata = self.base / "{}-{}".format(self._testMethodName, year)
         appdata.mkdir()
         log = appdata / "bimxbert" / "logs" / "web.log"
+        self.html.with_name("tool.js").write_text(page, encoding="ascii")
         case = {
-            "year": year, "revit": str(revit),
+            "year": year, "revit": str(revit), "navigations": navigations, "close_box": close_box,
             "preload": [step(item) for item in order],
             "lib": str(self.lib), "stub": str(self.stub), "html": str(self.html),
             "appdata": str(appdata), "ipywpf": str(engine / "pyRevitLabs.IronPython.Wpf.dll"),
@@ -386,8 +404,9 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertGreater(result.get("fonts") or 0, 0, details)
         self.assertEqual(result.get("note"), "Collapsed", details)
         self.assertTrue(result.get("control"), details)
-        self.assertEqual(result.get("handled"), [True, True], details)
-        self.assertEqual(result.get("seen"), ["escape", "escape", "close"], details)
+        if not close_box:
+            self.assertEqual(result.get("handled"), [True, True], details)
+            self.assertEqual(result.get("seen"), ["escape", "escape", "close"], details)
         self.assertEqual(result.get("alerts"), [], details)
         self.assertIs(result.get("disposed"), True, details)
         self.assertNotIn("Cannot access a disposed object", details)
@@ -438,6 +457,22 @@ class IronPythonWebHostTests(unittest.TestCase):
     def test_2026_older_core_alone_is_refused_without_ending_the_process(self) -> None:
         result, details, _ = self._host_run(ironpython.NETCORE, 2026, ("from", 2025, self.CORE), refused=True)
         self.assertIn("another add-in has loaded a WebView2 version", result["refused"], details)
+        self.assertIn("WV2 already loaded: Microsoft.Web.WebView2.Core", details)
+        self.assertTrue(result.get("next_addin"), details)
+
+    def test_a_blocked_download_leaves_the_page_in_charge(self) -> None:
+        for runtime, year in ((ironpython.NETFX, 2024), (ironpython.NETCORE, 2026)):
+            with self.subTest(year=year):
+                result, details, _ = self._host_run(runtime, year, page=DOWNLOAD_JS, navigations=2, close_box=True)
+                self.assertIn("Navigation did not finish: ConnectionAborted", details)
+                self.assertEqual(result.get("seen"), ["close"], details)
+
+    def test_a_page_with_a_broken_script_cannot_hold_the_window(self) -> None:
+        for runtime, year in ((ironpython.NETFX, 2024), (ironpython.NETCORE, 2026)):
+            with self.subTest(year=year):
+                result, details, _ = self._host_run(runtime, year, page=BROKEN_JS, close_box=True)
+                self.assertNotIn("seen", result, details)
+                self.assertIn("Nothing in the page took the close request", details)
 
     def _compile_generated_modules(self, runtime: str) -> None:
         self._engine(runtime)

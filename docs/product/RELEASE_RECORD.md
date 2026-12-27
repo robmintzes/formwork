@@ -310,8 +310,9 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   there is no log.
 - **Different on purpose:** the source vendors WebView2 assemblies and takes the first
   loaded control by name. Formwork ships none, considers only Revit's own load context
-  (pyRevit 7.1 keeps a private copy in another), and creates the control in code. A guarded
-  page that has not loaded, or whose renderer has died, cannot hold the window open.
+  (pyRevit 7.1 keeps a private copy in another), proves that the control and its Core bind before creating anything, and
+  creates the control in code. A guarded page has to take a close request; when nothing in it
+  does, the window closes.
 - **Excluded:** the vendored assemblies, the firm feedback form, the success animation
   and its artwork, the chip and resize-grip styles (no kit dialog uses them yet).
 - **Verification:** see `tests/test_web_host_surface.py`, `tests/test_web_host_ironpython.py`
