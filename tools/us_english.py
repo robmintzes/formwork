@@ -28,7 +28,7 @@ US_SPELLING = {
     "organise": "organize", "organised": "organized", "organising": "organizing",
     "normalise": "normalize", "normalised": "normalized", "normalises": "normalizes",
     "normalising": "normalizing", "normalisation": "normalization",
-    "recognise": "recognize", "recognised": "recognized", "recognises": "recognizes",
+    "recognise": "recognize", "recognised": "recognized", "recognises": "recognizes", "unrecognised": "unrecognized",
     "initialise": "initialize", "initialised": "initialized", "initialisation": "initialization",
     "serialise": "serialize", "serialised": "serialized", "serialisation": "serialization",
     "summarise": "summarize", "summarised": "summarized", "summarises": "summarizes",

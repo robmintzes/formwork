@@ -293,6 +293,34 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R11",
+      "title": "Reload",
+      "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Support.panel/utilities1.stack/Reload.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Support.panel/utilities1.stack/Reload.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/reload_pyrevit/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Support.panel/utilities1.stack/Reload.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/reload_pyrevit.py"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Support.panel/utilities1.stack/Reload.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/reload_pyrevit/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

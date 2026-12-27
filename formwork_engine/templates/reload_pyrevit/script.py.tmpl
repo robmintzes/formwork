@@ -1,0 +1,24 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Reload pyRevit into a new session.
+
+Generated, managed file. Adapted from pyRevit's Reload, copyright (c) Ehsan Iran-Nejad and
+the pyRevit contributors. LICENSE.txt and NOTICE.txt beside this file say what that means.
+"""
+from pyrevit import script
+from pyrevit.loader import sessionmgr
+
+__author__ = {{ author_literal }}
+__title__ = "Reload"
+
+logger = script.get_logger()
+results = script.get_results()
+
+logger.info("Reloading pyRevit.")
+new_session = sessionmgr.reload_pyrevit()
+
+try:
+    results.newsession = new_session
+except Exception as error:
+    # The reload replaces the runtime this script is running in, results included.
+    logger.debug("The new session is %s; it could not be recorded: %s", new_session, error)

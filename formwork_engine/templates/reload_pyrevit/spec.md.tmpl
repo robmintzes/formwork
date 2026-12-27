@@ -1,0 +1,16 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+# [TB-{{ tab_id }}-reload] {{ tab_display }} support tools
+
+## [TB-{{ tab_id }}-support] Support Panel
+
+```yaml
+tools:
+  - id: reload-pyrevit
+    display_name: Reload
+    type: PushButton
+    category: utility
+    risk: Low
+    lifecycle_stage: sandbox
+    description: Reload pyRevit so new or changed tools appear in the current Revit session.
+    source_path: {{ button_path }}
+```

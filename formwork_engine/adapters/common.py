@@ -16,6 +16,26 @@ LICENSE_RESOURCE = Path(__file__).resolve().parents[1] / "resources" / "FOUNDATI
 LUCIDE_RESOURCE = Path(__file__).resolve().parents[1] / "resources" / "LUCIDE_LICENSE.txt"
 
 
+def _tool_notices(profile: Profile) -> str:
+    """Generated tools that are not under the foundation's license, one row each."""
+    from formwork_engine.adapters.ported_tools import TOOLS
+
+    rows = [
+        "| {} | {} | {}, copyright (c) {} | [{}]({}) |".format(
+            md(tool.title), tool.origin.license_id, md(tool.origin.work), md(tool.origin.author),
+            tool.origin.url, tool.origin.url)
+        for tool in TOOLS if tool.origin and tool.surface in profile.config.surfaces
+    ]
+    if not rows:
+        return "_Every generated tool is under the foundation's license._"
+    return (
+        "These tools have a license of their own. It covers the tool's own folder, which holds the "
+        "full text (`LICENSE.txt`) and what was changed (`NOTICE.txt`). It does not cover anything "
+        "else in this workspace.\n\n"
+        "| Tool | License | Adapted from | Source |\n| --- | --- | --- | --- |\n" + "\n".join(rows)
+    )
+
+
 def render(profile: Profile) -> RenderResult:
     result = RenderResult()
     config = profile.config
@@ -78,6 +98,7 @@ def render(profile: Profile) -> RenderResult:
                     "foundation_license": license_text,
                     "font_rows": "\n".join(font_rows) if font_rows else "| _No fonts are packaged; outputs use system fonts._ | | | |",
                     "icon_notices": icon_notices,
+                    "tool_notices": _tool_notices(profile),
                     "brand_notices": "\n".join(notice_lines) if notice_lines else "_This profile supplies no brand notices._",
                 },
             ),

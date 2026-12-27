@@ -78,10 +78,13 @@ proves identity is data.
 The adapter interface (section 6) is shared, so each later surface is an addition, not a special case.
 Further surfaces are tracked in the [backlog](BACKLOG.md).
 
-Ported toolbar tools are opt-in surfaces of their own (section 8.6). The first is
-`array-along-path`, in the firm's Elements panel. It requires `pyrevit-sample`, `web-host`
-and `ui-kit`; BIMxBert enables it by default. Placement, rollback and Undo still require
-live Revit verification.
+Ported toolbar tools are opt-in surfaces of their own (section 8.6). BIMxBert turns them all on;
+none has had its live Revit check.
+
+| Surface id | Panel | Requires | License |
+| --- | --- | --- | --- |
+| `array-along-path` | Elements | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
+| `reload-pyrevit` | Support | `pyrevit-sample` | GPL-3.0-only |
 
 ---
 
@@ -890,6 +893,10 @@ file with no page and no Revit in it, so tests can run it directly.
 `python tools/preview_tool.py <tool>` serves a tool's page on `127.0.0.1` with demo data for
 design review.
 
+A tool built on code under another license sets `ToolPort.origin`. Its folder then carries that
+license and a notice, and nothing outside the folder may use its code
+([ADR 0011](../decisions/0011-tools-under-gpl.md)).
+
 ## 9. Notices, attribution, and provenance
 
 - Foundation code is MIT (copyright Rob Mintzes). Every workspace receives a
@@ -899,9 +906,10 @@ design review.
   `profiles/bimxbert/NOTICE-brand.md` says so and is copied into BIMxBert
   workspaces. Adopters replace the profile.
 - Tool `__author__` and bundle `author` use `identity.author`. Original
-  contributor attribution lives in provenance and release records, never in
-  rebranded output, and rebranding cannot remove notices (they are not derived
-  from display identity).
+  contributor attribution lives in provenance and release records, and
+  rebranding cannot remove notices (they are not derived from display identity).
+- A tool under another license is the exception: its original author is named in
+  its tooltip, its guide and its `NOTICE.txt` ([ADR 0011](../decisions/0011-tools-under-gpl.md)).
 - Imported items are recorded in [RELEASE_RECORD.md](RELEASE_RECORD.md) with
   source, hash, changes, license, and verification.
 - Rob-authored Rockwell repository material may be ported under the scoped
