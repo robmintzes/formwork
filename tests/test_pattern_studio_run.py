@@ -353,7 +353,7 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(window.pick_source(), {"cell_source": "bounds", "count": 1, "picked_ids": [5]})
                 self.assertEqual(window.aside, 1)
                 answers[:] = [sys.modules["Autodesk.Revit.Exceptions"].OperationCanceledException()]
-                self.assertEqual(window.pick_source(), {"cancelled": True})  # Escape on the linework is a cancel
+                self.assertEqual(window.pick_source(), {"canceled": True})  # Escape on the linework is a cancel
                 self.assertEqual(window.picked, [5])                         # and keeps what was picked before
 
 

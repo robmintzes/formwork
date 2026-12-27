@@ -85,7 +85,7 @@ class PatternStudioWindow(WebToolWindow):
         """Pick linework in Revit and, if the view's own planes don't bound one repeat, four planes.
 
         ``step="planes"`` picks only the planes, for the linework picked last. Returns the
-        source for the review card, or {"cancelled": True}, with a message when there is a
+        source for the review card, or {"canceled": True}, with a message when there is a
         reason to give.
         """
         planes_only = step == "planes"
@@ -93,14 +93,14 @@ class PatternStudioWindow(WebToolWindow):
         if planes_only:
             elements = [e for e in (self.doc.GetElement(eid(key)) for key in self.picked) if e is not None]
             if not elements:
-                return {"cancelled": True, "message": PICK_GONE}
+                return {"canceled": True, "message": PICK_GONE}
         with self.step_aside():
             with SelectionGuide(TITLE, steps=1 if planes_only else 2, uidoc=self.uidoc) as guide:
                 if not planes_only:
                     guide.step(1, "Select the linework for one repeat", multi=True)
                     elements = self._pick(DB.CurveElement, "Select the linework for one repeat; Finish to continue")
                     if not elements:
-                        return {"cancelled": True}
+                        return {"canceled": True}
                     self.picked = linework_ids(elements)
                 view = self.uidoc.ActiveView
                 source = None if planes_only else reader._read_source(self.doc, view, elements)
@@ -110,7 +110,7 @@ class PatternStudioWindow(WebToolWindow):
                     planes = self._pick(DB.ReferencePlane, "Select four reference planes; Escape uses the linework's bounds")
                     source = reader._read_source(self.doc, view, elements + planes)
         if source is None:
-            return {"cancelled": True, "message": PICK_UNUSABLE}
+            return {"canceled": True, "message": PICK_UNUSABLE}
         # The page sends these back only if it takes the source, so its lines can be replaced.
         source["picked_ids"] = list(self.picked)
         return source
