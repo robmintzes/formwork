@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+# [TB-{{ tab_id }}-filters] {{ tab_display }} graphics tools
+
+## [TB-{{ tab_id }}-graphics] Graphics Panel
+
+```yaml
+tools:
+  - id: copy-filters
+    display_name: Copy Filters
+    type: PushButton
+    category: graphics
+    risk: High
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Copy view filters, with their look, onto view templates, or onto a copy of a template that takes some of its views. One undoable step per template.
+    source_path: {{ button_path }}
+```

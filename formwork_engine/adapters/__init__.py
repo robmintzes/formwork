@@ -28,6 +28,7 @@ def _registry() -> dict[str, Adapter]:
     from formwork_engine.adapters import (
         common,
         array_along_path,
+        copy_filters,
         governance,
         html_guide,
         mcp_bridge,
@@ -52,6 +53,7 @@ def _registry() -> dict[str, Adapter]:
         "ui-kit": ui_kit.render,
         "web-host": web_host.render,
         "array-along-path": array_along_path.render,
+        "copy-filters": copy_filters.render,
         "pattern-studio": pattern_studio.render,
         "reload-pyrevit": reload_pyrevit.render,
         "revit-addin": revit_addin.render,

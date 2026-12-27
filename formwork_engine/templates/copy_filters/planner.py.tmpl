@@ -1,0 +1,647 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Copy Filters: the plan. Pure Python: what a run would do, in words and as operations.
+
+From an inventory snapshot, the source, the chosen items, the tree's selection and the section's
+per-template answer, build an ordered list of operations:
+
+    change  one template gets the items (every view that uses it shows them)
+    new     a copy of a template gets the items, and only the chosen views move to the copy; when asked, it also
+            names a new view type per view family type the moving views use, to start new views on the copy
+    skip    a template that cannot be changed, with its reason in words
+
+plus copy names, preview text, counts, a status line, the primary button label and a fingerprint of the
+canonical operations. No Autodesk.Revit imports belong here.
+
+It never names the thing being copied: the section (section.py) passes in a noun ({"one": ..., "many": ...})
+and its own plan_template(template, item_ids) function, which answers {"adds": [ids], "already": [ids]} for
+one template.
+
+Runs on CPython 3 (tests) and IronPython 2.7.12 (inside Revit): ASCII source, unicode text, no f-strings,
+no str.casefold.
+"""
+
+import hashlib
+import json
+
+try:
+    _TEXT = unicode  # IronPython 2.7 (and CPython 2)
+except NameError:
+    _TEXT = str      # CPython 3
+
+# Characters Revit refuses in a name (plus control characters, checked in _has_prohibited).
+PROHIBITED_NAME_CHARS = u"\\:{}[]|;<>?`~"
+
+MIDDLE_DOT = u"\u00b7"
+
+# A card names up to this many of the moving views; the rest are counted ("L01, ..., L05 and 2 more move to it.").
+MAX_NAMED_VIEWS = 5
+
+_PROHIBITED_MESSAGE = u"Names can't contain " + u" ".join(PROHIBITED_NAME_CHARS)
+
+
+# --- small helpers ----------------------------------------------------------------------------------------
+
+
+def _text(value):
+    if value is None:
+        return u""
+    if isinstance(value, _TEXT):
+        return value
+    return _TEXT(value)
+
+
+def _clean(value):
+    return _text(value).strip()
+
+
+def _fold(value):
+    # str.casefold is not available in IronPython 2.7; lower() is what Revit's own comparison amounts to.
+    return _clean(value).lower()
+
+
+def _int_or_none(value):
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _plural(count, one, many):
+    return u"{0} {1}".format(count, one if count == 1 else many)
+
+
+def views_and_dependents(view_count, dependent_count):
+    """The views counted with their dependent views named apart: "12 views", "12 views and 2 dependent
+    views", "1 view and 1 dependent view". The tree counts views without their dependents ("All 12"), so every
+    sentence that counts views names the dependents too, and the two never disagree silently."""
+    words = _plural(view_count, u"view", u"views")
+    if dependent_count:
+        words += u" and " + _plural(dependent_count, u"dependent view", u"dependent views")
+    return words
+
+
+def _join_list(parts):
+    """A, B and C (no serial comma)."""
+    parts = list(parts)
+    if not parts:
+        return u""
+    if len(parts) == 1:
+        return parts[0]
+    return u", ".join(parts[:-1]) + u" and " + parts[-1]
+
+
+def _sentence_case(text):
+    return text[:1].upper() + text[1:]
+
+
+# --- copy names -------------------------------------------------------------------------------------------
+
+
+def unique_name(base, taken_names):
+    """base, made unique against taken_names (case-insensitive): on a collision it takes " (2)", " (3)" and so on."""
+    base = _clean(base)
+    taken = set(_fold(name) for name in (taken_names or []))
+    if _fold(base) not in taken:
+        return base
+    counter = 2
+    while True:
+        candidate = u"{0} ({1})".format(base, counter)
+        if _fold(candidate) not in taken:
+            return candidate
+        counter += 1
+
+
+def default_copy_name(template_name, item_names, taken_names):
+    """The name for a copy made for these items, made unique against taken_names (case-insensitive).
+
+    "<template> - <item>" for one item, "<template> - <first item> +<k>" for several. On a collision the
+    name takes " (2)", " (3)" and so on.
+    """
+    names = [_clean(name) for name in (item_names or [])]
+    base = _clean(template_name)
+    if len(names) == 1:
+        base = u"{0} - {1}".format(base, names[0])
+    elif len(names) > 1:
+        base = u"{0} - {1} +{2}".format(base, names[0], len(names) - 1)
+    return unique_name(base, taken_names)
+
+
+def view_types_for_copy(moving_views, copy_name, taken_names):
+    """The view types to make with a copy: one per distinct view family type among the moving views.
+
+    Each entry is {"source_type_id", "source_type_name", "new_type_name"}, in source type name order. One source type
+    takes the copy's own name; several take "<copy> - <source type>". Each name is made unique against taken_names
+    (case-insensitive, unique_name's " (2)" rule), and is appended to taken_names so the next one avoids it too. A view
+    with no type is passed over.
+    """
+    sources = {}
+    for view in moving_views or []:
+        type_id = _int_or_none(view.get("type_id"))
+        if type_id is not None and type_id not in sources:
+            sources[type_id] = _clean(view.get("type_name"))
+    ordered = sorted(sources.items(), key=lambda pair: (_fold(pair[1]), pair[0]))
+    entries = []
+    for type_id, type_name in ordered:
+        if len(ordered) == 1:
+            base = copy_name
+        else:
+            base = u"{0} - {1}".format(_clean(copy_name), type_name)
+        new_type_name = unique_name(base, taken_names)
+        taken_names.append(new_type_name)
+        entries.append({"source_type_id": type_id, "source_type_name": type_name, "new_type_name": new_type_name})
+    return entries
+
+
+def _has_prohibited(name):
+    for ch in name:
+        code = ord(ch)
+        if ch in PROHIBITED_NAME_CHARS or code < 32 or 127 <= code <= 159:
+            return True
+    return False
+
+
+def validate_copy_names(names_by_tid, template_names):
+    """Return {tid: error or None} for the final copy names.
+
+    A name must be non-blank after trimming, free of prohibited and control characters, absent from
+    template_names (case-insensitive), and not shared by two copies (both copies get the error).
+    """
+    names_by_tid = names_by_tid or {}
+    existing = set(_fold(name) for name in (template_names or []))
+    cleaned = dict((key, _clean(value)) for key, value in names_by_tid.items())
+    seen = {}
+    for name in cleaned.values():
+        if name:
+            seen[_fold(name)] = seen.get(_fold(name), 0) + 1
+    errors = {}
+    for key in names_by_tid:
+        name = cleaned[key]
+        if not name:
+            errors[key] = u"Give the copy a name."
+        elif _has_prohibited(name):
+            errors[key] = _PROHIBITED_MESSAGE
+        elif _fold(name) in existing:
+            errors[key] = u"A view template named '{0}' already exists.".format(name)
+        elif seen[_fold(name)] > 1:
+            errors[key] = u"Two copies can't share the name '{0}'.".format(name)
+        else:
+            errors[key] = None
+    return errors
+
+
+# --- selection --------------------------------------------------------------------------------------------
+
+
+def normalize_selection(selection, inventory, source_id):
+    """Clean the tree's selection against the inventory. Returns (selection, notes).
+
+    - keys become template-ID strings; the source's own template, unknown templates and entries with an
+      unknown scope are dropped;
+    - "some" view IDs are reduced to views the template really has, de-duplicated, in the template's own
+      view order;
+    - ticking every view of a template flips "some" to "all" (a copy that takes every view would be a
+      template change in disguise), and notes[tid] = {"flipped": sentence} says so;
+    - a "some" entry keeps view_type, True only when the page sent exactly true ("also create a view type").
+
+    An "only some" entry with no views is kept as is; build_plan leaves it out of the plan.
+    """
+    selection = selection or {}
+    templates = {}
+    for template in (inventory or {}).get("templates") or []:
+        templates[_int_or_none(template.get("id"))] = template
+    source_id = _int_or_none(source_id)
+    cleaned = {}
+    notes = {}
+    for key in selection:
+        tid = _int_or_none(key)
+        if tid is None or tid == source_id or tid not in templates:
+            continue
+        choice = selection[key] or {}
+        scope = choice.get("scope")
+        key = _text(tid)
+        if scope == "all":
+            cleaned[key] = {"scope": "all"}
+        elif scope == "some":
+            wanted = set()
+            for value in choice.get("view_ids") or []:
+                view_id = _int_or_none(value)
+                if view_id is not None:
+                    wanted.add(view_id)
+            views = templates[tid].get("views") or []
+            picked = [view["id"] for view in views if view["id"] in wanted]
+            if views and len(picked) == len(views):
+                cleaned[key] = {"scope": "all"}
+                if len(views) == 1:
+                    sentence = u"That's the only view, so the template itself will change."
+                else:
+                    sentence = u"That's all {0} views, so the template itself will change.".format(len(views))
+                notes[key] = {"flipped": sentence}
+            else:
+                new_name = choice.get("new_name")
+                cleaned[key] = {
+                    "scope": "some",
+                    "view_ids": picked,
+                    "new_name": None if new_name is None else _text(new_name),
+                    "view_type": choice.get("view_type") is True,
+                }
+    return cleaned, notes
+
+
+# --- preview text -----------------------------------------------------------------------------------------
+
+
+def _already_note(template_name, names):
+    if len(names) == 1:
+        return u"{0} already has {1}; the copy sets its look to match the source.".format(template_name, names[0])
+    return u"{0} already has {1}; the copy sets their looks to match the source.".format(
+        template_name, _join_list(names)
+    )
+
+
+def _change_text(template_name, view_count, dependent_count, adds, already, item_count):
+    """view_count counts the template's views without their dependents; dependent_count is how many they have."""
+    sentences = []
+    if adds:
+        sentences.append(u"Adds {0}.".format(_join_list(adds)))
+    if len(already) == 1:
+        sentences.append(u"{0} is already there; its look is set to match the source.".format(already[0]))
+    elif already:
+        sentences.append(u"{0} are already there; their looks are set to match the source.".format(
+            _join_list(already)
+        ))
+    them = u"it" if item_count == 1 else u"them"
+    lines = []
+    if view_count == 0:
+        if sentences:
+            lines.append(u" ".join(sentences))
+        lines.append(u"No views use this template yet.")
+    else:
+        # "Its 1 view shows it." alone; "Its 1 view and 1 dependent view show it." is two things.
+        verb = u"shows" if view_count == 1 and not dependent_count else u"show"
+        sentences.append(u"Its {0} {1} {2}.".format(views_and_dependents(view_count, dependent_count), verb, them))
+        lines.append(u" ".join(sentences))
+    return {"title": template_name, "lines": lines}
+
+
+def view_type_sentence(entry, done=False):
+    """One view type, in words: "Also creates view type <new> from <source>, so new views of that type start with this
+    template." ("Also created" once it is done). It is read under the copy's own name (a card's title, or the line or
+    message that names the copy), so it says "this template" and never repeats the copy's name."""
+    verb = u"Also created" if done else u"Also creates"
+    source = _clean(entry.get("source_type_name"))
+    made = _clean(entry.get("new_type_name"))
+    if source:
+        made = u"{0} from {1}".format(made, source)
+    return u"{0} view type {1}, so new views of that type start with this template.".format(verb, made)
+
+
+def _new_text(template_name, new_name, view_names, dependent_count, remaining_views, remaining_dependents, adds,
+              already_note, view_types=()):
+    if adds:
+        first = u"A copy of {0} with {1} added.".format(template_name, _join_list(adds))
+    else:
+        first = u"A copy of {0}.".format(template_name)
+    # The moving views by name, up to MAX_NAMED_VIEWS, then the rest counted, then their dependent views, which move
+    # with them: "L02, L03 and 1 dependent view move to it."
+    parts = list(view_names[:MAX_NAMED_VIEWS])
+    if len(view_names) > MAX_NAMED_VIEWS:
+        parts.append(u"{0} more".format(len(view_names) - MAX_NAMED_VIEWS))
+    if dependent_count:
+        parts.append(_plural(dependent_count, u"dependent view", u"dependent views"))
+    moving = u"{0} {1} to it.".format(_join_list(parts), u"moves" if len(parts) == 1 else u"move")
+    lines = [
+        u"{0} {1}".format(first, moving),
+        # "The original and ..." is two things, so "are" whatever the count. The views left behind are counted as the
+        # tree counts them ("The other 9 stay"), and their dependent views are named apart.
+        u"The original and its other {0} are not changed.".format(
+            views_and_dependents(remaining_views, remaining_dependents)),
+    ]
+    for entry in view_types:
+        lines.append(view_type_sentence(entry))
+    if already_note:
+        lines.append(already_note)
+    return {"title": new_name, "lines": lines}
+
+
+def _skip_text(template_name, reason):
+    return {"title": template_name, "lines": [_sentence_case(reason) + u"."]}
+
+
+# --- fingerprint -------------------------------------------------------------------------------------------
+
+# Lists of item IDs that carry no "_ids" suffix; sorted so their order cannot move the fingerprint.
+_ID_LIST_KEYS = ("adds", "already")
+
+
+def _canonical_operation(item):
+    """Copy operation data into JSON-safe primitives with stable list order.
+
+    "text" is left out: it is wording derived from the other fields, and a rewording must not make an
+    earlier preview look stale.
+    """
+    out = {}
+    for key in sorted(item.keys()):
+        if key == "text":
+            continue
+        value = item[key]
+        if isinstance(value, (list, tuple)):
+            if key.endswith("_ids") or key in _ID_LIST_KEYS:
+                out[key] = sorted(int(x) for x in value)
+            else:
+                out[key] = list(value)
+        elif key.endswith("_id") and value is not None:
+            out[key] = int(value)
+        else:
+            out[key] = value
+    return out
+
+
+def fingerprint_payload(source_id, item_ids, operations):
+    return {
+        "source_id": None if source_id is None else int(source_id),
+        "item_ids": sorted(int(value) for value in (item_ids or [])),
+        "operations": sorted(
+            [_canonical_operation(item) for item in operations or []],
+            key=lambda item: (int(item.get("template_id") or 0), item.get("kind", "")),
+        ),
+    }
+
+
+_BACKSLASH = chr(92)
+_STRING_TYPES = (str, _TEXT)
+
+
+def _utf16_escapes(code):
+    """Backslash-u escapes for one code point, as UTF-16 units (what a .NET string holds)."""
+    if code > 0xFFFF:
+        code -= 0x10000
+        units = (0xD800 + (code >> 10), 0xDC00 + (code & 0x3FF))
+    else:
+        units = (code,)
+    return u"".join(_BACKSLASH + u"u%04x" % unit for unit in units)
+
+
+def _ascii_text(value):
+    """The string with backslashes doubled and every character above 0x7e written as backslash-u escapes.
+
+    IronPython 2.7's json raises on any string holding a character above 0x7f (Revit names often do), so the
+    fingerprint hands json pure ASCII. Doubling the backslashes keeps the mapping one-to-one, and walking
+    with ord() involves no codec, so it cannot raise. Identical text gives identical output on every engine.
+    """
+    out = []
+    for ch in value:
+        code = ord(ch)
+        if ch == _BACKSLASH:
+            out.append(_BACKSLASH + _BACKSLASH)
+        elif code > 126:
+            out.append(_utf16_escapes(code))
+        else:
+            out.append(ch)
+    return u"".join(out)
+
+
+def _ascii_safe(value):
+    if isinstance(value, _STRING_TYPES):
+        return _ascii_text(value)
+    if isinstance(value, dict):
+        return dict((_ascii_safe(key), _ascii_safe(item)) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return [_ascii_safe(item) for item in value]
+    return value
+
+
+def fingerprint_plan(payload):
+    text = json.dumps(
+        _ascii_safe(payload),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    if not isinstance(text, bytes):
+        text = text.encode("utf-8")
+    return hashlib.sha256(text).hexdigest()
+
+
+def fingerprint(source_id, item_ids, operations):
+    """sha256 hex over the canonical operations, the source and the chosen items."""
+    return fingerprint_plan(fingerprint_payload(source_id, item_ids, operations))
+
+
+# --- the plan ---------------------------------------------------------------------------------------------
+
+
+def primary_label(counts, noun):
+    """The primary button's label: "Copy 2 items . 3 templates (1 new) . 41 views" (the dot is U+00B7).
+
+    A bare "Copy" when nothing would change.
+    """
+    templates = counts.get("templates", 0)
+    if not templates:
+        return u"Copy"
+    parts = [
+        u"Copy " + _plural(counts.get("items", 0), noun["one"], noun["many"]),
+        _plural(templates, u"template", u"templates"),
+        _plural(counts.get("views", 0), u"view", u"views"),
+    ]
+    if counts.get("new", 0):
+        parts[1] += u" ({0} new)".format(counts["new"])
+    return (u" " + MIDDLE_DOT + u" ").join(parts)
+
+
+def _normalize_items(items):
+    out = []
+    seen = set()
+    for item in items or []:
+        item_id = _int_or_none(item.get("id"))
+        if item_id is None or item_id in seen:
+            continue
+        seen.add(item_id)
+        out.append({"id": item_id, "name": _clean(item.get("name"))})
+    return out
+
+
+def _in_item_order(item_ids, returned):
+    wanted = set(_int_or_none(value) for value in returned or [])
+    return [item_id for item_id in item_ids if item_id in wanted]
+
+
+def _dependents(view):
+    """How many dependent views the inventory counted on this view (they move with it, and they show what it shows)."""
+    count = _int_or_none(view.get("dependents"))
+    return count if count and count > 0 else 0
+
+
+def build_plan(inventory, source, items, selection, plan_template, noun):
+    """Build the plan for one selection.
+
+    source is {"id", "name", "kind"} or None; items is [{"id", "name"}] in the source's own order;
+    plan_template(template, item_ids) -> {"adds": [ids], "already": [ids]} is the section's answer for one
+    template; noun is {"one": ..., "many": ...}.
+    """
+    inventory = inventory or {}
+    item_list = _normalize_items(items)
+    item_ids = [item["id"] for item in item_list]
+    item_names = dict((item["id"], item["name"]) for item in item_list)
+    source_id = None if not source else _int_or_none(source.get("id"))
+    templates = {}
+    for template in inventory.get("templates") or []:
+        templates[_int_or_none(template.get("id"))] = template
+    template_names = [_clean(name) for name in (inventory.get("template_names") or [])]
+
+    chosen, _flip_notes = normalize_selection(selection, inventory, source_id)
+    entries = []
+    for key in chosen:
+        template = templates[int(key)]
+        entries.append((_fold(template.get("name")), int(key), key, template))
+    entries.sort(key=lambda entry: (entry[0], entry[1]))
+    # The preview starts at the first complete selection: with no source or no item there is nothing to
+    # copy yet, so a ticked template gets no card, and the primary keeps its bare verb.
+    if not source or not item_ids:
+        entries = []
+
+    operations = []
+    for _folded, tid, key, template in entries:
+        choice = chosen[key]
+        name = _clean(template.get("name"))
+        state = template.get("state")
+        if choice["scope"] == "some" and not choice["view_ids"]:
+            continue    # "only some" with nothing ticked contributes nothing
+        if state == "uncontrolled":
+            reason = u"doesn't control {0}; its views keep their own".format(noun["many"])
+            operations.append({"kind": "skip", "template_id": tid, "template_name": name, "reason": reason})
+            continue
+        if state == "busy":
+            reason = u"being edited by {0}".format(_clean(template.get("owner")) or u"someone else")
+            operations.append({"kind": "skip", "template_id": tid, "template_name": name, "reason": reason})
+            continue
+        answer = plan_template(template, list(item_ids)) or {}
+        adds = _in_item_order(item_ids, answer.get("adds"))
+        already = _in_item_order(item_ids, answer.get("already"))
+        views = template.get("views") or []
+        # Every count of views includes the dependent views, which follow their primary.
+        total = len(views) + sum(_dependents(view) for view in views)
+        if choice["scope"] == "all":
+            operations.append({
+                "kind": "change", "template_id": tid, "template_name": name, "view_count": total,
+                "adds": adds, "already": already,
+            })
+        else:
+            picked = set(choice["view_ids"])
+            moving = [view for view in views if view["id"] in picked]
+            moving_dependents = sum(_dependents(view) for view in moving)
+            operations.append({
+                "kind": "new", "template_id": tid, "template_name": name, "new_name": None,
+                "view_ids": [view["id"] for view in moving],
+                "view_names": [_clean(view.get("name")) for view in moving],
+                "dependent_count": moving_dependents,
+                "remaining_count": total - len(moving) - moving_dependents,
+                "adds": adds, "already": already,
+                "view_types": [],       # filled once the copy's name is final, when the entry asks for a view type
+            })
+
+    # Copy names. Names the user typed are reserved first, so a default never collides with one of them;
+    # defaults are then assigned in template-name order, each avoiding every name taken so far.
+    taken = list(template_names)
+    for op in operations:
+        if op["kind"] == "new":
+            typed = chosen[_text(op["template_id"])]["new_name"]
+            if typed is not None:
+                taken.append(typed)
+    names = {}
+    final_names = {}
+    for op in operations:
+        if op["kind"] != "new":
+            continue
+        key = _text(op["template_id"])
+        typed = chosen[key]["new_name"]
+        if typed is None:
+            op["new_name"] = default_copy_name(
+                op["template_name"], [item_names[item_id] for item_id in item_ids], taken
+            )
+            taken.append(op["new_name"])
+            names[key] = {"value": op["new_name"], "error": None, "default": True}
+        else:
+            op["new_name"] = _clean(typed)
+            names[key] = {"value": typed, "error": None, "default": False}
+        final_names[key] = op["new_name"]
+    errors = validate_copy_names(final_names, template_names)
+    for key in names:
+        names[key]["error"] = errors[key]
+
+    # View types, named from the final copy names, in template-name order, each avoiding every view type
+    # name in the project and the new ones before it.
+    type_names = [_clean(name) for name in (inventory.get("view_type_names") or [])]
+    for op in operations:
+        if op["kind"] != "new" or not chosen[_text(op["template_id"])].get("view_type"):
+            continue
+        picked = set(op["view_ids"])
+        moving = [view for view in templates[op["template_id"]].get("views") or [] if view["id"] in picked]
+        op["view_types"] = view_types_for_copy(moving, op["new_name"], type_names)
+
+    # Preview text and notes.
+    notes = {}
+    for op in operations:
+        if op["kind"] == "skip":
+            op["text"] = _skip_text(op["template_name"], op["reason"])
+            continue
+        add_names = [item_names[item_id] for item_id in op["adds"]]
+        already_names = [item_names[item_id] for item_id in op["already"]]
+        # The counts in the operation include dependent views; the sentences name them apart.
+        views = templates[op["template_id"]].get("views") or []
+        dependents = sum(_dependents(view) for view in views)
+        if op["kind"] == "change":
+            op["text"] = _change_text(op["template_name"], len(views), dependents, add_names, already_names,
+                                      len(item_ids))
+        else:
+            note = _already_note(op["template_name"], already_names) if already_names else None
+            if note:
+                notes[_text(op["template_id"])] = {"already": note}
+            op["text"] = _new_text(
+                op["template_name"], op["new_name"], op["view_names"], op["dependent_count"],
+                len(views) - len(op["view_ids"]), dependents - op["dependent_count"], add_names, note,
+                op["view_types"]
+            )
+
+    changes = [op for op in operations if op["kind"] == "change"]
+    copies = [op for op in operations if op["kind"] == "new"]
+    counts = {
+        "items": len(item_ids),
+        "templates": len(changes) + len(copies),
+        "new": len(copies),
+        "views": (sum(op["view_count"] for op in changes)
+                  + sum(len(op["view_ids"]) + op["dependent_count"] for op in copies)),
+        "skipped": len([op for op in operations if op["kind"] == "skip"]),
+    }
+    name_problem = any(names[key]["error"] for key in names)
+    ready = bool(source) and bool(item_ids) and counts["templates"] > 0 and not name_problem
+
+    rest = u""
+    if not source:
+        lead = u"Pick a source to start."
+    elif not item_ids:
+        lead = u"Pick at least one {0}.".format(noun["one"])
+    elif not counts["templates"]:
+        lead = u"Pick at least one view template."
+    elif name_problem:
+        lead = u"Fix the name for the copy."
+    else:
+        lead = u"{0}, {1}, {2}.".format(
+            _plural(counts["items"], noun["one"], noun["many"]),
+            _plural(counts["templates"], u"template", u"templates"),
+            _plural(counts["views"], u"view", u"views"),
+        )
+        rest = u"Each template is its own Undo step in Revit."
+
+    return {
+        "operations": operations,
+        "counts": counts,
+        "names": names,
+        "notes": notes,
+        "ready": ready,
+        "status": {"lead": lead, "rest": rest},
+        "primary_label": primary_label(counts, noun),
+        "fingerprint": fingerprint(source_id, item_ids, operations),
+    }

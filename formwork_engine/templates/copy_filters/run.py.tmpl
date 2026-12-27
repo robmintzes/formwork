@@ -1,0 +1,248 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Copy Filters: what a run is planned from and how it is reported, the pure part.
+
+script.py drives the run inside Revit; everything here is plain data in and plain data out:
+
+    overlay_ownership(fresh, previewed)     the inventory execute plans from: fresh, except who has each template
+    run_result(operations, records, ...)    the Run result: items, log lines, the honest status and its summary
+    refusal(summary, line)                  the Run result of an execute that refused to start
+
+Nothing here imports Autodesk. Runs on CPython 3 (tests) and IronPython 2.7.12 (inside Revit): ASCII source, unicode
+text, no f-strings.
+"""
+
+try:
+    _TEXT = unicode  # IronPython 2.7
+except NameError:
+    _TEXT = str      # CPython 3
+
+# Run statuses (bridge-v2 shape) and Run result item statuses.
+SUCCESS = u"success"
+PARTIAL = u"partial"
+ADVISORY = u"advisory"
+FAILED = u"failed"
+CANCELED = u"canceled"
+SKIPPED = u"skipped"
+
+# Template states, as the inventory reports them (STATE_OK, STATE_BUSY, STATE_UNCONTROLLED there).
+STATE_OK = u"ok"
+STATE_BUSY = u"busy"
+STATE_UNCONTROLLED = u"uncontrolled"
+
+# The first log line of a run that could not yield between operations (no dispatcher in this host).
+INLINE_NOTE = u"Note: Stop is unavailable in this window, so the copy ran to the end before it could stop."
+
+
+# --- small helpers -------------------------------------------------------------------------------------------------
+
+
+def _text(value):
+    if value is None:
+        return u""
+    if isinstance(value, _TEXT):
+        return value
+    return _TEXT(value)
+
+
+def _clean(value):
+    return _text(value).strip()
+
+
+def _plural(count, one, many):
+    return u"{0} {1}".format(count, one if count == 1 else many)
+
+
+def _templates(count):
+    return _plural(count, u"template", u"templates")
+
+
+def _moved(op):
+    """What a copy moved, in words: "3 views", or "3 views and 1 dependent view" when the moved views have dependent
+    views (planner.views_and_dependents words it the same way)."""
+    words = _plural(len(op.get("view_ids") or []), u"view", u"views")
+    dependents = op.get("dependent_count") or 0
+    if dependents:
+        words += u" and " + _plural(dependents, u"dependent view", u"dependent views")
+    return words
+
+
+def _view_type_done(entry):
+    """A view type the copy made: "Also created view type X from Y, so new views of that type start with this
+    template." It follows the Created line that names the copy, so it never repeats the copy's name."""
+    made = _clean(entry.get("new_type_name"))
+    source = _clean(entry.get("source_type_name"))
+    if source:
+        made = u"{0} from {1}".format(made, source)
+    return u"Also created view type {0}, so new views of that type start with this template.".format(made)
+
+
+def sentence(text):
+    """The text with a capital first letter and a closing period ("being edited by J. Smith" ->
+    "Being edited by J. Smith.")."""
+    text = _clean(text)
+    return text[:1].upper() + text[1:] + u"."
+
+
+# --- the plan execute runs -----------------------------------------------------------------------------------------
+
+
+def overlay_ownership(fresh, previewed):
+    """The inventory execute plans from: the fresh read, with each template's ownership as the last preview saw it.
+
+    Ownership can change between the preview and the run, and that must fail only the template concerned,
+    by name. The planner turns a busy template into a skip, and a skip changes the fingerprint, so planning from the
+    fresh read alone would refuse the whole run as stale. So for a template both reads hold and both read as
+    controlling the parameter, state and owner come from the preview:
+
+    - a template that was free at the preview and is taken now stays an operation; the runner's own ownership check,
+      made just before it writes, fails that one operation by name;
+    - a template that was busy at the preview stays a skip, which is what the person saw.
+
+    Everything else is fresh, "uncontrolled" included: an Include box turned off (or on) since the preview, a moved
+    view or a renamed template changes the plan, and execute refuses it as stale. Neither argument is changed.
+    """
+    before = {}
+    for record in (previewed or {}).get("templates") or []:
+        before[record["id"]] = record
+    templates = []
+    for record in (fresh or {}).get("templates") or []:
+        record = dict(record)
+        seen = before.get(record["id"])
+        if (seen is not None and record.get("state") != STATE_UNCONTROLLED
+                and seen.get("state") != STATE_UNCONTROLLED):
+            record["state"] = seen.get("state")
+            record["owner"] = seen.get("owner")
+        templates.append(record)
+    out = dict(fresh or {})
+    out["templates"] = templates
+    return out
+
+
+# --- the Run result ------------------------------------------------------------------------------------------------
+
+
+def _empty_counts():
+    return {"success": 0, "failed": 0, "skipped": 0, "not_run": 0}
+
+
+def refusal(summary, line):
+    """The Run result of an execute that refused to start: nothing was written."""
+    return {"status": FAILED, "summary": summary, "counts": _empty_counts(), "log": [line], "items": []}
+
+
+def status_of(counts, canceled):
+    """The honest rollup.
+
+    canceled    a Stop landed between operations (whatever ran before it stays changed)
+    success     every planned template changed: nothing failed, was skipped, or was left unrun
+    partial     some templates changed, alongside a failure, a skip or an unrun one
+    failed      nothing changed and something failed (or the run stopped unexpectedly)
+    advisory    nothing changed and nothing failed: every chosen template was skipped
+    """
+    if canceled:
+        return CANCELED
+    if counts["success"] and not (counts["failed"] or counts["skipped"] or counts["not_run"]):
+        return SUCCESS
+    if counts["success"]:
+        return PARTIAL
+    if counts["failed"] or counts["not_run"]:
+        return FAILED
+    return ADVISORY
+
+
+def summary_of(status, counts, item_count, new_count, planned, noun):
+    """One sentence (or two) for the footer status line, with the run's numbers."""
+    succeeded, failed = counts["success"], counts["failed"]
+    items = _plural(item_count, noun["one"], noun["many"])
+    if status == ADVISORY:
+        return u"Nothing changed; {0} skipped.".format(_templates(counts["skipped"]))
+    if status == CANCELED:
+        text = u"Stopped after {0} of {1} templates; {2} changed".format(succeeded + failed, planned, succeeded)
+        if failed:
+            text += u", {0} failed".format(failed)
+        text += u"."
+    elif status == FAILED:
+        text = u"Nothing changed; {0} failed.".format(_templates(failed)) if failed else u"Nothing changed."
+    elif failed:
+        text = u"Copied {0} to {1} of {2} templates; {3} failed.".format(items, succeeded, succeeded + failed, failed)
+    else:
+        text = u"Copied {0} to {1}".format(items, _templates(succeeded))
+        if new_count:
+            text += u" ({0} new)".format(new_count)
+        text += u"."
+    if counts["skipped"]:
+        text += u" {0} skipped.".format(_templates(counts["skipped"]))
+    if counts["not_run"] and status != CANCELED:
+        text += u" {0} not run.".format(_templates(counts["not_run"]))
+    return text
+
+
+def failed_line(name, message):
+    """A failed operation's log line. The runner's message usually leads with the template's name ("X was not
+    changed: ..."), so the name is written once; a message about something else keeps the name in front
+    ("Failed: X: L02 no longer uses X.")."""
+    name, message = _clean(name), _clean(message)
+    if name and message.startswith(name + u" "):
+        return u"Failed: {0}".format(message)
+    return u"Failed: {0}: {1}".format(name, message)
+
+
+def run_result(operations, records, item_count, noun, canceled=False, error=None, notes=None):
+    """The Run result for one execute, in the plan's operation order.
+
+    operations is the plan's full list, skips included. records holds one item per operation that ran, in the order
+    the non-skip operations ran: {"template_id", "kind", "status": "success" | "failed", "message"}. item_count is how
+    many items were copied; noun is the section's {"one", "many"}. canceled says a Stop landed; error is the text
+    of an unexpected stop. notes are lines that lead the log.
+
+    Skips become items with status "skipped" and their reason as a sentence. Operations that never ran (after a Stop
+    or an unexpected stop) get a "Not run" log line and no item.
+    """
+    records = list(records or [])
+    counts = _empty_counts()
+    items = []
+    lines = list(notes or [])
+    new_count = 0
+    planned = 0
+    position = 0
+    for op in operations or []:
+        name = _clean(op.get("template_name"))
+        if op.get("kind") == "skip":
+            counts["skipped"] += 1
+            items.append({"template_id": int(op["template_id"]), "kind": u"skip", "status": SKIPPED,
+                          "message": sentence(op.get("reason"))})
+            lines.append(u"Skipped: {0}: {1}".format(name, _clean(op.get("reason"))))
+            continue
+        planned += 1
+        if position >= len(records):
+            counts["not_run"] += 1
+            lines.append(u"Not run: {0}".format(name))
+            continue
+        item = records[position]
+        position += 1
+        items.append(item)
+        if item["status"] == SUCCESS:
+            counts["success"] += 1
+            if op.get("kind") == "new":
+                new_count += 1
+                lines.append(u"Created: {0} ({1} moved)".format(_clean(op.get("new_name")), _moved(op)))
+                # The view types made in the same step, so new views of each start with the copy, in the card's
+                # words in the past tense (planner.view_type_sentence words it the same way).
+                for entry in op.get("view_types") or []:
+                    lines.append(_view_type_done(entry))
+            else:
+                lines.append(u"Changed: {0}".format(name))
+        else:
+            counts["failed"] += 1
+            lines.append(failed_line(name, item.get("message")))
+    if error:
+        lines.append(u"Failed: the copy stopped unexpectedly: {0}".format(_clean(error)))
+    status = status_of(counts, canceled)
+    return {
+        "status": status,
+        "summary": summary_of(status, counts, item_count, new_count, planned, noun),
+        "counts": counts,
+        "log": lines,
+        "items": items,
+    }
