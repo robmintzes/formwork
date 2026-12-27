@@ -742,7 +742,7 @@ def wall_inserts(path, source):
                 width = opening_width(elem)
                 # Plan position: a sill height must not move the station.
                 station = core.station_on_polyline(
-                    center, (point.X, point.Y, plan_z))
+                    center, (point.X, point.Y, plan_z), path.lines["wall"], position)
                 found.append({"id": eid_int(insert_id), "station": station,
                               "half_width": (width / 2.0) if width else 0.0,
                               "wall": position})
@@ -763,6 +763,13 @@ def _builtin_id(parameter):
     return None
 
 
+def _is_material(parameter):
+    try:
+        return parameter.Definition.GetDataType() == SpecTypeId.Reference.Material
+    except Exception:
+        return False
+
+
 def copy_instance_parameters(source, target):
     """Give `target` the source's writable instance values, except identity
     and placement (core.copyable_parameter). Returns (copied, failed)."""
@@ -772,23 +779,27 @@ def copy_instance_parameters(source, target):
             storage = str(p.StorageType)
             if not core.copyable_parameter(
                     _builtin_id(p), p.Definition.Name, p.IsReadOnly, storage,
-                    p.HasValue):
+                    p.HasValue, _is_material(p)):
                 continue
             q = target.get_Parameter(p.Definition)
             if q is None or q.IsReadOnly:
                 continue
             if p.StorageType == StorageType.Double:
-                q.Set(p.AsDouble())
+                done = q.Set(p.AsDouble())
             elif p.StorageType == StorageType.Integer:
-                q.Set(p.AsInteger())
+                done = q.Set(p.AsInteger())
             elif p.StorageType == StorageType.String:
                 value = p.AsString()
                 if value is None:
                     continue
-                q.Set(value)
-            elif p.StorageType == StorageType.ElementId:
-                q.Set(p.AsElementId())
-            copied += 1
+                done = q.Set(value)
+            else:
+                done = q.Set(p.AsElementId())
+            if done is False:  # Set reports a refusal without raising
+                failed += 1
+                log("Array Along Path: Revit did not take {}", p.Definition.Name)
+            else:
+                copied += 1
         except Exception as exc:
             failed += 1
             log("Array Along Path: could not copy {} ({})",

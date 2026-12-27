@@ -234,7 +234,7 @@ import bimxbert_array_plan as plan
 from bimxbert_web.preview_frame import PreviewFrame, view_axes
 
 sent = json.loads(case["payload"])
-rows = plan.validate_plan(sent["placements"], 2)
+rows = plan.validate_plan(sent["placements"], {"center": [[0, 0, 0], [3, 0, 0], [9, 0, 0]], "wall": [0, 0, 1]})
 settings = plan.validate_settings(sent["settings"], hosted=True)
 frame = PreviewFrame(view_axes((0, 1, 0), (-1, 0, 0), (0, 0, 1)))
 rows, settings = core.placements_to_model(frame, rows, settings)
@@ -528,7 +528,7 @@ class IronPythonWebHostTests(unittest.TestCase):
             "placements": [row, dict(row, skip="crosses a wall joint – café")],
             "settings": {"mode": "distance", "value": 5, "eff_spacing": 5, "offset": 0, "align": True, "preserve": False,
                          "rot_jit": 0, "pos_jit": 0, "seed": 3000000000, "anchor": "start", "measure": "center", "source_spots": 0,
-                         "src_tan": [1, 0, 0], "joints": {"policy": "nudge", "max_nudge_ft": 1, "slide": False, "slide_offset_ft": 0}},
+                         "src_tan": [1, 0, 0], "joints": {"policy": "nudge", "max_nudge_ft": 1, "slide": False, "slide_offset_ft": 0, "conflicts": 0}},
         }
         case = {"lib": str(self.lib), "tool": str(tool), "payload": json.dumps(payload)}
         result, details = self._run(runtime, ARRAY_SCRIPT, case)

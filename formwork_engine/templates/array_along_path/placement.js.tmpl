@@ -33,6 +33,7 @@ var S = {
   selectedIdx: null,   // click-pinned copy; survives re-renders by index
   cam: { scale: 1, tx: 0, ty: 0 },  // screen transform
   sourceSpots: 0,      // spots that fall on the original and are not copied
+  closed: false,       // the path ends where it starts, so both ends are one spot
   executed: false
 };
 
@@ -152,6 +153,8 @@ function buildCumdist() {
     S.cumdist.push(total);
   }
   S.totalLen = total;
+  var last = S.path.length - 1;
+  S.closed = last > 1 && vlen(vsub(S.path[last], S.path[0])) < 0.001;
 }
 
 /* Point and tangent at station s, plus the segment (i: vertex i-1 to i)
@@ -335,6 +338,22 @@ function applyNudges(rows, inp, refTan) {
     });
 }
 
+/* Centerline station of a point on wall k. Only that wall's segments count: a chain can
+   cross itself, or turn back beside another of its walls, and the nearest point overall
+   may then belong to a wall that does not host the element. */
+function centerStationOnWall(p, k) {
+  var c = S.walls.lines.center, best = null, bestDist = Infinity;
+  for (var i = 1; i < c.length; i++) {
+    if (S.walls.wall[i] !== k) continue;
+    var seg = vsub(c[i], c[i - 1]), len2 = vdot(seg, seg);
+    if (len2 < 1e-18) continue;
+    var t = Math.max(0, Math.min(1, vdot(vsub(p, c[i - 1]), seg) / len2));
+    var d = vlen(vsub(p, vadd(c[i - 1], vscale(seg, t))));
+    if (d < bestDist) { bestDist = d; best = S.centerCum[i - 1] + t * Math.sqrt(len2); }
+  }
+  return best;
+}
+
 /* Station of a point on the polyline: the same closest-segment scan as
    Python's TessellatedPath.closest_point_data (first minimum wins). */
 function closestOnPath(p) {
@@ -381,13 +400,17 @@ function analyzeSource() {
     S.srcStation = stationOf(vsub(S.source.anchor, off));
   }
   S.srcOffsetDistance = vlen(off);
-  S.srcTan = evaluatePath(S.srcStation).tan;
   // Hosted: where the source's own opening sits along the centerline, but
   // only when its wall is one of the chain's (Python matched the host by
   // id). A source in some other wall has no spot here: its nearest station
   // is an empty one, never "the source" to skip or to keep clear of.
   S.srcInChain = !S.hostedMode || typeof S.walls.source_wall === "number";
-  S.srcCenterStation = (S.walls && S.srcInChain) ? centerAt(evaluatePath(S.srcStation)).station : null;
+  S.srcCenterStation = null;
+  if (S.hostedMode && S.srcInChain) {
+    S.srcCenterStation = centerStationOnWall(S.source.anchor, S.walls.source_wall);
+    S.srcStation = centerToMeasured(S.srcCenterStation);
+  }
+  S.srcTan = evaluatePath(S.srcStation).tan;
   var f = pathFrame(S.srcTan);
   S.srcOffsetLocal = [vdot(off, f[0]), vdot(off, f[1]), vdot(off, f[2])];
 }
@@ -419,7 +442,30 @@ function fitsWithoutFix(st) {
       Math.abs(c.station - S.srcCenterStation) < 1e-6) return false;
   var reach = S.halfWidth + JOINT_CLEARANCE;
   return !!span && c.station - reach >= span[0] - 1e-6 &&
-    c.station + reach <= span[1] + 1e-6 && !overlapsSource(c.station);
+    c.station + reach <= span[1] + 1e-6 && !overlapsSource(c.station) && !overlapsInsert(c.station);
+}
+
+/* An opening centered at centerline station cs would overlap, in plan, a door or window
+   already in the walls. */
+function overlapsInsert(cs) {
+  return ((S.walls && S.walls.inserts) || []).some(function (ins) {
+    return Math.abs(cs - ins.station) < S.halfWidth + (ins.half_width || 0) - 1e-6;
+  });
+}
+
+/* Openings that would share wall with a neighbor. They are flagged, not skipped: a window
+   can sit above a door, and only the person placing them knows. */
+function flagConflicts(rows) {
+  if (!S.hostedMode) return;
+  var placed = rows.filter(function (r) { return !r.skip && !r.source; })
+    .sort(function (a, b) { return a.cs - b.cs; });
+  placed.forEach(function (r, i) {
+    var near = [placed[i - 1], placed[i + 1]].some(function (other) {
+      return other && Math.abs(other.cs - r.cs) < 2 * S.halfWidth - 1e-6;
+    });
+    if (overlapsInsert(r.cs)) r.conflict = "a door or window already in the wall";
+    else if (near) r.conflict = "the copy beside it";
+  });
 }
 
 function scoreOffset(phi, step) {
@@ -454,9 +500,9 @@ function bestSlideOffset(step) {
    From the source: the source's own station plus and minus whole steps,
    both ways; or count new copies, spread from it to the far end of the path.
    A count is always of new copies: `extra` adds the spot the original takes.
-   Returns {stations, capped, sourceIndex}. */
+   Returns {stations, capped, sourceIndex, spacing}. */
 function planStations(inp, extra) {
-  var L = S.totalLen, stations = [], capped = false, sourceIndex = -1;
+  var L = S.totalLen, stations = [], capped = false, sourceIndex = -1, spacing = inp.value;
   var fromSource = S.anchor === "source" && S.srcStation !== null;
   if (inp.mode === "distance") {
     var step = Math.max(inp.value, 0.01);
@@ -481,21 +527,31 @@ function planStations(inp, extra) {
         stations.push(Math.min(s, L));
       }
     }
+    // A closed path's two ends are one spot, so it gets one copy.
+    if (S.closed && stations.length > 1 && stations[0] < 1e-6 && L - stations[stations.length - 1] < 1e-6) {
+      if (sourceIndex === stations.length - 1) { stations.shift(); sourceIndex -= 1; } else stations.pop();
+    }
   } else {
     var count = Math.max(1, Math.min(Math.round(inp.value), MAX_COPIES)) + (extra || 0);
     if (fromSource) {
       if (!S.hostedMode || S.srcInChain) count += 1;   // the original is #1 of the run
       var src = S.srcStation, far = (L - src >= src) ? L : 0;
-      var stepc = count > 1 ? (far - src) / (count - 1) : 0;
-      for (var c = 0; c < count; c++) stations.push(src + c * stepc);
-      if (stepc < 0) stations.reverse();
-      sourceIndex = stepc < 0 ? count - 1 : 0;
+      if (S.closed) {   // once around the loop, back to the original
+        for (var a = 0; a < count; a++) stations.push((src + a * L / count) % L);
+        sourceIndex = 0;
+      } else {
+        var stepc = count > 1 ? (far - src) / (count - 1) : 0;
+        for (var c = 0; c < count; c++) stations.push(Math.max(0, Math.min(L, src + c * stepc)));
+        if (stepc < 0) stations.reverse();
+        sourceIndex = stepc < 0 ? count - 1 : 0;
+      }
     } else {
-      var stepe = count > 1 ? L / (count - 1) : 0;
+      var stepe = S.closed ? L / count : count > 1 ? L / (count - 1) : 0;
       for (var i = 0; i < count; i++) stations.push(i * stepe);
     }
+    spacing = count > 1 ? Math.abs(S.closed ? L / count : stations[1] - stations[0]) : null;
   }
-  return { stations: stations, capped: capped, sourceIndex: sourceIndex };
+  return { stations: stations, capped: capped, sourceIndex: sourceIndex, spacing: spacing };
 }
 
 /* A copy here would sit exactly on the original (Python skips the same distance). */
@@ -528,7 +584,7 @@ function layOut(inp, extra) {
   // across from it, and that spot gets a copy like any other.
   if (S.hostedMode && !S.srcInChain) plan.sourceIndex = -1;
   var stations = plan.stations;
-  S.effSpacing = stations.length > 1 ? Math.abs(stations[1] - stations[0]) : null;
+  S.effSpacing = plan.spacing;
 
   var refTan = S.srcTan || evaluatePath(0).tan;
   var out = [];
@@ -576,6 +632,7 @@ function layOut(inp, extra) {
     out.push(row);
   }
   applyNudges(out, inp, refTan);
+  flagConflicts(out);
   // The original's own spot is never copied, and it is drawn as itself.
   S.placements = out.filter(function (row) {
     return !row.source && (S.hostedMode || !onOriginal(row));

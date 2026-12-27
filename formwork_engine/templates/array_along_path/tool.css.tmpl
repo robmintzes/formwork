@@ -15,6 +15,9 @@
 #world .aap-copy.skipped { stroke-dasharray: 3 3; opacity: .75; }
 #world .aap-copy.skipped circle { display: none; }
 #world .aap-skip-mark { stroke: {{ color_status_danger_fg }}; stroke-width: 2; stroke-dasharray: none; }
+/* Placed, but in the way of another opening: worth a look before pressing the button. */
+#world .aap-copy.conflict { stroke: {{ color_status_warning_fg }}; stroke-dasharray: 6 2; }
+#world .aap-insert { stroke: var(--muted); stroke-width: 6; opacity: .55; }
 #world .aap-original { stroke: var(--accent); stroke-width: 2; pointer-events: none; }
 #world .aap-original__ring { fill: var(--card); stroke-dasharray: 3 3; }
 #world .aap-original text { fill: var(--accent); stroke: var(--card); stroke-width: 4; paint-order: stroke; font: var(--fs-label) var(--mono); }

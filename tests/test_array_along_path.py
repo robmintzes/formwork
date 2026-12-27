@@ -14,6 +14,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 from formwork_engine.adapters import array_along_path, web_host
 from formwork_engine.adapters.tool_port import render_tool
@@ -60,6 +61,8 @@ class Vector:
 class Parameter:
     def __init__(self, name, value, storage="Double", read_only=False, refuses=False):
         self.Definition = types.SimpleNamespace(Name=name)
+        if name == "Mark":
+            self.Definition.BuiltInParameter = -1001203
         self.StorageType, self.IsReadOnly, self.HasValue, self.value, self.refuses = storage, read_only, True, value, refuses
 
     def AsDouble(self):
@@ -207,6 +210,8 @@ def revit_modules(namespace="bimxbert"):
         XYZ=Vector, Transaction=Transaction, ElementTransformUtils=Transform,
         TransactionStatus=types.SimpleNamespace(Started="Started", Committed="Committed"),
         Line=types.SimpleNamespace(CreateBound=lambda a, b: (a, b)),
+        SpecTypeId=types.SimpleNamespace(Length="length", Reference=types.SimpleNamespace(Material="material")),
+        InternalDefinition=types.SimpleNamespace,
         ViewDetailLevel=types.SimpleNamespace(Medium="Medium", Fine="Fine", Coarse="Coarse"),
         StorageType=types.SimpleNamespace(Double="Double", Integer="Integer", String="String", ElementId="ElementId"),
     )
@@ -270,7 +275,9 @@ def loaded_script(namespace="bimxbert"):
 SETTINGS = {"mode": "distance", "value": 5, "eff_spacing": 5, "offset": 0, "align": True, "preserve": False,
             "rot_jit": 0, "pos_jit": 0, "seed": 1, "anchor": "start", "measure": None, "source_spots": 0}
 HOSTED = dict(SETTINGS, measure="center", src_tan=[1, 0, 0],
-              joints={"policy": "nudge", "max_nudge_ft": 1, "slide": False, "slide_offset_ft": 0})
+              joints={"policy": "nudge", "max_nudge_ft": 1, "slide": False, "slide_offset_ft": 0, "conflicts": 0})
+# Two walls end to end along x, as the page is given them.
+WALLS = {"center": [[0, 0, 0], [6, 0, 0], [12, 0, 0]], "wall": [0, 0, 1]}
 
 
 def rows(*xs, **extra):
@@ -297,21 +304,24 @@ class SubmissionTests(unittest.TestCase):
     def test_hosted_placements_name_a_real_wall_and_a_direction(self):
         with loaded_script() as script:
             validate = script.plan_checks.validate_plan
-            row = dict(rows(3)[0], host=1, tan=[0, 1, 0], skip=None, nudge_ft=0.5)
-            self.assertEqual(validate([row], wall_count=2)[0]["host"], 1)
+            row = dict(rows(8)[0], host=1, tan=[1, 0, 0], skip=None, nudge_ft=0.5)
+            self.assertEqual(validate([row], WALLS)[0]["host"], 1)
             for change in ({"host": 2}, {"host": -1}, {"host": 0.5}, {"host": None}, {"tan": [0, 0, 0]}, {"tan": [1, 0]},
-                           {"skip": ""}, {"skip": 5}, {"skip": "x" * 301}, {"nudge_ft": "far"}):
+                           {"skip": ""}, {"skip": 5}, {"skip": "x" * 301}, {"nudge_ft": "far"},
+                           {"host": 0}, {"y": 1}, {"x": 700000, "y": 800000}, {"tan": [0, 0, 1]}):  # not on that wall
                 with self.subTest(change=change), self.assertRaises(ValueError):
-                    validate([dict(row, **change)], wall_count=2)
+                    validate([dict(row, **change)], WALLS)
             # On lines there is no wall, so a stray one is dropped rather than used.
             self.assertNotIn("host", validate([row])[0])
+            # Rounding noise just before the start is the start, not an error.
+            self.assertEqual(validate([dict(rows(0)[0], station=-3.6e-15)])[0]["station"], 0.0)
 
     def test_settings_are_checked(self):
         with loaded_script() as script:
             validate = script.plan_checks.validate_settings
             self.assertEqual(validate(dict(SETTINGS, stray="x")).get("stray"), None)
             self.assertEqual(validate(HOSTED, hosted=True)["joints"]["policy"], "nudge")
-            for change in ({"mode": "random"}, {"align": 1}, {"value": -1}, {"seed": None}, {"anchor": "end"}, {"measure": "core"}):
+            for change in ({"mode": "random"}, {"mode": "count", "value": 0}, {"align": 1}, {"value": -1}, {"seed": None}, {"anchor": "end"}, {"measure": "core"}):
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     validate(dict(SETTINGS, **change))
             for change in ({"src_tan": None}, {"joints": None}, {"joints": dict(HOSTED["joints"], policy="move")}):
@@ -322,7 +332,8 @@ class SubmissionTests(unittest.TestCase):
         with loaded_script() as script:
             # A view turned 90 degrees: the page's x is model Y.
             frame = script.PreviewFrame(((0, 1, 0), (-1, 0, 0), (0, 0, 1)))
-            window = script.ArrayAlongPathWindow({"units": "ft"}, frame, 1)
+            data = {"walls": {"hosted": True, "lines": {"center": [[0, 0, 0], [10, 0, 0]]}, "wall": [0, 0]}}
+            window = script.ArrayAlongPathWindow(data, frame)
             sent = [dict(rows(4)[0], host=0, tan=[1, 0, 0], skip=None)]
             self.assertEqual(window.execute(sent, HOSTED), {"accepted": True})
             placed = window.pending_plan["placements"][0]
@@ -335,6 +346,9 @@ class SubmissionTests(unittest.TestCase):
             callback = text[text.index("    def execute("):text.index("def create_in_wall")]
             self.assertNotIn("Transaction(", callback)
             self.assertLess(text.index("window.show()"), text.index("show_result(place_copies("))
+            # Walls that only guide the spacing do not make a copy hosted.
+            data["walls"]["hosted"] = False
+            self.assertIsNone(script.ArrayAlongPathWindow(data, frame).host_walls)
 
 
 class PlacementTests(unittest.TestCase):
@@ -344,7 +358,7 @@ class PlacementTests(unittest.TestCase):
         with loaded_script() as script:
             source = source or Instance(1)
             doc = Document(source, **revit)
-            plan = {"placements": script.plan_checks.validate_plan(placements, len(walls or ())),
+            plan = {"placements": script.plan_checks.validate_plan(placements, WALLS if walls else None),
                     "settings": script.plan_checks.validate_settings(settings, hosted=bool(walls))}
             facts = {"path_length": 10.0, "skipped_curves": 0, "walls": len(walls or ()), "hosted": bool(walls),
                      "length": lambda feet: script.core.format_length(feet, "ft")}
@@ -394,14 +408,43 @@ class PlacementTests(unittest.TestCase):
         copy = doc.GetElement(101)
         self.assertEqual(copy.flipped, ["facing"])  # it came in facing the other side; the hand already matched
         self.assertEqual(copy.get_Parameter(types.SimpleNamespace(Name="Sill Height")).value, 3.0)
+        self.assertEqual(copy.get_Parameter(types.SimpleNamespace(Name="Mark")).value, "")  # never two doors with one number
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["counts"], {"ok": 2, "warn": 1, "fail": 0})
         self.assertIn("2 of 3 copies placed along 10.00 ft; 1 nudged, 1 skipped", result["summary"])
         labels = [item["label"] for item in result["items"]]
         self.assertIn("nudged 0.50 ft toward the path start", labels[1])
         self.assertEqual(labels[2], "At 5.00 ft - skipped: crosses a wall joint")
-        self.assertIn("Flipped to face the way the source does: 2 facing, 0 hand", result["log"])
-        self.assertTrue(any("could not be set" in line for line in result["log"]))
+        self.assertIn("Copies flipped to face the way the source does: 2", result["log"])
+        self.assertIn("Instance values copied from the source: 2 (2 could not be set)", result["log"])
+
+    def test_a_copy_revit_will_not_turn_is_something_to_check(self):
+        with mock.patch.object(Instance, "CanFlipFacing", False):
+            result, _ = self.place(self.hosted_rows()[:1], HOSTED, ["wall a", "wall b"])
+        self.assertEqual((result["status"], result["counts"]), ("partial", {"ok": 0, "warn": 1, "fail": 0}))
+        self.assertIn("1 to check", result["summary"])
+        self.assertIn("its facing differs from the original's; Revit could not flip it", result["items"][0]["label"])
+        with mock.patch.object(Instance, "flipFacing", lambda self: False):  # able, but refused
+            self.assertEqual(self.place(self.hosted_rows()[:1], HOSTED, ["wall a", "wall b"])[0]["status"], "partial")
+
+    def test_the_report_leaves_out_work_that_did_not_survive(self):
+        source = Instance(1, host="wall a", parameters=[("Sill Height", 3.0)])
+        canceled, _ = self.place(self.hosted_rows(), HOSTED, ["wall a", "wall b"], source, commit="RolledBack")
+        self.assertFalse([line for line in canceled["log"] if "flipped" in line or "values copied" in line])
+        partly, _ = self.place(self.hosted_rows(), HOSTED, ["wall a", "wall b"], source, deletes_at_commit=(102,))
+        self.assertIn("Copies flipped to face the way the source does: 1", partly["log"])
+        self.assertIn("Instance values copied from the source: 1", partly["log"])
+
+    def test_materials_are_copied_and_a_quiet_refusal_is_counted(self):
+        with loaded_script() as script:
+            reader = script.reader
+            source = Instance(1, parameters=[("Finish", "oak", "ElementId"), ("Level", "L1", "ElementId"), ("Sill", 3.0)])
+            copy = Instance(2, parameters=[("Finish", "none", "ElementId"), ("Level", "L2", "ElementId"), ("Sill", 0.0)])
+            source.Parameters[0].Definition.GetDataType = lambda: reader.SpecTypeId.Reference.Material
+            source.Parameters[1].Definition.GetDataType = lambda: "level"
+            copy.Parameters[2].Set = lambda value: False  # Parameter.Set reports a refusal this way
+            self.assertEqual(reader.copy_instance_parameters(source, copy), (1, 1))
+            self.assertEqual([p.value for p in copy.Parameters], ["oak", "L2", 0.0])
 
     def test_a_wall_that_refuses_a_copy_skips_only_that_spot(self):
         result, doc = self.place(self.hosted_rows(), HOSTED, ["wall a", "wall b"], refuse_wall="wall b")
@@ -494,6 +537,26 @@ computePlacements(input({mode: "count", value: 7, preserve: true}));
 assert.deepEqual(xs(), [8,10,12,14,16,18,20]); near(S.effSpacing, 2);
 ''')
 
+    def test_a_closed_path_gives_its_seam_one_copy(self):
+        self.run_node(r'''
+const square = [[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,0]];
+const spots = () => S.placements.map(p => [Math.round(p.x * 1e4) / 1e4, Math.round(p.y * 1e4) / 1e4].join());
+line(square, {anchor: [2,0,0], offset_vector: [0,0,0]});
+computePlacements(input({mode: "count", value: 5})); assert.equal(new Set(spots()).size, 5); near(S.effSpacing, 8);
+computePlacements(input({value: 10})); assert.deepEqual(spots(), ["0,0","10,0","10,10","0,10"]);
+line(square, {anchor: [0,0,0], offset_vector: [0,0,0]});
+computePlacements(input({mode: "count", value: 1})); assert.deepEqual(spots(), ["10,10"]);
+line(square, {anchor: [2,0,0], offset_vector: [0,0,0]}); S.anchor = "source";
+computePlacements(input({mode: "count", value: 3})); assert.deepEqual(spots(), ["10,2","8,10","0,8"]);
+''')
+
+    def test_a_count_from_the_original_never_runs_past_the_start(self):
+        self.run_node(r'''
+line([[0,0,0],[30,0,0]], {anchor: [29,0,0], offset_vector: [0,0,0]}); S.anchor = "source";
+computePlacements(input({mode: "count", value: 7}));
+assert.equal(S.placements.length, 7); assert.ok(S.placements.every(p => p.station >= 0 && p.station <= 30));
+''')
+
     WALLS = r'''
 function walls(corners, change) {
   const w = {lines: {center: [], exterior: [], interior: []}, wall: [], labels: [], hosted: true, opening_width: 3, source_wall: 0, inserts: []};
@@ -530,6 +593,39 @@ assert.ok(S.placements.some(p => p.skip === "overlaps the source"));
 // A source hosted in some other wall has no spot here to keep clear of.
 walls([[0,0,0],[10,0,0],[30,0,0]], {source_wall: null}); S.anchor = "source";
 computePlacements(input({value: 5})); assert.equal(S.sourceSpots, 0); assert.ok(S.placements.some(p => p.x === 2));
+''')
+
+    def test_the_original_is_found_on_its_own_wall(self):
+        # The chain crosses itself above the window: the nearest wall is not the one that hosts it.
+        self.run_node(self.WALLS + r'''
+walls([[0,0,0],[10,0,0],[10,-5,0],[5,-5,0],[5,5,0]], {source_wall: 3, opening_width: 2});
+S.halfWidth = 1; S.source = {anchor: [5,0,3], offset_vector: [0,0,0]}; analyzeSource();
+near(S.srcCenterStation, 25);
+computePlacements(input({value: 5}));
+const at = station => S.placements.find(p => Math.abs(p.station - station) < 1e-6);
+assert.equal(at(25), undefined);            // the original's own spot
+assert.equal(at(5).host, 0); assert.equal(at(5).skip, null);
+''')
+
+    def test_a_nudge_clears_the_original_when_measuring_a_thick_walls_face(self):
+        self.run_node(self.WALLS + r'''
+walls([[0,0,0],[10,0,0],[10,10,0]], {source_wall: 1});
+S.walls.lines.exterior = [[0,-.5,0],[10,-.5,0],[10.5,10,0]]; S.measure = "exterior"; setWallPath();
+S.source = {anchor: [10,5.5,0], offset_vector: [0,0,0]}; analyzeSource();
+near(S.srcCenterStation, 15.5);
+computePlacements(input({value: 19.5, joints: "nudge", maxNudge: 2}));
+S.placements.filter(p => !p.skip && p.host === 1).forEach(p => assert.ok(Math.abs(p.y - 5.5) >= 3 - 1e-6, "overlaps the original at " + p.y));
+''')
+
+    def test_existing_openings_are_flagged_and_a_slide_avoids_them(self):
+        self.run_node(self.WALLS + r'''
+walls([[0,0,0],[20,0,0]], {source_wall: null, inserts: [{id: 1, station: 1.6, half_width: 1.5, wall: 0}]});
+computePlacements(input({value: 10, slide: true}));
+S.placements.filter(p => !p.skip).forEach(p => assert.ok(Math.abs(p.cs - 1.6) >= 3 - 1e-6));
+computePlacements(input({value: 2}));
+assert.equal(S.placements.find(p => p.x === 2).conflict, "a door or window already in the wall");
+assert.equal(S.placements.find(p => p.x === 10).conflict, "the copy beside it");   // 3 ft doors, 2 ft apart
+computePlacements(input({value: 5})); assert.equal(S.placements.find(p => p.x === 10).conflict, undefined);
 ''')
 
     def test_sliding_the_run_finds_a_better_start(self):

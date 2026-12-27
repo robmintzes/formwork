@@ -228,8 +228,11 @@ def join_wall_lines(pieces):
     return out
 
 
-def station_on_polyline(points, p):
+def station_on_polyline(points, p, owners=None, owner=None):
     """Feet along `points` [(x, y, z), ...] to the point closest to `p`.
+
+    `owners` names the wall each segment belongs to (owners[i] for the segment that ends
+    at vertex i); only `owner`'s segments are searched, because a chain can cross itself.
 
     The same scan as the page's closestOnPath: the first minimum wins and
     zero-length segments are skipped, so Python and the page agree on where
@@ -242,6 +245,9 @@ def station_on_polyline(points, p):
         # float(): IronPython 2.7 divides ints as ints, which snaps t to 0/1.
         len2 = float(seg[0] * seg[0] + seg[1] * seg[1] + seg[2] * seg[2])
         if len2 < 1e-18:
+            continue
+        if owners is not None and owners[i] != owner:
+            walked += len2 ** 0.5
             continue
         rel = (p[0] - a[0], p[1] - a[1], p[2] - a[2])
         t = (rel[0] * seg[0] + rel[1] * seg[1] + rel[2] * seg[2]) / len2
@@ -274,16 +280,17 @@ COPY_ELEMENT_ID_PARAMETERS = frozenset([
 SKIP_PARAMETER_NAMES = frozenset(["IfcGUID", "IFC GUID", "Type IfcGUID"])
 
 
-def copyable_parameter(builtin_id, name, read_only, storage, has_value):
+def copyable_parameter(builtin_id, name, read_only, storage, has_value, is_material=False):
     """Whether a created copy should take this instance parameter's value
     from the source. `storage` is the StorageType name ("Double",
-    "Integer", "String", "ElementId", "None")."""
+    "Integer", "String", "ElementId", "None"). Of the values that name another
+    element, only phases and materials are safe to repeat on a copy."""
     if read_only or not has_value or storage in (None, "None"):
         return False
     if builtin_id in SKIP_PARAMETERS or name in SKIP_PARAMETER_NAMES:
         return False
     if storage == "ElementId":
-        return builtin_id in COPY_ELEMENT_ID_PARAMETERS
+        return is_material or builtin_id in COPY_ELEMENT_ID_PARAMETERS
     return True
 
 
@@ -299,7 +306,7 @@ def flip_needed(source_vector, source_reference, copy_vector, copy_reference):
 
 
 def tally_copies(placed, alive_ids, committed, fmt_len, path_len, hosted=False,
-                 skipped=None, nudges=None):
+                 skipped=None, nudges=None, notes=None):
     """Count what Revit kept, not what the tool asked for.
 
     placed    -- [(element id int, station in feet), ...] in placement order,
@@ -317,11 +324,14 @@ def tally_copies(placed, alive_ids, committed, fmt_len, path_len, hosted=False,
     nudges    -- {element id int: feet}: copies the preview slid along their
                  wall to fit (At wall joints: Nudge); positive is toward the
                  path end. A nudged copy is placed, so status is unchanged.
+    notes     -- {element id int: text}: copies that are in the model but need
+                 a look, such as one Revit could not turn around.
 
     Returns {"status", "summary", "counts", "items", "log"} for the shared
     result dialog; the caller prepends its run settings to "log"."""
     skipped = list(skipped or [])
     nudges = dict(nudges or {})
+    notes = dict(notes or {})
     skip_items = [{"label": "At {0} - skipped: {1}".format(fmt_len(s), why),
                    "status": "warn"} for s, why in skipped]
     if not placed:
@@ -341,6 +351,7 @@ def tally_copies(placed, alive_ids, committed, fmt_len, path_len, hosted=False,
     items = []
     kept = 0
     nudged = 0
+    noted = 0
     for number, (element_id, station) in enumerate(placed, 1):
         label = "#{0} at {1}".format(number, fmt_len(station))
         if element_id in alive:
@@ -350,7 +361,11 @@ def tally_copies(placed, alive_ids, committed, fmt_len, path_len, hosted=False,
                 shift = float(nudges[element_id])
                 label += " - nudged {0} toward the path {1}".format(
                     fmt_len(abs(shift)), "end" if shift > 0 else "start")
-            items.append({"id": element_id, "label": label, "status": "ok"})
+            if element_id in notes:
+                noted += 1
+                label += " - " + notes[element_id]
+            items.append({"id": element_id, "label": label,
+                          "status": "warn" if element_id in notes else "ok"})
         else:
             items.append({"label": label + " - removed by Revit",
                           "status": "fail"})
@@ -375,8 +390,10 @@ def tally_copies(placed, alive_ids, committed, fmt_len, path_len, hosted=False,
         summary = "{0} of {1} copies placed along {2}".format(
             kept, len(placed) + len(skipped), along)
     else:
-        status = "success"
+        status = "partial" if noted else "success"
         summary = "{0} copies placed along {1}".format(kept, along)
+    if noted:
+        summary += "; {0} to check".format(noted)
     if nudged:
         summary += "; {0} nudged".format(nudged)
         if skipped:
@@ -397,7 +414,7 @@ def tally_copies(placed, alive_ids, committed, fmt_len, path_len, hosted=False,
         log.append("Revit had not finished its warning review when the tool "
                    "checked; confirm the copies in the model.")
     return {"status": status, "summary": summary,
-            "counts": {"ok": kept, "warn": len(skipped), "fail": removed},
+            "counts": {"ok": kept - noted, "warn": len(skipped) + noted, "fail": removed},
             "items": items + skip_items, "log": log}
 
 

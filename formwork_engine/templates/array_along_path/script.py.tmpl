@@ -64,10 +64,12 @@ class ArrayAlongPathWindow(WebToolWindow):
     html_file = os.path.join(HERE, "tool.html")
     title = TITLE
 
-    def __init__(self, data, frame, wall_count):
+    def __init__(self, data, frame):
         self.data = data            # plain data, already in the page's frame
         self.frame = frame or PreviewFrame()
-        self.wall_count = wall_count  # walls that copies are created in, else 0
+        walls = data.get("walls")   # set when copies are created in the path's walls
+        self.host_walls = ({"center": walls["lines"]["center"], "wall": walls["wall"]}
+                           if walls and walls["hosted"] else None)
         self.pending_plan = None
         WebToolWindow.__init__(self)
         self.Width = 1280
@@ -91,8 +93,8 @@ class ArrayAlongPathWindow(WebToolWindow):
         """Keep the checked plan; it is placed once this window has closed."""
         if self.pending_plan is not None:
             raise ValueError("A placement plan has already been submitted.")
-        rows = plan_checks.validate_plan(placements, self.wall_count)
-        settings = plan_checks.validate_settings(settings, hosted=bool(self.wall_count))
+        rows = plan_checks.validate_plan(placements, self.host_walls)
+        settings = plan_checks.validate_settings(settings, hosted=bool(self.host_walls))
         rows, settings = core.placements_to_model(self.frame, rows, settings)
         self.pending_plan = {"placements": rows, "settings": settings}
         return {"accepted": True}
@@ -126,21 +128,29 @@ def copy_and_turn(doc, source, row, target, movement, normal):
 
 def match_orientation(source, created, source_tangent):
     """Flip each created copy so it faces the path's side, and runs along it, the way
-    the source does at its own spot. Returns [facing flips, hand flips]."""
+    the source does at its own spot. Returns ({id: flips made}, {id: what to check})."""
     def side_of(tangent):
         return (-tangent[1], tangent[0], 0.0)
     facing, hand = reader._tuple(source.FacingOrientation), reader._tuple(source.HandOrientation)
-    flips = [0, 0]
+    flipped, unturned = {}, {}
     for instance, row in created:
-        tangent = row["tan"]
+        tangent, key = row["tan"], eid_int(instance.Id)
         flip_facing = core.flip_needed(facing, side_of(source_tangent),
                                        reader._tuple(instance.FacingOrientation), side_of(tangent))
         flip_hand = core.flip_needed(hand, source_tangent, reader._tuple(instance.HandOrientation), tangent)
-        if flip_facing and instance.CanFlipFacing and instance.flipFacing():
-            flips[0] += 1
-        if flip_hand and instance.CanFlipHand and instance.flipHand():
-            flips[1] += 1
-    return flips
+        left = []
+        for needed, able, flip, name in ((flip_facing, "CanFlipFacing", "flipFacing", "facing"),
+                                         (flip_hand, "CanFlipHand", "flipHand", "hand")):
+            if not needed:
+                continue
+            # Some families have no flip controls, and flipFacing and flipHand can refuse.
+            if getattr(instance, able) and getattr(instance, flip)():
+                flipped[key] = flipped.get(key, 0) + 1
+            else:
+                left.append(name)
+        if left:
+            unturned[key] = "its {} differs from the original's; Revit could not flip it".format(" and ".join(left))
+    return flipped, unturned
 
 
 def failed(message, lines, count):
@@ -160,7 +170,7 @@ def place_copies(doc, source, anchor, normal, plan, facts, walls=None):
     settings = plan["settings"]
     lines = plan_checks.run_lines(reader.element_label(source), settings, facts, facts["length"])
     placed, new_ids, skipped, created, nudges = [], [], [], [], {}
-    on_original, values, flips = 0, [0, 0], [0, 0]
+    on_original, values, flipped, unturned = 0, {}, {}, {}
     tx = Transaction(doc, TITLE)
     try:
         if tx.Start() != TransactionStatus.Started:
@@ -181,8 +191,7 @@ def place_copies(doc, source, anchor, normal, plan, facts, walls=None):
                     log("Array Along Path: no copy at {:.3f} ft ({})", row["station"], exc)
                     skipped.append((row["station"], "Revit refused it ({})".format(exc)))
                     continue
-                done, refused = reader.copy_instance_parameters(source, copy)
-                values = [values[0] + done, values[1] + refused]
+                values[eid_int(copy.Id)] = reader.copy_instance_parameters(source, copy)
                 created.append((copy, row))
                 if row.get("nudge_ft") is not None:
                     nudges[eid_int(copy.Id)] = row["nudge_ft"]
@@ -192,7 +201,7 @@ def place_copies(doc, source, anchor, normal, plan, facts, walls=None):
             placed.append((eid_int(copy.Id), row["station"]))
         if created:
             doc.Regenerate()  # facing reads stale until new instances regenerate
-            flips = match_orientation(source, created, settings["src_tan"])
+            flipped, unturned = match_orientation(source, created, settings["src_tan"])
         # Modal, so Commit returns a final answer and never a pending one.
         options = tx.GetFailureHandlingOptions()
         options.SetForcedModalHandling(True)
@@ -210,15 +219,19 @@ def place_copies(doc, source, anchor, normal, plan, facts, walls=None):
         log("Array Along Path: Commit returned {}", status)
     alive = set(eid_int(new_id) for new_id in new_ids if doc.GetElement(new_id) is not None)
     result = core.tally_copies(placed, alive, committed, facts["length"], facts["path_length"],
-                               hosted=reader.is_hosted(source) and not walls, skipped=skipped, nudges=nudges)
+                               hosted=reader.is_hosted(source) and not walls, skipped=skipped, nudges=nudges,
+                               notes=unturned)
     lines.extend(result["log"])
     on_original += settings["source_spots"]
     if on_original:
         lines.append("Spots on the original, left as they are: {}".format(on_original))
-    if created:
+    if created and alive and committed:  # only what is in the model, never what was tried
+        done = sum(values[key][0] for key in alive)
+        refused = sum(values[key][1] for key in alive)
         lines.append("Instance values copied from the source: {}{}".format(
-            values[0], " ({} could not be set)".format(values[1]) if values[1] else ""))
-        lines.append("Flipped to face the way the source does: {} facing, {} hand".format(*flips))
+            done, " ({} could not be set)".format(refused) if refused else ""))
+        lines.append("Copies flipped to face the way the source does: {}".format(
+            len([key for key in alive if key in flipped])))
     if alive and committed:
         lines.extend(["Original source unchanged.", "Undo removes this array in one step."])
     result["log"] = lines
@@ -340,7 +353,7 @@ def main():
             changed[0] = True
 
     try:
-        window = ArrayAlongPathWindow(data, frame, len(path.walls) if hosted else 0)
+        window = ArrayAlongPathWindow(data, frame)
         doc.Application.DocumentChanged += on_changed
         try:
             window.show()

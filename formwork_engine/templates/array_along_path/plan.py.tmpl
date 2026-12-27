@@ -52,9 +52,28 @@ def direction(value, name):
     return vector
 
 
-def validate_plan(placements, wall_count=0):
-    """A clean copy of the previewed rows. `wall_count` is how many walls the path has
-    when copies are created in them, else 0."""
+ON_WALL_TOL = 0.01  # feet
+
+
+def distance_to_wall(point, center, owners, wall):
+    """Plan distance from `point` to wall number `wall` of the chain's centerline."""
+    best = None
+    for i in range(1, len(center)):
+        if owners[i] != wall:
+            continue
+        a, b = center[i - 1], center[i]
+        dx, dy = float(b[0] - a[0]), float(b[1] - a[1])
+        length2 = dx * dx + dy * dy
+        t = 0.0 if length2 < 1e-18 else max(0.0, min(1.0, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length2))
+        away = math.hypot(point[0] - a[0] - t * dx, point[1] - a[1] - t * dy)
+        best = away if best is None else min(best, away)
+    return best
+
+
+def validate_plan(placements, walls=None):
+    """A clean copy of the previewed rows. When copies are created in walls, `walls` is
+    the chain the page was given: {"center": points, "wall": wall number per point}."""
+    wall_count = max(walls["wall"]) + 1 if walls else 0
     if not isinstance(placements, (list, tuple)) or not 1 <= len(placements) <= MAX_COPIES:
         raise ValueError("Provide between 1 and {} preview placements.".format(MAX_COPIES))
     clean = []
@@ -65,13 +84,17 @@ def validate_plan(placements, wall_count=0):
         for key in ("x", "y", "z"):
             item[key] = number(row.get(key), "Placement " + key, -MAX_COORDINATE, MAX_COORDINATE)
         item["rot_delta"] = number(row.get("rot_delta"), "Placement rotation", -540.0, 540.0)
-        item["station"] = number(row.get("station"), "Placement station", 0.0, MAX_COORDINATE)
+        # Rounding can leave a station a hair before the start.
+        item["station"] = max(0.0, number(row.get("station"), "Placement station", -1e-6, MAX_COORDINATE))
         if wall_count:
             host = number(row.get("host"), "Placement wall", 0, wall_count - 1)
             if host != int(host):
                 raise ValueError("Placement wall must be a whole number.")
             item["host"] = int(host)
             item["tan"] = direction(row.get("tan"), "Placement direction")
+            away = distance_to_wall((item["x"], item["y"]), walls["center"], walls["wall"], item["host"])
+            if away is None or away > ON_WALL_TOL or abs(item["tan"][2]) > 0.01:
+                raise ValueError("A placement is not on the wall it names.")
             skip = row.get("skip")
             if skip is not None and (not isinstance(skip, TEXT_TYPES) or not 0 < len(skip) <= MAX_TEXT):
                 raise ValueError("A skipped placement needs a short reason.")
@@ -89,7 +112,8 @@ def validate_settings(settings, hosted=False):
     limit = MAX_COORDINATE
     clean = {
         "mode": choice(settings.get("mode"), "Distribution", ("distance", "count")),
-        "value": number(settings.get("value"), "Spacing or count", 0.0, limit),
+        "value": number(settings.get("value"), "Spacing or count",
+                        1 if settings.get("mode") == "count" else 0.0, limit),
         "offset": number(settings.get("offset"), "Side offset", -limit, limit),
         "align": flag(settings.get("align"), "Follow path tangent"),
         "preserve": flag(settings.get("preserve"), "Original placement offset"),
@@ -113,6 +137,7 @@ def validate_settings(settings, hosted=False):
             "max_nudge_ft": number(joints.get("max_nudge_ft"), "Max nudge", 0.0, 1000.0),
             "slide": flag(joints.get("slide"), "Slide the run"),
             "slide_offset_ft": number(joints.get("slide_offset_ft"), "Slide offset", 0.0, limit),
+            "conflicts": int(number(joints.get("conflicts"), "Overlapping openings", 0, MAX_COPIES)),
         }
     return clean
 
@@ -143,6 +168,8 @@ def run_lines(source_label, settings, facts, length):
             lines.append("Slide the run: starts {} along the path".format(length(joints["slide_offset_ft"]))
                          if joints["slide_offset_ft"] > 0
                          else "Slide the run: on (the path start already fits the most spots)")
+        if joints["conflicts"]:
+            lines.append("Overlapping another opening in plan: {} (dashed in the preview)".format(joints["conflicts"]))
         return lines
     lines.extend([
         "Side offset: " + length(settings["offset"]),

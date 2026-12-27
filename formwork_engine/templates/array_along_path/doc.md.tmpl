@@ -39,9 +39,10 @@ plain numbers.
 or interior face. A tick marks each wall joint.
 
 A door or window whose original sits in a basic wall is *created* in the wall under each
-spot, on its centerline. It takes the original's values except its Mark, level, host offsets,
-head height and IFC ids, and it faces the way the original does. The wall decides the
-position, so offsets, alignment and variation don't apply.
+spot, on its centerline. It faces the way the original does and takes the original's values,
+phases and materials. It does not take the Mark, level, host offsets, head height, IFC ids, or
+values that point to other elements. The wall decides the position, so offsets, alignment and
+variation don't apply.
 
 | Setting | What it does |
 | --- | --- |
@@ -51,6 +52,10 @@ position, so offsets, alignment and variation don't apply.
 
 Skipped spots are crossed out in the preview and listed in the result with the reason.
 
+A spot that overlaps the copy beside it, or a door or window already in the wall, is dashed.
+It is still placed, because a window can sit above a door, so check those before you press the
+button. Openings already in the walls show as gray bars.
+
 ## What to know
 
 - The preview is a plan view of the path. When the view looks straight down it, the preview
@@ -59,6 +64,10 @@ Skipped spots are crossed out in the preview and listed in the result with the r
   not the middle of what you see.
 - Revit can remove copies as the change is saved, for example a door past the end of its
   wall. The result counts what is in the model afterward.
+- A closed path gets one copy where its two ends meet.
+- If Revit refuses one spot in a wall, the others are still placed, and the result says which
+  one and why.
+- A copy that Revit could not turn to face the right way is listed as one to check.
 - Pieces that don't connect to the rest of the path are left out, and the window says so.
 - If the model changes while the preview is open, nothing is placed. Run the tool again.
 
