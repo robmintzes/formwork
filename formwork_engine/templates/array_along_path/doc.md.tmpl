@@ -19,7 +19,7 @@ every copy before anything changes, and one Undo removes them all.
 
 | Setting | What it does |
 | --- | --- |
-| By spacing / By count | A distance between copies, or a number of new copies spread over the path. A count never includes the original. |
+| By spacing / By count | A distance between copies, or a number of new copies spread over the path. A count never includes the original. Now and then no even spacing gives the exact number, because one spot always lands on the original; the window then says how many it left out. |
 | Slider goes up to | The top of the count slider, up to 2000. It does not limit the count: typing a larger one raises it. |
 | Start from: Path start | The run starts at the path's first end. |
 | Start from: The original | The original is the first of the run, so the path beside it gets no copy. Spacing goes both ways from it; a count continues to the far end. |
@@ -68,7 +68,8 @@ button. Openings already in the walls show as gray bars.
 - A closed path gets one copy where its two ends meet.
 - If Revit refuses one spot in a wall, the others are still placed, and the result says which
   one and why.
-- A copy that Revit could not turn to face the right way is listed as one to check.
+- A copy that Revit could not turn to face the right way, or that did not take one of the
+  original's values, is listed as one to check, with what is wrong.
 - Pieces that don't connect to the rest of the path are left out, and the window says so.
 - If the model changes while the preview is open, nothing is placed. Run the tool again.
 

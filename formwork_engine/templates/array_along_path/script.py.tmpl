@@ -69,7 +69,7 @@ class ArrayAlongPathWindow(WebToolWindow):
         self.data = data            # plain data, already in the page's frame
         self.frame = frame or PreviewFrame()
         walls = data.get("walls")   # set when copies are created in the path's walls
-        self.host_walls = ({"center": walls["lines"]["center"], "wall": walls["wall"]}
+        self.host_walls = ({"center": walls["lines"]["center"], "wall": walls["wall"], "can_host": walls["can_host"]}
                            if walls and walls["hosted"] else None)
         self.pending_plan = None
         WebToolWindow.__init__(self)
@@ -96,6 +96,8 @@ class ArrayAlongPathWindow(WebToolWindow):
             raise ValueError("A placement plan has already been submitted.")
         rows = plan_checks.validate_plan(placements, self.host_walls)
         settings = plan_checks.validate_settings(settings, hosted=bool(self.host_walls))
+        if self.host_walls:
+            settings["src_tan"] = self.data["walls"]["source_tan"]  # measured in Revit, never taken from the page
         rows, settings = core.placements_to_model(self.frame, rows, settings)
         self.pending_plan = {"placements": rows, "settings": settings}
         return {"accepted": True}
@@ -173,6 +175,7 @@ def place_copies(doc, source, anchor, normal, plan, facts, walls=None):
     back, so the report counts what is in the model afterward, not what was asked for.
     """
     settings = plan["settings"]
+    own_wall = reader.source_wall_position(source, walls) if walls else None
     lines = plan_checks.run_lines(reader.element_label(source), settings, facts, facts["length"])
     placed, new_ids, skipped, created, nudges = [], [], [], [], {}
     on_original, values, flipped, unturned = 0, {}, {}, {}
@@ -187,7 +190,8 @@ def place_copies(doc, source, anchor, normal, plan, facts, walls=None):
             # In a wall, a copy goes at the original's height; the path runs at the walls' base.
             target = XYZ(row["x"], row["y"], anchor.Z if walls else row["z"])
             movement = target - anchor
-            if movement.GetLength() < ANCHOR_SKIP_TOL:
+            # Two walls can cross at the original's plan position; only its own wall holds it.
+            if movement.GetLength() < ANCHOR_SKIP_TOL and (not walls or row["host"] == own_wall):
                 on_original += 1
                 continue
             if walls:
@@ -224,16 +228,21 @@ def place_copies(doc, source, anchor, normal, plan, facts, walls=None):
     if not committed:
         log("Array Along Path: Commit returned {}", status)
     alive = set(eid_int(new_id) for new_id in new_ids if doc.GetElement(new_id) is not None)
+    notes = dict(unturned)
+    for key, (_, names) in values.items():
+        if names:
+            note = "Revit did not take these values: " + ", ".join(names)
+            notes[key] = notes[key] + "; " + note if key in notes else note
     result = core.tally_copies(placed, alive, committed, facts["length"], facts["path_length"],
                                hosted=reader.is_hosted(source) and not walls, skipped=skipped, nudges=nudges,
-                               notes=unturned)
+                               notes=notes)
     lines.extend(result["log"])
     on_original += settings["source_spots"]
     if on_original:
         lines.append("Spots on the original, left as they are: {}".format(on_original))
     if created and alive and committed:  # only what is in the model, never what was tried
         done = sum(values[key][0] for key in alive)
-        refused = sum(values[key][1] for key in alive)
+        refused = sum(len(values[key][1]) for key in alive)
         lines.append("Instance values copied from the source: {}{}".format(
             done, " ({} could not be set)".format(refused) if refused else ""))
         lines.append("Copies flipped to face the way the source does: {}".format(
@@ -316,13 +325,14 @@ def page_data(doc, path, source, frame, hosted):
     if isinstance(path, reader.WallPath):
         for note in path.notes:
             log("Array Along Path walls: {}", note)
+        own_wall = reader.source_wall_position(source, path.walls) if hosted else None
         data["walls"] = {
             "lines": dict((key, path.lines[key]) for key in ("center", "exterior", "interior")),
             "wall": path.lines["wall"], "labels": path.labels, "hosted": hosted, "closed": path.closed,
             "can_host": [reader.can_host(wall) for wall in path.walls],
             "opening_width": reader.opening_width(source) if hosted else None,
-            "source_wall": reader.source_wall_position(source, path.walls) if hosted else None,
-            "source_tan": reader.host_tangent(source) if hosted else None,
+            "source_wall": own_wall,
+            "source_tan": reader.source_direction(source, path, own_wall) if hosted else None,
             "inserts": reader.wall_inserts(path, source) if hosted else [],
         }
     return core.init_to_page(frame, data)

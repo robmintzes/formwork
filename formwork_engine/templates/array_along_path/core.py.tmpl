@@ -207,52 +207,85 @@ def chain_order(endpoints, tol=JOINT_TOL):
 
 
 MITER_REACH = 4.0   # wall widths: a corner sharper than this keeps square ends
-_SQUARE = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
 
 
 def _cross2(a, b):
     return a[0] * b[1] - a[1] * b[0]
 
 
-def _step(p, direction, t):
-    return [p[0] + direction[0] * t, p[1] + direction[1] * t, p[2]]
+def _plan(a, b):
+    return (b[0] - a[0], b[1] - a[1])
 
 
 def _heading(a, b):
     return _unit((b[0] - a[0], b[1] - a[1], 0.0))
 
 
+# A place along a wall is one number for all three of its lines: vertex number plus the
+# fraction to the next vertex, less than 0 for feet before the start, and past the last
+# vertex for feet beyond the end. The same place on each line is square across the wall.
+
+def _at(line, place):
+    last = len(line) - 1
+    if place <= 0 or place >= last:
+        end, over = (line[0], place) if place <= 0 else (line[last], place - last)
+        way = _heading(line[0], line[1]) if place <= 0 else _heading(line[last - 1], line[last])
+        return [end[0] + way[0] * over, end[1] + way[1] * over, end[2]]
+    i = int(place)
+    f = place - i
+    return [line[i][k] + (line[i + 1][k] - line[i][k]) * f for k in range(3)]
+
+
+def _meeting(a, b, reach):
+    """Where line `a`, past its end if need be, crosses line `b`, before its start if need
+    be: (place on a, place on b) for the crossing nearest the joint, or None. Neither line
+    gives up more than half its length, or runs on or stops short by more than `reach`."""
+    last = len(a) - 1
+    give_a = min(reach, sum(_dist(a[i], a[i + 1]) for i in range(last)) / 2.0)
+    give_b = min(reach, sum(_dist(b[j], b[j + 1]) for j in range(len(b) - 1)) / 2.0)
+    best, nearest = None, None
+    left = 0.0                                  # feet of a after segment i
+    for i in range(last - 1, -1, -1):
+        along_a, length_a = _plan(a[i], a[i + 1]), _dist(a[i], a[i + 1])
+        passed = 0.0                            # feet of b before segment j
+        for j in range(len(b) - 1):
+            along_b, length_b = _plan(b[j], b[j + 1]), _dist(b[j], b[j + 1])
+            cross, gap = _cross2(along_a, along_b), _plan(a[i], b[j])
+            if abs(cross) > 1e-9 * length_a * length_b:
+                f, g = _cross2(gap, along_b) / cross, _cross2(gap, along_a) / cross
+                past, into = (f - 1.0) * length_a - left, g * length_b + passed
+                if (f > -1e-9 and (f < 1 + 1e-9 or i == last - 1) and g < 1 + 1e-9 and (g > -1e-9 or j == 0)
+                        and -give_a <= past <= reach and -reach <= into <= give_b
+                        and (nearest is None or abs(past) + abs(into) < nearest)):
+                    nearest = abs(past) + abs(into)
+                    best = (i + f if f <= 1 else last + past, j + g if g >= 0 else into)
+            passed += length_b
+            if passed > give_b:
+                break
+        left += length_a
+        if left > give_a:
+            break
+    return best
+
+
 def _corner(before, after):
-    """Where the lines of one wall meet the lines of the next, in plan.
-
-    Each argument is a wall's (center, exterior, interior). Returns the distance each line
-    runs past its end of `before`, and the distance into `after` where each begins, both
-    signed: around a corner the outer face runs on and the inner one stops short. Zeros,
-    a square end, when the walls run on in line, fold back too sharply, or are too short
-    to trim."""
-    ends, starts = [line[-1] for line in before], [line[0] for line in after]
+    """Where each line of one wall ends, and each line of the next begins, so that they
+    meet. Each argument is a wall's (center, exterior, interior). Around a corner the outer
+    face runs on and the inner one stops short. All three stay square at the joint when the
+    walls run on in line, fold back too sharply, or are too short to trim."""
+    square = [float(len(before[0]) - 1)] * 3, [0.0] * 3
     u, v = _heading(before[0][-2], before[0][-1]), _heading(after[0][0], after[0][1])
-    cross = _cross2(u, v)
-    if abs(cross) < 0.0175:  # within about a degree of straight on or straight back
-        return _SQUARE
-
-    def side(center, face, direction):
-        return _cross2(direction, (face[0] - center[0], face[1] - center[1]))
-
+    if abs(_cross2(u, v)) < 0.0175:  # within about a degree of straight on or straight back
+        return square
     # Exteriors on opposite sides of the path never meet, so both faces stop with the center.
-    crossed = side(ends[0], ends[1], u) * side(starts[0], starts[1], v) < 0
-    reach = MITER_REACH * max(_dist(ends[1], ends[2]), _dist(starts[1], starts[2])) + JOINT_TOL
-    past, into = [], []
-    for k in range(3):
-        a, b = (ends[0], starts[0]) if crossed else (ends[k], starts[k])
-        gap = (b[0] - a[0], b[1] - a[1])
-        s, r = _cross2(gap, v) / cross, _cross2(gap, u) / cross
-        if (max(s, -r) > reach or -s > _dist(before[k][-2], before[k][-1]) / 2.0
-                or r > _dist(after[k][0], after[k][1]) / 2.0):
-            return _SQUARE
-        past.append(round(s, 9))
-        into.append(round(r, 9))
-    return past, into
+    side_a = _cross2(u, _plan(before[0][-1], before[1][-1]))
+    side_b = _cross2(v, _plan(after[0][0], after[1][0]))
+    width = max(_dist(before[1][-1], before[2][-1]), _dist(after[1][0], after[2][0]))
+    met = [_meeting(before[k], after[k], MITER_REACH * width + JOINT_TOL)
+           for k in ((0, 0, 0) if side_a * side_b < 0 else (0, 1, 2))]
+    if None in met:
+        return square
+    return [place[0] for place in met], [place[1] for place in met]
 
 
 def join_wall_lines(pieces, closed=False):
@@ -269,24 +302,39 @@ def join_wall_lines(pieces, closed=False):
     only the step from one wall to the next, and it has no length
     (`length_of`), whatever gap the walls leave."""
     count = len(pieces)
-    past, into = [_SQUARE[0]] * count, [_SQUARE[1]] * count
+    begins = [[0.0] * 3 for _ in pieces]
+    ends = [[float(len(lines[0]) - 1)] * 3 for lines in pieces]
     for i in range(count if closed and count > 1 else count - 1):
         following = (i + 1) % count
-        past[i], into[following] = _corner(pieces[i], pieces[following])
+        ends[i], begins[following] = _corner(pieces[i], pieces[following])
     out = {"center": [], "exterior": [], "interior": [], "wall": []}
     for position, lines in enumerate(pieces):
-        center = lines[0]
-        first, last = _heading(center[0], center[1]), _heading(center[-2], center[-1])
-        rows = [[_step(line[0], first, max(t, begin)) for line, begin in zip(lines, into[position])]
-                for t in sorted(set(into[position]))]
-        rows.extend([list(line[i]) for line in lines] for i in range(1, len(center) - 1))
-        rows.extend([_step(line[-1], last, min(t, end)) for line, end in zip(lines, past[position])]
-                    for t in sorted(set(past[position])))
-        for row in rows:
-            for key, point in zip(("center", "exterior", "interior"), row):
-                out[key].append(point)
+        begin, end = begins[position], ends[position]
+        previous = None
+        for place in sorted(begin + end + [float(i) for i in range(len(lines[0]))]):
+            if place < min(begin) or place > max(end) or (previous is not None and place - previous < 1e-9):
+                continue
+            previous = place
+            for key, line, first, last in zip(("center", "exterior", "interior"), lines, begin, end):
+                out[key].append(_at(line, max(first, min(last, place))))
             out["wall"].append(position)
     return out
+
+
+def direction_on_wall(points, owners, wall, p):
+    """The way the path runs on wall number `wall`, where that wall passes closest to `p` in plan."""
+    best, away = None, None
+    for i in range(1, len(points)):
+        a, b = points[i - 1], points[i]
+        length2 = _cross2(_plan(a, b), (-(b[1] - a[1]), b[0] - a[0]))
+        if owners[i] != wall or owners[i - 1] != wall or length2 < 1e-18:
+            continue
+        along, rel = _plan(a, b), _plan(a, p)
+        t = max(0.0, min(1.0, (rel[0] * along[0] + rel[1] * along[1]) / length2))
+        gap = ((rel[0] - along[0] * t) ** 2 + (rel[1] - along[1] * t) ** 2) ** 0.5
+        if away is None or gap < away:
+            best, away = _heading(a, b), gap
+    return best
 
 
 def length_of(points, owners):
@@ -524,7 +572,7 @@ def init_to_page(frame, data):
 def placements_to_model(frame, placements, settings):
     """The page's execute payload in model coordinates: (placements,
     settings). Each spot's x, y, z and its centerline tangent `tan`, and the
-    source's tangent `src_tan`, turn back; everything else is measured
+    original's direction `src_tan`, turn back; everything else is measured
     within the plane and passes through. The identity returns both
     unchanged."""
     if frame.identity:

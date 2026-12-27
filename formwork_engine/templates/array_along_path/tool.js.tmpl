@@ -554,7 +554,6 @@ function buildPayload(inp) {
     preserve: inp.preserve, rot_jit: inp.rotJit, pos_jit: inp.posJit, seed: S.seed, anchor: S.anchor,
     measure: S.walls ? S.measure : null, source_spots: S.sourceSpots };
   if (S.hostedMode) {
-    settings.src_tan = S.srcTan;
     settings.joints = { policy: inp.joints, max_nudge_ft: inp.maxNudge, slide: inp.slide,
       slide_offset_ft: S.slide ? S.slide.phi : 0, conflicts: tally().conflicts };
   }

@@ -270,6 +270,12 @@ function centerToMeasured(cs) {
   return S.cumdist[e.i - 1] + e.r * (S.cumdist[e.i] - S.cumdist[e.i - 1]);
 }
 
+/* Signed feet from one centerline station to another: the short way around a closed path. */
+function centerGap(from, to) {
+  var gap = to - from, around = S.centerCum[S.centerCum.length - 1];
+  return S.closed && Math.abs(gap) > around / 2 ? gap - (gap > 0 ? around : -around) : gap;
+}
+
 /* Nearest centerline station to cs where an opening of half-width h sits
    inside one wall with JOINT_CLEARANCE to spare and outside every keep-out
    in `occupied` ([[station, radius], ...], open intervals). Null if none. */
@@ -289,9 +295,11 @@ function nearestFit(cs, h, occupied) {
       pieces = next;
     });
     pieces.forEach(function (p) {
-      var c = Math.min(Math.max(cs, p[0]), p[1]);
-      var d = Math.abs(c - cs), bd = best === null ? Infinity : Math.abs(best - cs);
-      if (d < bd - 1e-9 || (Math.abs(d - bd) <= 1e-9 && c < best)) best = c;
+      var inside = cs >= p[0] && cs <= p[1];
+      (inside ? [cs] : p).forEach(function (c) {
+        var d = Math.abs(centerGap(cs, c)), bd = best === null ? Infinity : Math.abs(centerGap(cs, best));
+        if (d < bd - 1e-9 || (Math.abs(d - bd) <= 1e-9 && c < best)) best = c;
+      });
     });
   });
   return best;
@@ -321,9 +329,9 @@ function applyNudges(rows, inp, refTan) {
     .sort(function (a, b) { return a.cs - b.cs; })
     .forEach(function (r) {
       var fit = nearestFit(r.cs, h, occupied);
-      if (fit !== null && Math.abs(fit - r.cs) <= inp.maxNudge + 1e-9) {
+      if (fit !== null && Math.abs(centerGap(r.cs, fit)) <= inp.maxNudge + 1e-9) {
         var c = evaluateCenter(fit);
-        r.nudge_ft = fit - r.cs;
+        r.nudge_ft = centerGap(r.cs, fit);
         r.nudge_reason = r.skip;
         r.regular_cs = r.cs;
         r.cs = fit;
@@ -338,7 +346,7 @@ function applyNudges(rows, inp, refTan) {
       } else {
         r.skip += fit === null
           ? "; no free spot along the walls fits it"
-          : "; the nearest fit is " + lengthText(Math.abs(fit - r.cs)) +
+          : "; the nearest fit is " + lengthText(Math.abs(centerGap(r.cs, fit))) +
             " away (max " + lengthText(inp.maxNudge) + ")";
       }
     });
@@ -417,8 +425,10 @@ function analyzeSource() {
     S.srcStation = centerToMeasured(S.srcCenterStation);
   }
   S.srcTan = evaluatePath(S.srcStation).tan;
-  // Hosted in a wall outside the path: its copies turn from that wall's direction to theirs.
-  if (S.hostedMode && !S.srcInChain && S.walls.source_tan) S.srcTan = vnorm(S.walls.source_tan);
+  // Hosted: the way its own wall runs, which Python measured. Beside a corner the measured
+  // face can still be on the wall before, and a wall outside the path has a way of its own.
+  if (S.hostedMode && S.walls.source_tan) S.srcTan = vnorm(S.walls.source_tan);
+  else if (S.hostedMode && S.srcInChain) S.srcTan = evaluateCenter(S.srcCenterStation).tan;
   var f = pathFrame(S.srcTan);
   S.srcOffsetLocal = [vdot(off, f[0]), vdot(off, f[1]), vdot(off, f[2])];
 }
@@ -604,7 +614,7 @@ function layOut(inp, extra) {
     // A station on the source's own (within float noise) uses its exact
     // frame, so that copy lands on the anchor and Python skips it rather
     // than stacking a near-duplicate a tessellation angle away.
-    if (S.srcInChain && S.srcStation !== null && Math.abs(st - S.srcStation) < 1e-6) tan = S.srcTan;
+    if (!S.hostedMode && S.srcStation !== null && Math.abs(st - S.srcStation) < 1e-6) tan = S.srcTan;
 
     var host = null, skip = null, centerTan = null, cs = null;
     if (S.hostedMode) {

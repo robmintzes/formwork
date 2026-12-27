@@ -22,6 +22,8 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
   the public `.pat` format and the tool's own inputs and outputs, then an implementation by
   someone who has not read either copy. The end of its `ui/js/pattern-types.js` (from line 780)
   repeats that engine in JavaScript, and its `clipToCell` cites it, so neither is ported.
+  **On hold, 2026-12-27:** Rob would rather keep the pyRevit engine and settle the license
+  instead. The clean-room engine stays on its branch, unmerged, until that is decided.
 
 ## State
 
@@ -39,8 +41,8 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 2. Run Array Along Path in Revit: the list is at the end of its guide (`doc.md`). Nothing in
    it has run there yet. The source tool probably shares several of the bugs fixed here
    (RELEASE_RECORD R10); whether to report them there is Rob's call.
-3. Pattern Studio: the engine is written and in review on `robmintzes/pattern-engine`. Next is the
-   Revit side (creating the pattern, guide views, storage), then its page on the shared kit.
+3. Pattern Studio: Rob decides how the pyRevit engine is licensed (above). The port plan is in
+   `docs/product/specs/pattern-studio-port.md` on `robmintzes/pattern-engine`.
 4. Then Spline to Arcs, Segment Slicer, Grid Bubbles, Crop Adjust, and the review-table tools.
 
 ## Incremental Edit Log

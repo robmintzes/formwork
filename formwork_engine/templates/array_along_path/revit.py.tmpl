@@ -678,7 +678,7 @@ def can_host(wall):
     """Whether copies can be created in this wall. Curtain and stacked walls do not
     host the same way, so the tool leaves them alone."""
     try:
-        return wall.WallType.Kind == WallKind.Basic
+        return wall.WallType.Kind == WallKind.Basic and _wall_location_curve(wall) is not None
     except Exception:
         return False
 
@@ -719,10 +719,15 @@ def source_wall_position(element, walls):
     return None
 
 
-def host_tangent(element):
-    """The direction of the wall that hosts `element`, where the element sits, or None."""
+def source_direction(element, path, position):
+    """The way the original runs, for turning and flipping its copies: along the path on its
+    own wall, or along the wall that hosts it when that wall is not in the path."""
+    point = _tuple(element.Location.Point)
+    if position is not None:
+        return core.direction_on_wall(path.lines["center"], path.lines["wall"], position, point)
     curve = _wall_location_curve(element.Host)
-    return None if curve is None else _tangent_at(curve, element.Location.Point)
+    return _tangent_at(curve, element.Location.Point) or core._heading(
+        _tuple(curve.GetEndPoint(0)), _tuple(curve.GetEndPoint(1)))
 
 
 def opening_width(element):
@@ -800,8 +805,8 @@ def _is_material(parameter):
 
 def copy_instance_parameters(source, target):
     """Give `target` the source's writable instance values, except identity
-    and placement (core.copyable_parameter). Returns (copied, failed)."""
-    copied = failed = 0
+    and placement (core.copyable_parameter). Returns (how many, [names Revit refused])."""
+    copied, refused = 0, []
     for p in source.Parameters:
         try:
             storage = str(p.StorageType)
@@ -824,15 +829,14 @@ def copy_instance_parameters(source, target):
             else:
                 done = q.Set(p.AsElementId())
             if done is False:  # Set reports a refusal without raising
-                failed += 1
+                refused.append(p.Definition.Name)
                 log("Array Along Path: Revit did not take {}", p.Definition.Name)
             else:
                 copied += 1
         except Exception as exc:
-            failed += 1
-            log("Array Along Path: could not copy {} ({})",
-                getattr(p.Definition, "Name", "?"), exc)
-    return copied, failed
+            refused.append(getattr(p.Definition, "Name", "?"))
+            log("Array Along Path: could not copy {} ({})", refused[-1], exc)
+    return copied, refused
 
 
 def element_label(element):

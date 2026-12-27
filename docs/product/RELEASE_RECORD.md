@@ -352,6 +352,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   the original's; a slanted wall's centerline moved sideways; spots in curtain and stacked walls
   looked valid; a slide could land on an existing door; materials were not copied; a value or a
   flip that Revit refused was reported as done.
+- **Left as it is:** when no even spacing gives exactly the number asked for, because one spot
+  always lands on the original, that spot is left out and the window says so.
 - **Shared kit (new):** `workspace.css`, `motion.js`, `canvas-nav.js`, the pane resizer and
   segmented control in `tool-ui.js`, and `preview_frame.py`, all in the web host. Text sizes
   come from the brand's tokens, 12 px and up; the first port used 9 to 11 px.
