@@ -22,7 +22,7 @@ every copy before anything changes, and one Undo removes them all.
 | By spacing / By count | A distance between copies, or a number of new copies spread over the path. A count never includes the original. |
 | Slider goes up to | The top of the count slider, up to 2000. It does not limit the count: typing a larger one raises it. |
 | Start from: Path start | The run starts at the path's first end. |
-| Start from: The original | The original is the first of the run. Spacing goes both ways from it; a count continues to the far end. |
+| Start from: The original | The original is the first of the run, so the path beside it gets no copy. Spacing goes both ways from it; a count continues to the far end. |
 | Side offset | Moves every copy sideways from the path. |
 | Include original placement offset | Keeps the original's distance from the path. The offset turns with the path, so every copy sits on the same side. |
 | Turn copies with the path | Turns each copy by as much as the path turns between the original's spot and that copy's. |
@@ -35,11 +35,12 @@ plain numbers.
 ## Walls as the path
 
 **Measure along** sets the line the spacing follows: the walls' centerline, exterior face
-or interior face. A tick marks each wall joint.
+or interior face. A face is measured around each corner, where it meets the next wall's face.
+A tick marks each wall joint.
 
-A door or window whose original sits in a basic wall is *created* in the wall under each
-spot, on its centerline. It faces the way the original does and takes the original's values,
-phases and materials. It does not take the Mark, level, host offsets, head height, IFC ids, or
+A door, window or other wall-based family whose original sits in a basic wall is *created* in
+the wall under each spot, on its centerline and at the original's height. It faces the way the
+original does and takes the original's values, phases and materials. It does not take the Mark, level, host offsets, head height, IFC ids, or
 values that point to other elements. The wall decides the position, so offsets, alignment and
 variation don't apply.
 
@@ -49,7 +50,8 @@ variation don't apply.
 | At wall joints: Nudge | Slides it along the wall to the nearest place it fits, 1 inch clear of the joint, up to **Max nudge**. It stays clear of other copies, the original, and doors and windows already there. |
 | Slide the run to avoid joints | Moves the start of the run to where the most openings fit without a nudge. |
 
-Skipped spots are crossed out in the preview and listed in the result with the reason.
+Skipped spots are crossed out in the preview and listed in the result with the reason. Spots on
+a curtain or stacked wall are always skipped.
 
 A spot that overlaps the copy beside it, or a door or window already in the wall, is dashed.
 It is still placed, because a window can sit above a door, so check those before you press the

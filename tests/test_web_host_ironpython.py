@@ -234,7 +234,7 @@ import bimxbert_array_plan as plan
 from bimxbert_web.preview_frame import PreviewFrame, view_axes
 
 sent = json.loads(case["payload"])
-rows = plan.validate_plan(sent["placements"], {"center": [[0, 0, 0], [3, 0, 0], [9, 0, 0]], "wall": [0, 0, 1]})
+rows = plan.validate_plan(sent["placements"], {"center": [[0, 0, 0], [3, 0, 0], [3, 0, 0], [9, 0, 0]], "wall": [0, 0, 1, 1]})
 settings = plan.validate_settings(sent["settings"], hosted=True)
 frame = PreviewFrame(view_axes((0, 1, 0), (-1, 0, 0), (0, 0, 1)))
 rows, settings = core.placements_to_model(frame, rows, settings)

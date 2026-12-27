@@ -66,7 +66,7 @@ function slideAllowed() { return S.hostedMode && !countMode() && S.anchor === "s
 /* Inputs in feet. Hosted in a wall, the wall decides placement, so offsets and jitter
    are off and alignment is on whatever the hidden fields say. */
 function readInputs() {
-  var inWall = S.hostedMode;
+  var inWall = S.hostedMode, joints = inWall && $("joints-nudge").checked ? "nudge" : "skip";
   return {
     mode: countMode() ? "count" : "distance",
     value: countMode() ? numberIn("in-spacing") : toFeet(numberIn("in-spacing")),
@@ -75,8 +75,8 @@ function readInputs() {
     preserve: inWall ? false : $("chk-preserve").checked,
     rotJit: inWall ? 0 : numberIn("in-rotjit"),
     posJit: inWall ? 0 : 2 * toFeet(numberIn("in-posjit")),   // the field is one way, the math is both
-    joints: inWall && $("joints-nudge").checked ? "nudge" : "skip",
-    maxNudge: toFeet(numberIn("in-nudge")),
+    joints: joints,
+    maxNudge: joints === "nudge" ? toFeet(numberIn("in-nudge")) : 0,
     slide: slideAllowed() && $("chk-slide").checked,
     startOffset: 0
   };
@@ -222,8 +222,8 @@ function drawCopy(row, index, world) {
   var at = worldToScreen([row.x, row.y, row.z]);
   var g = svg("g", { "class": "aap-copy" + (row.skip ? " skipped" : "") + (row.conflict ? " conflict" : ""), "data-index": index, "data-position": at.join(",") }, world);
   if (S.outline.length) {
-    // The outline is the source as it stands, so each copy turns by rot_delta.
-    svg("use", { href: "#src-outline", transform: "translate(" + px(at) + ") rotate(" + (-row.rot_delta).toFixed(2) +
+    // The outline is the source as it stands, so each copy turns by rot_delta. SVG turns clockwise.
+    svg("use", { href: "#src-outline", transform: "translate(" + px(at) + ") rotate(" + (-pageTurn(row)).toFixed(2) +
       ") scale(" + S.cam.scale.toFixed(4) + ")" }, g);
   }
   svg("circle", { r: 3, cx: at[0].toFixed(1), cy: at[1].toFixed(1) }, g);
@@ -689,15 +689,14 @@ function demoCurve(units) {
     source: { label: "Lounge chair / browser demo", anchor: vadd(path[at], offset), offset_vector: offset,
       offset_distance: 3.2, host: null } };
 }
+/* Three 6 in walls, with corners as the core module joins them (a test compares the two). */
+var DEMO_WALLS = {
+  "center": [[0,0,0],[21.935,0,0],[22,0,0],[22,0,0],[22,0,0],[22,0,0],[22.057,0.031,0],[39.871,9.929,0],[40,10,0],[40,10,0],[40,10,0],[40,10,0],[40,10.147,0],[40,32,0]],
+  "exterior": [[0,-0.25,0],[21.935,-0.25,0],[22,-0.25,0],[22.065,-0.25,0],[22.065,-0.25,0],[22.121,-0.219,0],[22.178,-0.187,0],[39.993,9.71,0],[40.121,9.781,0],[40.25,9.853,0],[40.25,9.853,0],[40.25,10,0],[40.25,10.147,0],[40.25,32,0]],
+  "interior": [[0,0.25,0],[21.935,0.25,0],[21.935,0.25,0],[21.935,0.25,0],[21.935,0.25,0],[21.935,0.25,0],[21.935,0.25,0],[39.75,10.147,0],[39.75,10.147,0],[39.75,10.147,0],[39.75,10.147,0],[39.75,10.147,0],[39.75,10.147,0],[39.75,32,0]],
+  "wall": [0,0,0,0,1,1,1,1,1,1,2,2,2,2] };
 function demoWalls(units, doors) {
-  var corners = [[0, 0, 0], [22, 0, 0], [40, 10, 0], [40, 32, 0]], half = 0.25;
-  var lines = { center: [], exterior: [], interior: [] }, wall = [];
-  for (var w = 0; w < corners.length - 1; w++) {
-    var a = corners[w], b = corners[w + 1], t = vnorm(vsub(b, a)), out = vscale([t[1], -t[0], 0], half);
-    (w ? [b] : [a, b]).forEach(function (p) {
-      lines.center.push(p); lines.exterior.push(vadd(p, out)); lines.interior.push(vsub(p, out)); wall.push(w);
-    });
-  }
+  var lines = { center: DEMO_WALLS.center, exterior: DEMO_WALLS.exterior, interior: DEMO_WALLS.interior };
   var anchor = doors ? [5, 0, 0] : [5, 2.5, 0];
   return { path: lines.center, normal: [0, 0, 1], units: units, skipped_curves: 0,
     outline: doors ? [[[-1.5, -0.25], [-1.5, 0.25]], [[1.5, -0.25], [1.5, 0.25]], [[-1.5, 0.25], [-1.5, 3.25]],
@@ -705,7 +704,7 @@ function demoWalls(units, doors) {
       : [[[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]]],
     source: { label: doors ? "Single door / browser demo" : "Side table / browser demo", anchor: anchor,
       offset_vector: [0, anchor[1], 0], offset_distance: anchor[1], host: doors ? "wall" : null },
-    walls: { lines: lines, wall: wall, labels: ["Partition A", "Partition B", "Partition C"], hosted: doors,
+    walls: { lines: lines, wall: DEMO_WALLS.wall, labels: ["Partition A", "Partition B", "Partition C"], hosted: doors,
       opening_width: doors ? 3 : null, source_wall: doors ? 0 : null,
       inserts: doors ? [{ id: 1, station: 32, half_width: 1.5, wall: 1 }] : [] } };
 }

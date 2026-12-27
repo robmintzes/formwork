@@ -7,7 +7,8 @@ from __future__ import absolute_import, print_function
 
 from Autodesk.Revit.DB import (
     XYZ, Options, GeometryInstance, Solid, Curve, Mesh, ViewDetailLevel,
-    DisplayUnit, SpecTypeId, Wall, WallKind, WallLocationLine,
+    DisplayUnit, SpecTypeId, Wall, WallCrossSection, WallKind, WallLocationLine,
+    FamilyPlacementType,
     BuiltInParameter, StorageType, InternalDefinition,
     HostObjectUtils, ShellLayerType,
 )
@@ -283,7 +284,11 @@ def _face_offset(faces, point, direction):
 def _measured_location_distance(wall, curve, ext_sign):
     """The wall's location-curve distance from its center (positive toward
     the exterior) measured from its own side faces, or None when they
-    cannot be read (curtain and stacked walls, unreadable geometry)."""
+    cannot be read (curtain and stacked walls, unreadable geometry) or lean:
+    a slanted or tapered wall's faces are somewhere else at every height, and
+    the location curve is at its base."""
+    if wall.CrossSection != WallCrossSection.Vertical:
+        return None
     ext_faces = _side_faces(wall, ShellLayerType.Exterior)
     int_faces = _side_faces(wall, ShellLayerType.Interior)
     if not ext_faces or not int_faces:
@@ -324,6 +329,7 @@ class WallPath(TessellatedPath):
         self.normal = XYZ.BasisZ
         self.walls = []          # Wall elements in chain order
         self.labels = []
+        self.closed = False
         self.lines = {"center": [], "exterior": [], "interior": [], "wall": []}
         self.skipped_curves = 0
         self.points = []
@@ -383,10 +389,16 @@ class WallPath(TessellatedPath):
             pieces.append((center, exterior, interior))
             self.walls.append(wall)
             self.labels.append(element_label(wall))
-        self.lines = core.join_wall_lines(pieces)
+        (first, turned), (last, back) = order[0], order[-1]
+        self.closed = (len(order) > 1
+                       and core._dist(ends[first][1 if turned else 0], ends[last][0 if back else 1]) < core.JOINT_TOL)
+        self.lines = core.join_wall_lines(pieces, self.closed)
         self.points = [_xyz(p) for p in self.lines["center"]]
-        for i in range(1, len(self.points)):
-            self.total_len += self.points[i].DistanceTo(self.points[i - 1])
+        self.total_len = self.length_along("center")
+
+    def length_along(self, measure):
+        """Feet along the centerline or a face, as the page measures it."""
+        return core.length_of(self.lines[measure or "center"], self.lines["wall"])
 
 
 OUTLINE_MAX_POINTS = 1500    # cap on total preview outline vertices
@@ -662,10 +674,19 @@ def is_hosted(element):
         return False
 
 
+def can_host(wall):
+    """Whether copies can be created in this wall. Curtain and stacked walls do not
+    host the same way, so the tool leaves them alone."""
+    try:
+        return wall.WallType.Kind == WallKind.Basic
+    except Exception:
+        return False
+
+
 def host_kind(element):
-    """"wall" for a family hosted by a basic wall (a door, a window), "other"
-    for any other host, None when unhosted. Curtain and stacked walls do not
-    host copies the same way, so they read "other"."""
+    """"wall" for a family made to be hosted by a wall (a door, a window, a sconce) in a
+    basic one, "other" for any other host, None when unhosted. A face-based family on a
+    wall is "other": creating one takes a face, not a wall."""
     try:
         host = getattr(element, "Host", None)
     except Exception:
@@ -673,7 +694,8 @@ def host_kind(element):
     if host is None:
         return None
     try:
-        if isinstance(host, Wall) and host.WallType.Kind == WallKind.Basic:
+        if (isinstance(host, Wall) and can_host(host)
+                and element.Symbol.Family.FamilyPlacementType == FamilyPlacementType.OneLevelBasedHosted):
             return "wall"
     except Exception:
         pass
@@ -695,6 +717,12 @@ def source_wall_position(element, walls):
         except Exception:
             pass
     return None
+
+
+def host_tangent(element):
+    """The direction of the wall that hosts `element`, where the element sits, or None."""
+    curve = _wall_location_curve(element.Host)
+    return None if curve is None else _tangent_at(curve, element.Location.Point)
 
 
 def opening_width(element):

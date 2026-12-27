@@ -103,10 +103,14 @@ class ArrayAlongPathWindow(WebToolWindow):
 
 def create_in_wall(doc, source, row, target, walls):
     """A new instance of the source's type in the wall under this spot. A moved copy
-    would keep the source's wall, because FamilyInstance.Host is read-only."""
+    would keep the source's wall, because FamilyInstance.Host is read-only. Revit can
+    refuse with an exception or by returning nothing; both raise."""
     wall = walls[row["host"]]
     level = doc.GetElement(source.LevelId) or doc.GetElement(wall.LevelId)
-    return doc.Create.NewFamilyInstance(target, source.Symbol, wall, level, StructuralType.NonStructural)
+    created = doc.Create.NewFamilyInstance(target, source.Symbol, wall, level, StructuralType.NonStructural)
+    if created is None:
+        raise RuntimeError("no instance was created")
+    return created
 
 
 def copy_and_turn(doc, source, row, target, movement, normal):
@@ -180,7 +184,8 @@ def place_copies(doc, source, anchor, normal, plan, facts, walls=None):
             if row.get("skip"):
                 skipped.append((row["station"], row["skip"]))
                 continue
-            target = XYZ(row["x"], row["y"], row["z"])
+            # In a wall, a copy goes at the original's height; the path runs at the walls' base.
+            target = XYZ(row["x"], row["y"], anchor.Z if walls else row["z"])
             movement = target - anchor
             if movement.GetLength() < ANCHOR_SKIP_TOL:
                 on_original += 1
@@ -313,9 +318,11 @@ def page_data(doc, path, source, frame, hosted):
             log("Array Along Path walls: {}", note)
         data["walls"] = {
             "lines": dict((key, path.lines[key]) for key in ("center", "exterior", "interior")),
-            "wall": path.lines["wall"], "labels": path.labels, "hosted": hosted,
+            "wall": path.lines["wall"], "labels": path.labels, "hosted": hosted, "closed": path.closed,
+            "can_host": [reader.can_host(wall) for wall in path.walls],
             "opening_width": reader.opening_width(source) if hosted else None,
             "source_wall": reader.source_wall_position(source, path.walls) if hosted else None,
+            "source_tan": reader.host_tangent(source) if hosted else None,
             "inserts": reader.wall_inserts(path, source) if hosted else [],
         }
     return core.init_to_page(frame, data)
@@ -372,8 +379,9 @@ def main():
         forms.alert("The project or source changed while the preview was open. Run the tool again to refresh it.",
                     title=TITLE)
         return
-    units = data["units"]
-    facts = {"path_length": path.total_len, "skipped_curves": path.skipped_curves,
+    units, measure = data["units"], window.pending_plan["settings"]["measure"]
+    facts = {"path_length": path.length_along(measure) if on_walls else path.total_len,
+             "skipped_curves": path.skipped_curves,
              "walls": len(path.walls) if on_walls else 0, "hosted": hosted,
              "length": lambda feet: core.format_length(feet, units)}
     show_result(place_copies(doc, source, anchor, path.normal, window.pending_plan, facts,

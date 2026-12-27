@@ -17,7 +17,8 @@ var S = {
   srcStation: null,    // the source's own station (its closest point)
   srcTan: null,        // path tangent there: rotation is measured from it
   srcOffsetLocal: null, // source offset in that path frame [along, side, normal]
-  walls: null,         // walls as the path: {lines, wall, labels, hosted, opening_width, source_wall}
+  walls: null,         // walls as the path: {lines, wall, labels, hosted, closed, can_host, opening_width,
+                       //                     source_wall, source_tan, inserts}
   srcInChain: true,    // hosted: the source's own wall is one of the chain's
   measure: "center",   // walls: the line spacing is measured along
   anchor: "start",     // stations from the path start, or from the source
@@ -135,6 +136,10 @@ function modelAngleDeg(t) {
   var m = toModel(t);
   return Math.atan2(m[1], m[0]) * 180 / Math.PI;
 }
+/* How far a copy turns on the page, counterclockwise. rot_delta turns about the path's
+   normal, which points away from the viewer when the plan is seen from below. */
+function pageTurn(row) { return S.normal[2] < 0 ? -row.rot_delta : row.rot_delta; }
+
 function perpToTangent(t, n) {
   var p = vcross(n, t);
   var l = vlen(p);
@@ -145,43 +150,51 @@ function perpToTangent(t, n) {
 /* ================================================================
    Path evaluation over the tessellated polyline
    ================================================================ */
-function buildCumdist() {
-  S.cumdist = [0];
-  var total = 0;
-  for (var i = 1; i < S.path.length; i++) {
-    total += vlen(vsub(S.path[i], S.path[i - 1]));
-    S.cumdist.push(total);
+function cumulative(points) {
+  var out = [0];
+  for (var i = 1; i < points.length; i++) {
+    // From one wall to the next is a step, not a length: walls that do not meet leave a gap.
+    var step = S.walls && S.walls.wall[i] !== S.walls.wall[i - 1];
+    out.push(out[i - 1] + (step ? 0 : vlen(vsub(points[i], points[i - 1]))));
   }
-  S.totalLen = total;
-  var last = S.path.length - 1;
-  S.closed = last > 1 && vlen(vsub(S.path[last], S.path[0])) < 0.001;
+  return out;
 }
+function buildCumdist() {
+  S.cumdist = cumulative(S.path);
+  var last = S.path.length - 1;
+  S.totalLen = S.cumdist[last];
+  S.closed = S.walls ? !!S.walls.closed : last > 1 && vlen(vsub(S.path[last], S.path[0])) < 0.001;
+}
+
+/* The segment (vertex i-1 to i) that holds station s. Steps between walls, and a line that
+   waits at a corner while the others run on, have no length and hold no station. */
+function segmentAt(cum, s) {
+  var last = cum.length - 1, lo = 1, hi = last;
+  while (lo < hi) {
+    var mid = (lo + hi) >> 1;
+    if (cum[mid] < s) lo = mid + 1; else hi = mid;
+  }
+  while (lo < last && cum[lo] - cum[lo - 1] < 1e-9) lo++;
+  while (lo > 1 && cum[lo] - cum[lo - 1] < 1e-9) lo--;
+  return lo;
+}
+function along(a, b, r) { return r >= 1 ? b : vadd(a, vscale(vsub(b, a), r)); }
 
 /* Point and tangent at station s, plus the segment (i: vertex i-1 to i)
    and fraction r it falls in, so a wall path can map the station onto its
    centerline. */
 function evaluatePath(s) {
-  var pts = S.path, cd = S.cumdist;
-  var last = pts.length - 1;
-  if (s <= 0) return { pt: pts[0], tan: vnorm(vsub(pts[1], pts[0])), i: 1, r: 0 };
-  if (s >= S.totalLen) return { pt: pts[last], tan: vnorm(vsub(pts[last], pts[last - 1])), i: last, r: 1 };
-  var lo = 0, hi = last;
-  while (lo < hi) {
-    var mid = (lo + hi) >> 1;
-    if (cd[mid] < s) lo = mid + 1; else hi = mid;
-  }
-  var i = Math.max(1, lo);
-  var d0 = cd[i - 1], d1 = cd[i];
-  var r = d1 > d0 ? (s - d0) / (d1 - d0) : 0;
-  var seg = vsub(pts[i], pts[i - 1]);
-  return { pt: vadd(pts[i - 1], vscale(seg, r)), tan: vnorm(seg), i: i, r: r };
+  var i = segmentAt(S.cumdist, s), d0 = S.cumdist[i - 1], d1 = S.cumdist[i];
+  var r = d1 > d0 ? Math.max(0, Math.min(1, (s - d0) / (d1 - d0))) : 0;
+  return { pt: along(S.path[i - 1], S.path[i], r), tan: vnorm(vsub(S.path[i], S.path[i - 1])), i: i, r: r };
 }
 
 /* ---- Walls as the path ---------------------------------------------- */
 
 /* Three parallel polylines (centerline, exterior face, interior face) and
-   the wall each segment belongs to. Spacing runs along the chosen one;
-   a door's insertion point is on the centerline at the same segment and
+   the wall each segment belongs to. Point i of each is square across the wall
+   from point i of the others, so spacing runs along the chosen line and a
+   door's insertion point is on the centerline at the same segment and
    fraction. */
 function setWallPath() {
   S.path = S.walls.lines[S.measure] || S.walls.lines.center;
@@ -190,10 +203,7 @@ function setWallPath() {
 
 function buildWallSpans() {
   var c = S.walls.lines.center, w = S.walls.wall;
-  S.centerCum = [0];
-  for (var i = 1; i < c.length; i++) {
-    S.centerCum.push(S.centerCum[i - 1] + vlen(vsub(c[i], c[i - 1])));
-  }
+  S.centerCum = cumulative(c);
   S.wallSpans = [];
   for (var k = 1; k < c.length; k++) {
     var host = w[k];
@@ -209,25 +219,28 @@ function centerAt(ev) {
   var a = c[ev.i - 1], b = c[ev.i];
   var seg = vsub(b, a);
   return {
-    pt: vadd(a, vscale(seg, ev.r)),
-    tan: vnorm(seg),
+    pt: along(a, b, ev.r),
+    // Around an outside corner the centerline has already arrived: the wall still runs the way its face does.
+    tan: vlen(seg) > 1e-9 ? vnorm(seg) : ev.tan,
     station: S.centerCum[ev.i - 1] + ev.r * vlen(seg),
     host: S.walls.wall[ev.i]
   };
 }
 
 /* Why a hosted opening centered at centerline station cs, in wall k,
-   cannot be placed: it would cross a joint with the next wall or run past
-   the end of the chain. Null when it fits. */
+   cannot be placed: the wall cannot hold it, or it would cross a joint with
+   the next wall or run past the end of the chain. Null when it fits. */
+function canHost(k) { return !S.walls.can_host || S.walls.can_host[k] !== false; }
 function openingProblem(cs, k) {
+  if (!canHost(k)) return "lands on a curtain or stacked wall, which this tool does not fill";
   var span = S.wallSpans[k];
   if (!span || !(S.halfWidth > 0)) return null;
   var tol = 1e-6;
   if (cs - S.halfWidth < span[0] - tol) {
-    return k > 0 ? "crosses a wall joint" : "runs past the end of the walls";
+    return k > 0 || S.closed ? "crosses a wall joint" : "runs past the end of the walls";
   }
   if (cs + S.halfWidth > span[1] + tol) {
-    return k < S.wallSpans.length - 1 ? "crosses a wall joint" : "runs past the end of the walls";
+    return k < S.wallSpans.length - 1 || S.closed ? "crosses a wall joint" : "runs past the end of the walls";
   }
   return null;
 }
@@ -243,17 +256,10 @@ function overlapsSource(cs) {
 /* The centerline at centerline station cs: point, tangent, the wall under
    it, and the segment (i) and fraction (r), which the measured line shares. */
 function evaluateCenter(cs) {
-  var c = S.walls.lines.center, cc = S.centerCum, last = c.length - 1;
-  var lo = 1, hi = last;
-  while (lo < hi) {
-    var mid = (lo + hi) >> 1;
-    if (cc[mid] < cs) lo = mid + 1; else hi = mid;
-  }
-  var i = Math.max(1, Math.min(lo, last));
-  var d0 = cc[i - 1], d1 = cc[i];
+  var c = S.walls.lines.center, i = segmentAt(S.centerCum, cs);
+  var d0 = S.centerCum[i - 1], d1 = S.centerCum[i];
   var r = d1 > d0 ? Math.max(0, Math.min(1, (cs - d0) / (d1 - d0))) : 0;
-  var seg = vsub(c[i], c[i - 1]);
-  return { pt: vadd(c[i - 1], vscale(seg, r)), tan: vnorm(seg), host: S.walls.wall[i],
+  return { pt: along(c[i - 1], c[i], r), tan: vnorm(vsub(c[i], c[i - 1])), host: S.walls.wall[i],
     station: cs, i: i, r: r };
 }
 
@@ -269,8 +275,8 @@ function centerToMeasured(cs) {
    in `occupied` ([[station, radius], ...], open intervals). Null if none. */
 function nearestFit(cs, h, occupied) {
   var g = JOINT_CLEARANCE, best = null;
-  S.wallSpans.forEach(function (span) {
-    if (!span) return;
+  S.wallSpans.forEach(function (span, k) {
+    if (!span || !canHost(k)) return;
     var pieces = [[span[0] + h + g, span[1] - h - g]];
     if (pieces[0][1] < pieces[0][0]) return;
     occupied.forEach(function (o) {
@@ -344,7 +350,7 @@ function applyNudges(rows, inp, refTan) {
 function centerStationOnWall(p, k) {
   var c = S.walls.lines.center, best = null, bestDist = Infinity;
   for (var i = 1; i < c.length; i++) {
-    if (S.walls.wall[i] !== k) continue;
+    if (S.walls.wall[i] !== k || S.walls.wall[i - 1] !== k) continue;
     var seg = vsub(c[i], c[i - 1]), len2 = vdot(seg, seg);
     if (len2 < 1e-18) continue;
     var t = Math.max(0, Math.min(1, vdot(vsub(p, c[i - 1]), seg) / len2));
@@ -361,7 +367,7 @@ function closestOnPath(p) {
   for (var i = 1; i < S.path.length; i++) {
     var a = S.path[i - 1], seg = vsub(S.path[i], a);
     var len2 = vdot(seg, seg);
-    if (len2 < 1e-18) continue;
+    if (len2 < 1e-18 || S.cumdist[i] === S.cumdist[i - 1]) continue;
     var t = Math.max(0, Math.min(1, vdot(vsub(p, a), seg) / len2));
     var q = vadd(a, vscale(seg, t));
     var d = vlen(vsub(p, q));
@@ -411,6 +417,8 @@ function analyzeSource() {
     S.srcStation = centerToMeasured(S.srcCenterStation);
   }
   S.srcTan = evaluatePath(S.srcStation).tan;
+  // Hosted in a wall outside the path: its copies turn from that wall's direction to theirs.
+  if (S.hostedMode && !S.srcInChain && S.walls.source_tan) S.srcTan = vnorm(S.walls.source_tan);
   var f = pathFrame(S.srcTan);
   S.srcOffsetLocal = [vdot(off, f[0]), vdot(off, f[1]), vdot(off, f[2])];
 }
@@ -442,7 +450,7 @@ function fitsWithoutFix(st) {
   if (S.srcCenterStation !== null && S.srcCenterStation !== undefined &&
       Math.abs(c.station - S.srcCenterStation) < 1e-6) return false;
   var reach = S.halfWidth + JOINT_CLEARANCE;
-  return !!span && c.station - reach >= span[0] - 1e-6 &&
+  return !!span && canHost(c.host) && c.station - reach >= span[0] - 1e-6 &&
     c.station + reach <= span[1] + 1e-6 && !overlapsSource(c.station) && !overlapsInsert(c.station);
 }
 
@@ -596,7 +604,7 @@ function layOut(inp, extra) {
     // A station on the source's own (within float noise) uses its exact
     // frame, so that copy lands on the anchor and Python skips it rather
     // than stacking a near-duplicate a tessellation angle away.
-    if (S.srcStation !== null && Math.abs(st - S.srcStation) < 1e-6) tan = S.srcTan;
+    if (S.srcInChain && S.srcStation !== null && Math.abs(st - S.srcStation) < 1e-6) tan = S.srcTan;
 
     var host = null, skip = null, centerTan = null, cs = null;
     if (S.hostedMode) {
@@ -624,7 +632,7 @@ function layOut(inp, extra) {
     pt = vadd(pt, [jx, jy, 0]);
 
     var jr = (rng() - 0.5) * 2 * inp.rotJit;
-    var rotAbs = (inp.align ? modelAngleDeg(tan) : 0) + jr;
+    var rotAbs = (inp.align ? modelAngleDeg(tan) : 0) + (toModel(S.normal)[2] < 0 ? -jr : jr);
     var rotDelta = (inp.align ? signedAngleDeg(refTan, tan, S.normal) : 0) + jr;
 
     var row = { x: pt[0], y: pt[1], z: pt[2], rot: rotAbs, rot_delta: rotDelta, station: st, index: k };

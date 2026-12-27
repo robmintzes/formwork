@@ -206,33 +206,100 @@ def chain_order(endpoints, tol=JOINT_TOL):
     return order, sorted(remaining)
 
 
-def join_wall_lines(pieces):
+MITER_REACH = 4.0   # wall widths: a corner sharper than this keeps square ends
+_SQUARE = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+
+
+def _cross2(a, b):
+    return a[0] * b[1] - a[1] * b[0]
+
+
+def _step(p, direction, t):
+    return [p[0] + direction[0] * t, p[1] + direction[1] * t, p[2]]
+
+
+def _heading(a, b):
+    return _unit((b[0] - a[0], b[1] - a[1], 0.0))
+
+
+def _corner(before, after):
+    """Where the lines of one wall meet the lines of the next, in plan.
+
+    Each argument is a wall's (center, exterior, interior). Returns the distance each line
+    runs past its end of `before`, and the distance into `after` where each begins, both
+    signed: around a corner the outer face runs on and the inner one stops short. Zeros,
+    a square end, when the walls run on in line, fold back too sharply, or are too short
+    to trim."""
+    ends, starts = [line[-1] for line in before], [line[0] for line in after]
+    u, v = _heading(before[0][-2], before[0][-1]), _heading(after[0][0], after[0][1])
+    cross = _cross2(u, v)
+    if abs(cross) < 0.0175:  # within about a degree of straight on or straight back
+        return _SQUARE
+
+    def side(center, face, direction):
+        return _cross2(direction, (face[0] - center[0], face[1] - center[1]))
+
+    # Exteriors on opposite sides of the path never meet, so both faces stop with the center.
+    crossed = side(ends[0], ends[1], u) * side(starts[0], starts[1], v) < 0
+    reach = MITER_REACH * max(_dist(ends[1], ends[2]), _dist(starts[1], starts[2])) + JOINT_TOL
+    past, into = [], []
+    for k in range(3):
+        a, b = (ends[0], starts[0]) if crossed else (ends[k], starts[k])
+        gap = (b[0] - a[0], b[1] - a[1])
+        s, r = _cross2(gap, v) / cross, _cross2(gap, u) / cross
+        if (max(s, -r) > reach or -s > _dist(before[k][-2], before[k][-1]) / 2.0
+                or r > _dist(after[k][0], after[k][1]) / 2.0):
+            return _SQUARE
+        past.append(round(s, 9))
+        into.append(round(r, 9))
+    return past, into
+
+
+def join_wall_lines(pieces, closed=False):
     """Join per-wall lines (chain order, each already in chain direction)
-    into one set of parallel polylines.
+    into one set of parallel polylines whose faces meet at the corners.
 
     pieces -- [(center, exterior, interior), ...].
+    closed -- the last wall ends where the first one starts.
     Returns {"center", "exterior", "interior": [[x, y, z], ...],
-    "wall": [wall position per vertex]}. A wall's first vertex is dropped
-    when its centerline point repeats the previous wall's last one, so the
-    three lines stay the same length. Segment i (vertex i-1 to i) belongs to
-    wall[i]."""
+    "wall": [wall position per vertex]}, all the same length. Point i of each
+    line is square across the wall from point i of the others; at a corner a
+    line that has arrived waits there while the others run on. Segment i
+    (vertex i-1 to i) belongs to wall[i]. Where wall[i] is not wall[i-1] it is
+    only the step from one wall to the next, and it has no length
+    (`length_of`), whatever gap the walls leave."""
+    count = len(pieces)
+    past, into = [_SQUARE[0]] * count, [_SQUARE[1]] * count
+    for i in range(count if closed and count > 1 else count - 1):
+        following = (i + 1) % count
+        past[i], into[following] = _corner(pieces[i], pieces[following])
     out = {"center": [], "exterior": [], "interior": [], "wall": []}
-    for position, (center, exterior, interior) in enumerate(pieces):
-        for k in range(len(center)):
-            if out["center"] and _dist(out["center"][-1], center[k]) < JOINT_TOL:
-                continue
-            out["center"].append(list(center[k]))
-            out["exterior"].append(list(exterior[k]))
-            out["interior"].append(list(interior[k]))
+    for position, lines in enumerate(pieces):
+        center = lines[0]
+        first, last = _heading(center[0], center[1]), _heading(center[-2], center[-1])
+        rows = [[_step(line[0], first, max(t, begin)) for line, begin in zip(lines, into[position])]
+                for t in sorted(set(into[position]))]
+        rows.extend([list(line[i]) for line in lines] for i in range(1, len(center) - 1))
+        rows.extend([_step(line[-1], last, min(t, end)) for line, end in zip(lines, past[position])]
+                    for t in sorted(set(past[position])))
+        for row in rows:
+            for key, point in zip(("center", "exterior", "interior"), row):
+                out[key].append(point)
             out["wall"].append(position)
     return out
+
+
+def length_of(points, owners):
+    """Feet along one of the joined lines, without the steps between walls."""
+    return sum(_dist(points[i - 1], points[i]) for i in range(1, len(points)) if owners[i] == owners[i - 1])
 
 
 def station_on_polyline(points, p, owners=None, owner=None):
     """Feet along `points` [(x, y, z), ...] to the point closest to `p`.
 
     `owners` names the wall each segment belongs to (owners[i] for the segment that ends
-    at vertex i); only `owner`'s segments are searched, because a chain can cross itself.
+    at vertex i); only `owner`'s segments are searched, because a chain can cross itself,
+    and the step from one wall to the next has no length.
 
     The same scan as the page's closestOnPath: the first minimum wins and
     zero-length segments are skipped, so Python and the page agree on where
@@ -244,7 +311,7 @@ def station_on_polyline(points, p, owners=None, owner=None):
         seg = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
         # float(): IronPython 2.7 divides ints as ints, which snaps t to 0/1.
         len2 = float(seg[0] * seg[0] + seg[1] * seg[1] + seg[2] * seg[2])
-        if len2 < 1e-18:
+        if len2 < 1e-18 or (owners is not None and owners[i] != owners[i - 1]):
             continue
         if owners is not None and owners[i] != owner:
             walked += len2 ** 0.5
@@ -367,7 +434,7 @@ def tally_copies(placed, alive_ids, committed, fmt_len, path_len, hosted=False,
             items.append({"id": element_id, "label": label,
                           "status": "warn" if element_id in notes else "ok"})
         else:
-            items.append({"label": label + " - removed by Revit",
+            items.append({"label": label + (" - removed by Revit" if committed else " - not kept"),
                           "status": "fail"})
     removed = len(placed) - kept
     along = fmt_len(path_len)
@@ -406,7 +473,7 @@ def tally_copies(placed, alive_ids, committed, fmt_len, path_len, hosted=False,
     if skipped:
         log.append("Skipped, not placed: {0} (each is listed with its "
                    "reason)".format(len(skipped)))
-    if removed:
+    if removed and (kept or committed):  # a canceled run says so once, above
         log.append("Removed by Revit after placing: {0}".format(removed))
         if hosted:
             log.append(HOSTED_NOTE)
@@ -447,6 +514,8 @@ def init_to_page(frame, data):
         for key, points in walls["lines"].items():
             lines[key] = [frame.to_page(p) for p in points]
         walls["lines"] = lines
+        if walls.get("source_tan"):
+            walls["source_tan"] = frame.to_page(walls["source_tan"])
         out["walls"] = walls
     out["view_frame"] = frame.payload()
     return out

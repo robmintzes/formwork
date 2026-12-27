@@ -111,11 +111,11 @@ class Instance:
 class Document:
     """Counts what happens; `deletes_at_commit` are ids Revit's failure handling removes."""
 
-    def __init__(self, source, commit="Committed", fail_copy=None, refuse_wall=None, deletes_at_commit=()):
+    def __init__(self, source, commit="Committed", fail_copy=None, refuse_wall=None, silent_wall=None, deletes_at_commit=()):
         self.elements = {source.Id.Value: source, "level 1": "the level"}
         self.events, self.rotations, self.created = [], [], []
         self.commit, self.fail_copy, self.refuse_wall, self.deletes = commit, fail_copy, refuse_wall, deletes_at_commit
-        self.next_id, self.options = 100, {}
+        self.next_id, self.options, self.silent_wall = 100, {}, silent_wall
         self.Create = types.SimpleNamespace(NewFamilyInstance=self.new_instance)
 
     def GetElement(self, id_):
@@ -131,9 +131,11 @@ class Document:
     def new_instance(self, target, symbol, wall, level, structural):
         if wall == self.refuse_wall:
             raise RuntimeError("cannot host here")
+        if wall == self.silent_wall:
+            return None  # the API's other way to refuse
         self.next_id += 1
         self.events.append("create")
-        self.created.append((wall, symbol, level, target.X, target.Y))
+        self.created.append((wall, symbol, level, target.X, target.Y, target.Z))
         # Revit's default facing: against the source's side, so the script has to flip.
         return self.add(Instance(self.next_id, facing=(0, -1, 0), hand=(1, 0, 0), host=wall,
                                  parameters=[("Sill Height", 0.0), ("Mark", ""), ("Finish", "", "String", False, True)]))
@@ -212,6 +214,7 @@ def revit_modules(namespace="bimxbert"):
         Line=types.SimpleNamespace(CreateBound=lambda a, b: (a, b)),
         SpecTypeId=types.SimpleNamespace(Length="length", Reference=types.SimpleNamespace(Material="material")),
         InternalDefinition=types.SimpleNamespace,
+        ShellLayerType=types.SimpleNamespace(Exterior="exterior", Interior="interior"),
         ViewDetailLevel=types.SimpleNamespace(Medium="Medium", Fine="Fine", Coarse="Coarse"),
         StorageType=types.SimpleNamespace(Double="Double", Integer="Integer", String="String", ElementId="ElementId"),
     )
@@ -277,7 +280,7 @@ SETTINGS = {"mode": "distance", "value": 5, "eff_spacing": 5, "offset": 0, "alig
 HOSTED = dict(SETTINGS, measure="center", src_tan=[1, 0, 0],
               joints={"policy": "nudge", "max_nudge_ft": 1, "slide": False, "slide_offset_ft": 0, "conflicts": 0})
 # Two walls end to end along x, as the page is given them.
-WALLS = {"center": [[0, 0, 0], [6, 0, 0], [12, 0, 0]], "wall": [0, 0, 1]}
+WALLS = {"center": [[0, 0, 0], [6, 0, 0], [6, 0, 0], [12, 0, 0]], "wall": [0, 0, 1, 1]}
 
 
 def rows(*xs, **extra):
@@ -418,6 +421,13 @@ class PlacementTests(unittest.TestCase):
         self.assertIn("Copies flipped to face the way the source does: 2", result["log"])
         self.assertIn("Instance values copied from the source: 2 (2 could not be set)", result["log"])
 
+    def test_a_hosted_copy_keeps_the_originals_height(self):
+        # A sconce 4 ft up: the path runs at the walls' base, and its elevation follows from the point.
+        source = Instance(1, at=(2, 0, 4), host="wall a")
+        result, doc = self.place(self.hosted_rows(), HOSTED, ["wall a", "wall b"], source)
+        self.assertEqual([c[3:] for c in doc.created], [(7.0, 0.0, 4.0)])
+        self.assertIn("Spots on the original, left as they are: 1", result["log"])  # the same place at another height
+
     def test_a_copy_revit_will_not_turn_is_something_to_check(self):
         with mock.patch.object(Instance, "CanFlipFacing", False):
             result, _ = self.place(self.hosted_rows()[:1], HOSTED, ["wall a", "wall b"])
@@ -430,7 +440,8 @@ class PlacementTests(unittest.TestCase):
     def test_the_report_leaves_out_work_that_did_not_survive(self):
         source = Instance(1, host="wall a", parameters=[("Sill Height", 3.0)])
         canceled, _ = self.place(self.hosted_rows(), HOSTED, ["wall a", "wall b"], source, commit="RolledBack")
-        self.assertFalse([line for line in canceled["log"] if "flipped" in line or "values copied" in line])
+        self.assertFalse([line for line in canceled["log"] if "flipped" in line or "values copied" in line or "Removed by" in line])
+        self.assertEqual({item["label"].split(" - ")[1] for item in canceled["items"] if item["status"] == "fail"}, {"not kept"})
         partly, _ = self.place(self.hosted_rows(), HOSTED, ["wall a", "wall b"], source, deletes_at_commit=(102,))
         self.assertIn("Copies flipped to face the way the source does: 1", partly["log"])
         self.assertIn("Instance values copied from the source: 1", partly["log"])
@@ -451,6 +462,9 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(doc.events[-1], "commit")
         self.assertEqual(result["counts"], {"ok": 1, "warn": 2, "fail": 0})
         self.assertIn("Revit refused it (cannot host here)", result["items"][-1]["label"])
+        result, doc = self.place(self.hosted_rows(), HOSTED, ["wall a", "wall b"], silent_wall="wall b")
+        self.assertEqual((doc.events[-1], result["counts"]), ("commit", {"ok": 1, "warn": 2, "fail": 0}))
+        self.assertIn("Revit refused it", result["items"][-1]["label"])
 
 
 class WallMathTests(unittest.TestCase):
@@ -467,6 +481,92 @@ class WallMathTests(unittest.TestCase):
             order, skipped = core.chain_order([((0, 0, 0), (5, 0, 0)), ((9, 0, 0), (5, 0, 0)), ((50, 0, 0), (60, 0, 0))])
             self.assertEqual((order, skipped), ([(0, False), (1, True)], [2]))
 
+    def joined(self, core, corners, width=1.0, location=0.0, sides=None, closed=False):
+        """The page's wall lines for straight walls through `corners`, exterior on the right."""
+        pieces = []
+        for k, (a, b) in enumerate(zip(corners, corners[1:])):
+            a, b = (a[0], a[1], 0.0), (b[0], b[1], 0.0)
+            length = math.dist(a, b)
+            along = ((b[0] - a[0]) / length, (b[1] - a[1]) / length, 0.0)
+            pieces.append(core.wall_lines([a, b], [along] * 2, sides[k] if sides else -1, location, width))
+        return core.join_wall_lines(pieces, closed)
+
+    def corner(self, lines, key):
+        """The line's points without repeats: its shape."""
+        out = []
+        for point in lines[key]:
+            point = [round(v, 6) + 0.0 for v in point[:2]]
+            if not out or out[-1] != point:
+                out.append(point)
+        return out
+
+    def test_faces_meet_at_a_corner(self):
+        # Each face used to run from one wall's end straight to the far end of the next wall.
+        with loaded_script() as script:
+            core = script.core
+            lines = self.joined(core, [(0, 0), (10, 0), (10, 10)])
+            self.assertEqual(self.corner(lines, "center"), [[0, 0], [9.5, 0], [10, 0], [10, 0.5], [10, 10]])
+            self.assertEqual(self.corner(lines, "exterior"), [[0, -0.5], [9.5, -0.5], [10, -0.5], [10.5, -0.5], [10.5, 0], [10.5, 0.5], [10.5, 10]])
+            self.assertEqual(self.corner(lines, "interior")[-2:], [[9.5, 0.5], [9.5, 10]])
+            self.assertEqual(len({len(lines[key]) for key in ("center", "exterior", "interior", "wall")}), 1)
+            self.assertAlmostEqual(core.length_of(lines["exterior"], lines["wall"]), 21.0)
+            self.assertAlmostEqual(core.length_of(lines["interior"], lines["wall"]), 19.0)
+            # Every point of a face is square to its center point, except where a line waits at the corner.
+            for center, exterior, wall in zip(lines["center"], lines["exterior"], lines["wall"]):
+                if center[:2] != [10, 0]:
+                    self.assertAlmostEqual(exterior[wall] - center[wall], 0.0)
+
+    def test_walls_drawn_on_a_face_meet_on_their_centers(self):
+        # Location lines on the exterior face meet at (10, 0); the centers are half a wall inside.
+        with loaded_script() as script:
+            core = script.core
+            lines = self.joined(core, [(0, 0), (10, 0), (10, 10)], location=0.5)
+            self.assertEqual(self.corner(lines, "center")[-1], [9.5, 10])
+            self.assertIn([9.5, 0.5], self.corner(lines, "center"))
+            self.assertAlmostEqual(core.length_of(lines["center"], lines["wall"]), 19.0)
+            self.assertAlmostEqual(core.length_of(lines["exterior"], lines["wall"]), 20.0)
+
+    def test_walls_that_cannot_meet_keep_square_ends_and_the_step_has_no_length(self):
+        with loaded_script() as script:
+            core = script.core
+            straight = self.joined(core, [(0, 0), (10, 0), (20, 0)], sides=[-1, 1])  # the exterior changes sides
+            self.assertAlmostEqual(core.length_of(straight["exterior"], straight["wall"]), 20.0)
+            sharp = self.joined(core, [(0, 0), (10, 0), (0, 0.5)])                     # about 3 degrees
+            self.assertAlmostEqual(core.length_of(sharp["center"], sharp["wall"]), 10 + math.hypot(10, 0.5))
+            loop = self.joined(core, [(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)], closed=True)
+            self.assertEqual(loop["exterior"][0], loop["exterior"][-1])
+            self.assertAlmostEqual(core.length_of(loop["exterior"], loop["wall"]), 44.0)
+            # A door in wall 1 is found on wall 1, and its station leaves out the step between walls.
+            self.assertAlmostEqual(core.station_on_polyline(straight["exterior"], (15, 0.5, 0), straight["wall"], 1), 15.0)
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for the placement math")
+    def test_the_page_measures_a_face_around_a_corner(self):
+        with loaded_script() as script:
+            lines = self.joined(script.core, [(0, 0), (10, 0), (10, 10)])
+            loop = self.joined(script.core, [(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)], closed=True)
+        PlacementMathTests.run_node(self, PlacementMathTests.WALLS + "const L = " + json.dumps(lines) + ", LOOP = " + json.dumps(loop) + r''';
+const use = (l, change) => { const wall = l.wall, lines = {center: l.center, exterior: l.exterior, interior: l.interior};
+  walls([[0,0,0],[10,0,0]], Object.assign({lines, wall, labels: []}, change)); };
+use(L, {source_wall: 1}); S.source = {anchor: [10,5,0], offset_vector: [0,0,0]};
+for (const [measure, total, own] of [["center", 20, 15], ["exterior", 21, 16], ["interior", 19, 14]]) {
+  S.measure = measure; setWallPath(); analyzeSource();
+  near(S.totalLen, total); near(S.srcCenterStation, 15); near(S.srcStation, own);
+  assert.deepEqual(S.srcTan.map(v => +v.toFixed(9) + 0), [0,1,0]);
+  // Across the corner every spot is still square to its own wall.
+  computePlacements(input({value: 0.25}));
+  S.placements.forEach(p => { assert.ok(Math.min(Math.abs(p.y), Math.abs(p.x - 10)) < 1e-6);
+    near(vlen(p.tan), 1); near(Math.abs(p.rot_delta), p.host ? 0 : 90); assert.ok(p.cs >= S.wallSpans[p.host][0] - 1e-9 && p.cs <= S.wallSpans[p.host][1] + 1e-9); });
+}
+S.measure = "exterior"; setWallPath(); analyzeSource();
+computePlacements(input({value: 4}));   // 4 ft along the face from the start, and 1.5 ft past the outside corner
+assert.deepEqual(seen().slice(0, 4).map(r => r.slice(0, 2)), [[0,0],[4,0],[8,0],[10,1]]); near(S.placements[3].y, 1);
+assert.equal(S.placements[3].skip, "crosses a wall joint");
+use(LOOP, {source_wall: null, closed: true}); S.measure = "exterior"; setWallPath(); analyzeSource();
+near(S.totalLen, 44); assert.equal(S.closed, true);
+computePlacements(input({value: 11})); assert.equal(S.placements.length, 4);
+assert.equal(S.placements[0].skip, "crosses a wall joint");   // a loop has no end to run past
+''')
+
     def test_the_page_and_the_report_use_the_same_units(self):
         with loaded_script() as script:
             page = generated()["placement.js"].decode("utf-8")
@@ -474,6 +574,44 @@ class WallMathTests(unittest.TestCase):
                      re.findall(r'(\w+): \{ label: "\w+", perFt: ([\d.]+), places: (\d)', page)}
             self.assertEqual(found, script.core.UNIT_FORMAT)
             self.assertEqual(script.core.format_length(5, "mm"), "1524 mm")
+
+
+class ReaderTests(unittest.TestCase):
+    """Which walls and families can be used, from what Revit reports about them."""
+
+    def wall(self, reader, kind="basic", section="vertical"):
+        wall = reader.Wall()
+        wall.WallType = types.SimpleNamespace(Kind=kind)
+        wall.CrossSection = section
+        return wall
+
+    def names(self, reader):
+        return (mock.patch.object(reader, "WallKind", types.SimpleNamespace(Basic="basic")),
+                mock.patch.object(reader, "WallCrossSection", types.SimpleNamespace(Vertical="vertical")),
+                mock.patch.object(reader, "FamilyPlacementType", types.SimpleNamespace(OneLevelBasedHosted="hosted")))
+
+    def test_only_a_family_made_for_a_wall_is_created_in_one(self):
+        with loaded_script() as script:
+            reader = script.reader
+            kinds, sections, placements = self.names(reader)
+            with kinds, sections, placements:
+                def family(placement, host):
+                    return types.SimpleNamespace(Host=host, Symbol=types.SimpleNamespace(Family=types.SimpleNamespace(FamilyPlacementType=placement)))
+                self.assertEqual(reader.host_kind(family("hosted", self.wall(reader))), "wall")
+                self.assertEqual(reader.host_kind(family("face", self.wall(reader))), "other")   # NewFamilyInstance needs a face
+                self.assertEqual(reader.host_kind(family("hosted", self.wall(reader, "curtain"))), "other")
+                self.assertIsNone(reader.host_kind(family("hosted", None)))
+                self.assertEqual([reader.can_host(self.wall(reader, kind)) for kind in ("basic", "curtain", "stacked")], [True, False, False])
+
+    def test_a_slanted_walls_faces_are_not_measured(self):
+        # Projected at 9 ft up a 10 degree wall, its faces put the centerline 1.5 ft off.
+        with loaded_script() as script:
+            reader = script.reader
+            kinds, sections, placements = self.names(reader)
+            with kinds, sections, placements, mock.patch.object(reader, "_side_faces", side_effect=AssertionError("measured")):
+                self.assertIsNone(reader._measured_location_distance(self.wall(reader, section="slanted"), None, 1))
+                with self.assertRaises(AssertionError):
+                    reader._measured_location_distance(self.wall(reader), None, 1)
 
 
 @unittest.skipUnless(shutil.which("node"), "Node required for the placement math")
@@ -560,7 +698,7 @@ assert.equal(S.placements.length, 7); assert.ok(S.placements.every(p => p.statio
     WALLS = r'''
 function walls(corners, change) {
   const w = {lines: {center: [], exterior: [], interior: []}, wall: [], labels: [], hosted: true, opening_width: 3, source_wall: 0, inserts: []};
-  corners.slice(1).forEach((b, i) => (i ? [b] : [corners[0], b]).forEach(p => {
+  corners.slice(1).forEach((b, i) => [corners[i], b].forEach(p => {
     w.lines.center.push(p); w.lines.exterior.push([p[0], p[1] - .25, 0]); w.lines.interior.push([p[0], p[1] + .25, 0]); w.wall.push(i); }));
   Object.assign(S, {walls: Object.assign(w, change), hostedMode: true, measure: "center", anchor: "start", halfWidth: 1.5,
     source: {anchor: [2,0,0], offset_vector: [0,0,0]}});
@@ -610,11 +748,42 @@ assert.equal(at(5).host, 0); assert.equal(at(5).skip, null);
     def test_a_nudge_clears_the_original_when_measuring_a_thick_walls_face(self):
         self.run_node(self.WALLS + r'''
 walls([[0,0,0],[10,0,0],[10,10,0]], {source_wall: 1});
-S.walls.lines.exterior = [[0,-.5,0],[10,-.5,0],[10.5,10,0]]; S.measure = "exterior"; setWallPath();
+S.walls.lines.exterior = [[0,-.5,0],[10,-.5,0],[10.5,0,0],[10.5,10,0]]; S.measure = "exterior"; setWallPath();
 S.source = {anchor: [10,5.5,0], offset_vector: [0,0,0]}; analyzeSource();
-near(S.srcCenterStation, 15.5);
+near(S.srcCenterStation, 15.5); near(S.srcStation, 15.5);
 computePlacements(input({value: 19.5, joints: "nudge", maxNudge: 2}));
 S.placements.filter(p => !p.skip && p.host === 1).forEach(p => assert.ok(Math.abs(p.y - 5.5) >= 3 - 1e-6, "overlaps the original at " + p.y));
+''')
+
+    def test_nothing_is_planned_in_a_wall_that_cannot_hold_it(self):
+        self.run_node(self.WALLS + r'''
+walls([[0,0,0],[10,0,0],[20,0,0],[30,0,0]], {source_wall: null, can_host: [true,false,true]});
+computePlacements(input({value: 5, joints: "nudge", maxNudge: 20}));
+const middle = S.placements.filter(p => p.host === 1);
+assert.deepEqual(middle.map(p => p.x), [15,20]);
+middle.forEach(p => assert.match(p.skip, /^lands on a curtain or stacked wall/));
+// The spot on the first joint is nudged back into its own wall, never into the curtain wall.
+near(S.placements.find(p => p.regular_cs === 10).x, 10 - 1.5 - 1/12);
+computePlacements(input({value: 10, slide: true})); assert.equal(S.slide.gained, 2);
+''')
+
+    def test_an_original_in_another_wall_turns_from_that_wall(self):
+        # The original's wall runs north; the path runs east. Its copies turn 90 degrees clockwise.
+        self.run_node(self.WALLS + r'''
+walls([[0,0,0],[30,0,0]], {source_wall: null, source_tan: [0,1,0]});
+S.source = {anchor: [5,8,0], offset_vector: [0,8,0]}; analyzeSource();
+assert.deepEqual(S.srcTan, [0,1,0]);
+computePlacements(input({value: 5})); S.placements.forEach(p => near(p.rot_delta, -90));
+''')
+
+    def test_a_path_seen_from_below_turns_copies_the_way_revit_will(self):
+        # rot_delta turns about the path's normal. Pointing away from the viewer, that is clockwise on the page.
+        self.run_node(r'''
+const corner = [[0,0,0],[10,0,0],[10,10,0]], source = {anchor: [0,0,0], offset_vector: [0,0,0]};
+S.normal = [0,0,1]; line(corner, source); computePlacements(input({value: 15}));
+near(S.placements[0].rot_delta, 90); near(pageTurn(S.placements[0]), 90);
+S.normal = [0,0,-1]; line(corner, source); computePlacements(input({value: 15}));
+near(S.placements[0].rot_delta, -90); near(pageTurn(S.placements[0]), 90);
 ''')
 
     def test_existing_openings_are_flagged_and_a_slide_avoids_them(self):
@@ -662,6 +831,19 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(used - declared, set())
         for target in re.findall(r'(?:for|aria-labelledby|aria-describedby|aria-controls)="([\w-]+)"', page):
             self.assertIn(target, declared)
+
+    def test_the_demo_walls_are_what_revit_would_send(self):
+        page = generated()["tool.js"].decode("utf-8")
+        demo = json.loads(re.search(r"var DEMO_WALLS = (\{.*?\});", page, re.S).group(1))
+        with loaded_script() as script:
+            lines = WallMathTests.joined(self, script.core, [(0, 0), (22, 0), (40, 10), (40, 32)], width=0.5)
+        self.assertEqual(demo.pop("wall"), lines.pop("wall"))
+        self.assertEqual(demo, {key: [[round(v, 3) + 0.0 for v in point] for point in points] for key, points in lines.items()})
+
+    def test_a_hidden_nudge_limit_never_blocks_the_run(self):
+        script = generated()["tool.js"].decode("utf-8")
+        self.assertIn('maxNudge: joints === "nudge" ? toFeet(numberIn("in-nudge")) : 0', script)
+        self.assertIn("rotate(\" + (-pageTurn(row)).toFixed(2)", script)
 
     def test_workspace_spec_and_repeat_render(self):
         with tempfile.TemporaryDirectory() as directory:
