@@ -4,6 +4,12 @@ Every item that entered this repository from outside its own authored code.
 Updated October 2, 2026 (America/New_York). See
 [ADR 0005](../decisions/0005-source-extraction-and-assets.md).
 
+[Source parity](source-parity.json) maps the R05-R08 ports to their pinned
+source commits and Formwork templates. From the Formwork root, run
+`python tools/source_parity.py --source PATH --ref origin/main` against a local
+`design-technology` checkout (omit `--ref` to use its `HEAD`). Update a pin only
+after the corresponding port has been updated.
+
 ## R01 - BIMxBert marks (profiles/bimxbert/assets/*.svg)
 
 - **Source:** `BIMxBert Design System (1).zip`, supplied by Rob Mintzes;
