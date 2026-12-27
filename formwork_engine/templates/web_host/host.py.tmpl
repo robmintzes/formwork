@@ -56,6 +56,7 @@ What has been run inside Revit is listed in the foundation's verification matrix
 from __future__ import absolute_import, print_function
 
 import os
+import time
 
 import clr
 
@@ -86,6 +87,7 @@ SHELL_XAML = os.path.join(HERE, "ShellWindow.xaml")
 ASSETS_DIR = os.path.join(HERE, "assets")
 INIT_TIMEOUT_SECONDS = 20
 ENV_POLL_MILLISECONDS = 50
+HUNG_PAGE_SECONDS = 2.0  # a close request unanswered for this long means a hung page
 
 # WebView2 needs a writable user data folder; the default (beside the host
 # executable) is read-only under Revit's install folder. One sub-folder per Revit
@@ -173,37 +175,71 @@ def _assembly_location(assembly):
         return "(no location)"
 
 
+def _load_beside(assembly, simple_name):
+    """Load ``simple_name`` from the folder ``assembly`` came from; quiet when it cannot."""
+    path = support.find_assembly(simple_name, [("", os.path.dirname(_assembly_location(assembly)))])
+    if path is None:
+        return
+    try:
+        System.Reflection.Assembly.LoadFrom(path)
+    except Exception as exc:  # .NET 8+ refuses a second version in one load context
+        log("WV2 could not load {0}: {1}", path, exc)
+
+
+def _bound_core(control_assembly):
+    """The Core assembly this control binds, or None when it cannot bind one.
+
+    Reads the control's own method signature, which makes .NET resolve the Core now. It
+    has to happen before any control exists: a control whose Core cannot be resolved
+    throws again from its finalizer, on a thread nobody can catch it on, and that ends
+    the Revit process.
+    """
+    wanted = support.core_reference_of(control_assembly)
+    if wanted not in [_version_of(item) for item in _loaded_assemblies(support.CORE_ASSEMBLY)]:
+        _load_beside(control_assembly, support.CORE_ASSEMBLY)
+    try:
+        control_type = control_assembly.GetType(support.CONTROL_TYPE, True)
+        return support.environment_type_of(control_type).Assembly
+    except Exception as exc:
+        log("WV2 {0} v{1} cannot bind its Core {2}: {3}", support.WPF_ASSEMBLY,
+            _version_of(control_assembly), wanted, exc)
+        return None
+
+
 def find_control_assembly(tool_title="This tool"):
-    """The WebView2 Wpf assembly to create the control from, loaded and ready.
+    """(control assembly, Core assembly): a pair that has been seen to bind.
 
     Raises ``WebView2HostError`` with an actionable message when there is none.
     """
-    controls = _loaded_assemblies(support.WPF_ASSEMBLY)
-    if controls:
-        cores = [_version_of(item) for item in _loaded_assemblies(support.CORE_ASSEMBLY)]
-        return controls[support.pick_control(
-            [support.core_reference_of(item) for item in controls], cores)]
+    loaded = _loaded_assemblies(support.WPF_ASSEMBLY)
+    cores = [_version_of(item) for item in _loaded_assemblies(support.CORE_ASSEMBLY)]
+    first = support.pick_control([support.core_reference_of(item) for item in loaded], cores)
+    if first is not None:
+        for control in [loaded[first]] + loaded[:first] + loaded[first + 1:]:
+            core = _bound_core(control)
+            if core is not None:
+                return control, core
 
     directories = support.search_directories(_process_path(), os.environ)
     folder, missing = support.find_pair(directories)
-    if folder is None:
+    if folder is None and not loaded:
         log("WebView2 assemblies missing: {0}; searched {1}", missing, directories)
         raise WebView2HostError(support.missing_message(tool_title, missing, directories))
-    # LoadFrom, not clr.AddReferenceToFileAndPath: that one ends in Assembly.LoadFile,
-    # which on .NET 8 and later puts the copy in a load context of its own.
-    for simple_name in support.WEBVIEW2_ASSEMBLIES:
-        if _loaded_assemblies(simple_name):
-            continue  # a Core that is already here cannot be loaded twice
-        path = os.path.join(folder, simple_name + ".dll")
+    if folder is not None:
+        # LoadFrom, not clr.AddReferenceToFileAndPath: that one ends in Assembly.LoadFile,
+        # which on .NET 8 and later puts the copy in a load context of its own. _bound_core
+        # loads the Core that sits beside it.
+        path = os.path.join(folder, support.WPF_ASSEMBLY + ".dll")
         try:
-            System.Reflection.Assembly.LoadFrom(path)
+            control = System.Reflection.Assembly.LoadFrom(path)
         except Exception as exc:
-            raise WebView2HostError("{0} could not load {1}: {2}".format(tool_title, path, exc))
-    controls = _loaded_assemblies(support.WPF_ASSEMBLY)
-    if not controls:
-        raise WebView2HostError("{0} loaded the WebView2 control from {1} but it is still "
-                                "unavailable.".format(tool_title, folder))
-    return controls[0]
+            log("WV2 could not load {0}: {1}", path, exc)
+        else:
+            core = _bound_core(control)
+            if core is not None:
+                return control, core
+    raise WebView2HostError(support.conflict_message(
+        tool_title, [_version_of(item) for item in _loaded_assemblies(support.CORE_ASSEMBLY)]))
 
 
 def _log_pair(wpf, core):
@@ -246,13 +282,13 @@ class WebToolWindow(forms.WPFWindow):
             raise ValueError("html_file must name an existing file: {0!r}".format(self.html_file))
         log("HTML file: {0}", self.html_file)
 
-        control_assembly = find_control_assembly(self.title)
+        control_assembly, core_assembly = find_control_assembly(self.title)
 
         # Own Escape: pyRevit's default handler is registered during WPFWindow
         # initialization and would close the window before ours could run.
         forms.WPFWindow.__init__(self, SHELL_XAML, handle_esc=False)
         self.Title = self.title
-        self._add_control(control_assembly)
+        self._add_control(control_assembly, core_assembly)
         try:
             self.OpeningTitle.Text = u"Opening {0}".format(self.title)
         except Exception as exc:
@@ -270,6 +306,8 @@ class WebToolWindow(forms.WPFWindow):
         self._env_poll = None
         self._process_recovery_attempted = False
         self._page_ready = False    # the page has loaded and can answer a close request
+        self._navigation = None     # id of the last navigation allowed for the page
+        self._asked = None          # (task, time) of the oldest unanswered close or Escape request
         self._allow_close = False   # the page (or the host) has decided to close
         self._core_handlers = []
 
@@ -280,17 +318,16 @@ class WebToolWindow(forms.WPFWindow):
 
     # ------------------------------------------------------------ Init
 
-    def _add_control(self, control_assembly):
-        """Create the WebView2 control over the opening note and note its Core version."""
+    def _add_control(self, control_assembly, core_assembly):
+        """Create the WebView2 control over the opening note."""
+        self._core_version = _version_of(core_assembly)
+        _log_pair(control_assembly, core_assembly)
         try:
             control_type = control_assembly.GetType(support.CONTROL_TYPE, True)
             self.WebView = System.Activator.CreateInstance(control_type)
             self.Surface.Children.Add(self.WebView)
-            core = support.environment_type_of(self.WebView).Assembly
         except Exception as exc:
             raise WebView2HostError("{0} could not create its browser view: {1}".format(self.title, exc))
-        self._core_version = _version_of(core)
-        _log_pair(control_assembly, core)
 
     def _user_data_folder(self):
         folder = os.path.join(USER_DATA_ROOT, support.profile_leaf(_revit_version(), self._core_version))
@@ -310,7 +347,7 @@ class WebToolWindow(forms.WPFWindow):
         try:
             self.WebView.CoreWebView2InitializationCompleted += self._on_init
             self.WebView.WebMessageReceived += self._on_message
-            self.WebView.NavigationCompleted += self._on_first_navigation
+            self.WebView.NavigationCompleted += self._on_navigation_completed
         except Exception as exc:
             self._fail("Could not attach WebView2 handlers: {0}".format(exc))
             return
@@ -448,16 +485,18 @@ class WebToolWindow(forms.WPFWindow):
             core.PostWebMessageAsJson(message)
         self._pre_init_queue = []
 
-    def _on_first_navigation(self, sender, args):
-        """The page has painted over the opening note; take the note out of the way."""
+    def _on_navigation_completed(self, sender, args):
+        """Track whether a page is there to answer. The end of a blocked navigation is not
+        news about the page, so only the last allowed one counts."""
         try:
-            self.WebView.NavigationCompleted -= self._on_first_navigation
+            if self._navigation is not None and args.NavigationId != self._navigation:
+                return
             self.OpeningNote.Visibility = Visibility.Collapsed
             self._page_ready = bool(args.IsSuccess)
             if not self._page_ready:
                 log("ERROR: the page did not load: {0}", getattr(args, "WebErrorStatus", "unknown"))
         except Exception as exc:
-            log("WARN: first navigation handling failed: {0}", exc)
+            log("WARN: navigation handling failed: {0}", exc)
 
     def _subscribe(self, core, event_name, handler):
         """Attach a CoreWebView2 event handler and remember it for cleanup.
@@ -500,27 +539,32 @@ class WebToolWindow(forms.WPFWindow):
         core.SetVirtualHostNameToFolderMapping(support.ASSETS_HOST, ASSETS_DIR, _enum_value(access_type, "Allow"))
         log("Virtual host: https://{0}/ -> {1}", support.ASSETS_HOST, ASSETS_DIR)
 
-        # Required: if either of these cannot be attached, the caller closes the window.
+        # Required: if any of these cannot be attached, the caller closes the window.
         self._subscribe(core, "NavigationStarting", self._on_navigation_starting)
-        self._subscribe(core, "FrameNavigationStarting", self._on_navigation_starting)
+        self._subscribe(core, "FrameNavigationStarting", self._on_frame_navigation_starting)
         self._subscribe(core, "NewWindowRequested", self._on_new_window)
-        # Best effort.
-        for event_name, handler in (
-            ("DownloadStarting", self._on_download_starting),
-            ("PermissionRequested", self._on_permission_requested),
-            ("ProcessFailed", self._on_process_failed),
-        ):
-            try:
-                self._subscribe(core, event_name, handler)
-            except Exception as exc:
-                log("WARN: could not attach {0}: {1}", event_name, exc)
+        self._subscribe(core, "DownloadStarting", self._on_download_starting)
+        self._subscribe(core, "PermissionRequested", self._on_permission_requested)
+        # Recovery, not policy: best effort.
+        try:
+            self._subscribe(core, "ProcessFailed", self._on_process_failed)
+        except Exception as exc:
+            log("WARN: could not attach ProcessFailed: {0}", exc)
 
     # ------------------------------------------------------------ Policy
 
     def _on_navigation_starting(self, sender, args):
-        if not support.is_allowed_uri(args.Uri):
-            args.Cancel = True
-            log("BLOCKED navigation to {0}", args.Uri)
+        """The page's own navigations. A blocked one leaves the page as it is."""
+        if self._on_frame_navigation_starting(sender, args):
+            self._navigation = args.NavigationId
+            self._page_ready = False
+
+    def _on_frame_navigation_starting(self, sender, args):
+        if support.is_allowed_uri(args.Uri):
+            return True
+        args.Cancel = True
+        log("BLOCKED navigation to {0}", args.Uri)
+        return False
 
     def _on_new_window(self, sender, args):
         args.Handled = True
@@ -545,14 +589,25 @@ class WebToolWindow(forms.WPFWindow):
         self._cleanup()
 
     def _ask_page(self, script):
-        """Run a close or Escape script in the page; False when no page can answer."""
+        """Run a close or Escape script in the page; False when no page can answer.
+
+        A page that still has not run an earlier request after a couple of seconds is hung,
+        and a hung page does not get to keep the window open when the user tries again.
+        """
         if not (self.guard_close and self._page_ready):
+            return False
+        if self._asked is not None and self._asked[0].IsCompleted:
+            self._asked = None
+        if self._asked is not None and time.time() - self._asked[1] > HUNG_PAGE_SECONDS:
+            log("The page has not answered an earlier close request; closing without it")
             return False
         try:
             core = self.WebView.CoreWebView2
             if core is None:
                 return False
-            core.ExecuteScriptAsync(script)
+            task = core.ExecuteScriptAsync(script)
+            if self._asked is None:
+                self._asked = (task, time.time())
             return True
         except Exception as exc:
             log("WARN: could not reach the page: {0}", exc)
@@ -610,7 +665,7 @@ class WebToolWindow(forms.WPFWindow):
     def _detach_control_handlers(self):
         self.WebView.CoreWebView2InitializationCompleted -= self._on_init
         self.WebView.WebMessageReceived -= self._on_message
-        self.WebView.NavigationCompleted -= self._on_first_navigation
+        self.WebView.NavigationCompleted -= self._on_navigation_completed
 
     def _detach_core_handlers(self):
         core = self.WebView.CoreWebView2
@@ -637,9 +692,9 @@ class WebToolWindow(forms.WPFWindow):
         if "RenderProcess" not in kind and "BrowserProcessExited" not in kind:
             log("WebView2 failure is not reload-recoverable; automatic reload skipped")
             return
+        self._page_ready = False  # until a reload succeeds there is no page to ask
         if self._process_recovery_attempted:
             log("WebView2 renderer recovery already attempted; reload suppressed")
-            self._page_ready = False  # nothing left to ask before closing
             try:
                 forms.alert(
                     "{0}'s browser view failed twice. Close and reopen the tool; "
@@ -692,6 +747,8 @@ class WebToolWindow(forms.WPFWindow):
 
     def _post_to_js(self, json_text):
         """Send JSON to the page. Must end up on the WebView2's UI thread."""
+        if self._disposed:
+            return  # close_window: the page that asked is gone, and so is its control
         if not self._init_done:
             self._pre_init_queue.append(json_text)
             return

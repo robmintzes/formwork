@@ -26,9 +26,11 @@ into the same space as Revit's; from pyRevit 7.1 on Revit 2025 and later it live
 a private load context, where it still shows up in the list of loaded assemblies but
 belongs to pyRevit alone. The host therefore considers only assemblies in Revit's own
 load context, picks the control itself (``pick_control``) instead of letting XAML
-resolve one by name, and reads every other WebView2 type off that live control
+resolve one by name, and reads every other WebView2 type off that control
 (``environment_api``). An environment made by a different Core would be a different
-.NET type, which the control refuses.
+.NET type, which the control refuses. A third-party add-in can also have loaded a Core
+alone; on .NET 8 and later that rules out any control that needs a newer one, and the
+host finds that out before it creates a control.
 
 What the window may show
 ------------------------
@@ -179,9 +181,9 @@ def profile_leaf(revit_version, core_version):
     return "{0}-{1}".format(year, core)
 
 
-def environment_type_of(webview):
-    """The CoreWebView2Environment type the live control accepts."""
-    for method in webview.GetType().GetMethods():
+def environment_type_of(control_type):
+    """The CoreWebView2Environment type the control accepts."""
+    for method in control_type.GetMethods():
         if method.Name == "EnsureCoreWebView2Async":
             parameters = method.GetParameters()
             if parameters:
@@ -191,7 +193,7 @@ def environment_type_of(webview):
 
 def environment_api(webview):
     """(CreateAsync method, options type) of the Core the live control binds."""
-    environment_type = environment_type_of(webview)
+    environment_type = environment_type_of(webview.GetType())
     for method in environment_type.GetMethods():
         if method.Name == "CreateAsync" and method.IsStatic:
             parameters = method.GetParameters()
@@ -239,6 +241,17 @@ def missing_message(tool_title, missing, directories):
         "WebView2Loader.dll) and point the {env} environment variable at the folder "
         "that holds it, then restart Revit."
     ).format(title=tool_title, names=", ".join(missing), where=where, env=OVERRIDE_ENV)
+
+
+def conflict_message(tool_title, core_versions):
+    """An actionable explanation for a pair that is present but cannot work together."""
+    return (
+        "{title} could not start because another add-in has loaded a WebView2 version "
+        "that this Revit's own browser view cannot use{versions}.\n\n"
+        "Restart Revit and open this tool before other add-ins that show web pages. If "
+        "that does not help, ask your firm's design technology team which add-in loads "
+        "it; the log lists the versions and where they came from."
+    ).format(title=tool_title, versions=" ({0})".format(", ".join(core_versions)) if core_versions else "")
 
 
 def runtime_hint():

@@ -370,10 +370,13 @@ class PythonModuleTests(WebHostCase):
                 log.log("hello {0} \u00e9", "world")
                 log.log("plain")
                 log.log("bad {0", 1)  # malformed format string must not raise
+                log.log("long " + "x" * 2000 + " tail")
             self.assertIn("[quillmoor_web", printed.getvalue())
             text = (appdata / "quillmoor" / "logs" / "web.log").read_text(encoding="utf-8")
             self.assertIn("hello world \u00e9", text)
             self.assertIn("quiet line", text)  # the file keeps everything
+            self.assertIn("x tail", text)
+            self.assertNotIn("x tail", printed.getvalue())
             self.assertIn("[quillmoor_web", text)
         finally:
             forget("quillmoor_web")
@@ -576,6 +579,7 @@ class PythonModuleTests(WebHostCase):
             self.assertEqual(seven.calls, [])  # the shortest constructor, with its declared defaults
             self.assertEqual(five.calls, [[None, None, None, False, None]])
 
+            self.assertIs(support.environment_type_of(control.GetType()), environment)
             with self.assertRaisesRegex(TypeError, "EnsureCoreWebView2Async"):
                 support.environment_api(Control(Type([Method("EnsureCoreWebView2Async", [])])))
             with self.assertRaisesRegex(TypeError, "CreateAsync"):
@@ -648,10 +652,12 @@ class HostDesignTests(WebHostCase):
         functions = {n.name: ast.get_source_segment(host, n) for n in ast.walk(ast.parse(host)) if isinstance(n, ast.FunctionDef)}
         self.assertIn("GetLoadContext(assembly) != contexts[1]", functions["_loaded_assemblies"])
         self.assertIn("System.Activator.CreateInstance(control_type)", functions["_add_control"])
-        self.assertIn("support.environment_type_of(self.WebView).Assembly", functions["_add_control"])
         finder = functions["find_control_assembly"]
         self.assertIn("Assembly.LoadFrom(path)", finder)
-        self.assertLess(finder.index("if controls:"), finder.index("support.find_pair("))
+        self.assertLess(finder.index("if first is not None:"), finder.index("support.find_pair("))
+        # The Core is bound through reflection before a control exists to fail in its finalizer.
+        self.assertIn("support.environment_type_of(control_type).Assembly", functions["_bound_core"])
+        self.assertLess(host.index("find_control_assembly(self.title)"), host.index("self._add_control(control_assembly, core_assembly)"))
         code_only = "\n".join(line for line in host.splitlines() if not line.lstrip().startswith("#"))
         self.assertNotIn("clr.AddReferenceToFileAndPath(", code_only)
         # No WebView2 type is imported by name: with two loaded, that could be the wrong one.
@@ -703,9 +709,13 @@ class HostDesignTests(WebHostCase):
                 if self.broken:
                     raise RuntimeError("renderer gone")
                 self.scripts.append(script)
+                return type("Task", (), {"IsCompleted": self.answers})()
+
+            answers = True
 
         class Window:
-            guard_close, _page_ready, _allow_close, _disposed, closed = True, True, False, False, False
+            guard_close, _page_ready, _allow_close, _disposed, closed, _asked, _navigation = True, True, False, False, False, None, None
+            OpeningNote = type("Note", (), {})()
 
             def __init__(self, core):
                 self.WebView = type("Control", (), {"CoreWebView2": core})()
@@ -720,7 +730,12 @@ class HostDesignTests(WebHostCase):
         scope = {"log": lambda *a: None, "Key": type("Key", (), {"Escape": "Escape"}),
                  "CLOSE_REQUEST_SCRIPT": "close", "ESCAPE_SCRIPT": "escape"}
         import textwrap
-        for name in ("_ask_page", "_on_window_closing", "_on_preview_key_down"):
+        clock = type("Clock", (), {"now": 100.0, "time": lambda self: self.now})()
+        scope.update(time=clock, HUNG_PAGE_SECONDS=2.0)
+        scope["Visibility"] = type("Visibility", (), {"Collapsed": "Collapsed"})
+        scope["support"] = type("Support", (), {"is_allowed_uri": staticmethod(lambda uri: uri.startswith("https://ok"))})
+        for name in ("_ask_page", "_on_window_closing", "_on_preview_key_down", "_on_navigation_starting",
+                     "_on_frame_navigation_starting", "_on_navigation_completed"):
             exec(textwrap.dedent("    " + functions[name]), scope)
             setattr(Window, name, scope[name])
 
@@ -747,6 +762,46 @@ class HostDesignTests(WebHostCase):
             window._on_preview_key_down(None, Args())
             self.assertTrue(window.closed)
 
+        # A page that hangs on the first request does not get to swallow the second.
+        hung = Window(Core())
+        hung.WebView.CoreWebView2.answers = False
+        args = Args()
+        hung._on_window_closing(None, args)
+        self.assertTrue(args.Cancel)
+        args = Args()
+        hung._on_window_closing(None, args)
+        self.assertTrue(args.Cancel)  # a quick second try is not proof of a hung page
+        clock.now += 3
+        args = Args()
+        hung._on_window_closing(None, args)
+        self.assertFalse(args.Cancel)
+
+        # Readiness follows the page's own navigations, and only those.
+        def navigation(uri, number):
+            return type("Navigation", (), {"Uri": uri, "NavigationId": number, "Cancel": False, "IsSuccess": True})()
+
+        page = Window(Core())
+        blocked = navigation("https://elsewhere", 1)
+        page._on_navigation_starting(None, blocked)
+        self.assertTrue(blocked.Cancel)
+        self.assertTrue(page._page_ready)
+        frame = navigation("https://ok/frame", 2)
+        page._on_frame_navigation_starting(None, frame)
+        self.assertTrue(page._page_ready)
+        allowed = navigation("https://ok/missing", 3)
+        page._on_navigation_starting(None, allowed)
+        self.assertFalse(page._page_ready)
+        blocked.IsSuccess = False
+        page._on_navigation_completed(None, blocked)  # the end of the blocked one says nothing
+        self.assertFalse(page._page_ready)
+        page._on_navigation_completed(None, allowed)
+        self.assertTrue(page._page_ready)
+        allowed.IsSuccess = False
+        page._on_navigation_completed(None, allowed)
+        self.assertFalse(page._page_ready)
+        self.assertIn("self._page_ready = False", functions["_on_process_failed"])
+        self.assertLess(functions["_post_to_js"].index("if self._disposed:"), functions["_post_to_js"].index("PostWebMessageAsJson"))
+
         ordinary = Window(Core())
         ordinary.guard_close = False
         ordinary._on_preview_key_down(None, Args())
@@ -763,8 +818,8 @@ class HostDesignTests(WebHostCase):
                     '_subscribe(core, "NavigationStarting"',
                     '_subscribe(core, "FrameNavigationStarting"',
                     '_subscribe(core, "NewWindowRequested"',
-                    '"DownloadStarting"',
-                    '"PermissionRequested"',
+                    '_subscribe(core, "DownloadStarting"',
+                    '_subscribe(core, "PermissionRequested"',
                     "SetVirtualHostNameToFolderMapping(support.TOOL_HOST",
                     "SetVirtualHostNameToFolderMapping(support.ASSETS_HOST",
                     "args.Cancel = True",

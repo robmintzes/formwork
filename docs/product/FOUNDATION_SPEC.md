@@ -775,12 +775,17 @@ Revit):
   that share a folder must be created with identical options.
 - **Loading.** `find_control_assembly` prefers a loaded control whose own Core is loaded too,
   then any loaded control, then the pair in the Revit folder, then the pair in the override
-  folder. Files are only ever taken as a pair from one folder. The log lists the version and
-  path of both halves and warns when they do not match.
+  folder. Files are only ever taken as a pair from one folder. Each candidate has to bind its
+  Core through reflection before a control is created: another add-in can have loaded an older
+  Core alone, .NET 8 and later keep one version per load context, and a control that cannot
+  bind throws from its finalizer, which ends the Revit process. When nothing binds, the user
+  gets a message naming the loaded version. The log lists the version and path of both halves
+  and warns when they do not match.
 - **Closing.** Escape and the close box close the window. With `guard_close = True` the page
   is asked first: Escape arrives as a cancelable `<namespace>:escape` event, and an unclaimed
-  Escape or the close box as `<namespace>:close-request`. A page that has not loaded, or whose
-  renderer has died, cannot hold the window open.
+  Escape or the close box as `<namespace>:close-request`. A page that has not loaded, failed
+  to load, lost its renderer, or has left an earlier request unanswered for two seconds cannot
+  hold the window open.
 - **Failures.** A failure raises `WebView2HostError` with a
   message naming the missing files and the folders searched; the tool's `main` shows it
   and exits. An initialization failure or the 20-second watchdog shows a message that
@@ -837,8 +842,7 @@ model keeps one short transaction per chunk, with rollback, and never holds one 
 input; the demo has none.
 
 **Not ported from the source.** Picking (`pick_point`, `pick_element`, `pick_elements`,
-hide-while-picking `go_modeless` and `go_modal`), the page close-guard
-(`swallow_escape`), `external_event.MarshaledCallable`, the vendored-DLL selection,
+hide-while-picking `go_modeless` and `go_modal`), `external_event.MarshaledCallable`, the vendored-DLL selection,
 shadow cache and broken-SDK pin table, the `rgUI` motion primitives, `gate`, the grouped
 check list, `countUp` and `reveal`, the Lucide usage icons (a text badge only, so no icon
 notice is needed), and the M2, M3, M4, M6 and M7 scaffolds. The host supports those
