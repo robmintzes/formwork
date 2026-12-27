@@ -1,7 +1,7 @@
 # Release record - imported material
 
 Every item that entered this repository from outside its own authored code.
-Updated October 2, 2026 (America/New_York). See
+Updated December 27, 2026 (America/New_York). See
 [ADR 0005](../decisions/0005-source-extraction-and-assets.md).
 
 [Source parity](source-parity.json) maps the R05-R08 ports to their pinned
@@ -291,9 +291,38 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   screenshot execution was blocked by Cylance's PowerShell script policy.
   No native appearance or live Revit docking verification is claimed.
 
+## R09 - Parity update: window host and UI kit (2026-12-27)
+
+- **Authorization:** Rob asked on 2026-12-27 to keep the ported tools in step with their
+  source; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit
+  `dacd80561f40b11108ed2da6290ccc349680f651`. Per-file pins and the reasons for each
+  difference are in [source-parity.json](source-parity.json).
+- **Source files / SHA-256** (below `DT Tools/DT Tools.extension/lib/`):
+  - `rgdt_web/RgdtWebView.py`: `b8d5092238ca39ce5b79871c3edaf8f983f530709d3a856ce9d25e5ac7c18a82`
+  - `rgdt_web/RgdtWebViewShell.xaml`: `da2d15e9e12fc8f6097ebb4518634accf0b417d04c155a61ca12bc638f11a298`
+  - `rgdt_web/log.py`: `c9136ad4a9b308e6b2d713b41ccebf0d3005674642c8580a69b72206f2f84fd3`
+  - `rgdt_ui/result_dialog.py`: `6943e38a3319765510ee8b80adfd6ca25b17d2a17267d9938e3c1ed5bff6d567`
+- **Ported:** environment types read from the live control, the options constructor chosen
+  by its shortest form, `--edge-webview-unique-window-class`, browser profiles split by
+  Revit year, the opening note, the page-first close and Escape requests (as the opt-in
+  `guard_close`), diagnostics kept out of the pyRevit console, and no Copy log button when
+  there is no log.
+- **Different on purpose:** the source vendors WebView2 assemblies and takes the first
+  loaded control by name. Formwork ships none, considers only Revit's own load context
+  (pyRevit 7.1 keeps a private copy in another), and creates the control in code. A guarded
+  page that has not loaded, or whose renderer has died, cannot hold the window open.
+- **Excluded:** the vendored assemblies, the firm feedback form, the success animation
+  and its artwork, the chip and resize-grip styles (no kit dialog uses them yet).
+- **Verification:** see `tests/test_web_host_surface.py`, `tests/test_web_host_ironpython.py`
+  and FOUNDATION_SPEC 8.5. The host before this update failed in three of eight preload
+  orders on pyRevit's own engine: both on Revit 2024 with pyRevit 7 loaded, and Revit 2026
+  after pyRevit 7.1 had opened its output window. After it, all eight pass. Not yet run
+  inside Revit.
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05, R06, R07 and R08, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R09, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

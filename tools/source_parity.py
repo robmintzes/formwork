@@ -7,6 +7,8 @@ Compare committed file states, not working files. For changed files, line counts
 are the net diff; the history lists commits at the selected ref but not the pin.
 An entry may name "folders" too: a file that appeared there since the pin, and that no
 entry tracks, is reported as new, because a tool often grows by gaining files.
+A file may carry its own "commit" when it was brought up to date before the rest of
+its entry.
 """
 
 from __future__ import annotations
@@ -42,6 +44,10 @@ def _relative_path(value: object) -> bool:
     )
 
 
+def _commit_sha(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{40}", value) is not None
+
+
 def load_manifest(path: Path) -> dict:
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1:
@@ -62,8 +68,7 @@ def load_manifest(path: Path) -> dict:
         ids.add(entry_id)
         if not _nonempty_text(entry.get("title")):
             raise ValueError(f"{entry_id}: title must be a nonempty string")
-        pin = entry.get("commit")
-        if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", pin):
+        if not _commit_sha(entry.get("commit")):
             raise ValueError(f"{entry_id}: commit must be a 40-hex SHA")
         files = entry.get("files")
         if not isinstance(files, list) or not files:
@@ -72,6 +77,8 @@ def load_manifest(path: Path) -> dict:
             if not isinstance(file, dict) or not _relative_path(file.get("source")):
                 raise ValueError(f"{entry_id}: expected a relative, forward-slash source path")
             source = file["source"]
+            if "commit" in file and not _commit_sha(file["commit"]):
+                raise ValueError(f"{entry_id}: {source}: commit must be a 40-hex SHA")
             if "note" in file and not _nonempty_text(file["note"]):
                 raise ValueError(f"{entry_id}: {source}: note must be a nonempty string")
             targets = file.get("targets")
@@ -160,7 +167,11 @@ def compare(repo: Path, ref: str, manifest: dict) -> dict:
     tracked = {file["source"] for entry in manifest["entries"] for file in entry["files"]}
     for entry in manifest["entries"]:
         pin = _resolve_commit(repo, entry["commit"], f"pinned commit for {entry['id']}")
-        files = [_compare_file(repo, pin, ref_commit, file) for file in entry["files"]]
+        files = []
+        for file in entry["files"]:
+            own = file.get("commit")
+            file_pin = _resolve_commit(repo, own, f"pinned commit for {file['source']}") if own else pin
+            files.append(_compare_file(repo, file_pin, ref_commit, file))
         for folder in entry.get("folders", []):
             added = _files_under(repo, ref_commit, folder) - _files_under(repo, pin, folder) - tracked
             files.extend({"source": source, "targets": [], "status": "new"} for source in sorted(added))

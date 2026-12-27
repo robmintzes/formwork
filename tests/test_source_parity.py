@@ -176,6 +176,23 @@ class SourceParityTests(unittest.TestCase):
                 code, _, err = self.run_cli("--check", manifest=path)
                 self.assertEqual((code, err), (expected, ""))
 
+    def test_a_file_may_be_pinned_ahead_of_its_entry(self) -> None:
+        manifest = copy.deepcopy(self.manifest)
+        entry = manifest["entries"][0]
+        entry["files"] = [{**entry["files"][1], "commit": self.first_change}]
+        path = self.temp / "file-pin.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        code, out, _ = self.run_cli("--check", manifest=path)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{self.changed}: changed (1 commit, +1 / -1)", out)
+        entry["files"][0]["commit"] = self.second_change
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(self.run_cli("--check", manifest=path)[0], 0)
+        entry["files"][0]["commit"] = "HEAD"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "commit must be a 40-hex SHA"):
+            source_parity.load_manifest(path)
+
     def test_bad_ref_and_unknown_pin(self) -> None:
         code, out, err = self.run_cli("--check", "--ref", "nonexistent")
         self.assertEqual((code, out), (2, ""))
