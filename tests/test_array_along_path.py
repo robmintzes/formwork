@@ -1,10 +1,13 @@
-"""Generator, preview math and transaction regression checks without a Revit host."""
+"""Array Along Path: generation, placement math, and the transaction, without Revit."""
+
 from __future__ import annotations
 
-import ast
+import contextlib
+import importlib.util
 import json
 import math
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -12,7 +15,8 @@ import tempfile
 import types
 import unittest
 
-from formwork_engine.adapters import array_along_path
+from formwork_engine.adapters import array_along_path, web_host
+from formwork_engine.adapters.tool_port import render_tool
 from formwork_engine.checks import check_outputs
 from formwork_engine.diagnostics import Diagnostics
 from formwork_engine.profile import load_profile
@@ -21,6 +25,7 @@ from validators.check_bundle_structure import validate_bundle_structure
 from validators.validate_toolbar_spec import validate_toolbar_spec
 
 ROOT = Path(__file__).resolve().parents[1]
+TOOL = array_along_path.TOOL
 
 
 def profile(name):
@@ -30,61 +35,537 @@ def profile(name):
     return loaded
 
 
-def source(name):
-    return (ROOT / "formwork_engine/templates/array_along_path" / (name + ".tmpl")).read_text(encoding="utf-8")
+def generated(name="bimxbert"):
+    """File name -> content of the generated bundle."""
+    loaded = profile(name)
+    folder = TOOL.button_dir(loaded) + "/"
+    return {f.path[len(folder):]: f.content for f in render_tool(loaded, TOOL).files if f.path.startswith(folder)}
 
 
-def plan_module():
-    module = types.ModuleType("array_plan")
-    exec(source("plan.py").replace("{{ author_literal }}", '"Test Firm"'), module.__dict__)
-    return module
+# ---------------------------------------------------------------- a stand-in Revit
+class Vector:
+    def __init__(self, x, y, z):
+        self.X, self.Y, self.Z = float(x), float(y), float(z)
+
+    def __sub__(self, other):
+        return Vector(self.X - other.X, self.Y - other.Y, self.Z - other.Z)
+
+    def __add__(self, other):
+        return Vector(self.X + other.X, self.Y + other.Y, self.Z + other.Z)
+
+    def GetLength(self):
+        return math.sqrt(self.X ** 2 + self.Y ** 2 + self.Z ** 2)
 
 
-class PlanTests(unittest.TestCase):
-    def test_success_description_is_user_readable_and_keeps_run_evidence(self):
-        settings = {"mode":"count", "value":19, "offset":2.5, "align":True,
-                    "preserve":True, "rot_jit":91, "pos_jit":2, "seed":59071}
-        summary, lines = plan_module().result_description("Furniture - Standard",19,1,settings,112.53)
-        self.assertEqual(summary,"19 copies placed along 112.53 ft")
-        for expected in ("Path length: 112.53 ft", "Distribution: 19 copies, evenly spaced",
-                         "Side offset: 2.50 ft", "Follow path tangent: On", "Include original placement offset: On",
-                         "Copies placed: 19", "Skipped on top of the source: 1"):
-            self.assertIn(expected,lines)
-        self.assertNotIn("rot_jit", "\n".join(lines))
-        self.assertNotIn("Settings:", "\n".join(lines))
-        settings.update(mode="distance", value=5)
-        self.assertIn("Distribution: 5.00 ft spacing",plan_module().result_description("Chair",22,0,settings,112.53)[1])
-    def test_rejects_bad_payloads_and_accepts_boundary(self):
-        validate = plan_module().validate_plan
-        row = {"x": 0, "y": 2, "z": 0, "rot_delta": 0, "station": 1}
-        self.assertEqual(len(validate([row] * 2000)), 2000)
-        for payload in (None, [], [row] * 2001, [None], [dict(row, x=float("nan"))],
-                        [dict(row, z=float("inf"))], [dict(row, x=True)],
-                        [dict(row, x="1")], [dict(row, station=-1)], [dict(row, rot_delta=361)]):
-            with self.subTest(payload=str(payload)[:60]), self.assertRaises(ValueError):
-                validate(payload)
-        cleaned = validate([row])
-        row["x"] = 10
-        self.assertEqual(cleaned[0]["x"], 0)  # Snapshot, not a mutable client reference.
+class Parameter:
+    def __init__(self, name, value, storage="Double", read_only=False, refuses=False):
+        self.Definition = types.SimpleNamespace(Name=name)
+        self.StorageType, self.IsReadOnly, self.HasValue, self.value, self.refuses = storage, read_only, True, value, refuses
+
+    def AsDouble(self):
+        return self.value
+
+    AsString = AsInteger = AsElementId = AsDouble
+
+    def Set(self, value):
+        if self.refuses:
+            raise RuntimeError("not settable")
+        self.value = value
+
+
+class Instance:
+    """A family instance, as far as the script looks at one."""
+
+    CanFlipFacing = CanFlipHand = True
+
+    def __init__(self, id_, at=(0, 0, 0), facing=(0, 1, 0), hand=(1, 0, 0), host=None, parameters=()):
+        self.Id = types.SimpleNamespace(Value=id_)
+        self.Location = types.SimpleNamespace(Point=Vector(*at), Rotation=0.0)
+        self.Category = types.SimpleNamespace(Id=1, Name="Doors")
+        self.Name, self.Symbol, self.LevelId, self.Host = "Single", "the type", "level 1", host
+        self.FacingOrientation, self.HandOrientation = Vector(*facing), Vector(*hand)
+        self.Parameters = [Parameter(*p) for p in parameters]
+        self.flipped = []
+
+    def GetType(self):
+        return "FamilyInstance"
+
+    def GetTypeId(self):
+        return 42
+
+    def get_Parameter(self, definition):
+        return next((p for p in self.Parameters if p.Definition.Name == definition.Name), None)
+
+    def flipFacing(self):
+        self.flipped.append("facing")
+        return True
+
+    def flipHand(self):
+        self.flipped.append("hand")
+        return True
+
+
+class Document:
+    """Counts what happens; `deletes_at_commit` are ids Revit's failure handling removes."""
+
+    def __init__(self, source, commit="Committed", fail_copy=None, refuse_wall=None, deletes_at_commit=()):
+        self.elements = {source.Id.Value: source, "level 1": "the level"}
+        self.events, self.rotations, self.created = [], [], []
+        self.commit, self.fail_copy, self.refuse_wall, self.deletes = commit, fail_copy, refuse_wall, deletes_at_commit
+        self.next_id, self.options = 100, {}
+        self.Create = types.SimpleNamespace(NewFamilyInstance=self.new_instance)
+
+    def GetElement(self, id_):
+        return self.elements.get(getattr(id_, "Value", id_))
+
+    def Regenerate(self):
+        self.events.append("regenerate")
+
+    def add(self, element):
+        self.elements[element.Id.Value] = element
+        return element
+
+    def new_instance(self, target, symbol, wall, level, structural):
+        if wall == self.refuse_wall:
+            raise RuntimeError("cannot host here")
+        self.next_id += 1
+        self.events.append("create")
+        self.created.append((wall, symbol, level, target.X, target.Y))
+        # Revit's default facing: against the source's side, so the script has to flip.
+        return self.add(Instance(self.next_id, facing=(0, -1, 0), hand=(1, 0, 0), host=wall,
+                                 parameters=[("Sill Height", 0.0), ("Mark", ""), ("Finish", "", "String", False, True)]))
+
+
+def revit_modules(namespace="bimxbert"):
+    """sys.modules entries that let the generated script import outside Revit."""
+    def module(name, **values):
+        made = types.ModuleType(name)
+        made.__dict__.update(values)
+        return made
+
+    def any_name(name):
+        """`from this import Anything` gives a distinct empty class, always the same one."""
+        made, cache = types.ModuleType(name), {}
+
+        def lookup(attribute):
+            if attribute.startswith("__"):
+                raise AttributeError(attribute)
+            return cache.setdefault(attribute, type(attribute, (), {}))
+        made.__getattr__ = lookup
+        return made
+
+    class Transaction:
+        def __init__(self, doc, name):
+            self.doc, self.started, self.ended = doc, False, False
+
+        def Start(self):
+            self.started = True
+            self.doc.events.append("start")
+            return "Started"
+
+        def Commit(self):
+            self.ended = True
+            self.doc.events.append("commit")
+            for id_ in self.doc.deletes if self.doc.commit == "Committed" else [k for k in self.doc.elements if isinstance(k, int) and k > 100]:
+                self.doc.elements.pop(id_, None)
+            return self.doc.commit
+
+        def RollBack(self):
+            self.ended = True
+            self.doc.events.append("rollback")
+
+        def HasStarted(self):
+            return self.started
+
+        def HasEnded(self):
+            return self.ended
+
+        def GetFailureHandlingOptions(self):
+            return types.SimpleNamespace(
+                SetForcedModalHandling=lambda on: self.doc.options.update(modal=on),
+                SetClearAfterRollback=lambda on: self.doc.options.update(clear=on))
+
+        def SetFailureHandlingOptions(self, options):
+            self.doc.options["set"] = True
+
+    class Transform:
+        @staticmethod
+        def CopyElement(doc, id_, movement):
+            doc.events.append("copy")
+            if doc.fail_copy and doc.events.count("copy") == doc.fail_copy:
+                raise RuntimeError("Copy rejected")
+            doc.next_id += 1
+            at = doc.GetElement(id_).Location.Point + movement
+            return [doc.add(Instance(doc.next_id, (at.X, at.Y, at.Z))).Id]
+
+        @staticmethod
+        def RotateElement(doc, id_, axis, angle):
+            doc.rotations.append(round(math.degrees(angle), 6))
+
+    db = any_name("Autodesk.Revit.DB")
+    db.__dict__.update(
+        XYZ=Vector, Transaction=Transaction, ElementTransformUtils=Transform,
+        TransactionStatus=types.SimpleNamespace(Started="Started", Committed="Committed"),
+        Line=types.SimpleNamespace(CreateBound=lambda a, b: (a, b)),
+        ViewDetailLevel=types.SimpleNamespace(Medium="Medium", Fine="Fine", Coarse="Coarse"),
+        StorageType=types.SimpleNamespace(Double="Double", Integer="Integer", String="String", ElementId="ElementId"),
+    )
+    web, kit = namespace + "_web", namespace + "_ui"
+
+    class Window:
+        def __init__(self):
+            pass
+
+    return {
+        "Autodesk": module("Autodesk"), "Autodesk.Revit": module("Autodesk.Revit"),
+        "Autodesk.Revit.DB": db,
+        "Autodesk.Revit.DB.Structure": module("Autodesk.Revit.DB.Structure", StructuralType=types.SimpleNamespace(NonStructural="none")),
+        "Autodesk.Revit.UI": module("Autodesk.Revit.UI"),
+        "Autodesk.Revit.UI.Selection": any_name("Autodesk.Revit.UI.Selection"),
+        "Autodesk.Revit.Exceptions": module("Autodesk.Revit.Exceptions", OperationCanceledException=type("Canceled", (Exception,), {})),
+        "pyrevit": module("pyrevit", DB=db, forms=module("forms", alert=lambda *a, **k: None), revit=module("revit", doc=None, uidoc=None)),
+        web: module(web, __path__=[]),
+        web + ".host": module(web + ".host", WebToolWindow=Window, WebView2HostError=type("HostError", (Exception,), {})),
+        web + ".bridge": module(web + ".bridge", expose=lambda fn: fn),
+        web + ".compat": module(web + ".compat", eid_int=lambda id_: getattr(id_, "Value", id_)),
+        web + ".log": module(web + ".log", log=lambda *a: None),
+        kit: module(kit, __path__=[]),
+        kit + ".selection_guide": module(kit + ".selection_guide", SelectionGuide=None),
+    }
+
+
+@contextlib.contextmanager
+def loaded_script(namespace="bimxbert"):
+    """The generated script.py, imported with its own generated modules beside it."""
+    with tempfile.TemporaryDirectory() as directory:
+        folder = Path(directory)
+        for name, content in generated(namespace).items():
+            if name.endswith(".py"):
+                (folder / name).write_bytes(content)
+        loaded = profile(namespace)
+        lib = "/lib/{}_web/".format(namespace)
+        frame = next(f.content for f in web_host.render(loaded).files if f.path.endswith(lib + "preview_frame.py"))
+        (folder / "frame.py").write_bytes(frame)
+        modules = revit_modules(namespace)
+        before = dict(sys.modules)
+        sys.path.insert(0, directory)
+        sys.modules.update(modules)
+        try:
+            spec = importlib.util.spec_from_file_location(namespace + "_web.preview_frame", folder / "frame.py")
+            preview = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(preview)
+            sys.modules[namespace + "_web.preview_frame"] = preview
+            sys.modules[namespace + "_web"].preview_frame = preview
+            spec = importlib.util.spec_from_file_location("array_script", folder / "script.py")
+            script = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(script)
+            yield script
+        finally:
+            sys.path.remove(directory)
+            for name in set(sys.modules) - set(before):
+                del sys.modules[name]
+            sys.modules.update(before)
+
+
+SETTINGS = {"mode": "distance", "value": 5, "eff_spacing": 5, "offset": 0, "align": True, "preserve": False,
+            "rot_jit": 0, "pos_jit": 0, "seed": 1, "anchor": "start", "measure": None, "source_spots": 0}
+HOSTED = dict(SETTINGS, measure="center", src_tan=[1, 0, 0],
+              joints={"policy": "nudge", "max_nudge_ft": 1, "slide": False, "slide_offset_ft": 0})
+
+
+def rows(*xs, **extra):
+    return [dict({"x": x, "y": 0, "z": 0, "station": x, "rot_delta": 0}, **extra) for x in xs]
+
+
+class SubmissionTests(unittest.TestCase):
+    """What the page sends is checked before anything can be written."""
+
+    def test_placements_are_bounded_numbers_and_copied(self):
+        with loaded_script() as script:
+            validate = script.plan_checks.validate_plan
+            row = rows(0)[0]
+            self.assertEqual(len(validate([row] * 2000)), 2000)
+            for bad in (None, [], [row] * 2001, [None], [dict(row, x=float("nan"))], [dict(row, z=float("inf"))],
+                        [dict(row, x=True)], [dict(row, x="1")], [dict(row, station=-1)], [dict(row, rot_delta=541)],
+                        [dict(row, y=1e9)], [{}]):
+                with self.subTest(payload=str(bad)[:60]), self.assertRaises(ValueError):
+                    validate(bad)
+            cleaned = validate([row])
+            row["x"] = 10
+            self.assertEqual(cleaned[0]["x"], 0)
+
+    def test_hosted_placements_name_a_real_wall_and_a_direction(self):
+        with loaded_script() as script:
+            validate = script.plan_checks.validate_plan
+            row = dict(rows(3)[0], host=1, tan=[0, 1, 0], skip=None, nudge_ft=0.5)
+            self.assertEqual(validate([row], wall_count=2)[0]["host"], 1)
+            for change in ({"host": 2}, {"host": -1}, {"host": 0.5}, {"host": None}, {"tan": [0, 0, 0]}, {"tan": [1, 0]},
+                           {"skip": ""}, {"skip": 5}, {"skip": "x" * 301}, {"nudge_ft": "far"}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    validate([dict(row, **change)], wall_count=2)
+            # On lines there is no wall, so a stray one is dropped rather than used.
+            self.assertNotIn("host", validate([row])[0])
+
+    def test_settings_are_checked(self):
+        with loaded_script() as script:
+            validate = script.plan_checks.validate_settings
+            self.assertEqual(validate(dict(SETTINGS, stray="x")).get("stray"), None)
+            self.assertEqual(validate(HOSTED, hosted=True)["joints"]["policy"], "nudge")
+            for change in ({"mode": "random"}, {"align": 1}, {"value": -1}, {"seed": None}, {"anchor": "end"}, {"measure": "core"}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    validate(dict(SETTINGS, **change))
+            for change in ({"src_tan": None}, {"joints": None}, {"joints": dict(HOSTED["joints"], policy="move")}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    validate(dict(HOSTED, **change), hosted=True)
+
+    def test_the_callback_only_keeps_a_plan_in_model_coordinates(self):
+        with loaded_script() as script:
+            # A view turned 90 degrees: the page's x is model Y.
+            frame = script.PreviewFrame(((0, 1, 0), (-1, 0, 0), (0, 0, 1)))
+            window = script.ArrayAlongPathWindow({"units": "ft"}, frame, 1)
+            sent = [dict(rows(4)[0], host=0, tan=[1, 0, 0], skip=None)]
+            self.assertEqual(window.execute(sent, HOSTED), {"accepted": True})
+            placed = window.pending_plan["placements"][0]
+            self.assertEqual([round(placed[k], 9) for k in "xyz"], [0, 4, 0])
+            self.assertEqual([round(v, 9) for v in placed["tan"]], [0, 1, 0])
+            self.assertEqual([round(v, 9) for v in window.pending_plan["settings"]["src_tan"]], [0, 1, 0])
+            with self.assertRaisesRegex(ValueError, "already"):
+                window.execute(sent, HOSTED)
+            text = generated()["script.py"].decode("utf-8")
+            callback = text[text.index("    def execute("):text.index("def create_in_wall")]
+            self.assertNotIn("Transaction(", callback)
+            self.assertLess(text.index("window.show()"), text.index("show_result(place_copies("))
+
+
+class PlacementTests(unittest.TestCase):
+    """place_copies: one transaction, and a report of what the model holds afterward."""
+
+    def place(self, placements, settings=SETTINGS, walls=None, source=None, **revit):
+        with loaded_script() as script:
+            source = source or Instance(1)
+            doc = Document(source, **revit)
+            plan = {"placements": script.plan_checks.validate_plan(placements, len(walls or ())),
+                    "settings": script.plan_checks.validate_settings(settings, hosted=bool(walls))}
+            facts = {"path_length": 10.0, "skipped_curves": 0, "walls": len(walls or ()), "hosted": bool(walls),
+                     "length": lambda feet: script.core.format_length(feet, "ft")}
+            result = script.place_copies(doc, source, source.Location.Point, Vector(0, 0, 1), plan, facts, walls)
+            return result, doc
+
+    def test_copies_in_one_transaction_and_leaves_the_original_alone(self):
+        result, doc = self.place(rows(0, 5) + rows(10, rot_delta=90))
+        self.assertEqual(doc.events, ["start", "copy", "copy", "commit"])
+        self.assertEqual(doc.rotations, [90.0])
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["counts"], {"ok": 2, "warn": 0, "fail": 0})
+        self.assertEqual(result["summary"], "2 copies placed along 10.00 ft")
+        self.assertEqual(doc.options, {"modal": True, "clear": True, "set": True})
+        for line in ("Distribution: 5.00 ft spacing", "Follow path tangent: On", "Spots on the original, left as they are: 1",
+                     "Original source unchanged.", "Undo removes this array in one step."):
+            self.assertIn(line, result["log"])
+
+    def test_a_failed_copy_rolls_everything_back(self):
+        result, doc = self.place(rows(5, 10), fail_copy=2)
+        self.assertEqual(doc.events[-1], "rollback")
+        self.assertEqual((result["status"], result["counts"]["ok"], result["items"]), ("failed", 0, []))
+        self.assertIn("No changes were kept: Copy rejected", result["log"])
+
+    def test_cancel_in_revits_dialog_is_never_a_success(self):
+        result, _ = self.place(rows(5, 10), commit="RolledBack")
+        self.assertEqual((result["status"], result["counts"]["ok"]), ("failed", 0))
+        self.assertNotIn("Undo removes this array in one step.", result["log"])
+
+    def test_copies_revit_deletes_at_commit_are_reported(self):
+        result, _ = self.place(rows(5, 10), deletes_at_commit=(102,))
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["counts"], {"ok": 1, "warn": 0, "fail": 1})
+        self.assertEqual(result["summary"], "1 of 2 copies kept along 10.00 ft")
+        self.assertIn("removed by Revit", result["items"][1]["label"])
+
+    def hosted_rows(self):
+        def row(x, wall, **extra):
+            return dict(rows(x)[0], host=wall, tan=[1, 0, 0], skip=None, **extra)
+        return [row(2, 0), dict(row(5, 0), skip="crosses a wall joint"), row(7, 1, nudge_ft=-0.5)]
+
+    def test_hosted_copies_are_created_in_their_own_wall(self):
+        source = Instance(1, host="wall a", parameters=[("Sill Height", 3.0), ("Mark", "D-1"), ("Finish", "Paint", "String")])
+        result, doc = self.place(self.hosted_rows(), HOSTED, ["wall a", "wall b"], source)
+        self.assertEqual([c[:3] for c in doc.created], [("wall a", "the type", "the level"), ("wall b", "the type", "the level")])
+        self.assertEqual(doc.events, ["start", "create", "create", "regenerate", "commit"])
+        copy = doc.GetElement(101)
+        self.assertEqual(copy.flipped, ["facing"])  # it came in facing the other side; the hand already matched
+        self.assertEqual(copy.get_Parameter(types.SimpleNamespace(Name="Sill Height")).value, 3.0)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["counts"], {"ok": 2, "warn": 1, "fail": 0})
+        self.assertIn("2 of 3 copies placed along 10.00 ft; 1 nudged, 1 skipped", result["summary"])
+        labels = [item["label"] for item in result["items"]]
+        self.assertIn("nudged 0.50 ft toward the path start", labels[1])
+        self.assertEqual(labels[2], "At 5.00 ft - skipped: crosses a wall joint")
+        self.assertIn("Flipped to face the way the source does: 2 facing, 0 hand", result["log"])
+        self.assertTrue(any("could not be set" in line for line in result["log"]))
+
+    def test_a_wall_that_refuses_a_copy_skips_only_that_spot(self):
+        result, doc = self.place(self.hosted_rows(), HOSTED, ["wall a", "wall b"], refuse_wall="wall b")
+        self.assertEqual(doc.events[-1], "commit")
+        self.assertEqual(result["counts"], {"ok": 1, "warn": 2, "fail": 0})
+        self.assertIn("Revit refused it (cannot host here)", result["items"][-1]["label"])
+
+
+class WallMathTests(unittest.TestCase):
+    def test_centerline_faces_and_chain(self):
+        with loaded_script() as script:
+            core = script.core
+            # Location line on the exterior face of a 0.5 ft wall: the center is 0.25 ft inside.
+            self.assertAlmostEqual(core.location_from_faces(0.0, -0.5, 0.5), 0.25)
+            self.assertIsNone(core.location_from_faces(0.0, -0.4, 0.5))
+            self.assertEqual(core.exterior_sign((0, 1, 0), (1, 0, 0)), 1)
+            self.assertEqual(core.exterior_sign((0, -1, 0), (1, 0, 0)), -1)
+            center, exterior, interior = core.wall_lines([(0, 0, 0), (10, 0, 0)], [(1, 0, 0)] * 2, 1, 0.25, 0.5)
+            self.assertEqual((center[0], exterior[0], interior[0]), ((0, -0.25, 0), (0, 0.0, 0), (0, -0.5, 0)))
+            order, skipped = core.chain_order([((0, 0, 0), (5, 0, 0)), ((9, 0, 0), (5, 0, 0)), ((50, 0, 0), (60, 0, 0))])
+            self.assertEqual((order, skipped), ([(0, False), (1, True)], [2]))
+
+    def test_the_page_and_the_report_use_the_same_units(self):
+        with loaded_script() as script:
+            page = generated()["placement.js"].decode("utf-8")
+            found = {key: (float(per_foot), int(places)) for key, per_foot, places in
+                     re.findall(r'(\w+): \{ label: "\w+", perFt: ([\d.]+), places: (\d)', page)}
+            self.assertEqual(found, script.core.UNIT_FORMAT)
+            self.assertEqual(script.core.format_length(5, "mm"), "1524 mm")
+
+
+@unittest.skipUnless(shutil.which("node"), "Node required for the placement math")
+class PlacementMathTests(unittest.TestCase):
+    """placement.js itself, with no page around it."""
+
+    def run_node(self, body):
+        prelude = r'''
+const assert = require("node:assert/strict");
+const near = (a, b, tol) => assert.ok(Math.abs(a - b) < (tol || 1e-9), a + " is not " + b);
+const input = change => Object.assign({mode: "distance", value: 5, offset: 0, align: true, preserve: false,
+  rotJit: 0, posJit: 0, joints: "skip", maxNudge: 1, slide: false, startOffset: 0}, change);
+const xs = () => S.placements.map(p => +p.x.toFixed(6));
+function line(points, source) {
+  Object.assign(S, {path: points, source: source || null, walls: null, hostedMode: false, anchor: "start", seed: 1});
+  buildCumdist(); analyzeSource();
+}
+'''
+        code = generated()["placement.js"].decode("utf-8") + prelude + body
+        result = subprocess.run(["node", "-"], input=code, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-1500:])
+
+    def test_spacing_count_cap_and_seed(self):
+        self.run_node(r'''
+line([[0,0,0],[20,0,0]], {anchor: [0,0,0], offset_vector: [0,0,0]});
+computePlacements(input()); assert.deepEqual(xs(), [5,10,15,20]); assert.equal(S.sourceSpots, 1);
+// A count is of new copies: the spot on the original is made up for.
+computePlacements(input({mode: "count", value: 3})); assert.equal(S.placements.length, 3); near(S.placements[0].x, 20/3);
+computePlacements(input({mode: "count", value: 1})); assert.deepEqual(xs(), [20]);
+computePlacements(input({mode: "count", value: 2000})); assert.equal(S.placements.length, 2000);
+computePlacements(input({mode: "count", value: 3, offset: 4.5})); assert.deepEqual(xs(), [0,10,20]);
+assert.ok(S.placements.every(p => p.y === 4.5)); assert.equal(S.sourceSpots, 0);
+const jitter = input({rotJit: 30, posJit: 2});
+S.seed = 42; computePlacements(jitter); const first = JSON.stringify(S.placements);
+computePlacements(jitter); assert.equal(JSON.stringify(S.placements), first);
+S.seed = 43; computePlacements(jitter); assert.notEqual(JSON.stringify(S.placements), first);
+line([[0,0,0],[5000,0,0]]); assert.equal(computePlacements(input({value: 0.5})).capped, true);
+assert.equal(S.placements.length, 2000);
+''')
+
+    def test_an_original_partway_along_a_curve_keeps_its_side_and_angle(self):
+        # Every copy used to turn, and shift, by the angle from the path's start.
+        self.run_node(r'''
+const arc = [...Array(91).keys()].map(d => [30 * Math.sin(d * Math.PI / 180), 30 - 30 * Math.cos(d * Math.PI / 180), 0]);
+const at = 45, foot = arc[at], out = [Math.sin(at * Math.PI / 180), -Math.cos(at * Math.PI / 180), 0];
+line(arc, {anchor: vadd(foot, vscale(out, 2)), offset_vector: vscale(out, 2)});
+computePlacements(input({value: S.srcStation / 3, preserve: true}));
+assert.equal(S.sourceSpots, 1);   // the third station is the original's own
+const center = [0, 30, 0];
+S.placements.forEach(p => near(vlen(vsub([p.x, p.y, p.z], center)), 32, 0.02));   // always 2 ft outside
+const before = S.placements[0], turn = (before.station - S.srcStation) / 30 * 180 / Math.PI;
+near(before.rot_delta, turn, 1.1);
+''')
+
+    def test_starting_from_the_original_counts_it_as_the_first(self):
+        self.run_node(r'''
+line([[0,0,0],[20,0,0]], {anchor: [6,3,0], offset_vector: [0,3,0]});
+S.anchor = "source";
+computePlacements(input({preserve: true})); assert.deepEqual(xs(), [1,11,16]); assert.equal(S.sourceSpots, 1);
+computePlacements(input({mode: "count", value: 7, preserve: true}));
+assert.deepEqual(xs(), [8,10,12,14,16,18,20]); near(S.effSpacing, 2);
+''')
+
+    WALLS = r'''
+function walls(corners, change) {
+  const w = {lines: {center: [], exterior: [], interior: []}, wall: [], labels: [], hosted: true, opening_width: 3, source_wall: 0, inserts: []};
+  corners.slice(1).forEach((b, i) => (i ? [b] : [corners[0], b]).forEach(p => {
+    w.lines.center.push(p); w.lines.exterior.push([p[0], p[1] - .25, 0]); w.lines.interior.push([p[0], p[1] + .25, 0]); w.wall.push(i); }));
+  Object.assign(S, {walls: Object.assign(w, change), hostedMode: true, measure: "center", anchor: "start", halfWidth: 1.5,
+    source: {anchor: [2,0,0], offset_vector: [0,0,0]}});
+  buildWallSpans(); setWallPath(); analyzeSource();
+}
+const seen = () => S.placements.map(p => [+p.x.toFixed(4), p.host, p.skip]);
+'''
+
+    def test_openings_skip_or_nudge_at_wall_joints(self):
+        self.run_node(self.WALLS + r'''
+walls([[0,0,0],[10,0,0],[30,0,0]]);
+computePlacements(input({value: 5}));
+assert.deepEqual(seen(), [[0,0,"runs past the end of the walls"],[5,0,null],[10,0,"crosses a wall joint"],[15,1,null],[20,1,null],[25,1,null],[30,1,"runs past the end of the walls"]]);
+computePlacements(input({value: 5, joints: "nudge", maxNudge: 2}));
+const joint = S.placements.find(p => p.regular_cs === 10);
+near(joint.x, 10 - 1.5 - 1/12); near(joint.nudge_ft, -1.5 - 1/12); assert.equal(joint.skip, null);
+near(S.placements[6].x, 30 - 1.5 - 1/12);
+// The first spot could only move onto the original, so it stays skipped and says how far a fit is.
+assert.match(S.placements[0].skip, /^runs past the end of the walls; the nearest fit is .* away \(max 2\.00 ft\)$/);
+''')
+
+    def test_a_nudge_keeps_clear_of_existing_doors_and_the_original(self):
+        self.run_node(self.WALLS + r'''
+walls([[0,0,0],[10,0,0],[30,0,0]], {inserts: [{id: 7, station: 8, half_width: 1.5, wall: 0}]});
+computePlacements(input({value: 5, joints: "nudge", maxNudge: 4}));
+near(S.placements.find(p => p.regular_cs === 10).x, 10 + 1.5 + 1/12);   // pushed to the other side
+walls([[0,0,0],[10,0,0],[30,0,0]]);
+computePlacements(input({value: 1.5}));
+assert.ok(S.placements.some(p => p.skip === "overlaps the source"));
+// A source hosted in some other wall has no spot here to keep clear of.
+walls([[0,0,0],[10,0,0],[30,0,0]], {source_wall: null}); S.anchor = "source";
+computePlacements(input({value: 5})); assert.equal(S.sourceSpots, 0); assert.ok(S.placements.some(p => p.x === 2));
+''')
+
+    def test_sliding_the_run_finds_a_better_start(self):
+        self.run_node(self.WALLS + r'''
+walls([[0,0,0],[10,0,0],[20,0,0],[30,0,0]], {source_wall: null});
+computePlacements(input({value: 10})); assert.equal(S.placements.filter(p => !p.skip).length, 0);
+computePlacements(input({value: 10, slide: true}));
+assert.equal(S.placements.filter(p => !p.skip).length, 3); assert.equal(S.slide.gained, 3);
+''')
 
 
 class GenerationTests(unittest.TestCase):
     def test_both_profiles_generate_valid_neutral_outputs(self):
         for name in ("bimxbert", "quillmoor"):
             with self.subTest(profile=name):
-                loaded = profile(name)
-                files = array_along_path.render(loaded).files
+                files = array_along_path.render(profile(name)).files
                 diags = Diagnostics()
                 check_outputs(files, diags)
                 self.assertFalse(diags.has_errors, diags.items)
                 content = "\n".join(f.content.decode("utf-8") for f in files if f.text)
-                for forbidden in ("rgdt", "Rockwell", "D:\\design-technology", "IvyPresto", "Proxima Nova"):
+                for forbidden in ("rgdt", "Rockwell", "D:\\", "IvyPresto", "Proxima Nova", "aap_core"):
                     self.assertNotIn(forbidden, content)
-                page = next(f.content.decode() for f in files if f.path.endswith("/tool.html"))
-                self.assertNotIn("onerror=", page)
-                self.assertNotIn("<style>", page)
-                self.assertNotIn("<script>", page)
+                page = generated(name)["tool.html"].decode("utf-8")
+                self.assertNotRegex(page, r"<style|<script>| on\w+=| style=")
                 self.assertIn("connect-src 'none'", page)
+                # The kit is shared: nothing of it is copied into the tool.
+                self.assertFalse([f for f in files if f.path.endswith((".ttf", "bridge.js", "motion.js", "theme.css"))])
+
+    def test_every_element_the_page_script_uses_exists(self):
+        files = generated()
+        page, script = files["tool.html"].decode("utf-8"), files["tool.js"].decode("utf-8")
+        used = set(re.findall(r'\$\("([\w-]+)"\)', script)) | set(re.findall(r'"((?:in|sl|chk|mode|anchor|joints|measure)-[a-z]+)"', script))
+        declared = set(re.findall(r'\bid="([\w-]+)"', page))
+        self.assertEqual(used - declared, set())
+        for target in re.findall(r'(?:for|aria-labelledby|aria-describedby|aria-controls)="([\w-]+)"', page):
+            self.assertIn(target, declared)
 
     def test_workspace_spec_and_repeat_render(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -94,11 +575,9 @@ class GenerationTests(unittest.TestCase):
             self.assertEqual(report["summary"]["outcome"], "pass", report["diagnostics"])
             self.assertFalse(validate_bundle_structure(workspace)[0])
             self.assertFalse(validate_toolbar_spec(workspace)[1])
-            rerun = render_workspace(workspace)
-            self.assertEqual(rerun["summary"]["changes"], 0)
-            manifest = json.loads((workspace / ".formwork/manifest.json").read_text())
-            folder = array_along_path.button_dir(profile("bimxbert"))
-            self.assertEqual(manifest["files"][folder + "/script.py"]["adapter"], "array-along-path")
+            self.assertEqual(render_workspace(workspace)["summary"]["changes"], 0)
+            manifest = json.loads((workspace / ".formwork/manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["files"][TOOL.button_dir(profile("bimxbert")) + "/script.py"]["adapter"], "array-along-path")
             # A write-capable ribbon tool must coexist with the read-only MCP bridge.
             tests = workspace / "extensions/BIMxBert.extension/tests"
             command = [sys.executable, "-m", "unittest", "discover", "-s", str(tests), "-q"]
@@ -106,8 +585,7 @@ class GenerationTests(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             bridge = workspace / "extensions/BIMxBert.extension/lib/revit_mcp_bridge/response.py"
             bridge.write_text(bridge.read_text(encoding="utf-8") + '\ndef forbidden_write(doc):\n    return DB.Transaction(doc, "Write")\n', encoding="utf-8")
-            rejected = subprocess.run(command + ["-k", "test_bridge_never_opens_a_revit_transaction"],
-                                      cwd=workspace, capture_output=True, text=True)
+            rejected = subprocess.run(command + ["-k", "test_bridge_never_opens_a_revit_transaction"], cwd=workspace, capture_output=True, text=True)
             self.assertNotEqual(rejected.returncode, 0)
             self.assertIn("response.py", rejected.stderr)
 
@@ -115,127 +593,12 @@ class GenerationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             firm = Path(directory) / "firm"
             shutil.copytree(ROOT / "profiles/bimxbert", firm)
-            data = json.loads((firm / "firm.json").read_text())
+            data = json.loads((firm / "firm.json").read_text(encoding="utf-8"))
             data["surfaces"].remove("web-host")
-            (firm / "firm.json").write_text(json.dumps(data))
+            (firm / "firm.json").write_text(json.dumps(data), encoding="utf-8")
             diags = Diagnostics()
             self.assertIsNone(load_profile(firm, diags))
             self.assertTrue(diags.has_errors)
-
-    @unittest.skipUnless(shutil.which("node"), "Node required for preview math")
-    def test_preview_seed_spacing_count_cap_and_anchor_exclusion(self):
-        script = source("tool.js")
-        # Execute the exact production math without DOM/rendering or the boot.
-        begin = script.index("var S =")
-        end = script.index("/* ================================================================\n   Rendering")
-        math_code = script[begin:end]
-        harness = r'''
-const assert = require('node:assert/strict');
-const fields = {
-  'mode-count': {checked: false}, 'in-spacing': {value: '5'}, 'in-offset': {value:'0'},
-  'chk-align': {checked:true}, 'chk-preserve': {checked:false},
-  'in-rotjit': {value:'0'}, 'in-posjit': {value:'0'}
-};
-const document = {getElementById: id => fields[id]};
-'''+math_code+r'''
-S.path = [[0,0,0],[20,0,0]]; S.source={anchor:[0,0,0],offset_vector:[0,2,0]}; buildCumdist();
-computePlacements(); assert.deepEqual(S.placements.map(p=>p.x),[5,10,15,20]);
-fields['mode-count'].checked=true; fields['in-spacing'].value='3'; computePlacements();
-assert.equal(S.placements.length,3);
-S.placements.forEach((p,i)=>assert.ok(Math.abs(p.x-(i+1)*20/3)<1e-9));
-fields['in-spacing'].value='1'; computePlacements();
-assert.deepEqual(S.placements.map(p=>p.x),[20]);
-fields['in-spacing'].value='2000'; computePlacements();
-assert.equal(S.placements.length,2000);
-fields['in-spacing'].value='3';
-fields['in-offset'].value='4.5'; computePlacements();
-assert.equal(S.placements.length,3);
-assert.deepEqual(S.placements.map(p=>p.x),[0,10,20]);
-assert.ok(S.placements.every(p=>p.y===4.5));
-assert.equal(S.skippedAtSource,0);
-fields['mode-count'].checked=false; fields['in-spacing'].value='10'; computePlacements();
-const spacedOffset=JSON.stringify(S.placements);
-fields['mode-count'].checked=true; fields['in-spacing'].value='3'; computePlacements();
-assert.equal(JSON.stringify(S.placements),spacedOffset);
-fields['in-offset'].value='0';
-fields['chk-preserve'].checked=true; fields['in-rotjit'].value='30'; fields['in-posjit'].value='2';
-S.seed=42; computePlacements(); const first=JSON.stringify(S.placements); computePlacements();
-assert.equal(JSON.stringify(S.placements),first); S.seed=43; computePlacements();
-assert.notEqual(JSON.stringify(S.placements),first);
-S.path=[[0,0,0],[5000,0,0]]; buildCumdist(); fields['mode-count'].checked=false;
-fields['in-spacing'].value='0.5'; assert.equal(computePlacements().capped,true);
-assert.ok(S.placements.length<=2000);
-console.log('Preview math passed');
-'''
-        result = subprocess.run(["node", "-e", harness], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-
-class TransactionTests(unittest.TestCase):
-    def execute(self, commit="Committed", fail_at=None):
-        tree = ast.parse(source("script.py").replace("{{ author_literal }}", '"Test Firm"')
-                         .replace("{{ package }}", "test_web").replace("{{ ui_package }}", "test_ui")
-                         .replace("{{ ns }}", "test"))
-        fn = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "place_copies")
-        events = []
-        class Vector:
-            def __init__(self, x, y, z): self.x, self.y, self.z = x,y,z
-            def __sub__(self, other): return Vector(self.x-other.x,self.y-other.y,self.z-other.z)
-            def GetLength(self): return math.sqrt(self.x**2+self.y**2+self.z**2)
-        class Options:
-            def SetFailuresPreprocessor(self, x): pass
-            def SetClearAfterRollback(self, x): pass
-            def SetForcedModalHandling(self, x): pass
-        class Tx:
-            def __init__(self, *args): self.started=False; self.ended=False
-            def Start(self): self.started=True; events.append("start"); return "Started"
-            def Commit(self): self.ended=commit=="Committed"; events.append("commit"); return commit
-            def RollBack(self): self.ended=True; events.append("rollback")
-            def HasStarted(self): return self.started
-            def HasEnded(self): return self.ended
-            def GetFailureHandlingOptions(self): return Options()
-            def SetFailureHandlingOptions(self, options): pass
-        category = types.SimpleNamespace(Id=1)
-        element = types.SimpleNamespace(Id=1, GetType=lambda:"Family", GetTypeId=lambda:42, Category=category)
-        def copy(doc, eid, movement):
-            events.append("copy")
-            if fail_at and events.count("copy")==fail_at: raise RuntimeError("Copy rejected")
-            return [2]
-        env = {"validate_plan": plan_module().validate_plan, "Transaction":Tx,
-               "TransactionStatus":types.SimpleNamespace(Started="Started",Committed="Committed"),
-               "XYZ":Vector,"ANCHOR_SKIP_TOL":0.01,"math":math,"RollbackOnError":lambda:None,
-               "ElementTransformUtils":types.SimpleNamespace(CopyElement=copy),
-               "eid_int":lambda x:x,"element_label":lambda x:"Source",
-               "result_description":plan_module().result_description}
-        exec(compile(ast.Module(body=[fn], type_ignores=[]),"transaction","exec"),env)
-        rows = [{"x":x,"y":0,"z":0,"station":x,"rot_delta":0} for x in (0,5,10)]
-        result = env["place_copies"](types.SimpleNamespace(GetElement=lambda eid:element),element,
-                                    Vector(0,0,0),Vector(0,0,1),{"placements":rows,"settings":{}})
-        return result, events
-
-    def test_commits_once_and_excludes_anchor(self):
-        result, events = self.execute()
-        self.assertEqual(result["counts"], {"ok":2,"warn":1,"fail":0})
-        self.assertEqual(events,["start","copy","copy","commit"])
-
-    def test_copy_failure_rolls_back_all_and_reports_zero_success(self):
-        result, events = self.execute(fail_at=2)
-        self.assertEqual(events[-1],"rollback")
-        self.assertEqual(result["status"],"failed")
-        self.assertEqual(result["counts"]["ok"],0)
-        self.assertEqual(result["items"],[])
-
-    def test_non_committed_status_is_never_success(self):
-        result, events = self.execute(commit="RolledBack")
-        self.assertEqual(result["status"],"failed")
-        self.assertEqual(result["counts"]["ok"],0)
-
-    def test_browser_callback_submits_only_and_main_writes_after_show(self):
-        text = source("script.py")
-        callback = text[text.index("    def execute("):text.index("def place_copies")]
-        self.assertNotIn("Transaction(",callback)
-        self.assertNotIn("CopyElement",callback)
-        self.assertLess(text.index("win.show()"),text.index("show_result(place_copies("))
 
 
 if __name__ == "__main__":

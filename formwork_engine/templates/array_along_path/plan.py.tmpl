@@ -12,15 +12,15 @@ MAX_COPIES = 2000
 MAX_COORDINATE = 1000000.0  # feet
 MAX_TEXT = 300
 
-try:
-    TEXT_TYPES = (basestring,)  # noqa: F821 - IronPython 2
+try:  # IronPython 2
+    TEXT_TYPES, NUMBER_TYPES = (basestring,), (int, long, float)  # noqa: F821
 except NameError:
-    TEXT_TYPES = (str,)
+    TEXT_TYPES, NUMBER_TYPES = (str,), (int, float)
 
 
 def number(value, name, low=None, high=None):
     """A finite float within bounds; anything else is an error naming the field."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, NUMBER_TYPES):
         raise ValueError("{} must be a number.".format(name))
     value = float(value)
     if math.isnan(value) or math.isinf(value):
