@@ -378,9 +378,41 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **License text:** `formwork_engine/resources/GPL-3.0-only.txt`, from pyRevit's `LICENSE.txt`.
 - **Verification:** `tests/test_tool_licenses.py`. **Not run in Revit.**
 
+## R12 - Pattern Studio (2026-12-27)
+
+- **License:** GPL-3.0-only, for this tool's folder alone ([ADR 0011](../decisions/0011-tools-under-gpl.md)).
+- **Authorization:** Rob, 2026-12-27.
+- **Originals:** the pattern engine is pyRevit's Make Pattern, copyright (c) Ehsan Iran-Nejad and the
+  pyRevit contributors, <https://github.com/pyrevitlabs/pyRevit>, with changes by Rob Mintzes. Part of
+  `pattern-types.js` repeats its rules in JavaScript. The rest is Rob Mintzes's own work.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where
+  it went is in [source-parity.json](source-parity.json) (entry R12). SHA-256 of the main ones:
+  - `patmaker.py`: `f4e2ba673cadc2dd9e7d109e3f4a86676b1e4dac8e7b49e078d779017935f825`
+  - `script.py`: `4ab9d38f0fc30ec8bee21e6bb1c88a7b0abdcd405aec48914980a98e76d3b37f`
+  - `ui/index.html`: `f0cd81b1b11e042409b409b11c54a53fe843875fb384e53c0fee37b99c1b0274`
+  - `ui/style.css`: `a9b0629961dc358bea4afef6c0df68118347f86fb40dc06969ae9a2ed2f7a5ea`
+- **Kept:** the page's logic file for file, the engine, stored drawings, guide views, `.pat` reading and writing.
+- **Changed:** nothing is written until the window has closed, and everything is one transaction group. A
+  project without a `CUSTOM PATTERN + GUIDE` view gets a plain guide view instead of none. Lines the engine
+  cannot repeat are a warning before the run, and a pattern Revit refuses gives its reason; the source wrote
+  both to its log only. Pattern files are `.fwpattern`; `.rgpattern` files still open. Stored drawings use this
+  tool's own schemas.
+- **Fixed in the port:** a cell of 0.001 mm divided by zero; a pattern with a line grid almost at the origin lost its
+  origin on saving; two planes in the same place could be taken for a repeat cell; "Choose an image first."
+  could never appear.
+- **Look:** the shared kit and the firm's tokens. The source's own token names are mapped in one block at the
+  top of `tool.css`, so its layout rules stay comparable.
+- **Icons:** the ribbon's line icons are from the source, which uses Lucide (ISC); the notice ships with the UI
+  kit. The tool's own icon is original.
+- **Shared kit (new):** menus, hover cards, command search, and a window that steps aside for a pick in Revit.
+- **Verification:** `tests/test_pattern_studio_python.py`, `tests/test_pattern_studio_page.py`,
+  `tests/test_pattern_studio_run.py`. While porting, source and port gave the same result on 835 Python cases and
+  8,112 page cases, and the source's 581 browser tests passed against the port. Browser review at 1320 x 860 and
+  1000 x 680. **Not run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R11, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R12, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

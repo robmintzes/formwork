@@ -84,6 +84,7 @@ none has had its live Revit check.
 | Surface id | Panel | Requires | License |
 | --- | --- | --- | --- |
 | `array-along-path` | Elements | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
+| `pattern-studio` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `reload-pyrevit` | Support | `pyrevit-sample` | GPL-3.0-only |
 
 ---

@@ -2,7 +2,8 @@
 
 Branches, each stacked on the one before: `robmintzes/source-parity` (foundation, PR #11),
 `robmintzes/workspace-kit-array` (shared kit and Array Along Path, PR #12),
-`robmintzes/gpl-tools` (a license per tool, and Reload).
+`robmintzes/gpl-tools` (a license per tool, and Reload, PR #14),
+`robmintzes/pattern-studio` (Pattern Studio, and the kit it needs).
 
 ## Goal
 
@@ -38,8 +39,9 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    Demo first, then Array Along Path, whose list is at the end of its guide (`doc.md`). Nothing
    generated here has run in Revit yet.
 2. The Array Along Path bugs that the source tool shares are reported there as issue #874.
-3. The licensed tools, on `robmintzes/gpl-tools`: Reload is in and set the pattern. Pattern Studio is
-   next, then 3D by Workset, Copy Filters, Legend Labels, InPlace to Loadable and Renumber Along Path.
+3. The licensed tools: Reload and Pattern Studio are built. Pattern Studio needs its two code reviews, its
+   interface review, and the live list at the end of its guide. Next are 3D by Workset, Copy Filters, Legend
+   Labels, InPlace to Loadable and Renumber Along Path.
 4. Then Spline to Arcs, Segment Slicer, Grid Bubbles, Crop Adjust, and the review-table tools.
 
 ## Incremental Edit Log
@@ -48,3 +50,5 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
   Claude Opus 5.6, which wrote the host and kit changes.
 - 2026-12-27: Array Along Path and the shared kit written by Opus; reviewed by GPT-6.3 Astra,
   Gemini 4 Neon and Claude Fable 5.2. Pattern engine written clean-room by Sol.
+- 2026-12-27: Pattern Studio. Python modules ported by GPT-6.2 Sol; kit menus and the page's logic by two Claude
+  Sonnet 5.6 builders; the Revit side, the look and the joining by Opus.

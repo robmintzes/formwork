@@ -325,6 +325,16 @@ class WindowTests(unittest.TestCase):
         self.assertNotIn("Transaction", body)
         self.assertLess(text.index("        window.show()"), text.index("result = create_pattern("))
 
+    def test_a_project_without_the_template_view_can_still_have_a_guide_view(self):
+        with tool() as script:
+            for view in (None, element(3)):
+                with mock.patch.object(script.reader, "_find_named_view", lambda *a, **k: view):
+                    self.assertEqual(self.window(script).init_data()["guide_anchor_found"], view is not None)
+        page = (TEMPLATES / "js/shell.js.tmpl").read_text(encoding="utf-8")
+        outputs = page[page.index("function syncOutputs()"):page.index("PR.tickGuideOutputs")]
+        self.assertIn("guide.disabled = S.busy;", outputs)     # only a run in progress holds it back
+        self.assertIn("plain drafting view", outputs)
+
     def test_replacing_a_pattern_by_name_is_asked_about(self):
         with tool() as script:
             existing = element(9)

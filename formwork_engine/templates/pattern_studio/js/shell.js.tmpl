@@ -376,14 +376,14 @@ function currentTarget() {
 function syncOutputs() {
   var region = $("create-region-type");
   var guide = $("create-guide-view");
-  if (!S.guideAnchorFound) guide.checked = false;
-  guide.disabled = !S.guideAnchorFound || S.busy;
+  guide.disabled = S.busy;
   region.disabled = S.busy;
   var redraws = guide.checked && PR.opened && PR.opened.guideView && PR.isUpdatingOpened && PR.isUpdatingOpened();
-  var note = !S.guideAnchorFound
-    ? "A guide view needs a drafting view named “CUSTOM PATTERN + GUIDE” in the project."
-    : (redraws ? "Update redraws the guide view “" + PR.opened.guideView.name + "” with this drawing."
-    : (guide.checked ? "The guide view is grouped in the Project Browser with “CUSTOM PATTERN + GUIDE”." : ""));
+  // Without the template view the guide is a plain drafting view: no planes, no dimensions.
+  var note = redraws ? "Update redraws the guide view “" + PR.opened.guideView.name + "” with this drawing."
+    : !guide.checked ? ""
+    : S.guideAnchorFound ? "The guide view will be a copy of “CUSTOM PATTERN + GUIDE”, fitted to this cell."
+    : "The guide view will be a plain drafting view with the drawing and a 3 × 3 sample.";
   $("output-note").textContent = note;
   $("output-note").hidden = !note;
 }
@@ -394,7 +394,7 @@ function syncOutputs() {
 PR.tickGuideOutputs = function (guideView) {
   if (!guideView) return;
   $("create-region-type").checked = true;
-  if (S.guideAnchorFound) $("create-guide-view").checked = true;
+  $("create-guide-view").checked = true;
   syncCreateLabel();
   syncOutputs();
 };
@@ -1327,7 +1327,6 @@ function bind() {
     if (el.type === "checkbox" || el.type === "range") { settleControl(el); }
   });
   window.addEventListener("pagehide", function () { motion.dispose(); });
-  window.addEventListener("unload", function () { motion.dispose(); });
   $("tool-select").addEventListener("click", function () { setTool("select"); });
   $("tool-line").addEventListener("click", function () { setTool("line"); });
   $("tool-polyline").addEventListener("click", function () { setTool("polyline"); });

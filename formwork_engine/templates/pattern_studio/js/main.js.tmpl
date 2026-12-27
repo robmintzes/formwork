@@ -262,7 +262,7 @@ function boot(data) {
   });
   S.shapes = [];
   S.selectedIds = [];
-  S.guideAnchorFound = data.guide_anchor_found !== false;
+  S.guideAnchorFound = !!data.guide_anchor_found;
   S.grid = S.unit === "mm" ? 25 : 1;
   syncInputs();
   bind();
