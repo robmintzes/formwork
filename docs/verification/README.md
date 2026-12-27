@@ -23,6 +23,32 @@ python -m unittest discover -s extensions/Placeholder.extension/tests -v
 Windows-only checks appear as `SKIP`; missing optional local services appear as
 `WARN`. Neither is presented as live Revit success.
 
+## IronPython and WebView2 without Revit
+
+From the repository root, run:
+
+```powershell
+python -m unittest tests.test_web_host_ironpython -v
+```
+
+On Windows, the tests use pyRevit's installed IronPython 2.7.12 engines:
+.NET Framework 4.8 for the 2024 cases and .NET 10 Desktop for the 2025–2027
+cases. The .NET 10 host builds on first use with the .NET 10 SDK. The
+browser cases also need the corresponding Revit installation for its WebView2
+assemblies and the Microsoft Edge WebView2 Runtime. Neither test starts or
+connects to Revit. Missing installations are reported as skips.
+
+The suite compiles the generated web host and UI kit on both engines and
+imports modules that do not need pyRevit. Eight browser cases test different
+assembly preload orders in off-screen windows, checking page readiness,
+packaged fonts, the opening note, matching assembly versions, guarded Escape,
+and disposal. These tests say nothing about the Revit API or actual in-Revit
+behavior.
+
+Set `FORMWORK_PYREVIT_ROOT` to override pyRevit install discovery for both
+engines. Point it at an empty directory to exercise the missing-pyRevit
+skips on a machine with pyRevit installed.
+
 ## Windows preflight
 
 Open Windows PowerShell 5.1 in the repository root and run:
