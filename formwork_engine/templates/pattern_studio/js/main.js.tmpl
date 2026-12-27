@@ -172,12 +172,18 @@ PR.showWarningDialog = function (warnings, updating, name, onConfirm) {
   $("warning-confirm").textContent = verb + " anyway";
   PR.pendingWarningConfirm = onConfirm;
   $("warning-modal").classList.add("is-open");
+  // A long list scrolls, and the keyboard can only scroll what it can reach.
+  if (list.scrollHeight > list.clientHeight) list.setAttribute("tabindex", "0");
+  else list.removeAttribute("tabindex");
+  PR.openDialog("warning-modal", {focus: $("warning-cancel"), fallback: $("create-pattern"),
+    onEscape: function () { PR.closeWarningDialog(false); }});
   $("warning-cancel").focus();
 };
 
 PR.closeWarningDialog = function (confirmed) {
   if (!PR.warningDialogOpen()) return false;
   $("warning-modal").classList.remove("is-open");
+  PR.closeDialog("warning-modal");
   var onConfirm = PR.pendingWarningConfirm;
   PR.pendingWarningConfirm = null;
   if (confirmed && onConfirm) {
@@ -188,15 +194,6 @@ PR.closeWarningDialog = function (confirmed) {
     $("create-pattern").focus();
   }
   return true;
-};
-
-/* Tab stays inside the dialog; Enter acts on the focused button. */
-PR.warningDialogKey = function (event) {
-  if (event.key !== "Tab") return;
-  var first = $("warning-cancel"), last = $("warning-confirm");
-  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-  else if (document.activeElement !== first && document.activeElement !== last) { event.preventDefault(); first.focus(); }
 };
 
 PR.warningDialogInit = function () {
@@ -282,8 +279,11 @@ function boot(data) {
     PR.openPatternFileText(JSON.stringify(data.restore.document), data.restore.document.name + PSPatternFile.EXTENSION);
     showValidation(["Your drawing is back. " + data.restore.message], "error");
   }
+  PR.booted = true;
+  PR.syncStartState();
   // Without rAF (hardened hosts, failure drills) paint synchronously.
-  var firstPaint = function () { fitCamera(); render(); PR.syncTrimSplit(); PR.syncRailScroll(); };
+  // The ribbon settles first: its height decides the canvas the drawing is fitted to.
+  var firstPaint = function () { PR.syncTrimSplit(); fitCamera(); render(); PR.syncRailScroll(); };
   if (window.requestAnimationFrame) { requestAnimationFrame(firstPaint); } else { firstPaint(); }
 }
 

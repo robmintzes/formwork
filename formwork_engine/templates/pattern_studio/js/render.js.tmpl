@@ -513,7 +513,7 @@ function PSStaticFallback() {
       var btn = $("btn-motion"), label = $("motion-label");
       if (btn) {
         btn.disabled = true;
-        btn.title = "Motion is unavailable (the motion asset failed to load).";
+        btn.title = "Motion isn't available here.";
       }
       if (label) { label.textContent = "Motion unavailable"; }
       return this;
@@ -620,20 +620,14 @@ function updateTraceButton() {
   var b = $("btn-trace");
   if (!b) { return; }
   var n = S.analysis.effectiveLines.length;
-  var enabled = n > 0 && motion.isMotionOn() && !S.busy;
-  PR.setUnavailable(b, !enabled);
-  if (!window.PSMotion) {
-    b.title = "Motion is unavailable (the motion asset failed to load).";
-  } else if (!motion.isMotionOn()) {
-    b.title = "Enable motion to trace the cell";
-  } else if (S.busy) {
-    b.title = "Wait for the run to finish";
-  } else if (!n) {
-    b.title = "No compiled geometry to trace";
-  } else {
-    b.title = "Draw the compiled cell once";
-  }
-  if (!enabled) b.setAttribute("data-card-unavailable", b.title);
+  var why = !window.PSMotion ? "Replay isn't available here."
+    : !motion.isMotionOn() ? "Turn Motion on to replay."
+    : S.busy ? "Wait for the run to finish."
+    : !n ? "Draw something first." : "";
+  PR.setUnavailable(b, !!why);
+  // The card says why; a native tooltip as well would cover it.
+  b.removeAttribute("title");
+  if (why) b.setAttribute("data-card-unavailable", why);
 }
 
 function fireTrace() {

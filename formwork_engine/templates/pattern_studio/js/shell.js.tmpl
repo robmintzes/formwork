@@ -291,7 +291,7 @@ PR.scaleToModel = function (k) {
 PR.scaleDrawingToFillCell = function () {
   var lines = getAllCompiledLines();
   if (!S.shapes.length || !lines.length) {
-    $("live-message").textContent = "Nothing to scale. Draw or generate a motif first.";
+    $("live-message").textContent = "Nothing to scale. Draw something first.";
     return false;
   }
   var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -382,8 +382,9 @@ function syncOutputs() {
   // Without the template view the guide is a plain drafting view: no planes, no dimensions.
   var note = redraws ? "Update redraws the guide view “" + PR.opened.guideView.name + "” with this drawing."
     : !guide.checked ? ""
-    : S.guideAnchorFound ? "The guide view will be a copy of “CUSTOM PATTERN + GUIDE”, fitted to this cell."
-    : "The guide view will be a plain drafting view with the drawing and a 3 × 3 sample.";
+    : S.guideAnchorFound ? "The guide view will be a copy of “CUSTOM PATTERN + GUIDE”, with its reference planes and dimensions moved to this cell."
+    : "The guide view will be a plain drafting view with the drawing and a 3 × 3 sample. " +
+      "Add a drafting view named CUSTOM PATTERN + GUIDE to get reference planes and dimensions too.";
   $("output-note").textContent = note;
   $("output-note").hidden = !note;
 }
@@ -464,7 +465,7 @@ PR.syncModifyLabel = function () {
   S.shapes.forEach(function (shape) { if (S.selectedIds.indexOf(shape.id) >= 0) kinds[shape.type] = true; });
   var types = Object.keys(kinds);
   var names = types.length === 1 && SHAPE_NAMES[types[0]] ? SHAPE_NAMES[types[0]] : ["shape", "shapes"];
-  label.textContent = "Modify | " + count + " " + names[count === 1 ? 0 : 1];
+  label.textContent = "Modify \u00b7 " + count + " " + names[count === 1 ? 0 : 1];
 };
 
 /* Trim's three commands are buttons while the band has room for them and 16 px
@@ -472,18 +473,29 @@ PR.syncModifyLabel = function () {
 PR.syncTrimSplit = function () {
   var ribbon = $("ribbon");
   if (!ribbon) return;
+  ribbon.removeAttribute("data-compact");
   ribbon.setAttribute("data-trim", "split");
   if (PR.ribbonCrowded()) ribbon.setAttribute("data-trim", "menu");
+  // Still two rows: the labels give way to icons and key codes, and the cards name them.
+  if (PR.ribbonRows() > 1) ribbon.setAttribute("data-compact", "true");
+  (PR.ribbonBars || []).forEach(function (bar) { bar.refresh(); });
+};
+
+PR.ribbonPanels = function () {
+  return Array.prototype.slice.call($("ribbon").children).filter(function (el) {
+    return el.classList.contains("ws-ribbon__panel");
+  });
+};
+
+PR.ribbonRows = function () {
+  var tops = {};
+  PR.ribbonPanels().forEach(function (panel) { tops[Math.round(panel.getBoundingClientRect().top)] = true; });
+  return Object.keys(tops).length;
 };
 
 PR.ribbonCrowded = function () {
   var ribbon = $("ribbon");
-  var panels = Array.prototype.slice.call(ribbon.children).filter(function (el) {
-    return el.classList.contains("ws-ribbon__panel");
-  });
-  var tops = {};
-  panels.forEach(function (panel) { tops[Math.round(panel.getBoundingClientRect().top)] = true; });
-  if (Object.keys(tops).length > 1) return true;
+  if (PR.ribbonRows() > 1) return true;
   var end = ribbon.querySelector(".ws-ribbon__panel--end");
   var before = end && end.previousElementSibling;
   return !!(end && before && end.getBoundingClientRect().left - before.getBoundingClientRect().right < 16);
@@ -491,7 +503,7 @@ PR.ribbonCrowded = function () {
 
 /* Menus (Fill, Mirror, Trim), hover cards from the catalog, and Trim's form. */
 PR.wireRibbon = function () {
-  if (!window.{{ ns }}ui || !{{ ns }}ui.wireMenuButton) {
+  if (!window.{{ ns }}ui || !{{ ns }}ui.wireMenuButton || !{{ ns }}ui.ask) {
     reportClientError("Pattern Studio: the shared UI kit (tool-ui.js) is older than this page, so the " +
                       "ribbon's menus, hover cards, and search do not work. Render the workspace again.");
     return;
@@ -526,6 +538,10 @@ PR.wireRibbon = function () {
     onChoose: function (item) { $(item.getAttribute("data-snap-input")).click(); }
   });
   PR.ribbonCards = {{ ns }}ui.wireHoverCards($("ribbon"));
+  // One tab stop per ribbon group, with arrows inside it.
+  PR.ribbonBars = Array.prototype.map.call(document.querySelectorAll("#ribbon .ws-ribbon__panel"), function (panel) {
+    return {{ ns }}ui.wireToolbar(panel);
+  });
   // The rail's buttons and the view strip's controls carry cards too.
   PR.applyCards();
   PR.syncOrthoControls();
@@ -586,7 +602,7 @@ PR.setSessionState = function (state) {
    Translating is the half that makes the result tile. Undoable. */
 PR.fitCellToDrawing = function () {
   if (!S.shapes.length) {
-    $("live-message").textContent = "Nothing to fit. Draw or generate a motif first.";
+    $("live-message").textContent = "Nothing to fit. Draw something first.";
     return false;
   }
   var lines = getAllCompiledLines();
@@ -650,7 +666,7 @@ PR.escapeCancel = function () {
   if (PR.patternDialogOpen && PR.patternDialogOpen()) { PR.closePatternDialog(); return "pattern-dialog"; }
   if (!$("shortcuts-overlay").hidden) { PR.toggleShortcuts(false); return "overlay"; }
   if ($("gen-modal").classList.contains("is-open")) {
-    PR.closeGeneratorModal({restoreFocus: true});
+    PR.closeGeneratorModal();
     return "modal";
   }
   if (PR.pendingSource) { PR.closeImportCard(); return "import-card"; }
@@ -698,6 +714,26 @@ PR.escapeCancel = function () {
   return "none";
 };
 
+/* Dialogs go through the kit: the page behind is inert, Tab stays inside, and focus
+   goes back to what opened them. One handle per dialog, so opening twice is once. */
+PR.dialogHandles = {};
+
+PR.openDialog = function (id, options) {
+  var ui = window.{{ ns }}ui;
+  if (!PR.dialogHandles[id] && ui && ui.openDialog) PR.dialogHandles[id] = ui.openDialog($(id), options);
+};
+
+PR.closeDialog = function (id) {
+  var handle = PR.dialogHandles[id];
+  delete PR.dialogHandles[id];
+  if (handle) handle.close();
+};
+
+/* A yes-or-no question, with verbs on its buttons. Resolves true only for yes. */
+PR.ask = function (title, body, confirm, cancel) {
+  return window.{{ ns }}ui.ask({title: title, body: body, confirm: confirm, cancel: cancel});
+};
+
 /* The drawing as it was when it came in unedited from Revit (an opened
    pattern, picked linework): closing then loses nothing, so nothing is asked. */
 PR.cleanSignature = null;
@@ -713,15 +749,28 @@ PR.drawingClean = function () {
 
 /* One close guard, regardless of whether the request came from the page's
    Close button, the WPF title bar, or the host's Escape key. */
+PR.closeAsking = null;
+
 PR.requestClose = function () {
+  // A second try while the question is up keeps the one question.
+  if (PR.closeAsking) return PR.closeAsking;
   var count = S.shapes.length;
-  if (count && !PR.drawingClean() && !window.confirm(
-      "Close without creating the pattern? " +
-      "The drawing (" + count + (count === 1 ? " shape" : " shapes") + ") will be lost.")) return false;
+  if (!count || PR.drawingClean()) return Promise.resolve(closeNow());
+  PR.closeAsking = PR.ask("Close without creating the pattern?",
+    "The drawing (" + plural(count, "shape", "shapes") + ") will be lost.", "Close without creating", "Keep editing")
+    .then(function (yes) {
+      PR.closeAsking = null;
+      if (yes) closeNow();
+      return yes;
+    });
+  return PR.closeAsking;
+};
+
+function closeNow() {
   motion.dispose();
   if (hosted) window.{{ ns }}.close(); else PR.setSessionState("canceled");
   return true;
-};
+}
 
 /* The status bar's left segment: a chip naming the mode, then what the tool
    is waiting for. A command panel sets its own prompt (PR.setPrompt); closing
@@ -731,7 +780,7 @@ var MODE_NAMES = {
   circle: "Circle", arc: "Arc", polygon: "Polygon", cell: "Cell", move: "Move", copy: "Copy",
   array: "Array", offset: "Offset", rotate: "Rotate", scale: "Scale",
   "mirror-pick": "Mirror", "mirror-draw": "Mirror", "fill-pick": "Fill",
-  "trim-corner": "Trim", "trim-single": "Trim", split: "Split", calibrate: "Calibrate", dimension: "Dimension"
+  "trim-corner": "Trim", "trim-single": "Trim", split: "Split", calibrate: "Set scale", dimension: "Dimension"
 };
 var DRAW_PROMPTS = {
   line: ["Click the start point.", "Click the end point, or type a length."],
@@ -816,7 +865,7 @@ PR.wireRails = function () {
   }
   {{ ns }}ui.wireResizablePane(railHandle, {
     layout: main, pane: rail, property: "--pr-rail-width", storageKey: "{{ ns }}.patternStudio.rail-width",
-    initial: 288, min: 260, max: 520,
+    initial: window.matchMedia && window.matchMedia("(max-width: 1100px)").matches ? 260 : 288, min: 260, max: 520,
     get mainMin() { return beside(guide); }
   });
   if ({{ ns }}ui.wireResizablePane.edges && {{ ns }}ui.wireResizablePane.edges.indexOf("end") >= 0) {
@@ -839,6 +888,9 @@ PR.watchCanvasSize = function () {
   if (!window.ResizeObserver) return;
   new ResizeObserver(function () {
     var wrap = $("canvas-wrap"), w = wrap.clientWidth, h = wrap.clientHeight;
+    // A small canvas stacks a command panel's fields, and a panel stays inside it.
+    wrap.classList.toggle("pr-canvas-narrow", w <= 900);
+    if (PR.commandPanel) PR.keepPanelInside(PR.commandPanel);
     var last = PR.canvasSize;
     PR.canvasSize = {w: w, h: h};
     if (!last || (last.w === w && last.h === h)) return;
@@ -850,11 +902,17 @@ PR.watchCanvasSize = function () {
   }).observe($("canvas-wrap"));
 };
 
-/* A dialog that owns the keyboard: the pattern dialog, a generator's, or the
-   shortcut reference. */
+/* A dialog that owns the keyboard: the pattern dialog, a generator's, the warnings,
+   the shortcut reference, or a question. */
+PR.topDialog = function () {
+  var ui = window.{{ ns }}ui;
+  return ui && ui.dialogOpen ? ui.dialogOpen() : null;
+};
+
+/* The start cards are a dialog too, but the page handles their keys itself. */
 PR.dialogOpen = function () {
-  var overlay = $("shortcuts-overlay");
-  return !!document.querySelector(".pr-modal-backdrop.is-open") || !!(overlay && !overlay.hidden);
+  var top = PR.topDialog();
+  return !!top && top !== $("start-state");
 };
 
 /* Right-click on the canvas finishes what is in progress, as Enter does:
@@ -885,7 +943,7 @@ PR.handleEscape = function (tgt) {
     return;
   }
   if ($("gen-modal").classList.contains("is-open")) {
-    PR.closeGeneratorModal({restoreFocus: true});
+    PR.closeGeneratorModal();
     return;
   }
   if (PR.backOutOfStart()) return;
@@ -950,7 +1008,7 @@ PR.renderStatusBar = function () {
   var host = $("pr-status");
   if (!host) return;
   var parts = [
-    S.shapes.length + (S.shapes.length === 1 ? " object" : " objects"),
+    plural(S.shapes.length, "shape", "shapes"),
     S.selectedIds.length + " selected",
     formatLength(S.cell.width, S.unit) + " × " + formatLength(S.cell.height, S.unit),
     S.tileMatrix + " × " + S.tileMatrix + " field"
@@ -966,31 +1024,33 @@ PR.renderStatusBar = function () {
     // A pointer position is not a measured value; plain decimals, no marks.
     parts.push(fmt(S.cursorPosition.x) + ", " + fmt(S.cursorPosition.y));
   }
-  var promptText = PR.promptText();
-  clear(host);
-  var modeNode = document.createElement("span");
-  modeNode.className = "pr-status__mode";
-  modeNode.textContent = MODE_NAMES[S.tool] || S.tool;
-  host.appendChild(modeNode);
-  if (promptText) {
-    var promptNode = document.createElement("span");
-    promptNode.className = "pr-status__prompt";
-    promptNode.textContent = promptText;
-    host.appendChild(promptNode);
-  }
+  var bar = PR.statusBar(host);
+  var say = function (node, text) { if (node.textContent !== text) node.textContent = text; };
+  say(bar.mode, MODE_NAMES[S.tool] || S.tool);
+  say(bar.prompt, PR.promptText());
   // What is being drawn or dragged, measured: beside the prompt, where it is
   // never cut off.
-  if (readoutText) {
-    var readout = document.createElement("span");
-    readout.className = "pr-status__readout";
-    readout.textContent = readoutText;
-    host.appendChild(readout);
-  }
-  var facts = document.createElement("span");
-  facts.className = "pr-status__facts";
-  facts.textContent = parts.join("  ·  ");
-  host.appendChild(facts);
+  say(bar.readout, readoutText);
+  bar.readout.hidden = !readoutText;
+  say(bar.facts, parts.join("  ·  "));
   PR.updateCursorPrompt();
+};
+
+/* Built once: the bar changes with the pointer, and a live region that is rebuilt
+   or that holds the coordinates is read out without end. */
+PR.statusBar = function (host) {
+  if (PR.statusParts && PR.statusParts.host === host) return PR.statusParts;
+  clear(host);
+  var part = function (name) {
+    var node = document.createElement("span");
+    node.className = "pr-status__" + name;
+    host.appendChild(node);
+    return node;
+  };
+  PR.statusParts = {host: host, mode: part("mode"), prompt: part("prompt"), readout: part("readout"), facts: part("facts")};
+  PR.statusParts.prompt.setAttribute("role", "status");
+  PR.statusParts.prompt.setAttribute("aria-live", "polite");
+  return PR.statusParts;
 };
 
 /* The prompt, repeated beside the pointer. It is the same
@@ -1097,6 +1157,8 @@ PR.watchMessages = function () {
     clearTimeout(timer);
     if (!el.textContent.trim()) { el.classList.remove("is-shown"); return; }
     el.classList.add("is-shown");
+    var ui = window.{{ ns }}ui;
+    if (ui && ui.announce && PR.topDialog()) ui.announce(el.textContent);
     timer = setTimeout(function () { el.classList.remove("is-shown"); },
                        MESSAGE_MS[el.getAttribute("data-tone")] || MESSAGE_MS.info);
   }).observe(el, {childList: true, characterData: true, subtree: true});
@@ -1127,11 +1189,22 @@ PR.openImageGroup = function () {
   if (PR.syncRailScroll) PR.syncRailScroll();
 };
 
-PR.reseed = function (fn) {
-  if (S.shapes.length && !window.confirm(
-      "Replace the current drawing? This clears " + S.shapes.length + " object(s).")) {
-    return false;
+/* Replaces the drawing with what fn seeds. With a drawing to lose it asks first.
+   done() runs once the new drawing is in: at once when there was nothing to ask.
+   Resolves true when the drawing was replaced. */
+PR.reseed = function (fn, done) {
+  function seed() {
+    PR.seedDrawing(fn);
+    if (done) done();
+    return true;
   }
+  var count = S.shapes.length;
+  if (!count) return Promise.resolve(seed());
+  return PR.ask("Replace the current drawing?", "This clears " + plural(count, "shape", "shapes") + ".",
+    "Replace drawing", "Keep drawing").then(function (yes) { return yes ? seed() : false; });
+};
+
+PR.seedDrawing = function (fn) {
   if (PR.endInteraction) PR.endInteraction();
   S.shapes = [];
   S.dims = [];
@@ -1160,7 +1233,6 @@ PR.reseed = function (fn) {
     render();
   }
   PR.syncCommandEnablement();
-  return true;
 };
 
 function generatorSourceSummary() {
@@ -1194,9 +1266,10 @@ PR.toggleShortcuts = function (force) {
   if (show) {
     // Open at the top, Draw first: focusing Close must not scroll to it.
     overlay.querySelector(".pr-overlay-box").scrollTop = 0;
-    $("shortcuts-close").focus({preventScroll: true});
-  } else if (document.activeElement === $("shortcuts-close")) {
-    $("shortcuts-open").focus();
+    PR.openDialog("shortcuts-overlay", {focus: $("shortcuts-close"), fallback: $("shortcuts-open"),
+      onEscape: function () { PR.toggleShortcuts(false); }});
+  } else {
+    PR.closeDialog("shortcuts-overlay");
   }
 };
 
@@ -1228,9 +1301,37 @@ PR.syncStartState = function () {
   element.dataset.overDrawing = asked && hasGeometry ? "true" : "false";
   element.hidden = !asked && (hasGeometry || PR.startStateDismissed);
   // The cards sit over everything below the header: the ribbon, both rails,
-  // and the canvas, blurred behind them.
+  // and the canvas, dimmed behind them.
   var header = document.querySelector(".ws-tool-header");
   if (!element.hidden && header) element.style.setProperty("--pr-start-top", header.getBoundingClientRect().bottom + "px");
+  PR.holdStart(element, header);
+};
+
+/* The start screen is a dialog named by the heading of what it shows. The header
+   above it stays in reach, and Escape stays the page's (PR.backOutOfStart). */
+var START_PARTS = {
+  blocks: {heading: "start-title", first: "[data-path]"},
+  types: {heading: "type-picker-title", first: "[data-gen], [data-preset]"},
+  review: {heading: "import-title", first: "[data-action=\"accept\"]"}
+};
+
+PR.holdStart = function (element, header) {
+  var parts = START_PARTS[element.dataset.mode] || START_PARTS.blocks;
+  element.setAttribute("aria-labelledby", parts.heading);
+  // boot() renders an empty canvas before the drawing is in: no dialog until it has finished.
+  if (!PR.booted) return;
+  if (element.hidden) {
+    PR.closeDialog("start-state");
+    return;
+  }
+  var first = element.querySelector(parts.first);
+  PR.openDialog("start-state", {keep: header ? [header] : [], focus: first, fallback: $("tool-select")});
+  // Cards, picker, or review card took over from what had focus: it moves to what shows.
+  var active = document.activeElement;
+  if (first && active && active !== first &&
+      (active === document.body || (element.contains(active) && !active.getClientRects().length))) {
+    first.focus({preventScroll: true});
+  }
 };
 
 PR.startShowing = function () {
@@ -1279,10 +1380,14 @@ PR.startPath = function (path) {
   if (path !== "selection" && PR.pendingSource) PR.closeImportCard();
   if (path === "draw") {
     // "A blank cell" means one: over a drawing it replaces it, after asking.
-    if (S.shapes.length && !PR.reseed(function () { applyPreset("blank"); PR.setSourceSummary(""); })) return;
-    PR.startStateDismissed = true;
-    PR.closeStart();
-    setTool("line");
+    var draw = function () {
+      PR.startStateDismissed = true;
+      PR.closeStart();
+      setTool("line");
+      $("tool-line").focus();
+    };
+    if (S.shapes.length) PR.reseed(function () { applyPreset("blank"); PR.setSourceSummary(""); }, draw);
+    else draw();
   } else if (path === "generator") {
     PR.showStart("types");
   } else if (path === "material") {
@@ -1498,7 +1603,7 @@ function bind() {
 
   // Clipboard Paste Underlay (Ctrl+V)
   window.addEventListener("paste", function (e) {
-    if (e.clipboardData && e.clipboardData.items) {
+    if (e.clipboardData && e.clipboardData.items && !PR.dialogOpen()) {
       for (var i = 0; i < e.clipboardData.items.length; i++) {
         var item = e.clipboardData.items[i];
         if (item.type.indexOf("image") !== -1) {
@@ -1573,7 +1678,7 @@ function bind() {
     });
   });
 
-  $("modal-gen-cancel").addEventListener("click", function () { PR.closeGeneratorModal({restoreFocus: true}); });
+  $("modal-gen-cancel").addEventListener("click", function () { PR.closeGeneratorModal(); });
   $("modal-gen-apply").addEventListener("click", function () {
     // Every field is checked before reseed: a refused value must not cost
     // the drawing, and it is said in the dialog, which stays open.
@@ -1643,6 +1748,12 @@ function bind() {
     if (event.key === "Enter") { event.preventDefault(); $("model-scale-apply").click(); }
   });
   $("model-scale-keep").addEventListener("click", PR.dismissModelScale);
+  // In a narrow window the checks fold to a strip beside the drawing.
+  $("checks-toggle").addEventListener("click", function () {
+    var open = this.getAttribute("aria-expanded") !== "true";
+    this.setAttribute("aria-expanded", open ? "true" : "false");
+    document.querySelector(".pr-main").setAttribute("data-checks", open ? "open" : "closed");
+  });
   $("create-pattern").addEventListener("click", createPattern);
   PR.warningDialogInit();
   $("close-tool").addEventListener("click", PR.requestClose);
@@ -1706,7 +1817,7 @@ function bind() {
     var over = $("canvas-wrap").contains(event.target) ||
       (event.clientX >= rect.left && event.clientX <= rect.right &&
        event.clientY >= rect.top && event.clientY <= rect.bottom);
-    if (!over) return;
+    if (!over || PR.dialogOpen()) return;
     event.preventDefault();
     PR.finishGesture();
   });
@@ -1715,6 +1826,7 @@ function bind() {
   var keySeqTimer = null;
 
   function clearKeySequence() {
+    if (PR.dialogOpen()) keySeq = "";
     if (keySeq === "s") setTool("spline");
     else if (keySeq === "r") setTool("rect");
     else if (keySeq === "o") setTool("circle");
@@ -1750,10 +1862,10 @@ function bind() {
     }
     // While a dialog is open its keys are its own: arrows, Delete, and the
     // tool letters must not reach the drawing behind it.
-    if (document.querySelector(".pr-modal-backdrop.is-open")) {
-      if (PR.warningDialogOpen && PR.warningDialogOpen()) PR.warningDialogKey(event);
-      else if (PR.patternDialogOpen && PR.patternDialogOpen() && PR.patternDialogKey) PR.patternDialogKey(event);
-      else if ($("gen-modal").classList.contains("is-open") && event.key === "Enter" &&
+    if (PR.dialogOpen()) {
+      var top = PR.topDialog();
+      if (top === $("pattern-modal") && PR.patternDialogKey) PR.patternDialogKey(event);
+      else if (top === $("gen-modal") && event.key === "Enter" &&
                !(tgt && tgt.closest && tgt.closest("button, .ws-resizer"))) {
         // Enter on the preview's splitter resets it (tool-ui.js); it never applies.
         // Enter applies a pattern type's settings, from any field in them.

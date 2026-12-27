@@ -158,7 +158,10 @@ body.ws[data-state="submitting"] .ws-primary { opacity: .75; }
 .ws-menu__item--check[aria-checked="true"]::before { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 2px var(--card); }
 .ws-menu__code { margin-left: auto; padding-left: 20px; font: var(--fs-label) var(--mono); color: var(--muted); }
 
-.ws-card { position: fixed; z-index: 50; box-sizing: border-box; width: 270px; max-width: calc(100vw - 16px); padding: 12px; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); box-shadow: 4px 4px 0 var(--accent-soft); color: var(--ink); font-family: {{ font_body }}; text-align: left; pointer-events: none; }
+.ws-card { position: fixed; z-index: 50; box-sizing: border-box; width: 270px; max-width: calc(100vw - 16px); padding: 12px; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); box-shadow: 4px 4px 0 var(--accent-soft); color: var(--ink); font-family: {{ font_body }}; text-align: left; }
+.ws-card::before, .ws-card::after { content: ""; position: absolute; left: 0; right: 0; height: 7px; }
+.ws-card::before { bottom: 100%; }
+.ws-card::after { top: 100%; }
 .ws-card__head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .ws-card__title { font-size: var(--fs-text); font-weight: {{ font_weight_label }}; line-height: 1.3; }
 .ws-card__code, .ws-search__code, .ws-search__hint { flex: 0 0 auto; padding: 1px 5px; border: {{ stroke_hairline }} solid var(--line); color: var(--muted); font: var(--fs-label)/1.4 var(--mono); white-space: nowrap; }
@@ -183,6 +186,13 @@ input.ws-search__input { flex: 1; min-width: 0; width: 100%; padding: 0; border:
 .ws-search__option[aria-disabled="true"] { cursor: default; }
 .ws-search__option[aria-disabled="true"] .ws-search__label { color: var(--muted); }
 .ws-search__empty { padding: 8px 12px; font-size: var(--fs-mono); color: var(--muted); }
+/* The page's own question box (tool-ui.js ask): the one scrim, a square card, no corner marks. */
+.ws-dialog-shade { position: fixed; inset: 0; z-index: 130; display: flex; align-items: center; justify-content: center; padding: 16px; background: color-mix(in srgb, var(--ink) 55%, transparent); }
+.ws-dialog { box-sizing: border-box; width: min(420px, 100%); max-height: 100%; overflow-y: auto; padding: 24px; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); box-shadow: 4px 4px 0 var(--accent-soft); color: var(--ink); }
+.ws-dialog__title { margin: 0; padding: 0; border: 0; font: {{ font_weight_display }} 24px/1.15 var(--display); color: var(--ink); }
+.ws-dialog__body { margin: 12px 0 0; font-size: var(--fs-text); line-height: 1.5; }
+.ws-dialog__actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+.ws-dialog .btn--primary::before { content: none; }
 /* A found setting. The kit's checkboxes and segments hide their input, so the drawn part takes the mark. */
 .ws-reveal, .ws-check input.ws-reveal + .ws-check__box, .ws-segment input.ws-reveal + span { outline: {{ stroke_focus }} solid var(--accent); outline-offset: 2px; }
 /* A search in the header sits between the name and the state. */
@@ -192,7 +202,12 @@ input.ws-search__input { flex: 1; min-width: 0; width: 100%; padding: 0; border:
   .ws-menu__item--check[aria-checked="true"]::before { border-color: Highlight; background: Highlight; box-shadow: none; }
   .ws-search__option[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
   .ws-tool[aria-disabled="true"], .ws-menu__item[aria-disabled="true"] { color: GrayText; }
+  /* Fill alone marked the primary action; unavailable looked like the rest. */
+  .ws .btn--primary { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  .ws .btn:is(:disabled, [aria-disabled="true"]) { forced-color-adjust: none; border-color: GrayText; background: Canvas; color: GrayText; opacity: 1; }
 }
+/* The wordmark is drawn in ink, for a light page. */
+@media (forced-colors: active) and (prefers-color-scheme: dark) { .ws-wordmark { filter: invert(1); } }
 
 @media (max-height: 730px) and (min-width: 761px) { .ws-title { font-size: 32px; } .ws-header { padding-top: 8px; padding-bottom: 8px; } .ws-actions { padding-top: 12px; padding-bottom: 12px; } }
 @media (max-width: 980px) {

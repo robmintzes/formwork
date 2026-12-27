@@ -107,7 +107,7 @@ function importPreview(source) {
 }
 
 function importButton(action, label, primary) {
-  var button = importNode("button", primary ? "ws-btn ws-btn--primary" : "ws-btn", label);
+  var button = importNode("button", primary ? "btn btn--primary ws-btn ws-btn--primary" : "btn btn--secondary ws-btn", label);
   button.type = "button";
   button.dataset.action = action;
   if (primary) {
@@ -149,8 +149,8 @@ function renderImportCard(source) {
     var guide = source.guide;
     var linked = guide.pattern_id !== null && guide.pattern_id !== undefined;
     var note = linked
-      ? "From this guide view, so the button reads Update pattern."
-      : "That pattern is gone, so the button reads Create pattern.";
+      ? "Create will update this pattern."
+      : "That pattern is gone, so Create will make a new one.";
     if (linked && guide.has_drawing) {
       note += " Using these lines replaces its saved drawing; Open saved drawing keeps its circles and row offset.";
     }
@@ -196,13 +196,13 @@ PR.closeImportCard = function () { PR.receiveSource(null); };
 
 /* Use the reviewed linework: it replaces the drawing (PR.reseed asks first
    when there is one), sets the cell, and, from a guide view, names the
-   pattern so the button reads Update pattern. Returns true when accepted. */
+   pattern so the button reads Update pattern. Resolves true when accepted. */
 PR.acceptImport = function () {
   var source = PR.pendingSource;
-  if (!source) return false;
+  if (!source) return Promise.resolve(false);
   // The source is in inches; a session working in millimeters converts it.
   var factor = FEET_PER_UNIT["in"] / FEET_PER_UNIT[S.unit];
-  var accepted = PR.reseed(function () {
+  return PR.reseed(function () {
     S.shapes = source.shapes.map(function (shape) {
       return factor === 1 ? copy(shape) : scaleShape(shape, {x: 0, y: 0}, factor);
     });
@@ -216,8 +216,13 @@ PR.acceptImport = function () {
     }
     syncInputs();
     PR.setSourceSummary("From Revit · " + importPlural(source.shapes.length, "shape"));
+  }, function () {
+    PR.finishImport(source);
   });
-  if (!accepted) return false;
+};
+
+/* What follows the accepted linework into the drawing. */
+PR.finishImport = function (source) {
   // Lines drawn in a view at 1/8" = 1'-0" are model sizes; as a drafting
   // pattern they would print 8 times larger. Remember the imported cell, so
   // the check holds only while the cell is still that size.
@@ -245,7 +250,6 @@ PR.acceptImport = function () {
   syncCreateLabel();
   syncOutputs();
   PR.renderScalePreview();
-  return true;
 };
 
 PR.importScale = null;
@@ -294,7 +298,7 @@ PR.pickFromRevit = function (step) {
     return result;
   }).catch(function (error) {
     reportClientError("pick_source failed: " + error.message, error.pythonTraceback);
-    $("live-message").textContent = "Picking in Revit failed. See the log.";
+    $("live-message").textContent = "Picking in Revit failed. Try picking again.";
     return null;
   });
 };

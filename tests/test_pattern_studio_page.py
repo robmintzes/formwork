@@ -81,6 +81,7 @@ function classList() {
   return {add: (...n) => n.forEach(x => set.add(x)), remove: (...n) => n.forEach(x => set.delete(x)),
     contains: n => set.has(n), toggle(n, on) { const want = on === undefined ? !set.has(n) : !!on; want ? set.add(n) : set.delete(n); return want; }};
 }
+let focusOwner = null;   // the page's document, so focus() has somewhere to show
 function element(tag) {
   const attrs = {}, listeners = {};
   const el = {
@@ -105,7 +106,8 @@ function element(tag) {
     get firstChild() { return el.childNodes[0] || null; }, get lastChild() { return el.childNodes[el.childNodes.length - 1] || null; },
     get nextSibling() { const p = el.parentNode; return p ? p.childNodes[p.childNodes.indexOf(el) + 1] || null : null; },
     querySelector() { return element(); }, querySelectorAll() { return []; }, closest() { return null; },
-    contains(o) { return o === el; }, matches() { return false; }, focus() {}, blur() {}, select() {}, scrollIntoView() {},
+    contains(o) { return o === el; }, matches() { return false; }, blur() {}, select() {}, scrollIntoView() {},
+    focus() { if (focusOwner) focusOwner.activeElement = el; },
     setSelectionRange() {}, setPointerCapture() {}, getBBox() { return {x: 0, y: 0, width: 10, height: 10}; },
     getBoundingClientRect() { return {left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600}; }
   };
@@ -134,6 +136,7 @@ function page(host) {
     },
     querySelectorAll: sel => sel === 'input[name="target"]' ? targets : []
   };
+  focusOwner = document;
   class CustomEvent {
     constructor(type, init) { this.type = type; this.cancelable = !!(init && init.cancelable); this.defaultPrevented = false; }
     preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
@@ -147,7 +150,9 @@ function page(host) {
     MutationObserver: class { observe() {} }, innerWidth: 1280, innerHeight: 800,
     addEventListener(n, f) { (listeners[n] = listeners[n] || []).push(f); }, removeEventListener() {},
     dispatchEvent(e) { (listeners[e.type] || []).slice().forEach(f => f(e)); return !e.defaultPrevented; },
-    confirms: [], confirmAnswer: true, confirm(text) { window.confirms.push(text); return window.confirmAnswer; }
+    // What the page asked in its own dialog, and the answer it gets; hold keeps a question open.
+    confirms: [], confirmAnswer: true, hold: false, answer: null, opened: [],
+    confirm() { throw new Error("The page asks in its own dialog, never the browser's"); }
   };
   window.window = window;
   if (host) {
@@ -166,12 +171,25 @@ function page(host) {
       }
     }};
   }
-  // The kit's menus, cards and search have tests of their own; here they only need to exist.
+  // The kit's menus, cards, search and dialogs have tests of their own; here they only need to answer.
+  const dialogs = [], announced = [];
   window[NS + "ui"] = {closeMenus: () => false, wireMenuButton() {}, wireHoverCards: () => ({close: () => false}),
-    wireCommandSearch: () => ({isActive: () => false, escape: () => false})};
+    wireCommandSearch: () => ({isActive: () => false, escape: () => false}), wireToolbar: () => ({refresh() {}}),
+    announce: text => announced.push(text), revealSetting() {},
+    openDialog(element, options) {
+      window.opened.push(element.id);
+      const dialog = {element, options};
+      dialogs.push(dialog);
+      return {close() { const at = dialogs.indexOf(dialog); if (at >= 0) dialogs.splice(at, 1); return at >= 0; }};
+    },
+    dialogOpen: () => dialogs.length ? dialogs[dialogs.length - 1].element : null,
+    ask(options) {
+      window.confirms.push(options);
+      return window.hold ? new Promise(resolve => { window.answer = resolve; }) : Promise.resolve(window.confirmAnswer);
+    }};
   const context = vm.createContext(window);
   SOURCES.forEach(([name, source]) => vm.runInContext(source, context, {filename: name}));
-  return {window, $, posted, stored, run: code => vm.runInContext(code, context),
+  return {window, $, posted, stored, dialogs, announced, run: code => vm.runInContext(code, context),
     // Values made inside the page are compared as plain data.
     value: code => JSON.parse(vm.runInContext("JSON.stringify(" + code + ")", context)),
     settle: () => new Promise(resolve => setTimeout(resolve, 30))};
@@ -439,6 +457,205 @@ for (const id of ["underlay-fit-btn", "underlay-clear-btn"]) {
 p.run(`setBusy(true)`);
 assert.equal(p.$("close-tool").getAttribute("aria-disabled"), "true");
 assert.ok(Object.keys(p.stored).every(key => key.startsWith("bimxbert.patternStudio.")));
+''')
+
+
+class DialogCallerTests(PageCase):
+    def test_closing_asks_once_in_the_pages_own_dialog(self):
+        self.run_node(HOSTED + r'''
+const p = await drawn();
+p.window.hold = true;
+assert.equal(p.run(HOST.CLOSE_REQUEST_SCRIPT), true);
+assert.equal(p.run(HOST.CLOSE_REQUEST_SCRIPT), true, "a second try is claimed too");
+await p.settle();
+assert.deepEqual(p.value(`window.confirms`), [{title: "Close without creating the pattern?", body: "The drawing (1 shape) will be lost.",
+  confirm: "Close without creating", cancel: "Keep editing"}]);
+assert.ok(!p.posted.some(m => m[0] === "close_window"), "nothing closes until it is answered");
+p.window.answer(false); await p.settle();
+assert.ok(!p.posted.some(m => m[0] === "close_window"));
+p.window.hold = false;
+p.run(`PR.requestClose()`); await p.settle();
+assert.equal(p.posted[p.posted.length - 1][0], "close_window");
+''')
+
+    def test_replacing_a_drawing_asks_first_and_an_empty_one_does_not(self):
+        self.run_node(HOSTED + r'''
+const p = await drawn();
+p.window.confirmAnswer = false;
+p.run(`var seeded = 0; var after = 0;`);
+assert.equal(await p.run(`PR.reseed(function () { seeded += 1; }, function () { after += 1; })`), false);
+assert.deepEqual([p.run(`seeded`), p.run(`after`), p.run(`S.shapes.length`)], [0, 0, 1]);
+assert.deepEqual(p.value(`window.confirms[0]`), {title: "Replace the current drawing?", body: "This clears 1 shape.",
+  confirm: "Replace drawing", cancel: "Keep drawing"});
+// Start over and Draw it both go this way, and keeping the drawing changes nothing.
+p.$("start-over").click(); p.run(`PR.startPath("draw")`); await p.settle();
+assert.deepEqual([p.window.confirms.length, p.run(`S.shapes.length`), p.run(`S.tool`)], [3, 1, "select"]);
+p.window.confirmAnswer = true;
+p.run(`PR.startPath("draw")`); await p.settle();
+assert.deepEqual([p.run(`S.shapes.length`), p.run(`S.tool`)], [0, "line"]);
+// Nothing to lose: seeded at once, with no question.
+const asked = p.window.confirms.length;
+p.run(`PR.reseed(function () { seeded += 1; }, function () { after += 1; })`);
+assert.deepEqual([p.run(`seeded`), p.run(`after`), p.window.confirms.length], [1, 1, asked]);
+''')
+
+    def test_a_revit_selection_that_is_declined_stays_on_its_card(self):
+        self.run_node(HOSTED + r'''
+const p = await drawn();
+p.run(`PR.receiveSource(PR.simulatedSource())`);
+p.window.confirmAnswer = false;
+assert.equal(await p.run(`PR.acceptImport()`), false);
+assert.deepEqual([p.run(`S.shapes.length`), p.run(`!!PR.pendingSource`), p.run(`PR.opened`), p.$("pattern-name").value],
+  [1, true, null, "Diagonal"]);
+p.window.confirmAnswer = true;
+assert.equal(await p.run(`PR.acceptImport()`), true);
+assert.deepEqual([p.run(`S.shapes.length`), p.run(`PR.pendingSource`), p.run(`PR.opened.name`), p.$("pattern-name").value],
+  [7, null, "Brick and roundel", "Brick and roundel"]);
+assert.equal(p.$("create-pattern").textContent, "Update pattern");
+''')
+
+    def test_a_saved_file_opened_over_a_drawing_waits_for_the_answer(self):
+        self.run_node(HOSTED + r'''
+const p = await drawn();
+p.run(`var file = JSON.stringify(PSPatternFile.build({name: "Brick", target: "model", unit: "in", studio_drawing: {version: 1,
+  unit: "in", cell: {width: 8, height: 4}, shapes: [{id: "b", type: "line", a: {x: 0, y: 0}, b: {x: 8, y: 0}}]}}, null));`);
+p.window.confirmAnswer = false;
+assert.equal(await p.run(`PR.openPatternFileText(file, "Brick.fwpattern")`), false);
+assert.deepEqual([p.run(`S.cell.width`), p.$("pattern-name").value], [12, "Diagonal"]);
+p.window.confirmAnswer = true;
+assert.equal(await p.run(`PR.openPatternFileText(file, "Brick.fwpattern")`), true);
+assert.deepEqual([p.run(`S.cell.width`), p.$("pattern-name").value], [8, "Brick"]);
+''')
+
+    def test_a_refused_run_brings_the_drawing_back_without_asking(self):
+        self.run_node(HOSTED + r'''
+const saved = (await drawn()).value(`PSPatternFile.build(payload(), null)`);
+const p = page(revit({init_data: {unit: "in", source: null, guide_anchor_found: true,
+  restore: {document: saved, message: "Revit refused it: owned by Bob"}}}));
+await p.settle();
+assert.equal(p.window.confirms.length, 0);
+assert.deepEqual([p.run(`S.shapes.length`), p.$("pattern-name").value], [1, "Diagonal"]);
+assert.equal(p.$("live-message").textContent, "Your drawing is back. Revit refused it: owned by Bob");
+assert.equal(p.dialogs.length, 0, "the start cards are not left open over it");
+''')
+
+    def test_stipple_that_replaces_the_drawing_asks_with_its_dialog_still_open(self):
+        self.run_node(HOSTED + r'''
+const p = await drawn();
+p.run(`PR.genUnit = "in"; S.activeGen = "stipple"; document.getElementById("gen-modal").classList.add("is-open");`);
+const fill = {"gen-stipple-count": "20", "gen-stipple-len": "0.5", "gen-stipple-orient": "random", "gen-detail-scope": "cell"};
+for (const id in fill) p.$(id).value = fill[id];
+p.$("gen-stipple-wrap").checked = false;
+p.$("gen-stipple-replace").checked = true;
+p.window.confirmAnswer = false;
+p.run(`applyActiveGenerator()`); await p.settle();
+assert.deepEqual(p.value(`window.confirms[0]`), {title: "Replace the drawing with stipple?", body: "This clears 1 shape.",
+  confirm: "Replace drawing", cancel: "Keep drawing"});
+assert.deepEqual([p.run(`S.shapes.length`), p.$("gen-modal").classList.contains("is-open")], [1, true]);
+p.window.confirmAnswer = true;
+p.run(`applyActiveGenerator()`); await p.settle();
+assert.deepEqual([p.run(`S.shapes.length`), p.$("gen-modal").classList.contains("is-open")], [20, false]);
+''')
+
+    def test_converting_keeps_the_dialog_until_the_answer_is_yes(self):
+        self.run_node(HOSTED + r'''
+const p = await drawn();
+p.run(`var grid = function (angle) { return {angle: angle, origin: {u: 0, v: 0}, shift: 0.01, offset: 0.05, dashes: [0.002, -0.031]}; };
+  PR.patternDialog.selected = {key: "k", info: {name: "Sand", target: "drafting", unit: "in", studio: null, errors: [],
+    rebuilt: {error: "x"}, gridsFeet: [grid(0.3), grid(1.9)]}};
+  PR.patternDialog.converting = true;
+  document.getElementById("pattern-model-name").value = "Sand (Model)";
+  document.getElementById("pattern-model-scale").value = "48";`);
+p.window.confirmAnswer = false;
+assert.equal(await p.run(`PR.convertSelectedToModel()`), false);
+assert.match(p.window.confirms[0].title, /Convert “Sand”/);
+assert.deepEqual([p.window.confirms[0].confirm, p.window.confirms[0].cancel], ["Convert to Model", "Keep editing"]);
+assert.ok(!p.posted.some(m => m[0] === "validate"));
+p.window.confirmAnswer = true;
+assert.equal(await p.run(`PR.convertSelectedToModel()`), true);
+assert.ok(p.posted.some(m => m[0] === "validate"));
+''')
+
+
+class StartScreenTests(PageCase):
+    def test_the_cards_take_focus_only_when_they_are_what_opens(self):
+        self.run_node(HOSTED + r'''
+const demo = page();
+await demo.settle();
+assert.deepEqual(demo.value(`window.opened`), [], "a page that opens on a drawing moves no focus");
+const p = page(revit({}));
+await p.settle();
+assert.deepEqual(p.value(`window.opened`), ["start-state"]);
+assert.equal(p.$("start-state").getAttribute("aria-labelledby"), "start-title");
+''')
+
+
+    def test_a_setting_found_over_the_cards_closes_them(self):
+        self.run_node(HOSTED + r'''
+const p = page(revit({}));
+await p.settle();
+assert.equal(p.$("start-state").hidden, false);
+p.run(`PR.revealSetting(PR.SETTINGS.filter(function (s) { return s.label === "Width"; })[0])`);
+assert.equal(p.$("start-state").hidden, true, "the setting is behind the cards, out of focus's reach");
+assert.equal(p.dialogs.length, 0);
+''')
+
+
+class CheckRowTests(PageCase):
+    def test_a_problem_is_a_button_beside_its_fix(self):
+        self.run_node(HOSTED + r'''
+const p = await drawn();
+p.run(`PR.hasWrappableOverhang = function () { return true; }; var wrapped = 0; PR.wrapAcrossCellEdges = function () { wrapped += 1; };
+  S.shapes = [{id: "over", type: "line", a: {x: 6, y: 6}, b: {x: 18, y: 6}}]; commitHistory(); render();`);
+const rows = p.$("issue-list").childNodes;
+assert.ok(rows.length >= 1);
+const row = rows.find(li => li.childNodes.some(n => n.textContent === "Wrap across cell edges"));
+assert.deepEqual([row.getAttribute("role"), row.getAttribute("tabindex")], [null, null], "the list item stays a list item");
+const [go, fix] = row.childNodes;
+assert.deepEqual([go.tagName, go.type, go.className], ["button", "button", "pr-issue-go"]);
+assert.match(go.textContent, /edge/);
+assert.deepEqual([fix.className, go.childNodes.length], ["btn btn--secondary ws-btn pr-issue-fix", 0]);
+fix.click();
+assert.equal(p.run(`wrapped`), 1);
+p.run(`S.selectedIds = []`);
+go.click();
+assert.deepEqual(p.value(`S.selectedIds`), ["over"]);
+''')
+
+    def test_nothing_drawn_is_not_an_error(self):
+        self.run_node(HOSTED + r'''
+const p = page(revit({}));
+await p.settle();
+assert.equal(p.$("seam-status").dataset.state, "idle");
+assert.equal(p.$("seam-title").textContent, "Nothing drawn yet");
+''')
+
+
+class WordTests(PageCase):
+    def test_one_word_for_what_is_drawn_and_plain_reasons(self):
+        self.run_node(HOSTED + r'''
+const p = await drawn();
+p.run(`S.selectedIds = ["a"]; PR.syncCommandEnablement(); render();`);
+const said = () => p.$("pr-status").childNodes.map(n => n.textContent).join(" | ");
+assert.match(said(), /1 shape /);
+assert.equal(p.$("modify-label").textContent, "Modify · 1 line");
+const prompt = p.$("pr-status").childNodes[1];
+assert.equal(prompt.getAttribute("role"), "status", "only what is asked for next is announced");
+p.run(`setTool("line")`);
+assert.equal(p.$("pr-status").childNodes[1], prompt, "the live region stays in the page");
+assert.equal(prompt.textContent, "Click the start point.");
+p.run(`S.shapes = []; commitHistory(); render();`);
+const replay = p.$("btn-trace");
+assert.equal(replay.getAttribute("title"), null, "a card and no native tooltip as well");
+assert.match(replay.getAttribute("data-card-unavailable"), /^(Draw something first\.|Replay isn't available here\.)$/);
+p.run(`setTool("calibrate")`);
+assert.equal(p.$("pr-status").childNodes[0].textContent, "Set scale");
+''')
+
+    def test_the_scales_are_written_out(self):
+        self.run_node(HOSTED + r'''
+const p = await drawn();
+assert.deepEqual(p.value(`PR.SCALES.map(function (s) { return s.label; })`), ['1/4" = 1\'-0"', '1/2" = 1\'-0"', '1" = 1\'-0"']);
 ''')
 
 

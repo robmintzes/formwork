@@ -366,7 +366,8 @@ PR.syncPatternModel = function () {
   var convert = $("pattern-convert");
   convert.hidden = choice !== "convert";
   convert.textContent = d.converting ? "Convert to Model" : "Convert to Model…";
-  convert.classList.toggle("ws-btn--primary", d.converting);
+  convert.classList.toggle("btn--primary", d.converting);
+  convert.classList.toggle("btn--secondary", !d.converting);
   // The primary action stays last: while converting, Open has nothing to do.
   $("pattern-open").hidden = d.converting;
   $("pattern-open").textContent = asModel ? "Open as Model" : "Open";
@@ -439,11 +440,13 @@ PR.convertSelectedToModel = function () {
   if (S.busy) return Promise.resolve(false);
   // Inside Revit the run closes Pattern Studio, as Create does.
   var count = S.shapes.length;
-  if (hosted && count && !PR.drawingClean() && !window.confirm(
-      "Convert “" + info.name + "” to a Model pattern? Pattern Studio closes to make it, " +
-      "and the drawing on the canvas (" + count + (count === 1 ? " shape" : " shapes") + ") will be lost.")) {
-    return Promise.resolve(false);
-  }
+  if (!hosted || !count || PR.drawingClean()) return PR.sendConversion(info, k, name);
+  return PR.ask("Convert “" + info.name + "” to a Model pattern?",
+    "Pattern Studio closes to make it, and the drawing on the canvas (" + plural(count, "shape", "shapes") + ") will be lost.",
+    "Convert to Model", "Keep editing").then(function (yes) { return yes ? PR.sendConversion(info, k, name) : false; });
+};
+
+PR.sendConversion = function (info, k, name) {
   var data = PR.rawConversionPayload(info, k, name, $("pattern-model-region").checked);
   PR.lastConversionPayload = data;
   PR.closePatternDialog();
@@ -508,11 +511,14 @@ function renderPatternList() {
   });
   shown.forEach(function (it) {
     var li = document.createElement("li");
+    li.setAttribute("role", "presentation");
     var btn = document.createElement("button");
     btn.type = "button";
     btn.className = "pr-pattern-row";
     btn.setAttribute("role", "option");
     btn.setAttribute("aria-selected", d.selected && d.selected.key === it.key ? "true" : "false");
+    // The list is one tab stop, on the selected row; the arrows move inside it.
+    btn.tabIndex = d.selected && d.selected.key === it.key ? 0 : -1;
     btn.dataset.key = it.key;
     btn.innerHTML = '<span class="pr-pattern-row__name"></span><span class="pr-pattern-row__tag"></span>';
     btn.querySelector(".pr-pattern-row__name").textContent = it.name;
@@ -530,6 +536,8 @@ function renderPatternList() {
     list.appendChild(empty);
   }
   var chosen = list.querySelector('[aria-selected="true"]');
+  var firstRow = !chosen && shown.length && list.querySelector(".pr-pattern-row");
+  if (firstRow) firstRow.tabIndex = 0;
   if (chosen && (hadFocus || document.activeElement === document.body)) {
     chosen.focus();
     if (chosen.scrollIntoView) chosen.scrollIntoView({block: "nearest"});
@@ -562,11 +570,12 @@ PR.patternDialogKey = function (event) {
     if (item && (!d.selected || d.selected.key !== key)) PR.selectPatternRow(item);
     return;
   }
-  if (event.key === "Enter" && tgt !== $("pattern-cancel") && tgt !== $("pattern-open") &&
-      tgt !== $("pattern-convert")) {
-    event.preventDefault();
-    PR.openSelectedPattern();
-  }
+  if (event.key !== "Enter") return;
+  // Enter on a row that isn't selected presses it, and on a button presses that button.
+  var row = tgt && tgt.closest ? tgt.closest(".pr-pattern-row") : null;
+  if (row ? !d.selected || row.dataset.key !== d.selected.key : tgt && tgt.closest && tgt.closest("button, select")) return;
+  event.preventDefault();
+  PR.openSelectedPattern();
 };
 
 /* What loadOpened needs for one project pattern, from get_pattern. */
@@ -675,7 +684,7 @@ PR.selectPatternRow = function (item) {
       }
     } else {
       bits.push("Repeat " + formatLength(info.rebuilt.cell.width, info.unit) + " × " +
-        formatLength(info.rebuilt.cell.height, info.unit) + ", " + info.rebuilt.lines.length + " lines.");
+        formatLength(info.rebuilt.cell.height, info.unit) + ", " + plural(info.rebuilt.lines.length, "line", "lines") + ".");
     }
     if (info.usage) {
       bits.push("Used by " + info.usage.region_types + " filled region type" + (info.usage.region_types === 1 ? "" : "s") +
@@ -728,6 +737,8 @@ PR.showPatternDialog = function (source, items, title) {
   renderPatternList();
   $("pattern-modal").classList.add("is-open");
   PR.ensurePatternResizer();
+  PR.openDialog("pattern-modal", {focus: $("pattern-search"), fallback: $("start-another"),
+    onEscape: function () { PR.closePatternDialog(); }});
   $("pattern-search").focus();
   if (items.length === 1) PR.selectPatternRow(d.items[0]);
 };
@@ -761,6 +772,7 @@ PR.ensurePatternResizer = function () {
 PR.closePatternDialog = function () {
   $("pattern-modal").classList.remove("is-open");
   PR.patternDialog.selected = null;
+  PR.closeDialog("pattern-modal");
 };
 
 PR.patternDialogOpen = function () {
@@ -881,13 +893,6 @@ PR.openPatternInit = function () {
   $("pattern-search").addEventListener("input", renderPatternList);
   document.querySelectorAll('input[name="pattern-filter"]').forEach(function (node) {
     node.addEventListener("change", renderPatternList);
-  });
-  $("pattern-modal").addEventListener("keydown", function (event) {
-    if (event.target === $("pattern-resizer")) return;
-    if (event.key === "Enter" && !$("pattern-open").disabled) {
-      event.preventDefault();
-      PR.openSelectedPattern();
-    }
   });
   $("pattern-name").addEventListener("input", PR.syncPrimaryLabel);
   document.querySelectorAll('input[name="target"]').forEach(function (node) {
