@@ -1,0 +1,943 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - dimension.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+"use strict";
+
+/* =========================================================================
+   Dimensions (DI) and Dimension Strings with EQ
+   =========================================================================
+   Revit-style driving dimensions and chained dimension strings. A dimension
+   measures between two or more references -- parallel lines, points, or a
+   mix -- and stays on the drawing until deleted. With a shape it measures
+   selected, clicking a segment's value and typing a distance moves that
+   shape so the segment becomes that value, as in Revit. A string of three
+   or more references shows an EQ toggle when selected; pressing EQ moves
+   the inner references so all segments are equal as one undo step, and
+   labels read "EQ" while segments stay equal within tolerance (computed,
+   never stored). Dimensions are saved with the drawing (studio_drawing.dims)
+   and never compiled into the pattern: Revit gets no line for them.
+
+   A reference names its shape and an index, so it follows the shape when
+   the shape moves:
+     {shapeId, kind: "point", index}  index into dimAnchors(shape)
+     {shapeId, kind: "line", index}   index into shapeToLines(shape)
+   Older two-reference dimensions use {id, a, b, at}; chained strings of
+   three or more references use {id, refs: [...], at}. */
+
+var DIM_PICK_PX = 8;
+var DIM_PARALLEL_TOL = 1.0e-6;
+var DIM_EQ_REL_TOL = 1.0e-4;
+var DIM_EQ_ABS_TOL = 1.0e-5;
+
+/* Ordered list of references for either a legacy {a, b} dim or a {refs} string. */
+function dimRefs(dim) {
+  if (dim && Array.isArray(dim.refs) && dim.refs.length >= 2) return dim.refs;
+  if (dim && dim.a && dim.b) return [dim.a, dim.b];
+  return [];
+}
+
+/* The points a dimension can attach to, in a fixed order per shape. */
+function dimAnchors(shape) {
+  if (shape.type === "line") return [shape.a, shape.b];
+  if (shape.type === "rect") return rectCorners(shape);
+  if (shape.type === "circle") {
+    var c = shape.center, r = shape.radius;
+    return [c, {x: c.x + r, y: c.y}, {x: c.x, y: c.y + r}, {x: c.x - r, y: c.y}, {x: c.x, y: c.y - r}];
+  }
+  if (shape.type === "arc") return [shape.p1, shape.p2, shape.p3];
+  if (shape.points) return shape.points;
+  var pts = shape.center ? [shape.center] : [];
+  shapeToLines(shape).forEach(function (l) { pts.push(l.a); });
+  return pts;
+}
+
+/* Straight edges only: a curve's tessellated chords are not lines to measure.
+   A rectangle's edges run between its corners in rectCorners order. */
+function dimLines(shape) {
+  if (shape.type === "rect") {
+    var c = rectCorners(shape);
+    return c.map(function (p, i) { return {a: p, b: c[(i + 1) % 4]}; });
+  }
+  if (["line", "polyline", "polygon"].indexOf(shape.type) < 0) return [];
+  return shapeToLines(shape);
+}
+
+function dimShape(id) {
+  for (var i = 0; i < S.shapes.length; i += 1) {
+    if (S.shapes[i].id === id) return S.shapes[i];
+  }
+  return null;
+}
+
+/* A reference's geometry now: {point} or {a, b}, or null once its shape or
+   edge is gone. */
+function resolveDimRef(ref) {
+  var shape = dimShape(ref.shapeId);
+  if (!shape) return null;
+  if (ref.kind === "point") {
+    var p = dimAnchors(shape)[ref.index];
+    return p ? {point: {x: p.x, y: p.y}} : null;
+  }
+  var l = dimLines(shape)[ref.index];
+  return l ? {a: l.a, b: l.b} : null;
+}
+
+function footOnLine(p, line) {
+  var u = unitOf(line.a, line.b);
+  if (!u) return {x: line.a.x, y: line.a.y};
+  var t = (p.x - line.a.x) * u.x + (p.y - line.a.y) * u.y;
+  return {x: line.a.x + u.x * t, y: line.a.y + u.y * t};
+}
+
+function unitOf(a, b) {
+  var dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+  return len > 1.0e-12 ? {x: dx / len, y: dy / len} : null;
+}
+
+function refCoord(resolved, n) {
+  var pt = resolved.point ? resolved.point : resolved.a;
+  return pt.x * n.x + pt.y * n.y;
+}
+
+/* Measure a single pair of references (a, b). Preserves the exact two-ref
+   contract: {d, n, p1, p2, aligned}, or null when the pair measures nothing. */
+function measureDimPair(aRef, bRef, at) {
+  var A = resolveDimRef(aRef), B = resolveDimRef(bRef);
+  if (!A || !B) return null;
+  var v, d;
+  if (A.point && B.point) {
+    v = unitOf(A.point, B.point);
+    if (!v) return null;
+    d = Math.hypot(B.point.x - A.point.x, B.point.y - A.point.y);
+    return {d: d, n: v, p1: A.point, p2: B.point, aligned: true};
+  }
+  var line = A.point ? B : A;
+  var u = unitOf(line.a, line.b);
+  if (!u) return null;
+  if (!A.point && !B.point) {
+    var w = unitOf(B.a, B.b);
+    if (!w || Math.abs(u.x * w.y - u.y * w.x) > DIM_PARALLEL_TOL) return null;
+  }
+  var normal = {x: -u.y, y: u.x};
+  // The point on the other side: a point reference, or the place on the
+  // other line nearest where the dimension was put.
+  var other = A.point ? A.point : (B.point ? B.point : footOnLine(at || {x: (B.a.x + B.b.x) / 2, y: (B.a.y + B.b.y) / 2}, B));
+  var s = (other.x - line.a.x) * normal.x + (other.y - line.a.y) * normal.y;
+  if (Math.abs(s) < 1.0e-9) return null;
+  if (s < 0) { normal = {x: -normal.x, y: -normal.y}; s = -s; }
+  var foot = {x: other.x - normal.x * s, y: other.y - normal.y * s};
+  // n always runs from the first reference to the second.
+  if (A.point) return {d: s, n: {x: -normal.x, y: -normal.y}, p1: other, p2: foot};
+  return {d: s, n: normal, p1: foot, p2: other};
+}
+
+/* Measure any dimension: two-reference dimensions return {d, n, p1, p2,
+   aligned}; strings of three or more references also measure via
+   PR.measureDimString and return the overall span here for callers that check
+   liveness. */
+PR.measureDim = function (dim) {
+  var refs = dimRefs(dim);
+  if (refs.length < 2) return null;
+  if (refs.length === 2) return measureDimPair(refs[0], refs[1], dim.at);
+  var ms = PR.measureDimString(dim);
+  if (!ms) return null;
+  return {
+    d: ms.total,
+    n: ms.n,
+    p1: ms.ticks[0],
+    p2: ms.ticks[ms.ticks.length - 1],
+    aligned: ms.allPoints,
+    string: ms
+  };
+};
+
+/* Measure a dimension string of 2+ references along one continuous axis.
+   Returns {n, tDir, ordered, ticks, anchors, segments, total, isEqual,
+   allPoints} or null when any reference is missing or incompatible. */
+PR.measureDimString = function (dim) {
+  var refs = dimRefs(dim);
+  if (refs.length < 2) return null;
+  var resolved = [];
+  for (var i = 0; i < refs.length; i += 1) {
+    var r = resolveDimRef(refs[i]);
+    if (!r) return null;
+    resolved.push(r);
+  }
+
+  // Establish the measuring direction n and witness direction tDir.
+  var n = null, tDir = null, allPoints = true;
+  for (var li = 0; li < resolved.length; li += 1) {
+    if (!resolved[li].point) {
+      allPoints = false;
+      var u = unitOf(resolved[li].a, resolved[li].b);
+      if (!u) return null;
+      if (!tDir) {
+        tDir = u;
+        n = {x: -u.y, y: u.x};
+      } else if (Math.abs(tDir.x * u.y - tDir.y * u.x) > DIM_PARALLEL_TOL) {
+        return null;
+      }
+    }
+  }
+  if (allPoints) {
+    var firstPt = resolved[0].point;
+    for (var pi = 1; pi < resolved.length && !n; pi += 1) {
+      n = unitOf(firstPt, resolved[pi].point);
+    }
+    if (!n) return null;
+    tDir = {x: -n.y, y: n.x};
+  }
+
+  // Project each reference onto n and orient n so the string runs ascending.
+  var entries = refs.map(function (ref, idx) {
+    return {ref: ref, resolved: resolved[idx], index: idx, coord: refCoord(resolved[idx], n)};
+  });
+  if (entries[entries.length - 1].coord < entries[0].coord) {
+    n = {x: -n.x, y: -n.y};
+    tDir = {x: -tDir.x, y: -tDir.y};
+    entries.forEach(function (e) { e.coord = -e.coord; });
+  }
+  entries.sort(function (a, b) {
+    if (Math.abs(a.coord - b.coord) > 1.0e-9) return a.coord - b.coord;
+    return a.index - b.index;
+  });
+
+  var total = entries[entries.length - 1].coord - entries[0].coord;
+  if (!(total > 1.0e-9)) return null;
+
+  // Position the continuous dimension line along tDir through dim.at.
+  var atPt = dim.at;
+  if (!atPt) {
+    var r0 = entries[0].resolved;
+    atPt = r0.point ? r0.point : {x: (r0.a.x + r0.b.x) / 2, y: (r0.a.y + r0.b.y) / 2};
+  }
+  var atT = atPt.x * tDir.x + atPt.y * tDir.y;
+
+  var ticks = [];
+  var anchors = [];
+  entries.forEach(function (e) {
+    var tick = {x: n.x * e.coord + tDir.x * atT, y: n.y * e.coord + tDir.y * atT};
+    ticks.push(tick);
+    if (e.resolved.point) {
+      anchors.push({x: e.resolved.point.x, y: e.resolved.point.y});
+    } else {
+      anchors.push(closestPointOnSegment(tick, e.resolved));
+    }
+  });
+
+  var segments = [];
+  for (var k = 0; k < entries.length - 1; k += 1) {
+    segments.push({
+      index: k,
+      a: entries[k].ref,
+      b: entries[k + 1].ref,
+      p1: ticks[k],
+      p2: ticks[k + 1],
+      d: entries[k + 1].coord - entries[k].coord,
+      n: n
+    });
+  }
+
+  var segCount = segments.length;
+  var expected = total / segCount;
+  var eqTol = Math.max(DIM_EQ_ABS_TOL, expected * DIM_EQ_REL_TOL);
+  var isEqual = segCount >= 2 && segments.every(function (seg) {
+    return Math.abs(seg.d - expected) <= eqTol;
+  });
+
+  return {
+    n: n,
+    tDir: tDir,
+    ordered: entries,
+    ticks: ticks,
+    anchors: anchors,
+    segments: segments,
+    total: total,
+    isEqual: isEqual,
+    allPoints: allPoints
+  };
+};
+
+/* Move one reference of a pair so the segment distance becomes `value`. */
+function driveDimRefs(aRef, bRef, currentD, n, value, side) {
+  if (!(value > 0)) return "Type a distance greater than zero.";
+  var moveA = side === "a";
+  var sign = moveA ? -1 : 1;
+  var dx = sign * (value - currentD) * n.x, dy = sign * (value - currentD) * n.y;
+  var ref = moveA ? aRef : bRef;
+  if (aRef.shapeId === bRef.shapeId) {
+    // Both ends on one shape: only a vertex of a line or a polyline can
+    // move by itself without dragging the other end along.
+    var own = dimShape(ref.shapeId);
+    if (ref.kind !== "point" || !own || !(own.type === "line" || own.points)) {
+      return "Both ends are on one shape. Dimension to another shape to drive it.";
+    }
+    S.shapes = S.shapes.map(function (s) {
+      if (s.id !== own.id) return s;
+      var next = copy(s);
+      var p = s.type === "line" ? (ref.index === 0 ? next.a : next.b) : next.points[ref.index];
+      p.x += dx; p.y += dy;
+      return next;
+    });
+  } else {
+    S.shapes = S.shapes.map(function (s) { return s.id === ref.shapeId ? translateShape(s, dx, dy) : s; });
+  }
+  commitHistory();
+  $("live-message").textContent = "Dimension set to " + formatLength(value, S.unit) + ".";
+  render();
+  return null;
+}
+
+/* Make a two-reference dimension read `value` by moving one side along n;
+   the other stays. side: "b" (the second reference, the default) or "a".
+   Returns an error string, or null. */
+PR.driveDim = function (dim, value, side) {
+  var m = PR.measureDim(dim);
+  if (!m) return "This dimension no longer measures anything.";
+  var refs = dimRefs(dim);
+  return driveDimRefs(refs[0], refs[1], m.d, m.n, value, side);
+};
+
+/* Equalize a dimension string of three or more references: move the inner
+   references along n so every segment equals (first to last) / segment count,
+   as one undo step. Outer references stay fixed. Returns true when shapes
+   moved. */
+PR.equalizeDimString = function (dim) {
+  var ms = PR.measureDimString(dim);
+  if (!ms || ms.segments.length < 2) return false;
+  var ordered = ms.ordered;
+  var n = ms.n;
+  var segCount = ms.segments.length;
+  var step = ms.total / segCount;
+  var c0 = ordered[0].coord;
+
+  var alreadyEqual = true;
+  for (var ci = 1; ci < ordered.length - 1; ci += 1) {
+    if (Math.abs((c0 + step * ci) - ordered[ci].coord) > 1.0e-9) {
+      alreadyEqual = false;
+      break;
+    }
+  }
+  if (alreadyEqual) {
+    $("live-message").textContent = "Segments are already equal (" + formatLength(step, S.unit) + " each).";
+    return false;
+  }
+
+  // Group every reference in the string (including fixed outer anchors with
+  // delta 0) by shapeId so a whole-shape move never disturbs another
+  // reference on the same shape.
+  var byShape = {};
+  ordered.forEach(function (e, idx) {
+    var target = (idx === 0 || idx === ordered.length - 1) ? e.coord : (c0 + step * idx);
+    var delta = target - e.coord;
+    if (!byShape[e.ref.shapeId]) byShape[e.ref.shapeId] = [];
+    byShape[e.ref.shapeId].push({ref: e.ref, delta: delta});
+  });
+
+  var shapeMoves = {};   // shapeId -> delta along n (whole shape translation)
+  var vertexMoves = [];  // [{shapeId, index, delta}]
+  var shapeIds = Object.keys(byShape);
+
+  for (var si = 0; si < shapeIds.length; si += 1) {
+    var sid = shapeIds[si];
+    var group = byShape[sid];
+    var refDelta = group[0].delta;
+    var allSame = group.every(function (item) { return Math.abs(item.delta - refDelta) <= 1.0e-6; });
+    if (allSame) {
+      if (Math.abs(refDelta) > 1.0e-9) shapeMoves[sid] = refDelta;
+      continue;
+    }
+
+    // Different references on the same shape need different deltas: only
+    // distinct point vertices on a line or polyline can move independently.
+    var own = dimShape(sid);
+    var canMoveVertices = !!(own && (own.type === "line" || own.points));
+    var seenIdx = {};
+    for (var gi = 0; gi < group.length && canMoveVertices; gi += 1) {
+      var gItem = group[gi];
+      if (Math.abs(gItem.delta) <= 1.0e-9) continue;
+      if (gItem.ref.kind !== "point") { canMoveVertices = false; break; }
+      if (seenIdx[gItem.ref.index] !== undefined && Math.abs(seenIdx[gItem.ref.index] - gItem.delta) > 1.0e-6) {
+        canMoveVertices = false;
+        break;
+      }
+      seenIdx[gItem.ref.index] = gItem.delta;
+    }
+    if (!canMoveVertices) {
+      $("live-message").textContent = "Can't equalize: two references belong to the same shape and would have to move different amounts.";
+      return false;
+    }
+    Object.keys(seenIdx).forEach(function (idxKey) {
+      vertexMoves.push({shapeId: sid, index: Number(idxKey), delta: seenIdx[idxKey]});
+    });
+  }
+
+  var nextShapes = S.shapes.map(function (shape) {
+    var out = shape;
+    if (shapeMoves[shape.id] !== undefined) {
+      var d = shapeMoves[shape.id];
+      out = translateShape(out, d * n.x, d * n.y);
+    }
+    var vList = vertexMoves.filter(function (vm) { return vm.shapeId === shape.id; });
+    if (vList.length) {
+      out = copy(out);
+      vList.forEach(function (vm) {
+        var pt = out.type === "line" ? (vm.index === 0 ? out.a : out.b) : out.points[vm.index];
+        if (pt) { pt.x += vm.delta * n.x; pt.y += vm.delta * n.y; }
+      });
+    }
+    return out;
+  });
+
+  S.shapes = nextShapes;
+  commitHistory();
+  $("live-message").textContent = "Equalized " + segCount + " segments to " + formatLength(step, S.unit) + " each.";
+  render();
+  return true;
+};
+
+/* Dimensions whose references still resolve. Shapes deleted or exploded
+   take their dimensions with them. */
+PR.liveDims = function () {
+  return (S.dims || []).filter(function (dim) { return !!PR.measureDim(dim); });
+};
+
+PR.pruneDims = function () {
+  S.dims = PR.liveDims();
+};
+
+/* What a click at `point` would attach to: the nearest anchor point first,
+   then the nearest straight edge. */
+PR.pickDimRef = function (point) {
+  var tol = DIM_PICK_PX / S.cam.scale;
+  var best = null;
+  S.shapes.forEach(function (shape) {
+    dimAnchors(shape).forEach(function (p, index) {
+      var d = Math.hypot(point.x - p.x, point.y - p.y);
+      if (d <= tol && (!best || d < best.d)) best = {d: d, ref: {shapeId: shape.id, kind: "point", index: index}};
+    });
+  });
+  if (best) return best.ref;
+  S.shapes.forEach(function (shape) {
+    dimLines(shape).forEach(function (l, index) {
+      var cp = closestPointOnSegment(point, l);
+      var d = Math.hypot(point.x - cp.x, point.y - cp.y);
+      if (d <= tol && (!best || d < best.d)) best = {d: d, ref: {shapeId: shape.id, kind: "line", index: index}};
+    });
+  });
+  return best ? best.ref : null;
+}
+
+function sameRef(r1, r2) {
+  return r1.shapeId === r2.shapeId && r1.kind === r2.kind && r1.index === r2.index;
+}
+
+/* Can `ref` extend an in-progress string `refs`? Must not duplicate an
+   existing ref, must be parallel to any line ref in `refs`, and must sit at
+   a distinct coordinate along the string's measuring direction. */
+function canAppendDimRef(refs, ref, at) {
+  if (!ref || refs.some(function (r) { return sameRef(r, ref); })) return false;
+  if (refs.length === 1) return !!measureDimPair(refs[0], ref, at);
+  var candidate = refs.concat([ref]);
+  var ms = PR.measureDimString({refs: candidate, at: at});
+  if (!ms) return false;
+  // Reject a reference that coincides along n with an already-picked reference.
+  for (var i = 0; i < ms.segments.length; i += 1) {
+    if (ms.segments[i].d <= 1.0e-6) return false;
+  }
+  return true;
+}
+
+/* ---- the command ----------------------------------------------------------
+   Revit's chained dimension gesture: click references (parallel lines or
+   points) to build a two-reference dimension or a multi-segment string,
+   then click empty space to place it. Escape drops the dimension in
+   progress; a second Escape leaves the command. */
+
+PR.dimState = null;
+
+function syncDimState(st) {
+  st.first = st.refs[0] || null;
+  st.second = st.refs[1] || null;
+}
+
+PR.commandStart.dimension = function () {
+  PR.dimState = {refs: [], first: null, second: null, hover: null, cursor: null};
+};
+
+PR.commandStop.dimension = function () {
+  PR.dimState = null;
+};
+
+/* What the status bar asks for, by stage. */
+PR.dimPrompt = function () {
+  var st = PR.dimState;
+  if (!st || !st.refs.length) return "Click a line or a point to measure from.";
+  if (st.refs.length === 1) return "Click a parallel line or a point to measure to.";
+  return "Click another parallel line or point, or click to place.";
+};
+
+/* Drop the dimension in progress. Returns true when there was one. */
+PR.dimReset = function () {
+  var st = PR.dimState;
+  if (!st || !st.refs.length) return false;
+  st.refs = [];
+  syncDimState(st);
+  st.hover = null;
+  render(true);
+  return true;
+};
+
+PR.dimHover = function (point) {
+  var st = PR.dimState;
+  if (!st) return;
+  st.cursor = {x: point.x, y: point.y};
+  var hover = PR.pickDimRef(point);
+  if (hover && st.refs.length && !canAppendDimRef(st.refs, hover, point)) hover = null;
+  st.hover = hover;
+  render(true);
+};
+
+PR.tools.dimension.onDown = function (point, event) {
+  if (event.button !== 0 || !PR.dimState) return;
+  var st = PR.dimState;
+  var ref = PR.pickDimRef(point);
+
+  // With two or more references picked, clicking empty space places the
+  // dimension (2 refs) or string (3+ refs); clicking another valid reference
+  // extends the string.
+  if (st.refs.length >= 2) {
+    if (ref && !st.refs.some(function (r) { return sameRef(r, ref); })) {
+      if (!canAppendDimRef(st.refs, ref, point)) {
+        $("live-message").textContent = "Pick a parallel line or distinct point, or click empty space to place.";
+        return;
+      }
+      st.refs.push(ref);
+      syncDimState(st);
+      st.hover = null;
+      st.cursor = {x: point.x, y: point.y};
+      render(true);
+      return;
+    }
+    if (ref) return; // clicked an already-picked reference; ignore
+    var dim = st.refs.length === 2
+      ? {id: "dim-" + nextId(), a: st.refs[0], b: st.refs[1], at: {x: point.x, y: point.y}}
+      : {id: "dim-" + nextId(), refs: st.refs.slice(), at: {x: point.x, y: point.y}};
+    if (!PR.measureDim(dim)) {
+      $("live-message").textContent = "That spot doesn't place the dimension. Click beside the lines it measures.";
+      return;
+    }
+    S.dims = (S.dims || []).concat([dim]);
+    var segCount = st.refs.length - 1;
+    st.refs = [];
+    syncDimState(st);
+    st.hover = null;
+    commitHistory();
+    $("live-message").textContent = segCount === 1
+      ? "Dimension placed. To change it, select a line it measures and click its value."
+      : "Dimension string placed (" + segCount + " segments). Select it for EQ, or select a shape to edit a segment.";
+    render();
+    return;
+  }
+
+  if (!ref) {
+    $("live-message").textContent = "Click a line or a point on the drawing.";
+    return;
+  }
+  if (!st.refs.length) {
+    st.refs.push(ref);
+    syncDimState(st);
+    st.hover = null;
+    st.cursor = {x: point.x, y: point.y};
+    render(true);
+    return;
+  }
+  if (sameRef(st.refs[0], ref)) return;
+  if (!measureDimPair(st.refs[0], ref, point)) {
+    $("live-message").textContent = "Pick a line parallel to the first, or a point.";
+    return;
+  }
+  st.refs.push(ref);
+  syncDimState(st);
+  st.hover = null;
+  st.cursor = {x: point.x, y: point.y};
+  render(true);
+};
+
+/* ---- drawing ------------------------------------------------------------- */
+
+function highlightDimRef(layer, ref, cls) {
+  var r = resolveDimRef(ref);
+  if (!r) return;
+  if (r.point) {
+    var s = worldToScreen(r.point);
+    svg("circle", {cx: s.x, cy: s.y, r: 5, "class": cls}, layer);
+  } else {
+    screenLine(layer, r.a, r.b, cls);
+  }
+}
+
+/* Draw options for a two-reference dimension: a dimension between two points
+   stands off its line by where it was placed (at least 16 px); the others run
+   through where they were placed, which measureDim already uses. */
+function dimDrawOptions(m, at) {
+  if (!m.aligned) return {offset: 0};
+  return at ? {offsetPoint: at, minOffset: 16} : {offset: 16};
+}
+
+/* Screen-space normal (above the measured span) matching dims.js convention. */
+function screenDimBasis(s1, s2) {
+  var dx = s2.x - s1.x, dy = s2.y - s1.y;
+  var len = Math.hypot(dx, dy);
+  if (len < 1) return null;
+  var ux = dx / len, uy = dy / len;
+  var nx = uy, ny = -ux;
+  if (ny > 0 || (Math.abs(ny) < 1.0e-9 && nx < 0)) { nx = -nx; ny = -ny; }
+  return {ux: ux, uy: uy, nx: nx, ny: ny, len: len};
+}
+
+/* Draw a multi-segment dimension string (3+ refs) as one SVG group with a
+   continuous dimension line, architectural witness lines and ticks, segment
+   labels (numeric or "EQ"), and an interactive EQ toggle when selected. */
+function drawDimStringNode(layer, dim, ms, opts) {
+  opts = opts || {};
+  var g = svg("g", {"class": "pr-dim pr-dim-string", "data-kind": opts.kind || "persistent"}, layer);
+  var ticks = ms.ticks.map(worldToScreen);
+  var anchors = ms.anchors.map(worldToScreen);
+  var first = ticks[0], last = ticks[ticks.length - 1];
+  var basis = screenDimBasis(first, last);
+  if (!basis) return g;
+
+  // Witness lines from each reference anchor to its tick on the string line.
+  ticks.forEach(function (tk, idx) {
+    var anc = anchors[idx];
+    var wx = tk.x - anc.x, wy = tk.y - anc.y;
+    var wLen = Math.hypot(wx, wy);
+    if (wLen > DIM_WITNESS_GAP + 1) {
+      var wux = wx / wLen, wuy = wy / wLen;
+      svg("line", {
+        x1: anc.x + wux * DIM_WITNESS_GAP,
+        y1: anc.y + wuy * DIM_WITNESS_GAP,
+        x2: tk.x + wux * DIM_TICK,
+        y2: tk.y + wuy * DIM_TICK,
+        "class": "pr-dim__witness"
+      }, g);
+    }
+  });
+
+  // One continuous dimension line across the whole string.
+  svg("line", {x1: first.x, y1: first.y, x2: last.x, y2: last.y, "class": "pr-dim__line"}, g);
+
+  // Architectural 45-degree ticks at every reference.
+  var tx = (basis.ux + basis.nx) * DIM_TICK * Math.SQRT1_2;
+  var ty = (basis.uy + basis.ny) * DIM_TICK * Math.SQRT1_2;
+  ticks.forEach(function (tk) {
+    svg("line", {x1: tk.x - tx, y1: tk.y - ty, x2: tk.x + tx, y2: tk.y + ty, "class": "pr-dim__tick"}, g);
+  });
+
+  // Per-segment hit lines and labels.
+  ms.segments.forEach(function (seg, segIdx) {
+    var a = ticks[segIdx], b = ticks[segIdx + 1];
+    var segDx = b.x - a.x, segDy = b.y - a.y;
+    var segLen = Math.hypot(segDx, segDy);
+    if (opts.hit && segLen > 24) {
+      var sux = segDx / segLen, suy = segDy / segLen;
+      svg("line", {
+        x1: a.x + sux * 8, y1: a.y + suy * 8,
+        x2: b.x - sux * 8, y2: b.y - suy * 8,
+        "class": "pr-dim__hit"
+      }, g);
+    }
+
+    var side = opts.selectMode ? PR.dimPairMovingSide(seg.a, seg.b) : null;
+    var labelText = ms.isEqual ? "EQ" : formatLength(seg.d, S.unit);
+    var mid = {x: (a.x + b.x) / 2 + basis.nx * 10, y: (a.y + b.y) / 2 + basis.ny * 10};
+    var label = svg("g", {
+      "class": "pr-dim__label" + (side ? " is-editable" : ""),
+      "data-x": mid.x,
+      "data-y": mid.y,
+      "data-seg-index": segIdx
+    }, g);
+    var bg = svg("rect", {"class": "pr-dim__label-bg", rx: 2}, label);
+    var text = svg("text", {
+      x: mid.x, y: mid.y,
+      "text-anchor": "middle",
+      "dominant-baseline": "central"
+    }, label);
+    text.textContent = labelText;
+    var box = text.getBBox();
+    bg.setAttribute("x", box.x - 3);
+    bg.setAttribute("y", box.y - 1);
+    bg.setAttribute("width", box.width + 6);
+    bg.setAttribute("height", box.height + 2);
+
+    if (side && opts.selectMode) {
+      label.setAttribute("role", "button");
+      label.setAttribute("tabindex", "0");
+      label.addEventListener("pointerdown", function (event) {
+        event.stopPropagation();
+        event.preventDefault();
+        var at = PR.labelClientPoint(label);
+        PR.openEntry({
+          clientX: at.x, clientY: at.y, kind: "length", selectAll: true,
+          initial: String(Number(seg.d.toFixed(6))), label: "Dimension",
+          onCommit: function (value) {
+            var error = driveDimRefs(seg.a, seg.b, seg.d, seg.n, value, side);
+            if (error) {
+              PR.entry.input.setAttribute("aria-invalid", "true");
+              $("live-message").textContent = error;
+              return false;
+            }
+            PR.closeEntry();
+            render();
+            return true;
+          }
+        });
+        render(true);
+      });
+    } else if (opts.selectMode && opts.onLabelDown) {
+      label.classList.add("is-clickable");
+      label.addEventListener("pointerdown", function (event) {
+        if (event.button !== 0) return;
+        event.stopPropagation();
+        event.preventDefault();
+        opts.onLabelDown(event);
+      });
+    }
+  });
+
+  // EQ toggle badge on the opposite side of the dimension line from the
+  // segment labels, shown while the string is selected.
+  if (opts.selectMode && opts.selected && dim && ms.segments.length >= 2) {
+    var eqPt = {
+      x: (first.x + last.x) / 2 - basis.nx * 18,
+      y: (first.y + last.y) / 2 - basis.ny * 18
+    };
+    var eq = svg("g", {
+      "class": "pr-dim__eq" + (ms.isEqual ? " is-active" : ""),
+      role: "button",
+      tabindex: "0",
+      "aria-pressed": ms.isEqual ? "true" : "false",
+      "aria-label": ms.isEqual ? "Segments are equal (EQ)" : "Equalize segments (EQ)",
+      "data-dim-eq": dim.id
+    }, g);
+    var eqBg = svg("rect", {"class": "pr-dim__eq-bg", rx: 3}, eq);
+    var eqText = svg("text", {
+      x: eqPt.x, y: eqPt.y,
+      "text-anchor": "middle",
+      "dominant-baseline": "central"
+    }, eq);
+    eqText.textContent = "EQ";
+    var eqBox = eqText.getBBox();
+    var padX = 5, padY = 2;
+    eqBg.setAttribute("x", eqBox.x - padX);
+    eqBg.setAttribute("y", eqBox.y - padY);
+    eqBg.setAttribute("width", eqBox.width + padX * 2);
+    eqBg.setAttribute("height", eqBox.height + padY * 2);
+    if (!ms.isEqual) {
+      svg("line", {
+        x1: eqBox.x - 2, y1: eqBox.y + eqBox.height + 1,
+        x2: eqBox.x + eqBox.width + 2, y2: eqBox.y - 1,
+        "class": "pr-dim__eq-slash"
+      }, eq);
+    }
+    var runEq = function (event) {
+      event.stopPropagation();
+      event.preventDefault();
+      PR.equalizeDimString(dim);
+    };
+    eq.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0) return;
+      runEq(event);
+    });
+    eq.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" || event.key === " ") runEq(event);
+    });
+  }
+
+  return g;
+}
+
+/* The dimension in progress: the picks, the hover, and a preview that
+   follows the cursor once there is something to measure to. */
+function drawDimInProgress(layer) {
+  var st = PR.dimState;
+  if (!st || S.tool !== "dimension") return;
+  if (st.hover) highlightDimRef(layer, st.hover, "pr-dim-pick is-hover");
+  st.refs.forEach(function (ref) { highlightDimRef(layer, ref, "pr-dim-pick is-first"); });
+  if (!st.refs.length || !st.cursor) return;
+
+  if (st.refs.length === 1) {
+    if (!st.hover) return;
+    var preview = {a: st.refs[0], b: st.hover, at: st.cursor};
+    var m = PR.measureDim(preview);
+    if (!m) return;
+    var opts = dimDrawOptions(m, null);
+    opts.kind = "preview";
+    opts.label = formatLength(m.d, S.unit);
+    PR.drawDimension(layer, m.p1, m.p2, opts);
+    return;
+  }
+
+  if (st.refs.length === 2) {
+    var preview2 = {a: st.refs[0], b: st.refs[1], at: st.cursor};
+    var m2 = PR.measureDim(preview2);
+    if (!m2) return;
+    var opts2 = dimDrawOptions(m2, st.cursor);
+    opts2.kind = "preview";
+    opts2.label = formatLength(m2.d, S.unit);
+    PR.drawDimension(layer, m2.p1, m2.p2, opts2);
+    return;
+  }
+
+  var ms = PR.measureDimString({refs: st.refs, at: st.cursor});
+  if (!ms) return;
+  drawDimStringNode(layer, null, ms, {kind: "preview", selectMode: false});
+}
+
+/* Which side of a pair its value moves, Revit's way: the side whose shape
+   is selected. "a", "b", or null when neither or both are selected. Both
+   ends on one shape: its second point, with that shape selected. */
+PR.dimPairMovingSide = function (aRef, bRef) {
+  var chosen = {};
+  S.selectedIds.forEach(function (id) { chosen[id] = true; });
+  var onA = !!chosen[aRef.shapeId], onB = !!chosen[bRef.shapeId];
+  if (aRef.shapeId === bRef.shapeId) return onA ? "b" : null;
+  if (onA && !onB) return "a";
+  if (onB && !onA) return "b";
+  return null;
+};
+
+PR.dimMovingSide = function (dim) {
+  var refs = dimRefs(dim);
+  if (refs.length < 2) return null;
+  return PR.dimPairMovingSide(refs[0], refs[1]);
+};
+
+/* Every placed dimension, every render. In Select, its value edits while a
+   shape it measures is selected, and typing moves that shape; otherwise a
+   click on the value selects it and says to select a shape. Clicking a
+   string's line selects it for EQ or Delete. */
+PR.drawPersistentDims = function (layer) {
+  drawDimInProgress(layer);
+  var selectMode = S.tool === "select";
+  (S.dims || []).forEach(function (dim) {
+    var refs = dimRefs(dim);
+    if (refs.length >= 3) {
+      var ms = PR.measureDimString(dim);
+      if (!ms) return;
+      var selected = S.selectedDimId === dim.id;
+      var strNode = drawDimStringNode(layer, dim, ms, {
+        kind: "persistent",
+        hit: selectMode,
+        selectMode: selectMode,
+        selected: selected,
+        onLabelDown: function () {
+          S.selectedDimId = dim.id;
+          S.selectedIds = [];
+          $("live-message").textContent = "String selected. Click EQ to equalize, or select a shape it measures and click a value to move it.";
+          render();
+        }
+      });
+      strNode.setAttribute("data-dim-id", dim.id);
+      if (selected) strNode.classList.add("is-selected");
+      if (!selectMode) return;
+      strNode.addEventListener("pointerdown", function (event) {
+        if (event.button !== 0) return;
+        event.stopPropagation();
+        event.preventDefault();
+        S.selectedDimId = dim.id;
+        S.selectedIds = [];
+        render();
+      });
+      return;
+    }
+
+    var m = PR.measureDim(dim);
+    if (!m) return;
+    var side = selectMode ? PR.dimMovingSide(dim) : null;
+    var opts = dimDrawOptions(m, dim.at);
+    opts.kind = "persistent";
+    opts.hit = selectMode;
+    opts.label = formatLength(m.d, S.unit);
+    opts.editable = !!side;
+    var node;
+    opts.onEdit = function () {
+      var at = PR.labelClientPoint(node.querySelector(".pr-dim__label"));
+      PR.openEntry({
+        clientX: at.x, clientY: at.y, kind: "length", selectAll: true,
+        initial: String(Number(m.d.toFixed(6))), label: "Dimension",
+        onCommit: function (value) {
+          var error = PR.driveDim(dim, value, side);
+          if (error) {
+            PR.entry.input.setAttribute("aria-invalid", "true");
+            $("live-message").textContent = error;
+            return false;
+          }
+          PR.closeEntry();
+          render();
+          return true;
+        }
+      });
+      render(true);
+    };
+    if (selectMode && !side) {
+      opts.onLabelDown = function () {
+        S.selectedDimId = dim.id;
+        S.selectedIds = [];
+        $("live-message").textContent = "To change this dimension, select a line it measures (the one to move), " +
+          "then click its value.";
+        render();
+      };
+    }
+    node = PR.drawDimension(layer, m.p1, m.p2, opts);
+    node.setAttribute("data-dim-id", dim.id);
+    if (S.selectedDimId === dim.id) node.classList.add("is-selected");
+    if (!selectMode) return;
+    node.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0) return;
+      event.stopPropagation();
+      event.preventDefault();
+      S.selectedDimId = dim.id;
+      S.selectedIds = [];
+      render();
+    });
+  });
+};
+
+PR.deleteSelectedDim = function () {
+  if (!S.selectedDimId) return false;
+  var id = S.selectedDimId;
+  S.selectedDimId = null;
+  S.dims = (S.dims || []).filter(function (dim) { return dim.id !== id; });
+  commitHistory();
+  $("live-message").textContent = "Dimension deleted.";
+  render();
+  return true;
+};
+
+/* Placed dimensions that measure the selection along an axis, so the gap
+   dimension that would say the same thing beside it is left out. */
+PR.dimMeasuresGap = function (axis, gap) {
+  var chosen = {};
+  S.selectedIds.forEach(function (id) { chosen[id] = true; });
+  return (S.dims || []).some(function (dim) {
+    var refs = dimRefs(dim);
+    if (refs.length >= 3) {
+      var ms = PR.measureDimString(dim);
+      if (!ms) return false;
+      var strAlong = axis === "x" ? Math.abs(ms.n.x) : Math.abs(ms.n.y);
+      if (strAlong <= 1 - 1.0e-9) return false;
+      return ms.segments.some(function (seg) {
+        return (chosen[seg.a.shapeId] || chosen[seg.b.shapeId]) &&
+          Math.abs(seg.d - gap) <= 1.0e-6 * Math.max(1, gap);
+      });
+    }
+    if (refs.length < 2 || (!chosen[refs[0].shapeId] && !chosen[refs[1].shapeId])) return false;
+    var m = PR.measureDim(dim);
+    if (!m) return false;
+    var along = axis === "x" ? Math.abs(m.n.x) : Math.abs(m.n.y);
+    return along > 1 - 1.0e-9 && Math.abs(m.d - gap) <= 1.0e-6 * Math.max(1, gap);
+  });
+};

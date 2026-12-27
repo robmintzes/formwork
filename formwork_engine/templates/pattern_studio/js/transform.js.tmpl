@@ -1,0 +1,394 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - transform.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+"use strict";
+
+/* =========================================================================
+   Shape transform primitives
+   =========================================================================
+   One place that knows which points define each shape type. Every function
+   here returns a new shape and never mutates its input, so callers can
+   preview a transform against the original and commit it later. */
+
+function mapShapePoints(shape, fn) {
+  var out = copy(shape);
+  if (out.type === "line" || out.type === "rect") {
+    out.a = fn(out.a); out.b = fn(out.b);
+  } else if (out.type === "circle") {
+    out.center = fn(out.center);
+  } else if (out.type === "polygon") {
+    out.center = fn(out.center); out.radiusPt = fn(out.radiusPt);
+  } else if (out.type === "polyline" || out.type === "spline") {
+    out.points = out.points.map(fn);
+  } else if (out.type === "arc") {
+    out.p1 = fn(out.p1); out.p2 = fn(out.p2); out.p3 = fn(out.p3);
+  }
+  return out;
+}
+
+function translateShape(shape, dx, dy) {
+  return mapShapePoints(shape, function (p) { return {x: p.x + dx, y: p.y + dy}; });
+}
+
+function isQuarterTurn(degrees) {
+  var turns = degrees / 90;
+  return Math.abs(turns - Math.round(turns)) <= 1.0e-9;
+}
+
+/* A rectangle's corners counterclockwise from a: a, then the corner that
+   turns counterclockwise to b, then b, then the last. Turning keeps that
+   order, so each index stays the same physical corner (dimension.js relies
+   on it) whether the rect stays a rect or becomes a polyline. */
+function rectCorners(shape) {
+  var a = shape.a, b = shape.b;
+  var p = {x: b.x, y: a.y}, q = {x: a.x, y: b.y};
+  var ccw = (p.x - a.x) * (b.y - p.y) - (p.y - a.y) * (b.x - p.x) > 0;
+  return ccw ? [{x: a.x, y: a.y}, p, {x: b.x, y: b.y}, q] : [{x: a.x, y: a.y}, q, {x: b.x, y: b.y}, p];
+}
+
+function rectToPolyline(shape) {
+  return {id: shape.id, type: "polyline", closed: true, points: rectCorners(shape)};
+}
+
+/* A rect stores two axis-aligned corners, so any turn that is not a quarter
+   turn has to become a closed polyline to stay the same shape. */
+function rotateShape(shape, center, degrees) {
+  var source = (shape.type === "rect" && !isQuarterTurn(degrees)) ? rectToPolyline(shape) : shape;
+  var rad = degrees * Math.PI / 180;
+  var cosA = Math.cos(rad), sinA = Math.sin(rad);
+  return mapShapePoints(source, function (p) {
+    var dx = p.x - center.x, dy = p.y - center.y;
+    return {x: center.x + dx * cosA - dy * sinA, y: center.y + dx * sinA + dy * cosA};
+  });
+}
+
+function scaleShape(shape, center, factor) {
+  var out = mapShapePoints(shape, function (p) {
+    return {x: center.x + (p.x - center.x) * factor, y: center.y + (p.y - center.y) * factor};
+  });
+  if (out.type === "circle") out.radius = shape.radius * factor;
+  return out;
+}
+
+/* ---- Scaling a whole drawing by sx along X and sy along Y ------------------
+   One scale about the cell origin (0, 0). A uniform scale keeps every
+   shape's kind. A non-uniform one can't keep a circle, an arc, or a regular
+   polygon (each would become an ellipse or a squashed polygon that the shape
+   can't hold), so those become the polyline of the very segments Revit
+   already gets from them, stretched: the preview and Revit's lines stay the
+   same geometry instead of a circle that silently stays round. Dimensions
+   follow their references; one that named a point the polyline has no
+   vertex for (a circle's center, an arc's middle point) is dropped and
+   counted. Pure: returns new shapes and dims, never mutates its input. */
+var SCALE_SAME_TOL = 1.0e-9;
+var SCALES_AS_CURVE = {circle: true, arc: true, polygon: true};
+
+function isUniformScale(sx, sy) {
+  return Math.abs(sx - sy) <= SCALE_SAME_TOL * Math.max(Math.abs(sx), Math.abs(sy), 1);
+}
+
+/* A circle, arc, or polygon as the polyline of its compiled segments. */
+function curveAsPolyline(shape) {
+  var lines = shapeToLines(shape);
+  var out = copy(shape);
+  ["center", "radius", "radiusPt", "sides", "p1", "p2", "p3"].forEach(function (k) { delete out[k]; });
+  out.type = "polyline";
+  if (shape.type === "arc") {
+    out.closed = false;
+    out.points = lines.length ? [copy(lines[0].a)].concat(lines.map(function (l) { return copy(l.b); })) : [];
+  } else {
+    out.closed = true;
+    out.points = lines.map(function (l) { return copy(l.a); });
+  }
+  return out;
+}
+
+/* Where a point reference on a curve lands on its polyline: an index into
+   the polyline's points, or undefined when the polyline has no such vertex.
+   dimAnchors order: circle [center, +x, +y, -x, -y]; polygon [center,
+   vertices...]; arc [p1, p2, p3]. */
+function curveAnchorOnPolyline(shape, index) {
+  var n = shapeToLines(shape).length;
+  if (shape.type === "circle") {
+    if (index < 1 || index > 4 || n % 4) return undefined;
+    return (index - 1) * n / 4;
+  }
+  if (shape.type === "polygon") return index >= 1 && index <= n ? index - 1 : undefined;
+  if (shape.type === "arc") return index === 0 ? 0 : (index === 1 ? n : undefined);
+  return index;
+}
+
+function scaleShapeXY(shape, sx, sy) {
+  var source = (!isUniformScale(sx, sy) && SCALES_AS_CURVE[shape.type]) ? curveAsPolyline(shape) : shape;
+  var out = mapShapePoints(source, function (p) { return {x: p.x * sx, y: p.y * sy}; });
+  if (out.type === "circle") out.radius = shape.radius * Math.abs(sx);
+  return out;
+}
+
+/* {shapes, dims, converted (shapes that became polylines), droppedDims}. */
+function scaleDrawingXY(shapes, dims, sx, sy) {
+  var was = {};
+  var converted = 0;
+  var outShapes = (shapes || []).map(function (sh) {
+    var out = scaleShapeXY(sh, sx, sy);
+    if (out.type !== sh.type) { was[sh.id] = sh; converted += 1; }
+    return out;
+  });
+  var dropped = 0;
+  var outDims = [];
+  (dims || []).forEach(function (d) {
+    var keep = true;
+    var remap = function (ref) {
+      if (!ref) return ref;
+      var old = was[ref.shapeId];
+      if (!old) return copy(ref);
+      var r = copy(ref);
+      if (ref.kind === "point") {
+        r.index = curveAnchorOnPolyline(old, ref.index);
+        if (r.index === undefined) keep = false;
+      }
+      return r;
+    };
+    var nd = copy(d);
+    if (Array.isArray(d.refs)) nd.refs = d.refs.map(remap);
+    if (d.a && d.a.shapeId !== undefined) nd.a = remap(d.a);
+    if (d.b && d.b.shapeId !== undefined) nd.b = remap(d.b);
+    if (d.at) nd.at = {x: d.at.x * sx, y: d.at.y * sy};
+    if (keep) outDims.push(nd); else dropped += 1;
+  });
+  return {shapes: outShapes, dims: outDims, converted: converted, droppedDims: dropped};
+}
+
+/* What a scale did, in a sentence, or "" when it kept everything as is. */
+function scaleDrawingNote(res) {
+  var parts = [];
+  if (res.converted) {
+    parts.push(res.converted + (res.converted === 1 ? " curve became a polyline" : " curves became polylines") +
+      " to stretch unevenly");
+  }
+  if (res.droppedDims) {
+    parts.push(res.droppedDims + (res.droppedDims === 1 ? " dimension was" : " dimensions were") +
+      " removed (it measured a center or an arc's middle point)");
+  }
+  return parts.length ? parts.join("; ") + "." : "";
+}
+
+function isAxisAlignedLine(a, b) {
+  return Math.abs(b.x - a.x) <= 1.0e-9 || Math.abs(b.y - a.y) <= 1.0e-9;
+}
+
+/* Reflects a shape across the infinite line through a and b. Rectangles mirrored
+   across non-orthogonal axes become closed polylines so they keep exact corners. */
+function mirrorShapeAcrossLine(shape, a, b) {
+  var dx = b.x - a.x, dy = b.y - a.y;
+  var lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1.0e-12) return copy(shape);
+  var source = (shape.type === "rect" && !isAxisAlignedLine(a, b)) ? rectToPolyline(shape) : shape;
+  return mapShapePoints(source, function (p) {
+    var t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq;
+    var fx = a.x + t * dx, fy = a.y + t * dy;
+    return {x: 2 * fx - p.x, y: 2 * fy - p.y};
+  });
+}
+
+function circumcircle(p1, p2, p3) {
+  var d = 2 * (p1.x * (p2.y - p3.y) + p2.x * (p3.y - p1.y) + p3.x * (p1.y - p2.y));
+  if (Math.abs(d) < 1.0e-9) return null;
+  var s1 = p1.x * p1.x + p1.y * p1.y, s2 = p2.x * p2.x + p2.y * p2.y, s3 = p3.x * p3.x + p3.y * p3.y;
+  var ux = (s1 * (p2.y - p3.y) + s2 * (p3.y - p1.y) + s3 * (p1.y - p2.y)) / d;
+  var uy = (s1 * (p3.x - p2.x) + s2 * (p1.x - p3.x) + s3 * (p2.x - p1.x)) / d;
+  return {center: {x: ux, y: uy}, radius: Math.hypot(p1.x - ux, p1.y - uy)};
+}
+
+function radialResize(shape, center, fromRadius, toRadius) {
+  var ratio = toRadius / fromRadius;
+  return mapShapePoints(shape, function (p) {
+    return {x: center.x + (p.x - center.x) * ratio, y: center.y + (p.y - center.y) * ratio};
+  });
+}
+
+function leftNormal(a, b) {
+  var dx = b.x - a.x, dy = b.y - a.y;
+  var len = Math.hypot(dx, dy);
+  return {x: -dy / len, y: dx / len};
+}
+
+function dedupePoints(points) {
+  var out = [];
+  points.forEach(function (p) {
+    var last = out[out.length - 1];
+    if (!last || Math.hypot(p.x - last.x, p.y - last.y) > 1.0e-9) out.push({x: p.x, y: p.y});
+  });
+  return out;
+}
+
+/* Offsets a chain by `side * distance` along each segment's left normal and
+   rejoins consecutive segments at their mitered (extended) intersection. */
+function offsetChain(points, closed, signedDistance) {
+  var n = points.length;
+  var segs = [];
+  var count = closed ? n : n - 1;
+  for (var i = 0; i < count; i++) {
+    var a = points[i], b = points[(i + 1) % n];
+    var nrm = leftNormal(a, b);
+    segs.push({
+      a: {x: a.x + nrm.x * signedDistance, y: a.y + nrm.y * signedDistance},
+      b: {x: b.x + nrm.x * signedDistance, y: b.y + nrm.y * signedDistance}
+    });
+  }
+  var join = function (s1, s2) {
+    var hit = lineLineIntersection(s1, s2);
+    return hit ? {x: hit.x, y: hit.y} : {x: s1.b.x, y: s1.b.y};
+  };
+  var out = [];
+  if (closed) {
+    for (var k = 0; k < segs.length; k++) {
+      out.push(join(segs[(k + segs.length - 1) % segs.length], segs[k]));
+    }
+  } else {
+    out.push(segs[0].a);
+    for (var m = 1; m < segs.length; m++) out.push(join(segs[m - 1], segs[m]));
+    out.push(segs[segs.length - 1].b);
+  }
+  return out;
+}
+
+function signedArea(points) {
+  var area = 0;
+  for (var i = 0; i < points.length; i++) {
+    var p = points[i], q = points[(i + 1) % points.length];
+    area += p.x * q.y - q.x * p.y;
+  }
+  return area / 2;
+}
+
+var OFFSET_COLLAPSE = "That offset would collapse the shape.";
+
+/* Returns {shape} for a new shape on the side of `toward`, or {error}. */
+function offsetShape(shape, distance, toward) {
+  var d = Math.abs(distance);
+  if (!(d > 0)) return {error: "Enter an offset distance greater than zero."};
+  var result = null;
+
+  if (shape.type === "line") {
+    var nrm = leftNormal(shape.a, shape.b);
+    var side = ((toward.x - shape.a.x) * nrm.x + (toward.y - shape.a.y) * nrm.y) >= 0 ? 1 : -1;
+    result = translateShape(shape, nrm.x * d * side, nrm.y * d * side);
+  } else if (shape.type === "rect") {
+    var inward = isPointInShape(toward, shape) ? -1 : 1;
+    var x0 = Math.min(shape.a.x, shape.b.x) - inward * d, x1 = Math.max(shape.a.x, shape.b.x) + inward * d;
+    var y0 = Math.min(shape.a.y, shape.b.y) - inward * d, y1 = Math.max(shape.a.y, shape.b.y) + inward * d;
+    if (x1 - x0 <= 1.0e-9 || y1 - y0 <= 1.0e-9) return {error: OFFSET_COLLAPSE};
+    result = {type: "rect", a: {x: x0, y: y0}, b: {x: x1, y: y1}};
+  } else if (shape.type === "circle") {
+    var r = Math.hypot(toward.x - shape.center.x, toward.y - shape.center.y) < shape.radius
+      ? shape.radius - d : shape.radius + d;
+    if (r <= 1.0e-9) return {error: OFFSET_COLLAPSE};
+    result = {type: "circle", center: copy(shape.center), radius: r};
+  } else if (shape.type === "arc") {
+    var circle = circumcircle(shape.p1, shape.p2, shape.p3);
+    if (!circle) return {error: "That arc is straight; draw it as a line to offset it."};
+    var inside = Math.hypot(toward.x - circle.center.x, toward.y - circle.center.y) < circle.radius;
+    var arcRadius = inside ? circle.radius - d : circle.radius + d;
+    if (arcRadius <= 1.0e-9) return {error: OFFSET_COLLAPSE};
+    result = radialResize(shape, circle.center, circle.radius, arcRadius);
+  } else if (shape.type === "polygon") {
+    var sides = Math.max(3, shape.sides || 6);
+    var radius = Math.hypot(shape.radiusPt.x - shape.center.x, shape.radiusPt.y - shape.center.y);
+    var grow = d / Math.cos(Math.PI / sides);
+    var newRadius = isPointInShape(toward, shape) ? radius - grow : radius + grow;
+    if (newRadius <= 1.0e-9) return {error: OFFSET_COLLAPSE};
+    result = radialResize(shape, shape.center, radius, newRadius);
+  } else if (shape.type === "polyline") {
+    var pts = dedupePoints(shape.points || []);
+    var closed = !!shape.closed && pts.length > 2;
+    if (closed && Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) <= 1.0e-9) pts.pop();
+    if (pts.length < 2) return {error: OFFSET_COLLAPSE};
+    var signed;
+    if (closed) {
+      var ccw = signedArea(pts) > 0;
+      var wantInside = isPointInPolygon(toward, pts);
+      // For a counterclockwise loop the left normal points inside.
+      signed = (wantInside === ccw) ? d : -d;
+    } else {
+      var best = null;
+      for (var i = 0; i < pts.length - 1; i++) {
+        var seg = {a: pts[i], b: pts[i + 1]};
+        var cp = closestPointOnSegment(toward, seg);
+        var dist = Math.hypot(toward.x - cp.x, toward.y - cp.y);
+        if (!best || dist < best.dist) best = {dist: dist, seg: seg};
+      }
+      var segNormal = leftNormal(best.seg.a, best.seg.b);
+      signed = ((toward.x - best.seg.a.x) * segNormal.x + (toward.y - best.seg.a.y) * segNormal.y) >= 0 ? d : -d;
+    }
+    var newPoints = offsetChain(pts, closed, signed);
+    if (closed && Math.abs(signedArea(newPoints)) <= 1.0e-9) return {error: OFFSET_COLLAPSE};
+    if (closed && (signedArea(newPoints) > 0) !== (signedArea(pts) > 0)) return {error: OFFSET_COLLAPSE};
+    result = {type: "polyline", closed: closed, points: newPoints};
+  } else if (shape.type === "spline") {
+    return {error: "Offset doesn't support splines yet."};
+  } else {
+    return {error: "That shape can't be offset."};
+  }
+  result.id = nextId();
+  return {shape: result};
+}
+
+function selectionBounds(ids) {
+  var wanted = {};
+  (ids || []).forEach(function (id) { wanted[id] = true; });
+  var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  S.shapes.forEach(function (s) {
+    if (!wanted[s.id]) return;
+    var b = getShapeBounds(s);
+    minX = Math.min(minX, b.minX); maxX = Math.max(maxX, b.maxX);
+    minY = Math.min(minY, b.minY); maxY = Math.max(maxY, b.maxY);
+  });
+  if (!isFinite(minX)) return null;
+  return {minX: minX, maxX: maxX, minY: minY, maxY: maxY,
+          cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, w: maxX - minX, h: maxY - minY};
+}
+
+/* The points a CAD user expects to grab a shape by. Curves contribute their
+   ends, center, and quadrants, never the chords of their tessellation. */
+function shapeSnapPoints(shape) {
+  var pts = [];
+  var add = function (p, kind) { pts.push({x: p.x, y: p.y, kind: kind}); };
+  if (shape.type === "line") {
+    add(shape.a, "endpoint"); add(shape.b, "endpoint");
+    add({x: (shape.a.x + shape.b.x) / 2, y: (shape.a.y + shape.b.y) / 2}, "midpoint");
+  } else if (shape.type === "rect" || shape.type === "polygon" ||
+             (shape.type === "polyline")) {
+    shapeToLines(shape).forEach(function (l) {
+      add(l.a, "endpoint");
+      add({x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2}, "midpoint");
+    });
+    if (shape.type === "polyline" && !shape.closed && shape.points.length) {
+      add(shape.points[shape.points.length - 1], "endpoint");
+    }
+    if (shape.type === "polygon") add(shape.center, "center");
+  } else if (shape.type === "circle") {
+    add(shape.center, "center");
+    [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (q) {
+      add({x: shape.center.x + q[0] * shape.radius, y: shape.center.y + q[1] * shape.radius}, "quadrant");
+    });
+  } else if (shape.type === "arc") {
+    add(shape.p1, "endpoint"); add(shape.p2, "endpoint");
+    var circle = circumcircle(shape.p1, shape.p2, shape.p3);
+    if (circle) add(circle.center, "center");
+  } else if (shape.type === "spline") {
+    (shape.points || []).forEach(function (p) { add(p, "endpoint"); });
+  }
+  return pts;
+}
+
+window.translateShape = translateShape;
+window.rotateShape = rotateShape;
+window.scaleShape = scaleShape;
+window.scaleShapeXY = scaleShapeXY;
+window.scaleDrawingXY = scaleDrawingXY;
+window.mirrorShapeAcrossLine = mirrorShapeAcrossLine;
+window.offsetShape = offsetShape;
+window.selectionBounds = selectionBounds;
+window.shapeSnapPoints = shapeSnapPoints;

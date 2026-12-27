@@ -1,0 +1,282 @@
+"use strict";
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - preview.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+
+/* The inspector's lower panel, and why it changes with the pattern target.
+
+   FillPatternTarget.Model is "an actual element appearance on a building":
+   the pattern lives in model space, so a 12in module is 12in of building and
+   its density ON PAPER changes with view scale. Scale swatches answer the
+   real question there -- does this survive at 1/4in?
+
+   FillPatternTarget.Drafting is "a material in symbolic form": the pattern is
+   defined in paper units and prints identically at every view scale. Swatches
+   would show three copies of the same image. The useful question inverts --
+   what real-world size does this paper module imply at each scale?
+
+   Both read from analyze().effectiveLines, the clipped geometry Revit draws
+   after Python applies the same contract. payload() stays unclipped. */
+
+PR.SCALES = [
+  {label: '1/4"', perFoot: 0.25},
+  {label: '1/2"', perFoot: 0.5},
+  {label: '1"', perFoot: 1}
+];
+
+var SWATCH_W = 240;
+var SWATCH_H = 88;
+var MAX_PREVIEW_LINES = 6000;
+var PX_PER_PAPER_INCH = 96;
+
+/* A 0.18mm pen is the thinnest weight that survives a laser printer and a
+   photocopy, and it is what most office line styles land near. Coverage is
+   estimated against it. */
+var NOMINAL_PEN_IN = 0.18 / 25.4;
+/* Below roughly 1/64in on paper adjacent lines merge into a tone on output. */
+var MERGE_FLOOR_IN = 1 / 64;
+/* Past this the hatch reads as a solid fill rather than as linework. */
+var MUD_COVERAGE = 0.45;
+
+var previewTimer = null;
+
+PR.scheduleScalePreview = function () {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(function () {
+    previewTimer = null;
+    PR.renderScalePreview();
+  }, 120);
+};
+
+function toInchFactor() { return S.unit === "mm" ? 1 / 25.4 : 1; }
+
+/* Total drawn length and the tightest gap between parallel lines, both in
+   pattern inches. Spacing is what predicts merging; length predicts tone. */
+function patternMetrics(lines, factor) {
+  var totalLength = 0;
+  var normals = [];
+  lines.forEach(function (l) {
+    var dx = (l.b.x - l.a.x) * factor;
+    var dy = (l.b.y - l.a.y) * factor;
+    var len = Math.hypot(dx, dy);
+    if (len <= 1.0e-9) return;
+    totalLength += len;
+    // Unit normal, sign-normalized so opposite directions collapse together.
+    var nx = -dy / len;
+    var ny = dx / len;
+    if (nx < 0 || (Math.abs(nx) < 1.0e-9 && ny < 0)) { nx = -nx; ny = -ny; }
+    normals.push({
+      nx: nx, ny: ny,
+      c: nx * l.a.x * factor + ny * l.a.y * factor,
+      shapeId: l.shapeId
+    });
+  });
+
+  var minSpacing = Infinity;
+  var cap = Math.min(normals.length, 260);
+  for (var i = 0; i < cap; i++) {
+    for (var k = i + 1; k < cap; k++) {
+      var a = normals[i];
+      var b = normals[k];
+      // Segments of one tessellated curve are near-parallel and almost
+      // touching by construction. They are one curve, not two lines about to
+      // merge, so they must not set the spacing floor.
+      if (a.shapeId && a.shapeId === b.shapeId) continue;
+      // Parallel within about half a degree.
+      if (Math.abs(a.nx * b.ny - a.ny * b.nx) > 0.009) continue;
+      var gap = Math.abs(a.c - b.c);
+      if (gap > 1.0e-6 && gap < minSpacing) minSpacing = gap;
+    }
+  }
+  return {totalLength: totalLength, minSpacing: minSpacing};
+}
+
+/* Below 10 per cent an integer rounds most hairline patterns to "0% ink",
+   which reads as a bug rather than as a fact. */
+function coveragePct(coverage) {
+  var pct = coverage * 100;
+  if (pct >= 10) return Math.round(pct) + "% ink";
+  if (pct >= 0.1) return pct.toFixed(1) + "% ink";
+  return "under 0.1% ink";
+}
+
+function el(tag, cls, text, parent) {
+  var node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined && text !== null) node.textContent = text;
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+/* One tiled swatch. paperPerPatternUnit converts a pattern coordinate into
+   paper inches; the caller sets it from the target and scale. */
+function drawSwatch(parent, lines, cellW, cellH, factor, paperPerPatternInch, label) {
+  var wrap = el("div", "pr-scale__item", null, parent);
+  var head = el("div", "pr-scale__label", label, wrap);
+  var node = svg("svg", {
+    viewBox: "0 0 " + SWATCH_W + " " + SWATCH_H,
+    width: SWATCH_W, height: SWATCH_H,
+    // A short window crops the tiled texture rather than shrinking it, so
+    // the swatch keeps its paper scale at every inspector height.
+    preserveAspectRatio: "xMidYMid slice",
+    class: "pr-scale__svg",
+    "aria-label": "Pattern preview, " + label
+  }, wrap);
+
+  if (!lines.length || cellW <= 0 || cellH <= 0) return {head: head, drawn: false};
+
+  var pxPer = paperPerPatternInch * PX_PER_PAPER_INCH;
+  var stepX = cellW * pxPer;
+  var stepY = cellH * pxPer;
+  if (stepX <= 0.4 || stepY <= 0.4) {
+    head.textContent = label + " — too small to see at this scale";
+    return {head: head, drawn: false};
+  }
+  // Only complain when a repeat is meaningfully unviewable. A tile a few
+  // pixels past the frame still reads fine, and warning about it is noise.
+  var oversize = stepX > SWATCH_W * 1.25 || stepY > SWATCH_H * 1.25;
+  var columns = Math.ceil(SWATCH_W / stepX) + 1;
+  var rows = Math.ceil(SWATCH_H / stepY) + 1;
+  if (columns * rows * lines.length > MAX_PREVIEW_LINES) {
+    head.textContent = label + " — too many lines to preview here";
+    return {head: head, drawn: false};
+  }
+  for (var c = 0; c < columns; c++) {
+    for (var r = 0; r < rows; r++) {
+      lines.forEach(function (line) {
+        // Pattern space has Y up; SVG has Y down. worldToScreen flips for the
+        // canvas, so the swatch must flip too or it renders mirrored against
+        // the drawing it claims to preview.
+        svg("line", {
+          x1: line.a.x * factor * pxPer + c * stepX,
+          y1: (cellH - line.a.y * factor) * pxPer + r * stepY,
+          x2: line.b.x * factor * pxPer + c * stepX,
+          y2: (cellH - line.b.y * factor) * pxPer + r * stepY,
+          "data-px1": line.a.x, "data-py1": line.a.y,
+          "data-px2": line.b.x, "data-py2": line.b.y,
+          class: "pr-scale__line"
+        }, node);
+      });
+    }
+  }
+  return {head: head, drawn: true, oversize: oversize};
+}
+
+/* Format a decimal foot value as feet and inches. */
+function feetInches(inches) {
+  var sign = inches < 0 ? "-" : "";
+  var total = Math.abs(inches);
+  var ft = Math.floor(total / 12);
+  var inch = total - ft * 12;
+  if (ft === 0) return sign + inchText(inch);
+  return sign + ft + "'-" + inchText(inch);
+}
+
+/* The panel measures in inches inside; it speaks the working unit. fmt()
+   rounds by the working unit, so an inch value shown with it in millimeters
+   lost two decimals. */
+function inchText(inches) {
+  return inches > 0 && inches < 0.001 ? 'under 0.001"' : Number(inches.toFixed(3)) + '"';
+}
+
+function paperText(inches) {
+  if (S.unit !== "mm") return inchText(inches);
+  var mm = inches * 25.4;
+  return mm > 0 && mm < 0.1 ? "under 0.1 mm" : Number(mm.toFixed(1)) + " mm";
+}
+
+function realText(inches) {
+  if (S.unit !== "mm") return feetInches(inches);
+  var mm = inches * 25.4;
+  return mm >= 1000 ? Number((mm / 1000).toFixed(2)) + " m" : Math.round(mm) + " mm";
+}
+
+PR.renderScalePreview = function () {
+  clearTimeout(previewTimer);
+  previewTimer = null;
+  var host = $("scale-preview");
+  if (!host) return;
+  clear(host);
+
+  var titleNode = $("scale-panel-title");
+  var lines = (S.analysis && (S.analysis.patternLines || S.analysis.effectiveLines)) || [];
+  var patternCell = (S.analysis && S.analysis.patternCell) || {width: S.cell.width, height: S.cell.height};
+  var factor = toInchFactor();
+  var cellW = patternCell.width * factor;
+  var cellH = patternCell.height * factor;
+  var target = currentTarget();
+  var metrics = patternMetrics(lines, factor);
+  var cellArea = cellW * cellH;
+
+  if (titleNode) {
+    titleNode.textContent = target === "drafting" ? "On paper" : "At scale";
+  }
+
+  if (!lines.length) {
+    el("div", "pr-scale__note", "No geometry yet.", host);
+    return;
+  }
+
+  if (target === "model") {
+    // Paper density genuinely varies with view scale, so show all three.
+    PR.SCALES.forEach(function (scale) {
+      var paperPerPatternInch = scale.perFoot / 12;
+      var out = drawSwatch(host, lines, cellW, cellH, factor, paperPerPatternInch, scale.label);
+      var paperRepeat = cellW * paperPerPatternInch;
+      var paperSpacing = isFinite(metrics.minSpacing)
+        ? metrics.minSpacing * paperPerPatternInch : Infinity;
+      // Length shrinks with scale, area shrinks with scale squared, so
+      // coverage rises as the view scale drops. This is "turns to mud at
+      // quarter inch", as a number.
+      var coverage = cellArea > 0
+        ? (metrics.totalLength * paperPerPatternInch * NOMINAL_PEN_IN) /
+          (cellArea * paperPerPatternInch * paperPerPatternInch)
+        : 0;
+      var bits = [paperText(paperRepeat) + " repeat"];
+      bits.push(coveragePct(coverage));
+      var note = el("div", "pr-scale__note", bits.join("  ·  "), host.lastChild);
+      if (paperSpacing < MERGE_FLOOR_IN) {
+        el("div", "pr-scale__warn", "Lines merge at this scale (" +
+           paperText(paperSpacing) + " apart on paper)", host.lastChild);
+      } else if (coverage > MUD_COVERAGE) {
+        el("div", "pr-scale__warn", "Reads as a solid tone at this scale", host.lastChild);
+      }
+      if (out && out.oversize) {
+        el("div", "pr-scale__warn", "One repeat is larger than this preview.", host.lastChild);
+      }
+      if (note) note.setAttribute("data-scale", scale.label);
+    });
+  } else {
+    // A drafting pattern is defined in paper units and prints identically at
+    // every view scale. One true-size swatch, then the inverse question.
+    var out = drawSwatch(host, lines, cellW, cellH, factor, 1, "Actual size on paper");
+    var coverage = cellArea > 0
+      ? (metrics.totalLength * NOMINAL_PEN_IN) / cellArea : 0;
+    var bits = [paperText(cellW) + " repeat on paper", coveragePct(coverage)];
+    el("div", "pr-scale__note", bits.join("  ·  "), host.lastChild);
+    if (out && out.oversize) {
+      el("div", "pr-scale__warn",
+         "The repeat is larger than this preview. A drafting pattern is measured on the sheet, so a " +
+         paperText(cellW) + " cell is " + paperText(cellW) + " of paper.", host.lastChild);
+    }
+    if (isFinite(metrics.minSpacing) && metrics.minSpacing < MERGE_FLOOR_IN) {
+      el("div", "pr-scale__warn", "Lines merge on output (" +
+         paperText(metrics.minSpacing) + " apart)", host.lastChild);
+    } else if (coverage > MUD_COVERAGE) {
+      el("div", "pr-scale__warn", "Reads as a solid tone", host.lastChild);
+    }
+
+    var readsAs = el("div", "pr-scale__item", null, host);
+    el("div", "pr-scale__label", "Reads as", readsAs);
+    var list = el("dl", "pr-reads", null, readsAs);
+    PR.SCALES.forEach(function (scale) {
+      el("dt", null, scale.label + " = 1'-0\"", list);
+      // One paper inch covers 12/perFoot inches of building.
+      el("dd", null, realText(cellW * 12 / scale.perFoot), list);
+    });
+    el("div", "pr-scale__note",
+       "A drafting pattern is fixed to the sheet, so it prints the same at every scale. What changes is the real-world size it implies.",
+       readsAs);
+  }
+};
