@@ -75,6 +75,9 @@ class El {
   addEventListener(name, fn, capture) { this.on.push({name, fn, capture: !!capture}); }
   removeEventListener(name, fn, capture) { this.on = this.on.filter(l => !(l.name === name && l.fn === fn && l.capture === !!capture)); }
   getBoundingClientRect() { return this.rect; }
+  // Drawn unless it, or something around it, is hidden.
+  getClientRects() { for (let n = this; n; n = n.parentNode) if (n.hidden) return []; return [this.rect]; }
+  get isConnected() { return document.contains(this); }
   scrollIntoView(options) { this.scrolled = options; }
   select() { this.selected = true; }
   focus(options) { this.focusOptions = options; moveFocus(this); }
@@ -86,6 +89,7 @@ function dispatch(target, type, props, bubbles = true) {
     stopImmediatePropagation() { this.stopped = this.halted = true; }}, props);
   const up = [];
   for (let n = target.parentNode; n; n = n.parentNode) up.push(n);
+  up.push(window);
   const run = (node, capture) => {
     if (event.stopped) return;
     for (const l of node.on.filter(l => l.name === type && (capture === null || l.capture === capture))) {
@@ -104,7 +108,10 @@ document.activeElement = document.body;
 document.readyState = "complete";
 document.createElement = tag => new El(tag);
 document.getElementById = id => document.querySelectorAll("[id]").find(el => el.id === id) || null;
-const window = {innerWidth: 1000, innerHeight: 700, addEventListener() {}, document}, navigator = {};
+const window = {innerWidth: 1000, innerHeight: 700, document, on: [],
+  addEventListener(name, fn, capture) { this.on.push({name, fn, capture: !!capture}); },
+  removeEventListener(name, fn, capture) { this.on = this.on.filter(l => !(l.name === name && l.fn === fn && l.capture === !!capture)); }},
+  navigator = {};
 function moveFocus(to) {
   const from = document.activeElement;
   if (from === to) return;
@@ -435,13 +442,250 @@ assert.equal(css["--w"], "276px");
 ''')
 
 
+# A page behind a dialog: a header, the body with the button that opens one, and a closed dialog's stops.
+DIALOG = r'''
+const header = add(make("header", "", {}, make("button", "", {}, "Search")));
+const opener = make("button", "", {}, "Settings");
+const main = add(make("main", "", {}, opener));
+const spare = add(make("button", "", {}, "Spare"));
+const radio = () => make("input", "", {type: "radio", name: "units"});
+const inches = radio(), mm = radio(); mm.checked = true;
+const field = make("input"), cancel = make("button", "", {}, "Cancel"), apply = make("button", "", {}, "Apply");
+const roving = make("button", "", {}, "row"); roving.tabIndex = -1;
+const off = make("button", "", {}, "off"); off.disabled = true;
+const gone = make("button", "", {}, "gone"); gone.hidden = true;
+const modal = add(make("div", "modal", {}, field, inches, mm, roving, off, gone, cancel, apply));
+const inert = () => [header, main, spare, modal].filter(el => el.hasAttribute("inert"));
+const at = () => document.activeElement;
+function hostEscape() {
+  const event = {type: "bimxbert:escape", defaultPrevented: false, halted: false,
+    preventDefault() { this.defaultPrevented = true; }, stopImmediatePropagation() { this.halted = true; }};
+  for (const l of window.on.filter(l => l.name === event.type)) { l.fn(event); if (event.halted) break; }
+  return event;
+}
+'''
+
+
+class DialogTests(NodeCase):
+    def test_a_dialog_takes_the_keyboard_and_gives_it_back(self):
+        self.run_node(kit() + DIALOG + r'''
+tabTo(opener);
+assert.equal(ui.dialogOpen(), null);
+const dialog = ui.openDialog(modal);
+assert.equal(ui.dialogOpen(), modal);
+assert.deepEqual(inert(), [header, main, spare]);
+assert.equal(at(), field);                                                  // the first stop
+// Tab goes round inside; what is disabled, hidden or roving is no stop.
+tabTo(apply); assert.ok(press("Tab").defaultPrevented); assert.equal(at(), field);
+assert.ok(press("Tab", {shiftKey: true}).defaultPrevented); assert.equal(at(), apply);
+tabTo(mm); assert.ok(!press("Tab").defaultPrevented);                       // the browser moves inside
+moveFocus(document.body); press("Tab"); assert.equal(at(), field);
+dialog.close();
+assert.equal(ui.dialogOpen(), null); assert.deepEqual(inert(), []); assert.equal(at(), opener);
+assert.equal(dialog.close(), false);
+''')
+
+    def test_a_radio_group_is_one_stop(self):
+        self.run_node(kit() + DIALOG + r'''
+modal.removeChild(field);
+ui.openDialog(modal);
+assert.equal(at(), mm);                                                     // the checked one, not the first
+tabTo(apply); press("Tab"); assert.equal(at(), mm);
+''')
+
+    def test_focus_falls_back_when_the_opener_has_gone(self):
+        self.run_node(kit() + DIALOG + r'''
+tabTo(opener);
+const dialog = ui.openDialog(modal, {focus: cancel, fallback: spare});
+assert.equal(at(), cancel);
+opener.hidden = true;
+dialog.close();
+assert.equal(at(), spare);
+''')
+
+    def test_what_was_inert_already_stays_inert(self):
+        self.run_node(kit() + DIALOG + r'''
+spare.setAttribute("inert", "");
+ui.openDialog(modal).close();
+assert.deepEqual(inert(), [spare]);
+''')
+
+    def test_dialogs_stack_and_the_top_one_owns_the_page(self):
+        self.run_node(kit() + DIALOG + r'''
+const second = add(make("div", "modal", {}, make("button", "", {}, "Ok")));
+tabTo(opener);
+const under = ui.openDialog(modal);
+tabTo(cancel);
+const over = ui.openDialog(second);
+assert.equal(ui.dialogOpen(), second); assert.ok(modal.hasAttribute("inert")); assert.ok(!second.hasAttribute("inert"));
+over.close();
+assert.equal(ui.dialogOpen(), modal); assert.ok(!modal.hasAttribute("inert")); assert.equal(at(), cancel);
+under.close(); assert.equal(at(), opener); assert.deepEqual(inert(), []);
+''')
+
+    def test_a_kept_part_of_the_page_stays_reachable(self):
+        self.run_node(kit() + DIALOG + r'''
+const search = header.children[0];
+ui.openDialog(modal, {keep: [header]});
+assert.deepEqual(inert(), [main, spare]);
+tabTo(apply); press("Tab"); assert.equal(at(), search);                     // round through the header
+press("Tab", {shiftKey: true}); assert.equal(at(), apply);
+''')
+
+    def test_escape_is_the_dialogs_from_the_key_and_from_the_host(self):
+        self.run_node(kit() + DIALOG + r'''
+let asked = 0;
+ui.openDialog(modal, {onEscape: () => asked++});
+const key = press("Escape");
+assert.ok(key.defaultPrevented); assert.equal(asked, 1); assert.deepEqual(pageKeys, []);
+const host = hostEscape();
+assert.ok(host.defaultPrevented && host.halted); assert.equal(asked, 2);
+''')
+
+    def test_escape_passes_through_a_dialog_that_leaves_it_to_the_page(self):
+        self.run_node(kit() + DIALOG + r'''
+ui.openDialog(modal);
+assert.ok(!press("Escape").defaultPrevented); assert.deepEqual(pageKeys, ["Escape"]);
+assert.ok(!hostEscape().defaultPrevented);
+''')
+
+    def test_escape_closes_an_open_menu_in_a_dialog_first(self):
+        self.run_node(kit() + DIALOG + r'''
+const button = modal.appendChild(make("button", "ws-tool", {}, "Mirror"));
+const menu = add(make("div", "ws-menu", {}, make("button", "ws-menu__item", {role: "menuitem"}, "Pick")));
+const handle = ui.wireMenuButton(button, menu);
+let asked = 0;
+ui.openDialog(modal, {onEscape: () => asked++});
+handle.open();
+assert.ok(!menu.hasAttribute("inert"), "a menu opened from the dialog can be used");
+press("Escape"); assert.ok(!handle.isOpen()); assert.equal(asked, 0);
+press("Escape"); assert.equal(asked, 1);
+''')
+
+    def test_the_search_hotkey_waits_for_the_dialog(self):
+        self.run_node(kit() + DIALOG + r'''
+const input = make("input", "ws-search__input", {type: "search"});
+header.appendChild(make("div", "ws-search", {}, input));
+ui.wireCommandSearch(input, []);
+const dialog = ui.openDialog(modal);
+press("k", {ctrlKey: true}); assert.notEqual(at(), input);
+dialog.close();
+press("k", {ctrlKey: true}); assert.equal(at(), input);
+''')
+
+
+ASK = DIALOG + r'''
+const answers = [];
+const ask = extra => ui.ask(Object.assign({title: "Replace the drawing?", body: "This clears 2 shapes.",
+  confirm: "Replace drawing", cancel: "Keep drawing"}, extra)).then(yes => answers.push(yes));
+const shade = () => document.querySelector(".ws-dialog-shade");
+const button = text => shade().querySelectorAll("button").find(b => b.textContent === text);
+const settled = () => new Promise(resolve => setImmediate(resolve));
+'''
+
+
+class AskTests(NodeCase):
+    def test_it_is_a_labeled_dialog_with_focus_on_cancel(self):
+        self.run_node(kit() + ASK + r'''
+tabTo(opener);
+ask();
+const box = shade().querySelector(".ws-dialog");
+assert.equal(box.getAttribute("role"), "alertdialog"); assert.equal(box.getAttribute("aria-modal"), "true");
+const named = id => document.getElementById(box.getAttribute(id)).textContent;
+assert.equal(named("aria-labelledby"), "Replace the drawing?");
+assert.equal(named("aria-describedby"), "This clears 2 shapes.");
+assert.equal(at(), button("Keep drawing"));
+assert.equal(button("Keep drawing").className, "btn btn--secondary");
+assert.equal(button("Replace drawing").className, "btn btn--primary");
+assert.deepEqual(inert(), [header, main, spare, modal]);
+''')
+
+    def test_enter_on_arrival_cancels_and_confirm_needs_a_press(self):
+        self.run_node(kit() + ASK + r'''
+(async () => {
+  tabTo(opener);
+  ask(); press("Enter"); await settled();
+  assert.deepEqual(answers, [false]); assert.equal(shade(), null); assert.equal(at(), opener); assert.deepEqual(inert(), []);
+  ask(); tabTo(button("Replace drawing"));
+  assert.ok(press("Enter", {repeat: true}).defaultPrevented, "a held Enter presses nothing");
+  await settled(); assert.deepEqual(answers, [false]);
+  press("Enter"); await settled();
+  assert.deepEqual(answers, [false, true]); assert.equal(shade(), null); assert.equal(at(), opener);
+})();
+''')
+
+    def test_escape_and_the_hosts_escape_say_no(self):
+        self.run_node(kit() + ASK + r'''
+(async () => {
+  ask(); press("Escape"); await settled();
+  ask(); assert.ok(hostEscape().defaultPrevented); await settled();
+  assert.deepEqual(answers, [false, false]); assert.equal(shade(), null); assert.equal(ui.dialogOpen(), null);
+})();
+''')
+
+    def test_the_words_are_text_and_never_markup(self):
+        self.run_node(kit() + ASK + r'''
+ask({title: "<b>x</b>", body: "<img src=x>"});
+assert.equal(shade().querySelectorAll("img, b").length, 0);
+assert.equal(shade().querySelector(".ws-dialog__title").textContent, "<b>x</b>");
+''')
+
+
+class ToolbarTests(NodeCase):
+    BAR = r'''
+const tool = (label, attrs) => make("button", "ws-cmd", attrs, label);
+const select = tool("Select", {"aria-pressed": "false"}), line = tool("Line", {"aria-pressed": "true"}),
+  split = tool("Split"), arc = tool("Arc", {"aria-disabled": "true"});
+split.hidden = true;
+const group = add(make("div", "", {role: "group"}, select, line, split, arc));
+const bar = ui.wireToolbar(group);
+const stops = () => [select, line, split, arc].filter(b => b.tabIndex === 0);
+'''
+
+    def test_a_group_is_one_tab_stop_with_arrows_inside(self):
+        self.run_node(kit() + self.BAR + r'''
+assert.equal(group.getAttribute("role"), "toolbar");
+assert.deepEqual(stops(), [line]);                                          // the pressed one
+tabTo(line);
+assert.ok(press("ArrowRight").defaultPrevented); assert.equal(document.activeElement, arc);
+assert.deepEqual(stops(), [arc]);                                           // where it was left
+press("ArrowRight"); assert.equal(document.activeElement, select);           // and round
+press("ArrowLeft"); assert.equal(document.activeElement, arc);
+press("Home"); assert.equal(document.activeElement, select);
+press("End"); assert.equal(document.activeElement, arc);
+assert.deepEqual(pageKeys, []);                                             // the page never nudges the drawing
+press("v"); press("ArrowDown"); press("ArrowRight", {ctrlKey: true});
+assert.deepEqual(pageKeys, ["v", "ArrowDown", "ArrowRight"]);
+''')
+
+    def test_the_stop_moves_off_a_button_that_is_no_longer_shown(self):
+        self.run_node(kit() + self.BAR + r'''
+tabTo(split); line.hidden = true; select.setAttribute("aria-pressed", "false");
+bar.refresh();
+assert.deepEqual(stops(), [select]);
+''')
+
+
+class HoverableCardTests(NodeCase):
+    def test_the_pointer_can_move_onto_the_card(self):
+        self.run_node(kit() + CARDS + r'''
+over(save); tick(300);
+out(save, card()); assert.ok(open(), "on its way to the card");
+dispatch(card(), "pointerout", {relatedTarget: card().children[0]}); assert.ok(open(), "inside the card");
+dispatch(card(), "pointerout", {relatedTarget: save}); assert.ok(open(), "back on its command");
+dispatch(card(), "pointerout", {relatedTarget: null}); assert.ok(!open());
+over(save); tick(300);
+assert.ok(dispatch(card(), "mousedown").defaultPrevented, "a press on the card leaves focus where it is");
+''')
+
+
 class KitSurfaceTests(unittest.TestCase):
     def test_every_class_the_script_gives_is_styled(self):
         for name in PROFILES:
             with self.subTest(profile=name):
                 files = assets(name)
                 css = files["tool.css"] + files["workspace.css"]
-                given = set(re.findall(r"\bws-(?:menu|card|search|reveal|cmd)[\w-]*", files["tool-ui.js"]))
+                given = set(re.findall(r"\bws-(?:menu|card|search|reveal|cmd|dialog)[\w-]*", files["tool-ui.js"]))
                 # ws-cmd is the tool's own command button; the kit only refuses its click.
                 given -= {"ws-cmd"}
                 self.assertGreater(len(given), 12)
