@@ -637,7 +637,7 @@ class WordTests(PageCase):
 const p = await drawn();
 p.run(`S.selectedIds = ["a"]; PR.syncCommandEnablement(); render();`);
 const said = () => p.$("pr-status").childNodes.map(n => n.textContent).join(" | ");
-assert.match(said(), /1 shape /);
+assert.match(said(), /1\sshape\s/);
 assert.equal(p.$("modify-label").textContent, "Modify · 1 line");
 const prompt = p.$("pr-status").childNodes[1];
 assert.equal(prompt.getAttribute("role"), "status", "only what is asked for next is announced");
