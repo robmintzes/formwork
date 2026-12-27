@@ -54,6 +54,12 @@ class Transaction:
     def HasEnded(self):
         return self.ended
 
+    def GetFailureHandlingOptions(self):
+        return types.SimpleNamespace(SetForcedModalHandling=lambda modal: self.doc.modal.append(modal))
+
+    def SetFailureHandlingOptions(self, options):
+        pass
+
 
 class TransactionGroup(Transaction):
     kind = "group"
@@ -75,7 +81,7 @@ def element(id_, **values):
 
 
 def document(**statuses):
-    return types.SimpleNamespace(events=[], statuses=statuses)
+    return types.SimpleNamespace(events=[], modal=[], statuses=statuses, IsFamilyDocument=False)
 
 
 @contextlib.contextmanager
@@ -181,9 +187,19 @@ class CheckTests(unittest.TestCase):
                     ({"lines": [{"a": {"x": 1}}]}, "Line 1 is malformed."), ({"lines": [None]}, "Line 1 is malformed."),
                     ({"lines": [{"a": {"x": 1, "y": 1}, "b": {"x": 1, "y": 1}}]}, "Line 1 has zero length."),
                     ({"lines": [{"a": {"x": 20, "y": 1}, "b": {"x": 30, "y": 1}}]}, "No line geometry crosses the repeat cell."),
-                    ({"original_grids": [{"angle": 0}]}, "Line grid 1 is malformed.")):
+                    ({"original_grids": [{"angle": 0}]}, "Line grid 1 is malformed."),
+                    ({"name": "x" * 201}, "Shorten the pattern name to 200 characters.")):
                 with self.subTest(change=str(change)[:60]):
                     self.assertIn(message, check(dict(PAYLOAD, **change))[0])
+            # What only the page's own code could get wrong never reaches a transaction.
+            for change in ({"create_region_type": "false"}, {"guide_shapes": [{"kind": "line"}]}, {"guide_shapes": {}}, {"host_orientation": "Up"},
+                           {"source_picked_ids": ["x"]}, {"source_picked_ids": {"a": 1}}, {"source_view_id": "here"}, {"lines": {"a": 1}}, {"cell": 5}):
+                with self.subTest(change=str(change)):
+                    self.assertIn("sent something Revit can't use", check(dict(PAYLOAD, **change))[0][0])
+            raw = dict(PAYLOAD, lines=None, raw_grid_conversion=True, create_guide_view=False,
+                       original_grids=[{"angle": 0, "origin": {"u": 0, "v": 0}, "shift": 0, "offset": 1, "dashes": []}])
+            self.assertEqual(check(raw)[0], [])
+            self.assertEqual(script.plan.compile_lines(raw)[0], [])
             for junk in (None, [], "x", {}):
                 self.assertTrue(check(junk)[0])
 
@@ -228,7 +244,7 @@ class CheckTests(unittest.TestCase):
 class RunTests(unittest.TestCase):
     """create_pattern: one undoable step, and a report of what was kept."""
 
-    def run_tool(self, doc=None, payload=PAYLOAD, existing=None, replaces=None, guide=None, make=None, store=None, warnings=()):
+    def run_tool(self, doc=None, payload=PAYLOAD, existing=None, replaces=None, guide=None, make=None, store=None, warnings=(), dropped=0):
         doc = doc or document()
         with tool() as script:
             calls = []
@@ -246,7 +262,7 @@ class RunTests(unittest.TestCase):
                     _find_named_view=lambda *a, **k: None, _build_guide_view=guide or drew,
                     _ensure_region_type=lambda *a: (element(60), "Created", "Grid", None)), \
                     mock.patch.object(script.engine, "make_pattern", make or made):
-                result = script.create_pattern(doc, {"payload": payload, "warnings": list(warnings), "notices": [], "replaces": replaces})
+                result = script.create_pattern(doc, {"payload": payload, "warnings": list(warnings), "notices": [], "replaces": replaces, "dropped": dropped})
         return result, doc, calls
 
     def test_everything_is_one_undoable_step(self):
@@ -258,6 +274,8 @@ class RunTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in result["items"]], [50, 60, 70])
         self.assertEqual(result["guide_view_id"], 70)
         self.assertIn('Repeat cell: 12" x 12"', result["log"])
+        self.assertIn("Lines: 2 drawn, 2 used, 0 trimmed at the cell's edge, 0 outside it.", result["log"])
+        self.assertTrue(doc.modal and all(doc.modal))   # never a pending answer, which would trap the group
         self.assertIn("Undo removes all of this in one step.", result["log"])
         name, lines, domain, options = calls[0]
         self.assertEqual((name, len(lines), domain, options["host_orientation"]), ("Grid", 2, ((0.0, 0.0), (1.0, 1.0)), "ToHost"))
@@ -288,9 +306,49 @@ class RunTests(unittest.TestCase):
         existing = element(9, GetFillPattern=lambda: types.SimpleNamespace(HostOrientation="AsText"))
         result, doc, calls = self.run_tool(existing=existing, replaces=None)
         self.assertEqual((result["status"], doc.events, calls), ("failed", [], []))
+        self.assertIn("patterns changed while the window was open", result["log"][-1])
         result, _, calls = self.run_tool(existing=existing, replaces=9)
         self.assertEqual(result["summary"], "Updated model pattern 'Grid'")
         self.assertEqual(calls[0][3]["host_orientation"], "AsText")  # kept from the pattern it replaces
+        # Also when the drawing was opened from a pattern with another orientation, then given this one's name.
+        _, _, calls = self.run_tool(existing=existing, replaces=9, payload=dict(PAYLOAD, host_orientation="ToView"))
+        self.assertEqual(calls[0][3]["host_orientation"], "AsText")
+        _, _, calls = self.run_tool(payload=dict(PAYLOAD, host_orientation="ToView"))
+        self.assertEqual(calls[0][3]["host_orientation"], "ToView")  # a copy of the opened one
+
+    def test_a_surprise_in_the_drawing_is_a_result_and_not_a_crash(self):
+        result, doc, _ = self.run_tool(payload=dict(PAYLOAD, cell=None))
+        self.assertEqual((result["status"], doc.events), ("failed", []))
+        self.assertIn("No changes were kept:", result["log"][-1])
+
+    def test_lines_the_engine_left_out_are_not_counted_as_used(self):
+        result, _, _ = self.run_tool(dropped=1)
+        self.assertIn("Lines: 2 drawn, 1 used, 0 trimmed at the cell's edge, 0 outside it.", result["log"])
+
+    def test_a_refused_pattern_brings_the_drawing_back(self):
+        with tool() as script:
+            opened = []
+
+            class Window:
+                def __init__(self, doc, uidoc, source, restore=None):
+                    opened.append(restore)
+                    self.pending = {"document": {"name": "Grid"}} if len(opened) < 3 else None
+
+                def show(self):
+                    pass
+            doc = types.SimpleNamespace(IsReadOnly=False, IsModifiable=False, IsValidObject=True, Equals=lambda other: True)
+            uidoc = types.SimpleNamespace(Selection=types.SimpleNamespace(GetElementIds=lambda: []))
+            shown = []
+            failed = {"status": "failed", "log": ["No changes were kept: owned by Bob"]}
+            with mock.patch.multiple(script, PatternStudioWindow=Window, show_result=shown.append, create_pattern=lambda *a: failed), \
+                    mock.patch.multiple(script.revit, doc=doc, uidoc=uidoc):
+                script.main()
+                self.assertEqual(opened, [None] + [{"document": {"name": "Grid"}, "message": failed["log"][0]}] * 2)
+                self.assertEqual(len(shown), 2)
+                del opened[:]
+                with mock.patch.object(script, "create_pattern", lambda *a: {"status": "partial", "log": []}):
+                    script.main()
+                self.assertEqual(opened, [None])   # something was kept: done
 
     def test_warnings_make_the_result_partial(self):
         result, _, _ = self.run_tool(warnings=["Revit will tilt 1 line."], store=lambda *a: "The drawing is too large to store.")
@@ -313,10 +371,21 @@ class WindowTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Enter a pattern name"):
                     window.execute(dict(PAYLOAD, name=""))
                 self.assertIsNone(window.pending)
-                self.assertEqual(window.execute(copy.deepcopy(PAYLOAD)), {"accepted": True})
+                with self.assertRaisesRegex(ValueError, "changed since they were checked"):
+                    window.execute(PAYLOAD)                      # never checked, so nobody was asked
+                self.assertEqual(window.validate(PAYLOAD), {"valid": True, "errors": [], "warnings": [], "notices": []})
+                with mock.patch.object(script.reader, "find_pattern", lambda *a: element(9, GetFillPattern=None)), \
+                        mock.patch.object(script.reader, "usage_note", lambda *a: None), self.assertRaisesRegex(ValueError, "changed since"):
+                    window.execute(PAYLOAD)                      # a pattern of that name appeared after the check
+                with self.assertRaisesRegex(ValueError, "not picked"):
+                    window.execute(dict(PAYLOAD, source_view_id=7, source_picked_ids=[44]))
+                self.assertIsNone(window.pending)
+                window.replaceable = {7: {44, 45}}
+                sent = dict(copy.deepcopy(PAYLOAD), source_view_id=7, source_picked_ids=[44])
+                self.assertEqual(window.execute(sent, {"name": "Grid"}), {"accepted": True})
+                self.assertEqual(window.pending["document"], {"name": "Grid"})
                 with self.assertRaisesRegex(ValueError, "already"):
                     window.execute(PAYLOAD)
-                self.assertEqual(window.validate(PAYLOAD), {"valid": True, "errors": [], "warnings": [], "notices": []})
                 with mock.patch.object(script.engine, "dry_run", lambda lines, *a, **k: ([], list(range(len(lines))))):
                     self.assertIn("can't repeat any of these lines", window.validate(PAYLOAD)["errors"][0])
             self.assertEqual((window.pending["replaces"], window.doc.events), (None, []))
@@ -340,11 +409,21 @@ class WindowTests(unittest.TestCase):
             existing = element(9)
             with mock.patch.multiple(script.reader, find_pattern=lambda *a: existing, edit_blockers=lambda *a: ["Owned by someone else."],
                                      opened_note=lambda *a: None, usage_note=lambda *a: "Updating 'Grid' changes 2 materials."):
-                errors, warnings, notices = script.check_run(document(), PAYLOAD)
-                self.assertEqual((errors, notices), (["Owned by someone else."], []))
-                self.assertEqual(warnings, ["A model pattern named 'Grid' already exists, so this replaces it. Updating 'Grid' changes 2 materials."])
-                _, warnings, notices = script.check_run(document(), dict(PAYLOAD, source_pattern_id=9))
-                self.assertEqual((warnings, notices), ([], ["Updating 'Grid' changes 2 materials."]))  # the one that was opened
+                found = script.check_run(document(), PAYLOAD)
+                self.assertEqual((found["errors"], found["notices"]), (["Owned by someone else."], []))
+                self.assertEqual(found["warnings"], ["A model pattern named 'Grid' already exists, so this replaces it. Updating 'Grid' changes 2 materials."])
+                found = script.check_run(document(), dict(PAYLOAD, source_pattern_id=9))
+                self.assertEqual((found["warnings"], found["notices"]), ([], ["Updating 'Grid' changes 2 materials."]))  # the one that was opened
+
+    def test_a_family_can_only_fill_a_region_with_a_drafting_pattern(self):
+        with tool() as script:
+            family = document()
+            family.IsFamilyDocument = True
+            with mock.patch.multiple(script.reader, find_pattern=lambda *a: None, edit_blockers=lambda *a: [], opened_note=lambda *a: None):
+                self.assertIn("In a family", script.check_run(family, PAYLOAD)["errors"][0])
+                for change in ({"target": "drafting", "cell": {"width": 1, "height": 1}, "lines": [{"a": {"x": 0, "y": 0}, "b": {"x": 1, "y": 0}}]},
+                               {"create_region_type": False, "create_guide_view": False}):
+                    self.assertEqual(script.check_run(family, dict(PAYLOAD, **change))["errors"], [])
 
     def test_picking_steps_aside_and_escape_on_the_planes_uses_the_bounds(self):
         with tool() as script:
@@ -359,12 +438,85 @@ class WindowTests(unittest.TestCase):
                 return answer
             window = self.window(script, uidoc=types.SimpleNamespace(ActiveView="view", Selection=types.SimpleNamespace(PickObjects=pick)))
             window.doc.GetElement = lambda key: line
-            with mock.patch.object(script.reader, "_read_source", lambda doc, view, elements: {"cell_source": "bounds", "count": len(elements)}):
-                self.assertEqual(window.pick_source(), {"cell_source": "bounds", "count": 1, "picked_ids": [5]})
+            with mock.patch.object(script.reader, "_read_source", lambda doc, view, elements: {
+                    "cell_source": "bounds", "count": len(elements), "view": {"id": 7}}):
+                self.assertEqual(window.pick_source(), {"cell_source": "bounds", "count": 1, "view": {"id": 7}, "picked_ids": [5]})
+                self.assertEqual(window.replaceable, {7: {5}})
                 self.assertEqual(window.aside, 1)
                 answers[:] = [sys.modules["Autodesk.Revit.Exceptions"].OperationCanceledException()]
                 self.assertEqual(window.pick_source(), {"canceled": True})  # Escape on the linework is a cancel
                 self.assertEqual(window.picked, [5])                         # and keeps what was picked before
+            line.Id = types.SimpleNamespace(Value=6)
+            answers[:] = [[types.SimpleNamespace(ElementId=6)], []]
+            with mock.patch.object(script.reader, "_read_source", lambda *a: None):
+                self.assertIn("could be used", window.pick_source()["message"])
+            self.assertEqual((window.picked, window.replaceable), ([5], {7: {5}}))   # the review card is still about line 5
+
+
+class GuideAndRegionTests(unittest.TestCase):
+    """What a refresh may touch, and which region type a pattern may use."""
+
+    def test_a_region_type_that_shows_the_other_target_is_never_repointed(self):
+        with tool() as script:
+            shows = {"Grid": "drafting", "Grid (model)": "drafting", "Grid (model) 2": "model"}
+            with mock.patch.multiple(script.reader, _find_region_type=lambda doc, name: element(1, name=name, ForegroundPatternId=name) if name in shows else None,
+                                     _pattern_target_key=lambda doc, key: shows[key]):
+                found, name, note = script.reader._region_type_for(None, "Grid", "model")
+                self.assertEqual((found.name, name), ("Grid (model) 2", "Grid (model) 2"))
+                self.assertIn("uses 'Grid (model) 2' instead", note)
+                del shows["Grid (model) 2"]
+                self.assertEqual(script.reader._region_type_for(None, "Grid", "model")[:2], (None, "Grid (model) 2"))
+                self.assertEqual(script.reader._region_type_for(None, "Grid", "drafting")[1:], ("Grid", None))
+
+    def test_only_what_the_run_changes_can_block_it(self):
+        with tool() as script:
+            asked = []
+            with mock.patch.multiple(script.reader, _edit_blockers=lambda doc, labeled: asked.append([label for e, label in labeled if e is not None]) or [],
+                                     _region_type_for=lambda doc, name, kind: (element(4), name, None),
+                                     _marked_guide_view=lambda doc, name, kind: {"id": 7, "name": "Grid guide"}):
+                doc = types.SimpleNamespace(GetElement=lambda key: element(7))
+                with mock.patch.object(script.reader, "eid", lambda key: key):
+                    script.reader.edit_blockers(doc, PAYLOAD, "Grid", True, element(1))
+                    script.reader.edit_blockers(doc, dict(PAYLOAD, create_region_type=False, create_guide_view=False), "Grid", True, None)
+            self.assertEqual(asked, [["The model pattern 'Grid'", "The filled region type 'Grid'", "The guide view 'Grid guide'"], []])
+
+    def test_a_refresh_moves_only_the_templates_planes_and_locks_them_again(self):
+        with tool() as script:
+            reader = script.reader
+
+            class Plane:
+                def __init__(self, id_, normal, at):
+                    self.Id, self.Normal, self.Pinned = types.SimpleNamespace(Value=id_), types.SimpleNamespace(X=normal[0], Y=normal[1]), False
+                    self.BubbleEnd = self.FreeEnd = types.SimpleNamespace(X=at[0], Y=at[1])
+            planes = {1: Plane(1, (1, 0), (0, 0)), 2: Plane(2, (1, 0), (1, 0)), 3: Plane(3, (0, 1), (0, 0)), 4: Plane(4, (0, 1), (0, 1)), 9: Plane(9, (1, 0), (30, 0))}
+
+            def dimension(*keys):
+                return types.SimpleNamespace(NumberOfSegments=0, IsLocked=True, touched=0,
+                                             References=[types.SimpleNamespace(ElementId=types.SimpleNamespace(Value=key)) for key in keys])
+            own, personal = dimension(1, 2), dimension(2, 9)
+
+            def move(doc, id_, by):
+                self.assertFalse(own.IsLocked)
+                end = planes[id_.Value].BubbleEnd
+                end.X, end.Y = end.X + by.X, end.Y + by.Y
+            with mock.patch.multiple(reader, _guide_planes=lambda *a: dict(planes), _owned=lambda *a: [own, personal],
+                                     XYZ=lambda x, y, z: types.SimpleNamespace(X=x, Y=y, Z=z),
+                                     ElementTransformUtils=types.SimpleNamespace(MoveElement=move)):
+                doc = types.SimpleNamespace(Regenerate=lambda: None)
+                self.assertEqual(reader._fit_planes(doc, None, 2.0, 3.0, 1.0, True, [1, 2, 3, 4]), (0.0, 0.0, "fit", None))
+                self.assertEqual((planes[2].BubbleEnd.X, planes[4].BubbleEnd.Y, planes[9].BubbleEnd.X), (2.0, 3.0, 30))
+                self.assertEqual((own.IsLocked, personal.IsLocked), (True, True))
+                # A plain guide view was made with no planes, so four that someone added are theirs.
+                self.assertEqual(reader._fit_planes(doc, None, 5.0, 5.0, 1.0, True, []), (0.0, 0.0, "none", None))
+                self.assertEqual(planes[2].BubbleEnd.X, 2.0)
+
+    def test_a_refresh_says_when_someones_dimension_went_with_an_old_line(self):
+        with tool() as script:
+            reader = script.reader
+            note, mark = reader.Dimension(), reader.DetailCurve()
+            line = element(5, GetDependentElements=lambda every: [types.SimpleNamespace(Value=key) for key in (5, 6, 7)])
+            doc = types.SimpleNamespace(GetElement=lambda key: {6: note, 7: mark}.get(key.Value))
+            self.assertEqual(reader._attached(doc, [line]), 1)   # the dimension counts; Revit's own parts of a line don't
 
 
 if __name__ == "__main__":

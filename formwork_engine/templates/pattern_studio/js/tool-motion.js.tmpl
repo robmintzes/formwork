@@ -571,7 +571,7 @@
   PSMotion.trace = function (d) {
     if (PSMotion._disposed || !motionOn() || !PSMotion._traceLayer || !d) return false;
     PSMotion.cancelTrace();
-    var NS = "http://www.w3.org/2000/svg";
+    var NS = document.getElementById("canvas").namespaceURI;
     var overlay;
     try {
       overlay = document.createElementNS(NS, "path");

@@ -134,7 +134,7 @@ def compile_lines(payload):
     line_tuples = []
     trimmed_count = 0
     ignored_count = 0
-    for line in payload["lines"]:
+    for line in payload.get("lines") or []:
         start = (float(line["a"]["x"]) * factor, float(line["a"]["y"]) * factor)
         end = (float(line["b"]["x"]) * factor, float(line["b"]["y"]) * factor)
         clipped = _clip_segment_to_cell(start, end, width, height)
@@ -155,7 +155,7 @@ def _compiled_line_shapes(payload):
     width = float(payload["cell"]["width"]) * factor
     height = float(payload["cell"]["height"]) * factor
     shapes = []
-    for index, line in enumerate(payload["lines"]):
+    for index, line in enumerate(payload.get("lines") or []):
         start = (float(line["a"]["x"]) * factor, float(line["a"]["y"]) * factor)
         end = (float(line["b"]["x"]) * factor, float(line["b"]["y"]) * factor)
         if _clip_segment_to_cell(start, end, width, height) is not None:
@@ -209,13 +209,59 @@ def matching_note(is_model):
 
 
 def pattern_name(payload):
-    return (payload.get("name") or "").strip()
+    name = payload.get("name")
+    return name.strip() if hasattr(name, "strip") else ""
+
+
+ORIENTATIONS = ("ToView", "AsText", "ToHost")
+MAX_NAME = 200
+
+
+def _point(value):
+    return isinstance(value, dict) and finite(value.get("x")) and finite(value.get("y"))
+
+
+def _guide_shape(shape):
+    if not isinstance(shape, dict):
+        return False
+    kind = shape.get("kind")
+    if kind == "line":
+        return _point(shape.get("a")) and _point(shape.get("b"))
+    if kind == "arc":
+        return all(_point(shape.get(key)) for key in ("p1", "p2", "p3"))
+    return kind == "circle" and _point(shape.get("center")) and finite(shape.get("radius")) and float(shape["radius"]) > 0
+
+
+def _shape_problems(payload):
+    """What is wrong with the parts of a payload that only the page's own code can get wrong."""
+    wrong = []
+    for key in ("create_region_type", "create_guide_view"):
+        if not isinstance(payload.get(key, False), bool):
+            wrong.append(key)
+    if payload.get("host_orientation") not in (None,) + ORIENTATIONS:
+        wrong.append("host_orientation")
+    shapes = payload.get("guide_shapes")
+    if shapes is not None and not (isinstance(shapes, list) and all(_guide_shape(shape) for shape in shapes)):
+        wrong.append("guide_shapes")
+    for key in ("source_pattern_id", "source_view_id"):
+        if payload.get(key) is not None and not finite(payload[key]):
+            wrong.append(key)
+    for key, kind in (("lines", list), ("original_grids", list), ("source_picked_ids", list), ("cell", dict),
+                      ("shape_kinds", dict), ("studio_drawing", dict)):
+        if payload.get(key) is not None and not isinstance(payload[key], kind):
+            wrong.append(key)
+    if not all(finite(key) for key in payload.get("source_picked_ids") or [] if not isinstance(payload.get("source_picked_ids"), dict)):
+        wrong.append("source_picked_ids")
+    return wrong
 
 
 def check_payload(payload):
     """(errors, warnings) for one submitted pattern, as sentences. Nothing is written while there are errors."""
     payload = payload if isinstance(payload, dict) else {}
     errors, warnings = [], []
+    wrong = _shape_problems(payload)
+    if wrong:
+        return ["Pattern Studio sent something Revit can't use ({}). Nothing was created.".format(", ".join(wrong))], warnings
     lines = payload.get("lines") or []
     cell = payload.get("cell") or {}
     width, height = cell.get("width"), cell.get("height")
@@ -224,6 +270,8 @@ def check_payload(payload):
 
     if not pattern_name(payload):
         errors.append("Enter a pattern name.")
+    elif len(pattern_name(payload)) > MAX_NAME:
+        errors.append("Shorten the pattern name to {} characters.".format(MAX_NAME))
     if raw_grids and payload.get("create_guide_view"):
         errors.append("A pattern converted from its line grids has no drawing for a guide view; "
                       "turn Guide view off.")

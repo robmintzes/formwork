@@ -660,6 +660,10 @@ class _RevitPattern(object):
         transaction.Start()
         try:
             result = action()
+            # Modal, so Commit gives a final answer and never a pending one.
+            options = transaction.GetFailureHandlingOptions()
+            options.SetForcedModalHandling(True)
+            transaction.SetFailureHandlingOptions(options)
             status = transaction.Commit()
         except Exception:
             if transaction.HasStarted() and not transaction.HasEnded():

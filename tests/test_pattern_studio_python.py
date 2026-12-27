@@ -142,6 +142,12 @@ def revit_stubs(on_ironpython):
             self.ended = True
             self.doc.events.append("rollback")
 
+        def GetFailureHandlingOptions(self):
+            return Item(SetForcedModalHandling=lambda modal: None)
+
+        def SetFailureHandlingOptions(self, options):
+            pass
+
         def HasStarted(self):
             return self.started
 
@@ -444,7 +450,7 @@ class PatternStudioTests(unittest.TestCase):
             self.assertEqual((schema.read, schema.write, schema.vendor), ("Public", "Public", "FMWK"))
         self.assertEqual(guide.fields, [("Tool", str, "simple"), ("PatternName", str, "simple"),
                                         ("Target", str, "simple"), ("Version", int, "simple"),
-                                        ("DrawnIds", str, "array")])
+                                        ("DrawnIds", str, "array"), ("PlaneIds", str, "array")])
         self.assertEqual(drawing.fields, [("Tool", str, "simple"), ("Version", int, "simple"),
                                           ("Drawing", str, "simple"), ("Fingerprint", str, "simple")])
 
@@ -454,10 +460,10 @@ class PatternStudioTests(unittest.TestCase):
         view, element = self.stubs.Carrier(), self.stubs.Carrier()
         self.assertIsNone(storage.read_guide_mark(guide, view))
         self.assertIsNone(storage.read_drawing(drawing, element))
-        storage.write_guide_mark(guide, view, "Brick", "drafting", iter(["1", "2"]))
+        storage.write_guide_mark(guide, view, "Brick", "drafting", iter(["1", "2"]), iter(["7"]))
         storage.write_drawing(drawing, element, '{"shapes":[]}', "fingerprint")
         self.assertEqual(storage.read_guide_mark(guide, view),
-                         {"pattern_name": "Brick", "target": "drafting", "version": 1, "drawn_ids": ["1", "2"]})
+                         {"pattern_name": "Brick", "target": "drafting", "version": 1, "drawn_ids": ["1", "2"], "plane_ids": ["7"]})
         self.assertEqual(storage.read_drawing(drawing, element),
                          {"drawing": '{"shapes":[]}', "fingerprint": "fingerprint", "version": 1})
         self.assertIsNone(storage.read_guide_mark(guide, element))

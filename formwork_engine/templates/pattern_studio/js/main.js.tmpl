@@ -122,7 +122,8 @@ PR.guideShapes = function () {
 function runExecute(data) {
   setBusy(true);
   if (hosted) {
-    window.{{ ns }}.call("execute", {payload: data})
+    // The drawing goes along as a pattern file: if Revit refuses, the tool opens again with it.
+    window.{{ ns }}.call("execute", {payload: data, document: data.studio_drawing ? PSPatternFile.build(data, null) : null})
       .then(function (executeResult) {
         // Python writes after this window closes and shows the result there, so the
         // page stays busy: nothing more can be sent, and there is no result to show.
@@ -277,6 +278,10 @@ function boot(data) {
     PR.setSourceSummary(!hosted && seedShapes.length ? "Browser simulation" : "");
   });
   PR.receiveSource(data.source || null);
+  if (data.restore && data.restore.document) {
+    PR.openPatternFileText(JSON.stringify(data.restore.document), data.restore.document.name + PSPatternFile.EXTENSION);
+    showValidation(["Your drawing is back. " + data.restore.message], "error");
+  }
   // Without rAF (hardened hosts, failure drills) paint synchronously.
   var firstPaint = function () { fitCamera(); render(); PR.syncTrimSplit(); PR.syncRailScroll(); };
   if (window.requestAnimationFrame) { requestAnimationFrame(firstPaint); } else { firstPaint(); }

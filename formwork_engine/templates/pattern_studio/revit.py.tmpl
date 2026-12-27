@@ -13,7 +13,7 @@ from System.Collections.Generic import List
 from Autodesk.Revit.DB import (
     Arc, BuiltInParameter, CurveElement, CurveLoop, DetailCurve, Dimension, Element, ElementId,
     ElementOwnerViewFilter, ElementTransformUtils, FilledRegion, FilledRegionType, FillPatternElement,
-    FillPatternTarget, FilteredElementCollector, Line, ModelUpdatesStatus, ReferencePlane, TextNote,
+    FillPatternTarget, FilteredElementCollector, IndependentTag, Line, ModelUpdatesStatus, ReferencePlane, TextNote,
     Transaction, TransactionStatus, View, ViewDrafting, ViewDuplicateOption, ViewFamily, ViewFamilyType,
     ViewSheet, WorksharingUtils, XYZ,
 )
@@ -49,6 +49,14 @@ CURVE_SAMPLES = 128
 # The spread of depths along the view direction above which the selection
 # was projected onto the view plane (feet).
 OFF_PLANE_TOLERANCE = 0.001
+
+
+def final_answer(transaction):
+    """Ask for a modal failure dialog, so Commit answers for good. A pending answer would leave
+    the transaction group unable to close."""
+    options = transaction.GetFailureHandlingOptions()
+    options.SetForcedModalHandling(True)
+    transaction.SetFailureHandlingOptions(options)
 
 
 def _target(model_pattern):
@@ -287,12 +295,16 @@ def _updates_opened(payload, existing):
 
 
 def edit_blockers(doc, payload, name, is_model, existing):
-    """_edit_blockers for the pattern and the region types a run would change."""
+    """_edit_blockers for the pattern, the region type and the guide view a run would change."""
     kind = "model" if is_model else "drafting"
     labeled = [(existing, "The {} pattern '{}'".format(kind, name))]
     if payload.get("create_region_type"):
-        for type_name in (name, "{} ({})".format(name, kind)):
-            labeled.append((_find_region_type(doc, type_name), "The filled region type '{}'".format(type_name)))
+        region_type, type_name, _ = _region_type_for(doc, name, kind)
+        labeled.append((region_type, "The filled region type '{}'".format(type_name)))
+    if payload.get("create_guide_view"):
+        guide = _marked_guide_view(doc, name, kind)
+        if guide is not None:
+            labeled.append((doc.GetElement(eid(guide["id"])), "The guide view '{}'".format(guide["name"])))
     return _edit_blockers(doc, labeled)
 
 
@@ -370,14 +382,15 @@ def _store_drawing(doc, element, payload):
         fingerprint = library.grids_fingerprint(library.pattern_grids(element))
         transaction.Start()
         storage.write_drawing(storage.drawing_schema(), element, text, fingerprint)
+        final_answer(transaction)
         status = transaction.Commit()
         if status != TransactionStatus.Committed:
-            return "The drawing could not be stored with the pattern; it will reopen rebuilt."
+            return "The drawing could not be stored with the pattern ({}); it will reopen rebuilt.".format(status)
     except Exception as error:
         if transaction.HasStarted() and not transaction.HasEnded():
             transaction.RollBack()
         log("Pattern Studio: storing the drawing failed: {}", error)
-        return "The drawing could not be stored with the pattern; it will reopen rebuilt."
+        return "The drawing could not be stored with the pattern ({}); it will reopen rebuilt.".format(error)
     return None
 
 
@@ -387,7 +400,7 @@ def _find_named_view(doc, name, drafting_only=False):
     if not normalized:
         return None
     for view in FilteredElementCollector(doc).OfClass(View):
-        if drafting_only and not isinstance(view, ViewDrafting):
+        if drafting_only and (not isinstance(view, ViewDrafting) or view.IsTemplate):
             continue
         if _element_name(view).strip().lower() == normalized:
             return view
@@ -417,6 +430,26 @@ def _pattern_target_key(doc, pattern_id):
     return None
 
 
+def _region_type_for(doc, name, target_key):
+    """The filled region type this pattern uses: (element or None, its name, a note or None).
+
+    Never one that shows a pattern of the other target, because every region of that type
+    would change with it."""
+    def shows(region_type):
+        return None if region_type is None else _pattern_target_key(doc, region_type.ForegroundPatternId)
+    found = _find_region_type(doc, name)
+    type_name, note = guide_view.region_type_plan(name, target_key, shows(found))
+    if note is None:
+        return found, type_name, None
+    first, number = type_name, 2
+    found = _find_region_type(doc, type_name)
+    while shows(found) not in (None, target_key):
+        type_name = "{} {}".format(first, number)
+        number += 1
+        found = _find_region_type(doc, type_name)
+    return found, type_name, note.replace(first, type_name)
+
+
 def _ensure_region_type(doc, name, pattern_id, target_key):
     """Create or update the filled region type that shows the new pattern.
 
@@ -427,12 +460,7 @@ def _ensure_region_type(doc, name, pattern_id, target_key):
 
     Returns (region type, "Created" or "Updated", its name, a note or None).
     """
-    same_named = _find_region_type(doc, name)
-    existing_target = None
-    if same_named is not None:
-        existing_target = _pattern_target_key(doc, same_named.ForegroundPatternId)
-    type_name, note = guide_view.region_type_plan(name, target_key, existing_target)
-    region_type = same_named if note is None else _find_region_type(doc, type_name)
+    region_type, type_name, note = _region_type_for(doc, name, target_key)
     action = "Updated"
     if region_type is None:
         source = FilteredElementCollector(doc).OfClass(
@@ -455,6 +483,17 @@ def _owned(doc, view, element_class):
     """Elements of one class that belong to the view (its own detailing)."""
     return list(FilteredElementCollector(doc).OfClass(element_class)
                 .WherePasses(ElementOwnerViewFilter(view.Id)))
+
+
+def _attached(doc, elements):
+    """Dimensions, tags and notes other people hung on these elements. Revit deletes them too."""
+    mine, found = set(eid_int(element.Id) for element in elements), {}
+    for element in elements:
+        for element_id in element.GetDependentElements(None):
+            key = eid_int(element_id)
+            if key not in mine and isinstance(doc.GetElement(element_id), (Dimension, IndependentTag, TextNote)):
+                found[key] = True
+    return len(found)
 
 
 def _delete(doc, elements):
@@ -499,22 +538,22 @@ def _unlock(dimension):
     """Unlock a dimension so the planes it measures can move.
 
     Dimension.IsLocked cannot be set on a multi-segment dimension; its segments
-    carry their own locks.
+    carry their own locks. Returns what was unlocked, to lock again.
     """
-    if dimension.NumberOfSegments > 1:
-        for segment in dimension.Segments:
-            if segment.IsLocked:
-                segment.IsLocked = False
-    elif dimension.IsLocked:
-        dimension.IsLocked = False
+    parts = list(dimension.Segments) if dimension.NumberOfSegments > 1 else [dimension]
+    locked = [part for part in parts if part.IsLocked]
+    for part in locked:
+        part.IsLocked = False
+    return locked
 
 
-def _fit_planes(doc, view, cell_width, cell_height, k, refresh):
+def _fit_planes(doc, view, cell_width, cell_height, k, refresh, own=None):
     """Move the right and top planes one cell from the left and bottom ones.
 
     Returns (x0, y0, action, warning): the cell's (0, 0) in the view, and
     guide_view.fit_plan's action ("fit", "remove", or "keep") and warning.
-    A plain view has no planes to fit ("none").
+    A plain view has no planes to fit ("none"). On a refresh ``own`` holds the
+    ids of the planes the view was made with; any others are someone else's.
     Only a fresh copy of the anchor ever loses its planes and dimensions
     ("remove"). A refreshed view's planes are never deleted: when its planes
     are not the expected four, even counting only the ones its dimensions
@@ -524,7 +563,9 @@ def _fit_planes(doc, view, cell_width, cell_height, k, refresh):
     doc.Regenerate()
     planes = _guide_planes(doc, view)
     dimensions = _owned(doc, view, Dimension)
-    if not planes and not dimensions:
+    if refresh:
+        planes = dict((key, plane) for key, plane in planes.items() if key in (own or ()))
+    if not planes:
         return 0.0, 0.0, "none", None
     measured = set()
     for dimension in dimensions:
@@ -544,9 +585,9 @@ def _fit_planes(doc, view, cell_width, cell_height, k, refresh):
 
     box = plan["box"]
     keys = set([box["left"], box["right"], box["bottom"], box["top"]])
-    for dimension in dimensions:
-        if _referenced_keys(dimension) & keys:
-            _unlock(dimension)
+    # Dimensions between these planes only, and locked again once the planes have moved.
+    unlocked = [dimension for dimension in dimensions if _referenced_keys(dimension) and _referenced_keys(dimension) <= keys]
+    unlocked = [parts for parts in (_unlock(dimension) for dimension in unlocked) if parts]
     dx, dy = guide_view.plane_moves(box, cell_width, cell_height, k)
     for key, translation in ((box["right"], XYZ(dx, 0.0, 0.0)),
                              (box["top"], XYZ(0.0, dy, 0.0))):
@@ -567,6 +608,9 @@ def _fit_planes(doc, view, cell_width, cell_height, k, refresh):
         raise RuntimeError(
             "the reference planes did not move to one cell apart; a constraint in the "
             "anchor view may be holding them")
+    for parts in unlocked:
+        for part in parts:
+            part.IsLocked = True
     return moved["x_left"], moved["y_bottom"], plan["action"], None
 
 
@@ -780,7 +824,8 @@ def _clear_guide_drawing(doc, view, drawn_ids):
     still exist, are a detail line or filled region, and belong to this view.
     Anything else in the view, such as lines or regions someone added by hand,
     is never touched. (A view duplicated by hand can carry the original's ids
-    in its mark; the owner check keeps them out.)
+    in its mark; the owner check keeps them out.) Returns how many dimensions,
+    tags and notes went with the old lines, because Revit removes those too.
     """
     view_key = eid_int(view.Id)
     doomed = []
@@ -791,7 +836,9 @@ def _clear_guide_drawing(doc, view, drawn_ids):
         if eid_int(element.OwnerViewId) != view_key:
             continue
         doomed.append(element)
-    return _delete(doc, doomed)
+    attached = _attached(doc, doomed)
+    _delete(doc, doomed)
+    return attached
 
 
 def _build_guide_view(doc, anchor, pattern_name, target_key, region_type_id,
@@ -843,8 +890,11 @@ def _build_guide_view(doc, anchor, pattern_name, target_key, region_type_id,
     try:
         if refresh:
             view = views[choice["key"]]
-            _clear_guide_drawing(doc, view, (marks.get(choice["key"]) or {}).get("drawn_ids"))
+            attached = _clear_guide_drawing(doc, view, (marks.get(choice["key"]) or {}).get("drawn_ids"))
             notes.append(guide_view.refresh_note(_element_name(view)))
+            if attached:
+                warnings.append("Redrawing the guide view removed {} that someone had attached to its old lines.".format(
+                    "1 dimension, tag or note" if attached == 1 else "{} dimensions, tags or notes".format(attached)))
         else:
             if anchor is not None:
                 view = _duplicate_anchor(doc, anchor, choice["name"])
@@ -857,8 +907,11 @@ def _build_guide_view(doc, anchor, pattern_name, target_key, region_type_id,
 
         notes.extend(_true_size(doc, view, target_key))
         k = guide_view.view_length_multiplier(target_key, view.Scale)
+        own = [eid_int(element_id) for element_id in (marks.get(choice["key"]) or {}).get("plane_ids") or ()] if refresh else None
         x0, y0, planes, planes_warning = _fit_planes(
-            doc, view, cell_width, cell_height, k, refresh)
+            doc, view, cell_width, cell_height, k, refresh, own)
+        # A fresh copy's planes are the template's. Remember them, so a refresh fits no others.
+        plane_ids = [plane.Id for key, plane in _guide_planes(doc, view).items() if own is None or key in own]
         if planes_warning:
             warnings.append(planes_warning)
         replaced = 0
@@ -879,15 +932,20 @@ def _build_guide_view(doc, anchor, pattern_name, target_key, region_type_id,
         drawn_ids = [curve.Id for curve in curves] + [region.Id]
         if schema is not None:
             try:
-                storage.write_guide_mark(schema, view, pattern_name, target_key, drawn_ids)
+                storage.write_guide_mark(schema, view, pattern_name, target_key, drawn_ids, plane_ids)
                 marked = True
             except Exception as error:
+                if refresh:
+                    # The old mark would point at lines that are gone, and the next refresh
+                    # would draw over these. Leave the view as it was instead.
+                    raise
                 log("Pattern Studio guide view: mark not written: {}", error)
         if not marked:
             warnings.append(guide_view.MARK_WARNING)
 
         name = _element_name(view)
         view_key = eid_int(view.Id)
+        final_answer(transaction)
         status = transaction.Commit()
         if status != TransactionStatus.Committed:
             raise RuntimeError(

@@ -46,9 +46,12 @@ The window then closes, Revit makes the pattern, and a result lists what was mad
   changed the pattern another way, it opens rebuilt from its lines.
 - **Guide view.** A drafting view with the drawing at true size and a 3 x 3 sample. If the project has a drafting
   view named `CUSTOM PATTERN + GUIDE`, the guide is a copy of it, and its four reference planes and their
-  dimensions are fitted to the cell. Running the tool again refreshes its own guide view and leaves
-  anything you added there.
-- **If the guide view fails,** the pattern and the region type are kept and the result says what went wrong.
+  dimensions are fitted to the cell. Running the tool again redraws its own guide view and leaves lines, planes
+  and notes you added. A dimension or tag attached to its old lines goes with them, and the result says so.
+- **Families.** In the family editor a filled region can only show a drafting pattern.
+- **If Revit refuses the pattern,** nothing is kept, the result says why, and the tool opens again with your
+  drawing.
+- **If only the guide view fails,** the pattern and the region type are kept and the result says what went wrong.
 - **Workshared models.** The tool won't change a pattern someone else is editing, and says who has it.
 - **Pattern Studio files** (`.fwpattern`) carry a pattern and its drawing to another model.
 

@@ -41,6 +41,9 @@ GUIDE_VIEW_VERSION = 1
 # ElementId array. A refresh deletes only these, so lines and regions someone
 # else added to the view are never touched.
 DRAWN_IDS_FIELD = "DrawnIds"
+# The reference planes that came with the template view. A refresh fits only these, so planes
+# someone added to a guide view stay where they put them.
+PLANE_IDS_FIELD = "PlaneIds"
 
 
 def guide_view_schema():
@@ -71,14 +74,15 @@ def guide_view_schema():
     # An array field's contents may be any simple-field type, ElementId included
     # (SchemaBuilder.AddArrayField, 2022 through 2026).
     builder.AddArrayField(DRAWN_IDS_FIELD, clr.GetClrType(ElementId))
+    builder.AddArrayField(PLANE_IDS_FIELD, clr.GetClrType(ElementId))
     return builder.Finish()
 
 
-def write_guide_mark(schema, view, pattern_name, target, drawn_ids):
+def write_guide_mark(schema, view, pattern_name, target, drawn_ids, plane_ids=()):
     """Mark ``view`` as the guide for one pattern. Inside a transaction.
 
     ``drawn_ids`` are the ElementIds of the detail lines and filled region this
-    run drew in the view.
+    run drew in the view; ``plane_ids`` those of the reference planes it fits.
     """
     from System import Int32, String
     from System.Collections.Generic import IList, List
@@ -93,14 +97,15 @@ def write_guide_mark(schema, view, pattern_name, target, drawn_ids):
     # Entity.Set's type argument must match the field exactly: IList<ElementId>
     # for an ElementId array.
     entity.Set[IList[ElementId]](DRAWN_IDS_FIELD, List[ElementId](list(drawn_ids)))
+    entity.Set[IList[ElementId]](PLANE_IDS_FIELD, List[ElementId](list(plane_ids)))
     view.SetEntity(entity)
 
 
 def read_guide_mark(schema, view):
     """The pattern a view is marked for, or None when Pattern Studio did not mark it.
 
-    Returns {"pattern_name", "target", "version", "drawn_ids"}; drawn_ids is a
-    list of ElementIds, some of which may since have been deleted.
+    Returns {"pattern_name", "target", "version", "drawn_ids", "plane_ids"}; the
+    last two are lists of ElementIds, some of which may since have been deleted.
     """
     from System import Int32, String
     from System.Collections.Generic import IList
@@ -112,11 +117,13 @@ def read_guide_mark(schema, view):
     if entity.Get[String]("Tool") != TOOL_NAME:
         return None
     drawn = entity.Get[IList[ElementId]](DRAWN_IDS_FIELD)
+    planes = entity.Get[IList[ElementId]](PLANE_IDS_FIELD)
     return {
         "pattern_name": entity.Get[String]("PatternName"),
         "target": entity.Get[String]("Target"),
         "version": int(entity.Get[Int32]("Version")),
         "drawn_ids": list(drawn) if drawn is not None else [],
+        "plane_ids": list(planes) if planes is not None else [],
     }
 
 
