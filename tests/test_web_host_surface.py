@@ -702,110 +702,109 @@ class HostDesignTests(WebHostCase):
         self.assertIn("bimxbert:close-request", host)
 
         class Core:
-            def __init__(self, broken=False):
-                self.scripts, self.broken = [], broken
+            """Answers like ExecuteScriptAsync: at once, never (hung), or with an exception."""
+
+            def __init__(self, answer="true"):
+                self.scripts, self.answer = [], answer
 
             def ExecuteScriptAsync(self, script):
-                if self.broken:
-                    raise RuntimeError("renderer gone")
+                if isinstance(self.answer, Exception):
+                    raise self.answer
                 self.scripts.append(script)
-                return type("Task", (), {"IsCompleted": self.answers})()
+                return type("Task", (), {"IsCompleted": self.answer is not None, "Result": self.answer,
+                                         "IsFaulted": False, "IsCanceled": False})()
 
-            answers = True
+        class Timer:
+            def __init__(self):
+                self.running, self.Tick = False, self
+
+            def __iadd__(self, handler):
+                self.handler = handler
+                return self
+
+            __isub__ = __iadd__
+
+            def Start(self):
+                self.running = True
+
+            def Stop(self):
+                self.running = False
 
         class Window:
-            guard_close, _page_ready, _allow_close, _disposed, closed, _asked, _navigation = True, True, False, False, False, None, None
-            OpeningNote = type("Note", (), {})()
+            guard_close, _init_done, _allow_close, _disposed, closed, _answer_poll = True, True, False, False, False, None
 
-            def __init__(self, core):
-                self.WebView = type("Control", (), {"CoreWebView2": core})()
+            def __init__(self, answer="true"):
+                self._asked = []
+                self.WebView = type("Control", (), {"CoreWebView2": Core(answer)})()
 
             def Close(self):
                 self.closed = True
+
+            def close_box(self):
+                """True when the window stays open for now."""
+                args = Args()
+                self._on_window_closing(None, args)
+                return args.Cancel
+
+            def tick(self):
+                self._on_answer_poll(None, None)
 
         class Args:
             Cancel = Handled = False
             Key = "Escape"
 
-        scope = {"log": lambda *a: None, "Key": type("Key", (), {"Escape": "Escape"}),
+        clock = type("Clock", (), {"now": 100.0, "time": lambda self: self.now})()
+        scope = {"log": lambda *a: None, "Key": type("Key", (), {"Escape": "Escape"}), "time": clock,
+                 "TimeSpan": type("TimeSpan", (), {"FromMilliseconds": staticmethod(lambda ms: ms)}), "DispatcherTimer": Timer,
+                 "ANSWER_POLL_MILLISECONDS": 30, "HUNG_PAGE_SECONDS": 2.0, "PAGE_TOOK_IT": "true",
                  "CLOSE_REQUEST_SCRIPT": "close", "ESCAPE_SCRIPT": "escape"}
         import textwrap
-        clock = type("Clock", (), {"now": 100.0, "time": lambda self: self.now})()
-        scope.update(time=clock, HUNG_PAGE_SECONDS=2.0)
-        scope["Visibility"] = type("Visibility", (), {"Collapsed": "Collapsed"})
-        scope["support"] = type("Support", (), {"is_allowed_uri": staticmethod(lambda uri: uri.startswith("https://ok"))})
-        for name in ("_ask_page", "_on_window_closing", "_on_preview_key_down", "_on_navigation_starting",
-                     "_on_frame_navigation_starting", "_on_navigation_completed"):
+        for name in ("_ask_page", "_on_answer_poll", "_stop_answer_poll", "_on_window_closing", "_on_preview_key_down"):
             exec(textwrap.dedent("    " + functions[name]), scope)
             setattr(Window, name, scope[name])
 
-        guarded = Window(Core())
-        args = Args()
-        guarded._on_window_closing(None, args)
-        self.assertTrue(args.Cancel)
-        self.assertEqual(guarded.WebView.CoreWebView2.scripts, ["close"])
+        # The page takes both requests: the window stays until the page finishes.
+        guarded = Window()
+        self.assertTrue(guarded.close_box())
         guarded._on_preview_key_down(None, Args())
+        guarded.tick()
         self.assertFalse(guarded.closed)
+        self.assertFalse(guarded._answer_poll.running)
         self.assertEqual(guarded.WebView.CoreWebView2.scripts, ["close", "escape"])
         guarded._allow_close = True
-        args = Args()
-        guarded._on_window_closing(None, args)
-        self.assertFalse(args.Cancel)
+        self.assertFalse(guarded.close_box())
 
-        # A page that is missing, still loading, or broken cannot hold the window open.
-        for window in (Window(None), Window(Core(broken=True)), Window(Core()), Window(Core())):
-            if window.WebView.CoreWebView2 is not None and not window.WebView.CoreWebView2.broken:
-                window._page_ready = False
-            args = Args()
-            window._on_window_closing(None, args)
-            self.assertFalse(args.Cancel)
-            window._on_preview_key_down(None, Args())
+        # Nothing takes it: an error page, a page whose script failed to load.
+        for answer in ("false", "null"):
+            window = Window(answer)
+            self.assertTrue(window.close_box())
+            window.tick()
             self.assertTrue(window.closed)
+            self.assertTrue(window._allow_close)
 
-        # A page that hangs on the first request does not get to swallow the second.
-        hung = Window(Core())
-        hung.WebView.CoreWebView2.answers = False
-        args = Args()
-        hung._on_window_closing(None, args)
-        self.assertTrue(args.Cancel)
-        args = Args()
-        hung._on_window_closing(None, args)
-        self.assertTrue(args.Cancel)  # a quick second try is not proof of a hung page
+        # No browser yet, or one that is gone: close at once.
+        early = Window()
+        early._init_done = False
+        self.assertFalse(early.close_box())
+        dead = Window(RuntimeError("renderer gone"))
+        self.assertFalse(dead.close_box())
+        dead._on_preview_key_down(None, Args())
+        self.assertTrue(dead.closed)
+
+        # A hung page keeps the window through a quick second try, not a later one.
+        hung = Window(None)
+        self.assertTrue(hung.close_box())
+        hung.tick()
+        self.assertTrue(hung.close_box())
         clock.now += 3
-        args = Args()
-        hung._on_window_closing(None, args)
-        self.assertFalse(args.Cancel)
+        self.assertFalse(hung.close_box())
 
-        # Readiness follows the page's own navigations, and only those.
-        def navigation(uri, number):
-            return type("Navigation", (), {"Uri": uri, "NavigationId": number, "Cancel": False, "IsSuccess": True})()
-
-        page = Window(Core())
-        blocked = navigation("https://elsewhere", 1)
-        page._on_navigation_starting(None, blocked)
-        self.assertTrue(blocked.Cancel)
-        self.assertTrue(page._page_ready)
-        frame = navigation("https://ok/frame", 2)
-        page._on_frame_navigation_starting(None, frame)
-        self.assertTrue(page._page_ready)
-        allowed = navigation("https://ok/missing", 3)
-        page._on_navigation_starting(None, allowed)
-        self.assertFalse(page._page_ready)
-        blocked.IsSuccess = False
-        page._on_navigation_completed(None, blocked)  # the end of the blocked one says nothing
-        self.assertFalse(page._page_ready)
-        page._on_navigation_completed(None, allowed)
-        self.assertTrue(page._page_ready)
-        allowed.IsSuccess = False
-        page._on_navigation_completed(None, allowed)
-        self.assertFalse(page._page_ready)
-        self.assertIn("self._page_ready = False", functions["_on_process_failed"])
-        self.assertLess(functions["_post_to_js"].index("if self._disposed:"), functions["_post_to_js"].index("PostWebMessageAsJson"))
-
-        ordinary = Window(Core())
+        ordinary = Window()
         ordinary.guard_close = False
         ordinary._on_preview_key_down(None, Args())
         self.assertTrue(ordinary.closed)
+        self.assertLess(functions["_post_to_js"].index("if self._disposed:"), functions["_post_to_js"].index("PostWebMessageAsJson"))
+        self.assertIn("self._stop_answer_poll()", functions["_cleanup"])
         self.assertIn("self._allow_close = True", functions["close_window"])
         self.assertIn("self._allow_close = True", functions["_fail"])
 
