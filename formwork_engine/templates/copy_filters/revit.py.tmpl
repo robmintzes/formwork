@@ -99,6 +99,30 @@ def read_look(view, filter_id):
     }
 
 
+# Every setting a filter's look is made of, the ones the page has no words for included.
+_COLORS = ("ProjectionLineColor", "CutLineColor", "SurfaceForegroundPatternColor", "SurfaceBackgroundPatternColor",
+           "CutForegroundPatternColor", "CutBackgroundPatternColor")
+_PATTERNS = ("ProjectionLinePatternId", "CutLinePatternId", "SurfaceForegroundPatternId", "SurfaceBackgroundPatternId",
+             "CutForegroundPatternId", "CutBackgroundPatternId")
+_OTHERS = ("Halftone", "Transparency", "DetailLevel", "ProjectionLineWeight", "CutLineWeight",
+           "IsSurfaceForegroundPatternVisible", "IsSurfaceBackgroundPatternVisible",
+           "IsCutForegroundPatternVisible", "IsCutBackgroundPatternVisible")
+
+
+def read_state(doc, view):
+    """[(id, name, everything apply_filters copies)] for the filters on a view, in their order: two readings are equal
+    only when a copy would do the same thing."""
+    rows = []
+    for filter_id in view.GetOrderedFilters():
+        overrides = view.GetFilterOverrides(filter_id)
+        rows.append((eid_int(filter_id), _filter_name(doc, filter_id), [
+            bool(view.GetFilterVisibility(filter_id)), bool(view.GetIsFilterEnabled(filter_id)),
+            [_rgb(getattr(overrides, name)) for name in _COLORS],
+            [eid_int(getattr(overrides, name)) for name in _PATTERNS],
+            [_text(getattr(overrides, name)) for name in _OTHERS]]))
+    return rows
+
+
 def swatch_rgb(look):
     """The color a row's swatch shows: the fill, else the projection lines, else the cut pattern (the order
     section.look_words names them in); None when the filter sets no color."""

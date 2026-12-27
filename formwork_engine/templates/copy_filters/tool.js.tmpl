@@ -512,9 +512,12 @@
   }
   function refuseRun(result) {
     if (!state.running) return;
+    state.reloading = !!result.stale;
     endRun();
     addActivity(result);
     state.notice = { lead: result.summary || "Nothing was copied.", rest: "" };
+    // Something on this page is no longer so, the filters' looks included: read it all again.
+    if (result.stale) { readAgain(true); return; }
     paintAll();
     schedulePlan(true, true);
   }
@@ -549,7 +552,10 @@
     paintAll();
   }
   function onFinished(result) {
-    if (!state.running) return;                       // a stray event
+    if (!state.running) {
+      if (state.loadError) start();                   // this page was loaded during the run, and had to wait for it
+      return;
+    }
     result = result || {};
     var items = {};
     (result.items || []).forEach(function (item) { items[item.template_id] = item; });
@@ -565,7 +571,7 @@
       state.done = true;
       state.primary.markRun(result);
     }
-    reloadAfterRun();
+    readAgain(false);
     if (result.status !== "success") revealResult();
   }
   // What has to be acted on is brought into the pane: the first failure, else not run, else skipped.
@@ -575,25 +581,35 @@
       || body.querySelector('[data-result="skipped"]');
     if (card && card.scrollIntoView) card.scrollIntoView({ block: "nearest" });
   }
-  // The copy changed the model, so it is read again. The source and ticked filters stay; template ticks are cleared.
-  function reloadAfterRun() {
+  // The model changed: a copy ran, or a preview turned out to be stale. The source and ticked filters stay. Template
+  // ticks are cleared after a copy, and kept where they still apply after a refusal.
+  function readAgain(refused) {
     var lead = state.notice.lead;
     state.notice = { lead: lead, rest: READING };
     setBusy();
     paintAll();
     call("init_data").then(function (data) {
-      state.reloading = false;
-      state.notice = { lead: lead, rest: "" };
       takeData(data);
       if (state.sourceId !== null && !sourceNameFor(state.sourceId)) clearChoices();
       else renderSources();
-      resetTree();
+      if (!refused || state.sourceId === null) return null;
+      return call("get_filters", { source_id: state.sourceId }).then(function (reply) {
+        var before = state.checked;
+        state.items = (reply && reply.items) || [];
+        state.checked = {};
+        state.items.forEach(function (item) { if (before[item.id]) state.checked[item.id] = true; });
+        renderFilters();
+      });
+    }).then(function () {
+      state.reloading = false;
+      state.notice = { lead: lead, rest: "" };
+      resetTree(refused);
       schedulePlan(true, true);
     }).catch(function (error) {
-      console.error("Copy Filters: init_data failed after a copy", error);
+      console.error("Copy Filters: the model could not be read again", error);
       state.reloading = false;
       state.notice = { lead: lead, rest: "Couldn't read the model again: " + reasonOf(error) };
-      resetTree();
+      resetTree(refused);
       schedulePlan(true, true);
     });
   }
@@ -670,9 +686,9 @@
     renderSources();
     renderFilters();
   }
-  function resetTree() {
-    state.selection = {};
-    state.tree.reset(state.groups, state.noun);
+  function resetTree(keep) {
+    state.tree.reset(state.groups, state.noun, keep);
+    state.selection = state.tree.getSelection();
     state.tree.setSource(isTemplate(state.sourceId) ? state.sourceId : null);
     state.tree.setCount(checkedIds().length);
     setBusy();
@@ -789,6 +805,11 @@
     renderFilters();
     paintPreview();
     if (!hosted) { applyInit(null); return; }
+    start();
+  }
+  function start() {
+    state.loadError = "";
+    state.notice = null;
     call("init_data").then(function (data) {
       applyInit(data);
       schedulePlan(true);

@@ -58,6 +58,7 @@ def _run(names, sources, before=None, stop=False):
         data = call("init_data")
         ids = {t["name"]: t["id"] for group in data["groups"] for t in group["templates"]}
         asked = dict(sources, selection={str(ids[name]): {"scope": "all"} for name in names})
+        call("get_filters", source_id=sources["source_id"])      # as the page does: a run needs what it showed
         plan = call("plan", **asked)
         started = call("execute", fingerprint=plan["fingerprint"], **asked)
         events = []
@@ -624,6 +625,43 @@ await wait(0); await reply("plan", F.plans.two);
 assert.equal(status(), summary, "the sentence stays until something changes");
 assert.ok(!locked(run()));
 assert.ok($("activity-log").textContent.includes("Not run: " + summary));
+''')
+
+    def test_a_stale_preview_reads_everything_again_and_keeps_the_choices(self):
+        self.run_page(r'''
+await ready();
+tap(stop(ID["Furniture Plan"], "check")); tap(stop(ID["Furniture Plan"], "scope-some"));
+tap(stop(ID["Furniture Plan"], "v-" + F.views["Level 2 - Furniture"]));
+type(stop(ID["Furniture Plan"], "name"), "Furniture - demo");
+await wait(150); await reply("plan", F.plans.two);
+const before = chosen();
+tap(run()); await flush();
+await reply("execute", {status: "failed", stale: true, summary: "It changed.", counts: {}, log: [], items: []});
+assert.ok(locked(run())); assert.ok(status().startsWith("It changed."));
+// One of the two ticked filters has left the source, and the other looks different.
+const items = F.filters.items.filter(i => i.id !== ITEM["Furniture"]).map(i => i.id === ITEM["Demolished elements"] ? {...i, words: "hidden"} : i);
+const groups = F.init.groups.map(g => ({...g, templates: g.templates.filter(t => t.id !== ID["Lighting Plan"])}));
+await reply("init_data", {...F.init, groups});
+assert.equal(last("get_filters").kwargs.source_id, F.source);
+await reply("get_filters", {items});
+await wait(0);
+assert.ok(filterBox(ITEM["Demolished elements"]).closest("li, label, div").textContent.includes("hidden") || $("filter-list").textContent.includes("hidden"));
+assert.deepEqual(asked().item_ids, [ITEM["Demolished elements"]]);
+const kept = {...before}; delete kept[ID["Lighting Plan"]];
+assert.deepEqual(chosen(), kept);
+await reply("plan", F.plans.two);
+assert.equal(status(), "It changed."); assert.ok(!locked(run()));
+''')
+
+    def test_a_page_loaded_during_a_run_starts_when_the_run_has_ended(self):
+        self.run_page(r'''
+await flush();
+await answer(last("init_data"), null, "Copy Filters is still copying.");
+assert.ok(status().includes("still copying"));
+await emit("copy_finished", {status: "success", summary: "Copied.", counts: {success: 1}, log: [], items: []});
+await reply("init_data", F.init);
+await wait(0); await reply("plan", F.plans.empty);
+assert.ok(source(F.source)); assert.ok(!status().includes("still copying"));
 ''')
 
     def test_start_over_clears_every_choice(self):

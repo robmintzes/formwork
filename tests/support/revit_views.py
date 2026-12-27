@@ -48,6 +48,15 @@ class Color(object):
 
 class OverrideGraphicSettings(object):
     def __init__(self, halftone=False, transparency=0, line=None, surface=None, cut=None):
+        for name in ("CutLineColor", "SurfaceBackgroundPatternColor", "CutBackgroundPatternColor"):
+            setattr(self, name, Color())
+        for name in ("ProjectionLinePatternId", "CutLinePatternId", "SurfaceForegroundPatternId", "SurfaceBackgroundPatternId",
+                     "CutForegroundPatternId", "CutBackgroundPatternId"):
+            setattr(self, name, ElementId.InvalidElementId)
+        for name in ("Surface", "Cut"):
+            for layer in ("Foreground", "Background"):
+                setattr(self, "Is{0}{1}PatternVisible".format(name, layer), True)
+        self.ProjectionLineWeight, self.CutLineWeight, self.DetailLevel = -1, -1, "Undefined"
         self.Halftone, self.Transparency = halftone, transparency
         self.ProjectionLineColor = Color(*(line or ()))
         self.SurfaceForegroundPatternColor = Color(*(surface or ()))

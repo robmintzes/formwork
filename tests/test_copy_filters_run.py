@@ -38,8 +38,10 @@ class ToolCase(unittest.TestCase):
         return self.doc.named(name, True)
 
     def ask(self, source="Construction Plan", filters=("Demolished elements", "Furniture"), **choices):
-        """The three choices, by name: {"Finish_Plan": "all"} or {"Furniture_Plan": {"views": [...], ...}}."""
+        """The three choices, by name: {"Finish_Plan": "all"} or {"Furniture_Plan": {"views": [...], ...}}.
+        The page has looked at the source's filters by the time it can make them."""
         view = self.doc.named(source)
+        self.call("get_filters", source_id=view.Id.Value)
         selection = {}
         for name, choice in choices.items():
             template = self.template(name.replace("_", " "))
@@ -214,6 +216,12 @@ class RefusalTests(ToolCase):
         def look(view):
             view.rows[0][1] = False                                    # hidden at the source now
 
+        def weight(view):                                              # the page has no words for it, and it is copied
+            view.rows[0][3].ProjectionLineWeight = 8
+
+        def name(view):
+            self.doc.named("Furniture").Name = "Loose furniture"
+
         def order(view):
             view.rows.reverse()                                       # filters are added in the source's order
 
@@ -223,21 +231,40 @@ class RefusalTests(ToolCase):
 
         def dependents(view):                                          # not one of the views that move
             self.doc.named("Level 3 - Furniture").add_dependent("Level 3 - Furniture - East")
-        for change in (look, order, views, dependents):
+
+        def swapped(view):                                             # one dependent of a view that moves, for another
+            primary, other = self.doc.named("Level 2 - Furniture"), self.doc.named("Level 1 - Furniture")
+            gone = self.doc.GetElement(primary.dependents.pop())
+            gone.primary = other.Id
+            primary.add_dependent("Level 2 - Furniture - West")
+            other.dependents.append(gone.Id)
+            other.dependents.pop()
+        for change in (look, weight, name, order, views, dependents, swapped):
             with self.subTest(change=change.__name__):
-                asked = self.ask(Finish_Plan="all", Furniture_Plan={"views": ["Level 1 - Furniture"]})
+                asked = self.ask(Finish_Plan="all", Furniture_Plan={"views": ["Level 2 - Furniture"]})
                 shown = self.call("plan", **asked)["fingerprint"]
                 saved = self.doc.snapshot()
                 change(self.template("Construction Plan"))
                 self.assertIn("changed since the preview", self.refused(asked, shown))
                 self.doc.restore(saved)
 
+    def test_a_new_preview_is_not_enough_when_the_filters_look_different(self):
+        asked = self.ask(Finish_Plan="all")
+        self.call("plan", **asked)
+        self.template("Construction Plan").rows[0][1] = False
+        again = self.call("plan", **asked)["fingerprint"]              # the plan's words are the same
+        reply = self.call("execute", fingerprint=again, **asked)
+        self.assertEqual((reply["status"], reply["stale"]), ("failed", True))       # the page reads everything again
+        self.call("get_filters", source_id=asked["source_id"])
+        self.assertEqual(self.call("execute", fingerprint=self.call("plan", **asked)["fingerprint"], **asked)["status"], "started")
+
     def test_the_page_can_only_send_choices(self):
         good = self.ask(Finish_Plan="all", Furniture_Plan={"views": ["Level 1 - Furniture"], "new_name": "Copy", "view_type": True})
         some = str(self.template("Furniture Plan").Id.Value)
         self.assertTrue(self.call("plan", **good)["ready"])
         for change in ({"source_id": 1015.7}, {"source_id": True}, {"source_id": "1015"}, {"source_id": -1}, {"source_id": 10 ** 25}, {"item_ids": [1007.9]}, {"item_ids": "10"},
-                       {"selection": []}, {"selection": {"x": {"scope": "all"}}}, {"selection": {some: "all"}}, {"selection": {some: {"scope": "every"}}},
+                       {"selection": []}, {"selection": {"x": {"scope": "all"}}}, {"selection": {str(2 ** 63): {"scope": "all"}}},
+                       {"selection": {some: "all"}}, {"selection": {some: {"scope": "every"}}},
                        {"selection": {some: {"scope": "some", "view_ids": None}}}, {"selection": {some: {"scope": "some", "view_ids": [1.5]}}},
                        {"selection": {some: {"scope": "some", "view_ids": [], "new_name": 123}}},
                        {"selection": {some: {"scope": "some", "view_ids": [], "view_type": "yes"}}}):
@@ -316,6 +343,23 @@ class StopTests(ToolCase):
         result = self.drain()
         self.assertEqual((result["status"], result["counts"]["not_run"], self.looks("Lighting Plan")), ("partial", 1, []))
         self.assertIn("Go back to 'Harbor Library'", result["log"][-1])
+
+    def test_a_copy_whose_dependents_changed_during_the_run_fails(self):
+        self.start(filters=("Glazing",), Finish_Plan="all", Furniture_Plan={"views": ["Level 2 - Furniture"]})
+        self.window.queue.pop(0)()
+        self.doc.named("Level 2 - Furniture").add_dependent("Level 2 - Furniture - East")
+        self.assertIn("Failed: Furniture Plan: The dependent views of the views to move changed since the preview.", self.drain()["log"])
+        self.assertEqual(self.doc.named("Level 2 - Furniture").ViewTemplateId, self.template("Furniture Plan").Id)
+
+    def test_a_page_that_started_over_during_a_run_is_not_the_only_one_told(self):
+        self.begin()
+        with self.assertRaisesRegex(AssertionError, "still copying"):
+            self.call("init_data")                                    # WebView2 failed, and the host loaded the page again
+        self.assertEqual(self.drain()["status"], "success")
+        self.assertIn("Copied 2 filters to 3 templates.", self.alerts[0])
+        self.start(Demolition_Plan="all")
+        self.drain()
+        self.assertEqual(len(self.alerts), 1)
 
     def test_a_result_the_page_cannot_take_is_shown_another_way(self):
         self.start(Finish_Plan="all")

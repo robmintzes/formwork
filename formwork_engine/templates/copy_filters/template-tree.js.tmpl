@@ -680,10 +680,29 @@
         renderAll();
       },
 
-      // Every choice and the search go; the keyboard keeps its place if it was in the list.
-      reset: function (given, words) {
+      // Every choice and the search go; the keyboard keeps its place if it was in the list. With keep, what can
+      // still be chosen stays chosen: for a model that was read again because it changed.
+      reset: function (given, words, keep) {
+        var before = byKey;
         noun = words || noun;
         load(given);
+        if (keep) {
+          templates.forEach(function (t) {
+            var was = before[t.key];
+            if (!was) return;
+            t.open = was.open;
+            t.showAll = was.showAll;
+            if (!was.ticked || !isTickable(t)) return;
+            t.ticked = true;
+            t.typed = was.typed;
+            t.viewType = was.viewType;
+            Object.keys(was.picked).forEach(function (key) { if (t.viewsByKey[key]) t.picked[key] = true; });
+            t.scope = was.scope === "some" && pickedCount(t) < t.views.length ? "some" : "all";
+            if (t.scope === "all") t.picked = {};
+          });
+          setQuery(search.value);
+          return;
+        }
         state.q = "";
         search.value = "";
         clear.hidden = true;

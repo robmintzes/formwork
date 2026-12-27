@@ -318,6 +318,8 @@ def _run_new(doc, op, apply_items, label):
         return _result(FAILED, problem)
     # The dependent views that go with the chosen views; Revit moves them with their primary.
     dependent_count = sum(len(inventory.dependent_view_ids(view)) for view in views)
+    if dependent_count != op.get("dependent_count", dependent_count):
+        return _result(FAILED, u"The dependent views of the views to move changed since the preview.")
 
     def body():
         duplicate = duplicate_template(doc, template)
