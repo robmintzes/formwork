@@ -292,6 +292,7 @@ def _check_contrast(tokens: TokenSet, source: str, diags: Diagnostics) -> None:
         ("color.action.primary.fg", "color.action.primary.bg", 4.5),
         ("color.action.secondary.fg", "color.action.secondary.bg", 4.5),
         ("color.focus.ring", "color.surface.default", 3.0),
+        ("color.accent.default", "color.surface.sunken", 4.5),  # group numbers on a tool's control rail
     ]
     pairs += [("color.status.{}.fg".format(s), "color.status.{}.bg".format(s), 4.5) for s in STATUS_NAMES]
     for fg, bg, minimum in pairs:

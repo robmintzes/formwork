@@ -16,6 +16,7 @@ from formwork_engine.adapters.tool_port import render_tool
 from formwork_engine.config import SURFACE_REQUIRES, SURFACES
 from formwork_engine.diagnostics import Diagnostics
 from formwork_engine.profile import load_profile
+from formwork_engine.tokens import Color, contrast_ratio
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -87,6 +88,24 @@ class WorkspaceStyleTests(unittest.TestCase):
                     self.assertGreaterEqual(float(size), 12, size)
         self.assertNotEqual(assets("bimxbert")["workspace.css"], assets("quillmoor")["workspace.css"])
 
+    def test_text_on_the_control_rail_is_readable_in_every_brand(self):
+        for name in PROFILES:
+            with self.subTest(profile=name):
+                tokens = profile(name).tokens
+                rail = tokens.color("color.surface.sunken")
+                share = int(re.search(r"\.ws-rail \{ --muted: color-mix\(in srgb, [^ ]+ (\d+)%", assets(name)["workspace.css"]).group(1)) / 100
+                soft, ink = tokens.color("color.text.secondary"), tokens.color("color.text.primary")
+                note = Color(*(round(a * share + b * (1 - share)) for a, b in
+                               ((soft.red, ink.red), (soft.green, ink.green), (soft.blue, ink.blue))))
+                for text in (note, ink, tokens.color("color.accent.default")):
+                    self.assertGreaterEqual(contrast_ratio(text, rail), 4.5, text)
+                self.assertGreaterEqual(contrast_ratio(tokens.color("color.status.danger.fg"), tokens.color("color.status.danger.bg")), 4.5)
+
+    def test_a_tagline_belongs_to_the_firm(self):
+        self.assertIn("Precision, with a little possibility.", preview_tool.site(profile("bimxbert"), preview_tool.TOOLS["array-along-path"])["tool.html"].decode("utf-8"))
+        page = preview_tool.site(profile("quillmoor"), preview_tool.TOOLS["array-along-path"])["tool.html"].decode("utf-8")
+        self.assertIn('<p class="ws-kicker"></p>', page)
+
     def test_every_class_a_page_uses_is_styled_somewhere(self):
         for surface, tool in preview_tool.TOOLS.items():
             with self.subTest(tool=surface):
@@ -126,6 +145,49 @@ assert.ok(nav.isPan({button: 1})); assert.ok(!nav.isPan({button: 0}));
 assert.ok(nav.wheelFactor({deltaY: -100, deltaMode: 0}, 1) > 1); assert.ok(nav.wheelFactor({deltaY: 3, deltaMode: 1}, 1) < 1);
 assert.equal(1e9 * nav.wheelFactor({deltaY: -100, deltaMode: 0}, 1e9), 1e9);  // clamped
 dispose(); clock += 1000; click(1); click(1); assert.equal(fits, 1);
+''')
+
+    def test_attached_canvas_pans_zooms_and_yields_to_the_tool(self):
+        self.run_node(r'''
+const assert = require("node:assert/strict");
+function target() { const on = {}; return {on, addEventListener: (n, f) => (on[n] = on[n] || []).push(f), removeEventListener() {},
+  fire: (n, e) => { const ev = Object.assign({preventDefault() { ev.stopped = true; }, target: plain}, e); (on[n] || []).slice().forEach(f => f(ev)); return ev; }}; }
+const plain = {closest: () => null}, window = target(), performance = {now: () => 0};
+''' + assets("bimxbert")["canvas-nav.js"] + r'''
+const surface = Object.assign(target(), {contains: () => true, clientWidth: 200, clientHeight: 100, classList: {add() {}, remove() {}},
+  getBoundingClientRect: () => ({left: 10, top: 20})});
+const camera = {scale: 1, tx: 0, ty: 0}, clicks = [], taken = []; let drawn = 0, framed = 0;
+const nav = window.CanvasNavigation.attach(surface, {camera, render: () => drawn++, frame: () => framed++, click: (x, y) => clicks.push([x, y]),
+  key: e => { taken.push(e.key); return e.key === "Escape"; }});
+const drag = button => { surface.fire("mousedown", {button, clientX: 50, clientY: 50}); window.fire("mousemove", {clientX: 80, clientY: 60}); window.fire("mouseup", {button, clientX: 80, clientY: 60}); };
+drag(1); assert.deepEqual([camera.tx, camera.ty], [30, 10]); drag(0); assert.deepEqual([camera.tx, camera.ty], [30, 10]); assert.deepEqual(clicks, []);
+surface.fire("mousedown", {button: 0, clientX: 50, clientY: 50}); window.fire("mouseup", {button: 0, clientX: 50, clientY: 50}); assert.deepEqual(clicks, [[40, 30]]);
+const at = [(100 - camera.tx) / camera.scale, (50 - camera.ty) / camera.scale];
+surface.fire("wheel", {deltaY: -100, deltaMode: 0, clientX: 110, clientY: 70});
+assert.ok(Math.abs((100 - camera.tx) / camera.scale - at[0]) < 1e-9 && camera.scale > 1);          // zooms about the pointer
+const tx = camera.tx; surface.fire("keydown", {key: "ArrowLeft"}); assert.equal(camera.tx, tx + 24);
+surface.fire("keydown", {key: "f"}); nav.fit(); assert.equal(framed, 2);
+assert.ok(surface.fire("keydown", {key: "Escape"}).stopped); assert.ok(!surface.fire("keydown", {key: "q"}).stopped);
+assert.ok(!surface.fire("keydown", {key: "f", ctrlKey: true}).stopped);                               // the browser's own shortcuts
+''')
+
+    def test_a_number_box_says_what_it_accepts(self):
+        self.run_node(r'''
+const assert = require("node:assert/strict");
+const made = {}, field = {insertBefore: node => { made[node.id] = node; }}, attrs = {};
+const document = {readyState: "complete", querySelectorAll: () => [], querySelector: () => null, addEventListener() {}, body: {},
+  getElementById: id => made[id] || null, createElement: () => ({hidden: false, textContent: ""})};
+const window = {addEventListener() {}, document}, navigator = {}; let hidden = null;
+''' + assets("bimxbert")["tool-ui.js"] + r'''
+const input = {id: "in-x", value: "60", min: "0.5", max: "50", closest: s => s === "[hidden]" ? hidden : s === ".ws-field" ? field : {nextSibling: null},
+  getAttribute: k => k in attrs ? attrs[k] : null, setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: k => { delete attrs[k]; }};
+const check = value => { input.value = value; return window.bimxbertui.checkNumber(input, "ft"); };
+attrs["aria-describedby"] = "note";
+assert.equal(check("60"), false); assert.equal(made["in-x-problem"].textContent, "Enter 0.5 to 50 ft.");
+assert.equal(attrs["aria-describedby"], "note in-x-problem"); assert.equal(attrs["aria-invalid"], "true");
+assert.equal(check("5.25"), true); assert.equal(made["in-x-problem"].hidden, true); assert.ok(!("aria-invalid" in attrs));
+for (const bad of ["", "abc", "0.4", "1e999"]) assert.equal(check(bad), false);
+hidden = {}; assert.equal(check(""), true);                                                          // a hidden field never blocks
 ''')
 
     def test_a_pane_width_is_bounded_and_remembered(self):

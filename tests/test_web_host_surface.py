@@ -1014,7 +1014,7 @@ class PageTests(WebHostCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         out = json.loads(completed.stdout)
         self.assertEqual(out[:7], ["waiting", "waiting", "Reusable", "Run audit", "Run audit", "Update audit", True])
-        self.assertEqual(out[7], ["idle", "waiting", "partial", "failure", "canceled", "done"])
+        self.assertEqual(out[7], ["idle", "waiting", "partial", "failure", "canceled", "done", "ready", "submitting"])
 
     def test_the_offline_check_exempts_only_the_virtual_hosts(self) -> None:
         def errors(path: str, text: str) -> list[str]:

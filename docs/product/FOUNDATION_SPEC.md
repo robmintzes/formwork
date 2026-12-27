@@ -118,6 +118,7 @@ otherwise silently fall back to defaults.
 | `short_name` | 1-24 chars | compact labels |
 | `author` | 1-80 chars | `__author__`, `bundle.yaml author`, `extension.json author` |
 | `logo_alt` | 1-80 chars | accessible name for logo images (`alt`, `AutomationProperties.Name`) |
+| `tagline` | optional, 1-60 chars | the line above a tool's name in its window; nothing shows without it |
 | `links.support` | `https://` URL | `bundle.yaml help_url`, guide footer |
 | `links.documentation` | optional `https://` URL | guide footer |
 
@@ -875,9 +876,9 @@ fragment, a guide and light and dark icons, and nothing it shares with another t
 | Shared asset, in the web host | What it holds |
 | --- | --- |
 | `workspace.css` | The two-pane shell: header, numbered control groups, sliders, segmented choices, checkboxes, preview pane, canvas chrome, metrics, action row, and the narrow layouts |
-| `tool-ui.js` | Adds `wireResizablePane` (drag, keyboard, remembered width) and `wireSegments` |
-| `motion.js` | Bounded, interruptible motion that follows the system's reduced-motion setting ([motion.md](../design/motion.md)) |
-| `canvas-nav.js` | One mouse contract: middle-drag pans, the wheel zooms toward the pointer, a double middle-click fits. Left gestures belong to the tool |
+| `tool-ui.js` | Adds a resizable pane, segmented choices, slider and number pairs, number checks that name the accepted range, the floating note, and a page order that matches the narrow layout |
+| `motion.js` | Bounded, interruptible motion that follows the system's reduced-motion setting, and its switch ([motion.md](../design/motion.md)) |
+| `canvas-nav.js` | One contract: middle-drag pans, the wheel zooms toward the pointer, a double middle-click fits, and the keyboard does the same. Left gestures belong to the tool |
 | `preview_frame.py` | Turns a preview to match a view that looks straight down the curves' plane |
 
 A tool that changes the model follows one pattern. The page computes and draws; it submits

@@ -63,6 +63,7 @@ class SourceFilter(ISelectionFilter):
 class ArrayAlongPathWindow(WebToolWindow):
     html_file = os.path.join(HERE, "tool.html")
     title = TITLE
+    guard_close = True  # Escape first puts away a pinned note; nothing here is unsaved work
 
     def __init__(self, data, frame):
         self.data = data            # plain data, already in the page's frame

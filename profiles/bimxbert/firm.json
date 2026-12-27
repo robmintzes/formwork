@@ -105,7 +105,8 @@
       "support": "https://github.com/robmintzes/formwork/issues"
     },
     "logo_alt": "BIMxBert",
-    "short_name": "BIMxBert"
+    "short_name": "BIMxBert",
+    "tagline": "Precision, with a little possibility."
   },
   "maintainers": [
     {

@@ -15,7 +15,7 @@
 </head>
 <body class="ws" data-state="ready">
 <header class="ws-header">
-  <div><p class="ws-kicker">Precision, with a little possibility.</p><h1 class="ws-title">Array Along Path</h1></div>
+  <div><p class="ws-kicker">{{ tagline }}</p><h1 class="ws-title">Array Along Path</h1></div>
   <div class="ws-header__tools"><span class="ws-status" id="tool-state" role="status">Loading preview</span>
     <button class="ws-motion" id="btn-motion" type="button" aria-pressed="true"><span class="ws-motion__switch" aria-hidden="true"><span class="ws-motion__thumb"></span></span><span id="motion-label">Motion on</span></button></div>
   <img class="ws-wordmark" src="https://{{ assets_host }}/wordmark-light.svg" alt="{{ logo_alt }}">
@@ -32,10 +32,10 @@
         </div>
         <div class="ws-field"><label for="in-spacing" id="lbl-spacing">Spacing (ft)</label>
           <div class="ws-slider"><input type="range" id="sl-spacing" min="0.5" max="50" step="0.1" value="5" aria-labelledby="lbl-spacing"><input type="number" id="in-spacing" min="0.5" max="50" step="any" value="5"></div>
-          <div class="ws-inline" id="count-range" hidden><label for="in-count-max">Slider max</label><select id="in-count-max"><option value="25">25</option><option value="50" selected>50</option><option value="100">100</option><option value="250">250</option><option value="500">500</option><option value="1000">1000</option><option value="2000">2000</option></select><span>copies</span></div>
+          <div class="ws-inline" id="count-range" hidden><label for="in-count-max">Slider goes up to</label><select id="in-count-max"><option value="25">25</option><option value="50" selected>50</option><option value="100">100</option><option value="250">250</option><option value="500">500</option><option value="1000">1000</option><option value="2000">2000</option></select><span>copies</span></div>
         </div>
         <div class="ws-field" id="measure-row" hidden><span class="ws-field__label" id="lbl-measure">Measure along the wall's</span>
-          <div class="ws-segment" role="radiogroup" aria-labelledby="lbl-measure" data-count="3">
+          <div class="ws-segment" role="radiogroup" aria-labelledby="lbl-measure">
             <span class="ws-segment__indicator" aria-hidden="true"></span>
             <label><input type="radio" name="measure" id="measure-center" value="center" checked><span>Centerline</span></label>
             <label><input type="radio" name="measure" id="measure-exterior" value="exterior"><span>Exterior</span></label>
@@ -76,19 +76,19 @@
       </section>
       <section class="ws-step" aria-labelledby="step-orientation">
         <h2 id="step-orientation"><span class="ws-step__index">02</span> Orientation</h2>
-        <label class="ws-check"><input type="checkbox" id="chk-align" checked aria-describedby="hosted-note"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Follow the path tangent</span></label>
-        <p class="ws-note" id="hosted-note"></p>
+        <label class="ws-check"><input type="checkbox" id="chk-align" checked aria-describedby="hosted-note"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Turn copies with the path</span></label>
+        <p class="ws-note" id="hosted-note">Each copy turns as much as the path does. Without it, every copy keeps the original's direction.</p>
       </section>
       <section class="ws-step" id="scatter-step" aria-labelledby="step-scatter">
         <details id="scatter-panel">
           <summary><h2 id="step-scatter"><span class="ws-step__index">03</span> Add some variation</h2><span class="ws-chevron" aria-hidden="true">+</span></summary>
           <div id="scatter-body">
             <p class="ws-note">Controlled randomness. The same seed gives the same placements.</p>
-            <div class="ws-field"><label for="in-rotjit" id="lbl-rotjit">Rotation jitter (deg)</label>
+            <div class="ws-field"><label for="in-rotjit" id="lbl-rotjit">Random rotation, up to (degrees)</label>
               <div class="ws-slider"><input type="range" id="sl-rotjit" min="0" max="180" step="1" value="0" aria-labelledby="lbl-rotjit"><input type="number" id="in-rotjit" min="0" max="180" step="any" value="0"></div>
             </div>
-            <div class="ws-field"><label for="in-posjit" id="lbl-posjit">Position jitter (ft)</label>
-              <div class="ws-slider"><input type="range" id="sl-posjit" min="0" max="5" step="0.1" value="0" aria-labelledby="lbl-posjit"><input type="number" id="in-posjit" min="0" max="5" step="any" value="0"></div>
+            <div class="ws-field"><label for="in-posjit" id="lbl-posjit">Random shift, up to (ft)</label>
+              <div class="ws-slider"><input type="range" id="sl-posjit" min="0" max="2.5" step="0.05" value="0" aria-labelledby="lbl-posjit"><input type="number" id="in-posjit" min="0" max="2.5" step="any" value="0"></div>
             </div>
             <div class="aap-seed"><span id="seed-label">Seed 00001</span><button class="btn btn--secondary" id="btn-reseed" type="button"><span class="aap-dice" aria-hidden="true">⤨</span> Re-roll</button></div>
           </div>
@@ -102,18 +102,15 @@
     <div class="ws-preview__head"><p class="ws-kicker">Live plan preview</p>
       <div class="ws-preview__tools"><button id="btn-replay" class="ws-tool" type="button">Trace path ↗</button><button id="btn-fit" class="ws-tool" type="button">Fit view ⤢</button></div>
     </div>
-    <div class="ws-canvas" id="canvas-wrap" tabindex="0" aria-label="Plan preview. Plus or minus to zoom, arrow keys to pan, F to fit, brackets to inspect copies.">
+    <div class="ws-canvas" id="canvas-wrap" role="application" tabindex="0" aria-label="Plan preview" aria-describedby="canvas-keys">
       <svg id="canvas" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Original source and previewed copies along the selected path"><defs id="outline-defs"></defs><g id="grid" class="grid"></g><g id="world"></g></svg>
-      <span class="ws-canvas__corner" id="canvas-corner" aria-hidden="true"></span>
-      <div class="ws-canvas__scale" id="grid-label" aria-hidden="true"></div>
       <div class="ws-inspector" id="inspector" aria-hidden="true"></div>
-      <p class="ws-canvas__hint">Middle-drag to pan · Wheel to zoom · Click a copy to pin</p>
     </div>
+    <p class="ws-caption"><span id="grid-label"></span><span id="canvas-keys">Pan: middle-drag or arrows. Zoom: wheel or + and -. F fits. Click a copy, or press [ or ], to inspect it.</span></p>
     <div class="ws-stats" aria-label="Preview metrics">
       <div><span>Path length</span><strong id="m-length">—</strong></div>
       <div><span>New copies</span><strong id="m-count">—</strong><small id="m-count-note"></small></div>
-      <div><span>Effective spacing</span><strong id="m-spacing">—</strong></div>
-      <div><span>Distribution</span><strong id="m-mode">—</strong></div>
+      <div><span>Spacing</span><strong id="m-spacing">—</strong></div>
     </div>
   </section>
 </main>

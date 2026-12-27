@@ -52,6 +52,7 @@ class Identity:
     logo_alt: str
     support_url: str
     documentation_url: str | None
+    tagline: str | None = None
 
 
 @dataclass(frozen=True)
@@ -303,7 +304,7 @@ def validate_config(data: Any, source: str, diags: Diagnostics) -> FirmConfig | 
 
 
 def _identity(r: _Reader, value: Any) -> Identity | None:
-    obj = r.obj(value, "/identity", ("display_name", "short_name", "author", "logo_alt", "links"))
+    obj = r.obj(value, "/identity", ("display_name", "short_name", "author", "logo_alt", "links"), ("tagline",))
     if obj is None:
         return None
     p = "/identity"
@@ -311,6 +312,7 @@ def _identity(r: _Reader, value: Any) -> Identity | None:
     short_name = r.text(obj, "short_name", p, max_length=24)
     author = r.text(obj, "author", p, max_length=80)
     logo_alt = r.text(obj, "logo_alt", p, max_length=80)
+    tagline = r.text(obj, "tagline", p, max_length=60, required=False)
     links = r.obj(obj.get("links", {}), p + "/links", ("support",), ("documentation",)) or {}
     support = r.text(links, "support", p + "/links", max_length=300, pattern=HTTPS_URL, rule="an https:// URL")
     documentation = r.text(
@@ -318,7 +320,7 @@ def _identity(r: _Reader, value: Any) -> Identity | None:
     )
     if None in (display_name, short_name, author, logo_alt, support):
         return None
-    return Identity(display_name, short_name, author, logo_alt, support, documentation)  # type: ignore[arg-type]
+    return Identity(display_name, short_name, author, logo_alt, support, documentation, tagline)  # type: ignore[arg-type]
 
 
 def _folder_title(r: _Reader, obj: dict[str, Any], key: str, pointer: str) -> str | None:

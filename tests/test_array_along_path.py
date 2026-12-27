@@ -373,7 +373,7 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(result["counts"], {"ok": 2, "warn": 0, "fail": 0})
         self.assertEqual(result["summary"], "2 copies placed along 10.00 ft")
         self.assertEqual(doc.options, {"modal": True, "clear": True, "set": True})
-        for line in ("Distribution: 5.00 ft spacing", "Follow path tangent: On", "Spots on the original, left as they are: 1",
+        for line in ("Distribution: 5.00 ft spacing", "Turn copies with the path: On", "Spots on the original, left as they are: 1",
                      "Original source unchanged.", "Undo removes this array in one step."):
             self.assertIn(line, result["log"])
 

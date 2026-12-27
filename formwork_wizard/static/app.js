@@ -502,6 +502,7 @@ function renderIdentity(root) {
     { label: 'Short name', path: ['identity', 'short_name'], maxlength: 24, help: 'Compact labels. Up to 24 characters.' },
     { label: 'Author', path: ['identity', 'author'], maxlength: 80, help: 'Written into tool metadata (__author__, bundle.yaml, extension.json).' },
     { label: 'Logo alt text', path: ['identity', 'logo_alt'], maxlength: 80, help: 'Accessible name for logo images.' },
+    { label: 'Tagline (optional)', path: ['identity', 'tagline'], optional: true, maxlength: 60, help: 'A short line above each tool\'s name. Leave blank to omit.' },
     { label: 'Support link', path: ['identity', 'links', 'support'], mono: true, placeholder: 'Must start with https', help: 'Required. Used as the tool help link and in the guide footer. https only.' },
     { label: 'Documentation link (optional)', path: ['identity', 'links', 'documentation'], optional: true, mono: true, placeholder: 'Must start with https', help: 'Optional. Leave blank to omit. https only.' },
   ];

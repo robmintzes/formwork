@@ -20,17 +20,20 @@ function reportClientError(message, stack) {
 window.addEventListener("error", function (e) {
   reportClientError(e.message, e.error && e.error.stack);
   $("btn-apply").disabled = true;
-  setState("Preview error / reopen the tool");
+  setState("Preview stopped");
+  showProblem("The preview stopped working, so nothing can be placed. Close this window and run the tool again.");
 });
 
 function setState(text) { $("tool-state").textContent = text; }
+function showNote(text) { $("action-note").textContent = text; $("action-note").classList.remove("problem"); }
+function showProblem(text) { $("action-note").textContent = text; $("action-note").classList.add("problem"); }
+function plural(count, one, many) { return count + " " + (count === 1 ? one : many); }
 
 /* ================================================================
    Fields
    ================================================================ */
 var LENGTH_FIELDS = [["sl-spacing", "in-spacing", "spacing"], ["sl-offset", "in-offset", "offset"],
   ["sl-posjit", "in-posjit", "posjit"], ["sl-nudge", "in-nudge", "nudge"]];
-var NUMBER_FIELDS = ["in-spacing", "in-offset", "in-rotjit", "in-posjit", "in-nudge"];
 
 function setRange(sliderId, numberId, range) {
   [$(sliderId), $(numberId)].forEach(function (el) { el.min = String(range.min); el.max = String(range.max); });
@@ -49,7 +52,7 @@ function applyUnits(key) {
   rememberedValues.distance = U.spacing.value;
   $("lbl-spacing").textContent = "Spacing (" + U.label + ")";
   $("lbl-offset").textContent = "Side offset (" + U.label + ")";
-  $("lbl-posjit").textContent = "Position jitter (" + U.label + ")";
+  $("lbl-posjit").textContent = "Random shift, up to (" + U.label + ")";
   $("lbl-nudge").textContent = "Max nudge (" + U.label + ")";
 }
 
@@ -71,7 +74,7 @@ function readInputs() {
     align: inWall ? true : $("chk-align").checked,
     preserve: inWall ? false : $("chk-preserve").checked,
     rotJit: inWall ? 0 : numberIn("in-rotjit"),
-    posJit: inWall ? 0 : toFeet(numberIn("in-posjit")),
+    posJit: inWall ? 0 : 2 * toFeet(numberIn("in-posjit")),   // the field is one way, the math is both
     joints: inWall && $("joints-nudge").checked ? "nudge" : "skip",
     maxNudge: toFeet(numberIn("in-nudge")),
     slide: slideAllowed() && $("chk-slide").checked,
@@ -79,18 +82,12 @@ function readInputs() {
   };
 }
 
-/* Marks each field and returns whether all of them can be used. A hidden field cannot
-   block the preview, and typed values are never changed here. */
+/* Whether every field can be used. Each one that cannot says why, under itself. */
 function inputsValid() {
-  var valid = true;
-  NUMBER_FIELDS.forEach(function (id) {
-    var el = $(id), value = el.value === "" ? NaN : Number(el.value);
-    var bad = el.closest("[hidden]") === null &&
-      !(Number.isFinite(value) && value >= Number(el.min) && value <= Number(el.max));
-    if (bad) { el.setAttribute("aria-invalid", "true"); valid = false; }
-    else el.removeAttribute("aria-invalid");
-  });
-  return valid;
+  return [["in-spacing", countMode() ? "copies" : U.label], ["in-offset", U.label], ["in-rotjit", "degrees"],
+    ["in-posjit", U.label], ["in-nudge", U.label]].map(function (field) {
+    return ui.checkNumber($(field[0]), field[1]);
+  }).every(Boolean);
 }
 
 /* ================================================================
@@ -154,7 +151,7 @@ function drawGrid() {
   function line(a, b) { svg("path", { d: "M" + px(a) + "L" + px(b) }, grid); }
   for (var gx = Math.ceil(-S.cam.tx / stepPx) * stepPx + S.cam.tx; gx <= w; gx += stepPx) line([gx, 0], [gx, h]);
   for (var gy = Math.ceil(-S.cam.ty / stepPx) * stepPx + S.cam.ty; gy <= h; gy += stepPx) line([0, gy], [w, gy]);
-  $("grid-label").textContent = "Grid · " + pick[1];
+  $("grid-label").textContent = "Grid: " + pick[1] + (S.frame ? ", turned like the view" : "");
 }
 
 /* The source's real plan linework, drawn once and instanced per copy with <use>. */
@@ -285,11 +282,11 @@ function render(animateChange) {
    ================================================================ */
 function describe(row, pinned) {
   var at = toModel([row.x, row.y, row.z]);   // model coordinates, as Revit has them
-  var out = ["#" + (row.index + 1) + (pinned ? " / PINNED" : ""),
-    "Station  " + lengthText(row.station),
-    "Location " + (at[0] * U.perFt).toFixed(U.coordPlaces) + ", " + (at[1] * U.perFt).toFixed(U.coordPlaces),
-    "Rotation " + row.rot.toFixed(1) + " deg"];
-  if (S.hostedMode && S.walls.labels[row.host]) out.push("Wall     " + S.walls.labels[row.host]);
+  var out = ["Copy " + (row.index + 1) + (pinned ? " (pinned)" : ""),
+    "Along the path  " + lengthText(row.station),
+    "Location  " + (at[0] * U.perFt).toFixed(U.coordPlaces) + ", " + (at[1] * U.perFt).toFixed(U.coordPlaces),
+    "Rotation  " + row.rot.toFixed(1) + " degrees"];
+  if (S.hostedMode && S.walls.labels[row.host]) out.push("Wall  " + S.walls.labels[row.host]);
   if (row.nudge_ft !== undefined) {
     out.push("Nudged " + lengthText(Math.abs(row.nudge_ft)) + " toward the path " + (row.nudge_ft > 0 ? "end" : "start") +
       ": its regular spot " + row.nudge_reason);
@@ -301,16 +298,10 @@ function describe(row, pinned) {
 function showInspector(idx, pinned) {
   var row = S.placements[idx];
   if (!row) return;
-  var wrap = $("canvas-wrap"), insp = $("inspector");
-  insp.textContent = describe(row, pinned);
-  insp.classList.add("visible");
-  // Flip away from the copy and the canvas edges, so the chip never covers the copy.
-  var at = worldToScreen([row.x, row.y, row.z]), w = insp.offsetWidth, h = insp.offsetHeight;
-  var left = at[0] + 22, top = at[1] - h - 16;
-  if (left + w > wrap.clientWidth - 8) left = at[0] - w - 22;
-  if (top < 8) top = at[1] + 22;
-  insp.style.left = Math.max(8, left) + "px";
-  insp.style.top = Math.min(Math.max(8, top), wrap.clientHeight - h - 8) + "px";
+  var at = worldToScreen([row.x, row.y, row.z]);
+  $("inspector").textContent = describe(row, pinned);
+  $("inspector").classList.add("visible");
+  ui.placeBeside($("inspector"), $("canvas-wrap"), at[0], at[1]);
 }
 function hideInspector() { $("inspector").classList.remove("visible"); }
 function setHot(idx) {
@@ -336,70 +327,34 @@ function nearestCopy(mx, my) {
   return best;
 }
 
-/* Middle-drag pans, the wheel zooms, a double middle-click fits; the left button pins. */
-(function wireCanvas() {
-  var wrap = $("canvas-wrap"), press = null;
-  function local(e) { var r = wrap.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
-  function fit() { fitCamera(); render(); }
-  CanvasNavigation.attachFit(wrap, fit);
-  $("btn-fit").addEventListener("click", fit);
-  wrap.addEventListener("mousedown", function (e) {
-    if (e.button !== 0 && e.button !== 1) return;
-    press = { pan: CanvasNavigation.isPan(e), x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, moved: false };
-    if (press.pan) wrap.classList.add("panning");
-  });
-  function release() { press = null; wrap.classList.remove("panning"); }
-  window.addEventListener("blur", release);
-  window.addEventListener("pointercancel", release);
-  window.addEventListener("mousemove", function (e) {
-    if (!press) return;
-    if (Math.abs(e.clientX - press.x) + Math.abs(e.clientY - press.y) > 4) press.moved = true;
-    if (!press.pan || !press.moved) return;
-    S.cam.tx += e.clientX - press.lastX; S.cam.ty += e.clientY - press.lastY;
-    press.lastX = e.clientX; press.lastY = e.clientY;
-    render();
-  });
-  window.addEventListener("mouseup", function (e) {
-    var done = press;
-    release();
-    if (!done || done.pan || done.moved || !wrap.contains(e.target)) return;
-    var at = local(e), idx = nearestCopy(at[0], at[1]);
-    pin(idx === S.selectedIdx ? null : idx);
-  });
-  wrap.addEventListener("wheel", function (e) {
-    e.preventDefault();
-    var at = local(e);
-    zoom(CanvasNavigation.wheelFactor(e, S.cam.scale), at[0], at[1]);
-  }, { passive: false });
-  wrap.addEventListener("mousemove", function (e) {
-    if (press || S.selectedIdx !== null || !S.placements.length) return;
-    var at = local(e), idx = nearestCopy(at[0], at[1]);
+function unpin() {
+  if (S.selectedIdx === null) return false;
+  pin(null);
+  return true;
+}
+var navigation = CanvasNavigation.attach($("canvas-wrap"), {
+  camera: S.cam, frame: fitCamera, render: function () { render(); },
+  click: function (x, y) { var idx = nearestCopy(x, y); pin(idx === S.selectedIdx ? null : idx); },
+  hover: function (x, y) {
+    if (S.selectedIdx !== null || !S.placements.length) return;
+    var idx = nearestCopy(x, y);
     setHot(idx);
     if (idx !== null) showInspector(idx, false); else hideInspector();
-  });
-  wrap.addEventListener("mouseleave", function () { setHot(null); if (S.selectedIdx === null) hideInspector(); });
-  function zoom(factor, x, y) {
-    S.cam.tx = x - (x - S.cam.tx) * factor;
-    S.cam.ty = y - (y - S.cam.ty) * factor;
-    S.cam.scale *= factor;
-    render();
+  },
+  leave: function () { setHot(null); if (S.selectedIdx === null) hideInspector(); },
+  key: function (e) {
+    var last = S.placements.length - 1;
+    if (e.key === "Escape") return unpin();
+    if ((e.key !== "[" && e.key !== "]") || last < 0) return false;
+    pin(Math.max(0, Math.min(last, S.selectedIdx === null ? 0 : S.selectedIdx + (e.key === "[" ? -1 : 1))));
+    ui.announce(describe(S.placements[S.selectedIdx], false).replace(/\n/g, ", "));
+    return true;
   }
-  wrap.addEventListener("keydown", function (e) {
-    var step = 24, last = S.placements.length - 1;
-    if (e.key === "f" || e.key === "F") fit();
-    else if (e.key === "+" || e.key === "=") zoom(1.1, wrap.clientWidth / 2, wrap.clientHeight / 2);
-    else if (e.key === "-") zoom(0.9, wrap.clientWidth / 2, wrap.clientHeight / 2);
-    else if (/^Arrow/.test(e.key)) {
-      S.cam.tx += { ArrowLeft: step, ArrowRight: -step }[e.key] || 0;
-      S.cam.ty += { ArrowUp: step, ArrowDown: -step }[e.key] || 0;
-      render();
-    } else if ((e.key === "[" || e.key === "]") && last >= 0) {
-      pin(Math.max(0, Math.min(last, S.selectedIdx === null ? 0 : S.selectedIdx + (e.key === "[" ? -1 : 1))));
-      ui.announce(describe(S.placements[S.selectedIdx], false).replace(/\n/g, ", "));
-    } else return;
-    e.preventDefault();
-  });
-})();
+});
+$("btn-fit").addEventListener("click", navigation.fit);
+// In Revit, Escape reaches the page as this event first. A pinned note takes it; otherwise
+// the window closes.
+window.addEventListener("{{ ns }}:escape", function (e) { if (unpin()) e.preventDefault(); });
 
 /* ================================================================
    Notes, metrics and the action row
@@ -427,8 +382,8 @@ function updateNotes() {
   if (S.source && !S.hostedMode) {
     var distance = lengthText(S.srcOffsetDistance || 0);
     $("preserve-note").textContent = $("chk-preserve").checked
-      ? "Place copies by their insertion points, plus the original's " + distance + " offset from the path. The offset turns with the path, so every copy sits on the same side. Side offset and position variation also apply."
-      : "Place copies by their insertion points. Ignore the original's " + distance + " offset from the path. Side offset and position variation still apply.";
+      ? "Place copies by their insertion points, plus the original's " + distance + " offset from the path. The offset turns with the path, so every copy sits on the same side. Side offset and random shift also apply."
+      : "Place copies by their insertion points. Ignore the original's " + distance + " offset from the path. Side offset and random shift still apply.";
   }
 }
 
@@ -444,28 +399,38 @@ function tally() {
 function updateStats(compute) {
   var t = tally(), notes = [], inp = compute.inputs;
   $("m-length").textContent = lengthText(S.totalLen);
-  $("m-count").textContent = t.copies + (compute.capped ? " / capped" : "");
+  $("m-count").textContent = String(t.copies);
+  if (compute.capped) notes.push("the most this tool places");
   if (t.nudged) notes.push(t.nudged + " nudged");
   if (t.skipped) notes.push(t.skipped + " skipped (crossed out)");
   if (t.conflicts) notes.push(t.conflicts + " overlapping another opening (dashed)");
   $("m-count-note").textContent = notes.join(", ");
   $("m-spacing").textContent = S.effSpacing === null ? "—" : lengthText(S.effSpacing);
-  $("m-mode").textContent = inp.mode === "count" ? "Count" : "Spacing";
   $("apply-count").textContent = String(t.copies);
   $("btn-apply").disabled = t.copies === 0 || S.executed;
-  var note = compute.capped ? "Limited to " + MAX_COPIES + " copies. Increase spacing to cover the entire path."
-    : hosted ? "One undoable change. Your source stays in place."
+  var note = compute.capped ? "This tool places up to " + MAX_COPIES + " copies. Use a larger spacing to cover the whole path."
+    : hosted ? "Nothing changes until you place the copies. One Undo removes them all."
     : "Browser demo. Placement is simulated; no Revit model is connected.";
   var missing = inp.mode === "count" ? Math.round(inp.value) - S.placements.length : 0;
-  if (missing > 0) note += " " + missing + " spot(s) fall on the original and are left out.";
-  $("action-note").textContent = note;
+  if (missing > 0) note += " " + plural(missing, "spot falls", "spots fall") + " on the original and " + (missing === 1 ? "is" : "are") + " left out.";
+  showNote(note);
+  announceSoon(plural(t.copies, "copy", "copies") + (notes.length ? ", " + notes.join(", ") : ""));
+}
+// A slider can change the count many times a second; a screen reader hears where it settles.
+var announceTimer = null, announced = null;
+function announceSoon(text) {
+  clearTimeout(announceTimer);
+  announceTimer = setTimeout(function () {
+    if (announced !== null && announced !== text) ui.announce(text);
+    announced = text;
+  }, 700);
 }
 
 function refresh() {
   if (S.path.length < 2 || S.executed) return;
   if (!inputsValid()) {
     $("btn-apply").disabled = true;
-    $("action-note").textContent = "Enter values within each field's range to update the preview.";
+    showNote("The preview shows the last values that worked. Correct the marked field to go on.");
     return;
   }
   var compute = computePlacements(readInputs());
@@ -482,16 +447,12 @@ function queueRefresh() {
 /* ================================================================
    Wiring
    ================================================================ */
-function pair(sliderId, numberId) {
-  var slider = $(sliderId), number = $(numberId);
-  slider.addEventListener("input", function () { number.value = slider.value; queueRefresh(); });
-  number.addEventListener("input", function () {
-    if (sliderId === "sl-spacing" && countMode()) growCountRange(Number(number.value));
-    slider.value = number.value;
+LENGTH_FIELDS.concat([["sl-rotjit", "in-rotjit"]]).forEach(function (field) {
+  ui.pairSlider($(field[0]), $(field[1]), function () {
+    if (field[1] === "in-spacing" && countMode()) growCountRange(numberIn("in-spacing"));
     queueRefresh();
   });
-}
-LENGTH_FIELDS.concat([["sl-rotjit", "in-rotjit"]]).forEach(function (field) { pair(field[0], field[1]); });
+});
 
 /* Each mode keeps its own last value. Count first opens at the number of copies the
    current spacing shows. */
@@ -505,6 +466,7 @@ function growCountRange(value) {
     select.value = choice ? choice.value : String(MAX_COPIES);
   }
   $("sl-spacing").max = select.value;
+  $("sl-spacing").value = $("in-spacing").value;   // the slider had clamped it to the old range
   try { localStorage.setItem(countRangeKey, select.value); } catch (e) { /* this visit only */ }
 }
 try {
@@ -553,7 +515,12 @@ $("btn-reseed").addEventListener("click", function () {
 $("scatter-panel").addEventListener("toggle", function () {
   if (this.open) ToolMotion.enter($("scatter-body").children);
 });
-$("btn-motion").addEventListener("click", ToolMotion.toggle);
+function reflectMotion() {
+  $("btn-replay").disabled = !ToolMotion.allowed();
+  $("btn-replay").title = ToolMotion.allowed() ? "Draw the path and its copies once" : "Turn motion on to trace the path";
+}
+document.addEventListener("motionchange", reflectMotion);
+reflectMotion();
 $("btn-replay").addEventListener("click", function () {
   var path = $("world").querySelector(".aap-path");
   if (!path || !ToolMotion.allowed()) return;
@@ -564,6 +531,7 @@ $("btn-replay").addEventListener("click", function () {
   });
 });
 ui.wireSegments();
+ui.keepWorkspaceOrder($("main-body"));
 ui.wireResizablePane($("pane-divider"), { layout: $("main-body"), pane: $("control-rail"), property: "--ws-rail",
   storageKey: "{{ ns }}.arrayAlongPath.rail", initial: 340, min: 280, max: 520, mainMin: 370 });
 
@@ -572,15 +540,14 @@ ui.wireResizablePane($("pane-divider"), { layout: $("main-body"), pane: $("contr
    window closes, in one transaction, then reports what Revit kept.
    ================================================================ */
 $("btn-close").addEventListener("click", function () {
-  if (hosted) window.{{ ns }}.close(); else setState("Browser demo / close this tab to exit");
+  if (hosted) window.{{ ns }}.close(); else setState("Browser demo: close this tab to exit");
 });
-function fail(message) {
+function reopen() {
   S.executed = false;
-  document.body.dataset.state = "ready";
+  ui.setState("ready");
   $("btn-close").disabled = false;
   $("apply-label").textContent = "Place copies";
   refresh();
-  setState(message);
 }
 function buildPayload(inp) {
   var settings = { mode: inp.mode, value: inp.value, eff_spacing: S.effSpacing, offset: inp.offset, align: inp.align,
@@ -606,20 +573,24 @@ $("btn-apply").addEventListener("click", function () {
   var copies = tally().copies;
   if (!copies) return;
   S.executed = true;
-  document.body.dataset.state = "submitting";
+  ui.setState("submitting");
   $("btn-apply").disabled = $("btn-close").disabled = true;
   $("apply-label").textContent = hosted ? "Submitting" : "Simulating";
   setState(hosted ? "Submitting preview" : "Simulating placement");
   if (!hosted) {   // feedback for a design review, not evidence of a change in Revit
     ToolMotion.enter(S.copyNodes.slice(0, 150));
-    setTimeout(function () { fail(copies + " copies / simulation complete"); }, 700);
+    setTimeout(function () { reopen(); setState("Simulated " + plural(copies, "copy", "copies")); }, 700);
     return;
   }
   window.{{ ns }}.call("execute", buildPayload(readInputs())).then(function (result) {
     if (!result || !result.accepted) throw new Error("Revit did not accept the plan.");
-    $("action-note").textContent = "Preview submitted. Closing to place copies in Revit.";
+    showNote("Closing this window to place the copies in Revit.");
     return window.{{ ns }}.close();
-  }).catch(function (error) { fail("Could not submit: " + error.message); });
+  }).catch(function (error) {
+    reopen();
+    setState("Nothing was placed");
+    showProblem("Revit did not take the plan, so nothing was placed: " + error.message);
+  });
 });
 
 /* ================================================================
@@ -661,17 +632,17 @@ function boot(data) {
   $("chk-align").disabled = S.hostedMode;
   if (S.hostedMode) {
     $("chk-align").checked = true;
-    $("hosted-note").textContent = "Hosted in a wall: each copy is created in the wall under it, on the centerline, facing the way the original does. Offsets and variation do not apply.";
+    $("hosted-note").textContent = "The original is hosted in a wall, so each copy is created in the wall under it, on the centerline, facing the way the original does. Offsets and random changes do not apply.";
   } else if (S.source && S.srcOffsetDistance > 0.01) {
     $("chk-preserve").checked = true;
   }
-  $("canvas-corner").textContent = (S.frame ? "AS VIEWED / " : "PLAN / ") + U.label.toUpperCase();
   if (S.source && S.source.label) {
     $("source-line").textContent = "Source: " + S.source.label + ". The original stays put." +
       (S.source.host === "wall" && !S.walls ? " It is hosted in a wall, so copies stay in that wall. To place copies along several walls, pick the walls as the path." : "") +
       (data.outline_is_bbox ? " The preview shows its bounding box, because Revit gives no plan geometry for this family." : "");
   }
-  setState(data.skipped_curves ? data.skipped_curves + " disconnected piece(s) left out" : hosted ? "Preview ready" : "Browser demo / no model changes");
+  setState(data.skipped_curves ? plural(data.skipped_curves, "disconnected piece", "disconnected pieces") + " left out"
+    : hosted ? "Preview ready" : "Browser demo");
 
   refresh();
   fitCamera();
@@ -742,8 +713,8 @@ function demoWalls(units, doors) {
 if (hosted) {
   window.{{ ns }}.call("init_data").then(boot).catch(function (e) {
     reportClientError("init_data failed: " + e.message, e.stack);
-    setState("Could not load the model preview");
-    $("action-note").textContent = e.message;
+    setState("Preview not loaded");
+    showProblem("The preview could not be loaded: " + e.message);
   });
 } else {
   document.title += " (browser demo)";

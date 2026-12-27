@@ -54,6 +54,7 @@ def template_values(profile: Profile, tool: ToolPort) -> dict[str, str]:
         "assets_host": assets_host,
         "logo_alt": html(identity.logo_alt),
         "brand_name": html(identity.short_name),
+        "tagline": html(identity.tagline or ""),
         "tab_id": kebab(technical.tab),
         "tab_display": technical.tab,
         "panel_id": kebab(tool.panel),
