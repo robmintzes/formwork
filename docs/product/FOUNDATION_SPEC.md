@@ -884,6 +884,9 @@ fragment, a guide and light and dark icons, and nothing it shares with another t
 | `canvas-nav.js` | One contract: middle-drag pans, the wheel zooms toward the pointer, a double middle-click fits, and the keyboard does the same. Left gestures belong to the tool |
 | `preview_frame.py` | Turns a preview to match a view that looks straight down the curves' plane |
 
+A tool that needs a pick while its window is open uses `with self.step_aside():` (web host): the
+window hides and comes back with its page as it was.
+
 A tool that changes the model follows one pattern. The page computes and draws; it submits
 plain rows; Python checks every value (`plan`), closes the window, checks that the model has
 not changed, and writes in one short transaction in the original command context. It then
