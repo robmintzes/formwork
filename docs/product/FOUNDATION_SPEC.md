@@ -880,10 +880,12 @@ fragment, a guide and light and dark icons, and nothing it shares with another t
 | Shared asset, in the web host | What it holds |
 | --- | --- |
 | `workspace.css` | The two-pane shell: header, numbered control groups, sliders, segmented choices, checkboxes, preview pane, canvas chrome, metrics, action row, and the narrow layouts |
-| `tool-ui.js` | Adds a resizable pane, segmented choices, slider and number pairs, number checks that name the accepted range, the floating note, a page order that matches the narrow layout, menu buttons, hover cards that can say why a command is unavailable, and a command and setting search |
+| `tool-ui.js` | Adds a resizable pane, segmented choices, slider and number pairs, number checks that name the accepted range, the floating note, a page order that matches the narrow layout, menu buttons, hover cards that can say why a command is unavailable, a command and setting search, one helper for every dialog's focus and Escape (`openDialog`), the page's own question box in place of `confirm()` (`ask`), and one tab stop per toolbar (`wireToolbar`) |
 | `motion.js` | Bounded, interruptible motion that follows the system's reduced-motion setting, and its switch ([motion.md](../design/motion.md)) |
 | `canvas-nav.js` | One contract: middle-drag pans, the wheel zooms toward the pointer, a double middle-click fits, and the keyboard does the same. Left gestures belong to the tool |
 | `preview_frame.py` | Turns a preview to match a view that looks straight down the curves' plane |
+
+A window opens no larger than the primary screen's work area, whatever size the tool asks for.
 
 A tool that needs a pick while its window is open uses `with self.step_aside():` (web host): the
 window hides and comes back with its page as it was.

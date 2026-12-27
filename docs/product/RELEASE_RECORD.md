@@ -404,11 +404,17 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   top of `tool.css`, so its layout rules stay comparable.
 - **Icons:** the ribbon's line icons are from the source, which uses Lucide (ISC); the notice ships with the UI
   kit. The tool's own icon is original.
-- **Shared kit (new):** menus, hover cards, command search, and a window that steps aside for a pick in Revit.
+- **Shared kit (new):** menus, hover cards, command search, one helper for dialogs, the page's own question box in
+  place of `confirm()`, one tab stop per toolbar, a window that steps aside for a pick in Revit, and one that
+  never opens larger than the screen.
 - **Verification:** `tests/test_pattern_studio_python.py`, `tests/test_pattern_studio_page.py`,
   `tests/test_pattern_studio_run.py`. While porting, source and port gave the same result on 835 Python cases and
-  8,112 page cases, and the source's 581 browser tests passed against the port. Browser review at 1320 x 860 and
-  1000 x 680. **Not run in Revit.**
+  8,112 page cases, and the source's 581 browser tests passed against the port. Browser review at 1304 x 821 and
+  984 x 601, the insides of the default and smallest windows. **Not run in Revit.**
+- **Code review:** round one by GPT-6.3 Astra and Gemini 4 Neon, separately (31 findings, 29 accepted in full, one in
+  part, one rejected). Round two by Claude Fable 5.2, because Astra had reached its usage limit (five findings, four
+  accepted; the fifth concerned models marked by an earlier build, and there are none). The four last fixes have
+  tests but no third review.
 
 ## Not imported (remaining material)
 

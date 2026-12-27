@@ -24,8 +24,8 @@ Click the button. If you had lines selected in Revit, they are offered first. Ot
   past its edge; only what is inside is used.
 - **Repeat check** says whether lines meet across the cell's edges. Choose a problem to go to it.
 - **At scale** shows the pattern as it prints.
-- Every command has a key code, shown on its button. `Ctrl K` finds any command or setting, and `?`
-  lists the keys.
+- Every command has a key code, shown on its button or when you point at it. `Ctrl K` finds any command or
+  setting, and `?` lists the keys.
 
 ## Create
 
@@ -52,7 +52,10 @@ The window then closes, Revit makes the pattern, and a result lists what was mad
 - **If Revit refuses the pattern,** nothing is kept, the result says why, and the tool opens again with your
   drawing.
 - **If only the guide view fails,** the pattern and the region type are kept and the result says what went wrong.
-- **Workshared models.** The tool won't change a pattern someone else is editing, and says who has it.
+- **Workshared models.** The tool won't start if someone else is editing the pattern, its region type or any part
+  of its guide view that would change, and says who.
+- **Another document in front.** The tool writes only to the document it was opened from. If you switched, it asks
+  you to go back and keeps your drawing.
 - **Pattern Studio files** (`.fwpattern`) carry a pattern and its drawing to another model.
 
 ## For developers

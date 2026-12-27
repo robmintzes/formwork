@@ -224,8 +224,12 @@ def body():
         control = window.WebView.GetType().Assembly
         result.update(control=str(control.GetName().Version),
                       control_from=control.Location, core=window._core_version)
+        if case["oversize"]:
+            window.Width = window.Height = window.MinWidth = window.MinHeight = 20000
         window.show()
         result.update(alerts=forms.ALERTS, disposed=window._disposed)
+        room = host.SystemParameters.WorkArea
+        result["fits"] = [window.Width, window.MinWidth, window.Height, window.MinHeight] == [room.Width] * 2 + [room.Height] * 2
     except Exception:
         result["error"] = traceback.format_exc()
 
@@ -426,6 +430,7 @@ class IronPythonWebHostTests(unittest.TestCase):
     def _host_run(
         self, runtime: str, year: int, *order: str | tuple, refused: bool = False,
         page: str = PAGE_JS, navigations: int = 1, close_box: bool = False,
+        oversize: bool = False,
     ) -> tuple[dict, str, Path]:
         """Open the tool after the given preloads. A step is "revit", "pyrevit" or "isolated"
         for a whole pair, or (how, whose, file names) for part of one."""
@@ -455,7 +460,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         log = appdata / "bimxbert" / "logs" / "web.log"
         self.html.with_name("tool.js").write_text(page, encoding="ascii")
         case = {
-            "year": year, "revit": str(revit), "navigations": navigations, "close_box": close_box,
+            "year": year, "revit": str(revit), "navigations": navigations, "close_box": close_box, "oversize": oversize,
             "preload": [step(item) for item in order],
             "lib": str(self.lib), "stub": str(self.stub), "html": str(self.html),
             "appdata": str(appdata), "ipywpf": str(engine / "pyRevitLabs.IronPython.Wpf.dll"),
@@ -536,9 +541,10 @@ class IronPythonWebHostTests(unittest.TestCase):
     def test_a_window_steps_aside_for_a_pick_and_comes_back_with_its_work(self) -> None:
         for runtime, year in ((ironpython.NETFX, 2024), (ironpython.NETCORE, 2026)):
             with self.subTest(year=year):
-                result, details, _ = self._host_run(runtime, year, page=PICK_JS, close_box=True)
+                result, details, _ = self._host_run(runtime, year, page=PICK_JS, close_box=True, oversize=True)
                 self.assertEqual(result.get("shown"), ["Hidden", "activated Visible"] * 2, details)
                 self.assertEqual(result["seen"], ["before, picked, The user canceled the pick.", "visible"], details)
+                self.assertTrue(result["fits"], details)     # it asked for more room than any screen has
 
     def test_a_page_with_a_broken_script_cannot_hold_the_window(self) -> None:
         for runtime, year in ((ironpython.NETFX, 2024), (ironpython.NETCORE, 2026)):

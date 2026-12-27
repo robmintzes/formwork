@@ -549,17 +549,8 @@ PR.wireRibbon = function () {
   {{ ns }}ui.wireHoverCards(document.querySelector(".pr-viewstrip"));
   // The page owns Ctrl+K (hotkey: null) so an open dialog can refuse it.
   PR.search = {{ ns }}ui.wireCommandSearch($("command-search"), PR.searchEntries(), {hotkey: null});
-  if (window.ResizeObserver) {
-    var lastWidth = -1;
-    new ResizeObserver(function () {
-      var width = $("ribbon").clientWidth;
-      if (width === lastWidth) return;
-      lastWidth = width;
-      PR.syncTrimSplit();
-    }).observe($("ribbon"));
-  } else {
-    window.addEventListener("resize", PR.syncTrimSplit);
-  }
+  // The ribbon is as wide as the window. Its own box is not watched: fitting it changes its height.
+  window.addEventListener("resize", PR.syncTrimSplit);
   // Labels widen when the web fonts arrive; a fit measured before then
   // left the ribbon on two rows.
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { PR.syncTrimSplit(); });
@@ -1032,7 +1023,8 @@ PR.renderStatusBar = function () {
   // never cut off.
   say(bar.readout, readoutText);
   bar.readout.hidden = !readoutText;
-  say(bar.facts, parts.join("  ·  "));
+  // Breaks only between facts, so the bar's one line drops whole ones and never cuts a word.
+  say(bar.facts, parts.map(function (part) { return part.replace(/ /g, "\u00a0"); }).join(" ·\u00a0"));
   PR.updateCursorPrompt();
 };
 

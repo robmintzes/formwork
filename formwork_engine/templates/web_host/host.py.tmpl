@@ -76,7 +76,7 @@ clr.AddReference("System.Xaml")
 import System
 from System import TimeSpan, Uri
 from System.Diagnostics import Process
-from System.Windows import Visibility
+from System.Windows import SystemParameters, Visibility
 from System.Windows.Input import Key
 from System.Windows.Threading import Dispatcher, DispatcherFrame, DispatcherTimer
 from pyrevit import forms
@@ -842,6 +842,12 @@ class WebToolWindow(forms.WPFWindow):
         log("WARN: show_dialog() is not supported for web tools; using show() instead")
         return self.show()
 
+    def _fit_screen(self):
+        """Keep the window inside the screen: at 125% scaling a laptop has room for about 1536 x 820."""
+        room = SystemParameters.WorkArea
+        self.MinWidth, self.MinHeight = min(self.MinWidth, room.Width), min(self.MinHeight, room.Height)
+        self.Width, self.Height = min(self.Width, room.Width), min(self.Height, room.Height)
+
     def show(self):
         """Show modeless and pump a nested DispatcherFrame until the window closes."""
         log("show() called (modeless + DispatcherFrame)")
@@ -852,6 +858,7 @@ class WebToolWindow(forms.WPFWindow):
 
         self.Closed += on_closed
         try:
+            self._fit_screen()
             self.Show()
             self._start_webview_init()
             Dispatcher.PushFrame(frame)

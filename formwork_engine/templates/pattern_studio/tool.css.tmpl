@@ -287,7 +287,8 @@
   .pr-step-btn { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
     width: 100%; min-width: 0; min-height: 32px; padding: var(--space-1) var(--space-3); font-size: var(--fs-label); }
   /* Side by side, each keeps its label on one line. */
-  .pr-two > .pr-step-btn { gap: var(--space-1); padding-inline: var(--space-2); white-space: nowrap; }
+  .pr-two > .pr-step-btn { justify-content: center; padding-inline: var(--space-2); white-space: nowrap; }
+  .pr-two > .pr-step-btn .pr-code { display: none; }     /* no room beside the label; the hover card has it */
   .pr-step-btn[aria-pressed="true"] { background: var(--surface-inverse); color: var(--text-inverse); }
   .pr-step-btn[aria-pressed="true"] .pr-code { color: inherit; }
   .pr-viewstrip__field {
@@ -855,7 +856,7 @@
   }
 
   /* The mode chip and what the tool is waiting for lead the bar and never
-     truncate; the counts sit at the right and give way. */
+     truncate; the counts sit at the right and give way, a whole one at a time. */
   .pr-status__mode { flex: 0 0 auto; padding: 0 var(--space-1); border: 1px solid var(--line-strong);
     font-family: var(--font-mono-brand); font-size: var(--fs-label); line-height: 16px; letter-spacing: 0.08em;
     text-transform: uppercase; color: var(--text-primary); }
@@ -864,7 +865,7 @@
   .pr-status__prompt:empty { margin-right: calc(-1 * var(--space-3)); }
   .pr-status__readout { flex: 0 0 auto; font-family: var(--font-mono-brand); font-size: var(--fs-label);
     font-variant-numeric: tabular-nums; color: var(--accent-moss); }
-  .pr-status__facts { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+  .pr-status__facts { min-width: 0; height: 16px; margin-left: auto; overflow: hidden; line-height: 16px; white-space: normal; text-align: right; }
 
   .pr-status-block {
     border-top: 3px solid var(--line-medium);
