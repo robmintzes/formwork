@@ -1,66 +1,87 @@
 # Array Along Path
 
-Generated `array-along-path` surface. Medium risk; sandbox until live placement
-and Undo verification. Ribbon: **{{ tab_display }} / Elements / Array Along Path**.
+Generated `array-along-path` surface. Medium risk; sandbox until a live placement and
+Undo check. Ribbon: **{{ tab_display }} / {{ panel_display }} / Array Along Path**.
 
-1. Open an editable project. Pick connected model or detail curves, then a
-   point-located family instance or group. Escape cancels without changing the model.
-   A branded guide above the active canvas shows the current selection step,
-   what to pick and Finish/Esc guidance; it closes before the preview opens.
-2. Adjust spacing or count, tangent alignment, side offset, original placement offset and
-   seeded position/rotation jitter. Pan, zoom, fit, inspect or pin copies.
-   **By count / Copies** includes the path start when offset or scatter makes
-   it a new location. Otherwise that position stays reserved for the original.
-   The requested number of new copies covers the path, including the end when
-   there is more than one position. The slider defaults to 1–50; Slider max changes its range up to 2000 and
-   remembers that choice. Typing a larger count expands the slider range.
-   Reducing Slider max also reduces a count above that maximum.
-   Any location overlapping the original is skipped and reported in the footer.
-3. Place copies submits the preview and closes the web window. Python validates
-   the plan and source again, then copies and rotates elements in the original
-   pyRevit command context, in one transaction. Source-anchor duplicates are
-   excluded from both the placement count and execution. Undo restores the model.
-   The result lists path length, distribution, offsets, orientation, variation
-   when used, copies placed and skipped source overlaps in readable terms.
+Places copies of a family instance or group along connected lines or walls. You see
+every copy before anything changes, and one Undo removes them all.
 
-The preview is a tessellated **plan projection**, not a full 3D model. Feet are
-Revit internal units; non-horizontal paths should be reviewed in Revit. Shared
-nested families and groups contribute source outlines; meshes use a convex hull;
-a bounding box is the last-resort fallback and is disclosed in the source note.
-Disconnected curves are skipped with a visible warning. Maximum 2000 stations.
-The original's outline and **Original** marker stay at its actual anchor location,
-independent of offsets, alignment and scatter; it is excluded from new-copy totals.
+## Use it
 
-**Side offset** is measured sideways from the path at each copy. **Include original
-placement offset**, beside Side offset in Distribution, additionally carries the
-original's displacement from its nearest path point into every copy as a fixed
-shift in model coordinates. That shift does not turn with the curve. Unchecking
-it removes only that original displacement; Side offset and position variation
-still apply. Both states place copies by their insertion points: a family's
-placement point or a group's origin, rather than the visible geometry's center.
-With the checkbox off and Side offset/position variation at zero, those insertion
-points lie directly on the path. The original stays in place.
+1. Open an editable project and click the button. Pick the path: connected model, detail
+   or reference lines, or connected walls, but not both. Then pick the family instance or
+   group to copy. A guide above the view says what to pick next; Escape cancels.
+2. Set the spacing or the number of copies and check the preview. Hover over a copy for
+   its position; click it to pin that note.
+3. Press **Place copies**. The window closes, the copies are placed, and a result lists
+   what was placed and what was left out.
 
-The control pane has a draggable/keyboard separator (arrows, Home to reset),
-per-user width persistence, and a stacked layout below 760px. Fit view and motion
-replay are explicit actions. CSS and native Web Animations provide interruptible
-feedback, a moving mode indicator, contextual seed feedback, and station reveal.
-Both placement and orientation checkboxes draw/erase their checkmarks and respond with a brief
-scale animation while retaining native checkbox keyboard and screen reader behavior.
-Reduced motion removes travel, reveal and stagger by default; Preview motion
-allows an explicit opt-in for this window. Geometry transitions stop
-above 150 stations so large arrays remain responsive. No CDN or npm is needed.
-The Motion control has no outer button border. Its sliding switch uses a solid
-brand-blue track and white thumb when on, and a muted gray track when off.
-On/off text and native pressed-state semantics remain; pointer and keyboard
-activation use the same reduced-motion rules, with a visible keyboard focus ring.
+## Settings
 
-Open `tool.html` in a browser for a labeled demo using synthetic geometry; Apply
-only simulates there. The same local assets and fonts load inside WebView2.
-Code is adapted from Rob's Array Along Path tool (source recorded in Formwork
-release record R07). Source marks, commercial fonts and library bootstrap were
-replaced with generated firm assets. Web host: `{{ package }}`.
+| Setting | What it does |
+| --- | --- |
+| By spacing / By count | A distance between copies, or a number of new copies spread over the path. A count never includes the original. |
+| Slider max | The top of the count slider, up to 2000. Typing a larger count raises it. |
+| Start from: Path start | The run starts at the path's first end. |
+| Start from: The original | The original is the first of the run. Spacing goes both ways from it; a count continues to the far end. |
+| Side offset | Moves every copy sideways from the path. |
+| Include original placement offset | Keeps the original's distance from the path. The offset turns with the path, so every copy sits on the same side. |
+| Follow the path tangent | Turns each copy by as much as the path turns between the original's spot and that copy's. |
+| Add some variation | Random rotation and position. The same seed gives the same result. |
 
-Live gate: path picks/cancellation; family/group copies; source unchanged;
-spacing/count/offset/jitter match the preview; pinned/hosted sources fail with
-complete rollback; Undo; Revit transaction errors; close/Escape; light/dark icons.
+Lengths read and type in the project's unit. A metric project shows millimeters,
+centimeters or meters; an imperial project shows decimal feet, because the fields hold
+plain numbers.
+
+## Walls as the path
+
+**Measure along** sets the line the spacing follows: the walls' centerline, exterior face
+or interior face. A tick marks each wall joint.
+
+A door or window whose original sits in a basic wall is *created* in the wall under each
+spot, on its centerline. It takes the original's values except its Mark, level, host offsets,
+head height and IFC ids, and it faces the way the original does. The wall decides the
+position, so offsets, alignment and variation don't apply.
+
+| Setting | What it does |
+| --- | --- |
+| At wall joints: Skip | Leaves out an opening that would cross a joint or run past the end. |
+| At wall joints: Nudge | Slides it along the wall to the nearest place it fits, 1 inch clear of the joint, up to **Max nudge**. It stays clear of other copies, the original, and doors and windows already there. |
+| Slide the run to avoid joints | Moves the start of the run to where the most openings fit without a nudge. |
+
+Skipped spots are crossed out in the preview and listed in the result with the reason.
+
+## What to know
+
+- The preview is a plan view of the path. When the view looks straight down it, the preview
+  is turned the same way as the view. The positions it lists are model coordinates.
+- Copies sit by their insertion point: a family's placement point or a group's origin,
+  not the middle of what you see.
+- Revit can remove copies as the change is saved, for example a door past the end of its
+  wall. The result counts what is in the model afterward.
+- Pieces that don't connect to the rest of the path are left out, and the window says so.
+- If the model changes while the preview is open, nothing is placed. Run the tool again.
+
+## Preview controls
+
+Middle-drag pans, the wheel zooms, and a double middle-click fits. With the preview
+focused: arrows pan, `+` and `-` zoom, `F` fits, `[` and `]` step through the copies. The
+divider beside the controls drags, or moves with the arrow keys; Enter resets it.
+
+Motion follows the system's reduced-motion setting. The switch in the header turns it on
+or off for this window.
+
+## For developers
+
+`placement.js` decides every position and has no page or Revit in it; `tool.js` draws and
+submits; `script.py` checks the plan again and places it in one transaction after the window
+closes. `{{ ns }}_array_core.py` and `{{ ns }}_array_plan.py` need no Revit.
+`{{ ns }}_array_revit.py` only reads the model. The look, motion, navigation and bridge come
+from `{{ package }}`.
+
+Adapted from Rob Mintzes's Array Along Path; the source is in Formwork's release record
+(R07, R10).
+
+**Live check before production:** lines and walls; a family, a group and a hosted door;
+an original partway along a curve; a turned plan view; a metric project; skip and nudge at
+a joint; Cancel in Revit's warning dialog; one Undo; light and dark icons.

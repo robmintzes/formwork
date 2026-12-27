@@ -42,5 +42,5 @@ templates are `formwork_engine/templates/array_along_path/`; its generated
 bundle is `extensions/<extension>.extension/<tab>.tab/Elements.panel/ArrayAlongPath.pushbutton`.
 The adapter emits `docs/toolbar/spec.d/array-along-path.md` with the concrete
 paths, so generated workspace validators check the actual ribbon mapping.
-It creates copies in a single undoable transaction after a live HTML preview;
+It creates copies along lines or walls in a single undoable transaction after a live HTML preview;
 live Revit verification is required before production use.

@@ -1,5 +1,9 @@
 # Array Along Path / BIMxBert motion pilot
 
+> Continued in [source-parity-2026-12-27.md](source-parity-2026-12-27.md). The design below
+> stands; the fixed original offset and the error rollback it describes were replaced on
+> 2026-12-27 (release record R10).
+
 Branch: `robmintzes/bimxbert-array-motion`.
 Draft PR: [#10](https://github.com/robmintzes/formwork/pull/10).
 

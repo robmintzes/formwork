@@ -224,14 +224,19 @@ rows = plan.validate_plan(sent["placements"], 2)
 settings = plan.validate_settings(sent["settings"], hosted=True)
 frame = PreviewFrame(view_axes((0, 1, 0), (-1, 0, 0), (0, 0, 1)))
 rows, settings = core.placements_to_model(frame, rows, settings)
+from bimxbert_web.bridge import dumps
+
 length = lambda feet: core.format_length(feet, "mm")
 tally = core.tally_copies([(7, 4.0)], [7], True, length, 10, skipped=[(5, rows[1]["skip"])], nudges={7: -0.5})
-result = {
+# Through the bridge's own encoder, which is how text like this leaves the tool: Python 2's
+# json module mistakes IronPython's unicode strings for bytes.
+result = json.loads(dumps({
     "at": [rows[0][key] for key in "xyz"], "tangent": rows[0]["tan"],
     "station": core.station_on_polyline([(0, 0, 0), (3, 0, 0), (3, 4, 0)], (3, 1, 0)),
     "tally": tally,
     "lines": plan.run_lines("Door", settings, {"path_length": 10, "walls": 2, "hosted": True}, length),
-}
+}))
+result["skipped"] = result["tally"]["items"].pop()["label"].encode("unicode_escape")
 """
 
 
@@ -497,7 +502,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual(result["station"], 4.0, details)
         self.assertEqual(result["tally"]["status"], "partial", details)
         self.assertIn("nudged 152 mm toward the path start", result["tally"]["items"][0]["label"], details)
-        self.assertIn("café", result["tally"]["items"][1]["label"], details)
+        self.assertEqual(result["skipped"].encode("ascii").decode("unicode_escape")[-17:], "wall joint \u2013 caf\u00e9", details)
         self.assertIn("At wall joints: nudge, up to 305 mm", result["lines"], details)
 
     def test_array_along_path_on_netfx(self) -> None:
