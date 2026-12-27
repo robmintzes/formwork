@@ -1,0 +1,812 @@
+# -*- coding: utf-8 -*-
+"""Array Along Path: reading the path, the source and the walls (generated, managed file).
+
+Nothing here changes the model. script.py picks, shows the preview and places.
+"""
+from __future__ import absolute_import, print_function
+
+from Autodesk.Revit.DB import (
+    XYZ, Options, GeometryInstance, Solid, Curve, Mesh, ViewDetailLevel,
+    DisplayUnit, SpecTypeId, Wall, WallKind, WallLocationLine,
+    BuiltInParameter, StorageType, InternalDefinition,
+    HostObjectUtils, ShellLayerType,
+)
+
+from {{ package }} import preview_frame
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_array_core as core
+
+__author__ = {{ author_literal }}
+
+
+def _safe_normal(normal):
+    try:
+        if normal and normal.GetLength() > 1e-9:
+            return normal.Normalize()
+    except Exception:
+        pass
+    return XYZ.BasisZ
+
+
+class TessellatedPath(object):
+    """Flatten the picked curves into one ordered polyline."""
+
+    def __init__(self, curves, normal=None):
+        self.points = []
+        self.total_len = 0.0
+        self.normal = _safe_normal(normal)
+        self.skipped_curves = 0
+        self._build(curves)
+
+    def _build(self, curves):
+        ordered = self._chain_curves(curves)
+        if not ordered:
+            return
+        current = 0.0
+        self.points.append(ordered[0].GetEndPoint(0))
+        for crv in ordered:
+            try:
+                for pt in list(crv.Tessellate())[1:]:
+                    dist = pt.DistanceTo(self.points[-1])
+                    if dist < 0.001:
+                        continue
+                    current += dist
+                    self.points.append(pt)
+            except Exception:
+                pass
+        self.total_len = current
+
+    def _chain_curves(self, curves):
+        """Order picked curves into a connected chain, reversing segments as
+        needed. Disconnected curves are dropped (counted in skipped_curves) --
+        leaving them in would create a phantom long-jump segment that inflates
+        total length and skews spacing."""
+        if not curves:
+            return []
+
+        TOL = 0.001  # feet -- endpoint snap tolerance
+
+        def _reverse_or_keep(crv):
+            try:
+                return crv.CreateReversed()
+            except Exception:
+                return crv
+
+        remaining = list(curves)
+        ordered = [remaining.pop(0)]
+
+        progress = True
+        while remaining and progress:
+            progress = False
+            end = ordered[-1].GetEndPoint(1)
+            for i, crv in enumerate(remaining):
+                if crv.GetEndPoint(0).DistanceTo(end) < TOL:
+                    ordered.append(crv)
+                    remaining.pop(i)
+                    progress = True
+                    break
+                if crv.GetEndPoint(1).DistanceTo(end) < TOL:
+                    ordered.append(_reverse_or_keep(crv))
+                    remaining.pop(i)
+                    progress = True
+                    break
+
+        progress = True
+        while remaining and progress:
+            progress = False
+            start = ordered[0].GetEndPoint(0)
+            for i, crv in enumerate(remaining):
+                if crv.GetEndPoint(1).DistanceTo(start) < TOL:
+                    ordered.insert(0, crv)
+                    remaining.pop(i)
+                    progress = True
+                    break
+                if crv.GetEndPoint(0).DistanceTo(start) < TOL:
+                    ordered.insert(0, _reverse_or_keep(crv))
+                    remaining.pop(i)
+                    progress = True
+                    break
+
+        self.skipped_curves = len(remaining)
+        return ordered
+
+    def closest_point_data(self, xyz_pt):
+        """Return (closest point, distance) from xyz_pt to the polyline."""
+        if len(self.points) < 2:
+            p = self.points[0] if self.points else XYZ.Zero
+            return p, p.DistanceTo(xyz_pt)
+        best_pt = self.points[0]
+        best_dist = 1e9
+        for i in range(len(self.points) - 1):
+            p0 = self.points[i]
+            p1 = self.points[i + 1]
+            seg = p1 - p0
+            seg_len = seg.GetLength()
+            if seg_len < 1e-9:
+                continue
+            t = (xyz_pt - p0).DotProduct(seg) / (seg_len * seg_len)
+            t = max(0.0, min(1.0, t))
+            candidate = p0 + (seg * t)
+            dist = candidate.DistanceTo(xyz_pt)
+            if dist < best_dist:
+                best_pt = candidate
+                best_dist = dist
+        return best_pt, best_dist
+
+
+def get_curve_element_normal(curve_elements):
+    """Sketch/work-plane normal for path rotation; world Z is the fallback."""
+    for element in curve_elements:
+        try:
+            sketch_plane = element.SketchPlane
+            if sketch_plane:
+                plane = sketch_plane.GetPlane()
+                return _safe_normal(plane.Normal)
+        except Exception:
+            pass
+    return XYZ.BasisZ
+
+
+def _preview_view(doc, elements):
+    """The view the path was picked in: a detail line's owner view, else
+    the active view."""
+    for element in elements:
+        try:
+            if element.ViewSpecific:
+                view = doc.GetElement(element.OwnerViewId)
+                if view is not None:
+                    return view
+        except Exception:
+            pass
+    return doc.ActiveView
+
+
+def path_preview_frame(doc, elements, normal):
+    """The frame the page draws in (preview_frame): the view's right and up
+    when it looks straight down the path's plane, else model X and Y. Logged
+    either way, so the log file says which."""
+    view = None
+    try:
+        view = _preview_view(doc, elements)
+        axes = preview_frame.view_axes(
+            _tuple(view.RightDirection), _tuple(view.UpDirection),
+            _tuple(normal))
+    except Exception as exc:
+        log("Array Along Path preview: could not read the view's axes "
+            "({}); drawing in model X and Y", exc)
+        return preview_frame.PreviewFrame()
+    frame = preview_frame.PreviewFrame(axes)
+    name = getattr(view, "Name", "?")
+    if axes is None:
+        log("Array Along Path preview: view '{}' does not look straight down "
+            "the path's plane; drawing in model X and Y", name)
+    elif frame.identity:
+        log("Array Along Path preview: view '{}' is not turned; drawing in "
+            "model X and Y", name)
+    else:
+        log("Array Along Path preview: drawing in view '{}' axes, right "
+            "{} turned {:.4f} deg from model X", name,
+            [round(v, 6) for v in axes[0]], preview_frame.turn_degrees(axes))
+    return frame
+
+
+def _xyz(t):
+    return XYZ(t[0], t[1], t[2])
+
+
+def _tuple(p):
+    return (p.X, p.Y, p.Z)
+
+
+def _wall_location_curve(wall):
+    try:
+        return wall.Location.Curve
+    except Exception:
+        return None
+
+
+def _location_line_offsets(wall):
+    """{WallLocationLine value: offset} from the wall's compound structure,
+    or None when it has none (curtain and stacked walls)."""
+    try:
+        structure = wall.WallType.GetCompoundStructure()
+    except Exception:
+        structure = None
+    if structure is None:
+        return None
+    offsets = {}
+    for value, member in ((0, WallLocationLine.WallCenterline),
+                          (1, WallLocationLine.CoreCenterline),
+                          (2, WallLocationLine.FinishFaceExterior),
+                          (3, WallLocationLine.FinishFaceInterior),
+                          (4, WallLocationLine.CoreExterior),
+                          (5, WallLocationLine.CoreInterior)):
+        try:
+            offsets[value] = structure.GetOffsetForLocationLine(member)
+        except Exception:
+            pass
+    return offsets
+
+
+def _tangent_at(curve, point):
+    """The curve's tangent at its point nearest `point`. Project returns a
+    raw parameter, so ComputeDerivatives is told it is not normalized: read
+    as 0-1, an arc's angle is out of range and the call throws."""
+    try:
+        param = curve.Project(point).Parameter
+        return _tuple(curve.ComputeDerivatives(param, False).BasisX)
+    except Exception:
+        return None
+
+
+# Where a wall's side faces are sampled: along the wall (normalized curve
+# parameter) and up it (fraction of its height). The first sample that
+# reaches both faces wins; the others step around doors and windows.
+FACE_SAMPLE_PARAMS = (0.5, 0.3, 0.7, 0.15, 0.85)
+FACE_SAMPLE_HEIGHTS = (0.9, 0.5, 0.1)
+
+
+def _side_faces(wall, side):
+    faces = []
+    try:
+        references = HostObjectUtils.GetSideFaces(wall, side)
+    except Exception:
+        return faces
+    for reference in references:
+        try:
+            face = wall.GetGeometryObjectFromReference(reference)
+        except Exception:
+            face = None
+        if face is not None:
+            faces.append(face)
+    return faces
+
+
+def _face_offset(faces, point, direction):
+    """Signed distance from `point` to the nearest of `faces`, measured
+    along the plan vector `direction`, or None when none can be reached."""
+    best = None
+    for face in faces:
+        try:
+            hit = face.Project(point)
+        except Exception:
+            hit = None
+        if hit is None:
+            continue
+        if best is None or hit.Distance < best[0]:
+            v = hit.XYZPoint - point
+            best = (hit.Distance, v.X * direction[0] + v.Y * direction[1])
+    return None if best is None else best[1]
+
+
+def _measured_location_distance(wall, curve, ext_sign):
+    """The wall's location-curve distance from its center (positive toward
+    the exterior) measured from its own side faces, or None when they
+    cannot be read (curtain and stacked walls, unreadable geometry)."""
+    ext_faces = _side_faces(wall, ShellLayerType.Exterior)
+    int_faces = _side_faces(wall, ShellLayerType.Interior)
+    if not ext_faces or not int_faces:
+        return None
+    try:
+        box = wall.get_BoundingBox(None)
+    except Exception:
+        box = None
+    if box is None:
+        return None
+    for u in FACE_SAMPLE_PARAMS:
+        try:
+            frame = curve.ComputeDerivatives(u, True)
+        except Exception:
+            continue
+        e = core.exterior_vector(_tuple(frame.BasisX), ext_sign)
+        for h in FACE_SAMPLE_HEIGHTS:
+            z = box.Min.Z + h * (box.Max.Z - box.Min.Z)
+            p = XYZ(frame.Origin.X, frame.Origin.Y, z)
+            ext = _face_offset(ext_faces, p, e)
+            inner = _face_offset(int_faces, p, e)
+            if ext is None or inner is None:
+                continue
+            distance = core.location_from_faces(ext, inner, wall.Width)
+            if distance is not None:
+                return distance
+    return None
+
+
+class WallPath(TessellatedPath):
+    """A chain of walls as the path: their centerlines and both finish faces
+    as parallel polylines (core.wall_lines), plus which wall each
+    segment belongs to. Keeps the TessellatedPath surface the window uses:
+    points (along the centerline), normal, total_len, skipped_curves, and
+    closest_point_data."""
+
+    def __init__(self, walls):  # pylint: disable=super-init-not-called
+        self.normal = XYZ.BasisZ
+        self.walls = []          # Wall elements in chain order
+        self.labels = []
+        self.lines = {"center": [], "exterior": [], "interior": [], "wall": []}
+        self.skipped_curves = 0
+        self.points = []
+        self.total_len = 0.0
+        self.notes = []
+        self._build(walls)
+
+    def _build(self, walls):
+        usable = []
+        for wall in walls:
+            curve = _wall_location_curve(wall)
+            if curve is not None:
+                usable.append((wall, curve))
+        self.skipped_curves = len(walls) - len(usable)
+        if not usable:
+            return
+        ends = [(_tuple(c.GetEndPoint(0)), _tuple(c.GetEndPoint(1)))
+                for _, c in usable]
+        order, skipped = core.chain_order(ends)
+        self.skipped_curves += len(skipped)
+
+        pieces = []
+        for index, reverse in order:
+            wall, curve = usable[index]
+            points = list(curve.Tessellate())
+            tangents = []
+            for p in points:
+                t = _tangent_at(curve, p)
+                tangents.append(t if t is not None else (1.0, 0.0, 0.0))
+            start_tan = _tangent_at(curve, curve.GetEndPoint(0)) or tangents[0]
+            try:
+                sign = core.exterior_sign(_tuple(wall.Orientation), start_tan)
+            except Exception:
+                sign = 1
+            width = float(wall.Width)
+            distance = _measured_location_distance(wall, curve, sign)
+            if distance is None:
+                # Faces unreadable: fall back to the Location Line setting,
+                # which assumes the curve lies on that line.
+                try:
+                    loc_line = wall.get_Parameter(
+                        BuiltInParameter.WALL_KEY_REF_PARAM).AsInteger()
+                except Exception:
+                    loc_line = 0
+                offsets = _location_line_offsets(wall)
+                distance = core.location_line_distance(
+                    loc_line, offsets, width)
+                self.notes.append("{}: its faces could not be measured; its "
+                                  "Location Line setting placed its "
+                                  "centerline".format(element_label(wall)))
+            center, exterior, interior = core.wall_lines(
+                [_tuple(p) for p in points], tangents, sign, distance, width)
+            if reverse:
+                center.reverse()
+                exterior.reverse()
+                interior.reverse()
+            pieces.append((center, exterior, interior))
+            self.walls.append(wall)
+            self.labels.append(element_label(wall))
+        self.lines = core.join_wall_lines(pieces)
+        self.points = [_xyz(p) for p in self.lines["center"]]
+        for i in range(1, len(self.points)):
+            self.total_len += self.points[i].DistanceTo(self.points[i - 1])
+
+
+OUTLINE_MAX_POINTS = 1500    # cap on total preview outline vertices
+OUTLINE_MAX_SEG_PTS = 32     # per-curve tessellation cap (decimated above this)
+OUTLINE_MIN_SPAN = 0.02      # feet -- drop curves that project to ~a point
+
+# Geometry is requested at an explicit detail level, cheapest-useful first.
+# Options.DetailLevel defaults to Undefined, which leaves the resolved level
+# up to Revit; naming it makes the preview deterministic. Medium is what most
+# working views show; Fine and Coarse are fallbacks for families whose
+# geometry is only modeled at one level.
+OUTLINE_DETAIL_LEVELS = (
+    ("medium", ViewDetailLevel.Medium),
+    ("fine", ViewDetailLevel.Fine),
+    ("coarse", ViewDetailLevel.Coarse),
+)
+
+
+def _plan_hull(points):
+    """Convex hull (monotone chain) of 2D points, closed. Used for meshes:
+    an imported/mesh family has no edge topology worth drawing -- thousands of
+    triangle edges read as mush -- so its silhouette is the faithful shape."""
+    pts = sorted(set((round(p[0], 4), round(p[1], 4)) for p in points))
+    if len(pts) < 3:
+        return None
+
+    def cross(o, a, b):
+        return ((a[0] - o[0]) * (b[1] - o[1]) -
+                (a[1] - o[1]) * (b[0] - o[0]))
+
+    lower = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    upper = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    hull = lower[:-1] + upper[:-1]
+    if len(hull) < 3:
+        return None
+    hull.append(hull[0])
+    return [[p[0], p[1]] for p in hull]
+
+
+def _projector(anchor, frame):
+    """XYZ -> [x, y] in feet relative to the anchor, in the page's frame:
+    model X and Y for the identity, else the view's right and up."""
+    if frame is None or frame.identity:
+        return lambda p: [p.X - anchor.X, p.Y - anchor.Y]
+    return lambda p: frame.to_page(
+        (p.X - anchor.X, p.Y - anchor.Y, p.Z - anchor.Z))[:2]
+
+
+def _bbox_rect_outline(element, anchor, frame=None):
+    """Bounding-box rectangle relative to the anchor -- the fallback shape.
+    In a turned frame the box's eight corners are projected and hulled, so
+    it draws turned, as the view shows it."""
+    try:
+        bbox = element.get_BoundingBox(None)
+    except Exception:
+        bbox = None
+    if not bbox:
+        return []
+    if frame is not None and not frame.identity:
+        project = _projector(anchor, frame)
+        corners = [project(XYZ(x, y, z))
+                   for x in (bbox.Min.X, bbox.Max.X)
+                   for y in (bbox.Min.Y, bbox.Max.Y)
+                   for z in (bbox.Min.Z, bbox.Max.Z)]
+        hull = _plan_hull(corners)
+        return [hull] if hull else []
+    x0 = bbox.Min.X - anchor.X
+    y0 = bbox.Min.Y - anchor.Y
+    x1 = bbox.Max.X - anchor.X
+    y1 = bbox.Max.Y - anchor.Y
+    return [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]
+
+
+OUTLINE_MAX_SUB_DEPTH = 4    # container-nesting depth for sub-components
+
+
+def _collect_geometry_sources(element, depth=0):
+    """The element plus its sub-component / group-member elements, recursively.
+
+    A container family carries NO geometry of its own when its parts are
+    SHARED nested families -- those are independent elements in the document,
+    reachable only through FamilyInstance.GetSubComponentIds(). Asking the
+    container for geometry yields one empty GeometryInstance, and the preview
+    would degrade to a bounding box. Groups expose their parts as
+    GetMemberIds(); both are found duck-typed so FamilyInstance, Group, and
+    AssemblyInstance are handled without importing each type."""
+    out = [element]
+    if depth >= OUTLINE_MAX_SUB_DEPTH:
+        return out
+
+    ids = None
+    for getter in ("GetSubComponentIds", "GetMemberIds"):
+        fn = getattr(element, getter, None)
+        if fn is None:
+            continue
+        try:
+            ids = list(fn())
+        except Exception:
+            ids = None
+        if ids:
+            break
+    if not ids:
+        return out
+
+    try:
+        doc = element.Document
+    except Exception:
+        return out
+    for sub_id in ids:
+        try:
+            sub = doc.GetElement(sub_id)
+        except Exception:
+            sub = None
+        if sub is not None:
+            out.extend(_collect_geometry_sources(sub, depth + 1))
+    return out
+
+
+def _outline_at_detail(elements, anchor, detail_level, frame=None):
+    """Collect plan polylines for one detail level. Returns (polylines, stats).
+
+    `elements` is the source element plus its sub-components. Walks nested
+    geometry recursively (a family whose content is non-shared nested families
+    arrives as GeometryInstance inside GeometryInstance), tessellates solid
+    edges, hulls meshes, drops curves that project to a point, dedups
+    coincident plan projections, and caps total vertices. Points are
+    projected into the page's frame (`frame`, None for model X and Y)."""
+    polylines = []
+    seen = set()
+    total = [0]
+    stats = {"elements": len(elements), "instances": 0, "solids": 0,
+             "meshes": 0, "curves": 0, "errors": 0}
+    project = _projector(anchor, frame)
+
+    def add_points(pts):
+        """pts: list of XYZ in model coordinates."""
+        if total[0] >= OUTLINE_MAX_POINTS or len(pts) < 2:
+            return
+        if len(pts) > OUTLINE_MAX_SEG_PTS:
+            step = (len(pts) - 1) // (OUTLINE_MAX_SEG_PTS - 1) + 1
+            pts = pts[::step] + [pts[-1]]
+        poly = [project(p) for p in pts]
+        xs = [p[0] for p in poly]
+        ys = [p[1] for p in poly]
+        if (max(xs) - min(xs)) < OUTLINE_MIN_SPAN and \
+           (max(ys) - min(ys)) < OUTLINE_MIN_SPAN:
+            return  # vertical edge: projects to a point in plan
+        sig = tuple((round(p[0], 2), round(p[1], 2)) for p in poly)
+        if sig in seen or tuple(reversed(sig)) in seen:
+            return  # coincident plan projection (e.g. top/bottom box edges)
+        seen.add(sig)
+        total[0] += len(poly)
+        polylines.append(poly)
+
+    def add_hull(poly):
+        if poly is None or total[0] >= OUTLINE_MAX_POINTS:
+            return
+        sig = tuple((round(p[0], 2), round(p[1], 2)) for p in poly)
+        if sig in seen:
+            return
+        seen.add(sig)
+        total[0] += len(poly)
+        polylines.append(poly)
+
+    def walk(geo, depth):
+        if depth > 8:
+            return  # pathological nesting guard
+        for obj in geo:
+            if total[0] >= OUTLINE_MAX_POINTS:
+                return
+            try:
+                if isinstance(obj, GeometryInstance):
+                    stats["instances"] += 1
+                    walk(obj.GetInstanceGeometry(), depth + 1)
+                elif isinstance(obj, Solid):
+                    if obj.Edges.Size == 0:
+                        continue  # empty solid: nothing to draw
+                    stats["solids"] += 1
+                    for edge in obj.Edges:
+                        # Edge.Tessellate is defined for every edge type;
+                        # AsCurve can come back null and silently drop it.
+                        add_points(list(edge.Tessellate()))
+                elif isinstance(obj, Mesh):
+                    # Imported / mesh-based families (common in manufacturer
+                    # content) carry no solids at all.
+                    stats["meshes"] += 1
+                    add_hull(_plan_hull(
+                        [project(v) for v in obj.Vertices]))
+                elif isinstance(obj, Curve):
+                    stats["curves"] += 1
+                    add_points(list(obj.Tessellate()))
+            except Exception:
+                stats["errors"] += 1
+
+    for elem in elements:
+        if total[0] >= OUTLINE_MAX_POINTS:
+            break
+        try:
+            opts = Options()
+            opts.DetailLevel = detail_level
+            geo = elem.get_Geometry(opts)
+            if geo is not None:
+                walk(geo, 0)
+        except Exception as exc:
+            stats["errors"] += 1
+            log("Array Along Path outline: geometry request failed ({})", exc)
+
+    return polylines, stats
+
+
+def get_source_outline(element, anchor, frame=None):
+    """Plan-projected wireframe of the source element, as
+    (polylines, used_bbox_fallback). Polylines are in feet relative to the
+    element's anchor point, in the page's frame (`frame`, None for model X
+    and Y).
+
+    Tries each detail level in turn and takes the first that yields geometry;
+    falls back to the bounding-box rectangle (logged) when Revit exposes
+    nothing usable -- e.g. annotation/detail families, whose 3d geometry is
+    documented as null."""
+    sources = _collect_geometry_sources(element)
+    for label, level in OUTLINE_DETAIL_LEVELS:
+        polylines, stats = _outline_at_detail(sources, anchor, level, frame)
+        if polylines:
+            log("Array Along Path outline: {} polyline(s) at {} detail "
+                "(elements={} instances={} solids={} meshes={} curves={} "
+                "errors={})",
+                len(polylines), label, stats["elements"], stats["instances"],
+                stats["solids"], stats["meshes"], stats["curves"],
+                stats["errors"])
+            return polylines, False
+        log("Array Along Path outline: nothing usable at {} detail "
+            "(elements={} instances={} solids={} meshes={} curves={} "
+            "errors={})",
+            label, stats["elements"], stats["instances"], stats["solids"],
+            stats["meshes"], stats["curves"], stats["errors"])
+
+    log("Array Along Path outline: no geometry at any detail level; "
+        "falling back to the bounding box")
+    return _bbox_rect_outline(element, anchor, frame), True
+
+
+def project_unit_key(doc):
+    """The page's length unit ("ft", "mm", "cm", "m") from the project's own
+    length units, so a metric project reads metric."""
+    try:
+        type_id = doc.GetUnits().GetFormatOptions(
+            SpecTypeId.Length).GetUnitTypeId().TypeId
+    except Exception as exc:
+        log("Array Along Path units: could not read project length units "
+            "({}); using feet", exc)
+        type_id = ""
+    try:
+        is_metric = doc.DisplayUnitSystem == DisplayUnit.METRIC
+    except Exception:
+        is_metric = False
+    return core.length_unit_key(type_id, is_metric)
+
+
+def is_hosted(element):
+    """True when Revit ties the element to a host (a door in a wall)."""
+    try:
+        return getattr(element, "Host", None) is not None
+    except Exception:
+        return False
+
+
+def host_kind(element):
+    """"wall" for a family hosted by a basic wall (a door, a window), "other"
+    for any other host, None when unhosted. Curtain and stacked walls do not
+    host copies the same way, so they read "other"."""
+    try:
+        host = getattr(element, "Host", None)
+    except Exception:
+        host = None
+    if host is None:
+        return None
+    try:
+        if isinstance(host, Wall) and host.WallType.Kind == WallKind.Basic:
+            return "wall"
+    except Exception:
+        pass
+    return "other"
+
+
+def source_wall_position(element, walls):
+    """The chain position of the wall that hosts `element`, or None when its
+    host is not one of `walls`: then the page must not treat any spot on the
+    chain as the source's own."""
+    try:
+        host_id = element.Host.Id
+    except Exception:
+        return None
+    for position, wall in enumerate(walls):
+        try:
+            if wall.Id.Equals(host_id):
+                return position
+        except Exception:
+            pass
+    return None
+
+
+def opening_width(element):
+    """The widest of the family's width and rough width (type, then
+    instance), in feet, or None. Used to tell when an opening would cross
+    the end of its wall."""
+    best = None
+    for owner in (getattr(element, "Symbol", None), element):
+        if owner is None:
+            continue
+        for bip in (BuiltInParameter.FAMILY_WIDTH_PARAM,
+                    BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM):
+            try:
+                p = owner.get_Parameter(bip)
+                if p is not None and p.HasValue and p.AsDouble() > 0:
+                    best = max(best or 0.0, p.AsDouble())
+            except Exception:
+                pass
+    return best
+
+
+def wall_inserts(path, source):
+    """The chain walls' existing inserts (doors, windows), other than the
+    source, as the page needs them: [{id, station, half_width, wall}].
+    `station` is along the chain's centerline, where the page keeps its
+    spots, so a nudged copy can stay clear of them. A wall whose inserts
+    cannot be read contributes none, and the log says so."""
+    center = path.lines.get("center") or []
+    plan_z = center[0][2] if center else 0.0
+    source_id = eid_int(source.Id)
+    out = []
+    for position, wall in enumerate(path.walls):
+        try:
+            found = []
+            for insert_id in wall.FindInserts(False, False, False, False):
+                if eid_int(insert_id) == source_id:
+                    continue
+                elem = wall.Document.GetElement(insert_id)
+                point = getattr(getattr(elem, "Location", None), "Point", None)
+                if point is None:
+                    log("Array Along Path walls: insert {} in {} has no "
+                        "insertion point; nudges ignore it",
+                        eid_int(insert_id), element_label(wall))
+                    continue
+                width = opening_width(elem)
+                # Plan position: a sill height must not move the station.
+                station = core.station_on_polyline(
+                    center, (point.X, point.Y, plan_z))
+                found.append({"id": eid_int(insert_id), "station": station,
+                              "half_width": (width / 2.0) if width else 0.0,
+                              "wall": position})
+            out.extend(found)
+        except Exception as exc:
+            log("Array Along Path walls: inserts of {} unreadable ({})",
+                element_label(wall), exc)
+    return out
+
+
+def _builtin_id(parameter):
+    try:
+        definition = parameter.Definition
+        if isinstance(definition, InternalDefinition):
+            return int(definition.BuiltInParameter)
+    except Exception:
+        pass
+    return None
+
+
+def copy_instance_parameters(source, target):
+    """Give `target` the source's writable instance values, except identity
+    and placement (core.copyable_parameter). Returns (copied, failed)."""
+    copied = failed = 0
+    for p in source.Parameters:
+        try:
+            storage = str(p.StorageType)
+            if not core.copyable_parameter(
+                    _builtin_id(p), p.Definition.Name, p.IsReadOnly, storage,
+                    p.HasValue):
+                continue
+            q = target.get_Parameter(p.Definition)
+            if q is None or q.IsReadOnly:
+                continue
+            if p.StorageType == StorageType.Double:
+                q.Set(p.AsDouble())
+            elif p.StorageType == StorageType.Integer:
+                q.Set(p.AsInteger())
+            elif p.StorageType == StorageType.String:
+                value = p.AsString()
+                if value is None:
+                    continue
+                q.Set(value)
+            elif p.StorageType == StorageType.ElementId:
+                q.Set(p.AsElementId())
+            copied += 1
+        except Exception as exc:
+            failed += 1
+            log("Array Along Path: could not copy {} ({})",
+                getattr(p.Definition, "Name", "?"), exc)
+    return copied, failed
+
+
+def element_label(element):
+    parts = []
+    try:
+        if element.Category:
+            parts.append(element.Category.Name)
+    except Exception:
+        pass
+    try:
+        name = element.Name
+        if name:
+            parts.append(name)
+    except Exception:
+        pass
+    return " - ".join(parts) if parts else "Element {}".format(eid_int(element.Id))

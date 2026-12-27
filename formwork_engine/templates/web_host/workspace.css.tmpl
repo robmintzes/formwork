@@ -1,0 +1,164 @@
+/* Workspace: the two-pane shell for tools that show a live preview beside their
+   controls. Loads after tool.css and builds on its tokens, buttons and badges.
+   Colors, type and strokes come from the firm's tokens; literal values are layout
+   only. A tool's own stylesheet adds what its drawing needs and nothing else. */
+:root {
+  --accent: {{ color_accent_default }};
+  --accent-soft: {{ color_accent_soft }};
+  --ink: {{ color_text_primary }};
+  --muted: {{ color_text_secondary }};
+  --inverse: {{ color_text_inverse }};
+  --paper: {{ color_surface_default }};
+  --card: {{ color_surface_card }};
+  --sunken: {{ color_surface_sunken }};
+  --line: {{ color_line_subtle }};
+  --line-strong: {{ color_line_strong }};
+  --display: {{ font_display }};
+  --mono: {{ font_code }};
+  --fs-label: {{ font_size_label }};
+  --fs-mono: {{ font_size_code }};
+  --fs-text: {{ font_size_small }};
+  --ease: cubic-bezier(.22, 1, .36, 1);
+  --ws-rail: 340px;
+}
+body.ws { display: flex; flex-direction: column; height: 100%; margin: 0; overflow: hidden; background: var(--paper); color: var(--ink); }
+.ws button, .ws input, .ws summary { -webkit-tap-highlight-color: transparent; }
+.ws :is(button, input, select, summary, [tabindex]):focus-visible { outline: {{ stroke_focus }} solid {{ color_focus_ring }}; outline-offset: 3px; }
+
+/* Header: tool name left, state and motion, the firm's wordmark signs off at the right. */
+.ws-header { display: grid; grid-template-columns: minmax(0, 1fr) auto 148px; align-items: center; gap: 24px; padding: 14px 28px; border-bottom: {{ stroke_hairline }} solid var(--line-strong); flex-shrink: 0; }
+.ws-wordmark { width: 148px; height: 54px; object-fit: contain; object-position: right; }
+.ws-header__tools { display: flex; align-items: center; gap: 14px; }
+.ws-kicker { margin: 0; font: {{ font_weight_label }} var(--fs-label)/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.ws-title { margin: 4px 0 0; padding: 0; border: 0; font: {{ font_weight_display }} clamp(30px, 3.2vw, {{ font_size_display }})/1 var(--display); letter-spacing: -.02em; color: var(--ink); }
+.ws-status { font: var(--fs-label)/1.4 var(--mono); color: var(--accent); text-align: right; }
+.ws-motion { display: inline-flex; align-items: center; gap: 10px; min-width: 148px; min-height: {{ control_height }}; padding: 0 10px; border: 0; background: transparent; color: var(--ink); font: {{ font_weight_label }} var(--fs-mono)/1 {{ font_body }}; white-space: nowrap; cursor: pointer; }
+.ws-motion:hover { color: var(--accent); }
+.ws-motion__switch { position: relative; flex: 0 0 32px; width: 32px; height: 18px; background: var(--muted); transition: background 180ms; }
+.ws-motion__thumb { position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; background: var(--inverse); transition: transform 220ms var(--ease); }
+.ws-motion[aria-pressed="true"] .ws-motion__switch { background: var(--accent); }
+.ws-motion[aria-pressed="true"] .ws-motion__thumb { transform: translateX(14px); }
+
+/* Body: controls, divider, preview. */
+.ws-body { display: grid; grid-template-columns: var(--ws-rail) 9px minmax(0, 1fr); flex: 1; min-height: 0; width: 100%; max-width: none; margin: 0; padding: 0; }
+.ws-rail { min-width: 0; min-height: 0; background: var(--sunken); }
+.ws-rail__scroll { height: 100%; overflow: auto; padding: 24px; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.ws-divider { display: flex; align-items: center; justify-content: center; border-left: {{ stroke_hairline }} solid var(--line); border-right: {{ stroke_hairline }} solid var(--line); background: var(--sunken); cursor: col-resize; touch-action: none; }
+.ws-divider span { width: 2px; height: 34px; background: var(--line-strong); transition: background 160ms; }
+.ws-divider:is(:hover, :focus, .dragging) span { background: var(--accent); }
+
+/* Numbered groups of controls. */
+.ws-step { margin-bottom: 22px; padding-bottom: 24px; border-bottom: {{ stroke_hairline }} solid var(--line); }
+.ws-step h2 { display: flex; align-items: baseline; gap: 12px; margin: 0 0 18px; padding: 0; border: 0; font: {{ font_weight_display }} {{ font_size_title }}/1.1 var(--display); color: var(--ink); }
+.ws-step__index { font: var(--fs-label) var(--mono); color: var(--accent); }
+.ws-step details > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; list-style: none; }
+.ws-step details > summary::-webkit-details-marker { display: none; }
+.ws-step details > summary h2 { margin: 0; }
+.ws-step details[open] > summary { margin-bottom: 18px; }
+.ws-chevron { font: {{ font_size_title }}/1 var(--mono); color: var(--accent); transition: transform 260ms var(--ease); }
+.ws-step details[open] .ws-chevron { transform: rotate(45deg); }
+
+/* Fields. */
+.ws-field { margin-top: 20px; }
+.ws-field > label, .ws-field__label { display: block; margin: 0 0 8px; font-size: var(--fs-text); line-height: 1.4; color: var(--muted); }
+.ws-slider { display: grid; grid-template-columns: minmax(0, 1fr) 84px; gap: 16px; align-items: center; }
+.ws :is(input[type="number"], input[type="text"], select) { height: {{ control_height }}; padding: 3px 8px; border: {{ stroke_control }} solid var(--line-strong); border-radius: {{ field_radius }}; background: var(--card); color: var(--ink); font: var(--fs-mono) var(--mono); }
+.ws-slider input[type="number"] { width: 100%; text-align: center; }
+.ws :is(input, select):disabled { opacity: .45; cursor: not-allowed; }
+.ws input[aria-invalid="true"] { border-color: {{ color_status_danger_fg }}; background: {{ color_status_danger_bg }}; }
+.ws input[type="range"] { appearance: none; width: 100%; height: 28px; margin: 0; background: transparent; cursor: ew-resize; }
+.ws input[type="range"]::-webkit-slider-runnable-track { height: 3px; background: var(--line-strong); }
+.ws input[type="range"]::-webkit-slider-thumb { appearance: none; width: 14px; height: 20px; margin-top: -8px; border: 3px solid var(--sunken); box-shadow: 0 0 0 1px var(--accent); background: var(--accent); transition: transform 180ms var(--ease); }
+.ws input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb { transform: scale(1.1); }
+.ws-inline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; font-size: var(--fs-mono); color: var(--muted); }
+.ws-note { margin: 10px 0 0; font-size: var(--fs-mono); line-height: 1.55; color: var(--muted); }
+.ws-note:empty { display: none; }
+.ws-source { margin: 14px 0 12px; padding-left: 12px; border-left: 2px solid var(--accent); font-size: var(--fs-mono); line-height: 1.55; color: var(--muted); }
+
+/* One choice out of two or three. The indicator travels; tool-ui.js sets --i. */
+.ws-segment { --n: 2; --i: 0; position: relative; display: flex; padding: 3px; border: {{ stroke_control }} solid var(--line-strong); isolation: isolate; }
+.ws-segment[data-count="3"] { --n: 3; }
+.ws-segment__indicator { position: absolute; z-index: -1; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / var(--n)); background: var(--ink); transform: translateX(calc(100% * var(--i))); transition: transform 360ms var(--ease); }
+.ws-segment label { position: relative; flex: 1; min-width: 0; text-align: center; cursor: pointer; }
+.ws-segment input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.ws-segment label span { position: relative; display: block; padding: 8px 4px; font-size: var(--fs-mono); line-height: 1.3; pointer-events: none; transition: color 180ms; }
+.ws-segment input:checked + span { color: var(--card); }
+.ws-segment input:focus-visible + span { outline: {{ stroke_focus }} solid {{ color_focus_ring }}; outline-offset: 3px; }
+
+.ws-check { position: relative; display: flex; align-items: center; gap: 10px; min-height: 24px; margin: 14px 0 0; font-size: var(--fs-text); line-height: 1.35; cursor: pointer; }
+.ws-check input { position: absolute; width: 22px; height: 22px; margin: 0; opacity: 0; cursor: pointer; }
+.ws-check__box { flex: 0 0 20px; width: 20px; height: 20px; border: {{ stroke_control }} solid var(--line-strong); background: var(--card); transition: background 180ms, border-color 180ms; }
+.ws-check__box svg { display: block; width: 100%; height: 100%; }
+.ws-check__box polyline { fill: none; stroke: var(--inverse); stroke-width: 2.4; stroke-dasharray: 20; stroke-dashoffset: 20; transition: stroke-dashoffset 220ms var(--ease); }
+.ws-check input:checked + .ws-check__box { border-color: var(--accent); background: var(--accent); }
+.ws-check input:checked + .ws-check__box polyline { stroke-dashoffset: 0; }
+.ws-check input:focus-visible + .ws-check__box { outline: {{ stroke_focus }} solid {{ color_focus_ring }}; outline-offset: 3px; }
+.ws-check:has(input:disabled) { opacity: .5; cursor: not-allowed; }
+@media (forced-colors: active) {
+  .ws-check__box { forced-color-adjust: none; border-color: CanvasText; background: Canvas; }
+  .ws-check input:checked + .ws-check__box { border-color: Highlight; background: Highlight; }
+  .ws-check__box polyline { stroke: HighlightText; }
+}
+
+/* Preview pane. Left gestures on a canvas belong to the tool; see canvas-nav.js. */
+.ws-preview { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 20px 26px 16px; }
+.ws-preview__head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.ws-preview__head .ws-kicker { display: flex; align-items: center; gap: 8px; }
+.ws-preview__head .ws-kicker::before { content: ""; width: 6px; height: 6px; background: var(--accent); }
+.ws-preview__tools { display: flex; gap: 5px; }
+.ws-tool { padding: 7px 10px; border: 0; background: transparent; color: var(--muted); font: var(--fs-label) var(--mono); cursor: pointer; transition: background 180ms, color 180ms; }
+.ws-tool:hover:not(:disabled) { background: var(--accent-soft); color: var(--ink); }
+.ws-tool:disabled { opacity: .45; cursor: not-allowed; }
+.ws-canvas { position: relative; flex: 1; min-height: 160px; overflow: hidden; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); }
+.ws-canvas.panning { cursor: grabbing; }
+.ws-canvas > svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.ws-canvas .grid { stroke: var(--line); stroke-width: 1; opacity: .6; }
+.ws-canvas__corner, .ws-canvas__scale, .ws-canvas__hint { position: absolute; margin: 0; padding: 4px 6px; background: var(--card); color: var(--muted); font: var(--fs-label) var(--mono); pointer-events: none; }
+.ws-canvas__corner { top: 10px; right: 10px; }
+.ws-canvas__scale { bottom: 8px; left: 10px; }
+.ws-canvas__hint { right: 10px; bottom: 8px; }
+.ws-canvas__scale:empty { display: none; }
+.ws-inspector { position: absolute; z-index: 3; max-width: 320px; padding: 10px 14px; border: {{ stroke_hairline }} solid var(--accent); background: var(--card); box-shadow: 4px 4px 0 var(--accent-soft); color: var(--ink); font: var(--fs-label)/1.7 var(--mono); white-space: pre-line; pointer-events: none; visibility: hidden; }
+.ws-inspector.visible { visibility: visible; }
+.ws-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; margin-top: 16px; padding-top: 12px; border-top: {{ stroke_hairline }} solid var(--line-strong); }
+.ws-stats span { display: block; margin-bottom: 4px; font: var(--fs-label) var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.ws-stats strong { font: 500 25px/1 var(--display); font-variant-numeric: tabular-nums; color: var(--ink); }
+.ws-stats small { display: block; margin-top: 4px; font-size: var(--fs-label); line-height: 1.4; color: var(--muted); }
+
+/* Action row: note, dismiss, primary at the far right. */
+.ws-actions { display: flex; align-items: center; gap: 24px; width: 100%; max-width: none; margin: 0; padding: 18px 28px; border-top: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); flex-shrink: 0; }
+.ws-actions__note { flex: 1; margin: 0; font-size: var(--fs-mono); line-height: 1.45; color: var(--muted); }
+.ws-primary { display: inline-flex; align-items: center; justify-content: space-between; gap: 14px; min-width: 200px; overflow: visible; }
+.ws-primary__icon { font-size: 20px; line-height: 1; transition: transform 280ms var(--ease); }
+.ws-primary:hover:not(:disabled) .ws-primary__icon { transform: translate(3px, -3px); }
+.ws-primary__count { padding-left: 14px; border-left: 1px solid currentColor; font: var(--fs-mono) var(--mono); font-variant-numeric: tabular-nums; }
+.ws .btn { transition: transform 150ms var(--ease), background 180ms, opacity 180ms; }
+.ws .btn:active:not(:disabled) { transform: translateY(1px); }
+.ws .btn--primary::before { transition: inset 220ms var(--ease); }
+.ws .btn--primary:hover:not(:disabled)::before { inset: -9px; }
+body.ws[data-state="submitting"] .ws-primary { opacity: .75; }
+
+@media (max-height: 730px) and (min-width: 761px) { .ws-title { font-size: 32px; } .ws-header { padding-top: 8px; padding-bottom: 8px; } .ws-actions { padding-top: 12px; padding-bottom: 12px; } }
+@media (max-width: 980px) {
+  .ws-header { grid-template-columns: minmax(0, 1fr) 148px; row-gap: 6px; }
+  .ws-wordmark { grid-column: 2; grid-row: 1; }
+  .ws-header__tools { grid-column: 1 / -1; grid-row: 2; justify-content: flex-end; }
+  .ws-canvas__hint { display: none; }
+}
+@media (max-width: 760px) {
+  body.ws { height: auto; min-height: 100%; overflow: auto; }
+  .ws-header { grid-template-columns: minmax(0, 1fr) 116px; column-gap: 12px; padding: 14px 18px 8px; }
+  .ws-wordmark { width: 116px; height: 44px; }
+  .ws-title { font-size: 30px; }
+  .ws-body { display: flex; flex-direction: column; flex: none; }
+  .ws-divider { display: none; }
+  .ws-rail { order: 2; }
+  .ws-rail__scroll { height: auto; }
+  .ws-preview { order: 1; min-height: 390px; padding: 18px; border-bottom: {{ stroke_hairline }} solid var(--line); }
+  .ws-canvas { flex: none; height: 280px; }
+  .ws-actions { position: sticky; bottom: 0; z-index: 4; flex-wrap: wrap; gap: 14px; padding: 14px 18px; }
+  .ws-actions__note { order: -1; flex: 0 0 100%; }
+  .ws-actions .btn:not(.ws-primary) { margin-left: auto; }
+}
+@media (prefers-reduced-motion: reduce) { body:not([data-motion="on"]) *, body:not([data-motion="on"]) *::before { transition: none !important; animation: none !important; } }
+body[data-motion="off"] *, body[data-motion="off"] *::before { transition: none !important; animation: none !important; }

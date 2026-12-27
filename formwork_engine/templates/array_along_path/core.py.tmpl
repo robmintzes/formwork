@@ -1,0 +1,458 @@
+# -*- coding: utf-8 -*-
+"""Array Along Path: the pieces that need no Revit (generated, managed file).
+
+Which length unit the page shows, where a wall's centerline and faces run, how a
+copy takes the source's values and facing, and the tally of what Revit kept after
+the transaction. Pure Python, ASCII only, for IronPython 2.7 and CPython 3.
+"""
+from __future__ import absolute_import
+
+__author__ = {{ author_literal }}
+
+# Project length units the page shows as themselves. The key is a Revit unit
+# TypeId with its version suffix removed ("...:millimeters-1.0.1").
+_METRIC_UNITS = {
+    "autodesk.unit.unit:millimeters": "mm",
+    "autodesk.unit.unit:centimeters": "cm",
+    "autodesk.unit.unit:meters": "m",
+    "autodesk.unit.unit:metersCentimeters": "m",
+}
+
+# Page unit -> (units per foot, decimal places). The UNITS table in placement.js
+# holds the same numbers (a test keeps them equal), so the result reads lengths
+# exactly as the preview did.
+UNIT_FORMAT = {
+    "ft": (1.0, 2),
+    "mm": (304.8, 0),
+    "cm": (30.48, 1),
+    "m": (0.3048, 3),
+}
+
+HOSTED_NOTE = (
+    "The source is hosted (in a wall, floor, ceiling, or face). A copy can "
+    "only land on the source's same host, so Revit removes copies past its "
+    "ends. For a family hosted in a wall, pick the walls as the path: each "
+    "copy is then created in the wall under it.")
+
+
+def length_unit_key(type_id, is_metric):
+    """The page's length unit for a project's length unit TypeId.
+
+    A metric project reads in its own unit when the page offers it, else in
+    millimeters. Every imperial unit reads in decimal feet: the page's fields
+    are plain numbers, which cannot hold feet-and-inches."""
+    key = _METRIC_UNITS.get((type_id or "").split("-")[0])
+    if key:
+        return key
+    return "mm" if is_metric else "ft"
+
+
+def format_length(feet, key):
+    """A length in feet, written in the page unit `key`: '1500 mm'."""
+    per_foot, places = UNIT_FORMAT.get(key, UNIT_FORMAT["ft"])
+    if key not in UNIT_FORMAT:
+        key = "ft"
+    return "{0:.{1}f} {2}".format(float(feet) * per_foot, places, key)
+
+
+# ----------------------------------------------------------------------------
+# Walls as the path. Plain tuples (x, y, z) in feet, so this runs without
+# Revit; script.py turns Revit walls into these inputs.
+# ----------------------------------------------------------------------------
+
+# WallLocationLine values (Autodesk.Revit.DB.WallLocationLine).
+LOC_WALL_CENTER = 0
+LOC_CORE_CENTER = 1
+LOC_FINISH_EXTERIOR = 2
+LOC_FINISH_INTERIOR = 3
+LOC_CORE_EXTERIOR = 4
+LOC_CORE_INTERIOR = 5
+
+JOINT_TOL = 0.001  # feet: chain endpoints closer than this are connected
+
+
+FACE_WIDTH_TOL = 0.01  # feet: measured faces must be the wall's width apart
+
+
+def location_from_faces(exterior_offset, interior_offset, width):
+    """Signed distance from a wall's center to its location curve, positive
+    toward the exterior, from where its two side faces were measured.
+
+    exterior_offset, interior_offset -- signed distances from a point on the
+        location curve to the exterior and interior side faces, measured
+        along the exterior direction (so normally exterior >= interior).
+    width -- Wall.Width, face to face.
+    Returns None when the faces are not the wall's width apart (a misread),
+    so the caller falls back to the Location Line setting.
+
+    Measured, not derived from the Location Line setting, because the
+    setting does not say where the curve is: a wall switched to Finish Face:
+    Exterior after it was drawn keeps its location curve on its centerline
+    (measured in Revit 2022, 2024 and 2026)."""
+    measured = float(exterior_offset) - float(interior_offset)
+    if abs(measured - float(width)) > FACE_WIDTH_TOL:
+        return None
+    return -(float(exterior_offset) + float(interior_offset)) / 2.0
+
+
+def location_line_distance(loc_line, offsets, width):
+    """Signed distance from a wall's center to its location line, positive
+    toward the exterior. The fallback when a wall's faces cannot be measured
+    (location_from_faces); it assumes the location curve lies on the
+    location line, which is not always so.
+
+    offsets -- {WallLocationLine value: CompoundStructure.
+               GetOffsetForLocationLine(value)} or None when the wall has no
+               compound structure (curtain, stacked).
+    Revit's sign convention for those offsets is not documented, so it is
+    calibrated: the finish face exterior lies half the width toward the
+    exterior by definition, and its offset's sign says which way positive
+    points."""
+    half = float(width) / 2.0
+    fallback = {LOC_WALL_CENTER: 0.0, LOC_CORE_CENTER: 0.0,
+                LOC_FINISH_EXTERIOR: half, LOC_FINISH_INTERIOR: -half,
+                LOC_CORE_EXTERIOR: half, LOC_CORE_INTERIOR: -half}
+    if offsets:
+        reference = offsets.get(LOC_FINISH_EXTERIOR)
+        value = offsets.get(loc_line)
+        if reference and abs(reference) > 1e-9 and value is not None:
+            return float(value) if reference > 0 else -float(value)
+    return fallback.get(loc_line, 0.0)
+
+
+def _left(t):
+    """In-plane normal to the left of tangent t (world Z cross t)."""
+    return (-t[1], t[0], 0.0)
+
+
+def _unit(v):
+    n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) ** 0.5
+    if n < 1e-12:
+        return (0.0, 0.0, 0.0)
+    return (v[0] / n, v[1] / n, v[2] / n)
+
+
+def exterior_sign(orientation, start_tangent):
+    """+1 when the wall's exterior is to the left of its own direction at
+    its start, -1 when to the right. `orientation` is Wall.Orientation, the
+    outward normal of the exterior face at the wall's start."""
+    left = _left(_unit(start_tangent))
+    dot = orientation[0] * left[0] + orientation[1] * left[1]
+    return -1 if dot < 0 else 1
+
+
+def exterior_vector(tangent, ext_sign):
+    """Unit plan vector toward the wall's exterior where the wall's own
+    direction is `tangent`."""
+    n = _left(_unit(tangent))
+    return (n[0] * ext_sign, n[1] * ext_sign, 0.0)
+
+
+def wall_lines(points, tangents, ext_sign, loc_distance, width):
+    """Centerline, exterior face, and interior face of one wall, as three
+    parallel point lists. `points` tessellate the wall's location curve in
+    its own direction; `tangents` are the curve's tangents there."""
+    half = float(width) / 2.0
+    center, exterior, interior = [], [], []
+    for p, t in zip(points, tangents):
+        e = exterior_vector(t, ext_sign)
+        c = (p[0] - e[0] * loc_distance, p[1] - e[1] * loc_distance, p[2])
+        center.append(c)
+        exterior.append((c[0] + e[0] * half, c[1] + e[1] * half, c[2]))
+        interior.append((c[0] - e[0] * half, c[1] - e[1] * half, c[2]))
+    return center, exterior, interior
+
+
+def _dist(a, b):
+    return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) ** 0.5
+
+
+def chain_order(endpoints, tol=JOINT_TOL):
+    """Order pieces into one connected chain.
+
+    endpoints -- [(start, end), ...] per piece.
+    Returns ([(index, reversed), ...] in chain order, [skipped indices]).
+    The first piece seeds the chain; others attach at either end, reversed
+    when needed. Pieces that never connect are skipped, not bridged."""
+    if not endpoints:
+        return [], []
+    remaining = list(range(1, len(endpoints)))
+    order = [(0, False)]
+
+    def ends(item):
+        s, e = endpoints[item[0]]
+        return (e, s) if item[1] else (s, e)
+
+    progress = True
+    while remaining and progress:
+        progress = False
+        tail = ends(order[-1])[1]
+        head = ends(order[0])[0]
+        for i in list(remaining):
+            s, e = endpoints[i]
+            if _dist(s, tail) < tol:
+                order.append((i, False))
+            elif _dist(e, tail) < tol:
+                order.append((i, True))
+            elif _dist(e, head) < tol:
+                order.insert(0, (i, False))
+            elif _dist(s, head) < tol:
+                order.insert(0, (i, True))
+            else:
+                continue
+            remaining.remove(i)
+            progress = True
+            break
+    return order, sorted(remaining)
+
+
+def join_wall_lines(pieces):
+    """Join per-wall lines (chain order, each already in chain direction)
+    into one set of parallel polylines.
+
+    pieces -- [(center, exterior, interior), ...].
+    Returns {"center", "exterior", "interior": [[x, y, z], ...],
+    "wall": [wall position per vertex]}. A wall's first vertex is dropped
+    when its centerline point repeats the previous wall's last one, so the
+    three lines stay the same length. Segment i (vertex i-1 to i) belongs to
+    wall[i]."""
+    out = {"center": [], "exterior": [], "interior": [], "wall": []}
+    for position, (center, exterior, interior) in enumerate(pieces):
+        for k in range(len(center)):
+            if out["center"] and _dist(out["center"][-1], center[k]) < JOINT_TOL:
+                continue
+            out["center"].append(list(center[k]))
+            out["exterior"].append(list(exterior[k]))
+            out["interior"].append(list(interior[k]))
+            out["wall"].append(position)
+    return out
+
+
+def station_on_polyline(points, p):
+    """Feet along `points` [(x, y, z), ...] to the point closest to `p`.
+
+    The same scan as the page's closestOnPath: the first minimum wins and
+    zero-length segments are skipped, so Python and the page agree on where
+    an existing insert sits along the chain."""
+    best_station, best_dist = 0.0, None
+    walked = 0.0
+    for i in range(1, len(points)):
+        a, b = points[i - 1], points[i]
+        seg = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        # float(): IronPython 2.7 divides ints as ints, which snaps t to 0/1.
+        len2 = float(seg[0] * seg[0] + seg[1] * seg[1] + seg[2] * seg[2])
+        if len2 < 1e-18:
+            continue
+        rel = (p[0] - a[0], p[1] - a[1], p[2] - a[2])
+        t = (rel[0] * seg[0] + rel[1] * seg[1] + rel[2] * seg[2]) / len2
+        t = max(0.0, min(1.0, t))
+        foot = (a[0] + seg[0] * t, a[1] + seg[1] * t, a[2] + seg[2] * t)
+        d = _dist(foot, p)
+        length = len2 ** 0.5
+        if best_dist is None or d < best_dist:
+            best_station, best_dist = walked + t * length, d
+        walked += length
+    return best_station
+
+
+# Instance parameters a created copy must NOT take from the source: identity
+# (Mark is also the door number), values Revit derives from placement, and
+# the IFC identity. Ids are BuiltInParameter values.
+SKIP_PARAMETERS = frozenset([
+    -1001203,  # ALL_MODEL_MARK / DOOR_NUMBER
+    -1001362,  # INSTANCE_HEAD_HEIGHT_PARAM (follows sill + type height)
+    -1001352,  # FAMILY_LEVEL_PARAM
+    -1001364,  # INSTANCE_FREE_HOST_OFFSET_PARAM
+    -1001360,  # INSTANCE_ELEVATION_PARAM
+    -1019000,  # IFC_GUID
+    -1019001,  # IFC_TYPE_GUID
+])
+COPY_ELEMENT_ID_PARAMETERS = frozenset([
+    -1012100,  # PHASE_CREATED
+    -1012101,  # PHASE_DEMOLISHED
+])
+SKIP_PARAMETER_NAMES = frozenset(["IfcGUID", "IFC GUID", "Type IfcGUID"])
+
+
+def copyable_parameter(builtin_id, name, read_only, storage, has_value):
+    """Whether a created copy should take this instance parameter's value
+    from the source. `storage` is the StorageType name ("Double",
+    "Integer", "String", "ElementId", "None")."""
+    if read_only or not has_value or storage in (None, "None"):
+        return False
+    if builtin_id in SKIP_PARAMETERS or name in SKIP_PARAMETER_NAMES:
+        return False
+    if storage == "ElementId":
+        return builtin_id in COPY_ELEMENT_ID_PARAMETERS
+    return True
+
+
+def flip_needed(source_vector, source_reference, copy_vector, copy_reference):
+    """True when a copy points the other way from the source relative to the
+    path (facing against the path's side, or hand against its direction).
+    A vector square to its reference says nothing, so it never flips."""
+    def side(v, r):
+        d = v[0] * r[0] + v[1] * r[1] + v[2] * r[2]
+        return 0 if abs(d) < 1e-6 else (1 if d > 0 else -1)
+    s, c = side(source_vector, source_reference), side(copy_vector, copy_reference)
+    return s != 0 and c != 0 and s != c
+
+
+def tally_copies(placed, alive_ids, committed, fmt_len, path_len, hosted=False,
+                 skipped=None, nudges=None):
+    """Count what Revit kept, not what the tool asked for.
+
+    placed    -- [(element id int, station in feet), ...] in placement order,
+                 as CopyElement returned them inside the transaction.
+    alive_ids -- ids still in the document after Commit. Revit's failure
+                 handling can delete copies at commit, e.g. a door copied past
+                 the end of its wall ("Can't place inserts outside of hosts").
+    committed -- Transaction.Commit() returned Committed. Cancel in Revit's
+                 warning dialog rolls the whole transaction back instead.
+    fmt_len   -- formats a length in feet the way the project reads lengths.
+    path_len  -- path length in feet, for the summary.
+    hosted    -- the source is hosted, which explains removals.
+    skipped   -- [(station in feet, reason), ...] the preview flagged and the
+                 tool did not place (an opening across a wall joint).
+    nudges    -- {element id int: feet}: copies the preview slid along their
+                 wall to fit (At wall joints: Nudge); positive is toward the
+                 path end. A nudged copy is placed, so status is unchanged.
+
+    Returns {"status", "summary", "counts", "items", "log"} for the shared
+    result dialog; the caller prepends its run settings to "log"."""
+    skipped = list(skipped or [])
+    nudges = dict(nudges or {})
+    skip_items = [{"label": "At {0} - skipped: {1}".format(fmt_len(s), why),
+                   "status": "warn"} for s, why in skipped]
+    if not placed:
+        if skipped:
+            return {"status": "failed",
+                    "summary": "No copies placed; all {0} were skipped".format(
+                        len(skipped)),
+                    "counts": {"ok": 0, "warn": len(skipped), "fail": 0},
+                    "items": skip_items,
+                    "log": ["Skipped before placing: {0}".format(len(skipped))]}
+        return {"status": "failed", "summary": "Nothing to place",
+                "counts": {"ok": 0, "warn": 0, "fail": 0}, "items": [],
+                "log": ["Every station sat on the source, so no copy was "
+                        "needed."]}
+
+    alive = set(alive_ids)
+    items = []
+    kept = 0
+    nudged = 0
+    for number, (element_id, station) in enumerate(placed, 1):
+        label = "#{0} at {1}".format(number, fmt_len(station))
+        if element_id in alive:
+            kept += 1
+            if element_id in nudges:
+                nudged += 1
+                shift = float(nudges[element_id])
+                label += " - nudged {0} toward the path {1}".format(
+                    fmt_len(abs(shift)), "end" if shift > 0 else "start")
+            items.append({"id": element_id, "label": label, "status": "ok"})
+        else:
+            items.append({"label": label + " - removed by Revit",
+                          "status": "fail"})
+    removed = len(placed) - kept
+    along = fmt_len(path_len)
+
+    log = []
+    if not kept:
+        status = "failed"
+        if committed:
+            summary = "Revit removed all {0} copies".format(len(placed))
+        else:
+            summary = "Failed - no changes were kept"
+            log.append("Revit did not commit the change (for example, Cancel "
+                       "in its warning dialog). No changes were kept.")
+    elif removed or not committed:
+        status = "partial"
+        summary = "{0} of {1} copies kept along {2}".format(
+            kept, len(placed) + len(skipped), along)
+    elif skipped:
+        status = "partial"
+        summary = "{0} of {1} copies placed along {2}".format(
+            kept, len(placed) + len(skipped), along)
+    else:
+        status = "success"
+        summary = "{0} copies placed along {1}".format(kept, along)
+    if nudged:
+        summary += "; {0} nudged".format(nudged)
+        if skipped:
+            summary += ", {0} skipped".format(len(skipped))
+
+    log.append("Copies placed: {0}".format(kept))
+    if nudged:
+        log.append("Nudged to fit: {0} (each is listed with its "
+                   "distance)".format(nudged))
+    if skipped:
+        log.append("Skipped, not placed: {0} (each is listed with its "
+                   "reason)".format(len(skipped)))
+    if removed:
+        log.append("Removed by Revit after placing: {0}".format(removed))
+        if hosted:
+            log.append(HOSTED_NOTE)
+    if kept and not committed:
+        log.append("Revit had not finished its warning review when the tool "
+                   "checked; confirm the copies in the model.")
+    return {"status": status, "summary": summary,
+            "counts": {"ok": kept, "warn": len(skipped), "fail": removed},
+            "items": items + skip_items, "log": log}
+
+
+# -- the preview frame ----------------------------------------------------------
+# The page draws in the view's screen axes when the view looks straight down
+# the path's plane (preview_frame.py). `frame` below is a
+# preview_frame.PreviewFrame. It is a proper rotation, so what the page
+# measures within the plane -- stations, lengths, rot_delta, the side offset,
+# nudges -- is the same in either frame; only points and directions turn.
+
+def init_to_page(frame, data):
+    """init_data with its points and directions turned into the page's
+    frame, plus the frame itself as `view_frame` for the page's readouts.
+    The outline is already projected into the page's frame by the script.
+    The identity returns `data` itself, so an unturned view sends the page
+    exactly what it sent before."""
+    if frame.identity:
+        return data
+    out = dict(data)
+    out["path"] = [frame.to_page(p) for p in data["path"]]
+    out["normal"] = frame.to_page(data["normal"])
+    source = dict(data["source"])
+    for key in ("anchor", "offset_vector"):
+        source[key] = frame.to_page(source[key])
+    out["source"] = source
+    walls = data.get("walls")
+    if walls:
+        walls = dict(walls)
+        lines = {}
+        for key, points in walls["lines"].items():
+            lines[key] = [frame.to_page(p) for p in points]
+        walls["lines"] = lines
+        out["walls"] = walls
+    out["view_frame"] = frame.payload()
+    return out
+
+
+def placements_to_model(frame, placements, settings):
+    """The page's execute payload in model coordinates: (placements,
+    settings). Each spot's x, y, z and its centerline tangent `tan`, and the
+    source's tangent `src_tan`, turn back; everything else is measured
+    within the plane and passes through. The identity returns both
+    unchanged."""
+    if frame.identity:
+        return placements, settings
+    rows = []
+    for data in placements or []:
+        row = dict(data)
+        if "x" in row and "y" in row and "z" in row:
+            row["x"], row["y"], row["z"] = frame.to_model(
+                (row["x"], row["y"], row["z"]))
+        if row.get("tan"):
+            row["tan"] = frame.to_model(row["tan"])
+        rows.append(row)
+    settings = dict(settings or {})
+    if settings.get("src_tan"):
+        settings["src_tan"] = frame.to_model(settings["src_tan"])
+    return rows, settings

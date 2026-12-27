@@ -1,10 +1,13 @@
 "use strict";
-/* ================================================================
-   Mode detection: hosted (Revit WebView2) vs browser simulation.
-   Browser simulation feeds demo geometry so the surface can be
-   design-reviewed without Revit.
-   ================================================================ */
-var hosted = !!(window.chrome && window.chrome.webview && window.{{ ns }});
+/* Array Along Path: fields, drawing and submission (generated, managed file).
+   placement.js decides where every copy goes; nothing here changes a position.
+   In a plain browser the page runs on demo geometry:
+     ?units=mm|cm|m    a metric project
+     ?demo=walls       walls as the path
+     ?demo=doors       a door hosted in one of those walls */
+var hosted = !!(window.{{ ns }} && window.{{ ns }}.hosted);
+var ui = window.{{ ns }}ui;
+var $ = function (id) { return document.getElementById(id); };
 
 function reportClientError(message, stack) {
   if (hosted) {
@@ -20,830 +23,721 @@ window.addEventListener("error", function (e) {
   setState("Preview error / reopen the tool");
 });
 
-/* ================================================================
-   State
-   ================================================================ */
-var S = {
-  path: [],            // [[x,y,z], ...] world feet
-  cumdist: [],         // cumulative length per vertex
-  totalLen: 0,
-  normal: [0, 0, 1],
-  outline: [],         // [[[x,y],...], ...] source polylines, feet rel. anchor
-  source: null,        // {anchor:[x,y,z], offset_vector:[x,y,z], offset_distance}
-  seed: 1,
-  placements: [],      // computed preview rows
-  skippedAtSource: 0,
-  copyNodes: [],       // SVG group per placement (same index)
-  hoveredIdx: null,
-  selectedIdx: null,   // click-pinned copy; survives re-renders by index
-  cam: { scale: 1, tx: 0, ty: 0 },  // screen transform
-  executed: false
-};
-
-var MAX_COPIES = 2000;
-
-var $ = function (id) { return document.getElementById(id); };
+function setState(text) { $("tool-state").textContent = text; }
 
 /* ================================================================
-   Deterministic RNG (mulberry32). The preview IS the contract:
-   the same seed + inputs produce the placements Python executes.
+   Fields
    ================================================================ */
-function mulberry32(a) {
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    var t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+var LENGTH_FIELDS = [["sl-spacing", "in-spacing", "spacing"], ["sl-offset", "in-offset", "offset"],
+  ["sl-posjit", "in-posjit", "posjit"], ["sl-nudge", "in-nudge", "nudge"]];
+var NUMBER_FIELDS = ["in-spacing", "in-offset", "in-rotjit", "in-posjit", "in-nudge"];
+
+function setRange(sliderId, numberId, range) {
+  [$(sliderId), $(numberId)].forEach(function (el) { el.min = String(range.min); el.max = String(range.max); });
+  $(sliderId).step = String(range.step);   // typed values are not held to the step
 }
 
-/* ================================================================
-   Vector helpers (arrays of 3)
-   ================================================================ */
-function vsub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
-function vadd(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
-function vscale(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
-function vdot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-function vcross(a, b) {
-  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-}
-function vlen(a) { return Math.sqrt(vdot(a, a)); }
-function vnorm(a) {
-  var l = vlen(a);
-  return l > 1e-9 ? vscale(a, 1 / l) : [0, 0, 0];
-}
-function projectToPlane(v, n) {
-  var p = vsub(v, vscale(n, vdot(v, n)));
-  var l = vlen(p);
-  return l > 1e-9 ? vscale(p, 1 / l) : vnorm(v);
-}
-function signedAngleDeg(a, b, n) {
-  var pa = projectToPlane(a, n);
-  var pb = projectToPlane(b, n);
-  var sin = vdot(n, vcross(pa, pb));
-  var cos = Math.max(-1, Math.min(1, vdot(pa, pb)));
-  return Math.atan2(sin, cos) * 180 / Math.PI;
-}
-function perpToTangent(t, n) {
-  var p = vcross(n, t);
-  var l = vlen(p);
-  if (l > 1e-9) return vscale(p, 1 / l);
-  return vnorm([-t[1], t[0], 0]);
+/* Lengths read and type in the project's unit. A metric project starts from round
+   metric defaults (1500 mm), not converted feet (1524). */
+function applyUnits(key) {
+  useUnits(key);
+  LENGTH_FIELDS.forEach(function (field) {
+    var range = U[field[2]], value = String(range.value || 0);
+    setRange(field[0], field[1], range);
+    $(field[0]).value = value; $(field[1]).value = value;
+  });
+  rememberedValues.distance = U.spacing.value;
+  $("lbl-spacing").textContent = "Spacing (" + U.label + ")";
+  $("lbl-offset").textContent = "Side offset (" + U.label + ")";
+  $("lbl-posjit").textContent = "Position jitter (" + U.label + ")";
+  $("lbl-nudge").textContent = "Max nudge (" + U.label + ")";
 }
 
-/* ================================================================
-   Path evaluation over the tessellated polyline
-   ================================================================ */
-function buildCumdist() {
-  S.cumdist = [0];
-  var total = 0;
-  for (var i = 1; i < S.path.length; i++) {
-    total += vlen(vsub(S.path[i], S.path[i - 1]));
-    S.cumdist.push(total);
-  }
-  S.totalLen = total;
-}
+function numberIn(id) { return parseFloat($(id).value) || 0; }
+function countMode() { return $("mode-count").checked; }
 
-function evaluatePath(s) {
-  var pts = S.path, cd = S.cumdist;
-  var last = pts.length - 1;
-  if (s <= 0) return { pt: pts[0], tan: vnorm(vsub(pts[1], pts[0])) };
-  if (s >= S.totalLen) return { pt: pts[last], tan: vnorm(vsub(pts[last], pts[last - 1])) };
-  var lo = 0, hi = last;
-  while (lo < hi) {
-    var mid = (lo + hi) >> 1;
-    if (cd[mid] < s) lo = mid + 1; else hi = mid;
-  }
-  var i = lo;
-  var d0 = cd[i - 1], d1 = cd[i];
-  var r = (s - d0) / (d1 - d0);
-  var seg = vsub(pts[i], pts[i - 1]);
-  return { pt: vadd(pts[i - 1], vscale(seg, r)), tan: vnorm(seg) };
-}
+/* Slide the run works only with Spacing from the path start: Count spreads copies from
+   end to end, and starting from the original fixes where the run starts. */
+function slideAllowed() { return S.hostedMode && !countMode() && S.anchor === "start"; }
 
-/* ================================================================
-   Placement computation - mirrors the retired WPF engine exactly:
-   stations along the chain; perpendicular side offset; optional
-   constant source-offset vector; XY position jitter; rotation =
-   tangent alignment + jitter; delta_rot is the relative rotation
-   applied on top of the copy's preserved source rotation.
-   ================================================================ */
+/* Inputs in feet. Hosted in a wall, the wall decides placement, so offsets and jitter
+   are off and alignment is on whatever the hidden fields say. */
 function readInputs() {
+  var inWall = S.hostedMode;
   return {
-    mode: $("mode-count").checked ? "count" : "distance",
-    value: parseFloat($("in-spacing").value) || 0,
-    offset: parseFloat($("in-offset").value) || 0,
-    align: $("chk-align").checked,
-    preserve: $("chk-preserve").checked,
-    rotJit: parseFloat($("in-rotjit").value) || 0,
-    posJit: parseFloat($("in-posjit").value) || 0
+    mode: countMode() ? "count" : "distance",
+    value: countMode() ? numberIn("in-spacing") : toFeet(numberIn("in-spacing")),
+    offset: inWall ? 0 : toFeet(numberIn("in-offset")),
+    align: inWall ? true : $("chk-align").checked,
+    preserve: inWall ? false : $("chk-preserve").checked,
+    rotJit: inWall ? 0 : numberIn("in-rotjit"),
+    posJit: inWall ? 0 : toFeet(numberIn("in-posjit")),
+    joints: inWall && $("joints-nudge").checked ? "nudge" : "skip",
+    maxNudge: toFeet(numberIn("in-nudge")),
+    slide: slideAllowed() && $("chk-slide").checked,
+    startOffset: 0
   };
 }
 
-function computePlacements() {
-  var inp = readInputs();
-  var rng = mulberry32(S.seed);
-  var stations = [];
-  var capped = false;
-  var startTan = evaluatePath(0).tan;
-
-  function placementAt(st, index, random) {
-    var ev = evaluatePath(st), pt = ev.pt, tan = ev.tan;
-    if (inp.offset !== 0) pt = vadd(pt, vscale(perpToTangent(tan, S.normal), inp.offset));
-    if (inp.preserve && S.source) pt = vadd(pt, S.source.offset_vector);
-    var jx = (random() - 0.5) * inp.posJit, jy = (random() - 0.5) * inp.posJit;
-    pt = vadd(pt, [jx, jy, 0]);
-    var jr = (random() - 0.5) * 2 * inp.rotJit;
-    return { x: pt[0], y: pt[1], z: pt[2],
-      rot: (inp.align ? Math.atan2(tan[1], tan[0]) * 180 / Math.PI : 0) + jr,
-      rot_delta: (inp.align ? signedAngleDeg(startTan, tan, S.normal) : 0) + jr,
-      station: st, index: index };
-  }
-  function overlapsSource(p) {
-    return S.source && vlen(vsub([p.x,p.y,p.z], S.source.anchor)) < 0.01;
-  }
-  var effectiveSpacing;
-
-  if (inp.mode === "distance") {
-    var step = Math.max(inp.value, 0.01);
-    effectiveSpacing = step;
-    for (var s = 0; s <= S.totalLen + 1e-9; s += step) {
-      if (stations.length >= MAX_COPIES) { capped = true; break; }
-      stations.push(Math.min(s, S.totalLen));
-    }
-  } else {
-    // Count includes the start whenever offset/scatter makes it a new location.
-    // Otherwise reserve that position for the original, preserving N new copies.
-    var count = Math.max(1, Math.min(Math.round(inp.value), MAX_COPIES));
-    var slots = count + (overlapsSource(placementAt(0,0,mulberry32(S.seed))) ? 1 : 0);
-    var stepc = slots > 1 ? S.totalLen / (slots - 1) : 0;
-    effectiveSpacing = slots > 1 ? stepc : null;
-    for (var i = 0; i < slots; i++) stations.push(i * stepc);
-  }
-
-  var out = [];
-  for (var k = 0; k < stations.length; k++) {
-    out.push(placementAt(stations[k], k, rng));
-  }
-  S.placements = out.filter(function (p) { return !overlapsSource(p); });
-  S.skippedAtSource = out.length - S.placements.length;
-  return { inputs: inp, capped: capped, spacing: effectiveSpacing };
+/* Marks each field and returns whether all of them can be used. A hidden field cannot
+   block the preview, and typed values are never changed here. */
+function inputsValid() {
+  var valid = true;
+  NUMBER_FIELDS.forEach(function (id) {
+    var el = $(id), value = el.value === "" ? NaN : Number(el.value);
+    var bad = el.closest("[hidden]") === null &&
+      !(Number.isFinite(value) && value >= Number(el.min) && value <= Number(el.max));
+    if (bad) { el.setAttribute("aria-invalid", "true"); valid = false; }
+    else el.removeAttribute("aria-invalid");
+  });
+  return valid;
 }
 
 /* ================================================================
-   Rendering - SVG in world feet, mapped by the camera transform.
-   Y flips (world +Y up, screen +Y down).
+   Drawing: SVG in feet, mapped by the camera. Y flips.
    ================================================================ */
-var SVGNS = document.getElementById("canvas").namespaceURI;
-
-function css(name) {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "#333";
+var SVGNS = $("canvas").namespaceURI;
+function svg(name, attributes, parent) {
+  var el = document.createElementNS(SVGNS, name);
+  Object.keys(attributes || {}).forEach(function (key) { el.setAttribute(key, attributes[key]); });
+  if (parent) parent.appendChild(el);
+  return el;
 }
+function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
 
 function worldToScreen(p) {
   return [p[0] * S.cam.scale + S.cam.tx, -p[1] * S.cam.scale + S.cam.ty];
+}
+function px(p) { return p[0].toFixed(1) + " " + p[1].toFixed(1); }
+function polyD(points) {
+  return points.map(function (p, i) { return (i ? "L" : "M") + px(worldToScreen(p)); }).join("");
 }
 
 function fitCamera() {
   var wrap = $("canvas-wrap");
   var w = wrap.clientWidth || 800, h = wrap.clientHeight || 500;
-  var xs = [], ys = [];
-  S.path.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
-  S.placements.forEach(function (p) { xs.push(p.x); ys.push(p.y); });
+  var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  function take(x, y) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  S.path.forEach(function (p) { take(p[0], p[1]); });
+  S.placements.forEach(function (p) { take(p.x, p.y); });
   if (S.source) {
-    xs.push(S.source.anchor[0]); ys.push(S.source.anchor[1]);
+    var a = S.source.anchor;
+    take(a[0], a[1]);
+    S.outline.forEach(function (poly) { poly.forEach(function (p) { take(a[0] + p[0], a[1] + p[1]); }); });
+  }
+  S.cam.scale = Math.min(w * 0.8 / Math.max(x1 - x0, 1), h * 0.8 / Math.max(y1 - y0, 1));
+  S.cam.tx = w / 2 - (x0 + x1) / 2 * S.cam.scale;
+  S.cam.ty = h / 2 + (y0 + y1) / 2 * S.cam.scale;
+}
+
+/* A grid locked to the model whose step adapts to the zoom. Its label is the scale. */
+var GRID_STEPS_FT = [0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000];
+var GRID_STEPS_MM = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000];
+function gridSteps() {
+  if (U === UNITS.ft) {
+    return GRID_STEPS_FT.map(function (s) { return [s, s < 1 ? (s * 12).toFixed(0) + " in" : s + " ft"]; });
+  }
+  return GRID_STEPS_MM.map(function (mm) {
+    var ft = mm / 304.8;
+    return [ft, +(ft * U.perFt).toFixed(3) + " " + U.label];
+  });
+}
+function drawGrid() {
+  var grid = $("grid"), wrap = $("canvas-wrap");
+  clear(grid);
+  var w = wrap.clientWidth || 800, h = wrap.clientHeight || 500;
+  var steps = gridSteps();
+  var pick = steps.find(function (s) { return s[0] * S.cam.scale >= 40; }) || steps[steps.length - 1];
+  var step = pick[0], stepPx = step * S.cam.scale;
+  $("grid-label").textContent = "";
+  if (stepPx > w && stepPx > h) return;   // no line would show
+  function line(a, b) { svg("path", { d: "M" + px(a) + "L" + px(b) }, grid); }
+  for (var gx = Math.ceil(-S.cam.tx / stepPx) * stepPx + S.cam.tx; gx <= w; gx += stepPx) line([gx, 0], [gx, h]);
+  for (var gy = Math.ceil(-S.cam.ty / stepPx) * stepPx + S.cam.ty; gy <= h; gy += stepPx) line([0, gy], [w, gy]);
+  $("grid-label").textContent = "Grid · " + pick[1];
+}
+
+/* The source's real plan linework, drawn once and instanced per copy with <use>. */
+function buildOutlineProto() {
+  clear($("outline-defs"));
+  if (!S.outline.length) return;
+  var proto = svg("g", { id: "src-outline" }, $("outline-defs"));
+  S.outline.forEach(function (poly) {
+    svg("polyline", {
+      points: poly.map(function (p) { return p[0].toFixed(3) + "," + (-p[1]).toFixed(3); }).join(" "),
+      fill: "none", "vector-effect": "non-scaling-stroke"
+    }, proto);
+  });
+}
+
+/* Walls as the path: the two lines not measured along, faint, and a tick across the wall
+   at each end and joint, so a skipped spot reads against the joint it would cross. */
+function drawWalls(world) {
+  if (!S.walls) return;
+  var lines = S.walls.lines, w = S.walls.wall, ticks = "";
+  svg("path", { "class": "aap-wall-lines", d: ["center", "exterior", "interior"].filter(function (key) {
+    return key !== S.measure;
+  }).map(function (key) { return polyD(lines[key]); }).join("") }, world);
+  for (var v = 0; v < lines.exterior.length; v++) {
+    if (v === 0 || v === lines.exterior.length - 1 || w[v + 1] !== w[v]) ticks += polyD([lines.exterior[v], lines.interior[v]]);
+  }
+  svg("path", { "class": "aap-wall-joints", d: ticks }, world);
+}
+
+/* Nudged copies: a dimension-style mark just outside the exterior face, from the regular
+   spot to the new one. Drawn in screen pixels so it reads at any zoom. */
+var NUDGE_MARK = { gap: 3, offset: 10, reach: 14, head: 5, spread: 3 };
+function exteriorPoint(at) {
+  var line = S.walls.lines.exterior, a = line[at.i - 1], b = line[at.i];
+  return vadd(a, vscale(vsub(b, a), at.r));
+}
+function drawNudges(world) {
+  if (!S.walls) return;
+  var d = "", M = NUDGE_MARK;
+  S.placements.forEach(function (p) {
+    if (p.nudge_ft === undefined) return;
+    var from = evaluateCenter(p.regular_cs), to = evaluateCenter(p.cs);
+    var a = worldToScreen(exteriorPoint(from)), b = worldToScreen(exteriorPoint(to)), c = worldToScreen(from.pt);
+    var n = [a[0] - c[0], a[1] - c[1]], nl = Math.hypot(n[0], n[1]);
+    if (nl < 1e-6) {   // a wall too thin to show a side at this zoom
+      var t = [b[0] - a[0], b[1] - a[1]], tl = Math.hypot(t[0], t[1]) || 1;
+      n = [-t[1] / tl, t[0] / tl];
+    } else n = [n[0] / nl, n[1] / nl];
+    var off = function (q, k) { return [q[0] + n[0] * k, q[1] + n[1] * k]; };
+    var A = off(a, M.offset), B = off(b, M.offset);
+    d += "M" + px(off(a, M.gap)) + "L" + px(off(a, M.reach)) + "M" + px(off(b, M.gap)) + "L" + px(off(b, M.reach)) +
+      "M" + px(A) + "L" + px(B);
+    var u = [B[0] - A[0], B[1] - A[1]], ul = Math.hypot(u[0], u[1]);
+    if (ul > M.head) {
+      var back = [B[0] - u[0] / ul * M.head, B[1] - u[1] / ul * M.head];
+      d += "M" + px(off(back, M.spread)) + "L" + px(B) + "L" + px(off(back, -M.spread));
+    }
+  });
+  if (d) svg("path", { "class": "aap-nudge-marks", d: d }, world);
+}
+
+function drawCopy(row, index, world) {
+  var at = worldToScreen([row.x, row.y, row.z]);
+  var g = svg("g", { "class": "aap-copy" + (row.skip ? " skipped" : ""), "data-index": index, "data-position": at.join(",") }, world);
+  if (S.outline.length) {
+    // The outline is the source as it stands, so each copy turns by rot_delta.
+    svg("use", { href: "#src-outline", transform: "translate(" + px(at) + ") rotate(" + (-row.rot_delta).toFixed(2) +
+      ") scale(" + S.cam.scale.toFixed(4) + ")" }, g);
+  }
+  svg("circle", { r: 3, cx: at[0].toFixed(1), cy: at[1].toFixed(1) }, g);
+  if (row.skip) {
+    svg("path", { "class": "aap-skip-mark", d: "M" + px([at[0] - 6, at[1] - 6]) + "L" + px([at[0] + 6, at[1] + 6]) +
+      "M" + px([at[0] - 6, at[1] + 6]) + "L" + px([at[0] + 6, at[1] - 6]) }, g);
+  }
+  return g;
+}
+
+/* The original is a separate, fixed overlay: never a placement, never turned by a
+   setting, never in the count. */
+function drawOriginal(world) {
+  if (!S.source) return;
+  var at = worldToScreen(S.source.anchor), labelOffset = 24;
+  var g = svg("g", { "class": "aap-original", "data-position": at.join(",") }, world);
+  svg("title", {}, g).textContent = "Original source / stays in place";
+  svg("circle", { "class": "aap-original__ring", cx: at[0], cy: at[1], r: 12 }, g);
+  if (S.outline.length) {
+    svg("use", { href: "#src-outline", transform: "translate(" + px(at) + ") scale(" + S.cam.scale + ")" }, g);
     S.outline.forEach(function (poly) { poly.forEach(function (p) {
-      xs.push(S.source.anchor[0] + p[0]); ys.push(S.source.anchor[1] + p[1]);
+      labelOffset = Math.max(labelOffset, p[1] * S.cam.scale + 14);
     }); });
   }
-  var minx = Math.min.apply(null, xs), maxx = Math.max.apply(null, xs);
-  var miny = Math.min.apply(null, ys), maxy = Math.max.apply(null, ys);
-  var spanx = Math.max(maxx - minx, 1), spany = Math.max(maxy - miny, 1);
-  S.cam.scale = Math.min((w * 0.8) / spanx, (h * 0.8) / spany);
-  S.cam.tx = w / 2 - (minx + maxx) / 2 * S.cam.scale;
-  S.cam.ty = h / 2 + (miny + maxy) / 2 * S.cam.scale;
-}
-
-/* World-locked scale grid: pans/zooms with the geometry and adapts its
-   step so lines stay ~40-200px apart. The label doubles as a scale bar
-   readout, which is the grid's actual job. */
-var GRID_STEPS = [0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000];
-
-function drawGrid() {
-  var grid = $("grid");
-  while (grid.firstChild) grid.removeChild(grid.firstChild);
-
-  var wrap = $("canvas-wrap");
-  var w = wrap.clientWidth || 800, h = wrap.clientHeight || 500;
-
-  var step = GRID_STEPS[GRID_STEPS.length - 1];
-  for (var i = 0; i < GRID_STEPS.length; i++) {
-    if (GRID_STEPS[i] * S.cam.scale >= 40) { step = GRID_STEPS[i]; break; }
-  }
-  var stepPx = step * S.cam.scale;
-  var label = $("grid-label");
-  if (stepPx > w && stepPx > h) {
-    label.textContent = "";
-    return; // zoomed out past any useful grid
-  }
-
-  // Visible world bounds (invert the camera transform).
-  var wx0 = (0 - S.cam.tx) / S.cam.scale;
-  var wx1 = (w - S.cam.tx) / S.cam.scale;
-  var wy0 = (S.cam.ty - h) / S.cam.scale;
-  var wy1 = (S.cam.ty - 0) / S.cam.scale;
-
-  var stroke = css("--line");
-
-  function line(x1, y1, x2, y2) {
-    var el = document.createElementNS(SVGNS, "line");
-    el.setAttribute("x1", x1.toFixed(1)); el.setAttribute("y1", y1.toFixed(1));
-    el.setAttribute("x2", x2.toFixed(1)); el.setAttribute("y2", y2.toFixed(1));
-    el.setAttribute("stroke", stroke);
-    el.setAttribute("stroke-width", "1");
-    grid.appendChild(el);
-  }
-
-  for (var gx = Math.ceil(wx0 / step) * step; gx <= wx1; gx += step) {
-    var sx = gx * S.cam.scale + S.cam.tx;
-    line(sx, 0, sx, h);
-  }
-  for (var gy = Math.ceil(wy0 / step) * step; gy <= wy1; gy += step) {
-    var sy = -gy * S.cam.scale + S.cam.ty;
-    line(0, sy, w, sy);
-  }
-
-  label.textContent = "Grid · " +
-    (step < 1 ? (step * 12).toFixed(0) + " in" : step + " ft");
-}
-
-/* Source-outline prototype: the element's real plan geometry in feet (y
-   flipped for screen), instanced per copy via <use>. Built ONCE — it never
-   changes — so slider ticks only rebuild the cheap <use> nodes.
-   non-scaling-stroke keeps the linework at 1px whatever the zoom. */
-function buildOutlineProto() {
-  var defs = $("outline-defs");
-  while (defs.firstChild) defs.removeChild(defs.firstChild);
-  if (!S.outline.length) return;
-  var proto = document.createElementNS(SVGNS, "g");
-  proto.setAttribute("id", "src-outline");
-  for (var q = 0; q < S.outline.length; q++) {
-    var polyPts = [];
-    for (var r = 0; r < S.outline[q].length; r++) {
-      var op = S.outline[q][r];
-      polyPts.push(op[0].toFixed(3) + "," + (-op[1]).toFixed(3));
-    }
-    var pl0 = document.createElementNS(SVGNS, "polyline");
-    pl0.setAttribute("points", polyPts.join(" "));
-    pl0.setAttribute("fill", "none");
-    pl0.setAttribute("vector-effect", "non-scaling-stroke");
-    proto.appendChild(pl0);
-  }
-  defs.appendChild(proto);
+  svg("text", { x: at[0], y: at[1] - labelOffset, "text-anchor": "middle" }, g).textContent = "Original";
 }
 
 function render(animateChange) {
-  var previous = S.copyNodes.map(function (node) { return node.getAttribute("data-position"); });
+  var previous = S.copyNodes.map(function (node) { return node.getAttribute("data-position").split(",").map(Number); });
   var world = $("world");
-  while (world.firstChild) world.removeChild(world.firstChild);
+  clear(world);
   drawGrid();
-
-  var inkSteel = css("--accent");
-
-  // Path polyline
-  var d = "";
-  for (var i = 0; i < S.path.length; i++) {
-    var sp = worldToScreen(S.path[i]);
-    d += (i === 0 ? "M" : "L") + sp[0].toFixed(1) + " " + sp[1].toFixed(1);
+  drawWalls(world);
+  svg("path", { "class": "aap-path", d: polyD(S.path) }, world);
+  S.copyNodes = S.placements.map(function (row, k) { return drawCopy(row, k, world); });
+  drawNudges(world);
+  drawOriginal(world);
+  if (animateChange && S.placements.length <= 150) {
+    S.copyNodes.forEach(function (node, k) {
+      var now = node.getAttribute("data-position").split(",").map(Number), old = previous[k];
+      ToolMotion.animate(node, [
+        { transform: "translate(" + (old ? old[0] - now[0] : 0) + "px," + (old ? old[1] - now[1] : 8) + "px)", opacity: old ? 0.7 : 0 },
+        { transform: "translate(0,0)", opacity: 1 }], { duration: 260, delay: old ? 0 : Math.min(k * 12, 220) });
+    });
   }
-  var pathEl = document.createElementNS(SVGNS, "path");
-  pathEl.setAttribute("d", d);
-  pathEl.setAttribute("fill", "none");
-  pathEl.setAttribute("stroke", inkSteel);
-  pathEl.setAttribute("stroke-width", "1.5");
-  world.appendChild(pathEl);
-
-  // Copies. The outline is the source's CURRENT plan geometry, so each copy
-  // rotates by rot_delta (the rotation actually applied on top of the
-  // preserved source rotation) -- the preview shows exactly what lands.
-  S.copyNodes = [];
-  for (var k = 0; k < S.placements.length; k++) {
-    var pl = S.placements[k];
-    var sp2 = worldToScreen([pl.x, pl.y, pl.z]);
-    var g = document.createElementNS(SVGNS, "g");
-    g.setAttribute("class", "aap-copy");
-    g.setAttribute("data-idx", String(k));
-    g.setAttribute("data-position", sp2[0] + "," + sp2[1]);
-    if (S.outline.length) {
-      var use = document.createElementNS(SVGNS, "use");
-      use.setAttribute("href", "#src-outline");
-      use.setAttribute("transform",
-        "translate(" + sp2[0].toFixed(1) + " " + sp2[1].toFixed(1) + ")" +
-        " rotate(" + (-pl.rot_delta).toFixed(2) + ")" +
-        " scale(" + S.cam.scale.toFixed(4) + ")");
-      g.appendChild(use);
-    }
-    var dot = document.createElementNS(SVGNS, "circle");
-    dot.setAttribute("r", "3");
-    dot.setAttribute("cx", sp2[0].toFixed(1));
-    dot.setAttribute("cy", sp2[1].toFixed(1));
-    g.appendChild(dot);
-    world.appendChild(g);
-    S.copyNodes.push(g);
-    if (animateChange && S.placements.length <= 150) {
-      var old = previous[k] && previous[k].split(",").map(Number);
-      var dx = old ? old[0] - sp2[0] : 0, dy = old ? old[1] - sp2[1] : 8;
-      ToolMotion.animate(g, [{transform: "translate(" + dx + "px," + dy + "px)", opacity: old ? 0.7 : 0},
-        {transform: "translate(0,0)", opacity: 1}], {duration: 260, delay: old ? 0 : Math.min(k * 12, 220)});
-    }
-  }
-
-  // Original source is a separate, fixed overlay. It is never a placement,
-  // never jittered/rotated by settings, and never included in the copy count.
-  if (S.source) {
-    var origin = worldToScreen(S.source.anchor);
-    var original = document.createElementNS(SVGNS, "g");
-    original.setAttribute("class", "aap-source-marker");
-    original.setAttribute("data-position", origin[0] + "," + origin[1]);
-    var title = document.createElementNS(SVGNS, "title");
-    title.textContent = "Original source / stays in place";
-    original.appendChild(title);
-    var ring = document.createElementNS(SVGNS, "circle");
-    ring.setAttribute("class", "aap-source-ring");
-    ring.setAttribute("cx", origin[0]); ring.setAttribute("cy", origin[1]); ring.setAttribute("r", "12");
-    original.appendChild(ring);
-    var labelOffset = 24;
-    if (S.outline.length) {
-      var sourceUse = document.createElementNS(SVGNS, "use");
-      sourceUse.setAttribute("href", "#src-outline");
-      sourceUse.setAttribute("transform", "translate(" + origin[0] + " " + origin[1] + ") scale(" + S.cam.scale + ")");
-      original.appendChild(sourceUse);
-      S.outline.forEach(function (poly) { poly.forEach(function (p) {
-        labelOffset = Math.max(labelOffset, p[1] * S.cam.scale + 14);
-      }); });
-    }
-    var label = document.createElementNS(SVGNS, "text");
-    label.setAttribute("x", origin[0]); label.setAttribute("y", origin[1] - labelOffset);
-    label.setAttribute("text-anchor", "middle"); label.textContent = "Original";
-    original.appendChild(label);
-    world.appendChild(original);
-  }
-
-  // Re-apply pinned selection after a rebuild (deselect if count shrank).
-  if (S.selectedIdx !== null && S.selectedIdx >= S.placements.length) {
-    S.selectedIdx = null;
-  }
+  S.hoveredIdx = null;
+  if (S.selectedIdx !== null && S.selectedIdx >= S.placements.length) S.selectedIdx = null;
   if (S.selectedIdx !== null) {
-    S.copyNodes[S.selectedIdx].classList.add("aap-sel");
+    S.copyNodes[S.selectedIdx].classList.add("pinned");
     showInspector(S.selectedIdx, true);
-  } else {
-    hideInspector();
-  }
-}
-
-function updateStats(compute) {
-  $("m-length").textContent = S.totalLen.toFixed(2) + " ft";
-  $("m-count").textContent = String(S.placements.length) + (compute.capped ? " (capped)" : "");
-  $("m-spacing").textContent = compute.spacing === null ? "—" : compute.spacing.toFixed(2) + " ft";
-  $("m-mode").textContent = compute.inputs.mode === "count" ? "Count" : "Spacing";
-}
-
-function updateOffsetNote() {
-  if (!S.source) { $("preserve-note").textContent = ""; return; }
-  var distance = S.source.offset_distance.toFixed(2);
-  $("preserve-note").textContent = $("chk-preserve").checked
-    ? "Place copies by their insertion points, plus the original's " + distance + " ft offset from the path. Side offset and position variation also apply. The original shift stays fixed as the path bends."
-    : "Place copies by their insertion points. Ignore the original's " + distance + " ft offset from the path. Side offset and position variation still apply.";
-}
-
-function refresh() {
-  updateOffsetNote();
-  if (S.path.length < 2 || S.executed) return;
-  if (!inputsValid()) {
-    $("btn-apply").disabled = true;
-    $("action-note").textContent = "Enter valid values within the displayed input ranges.";
-    return;
-  }
-  var compute = computePlacements();
-  render(true);
-  updateStats(compute);
-  updateAction(compute);
+  } else hideInspector();
 }
 
 /* ================================================================
-   Inspector chip: transient on hover, pinned on click.
+   Inspector: transient on hover, pinned on click.
    ================================================================ */
+function describe(row, pinned) {
+  var at = toModel([row.x, row.y, row.z]);   // model coordinates, as Revit has them
+  var out = ["#" + (row.index + 1) + (pinned ? " / PINNED" : ""),
+    "Station  " + lengthText(row.station),
+    "Location " + (at[0] * U.perFt).toFixed(U.coordPlaces) + ", " + (at[1] * U.perFt).toFixed(U.coordPlaces),
+    "Rotation " + row.rot.toFixed(1) + " deg"];
+  if (S.hostedMode && S.walls.labels[row.host]) out.push("Wall     " + S.walls.labels[row.host]);
+  if (row.nudge_ft !== undefined) {
+    out.push("Nudged " + lengthText(Math.abs(row.nudge_ft)) + " toward the path " + (row.nudge_ft > 0 ? "end" : "start") +
+      ": its regular spot " + row.nudge_reason);
+  }
+  if (row.skip) out.push("Skipped: the opening " + row.skip);
+  return out.join("\n");
+}
 function showInspector(idx, pinned) {
-  var pl = S.placements[idx];
-  if (!pl) return;
-  var wrap = $("canvas-wrap");
-  var insp = $("inspector");
-  insp.textContent = "#" + (pl.index + 1) + (pinned ? " / PINNED" : "") + "\n" +
-    "Station  " + pl.station.toFixed(2) + " ft\n" +
-    "Location " + pl.x.toFixed(1) + ", " + pl.y.toFixed(1) + "\n" +
-    "Rotation " + pl.rot.toFixed(1) + " deg";
-  insp.classList.add("aap-visible");
-  // Flip away from the copy so the chip never sits on top of it or the
-  // canvas edge: right of the point by default, left when near the right
-  // edge; below-top clamped.
-  var sp = worldToScreen([pl.x, pl.y, pl.z]);
-  var w = insp.offsetWidth || 170, h = insp.offsetHeight || 70;
-  var left = sp[0] + 22;
-  if (left + w > wrap.clientWidth - 8) left = sp[0] - w - 22;
-  var top = sp[1] - h - 16;
-  if (top < 8) top = sp[1] + 22;
+  var row = S.placements[idx];
+  if (!row) return;
+  var wrap = $("canvas-wrap"), insp = $("inspector");
+  insp.textContent = describe(row, pinned);
+  insp.classList.add("visible");
+  // Flip away from the copy and the canvas edges, so the chip never covers the copy.
+  var at = worldToScreen([row.x, row.y, row.z]), w = insp.offsetWidth, h = insp.offsetHeight;
+  var left = at[0] + 22, top = at[1] - h - 16;
+  if (left + w > wrap.clientWidth - 8) left = at[0] - w - 22;
+  if (top < 8) top = at[1] + 22;
   insp.style.left = Math.max(8, left) + "px";
   insp.style.top = Math.min(Math.max(8, top), wrap.clientHeight - h - 8) + "px";
 }
-
-function hideInspector() {
-  $("inspector").classList.remove("aap-visible");
-}
-
+function hideInspector() { $("inspector").classList.remove("visible"); }
 function setHot(idx) {
-  if (S.hoveredIdx !== null && S.copyNodes[S.hoveredIdx]) {
-    S.copyNodes[S.hoveredIdx].classList.remove("aap-hot");
-  }
+  if (S.hoveredIdx !== null && S.copyNodes[S.hoveredIdx]) S.copyNodes[S.hoveredIdx].classList.remove("hot");
   S.hoveredIdx = idx;
-  if (idx !== null && S.copyNodes[idx]) {
-    S.copyNodes[idx].classList.add("aap-hot");
-  }
+  if (idx !== null && S.copyNodes[idx]) S.copyNodes[idx].classList.add("hot");
 }
-
-function nearestCopy(mx, my, maxPx) {
-  var best = null, bestD = (maxPx || 40) * (maxPx || 40);
-  for (var i = 0; i < S.placements.length; i++) {
-    var pl = S.placements[i];
-    var sp = worldToScreen([pl.x, pl.y, pl.z]);
-    var dx = sp[0] - mx, dy = sp[1] - my;
-    var d2 = dx * dx + dy * dy;
-    if (d2 < bestD) { bestD = d2; best = i; }
-  }
+function pin(idx) {
+  if (S.selectedIdx !== null && S.copyNodes[S.selectedIdx]) S.copyNodes[S.selectedIdx].classList.remove("pinned");
+  S.selectedIdx = idx;
+  setHot(null);
+  if (idx === null) { hideInspector(); return; }
+  S.copyNodes[idx].classList.add("pinned");
+  showInspector(idx, true);
+}
+function nearestCopy(mx, my) {
+  var best = null, bestD = 40 * 40;
+  S.placements.forEach(function (row, i) {
+    var at = worldToScreen([row.x, row.y, row.z]);
+    var d = (at[0] - mx) * (at[0] - mx) + (at[1] - my) * (at[1] - my);
+    if (d < bestD) { bestD = d; best = i; }
+  });
   return best;
 }
 
-/* ================================================================
-   Pan / zoom / hover / click-to-pin
-   ================================================================ */
+/* Middle-drag pans, the wheel zooms, a double middle-click fits; the left button pins. */
 (function wireCanvas() {
-  var wrap = $("canvas-wrap");
-  var panning = false, lastX = 0, lastY = 0;
-  var downX = 0, downY = 0, dragged = false;
-
+  var wrap = $("canvas-wrap"), press = null;
+  function local(e) { var r = wrap.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  function fit() { fitCamera(); render(); }
+  CanvasNavigation.attachFit(wrap, fit);
+  $("btn-fit").addEventListener("click", fit);
   wrap.addEventListener("mousedown", function (e) {
     if (e.button !== 0 && e.button !== 1) return;
-    panning = true; dragged = false;
-    lastX = downX = e.clientX; lastY = downY = e.clientY;
-    wrap.classList.add("aap-panning");
-    e.preventDefault();
+    press = { pan: CanvasNavigation.isPan(e), x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, moved: false };
+    if (press.pan) wrap.classList.add("panning");
+  });
+  function release() { press = null; wrap.classList.remove("panning"); }
+  window.addEventListener("blur", release);
+  window.addEventListener("pointercancel", release);
+  window.addEventListener("mousemove", function (e) {
+    if (!press) return;
+    if (Math.abs(e.clientX - press.x) + Math.abs(e.clientY - press.y) > 4) press.moved = true;
+    if (!press.pan || !press.moved) return;
+    S.cam.tx += e.clientX - press.lastX; S.cam.ty += e.clientY - press.lastY;
+    press.lastX = e.clientX; press.lastY = e.clientY;
+    render();
   });
   window.addEventListener("mouseup", function (e) {
-    var wasPanning = panning;
-    panning = false;
-    wrap.classList.remove("aap-panning");
-    if (!wasPanning || dragged || e.button === 1) return;
-    // A stationary left click: pin the copy under the cursor, or unpin.
-    var rect = wrap.getBoundingClientRect();
-    if (e.clientX < rect.left || e.clientX > rect.right ||
-        e.clientY < rect.top || e.clientY > rect.bottom) return;
-    var idx = nearestCopy(e.clientX - rect.left, e.clientY - rect.top, 40);
-    if (S.selectedIdx !== null && S.copyNodes[S.selectedIdx]) {
-      S.copyNodes[S.selectedIdx].classList.remove("aap-sel");
-    }
-    if (idx !== null && idx !== S.selectedIdx) {
-      S.selectedIdx = idx;
-      setHot(null);
-      S.copyNodes[idx].classList.add("aap-sel");
-      showInspector(idx, true);
-    } else {
-      S.selectedIdx = null;
-      hideInspector();
-    }
-  });
-  window.addEventListener("mousemove", function (e) {
-    if (!panning) return;
-    if (Math.abs(e.clientX - downX) + Math.abs(e.clientY - downY) > 4) {
-      dragged = true;
-    }
-    if (!dragged) return;
-    S.cam.tx += e.clientX - lastX;
-    S.cam.ty += e.clientY - lastY;
-    lastX = e.clientX; lastY = e.clientY;
-    render();
+    var done = press;
+    release();
+    if (!done || done.pan || done.moved || !wrap.contains(e.target)) return;
+    var at = local(e), idx = nearestCopy(at[0], at[1]);
+    pin(idx === S.selectedIdx ? null : idx);
   });
   wrap.addEventListener("wheel", function (e) {
     e.preventDefault();
-    var rect = wrap.getBoundingClientRect();
-    var mx = e.clientX - rect.left, my = e.clientY - rect.top;
-    var f = e.deltaY < 0 ? 1.1 : 0.9;
-    S.cam.tx = mx - (mx - S.cam.tx) * f;
-    S.cam.ty = my - (my - S.cam.ty) * f;
-    S.cam.scale = Math.max(0.01, Math.min(10000, S.cam.scale * f));
-    render();
+    var at = local(e);
+    zoom(CanvasNavigation.wheelFactor(e, S.cam.scale), at[0], at[1]);
   }, { passive: false });
-
-  // Transient hover (suppressed while a copy is pinned).
   wrap.addEventListener("mousemove", function (e) {
-    if (panning || !S.placements.length) return;
-    if (S.selectedIdx !== null) return;
-    var rect = wrap.getBoundingClientRect();
-    var idx = nearestCopy(e.clientX - rect.left, e.clientY - rect.top, 40);
+    if (press || S.selectedIdx !== null || !S.placements.length) return;
+    var at = local(e), idx = nearestCopy(at[0], at[1]);
     setHot(idx);
-    if (idx !== null) showInspector(idx, false);
-    else hideInspector();
+    if (idx !== null) showInspector(idx, false); else hideInspector();
   });
-  wrap.addEventListener("mouseleave", function () {
-    setHot(null);
-    if (S.selectedIdx === null) hideInspector();
-  });
-  window.addEventListener("keydown", function (e) {
-    if (e.key === "Escape" && S.selectedIdx !== null) {
-      if (S.copyNodes[S.selectedIdx]) {
-        S.copyNodes[S.selectedIdx].classList.remove("aap-sel");
-      }
-      S.selectedIdx = null;
-      hideInspector();
-    }
+  wrap.addEventListener("mouseleave", function () { setHot(null); if (S.selectedIdx === null) hideInspector(); });
+  function zoom(factor, x, y) {
+    S.cam.tx = x - (x - S.cam.tx) * factor;
+    S.cam.ty = y - (y - S.cam.ty) * factor;
+    S.cam.scale *= factor;
+    render();
+  }
+  wrap.addEventListener("keydown", function (e) {
+    var step = 24, last = S.placements.length - 1;
+    if (e.key === "f" || e.key === "F") fit();
+    else if (e.key === "+" || e.key === "=") zoom(1.1, wrap.clientWidth / 2, wrap.clientHeight / 2);
+    else if (e.key === "-") zoom(0.9, wrap.clientWidth / 2, wrap.clientHeight / 2);
+    else if (/^Arrow/.test(e.key)) {
+      S.cam.tx += { ArrowLeft: step, ArrowRight: -step }[e.key] || 0;
+      S.cam.ty += { ArrowUp: step, ArrowDown: -step }[e.key] || 0;
+      render();
+    } else if ((e.key === "[" || e.key === "]") && last >= 0) {
+      pin(Math.max(0, Math.min(last, S.selectedIdx === null ? 0 : S.selectedIdx + (e.key === "[" ? -1 : 1))));
+      ui.announce(describe(S.placements[S.selectedIdx], false).replace(/\n/g, ", "));
+    } else return;
+    e.preventDefault();
   });
 })();
 
 /* ================================================================
-   Controls wiring: slider <-> number pairs, mode switch, reseed.
+   Notes, metrics and the action row
    ================================================================ */
-
-
-function setState(text) { $("tool-state").textContent = text; }
-function fail(message) {
-  S.executed = false;
-  document.body.dataset.state = "ready";
-  $("btn-close").disabled = false;
-  setState(message);
-  refresh();
-}
-function newPlacements() {
-  var anchor = S.source && S.source.anchor;
-  return S.placements.filter(function (p) {
-    return !anchor || vlen(vsub([p.x,p.y,p.z], anchor)) >= 0.01;
-  });
-}
-function inputsValid() {
-  return ["in-spacing","in-offset","in-rotjit","in-posjit"].every(function (id) {
-    var el = $(id);
-    return el.value !== "" && Number.isFinite(Number(el.value)) && el.checkValidity();
-  });
-}
-function updateAction(compute) {
-  var count = newPlacements().length;
-  $("m-count").textContent = String(count) + (compute.capped ? " / capped" : "");
-  $("apply-count").textContent = String(count);
-  $("btn-apply").disabled = count === 0 || S.executed;
-  $("action-note").textContent = compute.capped
-    ? "Limited to 2000 stations. Increase spacing to cover the entire path."
-    : (hosted ? "One undoable transaction. Your source stays in place." : "Browser demo. Placement is simulated; no Revit model is connected.");
-  if (compute.inputs.mode === "count" && count < Math.round(compute.inputs.value)) {
-    $("action-note").textContent += " " + (Math.round(compute.inputs.value)-count) + " source-overlapping location(s) skipped.";
+function updateNotes() {
+  var note = "";
+  if (S.anchor === "source" && S.hostedMode && !S.srcInChain) {
+    note = "The original's wall is not one of these walls, so the run starts across from it and every spot gets a copy.";
+  } else if (S.anchor === "source") {
+    note = countMode() ? "The original is the first of the run. New copies continue to the far end of the path."
+      : "Spacing counts from the original, both ways along the path.";
+  } else if (S.slide) {
+    note = S.slide.phi > 0 ? "The run starts " + lengthText(S.slide.phi) + " along the path. " + S.slide.gained +
+        (S.slide.gained === 1 ? " more spot fits" : " more spots fit") + " than from the path start."
+      : "The path start already fits the most spots.";
+  }
+  $("anchor-note").textContent = note;
+  $("joints-note").textContent = $("joints-nudge").checked
+    ? "A blocked opening slides along its wall to the nearest spot it fits, up to the max."
+    : "An opening that would cross a joint is left out.";
+  $("nudge-row").hidden = !(S.hostedMode && $("joints-nudge").checked);
+  $("chk-slide").disabled = !slideAllowed();
+  $("slide-note").textContent = countMode() ? "Works with spacing only: a count spreads copies from end to end."
+    : S.anchor !== "start" ? "Works from the path start only: the original fixes where the run starts." : "";
+  if (S.source && !S.hostedMode) {
+    var distance = lengthText(S.srcOffsetDistance || 0);
+    $("preserve-note").textContent = $("chk-preserve").checked
+      ? "Place copies by their insertion points, plus the original's " + distance + " offset from the path. The offset turns with the path, so every copy sits on the same side. Side offset and position variation also apply."
+      : "Place copies by their insertion points. Ignore the original's " + distance + " offset from the path. Side offset and position variation still apply.";
   }
 }
-function pair(sliderId, numberId) {
-  var sl = $(sliderId), num = $(numberId);
-  sl.addEventListener("input", function () { num.value = sl.value; queueRefresh(); });
-  num.addEventListener("input", function () {
-    if (sliderId === "sl-spacing" && $("mode-count").checked && num.checkValidity()) ensureCountRange(Number(num.value));
-    sl.value = num.value; queueRefresh();
+
+function tally() {
+  var out = { copies: 0, skipped: 0, nudged: 0 };
+  S.placements.forEach(function (row) {
+    if (row.skip) out.skipped++;
+    else { out.copies++; if (row.nudge_ft !== undefined) out.nudged++; }
   });
+  return out;
+}
+
+function updateStats(compute) {
+  var t = tally(), notes = [], inp = compute.inputs;
+  $("m-length").textContent = lengthText(S.totalLen);
+  $("m-count").textContent = t.copies + (compute.capped ? " / capped" : "");
+  if (t.nudged) notes.push(t.nudged + " nudged");
+  if (t.skipped) notes.push(t.skipped + " skipped (crossed out)");
+  $("m-count-note").textContent = notes.join(", ");
+  $("m-spacing").textContent = S.effSpacing === null ? "—" : lengthText(S.effSpacing);
+  $("m-mode").textContent = inp.mode === "count" ? "Count" : "Spacing";
+  $("apply-count").textContent = String(t.copies);
+  $("btn-apply").disabled = t.copies === 0 || S.executed;
+  var note = compute.capped ? "Limited to " + MAX_COPIES + " copies. Increase spacing to cover the entire path."
+    : hosted ? "One undoable change. Your source stays in place."
+    : "Browser demo. Placement is simulated; no Revit model is connected.";
+  var missing = inp.mode === "count" ? Math.round(inp.value) - S.placements.length : 0;
+  if (missing > 0) note += " " + missing + " spot(s) fall on the original and are left out.";
+  $("action-note").textContent = note;
+}
+
+function refresh() {
+  if (S.path.length < 2 || S.executed) return;
+  if (!inputsValid()) {
+    $("btn-apply").disabled = true;
+    $("action-note").textContent = "Enter values within each field's range to update the preview.";
+    return;
+  }
+  var compute = computePlacements(readInputs());
+  render(true);
+  updateStats(compute);
+  updateNotes();
 }
 var refreshFrame = null;
 function queueRefresh() {
   if (refreshFrame !== null) return;
   refreshFrame = requestAnimationFrame(function () { refreshFrame = null; refresh(); });
 }
-pair("sl-spacing", "in-spacing"); pair("sl-offset", "in-offset");
-pair("sl-rotjit", "in-rotjit"); pair("sl-posjit", "in-posjit");
-var rememberedValues = {distance: 5, count: 24};
+
+/* ================================================================
+   Wiring
+   ================================================================ */
+function pair(sliderId, numberId) {
+  var slider = $(sliderId), number = $(numberId);
+  slider.addEventListener("input", function () { number.value = slider.value; queueRefresh(); });
+  number.addEventListener("input", function () {
+    if (sliderId === "sl-spacing" && countMode()) growCountRange(Number(number.value));
+    slider.value = number.value;
+    queueRefresh();
+  });
+}
+LENGTH_FIELDS.concat([["sl-rotjit", "in-rotjit"]]).forEach(function (field) { pair(field[0], field[1]); });
+
+/* Each mode keeps its own last value. Count first opens at the number of copies the
+   current spacing shows. */
+var rememberedValues = { distance: UNITS.ft.spacing.value, count: null };
 var lastMode = "distance";
 var countRangeKey = "{{ ns }}.arrayAlongPath.countMax";
-function ensureCountRange(value) {
-  var range = $("in-count-max");
-  if (value > Number(range.value)) {
-    var choices = Array.prototype.map.call(range.options, function (option) { return Number(option.value); });
-    range.value = String(choices.find(function (max) { return max >= value; }) || MAX_COPIES);
+function growCountRange(value) {
+  var select = $("in-count-max");
+  if (value > Number(select.value)) {
+    var choice = Array.prototype.find.call(select.options, function (option) { return Number(option.value) >= value; });
+    select.value = choice ? choice.value : String(MAX_COPIES);
   }
-  $("sl-spacing").max = range.value;
-  try { localStorage.setItem(countRangeKey, range.value); } catch (e) {}
+  $("sl-spacing").max = select.value;
+  try { localStorage.setItem(countRangeKey, select.value); } catch (e) { /* this visit only */ }
 }
 try {
   var savedRange = localStorage.getItem(countRangeKey);
-  if (Array.prototype.some.call($("in-count-max").options, function (option) { return option.value === savedRange; })) $("in-count-max").value = savedRange;
-} catch (e) {}
+  if (savedRange && $("in-count-max").querySelector('option[value="' + Number(savedRange) + '"]')) $("in-count-max").value = savedRange;
+} catch (e) { /* no storage: the default range */ }
 $("in-count-max").addEventListener("change", function () {
-  rememberedValues.count = Math.max(1, Math.min(Number(this.value), Number($("in-spacing").value) || rememberedValues.count));
-  $("in-spacing").value = String(rememberedValues.count);
-  $("sl-spacing").value = String(rememberedValues.count);
-  ensureCountRange(rememberedValues.count);
+  var count = Math.max(1, Math.min(Number(this.value), numberIn("in-spacing") || 1));
+  $("in-spacing").value = $("sl-spacing").value = String(count);
+  growCountRange(count);
   refresh();
 });
 function applyMode() {
-  rememberedValues[lastMode] = Math.max(lastMode === "count" ? 1 : 0.5, Number($("in-spacing").value) || rememberedValues[lastMode]);
-  lastMode = $("mode-count").checked ? "count" : "distance";
-  var countMode = lastMode === "count";
-  document.querySelector(".aap-mode-row").dataset.mode = lastMode;
-  $("lbl-spacing").textContent = countMode ? "Copies" : "Spacing (ft)";
-  $("count-range").hidden = !countMode;
-  [$("sl-spacing"), $("in-spacing")].forEach(function (el) {
-    el.min = countMode ? "1" : "0.5"; el.max = countMode ? "2000" : "50";
-    el.step = countMode ? "1" : "0.1"; el.value = String(rememberedValues[lastMode]);
-  });
-  if (countMode) ensureCountRange(rememberedValues.count);
-  ToolMotion.animate($("lbl-spacing"), [{opacity: 0, transform: "translateY(4px)"}, {opacity: 1, transform: "translateY(0)"}]);
+  rememberedValues[lastMode] = numberIn("in-spacing") || rememberedValues[lastMode];
+  if (rememberedValues.count === null) rememberedValues.count = Math.max(1, tally().copies);
+  lastMode = countMode() ? "count" : "distance";
+  var value = String(rememberedValues[lastMode]);
+  $("lbl-spacing").textContent = countMode() ? "Copies" : "Spacing (" + U.label + ")";
+  $("count-range").hidden = !countMode();
+  setRange("sl-spacing", "in-spacing", countMode() ? { min: 1, max: MAX_COPIES, step: 1 } : U.spacing);
+  if (countMode()) growCountRange(Number(value));
+  $("in-spacing").value = $("sl-spacing").value = value;
+  ToolMotion.animate($("lbl-spacing"), [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }]);
   refresh();
 }
-$("mode-distance").addEventListener("change", applyMode);
-$("mode-count").addEventListener("change", applyMode);
-["chk-align", "chk-preserve"].forEach(function (id) {
-  $(id).addEventListener("change", function () {
-    ToolMotion.animate(this.nextElementSibling, [{transform: "scale(.85)"}, {transform: "scale(1.12)", offset: .55}, {transform: "scale(1)"}], {duration: 260});
-    refresh();
-  });
+function onChange(ids, fn) { ids.forEach(function (id) { $(id).addEventListener("change", fn); }); }
+onChange(["mode-distance", "mode-count"], applyMode);
+onChange(["measure-center", "measure-exterior", "measure-interior"], function () {
+  S.measure = this.value;
+  setWallPath();
+  analyzeSource();
+  refresh();
+});
+onChange(["anchor-start", "anchor-source"], function () { S.anchor = this.value; refresh(); });
+onChange(["joints-skip", "joints-nudge"], function () { updateNotes(); refresh(); });
+onChange(["chk-align", "chk-preserve", "chk-slide"], function () {
+  ToolMotion.animate(this.nextElementSibling, [{ transform: "scale(.85)" }, { transform: "scale(1.12)", offset: .55 }, { transform: "scale(1)" }], { duration: 260 });
+  refresh();
 });
 $("btn-reseed").addEventListener("click", function () {
   S.seed = (Math.random() * 100000) | 0;
-  $("seed-label").textContent = "Seed " + String(S.seed).padStart(5,"0");
-  ToolMotion.animate(document.querySelector(".aap-dice"), [{transform: "rotate(0)"}, {transform: "rotate(180deg)"}], {duration: 380});
+  $("seed-label").textContent = "Seed " + String(S.seed).padStart(5, "0");
+  ToolMotion.animate(document.querySelector(".aap-dice"), [{ transform: "rotate(0)" }, { transform: "rotate(180deg)" }], { duration: 380 });
   refresh();
 });
 $("scatter-panel").addEventListener("toggle", function () {
-  if (this.open) ToolMotion.enter(this.querySelectorAll(".aap-scatter-body > *"));
+  if (this.open) ToolMotion.enter($("scatter-body").children);
 });
 $("btn-motion").addEventListener("click", ToolMotion.toggle);
-$("btn-fit").addEventListener("click", function () { fitCamera(); render(); });
 $("btn-replay").addEventListener("click", function () {
-  if (!ToolMotion.allowed()) return;
-  var path = $("world").querySelector("path");
-  if (!path) return;
+  var path = $("world").querySelector(".aap-path");
+  if (!path || !ToolMotion.allowed()) return;
   var length = path.getTotalLength();
-  ToolMotion.animate(path, [{strokeDasharray: length, strokeDashoffset: length}, {strokeDasharray: length, strokeDashoffset: 0}], {duration: 900});
-  if (S.copyNodes.length <= 150) S.copyNodes.forEach(function (node,index) {
-    ToolMotion.animate(node, [{opacity: 0}, {opacity: 1}], {duration: 250, delay: Math.min(index * 20,650)});
+  ToolMotion.animate(path, [{ strokeDasharray: length, strokeDashoffset: length }, { strokeDasharray: length, strokeDashoffset: 0 }], { duration: 900 });
+  if (S.copyNodes.length <= 150) S.copyNodes.forEach(function (node, index) {
+    ToolMotion.animate(node, [{ opacity: 0 }, { opacity: 1 }], { duration: 250, delay: Math.min(index * 20, 650) });
   });
 });
+ui.wireSegments();
+ui.wireResizablePane($("pane-divider"), { layout: $("main-body"), pane: $("control-rail"), property: "--ws-rail",
+  storageKey: "{{ ns }}.arrayAlongPath.rail", initial: 340, min: 280, max: 520, mainMin: 370 });
+
+/* ================================================================
+   Submission: exactly the previewed rows. Python places them after this
+   window closes, in one transaction, then reports what Revit kept.
+   ================================================================ */
 $("btn-close").addEventListener("click", function () {
-  if (hosted) window.{{ ns }}.close(); else setState("Browser demo / close this browser tab to exit");
+  if (hosted) window.{{ ns }}.close(); else setState("Browser demo / close this tab to exit");
 });
+function fail(message) {
+  S.executed = false;
+  document.body.dataset.state = "ready";
+  $("btn-close").disabled = false;
+  $("apply-label").textContent = "Place copies";
+  refresh();
+  setState(message);
+}
+function buildPayload(inp) {
+  var settings = { mode: inp.mode, value: inp.value, eff_spacing: S.effSpacing, offset: inp.offset, align: inp.align,
+    preserve: inp.preserve, rot_jit: inp.rotJit, pos_jit: inp.posJit, seed: S.seed, anchor: S.anchor,
+    measure: S.walls ? S.measure : null, source_spots: S.sourceSpots };
+  if (S.hostedMode) {
+    settings.src_tan = S.srcTan;
+    settings.joints = { policy: inp.joints, max_nudge_ft: inp.maxNudge, slide: inp.slide,
+      slide_offset_ft: S.slide ? S.slide.phi : 0 };
+  }
+  return { settings: settings, placements: S.placements.map(function (p) {
+    var row = { x: p.x, y: p.y, z: p.z, rot_delta: p.rot_delta, station: p.station };
+    if (S.hostedMode) {
+      row.host = p.host; row.tan = p.tan; row.skip = p.skip;
+      if (p.nudge_ft !== undefined) row.nudge_ft = p.nudge_ft;
+    }
+    return row;
+  }) };
+}
 $("btn-apply").addEventListener("click", function () {
   if (S.executed || !inputsValid()) return;
-  // Flush any queued slider input before submitting the exact final preview.
-  refresh();
-  var placements = newPlacements();
-  if (!placements.length) return;
+  refresh();   // take in any slider input still queued
+  var copies = tally().copies;
+  if (!copies) return;
   S.executed = true;
   document.body.dataset.state = "submitting";
-  $("btn-apply").disabled = true;
-  $("btn-close").disabled = true;
+  $("btn-apply").disabled = $("btn-close").disabled = true;
   $("apply-label").textContent = hosted ? "Submitting" : "Simulating";
   setState(hosted ? "Submitting preview" : "Simulating placement");
-  var inp = readInputs();
-  var payload = {placements: placements.map(function (p) {
-    return {x:p.x,y:p.y,z:p.z,rot_delta:p.rot_delta,station:p.station};
-  }), settings: {mode:inp.mode,value:inp.value,offset:inp.offset,align:inp.align,
-    preserve:inp.preserve,rot_jit:inp.rotJit,pos_jit:inp.posJit,seed:S.seed,
-    skipped_at_source:S.skippedAtSource}};
-  if (hosted) {
-    window.{{ ns }}.call("execute", payload).then(function (result) {
-      if (!result || !result.accepted) throw new Error("Revit did not accept the plan.");
-      $("action-note").textContent = "Preview submitted. Closing to place copies in Revit.";
-      return window.{{ ns }}.close();
-    }).catch(function (error) {
-      $("apply-label").textContent = "Place copies";
-      fail("Could not submit: " + error.message);
-    });
-  } else {
-    // This is explicitly UI feedback, not evidence of a Revit commit.
-    ToolMotion.enter(S.copyNodes.slice(0,150));
-    setTimeout(function () {
-      $("apply-label").textContent = "Place copies";
-      fail(placements.length + " copies / simulation complete");
-    }, 700);
+  if (!hosted) {   // feedback for a design review, not evidence of a change in Revit
+    ToolMotion.enter(S.copyNodes.slice(0, 150));
+    setTimeout(function () { fail(copies + " copies / simulation complete"); }, 700);
+    return;
   }
-});
-(function resizeRail() {
-  var divider = $("pane-divider"), main = $("main-body"), key = "{{ ns }}.arrayAlongPath.rail";
-  var width = 320;
-  try { width = Number(localStorage.getItem(key)) || 320; } catch (e) {}
-  function setWidth(value, persist) {
-    var max = Math.max(280, Math.min(480, main.clientWidth - 370));
-    width = Math.max(280, Math.min(max, value));
-    main.style.setProperty("--rail-width", width + "px");
-    divider.setAttribute("aria-valuenow", String(Math.round(width)));
-    divider.setAttribute("aria-valuemax", String(Math.round(max)));
-    if (persist) { try { localStorage.setItem(key,String(width)); } catch (e) {} }
-  }
-  setWidth(width);
-  divider.addEventListener("pointerdown", function (e) {
-    if (e.button !== 0) return;
-    divider.setPointerCapture(e.pointerId);
-    function move(event) { setWidth(event.clientX-main.getBoundingClientRect().left,false); }
-    function up(event) {
-      divider.removeEventListener("pointermove",move);
-      divider.removeEventListener("pointerup",up); divider.removeEventListener("pointercancel",up);
-      if (divider.hasPointerCapture(event.pointerId)) divider.releasePointerCapture(event.pointerId);
-      setWidth(width,true);
-    }
-    divider.addEventListener("pointermove",move); divider.addEventListener("pointerup",up); divider.addEventListener("pointercancel",up);
-  });
-  divider.addEventListener("keydown", function (e) {
-    if (["ArrowLeft","ArrowRight","Home"].indexOf(e.key) === -1) return;
-    e.preventDefault(); setWidth(e.key === "Home" ? 320 : width+(e.key === "ArrowLeft" ? -16 : 16),true);
-  });
-  window.addEventListener("resize", function () { if (window.innerWidth > 760) setWidth(width); });
-})();
-$("canvas-wrap").addEventListener("keydown", function (e) {
-  var handled = true;
-  if (e.key === "f" || e.key === "F") fitCamera();
-  else if (e.key === "+" || e.key === "=" || e.key === "-") {
-    var wrap=$("canvas-wrap"), factor=e.key === "-" ? 0.9 : 1.1;
-    S.cam.tx=wrap.clientWidth/2-(wrap.clientWidth/2-S.cam.tx)*factor;
-    S.cam.ty=wrap.clientHeight/2-(wrap.clientHeight/2-S.cam.ty)*factor;
-    S.cam.scale*=factor;
-  } else if (e.key.indexOf("Arrow") === 0) {
-    S.cam.tx += e.key === "ArrowLeft" ? 24 : e.key === "ArrowRight" ? -24 : 0;
-    S.cam.ty += e.key === "ArrowUp" ? 24 : e.key === "ArrowDown" ? -24 : 0;
-  } else if (e.key === "[" || e.key === "]") {
-    S.selectedIdx = Math.max(0, Math.min(S.placements.length-1,(S.selectedIdx === null ? 0 : S.selectedIdx)+(e.key === "[" ? -1 : 1)));
-    if (S.placements[S.selectedIdx]) $("action-note").textContent = "Copy " + (S.selectedIdx+1) + " at " + S.placements[S.selectedIdx].station.toFixed(2) + " ft";
-  } else handled=false;
-  if (handled) { e.preventDefault(); render(); }
+  window.{{ ns }}.call("execute", buildPayload(readInputs())).then(function (result) {
+    if (!result || !result.accepted) throw new Error("Revit did not accept the plan.");
+    $("action-note").textContent = "Preview submitted. Closing to place copies in Revit.";
+    return window.{{ ns }}.close();
+  }).catch(function (error) { fail("Could not submit: " + error.message); });
 });
 
-function demoData() {
-  // S-curve demo path + a chair-ish plan outline for browser preview.
-  var pts = [];
-  for (var i = 0; i <= 60; i++) {
-    var t = i / 60;
-    pts.push([t * 90, Math.sin(t * Math.PI * 1.6) * 22, 0]);
-  }
-  var outline = [
-    // seat
-    [[-0.9, -0.8], [0.9, -0.8], [0.9, 0.8], [-0.9, 0.8], [-0.9, -0.8]],
-    // back rest
-    [[-0.9, 0.55], [0.9, 0.55]],
-    [[-0.9, 0.8], [-0.9, 0.55]], [[0.9, 0.8], [0.9, 0.55]],
-    // arm rests
-    [[-1.1, -0.6], [-0.9, -0.6]], [[1.1, -0.6], [0.9, -0.6]],
-    [[-1.1, -0.6], [-1.1, 0.55]], [[1.1, -0.6], [1.1, 0.55]]
-  ];
-  return {
-    path: pts,
-    normal: [0, 0, 1],
-    outline: outline,
-    source: {
-      label: "Lounge chair / browser demo",
-      anchor: [0, 3.2, 0],
-      offset_vector: [0, 3.2, 0],
-      offset_distance: 3.2
-    },
-    skipped_curves: 0
-  };
+/* ================================================================
+   Boot
+   ================================================================ */
+/* Half the hosted opening along the wall: the type's width when Revit has one, else the
+   source outline's extent along the path. */
+function hostedHalfWidth() {
+  if (!S.hostedMode) return 0;
+  if (S.walls.opening_width > 0) return S.walls.opening_width / 2;
+  var t = S.srcTan || [1, 0, 0], lo = Infinity, hi = -Infinity;
+  S.outline.forEach(function (poly) { poly.forEach(function (p) {
+    var along = p[0] * t[0] + p[1] * t[1];
+    lo = Math.min(lo, along); hi = Math.max(hi, along);
+  }); });
+  return isFinite(lo) ? (hi - lo) / 2 : 0;
 }
 
 function boot(data) {
   S.path = data.path || [];
+  S.frame = data.view_frame || null;
   S.normal = vnorm(data.normal || [0, 0, 1]);
   if (vlen(S.normal) < 0.5) S.normal = [0, 0, 1];
   S.outline = data.outline || [];
-  S.outlineIsBbox = !!data.outline_is_bbox;
   S.source = data.source || null;
-  buildCumdist();
+  S.walls = data.walls || null;
+  S.hostedMode = !!(S.walls && S.walls.hosted);
+  applyUnits(data.units);
+  if (S.walls) { buildWallSpans(); setWallPath(); } else buildCumdist();
+  analyzeSource();
+  S.halfWidth = hostedHalfWidth();
   buildOutlineProto();
 
-  if (S.source && S.source.offset_distance > 0.01) {
+  $("measure-row").hidden = !S.walls;
+  $("joints-row").hidden = $("slide-row").hidden = !S.hostedMode;
+  // Hosted in a wall, the wall decides where and which way each copy sits, so the
+  // controls it overrides step aside and the note says why.
+  $("offset-group").hidden = $("scatter-step").hidden = S.hostedMode;
+  $("chk-align").disabled = S.hostedMode;
+  if (S.hostedMode) {
+    $("chk-align").checked = true;
+    $("hosted-note").textContent = "Hosted in a wall: each copy is created in the wall under it, on the centerline, facing the way the original does. Offsets and variation do not apply.";
+  } else if (S.source && S.srcOffsetDistance > 0.01) {
     $("chk-preserve").checked = true;
   }
+  $("canvas-corner").textContent = (S.frame ? "AS VIEWED / " : "PLAN / ") + U.label.toUpperCase();
   if (S.source && S.source.label) {
-    $("source-line").textContent = "Source: " + S.source.label +
-      ". Copies use this source; the original stays put." +
-      (S.outlineIsBbox
-        ? " Preview shows its bounding box — Revit exposes no plan geometry"
-          + " for this family."
-        : "");
+    $("source-line").textContent = "Source: " + S.source.label + ". The original stays put." +
+      (S.source.host === "wall" && !S.walls ? " It is hosted in a wall, so copies stay in that wall. To place copies along several walls, pick the walls as the path." : "") +
+      (data.outline_is_bbox ? " The preview shows its bounding box, because Revit gives no plan geometry for this family." : "");
   }
-  if (data.skipped_curves) {
-    setState(data.skipped_curves + " curve(s) skipped");
-  } else if (hosted) setState("Preview ready");
+  setState(data.skipped_curves ? data.skipped_curves + " disconnected piece(s) left out" : hosted ? "Preview ready" : "Browser demo / no model changes");
 
-  fitCamera();
   refresh();
-  new ResizeObserver(function () { if (!S.executed) { fitCamera(); render(); } }).observe($("canvas-wrap"));
-  ToolMotion.enter(document.querySelectorAll(".aap-step, .aap-preview-pane, .aap-actions"));
+  fitCamera();
+  render();
+  ToolMotion.enter(document.querySelectorAll(".ws-step, .ws-preview, .ws-actions"));
+
+  // A window resize fits again. Dragging the divider keeps the scale and the center.
+  var wrap = $("canvas-wrap"), size = [wrap.clientWidth, wrap.clientHeight];
+  window.addEventListener("resize", function () {
+    size = [wrap.clientWidth, wrap.clientHeight];
+    fitCamera();
+    render();
+  });
+  new ResizeObserver(function () {
+    var now = [wrap.clientWidth, wrap.clientHeight];
+    if (now[0] === size[0] && now[1] === size[1]) return;
+    S.cam.tx += (now[0] - size[0]) / 2;
+    S.cam.ty += (now[1] - size[1]) / 2;
+    size = now;
+    render();
+  }).observe(wrap);
+}
+
+/* Demo geometry for reviewing the page in a browser. All of it is invented. */
+function demoData() {
+  var query = new URLSearchParams(location.search), units = query.get("units") || "ft";
+  return query.get("demo") === "walls" || query.get("demo") === "doors"
+    ? demoWalls(units, query.get("demo") === "doors") : demoCurve(units);
+}
+function demoCurve(units) {
+  var path = [], at = 9;
+  for (var i = 0; i <= 60; i++) path.push([i * 1.5, Math.sin(i / 60 * Math.PI * 1.6) * 22, 0]);
+  // The chair sits partway along the curve, 3.2 ft to its left, turned to follow it.
+  var tangent = vnorm(vsub(path[at + 1], path[at])), side = [-tangent[1], tangent[0], 0];
+  var offset = vscale(side, 3.2);
+  function turned(poly) {
+    return poly.map(function (p) { return [p[0] * tangent[0] + p[1] * side[0], p[0] * tangent[1] + p[1] * side[1]]; });
+  }
+  return { path: path, normal: [0, 0, 1], units: units, skipped_curves: 0,
+    outline: [
+      [[-0.9, -0.8], [0.9, -0.8], [0.9, 0.8], [-0.9, 0.8], [-0.9, -0.8]], [[-0.9, 0.55], [0.9, 0.55]],
+      [[-1.1, -0.6], [-0.9, -0.6]], [[1.1, -0.6], [0.9, -0.6]], [[-1.1, -0.6], [-1.1, 0.55]], [[1.1, -0.6], [1.1, 0.55]]
+    ].map(turned),
+    source: { label: "Lounge chair / browser demo", anchor: vadd(path[at], offset), offset_vector: offset,
+      offset_distance: 3.2, host: null } };
+}
+function demoWalls(units, doors) {
+  var corners = [[0, 0, 0], [22, 0, 0], [40, 10, 0], [40, 32, 0]], half = 0.25;
+  var lines = { center: [], exterior: [], interior: [] }, wall = [];
+  for (var w = 0; w < corners.length - 1; w++) {
+    var a = corners[w], b = corners[w + 1], t = vnorm(vsub(b, a)), out = vscale([t[1], -t[0], 0], half);
+    (w ? [b] : [a, b]).forEach(function (p) {
+      lines.center.push(p); lines.exterior.push(vadd(p, out)); lines.interior.push(vsub(p, out)); wall.push(w);
+    });
+  }
+  var anchor = doors ? [5, 0, 0] : [5, 2.5, 0];
+  return { path: lines.center, normal: [0, 0, 1], units: units, skipped_curves: 0,
+    outline: doors ? [[[-1.5, -0.25], [-1.5, 0.25]], [[1.5, -0.25], [1.5, 0.25]], [[-1.5, 0.25], [-1.5, 3.25]],
+        [[-1.5, 3.25], [-0.35, 3.02], [0.62, 2.37], [1.27, 1.4], [1.5, 0.25]]]
+      : [[[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]]],
+    source: { label: doors ? "Single door / browser demo" : "Side table / browser demo", anchor: anchor,
+      offset_vector: [0, anchor[1], 0], offset_distance: anchor[1], host: doors ? "wall" : null },
+    walls: { lines: lines, wall: wall, labels: ["Partition A", "Partition B", "Partition C"], hosted: doors,
+      opening_width: doors ? 3 : null, source_wall: doors ? 0 : null, inserts: [] } };
 }
 
 if (hosted) {
-  window.{{ ns }}.call("init_data", {}).then(boot).catch(function (e) {
-    reportClientError("init_data failed: " + e.message, e.pythonTraceback);
-    setState("Could not load model preview");
+  window.{{ ns }}.call("init_data").then(boot).catch(function (e) {
+    reportClientError("init_data failed: " + e.message, e.stack);
+    setState("Could not load the model preview");
     $("action-note").textContent = e.message;
   });
 } else {
-  document.title += " (browser simulation)";
-  setState("Browser demo / no model changes");
+  document.title += " (browser demo)";
   boot(demoData());
 }
