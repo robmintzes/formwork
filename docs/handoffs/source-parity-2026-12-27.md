@@ -1,7 +1,8 @@
 # Source parity and tool ports
 
-Branches: `robmintzes/source-parity` (foundation), then
-`robmintzes/workspace-kit-array` (shared kit and Array Along Path), stacked on it.
+Branches, each stacked on the one before: `robmintzes/source-parity` (foundation, PR #11),
+`robmintzes/workspace-kit-array` (shared kit and Array Along Path), `robmintzes/pattern-engine`
+(the first part of Pattern Studio).
 
 ## Goal
 
@@ -19,7 +20,8 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - **Pattern Studio is in** (Rob, 2026-12-27). Its `patmaker.py` shares more than half its
   lines with pyRevit's, so the pattern engine is rewritten clean-room: a behavior spec from
   the public `.pat` format and the tool's own inputs and outputs, then an implementation by
-  someone who has not read either copy.
+  someone who has not read either copy. The end of its `ui/js/pattern-types.js` (from line 780)
+  repeats that engine in JavaScript, and its `clipToCell` cites it, so neither is ported.
 
 ## State
 
@@ -34,11 +36,16 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 
 1. Run Web Tool Demo in Revit 2024 to 2027 with pyRevit 7.1. The BIMxBert extension is
    disabled in Rob's pyRevit configuration and has to be switched on first.
-2. Finish the second branch: shared workspace kit, then Array Along Path.
-3. Next tools, in order: Pattern Studio, Spline to Arcs, Segment Slicer, Grid Bubbles,
-   Crop Adjust, then the review-table tools.
+2. Run Array Along Path in Revit: the list is at the end of its guide (`doc.md`). Nothing in
+   it has run there yet. The source tool probably shares several of the bugs fixed here
+   (RELEASE_RECORD R10); whether to report them there is Rob's call.
+3. Pattern Studio: the engine is written and in review on `robmintzes/pattern-engine`. Next is the
+   Revit side (creating the pattern, guide views, storage), then its page on the shared kit.
+4. Then Spline to Arcs, Segment Slicer, Grid Bubbles, Crop Adjust, and the review-table tools.
 
 ## Incremental Edit Log
 
 - 2026-12-27: Tracker and IronPython rig built by GPT-6.2 Sol, reviewed and merged by
   Claude Opus 5.6, which wrote the host and kit changes.
+- 2026-12-27: Array Along Path and the shared kit written by Opus; reviewed by GPT-6.3 Astra,
+  Gemini 4 Neon and Claude Fable 5.2. Pattern engine written clean-room by Sol.

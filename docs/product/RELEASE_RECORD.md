@@ -345,13 +345,21 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   model refuses the plan; the BIMxBert layout and wording.
 - **Changed policy:** a Revit error no longer rolls the whole run back by itself. Revit's
   own dialog decides, as in the source, and the result reports copies it removed.
+- **Corrected here, and probably still wrong in the source:** at a wall corner each face ran
+  diagonally across the next wall, and walls drawn on a finish face got a false bridge between
+  their centerlines; a closed loop got two copies at its seam; a path that crosses itself put the
+  original, and existing doors, on the wrong wall; hosted copies went to the path's height, not
+  the original's; a slanted wall's centerline moved sideways; spots in curtain and stacked walls
+  looked valid; a slide could land on an existing door; materials were not copied; a value or a
+  flip that Revit refused was reported as done.
 - **Shared kit (new):** `workspace.css`, `motion.js`, `canvas-nav.js`, the pane resizer and
   segmented control in `tool-ui.js`, and `preview_frame.py`, all in the web host. Text sizes
   come from the brand's tokens, 12 px and up; the first port used 9 to 11 px.
 - **Verification:** `tests/test_array_along_path.py` (the placement math in Node, the
   generated script against a stand-in Revit) and `tests/test_web_host_ironpython.py` (its
   Revit-free modules on pyRevit's engines). Browser review at 1280, 820 and 500 px in feet
-  and millimeters, on lines, walls and doors. **Not run in Revit.**
+  and millimeters, on lines, walls and doors. Reviewed by GPT-6.3 Astra and Gemini 4 Neon
+  (placement and Revit behavior) and Claude Fable 5.2 (interface). **Not run in Revit.**
 
 ## Not imported (remaining material)
 
