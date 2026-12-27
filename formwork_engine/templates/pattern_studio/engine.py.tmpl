@@ -559,6 +559,12 @@ class _RevitPattern(object):
         # Pattern Studio: keep an opened pattern's orientation on update.
         self._host_orientation = host_orientation
 
+        # The document to write to, and the element to update, or None for a new one.
+        # Until they are given, the open document and a pattern of the same name.
+        self.doc = None
+        self.existing = None
+        self.find_existing = True
+
         self._name = pat_name
         self._model_pat = model_pat
         self._scale = scale
@@ -649,15 +655,16 @@ class _RevitPattern(object):
         return rvt_fill_grid
 
     @staticmethod
-    def _commit(name, action):
+    def _commit(doc, name, action):
         """Run action in its own transaction; raise unless Revit keeps it.
 
         pyRevit's revit.Transaction ignores Commit's status and swallows a
         Commit exception, so a pattern Revit rolled back (owned by someone
         else in a workshared model, say) would be reported as updated.
         """
-        transaction = DB.Transaction(revit.doc, name)
-        transaction.Start()
+        transaction = DB.Transaction(doc, name)
+        if transaction.Start() != DB.TransactionStatus.Started:
+            raise PyRevitException("Revit could not start '{}'.".format(name))
         try:
             result = action()
             # Modal, so Commit gives a final answer and never a pending one.
@@ -675,14 +682,14 @@ class _RevitPattern(object):
                 .format(status))
         return result
 
-    @staticmethod
-    def _make_fillpattern_element(rvt_fill_pat):
+    def _make_fillpattern_element(self, rvt_fill_pat):
+        doc = self.doc or revit.doc
         # find existing filled pattern element matching name and pattern target
         existing_fillpatternelements = \
-            DB.FilteredElementCollector(revit.doc)\
+            DB.FilteredElementCollector(doc)\
               .OfClass(DB.FillPatternElement)
-        fill_pat_element = None
-        for exfpe in existing_fillpatternelements:
+        fill_pat_element = self.existing
+        for exfpe in existing_fillpatternelements if self.find_existing else ():
             exfp = exfpe.GetFillPattern()
             if rvt_fill_pat.Name == exfp.Name \
                     and rvt_fill_pat.Target == exfp.Target:
@@ -691,12 +698,12 @@ class _RevitPattern(object):
         if fill_pat_element:
             target = fill_pat_element
             _RevitPattern._commit(
-                'Create Fill Pattern',
+                doc, 'Create Fill Pattern',
                 lambda: target.SetFillPattern(rvt_fill_pat))
         else:
             fill_pat_element = _RevitPattern._commit(
-                'Create Fill Pattern',
-                lambda: DB.FillPatternElement.Create(revit.doc, rvt_fill_pat))
+                doc, 'Create Fill Pattern',
+                lambda: DB.FillPatternElement.Create(doc, rvt_fill_pat))
         return fill_pat_element
 
     def create_pattern(self):
@@ -751,6 +758,10 @@ class _RevitPattern(object):
                 scaled_segments = []
                 for idx, seg in enumerate(pat_grid.segments):
                     if idx % 2 != 0:
+                        if seg == 0:
+                            # Revit pads a list with gaps of nothing. In a .pat file
+                            # a zero is a dot, so a gap of nothing is left out.
+                            continue
                         seg *= -1
                     scaled_segments.append(seg * self._scale)
 
@@ -838,7 +849,10 @@ def make_pattern(pat_name, pat_lines, domain, fillgrids=None,
                  scale=1.0, rotation=0,
                  flip_u=False, flip_v=False,
                  model_pattern=True, allow_expansion=False,
-                 create_filledregion=False, host_orientation=None):
+                 create_filledregion=False, host_orientation=None,
+                 doc=None, existing=False):
+    # existing: the element to update, None for a new pattern, or False to look for one
+    # of the same name. Revit ignores case in names and that search does not.
     revit_pat = \
         _make_rvt_pattern(
             pat_name,
@@ -853,6 +867,9 @@ def make_pattern(pat_name, pat_lines, domain, fillgrids=None,
             allow_expansion=allow_expansion,
             host_orientation=host_orientation
             )
+    revit_pat.doc = doc
+    if existing is not False:
+        revit_pat.existing, revit_pat.find_existing = existing, False
     return _create_fill_pattern(revit_pat, create_filledregion)
 
 

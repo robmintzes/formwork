@@ -13,7 +13,7 @@ __author__ = {{ author_literal }}
 INCH_TO_INTERNAL = 1.0 / 12.0
 MM_TO_INTERNAL = 1.0 / 304.8
 MAX_INPUT_LINES = 1200
-MIN_LENGTH = 1.0e-6
+MIN_LENGTH = 5.0e-6   # feet: the engine reads anything shorter as nothing
 # The engine's largest repeat cell, in feet (a test compares these with the engine).
 MAX_CELL = {"model": 100.0, "drafting": 10.0}
 MIN_CELL = {"model": 0.5 * INCH_TO_INTERNAL, "drafting": 0.002 * INCH_TO_INTERNAL}
@@ -193,7 +193,7 @@ def _raw_grid_errors(grids):
         except Exception:
             errors.append("Line grid {} is malformed.".format(index + 1))
             continue
-        if abs(float(grid["offset"])) <= MIN_LENGTH:
+        if abs(float(grid["offset"])) <= 1.0e-6:
             errors.append("Line grid {} has no spacing between its lines.".format(index + 1))
     return errors
 
@@ -288,6 +288,8 @@ def check_payload(payload):
     if raw_grids:
         # No drawing and no real cell: the grids are the pattern, so they are what gets checked.
         errors.extend(_raw_grid_errors(payload.get("original_grids")))
+        if not errors and min(float(width), float(height)) * (INCH_TO_INTERNAL if unit == "in" else MM_TO_INTERNAL) <= MIN_LENGTH:
+            errors.append("The pattern's line spacing is too small for Revit.")
         return errors, warnings
     if payload.get("original_grids"):
         errors.extend(_raw_grid_errors(payload["original_grids"]))
@@ -319,8 +321,8 @@ def check_payload(payload):
             errors.append("Line {} is malformed.".format(index + 1))
             continue
         start, end = (float(start[0]), float(start[1])), (float(end[0]), float(end[1]))
-        if math.hypot(end[0] - start[0], end[1] - start[1]) <= MIN_LENGTH:
-            errors.append("Line {} has zero length.".format(index + 1))
+        if math.hypot(end[0] - start[0], end[1] - start[1]) * factor <= MIN_LENGTH:
+            errors.append("Line {} has no length, or too little for Revit to draw.".format(index + 1))
             continue
         shape = _shape_of(line, index)
         totals[shape] = totals.get(shape, 0) + 1

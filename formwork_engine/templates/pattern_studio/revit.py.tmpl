@@ -22,6 +22,7 @@ from {{ package }}.compat import eid, eid_int
 from {{ package }}.log import log
 import {{ ns }}_pattern_guide_view as guide_view
 import {{ ns }}_pattern_library as library
+import {{ ns }}_pattern_pattern_file as pattern_file
 import {{ ns }}_pattern_source_import as source_import
 import {{ ns }}_pattern_storage as storage
 
@@ -372,7 +373,7 @@ def _store_drawing(doc, element, payload):
     if not drawing:
         return None
     try:
-        text = json.dumps(drawing, ensure_ascii=True, separators=(",", ":"))
+        text = pattern_file.dumps_document(drawing)  # json's own escaping fails on IronPython
     except Exception as error:
         return "The drawing could not be stored with the pattern ({}); it will reopen rebuilt.".format(error)
     if len(text) > storage.DRAWING_MAX_CHARS:
@@ -679,9 +680,14 @@ def _draw_shapes(doc, view, placed):
             curve = doc.Create.NewDetailCurve(view, Line.CreateBound(
                 XYZ(shape[1][0], shape[1][1], 0.0), XYZ(shape[2][0], shape[2][1], 0.0)))
         elif shape[0] == "arc":
-            curve = doc.Create.NewDetailCurve(view, Arc.Create(
-                XYZ(shape[1][0], shape[1][1], 0.0), XYZ(shape[2][0], shape[2][1], 0.0),
-                XYZ(shape[3][0], shape[3][1], 0.0)))
+            first, last = XYZ(shape[1][0], shape[1][1], 0.0), XYZ(shape[2][0], shape[2][1], 0.0)
+            try:
+                bend = Arc.Create(first, last, XYZ(shape[3][0], shape[3][1], 0.0))
+            except Exception as error:
+                # Revit refuses a radius past 30,000 ft. An arc that flat is a line.
+                log("Pattern Studio guide view: a nearly flat arc drawn as a line ({})", error)
+                bend = Line.CreateBound(first, last)
+            curve = doc.Create.NewDetailCurve(view, bend)
         else:
             center = XYZ(shape[1][0], shape[1][1], 0.0)
             x_axis, y_axis = XYZ(1.0, 0.0, 0.0), XYZ(0.0, 1.0, 0.0)
@@ -910,6 +916,8 @@ def _build_guide_view(doc, anchor, pattern_name, target_key, region_type_id,
         own = [eid_int(element_id) for element_id in (marks.get(choice["key"]) or {}).get("plane_ids") or ()] if refresh else None
         x0, y0, planes, planes_warning = _fit_planes(
             doc, view, cell_width, cell_height, k, refresh, own)
+        if planes == "none" and anchor is not None and not refresh:
+            warnings.append(guide_view.PLANES_WARNING)
         # A fresh copy's planes are the template's. Remember them, so a refresh fits no others.
         plane_ids = [plane.Id for key, plane in _guide_planes(doc, view).items() if own is None or key in own]
         if planes_warning:

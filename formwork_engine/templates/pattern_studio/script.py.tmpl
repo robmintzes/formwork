@@ -11,7 +11,7 @@ from __future__ import absolute_import, print_function
 import os
 
 from pyrevit import DB, forms, revit
-from Autodesk.Revit.Exceptions import OperationCanceledException
+from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.bridge import expose
@@ -33,6 +33,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 UNIT_SCALE = {"in": 12.0, "mm": 304.8}
 PICK_GONE = "The linework you picked is no longer in the project. Pick it again."
 PICK_UNUSABLE = "None of the picked lines could be used: they are too short."
+PICK_OTHER_VIEW = "Go back to the view the linework is in, then pick its planes."
+PICK_NOWHERE = "Revit can't pick lines in this view. Open a plan, section, elevation or drafting view and try again."
 
 
 class ClassFilter(ISelectionFilter):
@@ -49,7 +51,7 @@ class ClassFilter(ISelectionFilter):
 
 
 def linework_ids(elements):
-    return [int(eid_int(element.Id)) for element in elements if not isinstance(element, DB.ReferencePlane)]
+    return [int(eid_int(element.Id)) for element in elements if element is not None and not isinstance(element, DB.ReferencePlane)]
 
 
 class PatternStudioWindow(WebToolWindow):
@@ -63,6 +65,7 @@ class PatternStudioWindow(WebToolWindow):
         self.restore = restore        # after a run that failed: {"document", "message"}
         # The linework (not the planes) behind that card, so planes can be picked for it later.
         self.picked = source["picked_ids"] if source else []
+        self.picked_view = source["view"]["id"] if source else None
         # Everything picked for each view. A run may replace these lines and no others.
         self.replaceable = {source["view"]["id"]: set(source["picked_ids"])} if source else {}
         self.checked_key = None       # the pattern the last check said this run would replace
@@ -98,13 +101,33 @@ class PatternStudioWindow(WebToolWindow):
             elements = [e for e in (self.doc.GetElement(eid(key)) for key in self.picked) if e is not None]
             if not elements:
                 return {"canceled": True, "message": PICK_GONE}
+            if int(eid_int(self.uidoc.ActiveView.Id)) != self.picked_view:
+                return {"canceled": True, "message": PICK_OTHER_VIEW}
+        try:
+            source, elements = self._pick_source(planes_only, elements)
+        except InvalidOperationException as error:
+            log("Pattern Studio: picking failed: {}", error)
+            return {"canceled": True, "message": PICK_NOWHERE}
+        if elements is None:
+            return {"canceled": True}
+        if source is None:
+            return {"canceled": True, "message": PICK_UNUSABLE}
+        # Only now is the review card about these lines; a pick that failed leaves the last one.
+        self.picked, self.picked_view = linework_ids(elements), source["view"]["id"]
+        self.replaceable.setdefault(self.picked_view, set()).update(self.picked)
+        # The page sends these back only if it takes the source, so its lines can be replaced.
+        source["picked_ids"] = list(self.picked)
+        return source
+
+    def _pick_source(self, planes_only, elements):
+        """(source, linework), or (None, None) when the user canceled on the linework."""
         with self.step_aside():
             with SelectionGuide(TITLE, steps=1 if planes_only else 2, uidoc=self.uidoc) as guide:
                 if not planes_only:
                     guide.step(1, "Select the linework for one repeat", multi=True)
                     elements = self._pick(DB.CurveElement, "Select the linework for one repeat; Finish to continue")
                     if not elements:
-                        return {"canceled": True}
+                        return None, None
                 view = self.uidoc.ActiveView
                 source = None if planes_only else reader._read_source(self.doc, view, elements)
                 if planes_only or source is None or source["cell_source"] != "view-planes":
@@ -112,21 +135,14 @@ class PatternStudioWindow(WebToolWindow):
                                hint="Click Finish (top left) when done / Esc to use the linework's bounds")
                     planes = self._pick(DB.ReferencePlane, "Select four reference planes; Escape uses the linework's bounds")
                     source = reader._read_source(self.doc, view, elements + planes)
-        if source is None:
-            return {"canceled": True, "message": PICK_UNUSABLE}
-        # Only now is the review card about these lines; a pick that failed leaves the last one.
-        self.picked = linework_ids(elements)
-        self.replaceable.setdefault(source["view"]["id"], set()).update(self.picked)
-        # The page sends these back only if it takes the source, so its lines can be replaced.
-        source["picked_ids"] = list(self.picked)
-        return source
+        return source, elements
 
     def _pick(self, wanted, prompt):
         try:
             refs = self.uidoc.Selection.PickObjects(ObjectType.Element, ClassFilter(wanted), prompt)
         except OperationCanceledException:
             return []
-        return [self.doc.GetElement(ref.ElementId) for ref in refs]
+        return [e for e in (self.doc.GetElement(ref.ElementId) for ref in refs) if e is not None]
 
     @expose
     def list_patterns(self):
@@ -212,6 +228,11 @@ def check_run(doc, payload):
     name, is_model = plan.pattern_name(payload), payload.get("target", "model") == "model"
     if doc.IsFamilyDocument and is_model and payload.get("create_region_type"):
         errors.append("In a family, a filled region can only show a drafting pattern. Choose Drafting, or clear Filled region type.")
+    if not DB.NamingUtils.IsValidName(name):
+        errors.append("Revit doesn't allow this name. Take out any of these characters: \\ : { } [ ] | ; < > ? ` ~")
+    if payload.get("create_region_type") and DB.FilteredElementCollector(doc).OfClass(DB.FilledRegionType).FirstElement() is None:
+        errors.append("This document has no filled region type to copy. Clear Filled region type.")
+    if errors:
         return found
     existing = reader.find_pattern(doc, name, is_model)
     errors.extend(reader.edit_blockers(doc, payload, name, is_model, existing))
@@ -287,7 +308,7 @@ def create_pattern(doc, pending):
         if group.Start() != DB.TransactionStatus.Started:
             raise RuntimeError("Revit could not start the change.")
         element = engine.make_pattern(name, [] if grids else lines, ((0.0, 0.0), (width, height)), fillgrids=grids,
-                                      model_pattern=is_model, host_orientation=orientation)
+                                      model_pattern=is_model, host_orientation=orientation, doc=doc, existing=existing)
         note = reader._store_drawing(doc, element, payload)
         if note:
             warnings.append(note)
@@ -308,7 +329,7 @@ def create_pattern(doc, pending):
                     guide_view.format_cell(payload["cell"]["width"], payload["cell"]["height"], payload["unit"]),
                     shapes=payload.get("guide_shapes"), unit=payload["unit"],
                     source_view_id=payload.get("source_view_id"),
-                    replace_ids=list(payload.get("source_picked_ids") or []))
+                    replace_ids=sorted(set(int(key) for key in payload.get("source_picked_ids") or [])))
             except Exception as error:
                 guide_error = error
                 log("Pattern Studio: guide view rolled back: {}", error)
@@ -330,12 +351,12 @@ def create_pattern(doc, pending):
                 "Lines: {} drawn, {} used, {} trimmed at the cell's edge, {} outside it.".format(
                     len(payload["lines"]), len(lines) - pending["dropped"], trimmed, ignored)]
     log_lines = head + pending["notices"] + log_lines
+    items[0]["status"] = "warn" if warnings else "ok"
     if guide is not None:
         log_lines.extend(guide["log"])
         warnings.extend(guide["warnings"])
         if guide["id"] is not None:
             items.append({"id": guide["id"], "label": guide["name"] + " (guide view)", "status": "warn" if guide["warnings"] else "ok"})
-    items[0]["status"] = "warn" if warnings else "ok"
     if guide_error is not None:
         log_lines.append(guide_view.guide_failure_message(guide_error, action, region_action))
     log_lines += warnings + ["Undo removes all of this in one step."]
@@ -395,7 +416,7 @@ def main():
             return
         if window.pending is None:
             return
-        if revit.doc is None or not revit.doc.Equals(doc) or not doc.IsValidObject:
+        if not doc.IsValidObject or revit.doc is None or not revit.doc.Equals(doc):
             forms.alert("The project was closed or switched while the window was open, so nothing was created.", title=TITLE)
             return
         result = create_pattern(doc, window.pending)

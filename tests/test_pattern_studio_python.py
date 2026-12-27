@@ -225,7 +225,7 @@ def revit_stubs(on_ironpython):
     revit_api = module("Autodesk.Revit")
     db = module("Autodesk.Revit.DB", UV=UV, FillGrid=FillGrid, FillPattern=FillPattern,
                 FillPatternElement=FillPatternElement, Transaction=Transaction,
-                TransactionStatus=Item(Committed="Committed"), FilteredElementCollector=collect,
+                TransactionStatus=Item(Started="Started", Committed="Committed"), FilteredElementCollector=collect,
                 FillPatternHostOrientation=Item(ToView="ToView", AsText="AsText", ToHost="ToHost"),
                 FillPatternTarget=Item(Model="Model", Drafting="Drafting"), ElementId=element_id)
     revit_api.DB = db
@@ -437,6 +437,27 @@ class PatternStudioTests(unittest.TestCase):
         self.assertEqual(library.orientation_name("FillPatternHostOrientation.ToView"), "ToView")
         self.assertEqual(library.orientation_value("AsText"), "AsText")
         self.assertEqual(library.orientation_value(None), "ToHost")
+
+    def test_a_pattern_is_updated_by_element_in_the_document_given(self):
+        # Revit ignores case in names, so "brick" must update "Brick" and not try to create it.
+        engine, stubs = self.modules["engine"], self.stubs
+        other = types.SimpleNamespace(elements=[], events=[], status="Committed")
+        given = types.SimpleNamespace(elements=[], events=[], status="Committed")
+        lines, domain = [((0.0, 0.5), (1.0, 0.5))], ((0.0, 0.0), (1.0, 1.0))
+        with mock.patch.object(sys.modules["pyrevit"].revit, "doc", other), mock.patch.object(engine.revit, "doc", other):
+            first = engine.make_pattern("Brick", lines, domain, doc=given, existing=None)
+            again = engine.make_pattern("brick", lines, domain, doc=given, existing=first)
+        self.assertIs(again, first)
+        self.assertEqual((len(given.elements), len(other.elements), other.events), (1, 0, []))
+        self.assertEqual(first.GetFillPattern().Name, "brick")
+
+    def test_a_gap_of_nothing_is_not_written_as_a_dot(self):
+        engine = self.modules["engine"]
+        pattern = engine._RevitPattern(engine._PatternDomain(0, 0, 1, 1, True, False), "Hex", scale=12.0)
+        pattern._pattern_grids = [types.SimpleNamespace(angle=0.0, origin=engine._PatternPoint(0, 0), shift=0.0, offset=1.0,
+                                                        segments=[0.0, 0.25, 0.125, 0.0])]
+        row = pattern.get_pat_data().strip().split("\n")[-1]
+        self.assertEqual([float(value) for value in row.split(",")][5:], [0.0, -3.0, 1.5])
 
     def test_storage_schemas_are_distinct_public_and_reused(self):
         storage = self.modules["storage"]

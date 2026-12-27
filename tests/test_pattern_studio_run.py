@@ -81,7 +81,7 @@ def element(id_, **values):
 
 
 def document(**statuses):
-    return types.SimpleNamespace(events=[], modal=[], statuses=statuses, IsFamilyDocument=False)
+    return types.SimpleNamespace(events=[], modal=[], statuses=statuses, IsFamilyDocument=False, region_type="a type")
 
 
 @contextlib.contextmanager
@@ -106,7 +106,10 @@ def tool():
                   TransactionStatus=types.SimpleNamespace(Started="Started", Committed="Committed"),
                   BuiltInParameter=types.SimpleNamespace(VIEW_SCALE_PULLDOWN_IMPERIAL=1, VIEW_SCALE_PULLDOWN_METRIC=2, VIEW_SCALE=3),
                   FillPatternHostOrientation=types.SimpleNamespace(ToHost="ToHost", ToView="ToView", AsText="AsText"),
-                  FillPatternTarget=types.SimpleNamespace(Model="Model", Drafting="Drafting"))
+                  FillPatternTarget=types.SimpleNamespace(Model="Model", Drafting="Drafting"),
+                  NamingUtils=types.SimpleNamespace(IsValidName=lambda name: not set(name) & set("\\:{}[]|;<>?`~")),
+                  FilteredElementCollector=lambda doc: types.SimpleNamespace(
+                      OfClass=lambda kind: types.SimpleNamespace(FirstElement=lambda: doc.region_type)))
     canceled = type("Canceled", (Exception,), {})
 
     class Window:
@@ -136,7 +139,8 @@ def tool():
         "System": module("System"), "System.Collections": module("System.Collections"),
         "System.Collections.Generic": module("System.Collections.Generic", List=None),
         "Autodesk": module("Autodesk"), "Autodesk.Revit": module("Autodesk.Revit", DB=db), "Autodesk.Revit.DB": db,
-        "Autodesk.Revit.Exceptions": module("Autodesk.Revit.Exceptions", OperationCanceledException=canceled),
+        "Autodesk.Revit.Exceptions": module("Autodesk.Revit.Exceptions", OperationCanceledException=canceled,
+                                             InvalidOperationException=type("Invalid", (Exception,), {})),
         "Autodesk.Revit.UI": module("Autodesk.Revit.UI"), "Autodesk.Revit.UI.Selection": any_name("Autodesk.Revit.UI.Selection", ObjectType=types.SimpleNamespace(Element="element")),
         "pyrevit": module("pyrevit", DB=db, HOST_APP=None, PyRevitException=type("PyRevitException", (Exception,), {}),
                           coreutils=module("coreutils"), revit=module("revit", doc=None, uidoc=None),
@@ -185,7 +189,9 @@ class CheckTests(unittest.TestCase):
                     ({"create_region_type": False}, "The 3 x 3 guide view requires a filled region type."),
                     ({"lines": SQUARE * 601}, "Reduce the drawing to 1200 lines or fewer."),
                     ({"lines": [{"a": {"x": 1}}]}, "Line 1 is malformed."), ({"lines": [None]}, "Line 1 is malformed."),
-                    ({"lines": [{"a": {"x": 1, "y": 1}, "b": {"x": 1, "y": 1}}]}, "Line 1 has zero length."),
+                    ({"lines": [{"a": {"x": 1, "y": 1}, "b": {"x": 1, "y": 1}}]}, "Line 1 has no length, or too little for Revit to draw."),
+                    ({"unit": "mm", "cell": {"width": 300, "height": 300}, "lines": [{"a": {"x": 1, "y": 1}, "b": {"x": 1.001, "y": 1}}]},
+                     "Line 1 has no length, or too little for Revit to draw."),
                     ({"lines": [{"a": {"x": 20, "y": 1}, "b": {"x": 30, "y": 1}}]}, "No line geometry crosses the repeat cell."),
                     ({"original_grids": [{"angle": 0}]}, "Line grid 1 is malformed."),
                     ({"name": "x" * 201}, "Shorten the pattern name to 200 characters.")):
@@ -199,6 +205,7 @@ class CheckTests(unittest.TestCase):
             raw = dict(PAYLOAD, lines=None, raw_grid_conversion=True, create_guide_view=False,
                        original_grids=[{"angle": 0, "origin": {"u": 0, "v": 0}, "shift": 0, "offset": 1, "dashes": []}])
             self.assertEqual(check(raw)[0], [])
+            self.assertEqual(check(dict(raw, cell={"width": 1e-5, "height": 1e-5}))[0], ["The pattern's line spacing is too small for Revit."])
             self.assertEqual(script.plan.compile_lines(raw)[0], [])
             for junk in (None, [], "x", {}):
                 self.assertTrue(check(junk)[0])
@@ -279,6 +286,7 @@ class RunTests(unittest.TestCase):
         self.assertIn("Undo removes all of this in one step.", result["log"])
         name, lines, domain, options = calls[0]
         self.assertEqual((name, len(lines), domain, options["host_orientation"]), ("Grid", 2, ((0.0, 0.0), (1.0, 1.0)), "ToHost"))
+        self.assertEqual((options["doc"], options["existing"]), (doc, None))
         self.assertIsNone(calls[1][1])  # no view to copy in this project: a plain guide view
 
     def test_a_failure_keeps_nothing_and_says_why(self):
@@ -350,6 +358,11 @@ class RunTests(unittest.TestCase):
                     script.main()
                 self.assertEqual(opened, [None])   # something was kept: done
 
+    def test_a_guide_view_warning_is_the_guide_views_alone(self):
+        result, _, _ = self.run_tool(guide=lambda *a, **k: {"id": 70, "name": "Grid", "log": [], "warnings": ["Its planes are missing."]})
+        self.assertEqual([item["status"] for item in result["items"]], ["ok", "ok", "warn"])
+        self.assertEqual((result["status"], result["counts"]), ("partial", {"ok": 2, "warn": 1, "fail": 0}))
+
     def test_warnings_make_the_result_partial(self):
         result, _, _ = self.run_tool(warnings=["Revit will tilt 1 line."], store=lambda *a: "The drawing is too large to store.")
         self.assertEqual((result["status"], result["items"][0]["status"], result["counts"]["warn"]), ("partial", "warn", 1))
@@ -415,6 +428,15 @@ class WindowTests(unittest.TestCase):
                 found = script.check_run(document(), dict(PAYLOAD, source_pattern_id=9))
                 self.assertEqual((found["warnings"], found["notices"]), ([], ["Updating 'Grid' changes 2 materials."]))  # the one that was opened
 
+    def test_what_revit_would_refuse_is_said_before_the_window_closes(self):
+        with tool() as script:
+            with mock.patch.multiple(script.reader, find_pattern=lambda *a: None, edit_blockers=lambda *a: [], opened_note=lambda *a: None):
+                self.assertIn("Revit doesn't allow this name", script.check_run(document(), dict(PAYLOAD, name="Brick [8x4]"))["errors"][0])
+                bare = document()
+                bare.region_type = None
+                self.assertIn("no filled region type to copy", script.check_run(bare, PAYLOAD)["errors"][0])
+                self.assertEqual(script.check_run(bare, dict(PAYLOAD, create_region_type=False, create_guide_view=False))["errors"], [])
+
     def test_a_family_can_only_fill_a_region_with_a_drafting_pattern(self):
         with tool() as script:
             family = document()
@@ -436,7 +458,8 @@ class WindowTests(unittest.TestCase):
                 if isinstance(answer, Exception):
                     raise answer
                 return answer
-            window = self.window(script, uidoc=types.SimpleNamespace(ActiveView="view", Selection=types.SimpleNamespace(PickObjects=pick)))
+            here = element(7)
+            window = self.window(script, uidoc=types.SimpleNamespace(ActiveView=here, Selection=types.SimpleNamespace(PickObjects=pick)))
             window.doc.GetElement = lambda key: line
             with mock.patch.object(script.reader, "_read_source", lambda doc, view, elements: {
                     "cell_source": "bounds", "count": len(elements), "view": {"id": 7}}):
@@ -451,6 +474,11 @@ class WindowTests(unittest.TestCase):
             with mock.patch.object(script.reader, "_read_source", lambda *a: None):
                 self.assertIn("could be used", window.pick_source()["message"])
             self.assertEqual((window.picked, window.replaceable), ([5], {7: {5}}))   # the review card is still about line 5
+            here.Id.Value = 8
+            with mock.patch.object(script, "eid", lambda key: key):
+                self.assertEqual(window.pick_source("planes")["message"], script.PICK_OTHER_VIEW)
+            answers[:] = [sys.modules["Autodesk.Revit.Exceptions"].InvalidOperationException("no picks here")]
+            self.assertEqual(window.pick_source()["message"], script.PICK_NOWHERE)
 
 
 class GuideAndRegionTests(unittest.TestCase):
