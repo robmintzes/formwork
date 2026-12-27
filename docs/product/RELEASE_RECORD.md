@@ -419,9 +419,37 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   found while fixing them (a pattern type picked in the search closed the picker it had opened). These fixes have
   tests and were checked in a browser, but had no third review.
 
+## R13 - Copy Filters (2026-12-27)
+
+- **License:** GPL-3.0-only, for this tool's folder alone ([ADR 0011](../decisions/0011-tools-under-gpl.md)).
+- **Authorization:** Rob, 2026-12-27.
+- **Originals:** the idea and the first version are EF-Tools' "ViewFilters: Copy to Another View", copyright (c) Erik
+  Frits, <https://github.com/ErikFrits/EF-Tools> (GPL-3.0). Rob Mintzes rewrote the tool in October 2026. Compared line by
+  line with Erik Frits's version 1.1, the rewrite shares its credit and version history and no code.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R13). SHA-256:
+  - `script.py`: `e69a7633bf7aa47c51e9faaeb4e12a7603a1cacc4f240b98096ca7032cac51f4`
+  - `copy_run.py`: `f4b37134e17a770ec19e5a940d6f90b18de89c8cb6541452ae96e8acb8cffae3`
+  - `filters_revit.py`: `1971df375227125cae3cc7b2c3b53e010ec7a7b9057bce93cbac6bea35a79825`
+  - `filters_section.py`: `f60b8be9df1105555907b72f16c3ff853c298f485264b4ad2e81dcaa19a603de`
+  - `view_filters_copy.html`: `edfe284af73e071370f8cf2c4759cc67d336c6e946e9dc6bdbc14beb0ba6d976`
+  - `inventory.py`: `6fdbce50ce0e2ab6aa8590ad9b4ee050d1cb0909c484591a03ad44f1d430cd06`
+  - `planner.py`: `8352a07a5e8de55832a0a833c3e7e92a00242b7cef7fb4fb819dd794ce8f1b0e`
+  - `runner.py`: `d4727f09a2130306e7de753ccef298780950ef51f93103f0a3f8ccb7a2e6f042`
+  - `rgdt-template-tree.js`: `4a5c1ce981899dda0c9d374ae7581afd6c232cf88a59b7fd27673f1df72f2b79`
+- **Kept:** the inventory, planner, runner, filter section and run report, file for file; the page's behavior and words;
+  writing while the window is open, one template per transaction and per Undo step, with Stop between them.
+- **Changed:** a template that is out of date with the central model is refused with a reason (it was rolled back
+  without one). Commit always answers for good. A run is refused while another document is active or the project is
+  closed. A window that cannot step from template to template reports an error; the source then ran without a Stop.
+- **Left out:** nothing a user sees. The source's in-run fallback without a dispatcher served its hosted tests only.
+- **Verification:** `tests/test_copy_filters_plan.py`, `tests/test_copy_filters_run.py`, `tests/test_copy_filters_page.py`,
+  and a real window in `tests/test_web_host_ironpython.py`. Source and port gave the same answers on 20,000 generated
+  cases. The source passed its own checks in Revit 2024 and 2026. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R12, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R13, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.
