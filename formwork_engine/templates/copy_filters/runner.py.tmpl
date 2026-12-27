@@ -73,11 +73,17 @@ def _result(status, message):
 
 
 def _not_editable(doc, element, name):
-    """Why Revit would refuse to change this element in a workshared model, or None: someone else has it, or it
-    changed in the central model since this copy was opened, and the commit would be rolled back without saying so."""
+    """Why Revit would refuse to change this element in a workshared model, or None: someone else has it, or it is
+    out of date, and the commit would be rolled back without saying so. This asks what this copy of the model knows;
+    Revit asks the central model itself when the element is written, and a refusal there rolls this template back."""
     busy, owner = inventory.checked_out_by_other(doc, element.Id)
     if busy:
         return u"{0} is being edited by {1}.".format(name, owner or u"someone else")
+    return _out_of_date(doc, element, name)
+
+
+def _out_of_date(doc, element, name):
+    """The message for an element that changed in the central model since this copy was opened, or None."""
     if doc.IsWorkshared and WorksharingUtils.GetModelUpdatesStatus(doc, element.Id) in (
             ModelUpdatesStatus.UpdatedInCentral, ModelUpdatesStatus.DeletedInCentral):
         return u"{0} has changed in the central model. Reload Latest, then try again.".format(name)
@@ -192,6 +198,9 @@ def _view_types_to_make(doc, op, template):
         source = doc.GetElement(make_eid(entry["source_type_id"]))
         if source is None or not isinstance(source, ViewFamilyType):
             return None, u"The view type {0} is no longer in the model.".format(source_name)
+        problem = _out_of_date(doc, source, u"The view type {0}".format(source_name))      # a copy needs no ownership
+        if problem:
+            return None, problem
         if not source.IsValidDefaultTemplate(template.Id):
             # Checked before the transaction, so nothing at all is copied; the message says so.
             return None, u"{0} was not copied: it can't start new views of the view type {1}.".format(

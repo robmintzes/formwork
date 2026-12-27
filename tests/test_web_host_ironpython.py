@@ -239,10 +239,12 @@ thread.Start()
 thread.Join()
 """
 
-# Runs two copies: the page stops the first, and the close box is clicked during the second.
+# Runs three copies: the page stops the first, the close box is clicked during the second, and
+# Escape is pressed during the third. The page takes every close and Escape request it gets.
 COPY_JS = """\
 var seen = [], runs = 0, asked = 0;
 bimxbert.onCloseRequest(function () { asked += 1; });
+window.addEventListener("bimxbert:escape", function (event) { event.preventDefault(); asked += 1; });
 function copy() {
     bimxbert.call("init_data").then(function (data) {
         var source = data.sources.templates.filter(function (t) { return t.name === "Construction Plan"; })[0].id;
@@ -260,13 +262,13 @@ function copy() {
     });
 }
 bimxbert.on("copy_progress", function (data) {
-    if (data.done === 1) bimxbert.call(runs ? "click_close" : "cancel");
+    if (data.done === 1) bimxbert.call(["cancel", "click_close", "press_escape"][runs]);
 });
 bimxbert.on("copy_stopping", function () { seen.push("stopping"); });
 bimxbert.on("copy_finished", function (result) {
     seen.push(result.status, result.items[0].message);
     runs += 1;
-    if (runs < 2) copy();
+    if (runs < 3) copy();
     else bimxbert.call("report", {seen: seen, asked: asked}).then(function () { bimxbert.close(); });
 });
 copy();
@@ -303,10 +305,20 @@ def body():
             return commit(transaction)
         revit_views.Transaction.Commit = slowly
         import script
+        from bimxbert_web import host
         from bimxbert_web.bridge import expose
+
+        class Escape(object):
+            Key = host.Key.Escape
+            Handled = False
 
         class Tool(script.CopyFiltersWindow):
             html_file = case["html"]
+
+            @expose
+            def press_escape(self):
+                self.Dispatcher.BeginInvoke(System.Action(lambda: self._on_preview_key_down(self, Escape())))
+                return True
 
             @expose
             def click_close(self):
@@ -660,9 +672,9 @@ class IronPythonWebHostTests(unittest.TestCase):
                 self.assertNotIn("error", result, details)
                 started = result["seen"][0]
                 self.assertRegex(started, r"^started \d+$", details)
-                self.assertEqual(result["seen"], [started, "canceled", "Changed Building Section.",
-                                                  started, "stopping", "canceled", "Changed Building Section."], details)
-                self.assertLess(result["written"], int(started.split()[1]), details)     # two runs, neither finished
+                stopped = ["canceled", "Changed Building Section."]
+                self.assertEqual(result["seen"], [started] + stopped + [started, "stopping"] + stopped + [started, "stopping"] + stopped, details)
+                self.assertLess(result["written"], int(started.split()[1]), details)     # three runs, none finished
                 self.assertEqual((result["asked"], result["open"], result["left"], result["disposed"]), (0, False, False, True), details)
 
     def _compile_generated_modules(self, runtime: str) -> None:

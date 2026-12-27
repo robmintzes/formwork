@@ -59,6 +59,7 @@ def loaded(profile: Profile, doc, alerts: list | None = None):
     stubs = {
         **revit_views.modules(doc, alerts), package + ".host": host, "System": system,
         "System.Windows": types.ModuleType("System.Windows"), "System.Windows.Threading": threading,
+        "System.Windows.Input": revit_views.plain(Key=revit_views.plain(Escape="Escape")),
         "System.Collections": types.ModuleType("System.Collections"), "System.Collections.Generic": generic,
     }
     before = dict(sys.modules)

@@ -172,6 +172,19 @@ class RunTests(ToolCase):
         self.assertIn("Failed: Lighting Plan has changed in the central model. Reload Latest, then try again.", log)
         self.assertIn("Changed: Interior Elevation", log)
 
+    def test_a_view_type_is_copied_unless_it_is_out_of_date(self):
+        choice = {"views": ["Level 1 - Furniture"], "view_type": True}
+        kind = self.doc.named("Floor Plan").Id.Value
+        self.doc.updated.add(kind)
+        self.start(filters=("Glazing",), Furniture_Plan=choice)
+        self.assertEqual(self.drain()["log"], ["Failed: Furniture Plan: The view type Floor Plan has changed in the central model. "
+                                               "Reload Latest, then try again."])
+        self.assertEqual(self.doc.events, [])
+        self.doc.updated.clear()
+        self.doc.owners[kind] = "A. Chen"                            # a copy leaves theirs alone
+        self.start(filters=("Glazing",), Furniture_Plan=choice)
+        self.assertEqual(self.drain()["status"], "success")
+
     def test_a_dependent_view_someone_has_keeps_its_primary_from_moving(self):
         choice = {"views": ["Level 2 - Furniture"]}
         asked = self.ask(filters=("Glazing",), Furniture_Plan=choice)
@@ -223,7 +236,7 @@ class RefusalTests(ToolCase):
         good = self.ask(Finish_Plan="all", Furniture_Plan={"views": ["Level 1 - Furniture"], "new_name": "Copy", "view_type": True})
         some = str(self.template("Furniture Plan").Id.Value)
         self.assertTrue(self.call("plan", **good)["ready"])
-        for change in ({"source_id": 1015.7}, {"source_id": True}, {"source_id": "1015"}, {"item_ids": [1007.9]}, {"item_ids": "10"},
+        for change in ({"source_id": 1015.7}, {"source_id": True}, {"source_id": "1015"}, {"source_id": -1}, {"source_id": 10 ** 25}, {"item_ids": [1007.9]}, {"item_ids": "10"},
                        {"selection": []}, {"selection": {"x": {"scope": "all"}}}, {"selection": {some: "all"}}, {"selection": {some: {"scope": "every"}}},
                        {"selection": {some: {"scope": "some", "view_ids": None}}}, {"selection": {some: {"scope": "some", "view_ids": [1.5]}}},
                        {"selection": {some: {"scope": "some", "view_ids": [], "new_name": 123}}},

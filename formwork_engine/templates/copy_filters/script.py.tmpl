@@ -12,6 +12,7 @@ import os
 import traceback
 
 import System
+from System.Windows.Input import Key
 from System.Windows.Threading import DispatcherPriority
 from Autodesk.Revit.DB import BuiltInParameter, View
 from pyrevit import forms, revit
@@ -60,7 +61,7 @@ def _clean(value):
 
 
 def _is_id(value):
-    return isinstance(value, INTEGERS) and not isinstance(value, bool)
+    return isinstance(value, INTEGERS) and not isinstance(value, bool) and 0 <= value < 2 ** 63
 
 
 def _is_ids(value):
@@ -163,6 +164,14 @@ class CopyFiltersWindow(WebToolWindow):
             self._ask_to_stop()
             return
         WebToolWindow._on_window_closing(self, sender, args)
+
+    def _on_preview_key_down(self, sender, args):
+        """Escape during a run is a Stop at once, without waiting for the page to say so."""
+        if self._run is not None and args.Key == Key.Escape:
+            args.Handled = True
+            self._ask_to_stop()
+            return
+        WebToolWindow._on_preview_key_down(self, sender, args)
 
     def _ask_to_stop(self):
         self._stop = True
