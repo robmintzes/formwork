@@ -20,6 +20,8 @@
   --fs-mono-label: var(--fs-label); --fs-body-sm: var(--fs-text); --tracking-mono-label: .06em;
   --line-w-1: 1px; --line-w-2: 2px; --dur-micro: 140ms; --dur-panel: 220ms; --ease-out: var(--ease);
 }
+/* Secondary text is chosen for the page background. On the darker rails it needs more ink. */
+.ps .pr-rail, .ps .pr-guide { --muted: color-mix(in srgb, {{ color_text_secondary }} 80%, {{ color_text_primary }}); --text-secondary: var(--muted); --text-tertiary: var(--muted); }
 :where(.ps button, .ps input, .ps select) { font: inherit; }
 .ps .ws-header { gap: 20px; padding: 8px 20px; }
 .ps .ws-title { font-size: 34px; }
@@ -40,6 +42,7 @@
 .ws-cmd { position: relative; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; box-sizing: border-box; height: 52px; min-width: 50px; padding: 0 5px; border: 0; background: transparent; color: var(--ink); cursor: pointer; transition: background 140ms; }
 .ws-cmd:hover, .ws-cmd[aria-expanded="true"] { background: var(--accent-soft); }
 .ps .ws-cmd:focus-visible { outline-offset: -2px; }
+.ps .ws-cmd[aria-pressed="true"]:focus-visible { outline-color: var(--inverse); }
 .ws-cmd[aria-pressed="true"], .ws-cmd[aria-pressed="true"]:hover { background: var(--ink); color: var(--inverse); }
 .ws-cmd[aria-pressed="true"] .ws-cmd__key { color: var(--text-inverse-secondary); }
 .ws-cmd[aria-disabled="true"], .ws-cmd[aria-disabled="true"]:hover { background: transparent; color: color-mix(in srgb, var(--muted) 60%, transparent); cursor: not-allowed; }
@@ -51,6 +54,8 @@
 /* Compact controls, for a rail that holds many. */
 :where(.ps) .btn { min-height: 32px; padding: 5px 12px; font-size: var(--fs-mono); }
 .ps .btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+/* Corner marks sign the actions that write to Revit, and no others. */
+.ps .btn--primary:not(#create-pattern, #warning-confirm)::before { content: none; }
 .ps .btn.ws-btn[aria-pressed="true"] { background: var(--ink); color: var(--inverse); }
 .ps .ws-input { box-sizing: border-box; width: 100%; height: auto; min-height: 32px; padding: 4px 8px; border: {{ stroke_control }} solid var(--line-strong); border-radius: {{ field_radius }}; background: var(--card); color: var(--ink); font: var(--fs-mono) var(--mono); }
 .ps .ws-field { display: flex; flex-direction: column; gap: 5px; margin: 0; }
@@ -257,7 +262,7 @@
      its parts. */
   .pr-cell-group { display: flex; flex-direction: column; gap: var(--space-3);
     padding-top: var(--space-3); border-top: 1px solid var(--line-hairline); }
-  .pr-cell-group__title { white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--text-primary); }
+  .pr-cell-group__title { white-space: nowrap; font: {{ font_weight_display }} 20px/1.1 var(--display); color: var(--text-primary); }
   /* Units sit on the group's title row, so width and height come up a row. */
   .pr-cell-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
   .pr-cell-units { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--fs-label);
@@ -269,7 +274,7 @@
     padding: var(--space-3); border: 1px solid var(--line-hairline); border-left: 2px solid var(--accent-steel);
     background: var(--surface-sunken); }
   .pr-model-offer[hidden] { display: none; }
-  .pr-model-offer__title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+  .pr-model-offer__title { font: {{ font_weight_display }} 20px/1.1 var(--display); color: var(--text-primary); }
   .pr-model-offer__copy { margin: 0; font-size: var(--fs-label); line-height: 1.4; color: var(--text-secondary); }
   .pr-model-offer__scales { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-1); }
   .pr-model-offer__btn { min-width: 0; min-height: 28px; padding: 0 var(--space-1); font-family: var(--font-mono-brand);
@@ -390,9 +395,9 @@
   .pr-cursor-reticle[data-snap-kind="cell-midpoint"] circle,
   .pr-cursor-reticle[data-snap-kind="cell-center"] circle { fill: var(--accent-steel); }
   .pr-cursor-reticle[data-snap-kind="image-edge"] line,
-  .pr-cursor-reticle[data-snap-kind="image-corner"] line { stroke: var(--accent-clay); }
+  .pr-cursor-reticle[data-snap-kind="image-corner"] line { stroke: var(--text-secondary); }
   .pr-cursor-reticle[data-snap-kind="image-edge"] circle,
-  .pr-cursor-reticle[data-snap-kind="image-corner"] circle { fill: var(--accent-clay); }
+  .pr-cursor-reticle[data-snap-kind="image-corner"] circle { fill: var(--text-secondary); }
   .pr-snap-tag { pointer-events: none; }
   .pr-snap-tag rect { fill: var(--surface-card); stroke: var(--line-medium); stroke-width: 1; opacity: 0.94; }
   .pr-snap-tag text { fill: var(--text-primary); font-family: var(--font-mono-brand); font-size: var(--fs-label); }
@@ -566,7 +571,7 @@
   }
   .pr-underlay-frame {
     fill: none;
-    stroke: var(--accent-clay);
+    stroke: var(--text-secondary);
     stroke-width: 1;
     stroke-dasharray: 4 3;
     opacity: 0.72;
@@ -574,7 +579,7 @@
   }
   .pr-underlay-handle {
     fill: var(--surface-card);
-    stroke: var(--accent-clay);
+    stroke: var(--text-secondary);
     stroke-width: 2;
   }
   .pr-underlay-handle--nesw { cursor: nesw-resize; }
@@ -585,19 +590,24 @@
     inset: var(--pr-start-top, 0px) 0 0 0;
     z-index: 40;
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: center;
     padding: var(--space-6) var(--space-4);
     overflow-y: auto;
-    background: color-mix(in srgb, var(--surface-default) 60%, transparent);
-    -webkit-backdrop-filter: blur(6px) saturate(0.8);
-    backdrop-filter: blur(6px) saturate(0.8);
+    background: color-mix(in srgb, var(--ink) 55%, transparent);
   }
+  /* Auto margins center what fits and leave the top of what doesn't within reach. */
+  .pr-start > .pr-start__grid, .pr-start > .pr-import { margin: auto 0; }
+  .pr-start__grid, .pr-types, .pr-import { padding: var(--space-4); border: 1px solid var(--line-strong);
+    background: var(--surface-card); box-shadow: 4px 4px 0 var(--accent-soft); }
+  /* Room for "Back to the drawing", which sits over the corner. */
+  .pr-start[data-over-drawing="true"] { padding-top: 56px; }
   /* Its dropdown stays above the cards, so Ctrl+K works over them. */
   .ws-tool-header { position: relative; z-index: 45; }
+  .pr-start__title { grid-column: 1 / -1; margin: 0; }
   .pr-start__grid {
     width: 100%;
-    max-width: 520px;
+    max-width: 560px;
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: var(--space-3);
@@ -635,7 +645,7 @@
     stroke-linecap: round;
     stroke-linejoin: round;
   }
-  .pr-start__name { font-size: 14px; font-weight: 600; }
+  .pr-start__name { font: {{ font_weight_display }} 20px/1.1 var(--display); }
   .pr-start__copy { font-size: var(--fs-label); line-height: 1.4; color: var(--text-secondary); }
 
   /* The review card: linework from Revit is shown here before it is imported.
@@ -753,7 +763,7 @@
   .pr-import__plane { stroke: var(--text-tertiary); stroke-width: 0.8; stroke-dasharray: 8 3 1 3; }
   .pr-import__shape { stroke: var(--text-primary); stroke-width: 1.4; stroke-linecap: round; }
   .pr-import__body { min-width: 0; }
-  .pr-import__title { margin: 0 0 var(--space-1); font-size: 16px; font-weight: 600; line-height: 1.2; }
+  .pr-import__title { margin: 0 0 var(--space-1); font: {{ font_weight_display }} 20px/1.1 var(--display); }
   .pr-import__counts { margin: 0 0 var(--space-2); font-size: var(--fs-label); line-height: 1.35; color: var(--text-secondary); }
   .pr-import__facts {
     display: grid;
@@ -851,6 +861,7 @@
     text-transform: uppercase; color: var(--text-primary); }
   .pr-status__prompt { flex: 0 0 auto; font-family: var(--font-sans); font-size: var(--fs-label);
     color: var(--text-primary); }
+  .pr-status__prompt:empty { margin-right: calc(-1 * var(--space-3)); }
   .pr-status__readout { flex: 0 0 auto; font-family: var(--font-mono-brand); font-size: var(--fs-label);
     font-variant-numeric: tabular-nums; color: var(--accent-moss); }
   .pr-status__facts { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
@@ -870,7 +881,7 @@
     text-transform: uppercase;
     color: var(--text-secondary);
   }
-  .pr-status__title { margin-top: var(--space-2); font-size: 18px; font-weight: 600; }
+  .pr-status__title { margin-top: var(--space-2); font: {{ font_weight_display }} 20px/1.1 var(--display); }
   .pr-status__copy { margin-top: var(--space-2); font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
   .pr-issues { margin: 0; padding: 0; list-style: none; }
   .pr-issues li {
@@ -881,8 +892,10 @@
   }
   .pr-issues li[data-issue-index] { cursor: pointer; outline: none; }
   .pr-issues li[data-issue-index]:hover,
-  .pr-issues li[data-issue-index]:focus-visible,
+  .pr-issues li[data-issue-index]:focus-within,
   .pr-issues li.is-active { color: var(--text-primary); background: var(--status-warning-bg); }
+  .pr-issue-go { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: inherit;
+    font: inherit; text-align: left; cursor: pointer; }
   .pr-output-note { margin-top: var(--space-2); font-size: var(--fs-label); line-height: 1.4; color: var(--text-secondary); }
   .pr-keylist { display: grid; grid-template-columns: auto 1fr; gap: var(--space-2) var(--space-3); }
   .pr-key {
@@ -895,6 +908,14 @@
     background: var(--surface-card);
   }
   .pr-keydesc { font-size: var(--fs-label); color: var(--text-secondary); }
+  .pr-checks-toggle { display: none; align-items: center; gap: var(--space-2); border: 0; background: transparent;
+    color: var(--text-primary); font: var(--fs-label)/1.4 var(--mono); white-space: nowrap; cursor: pointer;
+    border-left: 3px solid var(--line-medium); }
+  .pr-checks-toggle__state { color: var(--text-secondary); }
+  .pr-checks-toggle[data-state="ready"] { border-left-color: var(--status-success); }
+  .pr-checks-toggle[data-state="warn"] { border-left-color: var(--status-warning); }
+  .pr-checks-toggle[data-state="blocked"] { border-left-color: var(--status-danger); }
+  .ps .pr-checks-toggle:focus-visible { outline-offset: -3px; }
   .pr-guide section + section { margin-top: var(--space-7); }
   .pr-guide section > .ws-eyebrow { margin-bottom: var(--space-3); }
   .pr-scale { display: flex; flex-direction: column; gap: var(--space-4); }
@@ -927,7 +948,7 @@
     align-items: center;
     justify-content: center;
     padding: var(--space-6);
-    background: color-mix(in srgb, var(--surface-inverse) 65%, transparent);
+    background: color-mix(in srgb, var(--ink) 55%, transparent);
   }
   .pr-overlay-box {
     width: min(680px, 100%);
@@ -938,6 +959,7 @@
     background: var(--surface-card);
   }
   .pr-overlay-box > .ws-eyebrow { margin-bottom: var(--space-3); }
+  .ps .pr-overlay-box > .pr-modal-title { margin-bottom: var(--space-4); }
   /* The reference: six groups in two columns, each a key and what it does. */
   .pr-keygroups { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: var(--space-5) var(--space-6); }
@@ -945,7 +967,11 @@
   .pr-overlay .pr-keylist { grid-template-columns: auto minmax(0, 1fr); }
   .pr-overlay .ws-action-row {
     justify-content: flex-end;
-    margin-top: var(--space-5);
+    position: sticky;
+    bottom: calc(-1 * var(--space-5));
+    margin: var(--space-4) 0 calc(-1 * var(--space-5));
+    padding: var(--space-3) 0 var(--space-5);
+    background: var(--surface-card);
   }
   .pr-overlay .ws-action-row .ws-btn {
     flex: 0 0 auto;
@@ -1006,6 +1032,7 @@
     border-top: 1px solid var(--line-hairline);
   }
   .pr-gen-preview-pane { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; padding-left: var(--space-4); }
+  .ps .pr-gen-preview-frame { width: min(100%, max(200px, 40vh)); align-self: center; }
   .pr-gen-preview-frame {
     position: relative;
     aspect-ratio: 1 / 1;
@@ -1013,6 +1040,8 @@
     border: 1px solid var(--line-hairline);
   }
   .pr-gen-preview { display: block; width: 100%; height: 100%; }
+  .pr-gen-box .pr-modal-actions, .pr-pattern-modal .pr-modal-actions { position: sticky; bottom: calc(-1 * var(--space-5));
+    margin-bottom: calc(-1 * var(--space-5)); padding: var(--space-3) 0 var(--space-5); background: var(--surface-card); }
   .pr-gen-preview__lines { fill: none; stroke: var(--text-primary); stroke-width: 1; stroke-linecap: round; vector-effect: non-scaling-stroke; }
   .pr-gen-preview__cell { fill: none; stroke: var(--accent-steel); stroke-width: 2; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
   .pr-gen-preview__note {
@@ -1046,6 +1075,7 @@
     #gen-modal[data-layout="split"] #gen-resizer { display: none; }
     #gen-modal[data-layout="split"] .pr-gen-controls { padding-right: 0; }
     .pr-gen-preview-pane { padding-left: 0; }
+    .ps .pr-gen-preview-frame { width: min(100%, 320px, 40vh); }
   }
 
   /* The ribbon spans the page, so a short window leaves the inspector less
@@ -1057,7 +1087,7 @@
     .pr-scale__svg { height: 52px; }
   }
 
-  @media (max-width: 980px) {
+  @media (max-width: 899px), (max-height: 479px) {
     html, body { overflow: auto; height: auto; }
     body.ws { position: static; height: auto; max-height: none; overflow: visible; }
     .pr-main {
@@ -1217,6 +1247,7 @@
   transition: opacity 400ms ease;
 }
 .pr-toast.is-shown { opacity: 1; transition: none; }
+.pr-canvas-wrap:has(.pr-cmd-panel) .pr-toast { z-index: 4; }
 .pr-toast:empty { display: none; }
 .pr-toast[data-tone="error"] { background: var(--status-danger-bg);
   box-shadow: inset 2px 0 0 var(--status-danger), 4px 4px 0 var(--accent-soft); }
@@ -1233,9 +1264,13 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  max-height: calc(100% - 28px - var(--space-3));
+  overflow-y: auto;
 }
-.pr-cmd-panel__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
-.pr-cmd-mode { display: flex; gap: var(--space-3); font-size: 13px; }
+.pr-cmd-panel > * { flex-shrink: 0; }
+.pr-cmd-panel__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3);
+  cursor: move; touch-action: none; user-select: none; }
+.pr-cmd-mode { display: flex; flex-wrap: wrap; gap: var(--space-3); font-size: 13px; }
 .pr-cmd-grid {
   display: grid;
   grid-template-columns: auto 104px 92px 28px auto;
@@ -1271,9 +1306,7 @@
 .pr-cmd-actions .ws-btn { padding-top: var(--space-1); padding-bottom: var(--space-1); }
 .pr-cmd-panel__title {
   margin: 0;
-  font-family: var(--font-sans);
-  font-size: 15px;
-  font-weight: 600;
+  font: {{ font_weight_display }} 20px/1.1 var(--display);
   color: var(--text-primary);
 }
 .pr-cmd-row { display: flex; align-items: flex-end; gap: var(--space-2); flex-wrap: wrap; }
@@ -1301,9 +1334,19 @@
 .pr-cmd-warning { font-size: 13px; color: var(--status-warn-fg, var(--text-primary)); }
 .pr-cmd-warning:empty { display: none; }
 .pr-cmd-actions { justify-content: flex-end; }
+.pr-cmd-actions .ws-btn { flex: 0 0 auto; }
+/* A panel that has to scroll keeps Apply and Cancel in view. */
+.pr-cmd-panel .pr-cmd-actions { position: sticky; bottom: calc(-1 * var(--space-3)); margin-bottom: calc(-1 * var(--space-3));
+  padding-bottom: var(--space-3); background: var(--surface-card); }
 .pr-cmd-quick { display: flex; gap: var(--space-1); }
 .pr-cmd-hint { font-family: var(--font-sans); font-size: 13px; color: var(--text-secondary); max-width: 240px; }
 .pr-cmd-hint--wide { max-width: none; font-size: var(--fs-label); }
+/* A canvas 900px wide or less (shell.js marks it): a panel covers half of it at most. */
+.pr-canvas-narrow .pr-cmd-panel { width: max-content; min-width: 0; max-width: 50%; padding: var(--space-3); }
+.pr-canvas-narrow .pr-cmd-grid { grid-template-columns: minmax(84px, 104px) minmax(44px, 92px) 28px; }
+.pr-canvas-narrow .pr-cmd-grid > span:empty { display: none; }
+.pr-canvas-narrow .pr-cmd-grid > :is(.pr-cmd-row__label, .pr-cmd-fit) { grid-column: 1 / -1; }
+.pr-canvas-narrow .pr-cmd-hint { max-width: none; }
 #canvas .pr-array-preview { stroke: var(--accent-steel); stroke-width: 1.2; stroke-dasharray: 3 2; vector-effect: non-scaling-stroke; }
 #canvas .pr-array-handle { fill: var(--surface-card); stroke: var(--accent-moss); stroke-width: 1.5; cursor: grab; }
 #canvas .pr-offset-source { stroke: var(--accent-moss); stroke-width: 2; opacity: 0.6; vector-effect: non-scaling-stroke; }
@@ -1415,3 +1458,91 @@
 
 /* One temporary path that draws the pattern once. Screen-space canvas, so a plain stroke. */
 #canvas .ps-trace { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; pointer-events: none; }
+
+/* =========================================================================
+   A narrow or short window: the page stays one screen
+   ========================================================================= */
+/* The labeled ribbon would take two rows (shell.js measures it): icons and key codes. */
+.pr-ribbon[data-compact] { padding-inline: var(--space-2); }
+.pr-ribbon[data-compact] .ws-ribbon__buttons { padding: 0 var(--space-1); }
+.pr-ribbon[data-compact] .ws-cmd, .pr-ribbon[data-compact] #delete-line { justify-content: flex-start; min-width: 34px; height: 46px; gap: 2px; padding: 6px 0 0; }
+.pr-ribbon[data-compact] .ws-cmd[aria-haspopup] { min-width: 42px; padding-right: var(--space-2); }
+/* The names stay for screen readers; the cards show them. */
+.pr-ribbon[data-compact] .ws-cmd__label { position: absolute; top: 12px; right: 0; gap: 0; font-size: 0; }
+.pr-ribbon[data-compact] .ws-cmd__key { position: static; }
+
+@media (min-width: 900px) and (max-width: 980px) and (min-height: 480px) {
+  .ps .ws-header { grid-template-columns: minmax(0, 1fr) clamp(180px, 28vw, 320px) auto 116px; }
+  .ps .ws-header > .ws-search { grid-column: auto; grid-row: auto; }
+}
+/* The checks fold to a strip that opens beside the drawing. */
+@media (min-width: 900px) and (max-width: 1100px) and (min-height: 480px) {
+  .pr-main { grid-template-columns: var(--pr-rail-width, 260px) 0 minmax(0, 1fr) 0 40px; }
+  .pr-main[data-checks="open"] { grid-template-columns: var(--pr-rail-width, 260px) 0 minmax(0, 1fr) 0 240px; }
+  .pr-main > #guide-resizer { visibility: hidden; }
+  .pr-guide { display: flex; flex-direction: column; padding: 0; }
+  .pr-checks-toggle { display: flex; }
+  .pr-main:not([data-checks="open"]) .pr-checks-toggle { flex: 1; writing-mode: vertical-rl; padding: var(--space-3) 0; }
+  .pr-main:not([data-checks="open"]) .pr-guide > section { display: none; }
+  .pr-main[data-checks="open"] .pr-checks-toggle { flex: 0 0 auto; justify-content: space-between; padding: var(--space-3);
+    border-bottom: 1px solid var(--line-hairline); }
+  .pr-guide > section { flex-shrink: 0; margin: 0; padding: var(--space-3); }
+}
+@media (max-height: 640px) and (min-height: 480px) {
+  .pr-rail { padding-top: var(--space-2); padding-bottom: var(--space-3); }
+  .pr-also { margin-top: var(--space-2); padding-top: var(--space-2); }
+  .pr-also .ws-eyebrow { margin: 0; }
+  .pr-actions { margin-top: var(--space-2); padding-top: var(--space-2); }
+  .pr-stage { gap: var(--space-2); padding: var(--space-2) var(--space-3); }
+  .pr-cmd-hint--wide { display: none; }
+  .pr-cmd-panel { gap: var(--space-1); padding-block: var(--space-2); }
+  .pr-cmd-panel .pr-cmd-actions { bottom: calc(-1 * var(--space-2)); margin-bottom: calc(-1 * var(--space-2)); padding-bottom: var(--space-2); }
+}
+/* The shortest windows: the whole rail is the one scroller, with Create held at its foot. */
+@media (max-height: 560px) and (min-height: 480px) {
+  .pr-rail { overflow-y: auto; }
+  .pr-rail-content { flex: 0 0 auto; overflow: visible; }
+  .pr-actions { position: sticky; bottom: calc(-1 * var(--space-3)); margin-bottom: calc(-1 * var(--space-3));
+    padding-bottom: var(--space-3); }
+}
+
+/* =========================================================================
+   Forced colors: the drawing keeps its lines, and what is chosen or
+   unavailable says so without a fill of the page's own
+   ========================================================================= */
+@media (forced-colors: active) {
+  :is(.pr-line-main, .pr-swatch__lines, .pr-gen-preview__lines, .pr-scale__line, .pr-pattern-preview__line,
+      .pr-import__shape, .pr-import__plane, .pr-cursor-reticle line) { stroke: CanvasText; }
+  :is(.pr-line-ghost, .pr-cell-ghost, .pr-grid, .pr-axis, .pr-underlay-frame) { stroke: GrayText; }
+  :is(.pr-cell-main, .pr-gen-preview__cell, .pr-pattern-preview__cell, .pr-import__cell) { fill: none; stroke: Highlight; }
+  :is(.pr-shape-halo, .pr-shape-hover, .pr-shape-selected, .pr-trim-ref, .pr-trim-boundary, .pr-trim-preview-keep,
+      .pr-draft, .pr-draft-shape, .pr-selection-bounds, .pr-marquee, .pr-snap-marker, .pr-guide-line, .pr-cal-line,
+      #canvas .pr-array-preview, #canvas .pr-mirror-axis, #canvas .pr-mirror-axis-seg, #canvas .pr-offset-source,
+      #canvas .pr-fill-region-preview, #canvas .ps-trace) { stroke: Highlight; }
+  :is(.pr-marquee, .pr-selection-bounds, #canvas .pr-fill-region-preview) { fill: none; }
+  .pr-trim-preview-cut { stroke: GrayText; }
+  :is(.pr-handle-center, .pr-seam-issue, .pr-split-marker) { fill: Highlight; stroke: Canvas; }
+  :is(.pr-handle-corner, .pr-handle-vertex, .pr-guide-handle, .pr-cal-point, .pr-underlay-handle) { fill: Canvas; stroke: Highlight; }
+  .pr-line-issue { stroke: Highlight; }
+  :is(.pr-snap-tag rect, #canvas .pr-dim__label-bg) { fill: Canvas; }
+  :is(.pr-snap-tag text, #canvas .pr-dim__label text, .pr-pattern-preview__caption) { fill: CanvasText; }
+  #canvas :is(.pr-dim__line, .pr-dim__tick, .pr-dim__witness, .pr-move-band) { stroke: CanvasText; }
+  .pr-snap-tag rect { stroke: CanvasText; }
+  .pr-pattern-preview__caption { stroke: Canvas; }
+  /* An svg element keeps its own background, which would be white under white lines. */
+  :is(.pr-scale__svg, .pr-pattern-preview, .pr-import__preview svg) { background: Canvas; }
+
+  :is(.ws-cmd[aria-pressed="true"], .ws-segmented__item input:checked + span, .ws-chip input:checked + span,
+      .pr-ortho-chip[aria-pressed="true"], .pr-step-btn[aria-pressed="true"]) {
+    forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  .ps .btn.ws-btn[aria-pressed="true"] { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  :is(.ws-cmd[aria-pressed="true"] .ws-cmd__key, .pr-step-btn[aria-pressed="true"] .pr-code) { color: HighlightText; }
+  .ws-radio input:checked + .ws-radio__disc { border-color: Highlight; }
+  .ws-radio__disc::after { forced-color-adjust: none; background: Highlight; }
+  .ps .ws-check__box::after { forced-color-adjust: none; border-color: HighlightText; }
+  .ps .btn--primary .pr-kbd { border-color: HighlightText; color: HighlightText; }
+  .pr-pattern-row[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .ws-resizer::after { forced-color-adjust: none; background: CanvasText; }
+  .ws-cmd[aria-disabled="true"], .ws-cmd[aria-disabled="true"] .ws-cmd__key { color: GrayText; }
+  .pr-checks-toggle { border-left-color: CanvasText; }
+}
