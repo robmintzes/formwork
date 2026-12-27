@@ -1,0 +1,283 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Pattern Studio: read and write existing fill patterns.
+
+The browser rebuilds a pattern's fill grids into an editable cell
+(ui/js/decompile.js). This module is the Revit side of that trip: it lists
+the project's patterns, serializes one pattern's grids, counts what uses a
+pattern, and turns grid dictionaries back into DB.FillGrid objects so an
+unedited pattern can be written back exactly.
+
+Grid dictionaries use internal feet (model space for model patterns, paper
+space for drafting patterns), angles in radians, and the signed .pat dash
+convention: positive = pen down, negative = gap, 0 = dot. Revit's
+FillGrid.GetSegments returns alternating lengths starting with a dash, where
+a zero dash is a dot and Revit pads a list that starts with a gap or doesn't
+alternate with zero dashes and gaps (Hex's 60-degree lines read back as
+[0, gap, dash, 0]). A grid read from Revit also keeps those raw segments, and
+writing it back uses them untouched, so an unedited pattern is exact.
+
+Pure helpers come first and import nothing from Revit, so CPython tests
+exercise them directly.
+"""
+import hashlib
+import math
+
+__author__ = {{ author_literal }}
+
+ORIENTATION_NAMES = ("ToView", "AsText", "ToHost")
+
+
+# ---- pure helpers ---------------------------------------------------------
+
+def revit_segments_to_dashes(segments):
+    """Alternating dash/space lengths -> signed dash list.
+
+    A zero dash is a dot and stays 0. A zero gap is Revit's padding between
+    two dashes or after a final dash; it draws nothing, so it is dropped
+    rather than read as a dot.
+    """
+    out = []
+    for index, value in enumerate(segments or []):
+        value = abs(float(value))
+        if index % 2:
+            if value == 0.0:
+                continue
+            out.append(-value)
+        else:
+            out.append(value)
+    return out
+
+
+def dashes_to_revit_segments(dashes, dot_length=0.0):
+    """Signed dash list -> (alternating positive segments, leading shift).
+
+    The list is read the way the .pat rule draws it: pen-down stretches over
+    one period. A dot is a dash dot_length long that starts where the dot is
+    and comes out of whatever follows it, so the period never changes. The
+    default, 0, keeps a dot a dot: Revit draws a zero dash as a dot. Touching stretches merge,
+    one that runs past the period's end wraps to its start, and the list
+    starts at the first dash; the length skipped to get there is returned so
+    the caller moves the grid origin along the line by that much (negative
+    when the first dash wraps from the end). The pattern is periodic, so this
+    is exact. No pen-down stretch, or one covering the whole period, is a
+    continuous line: ([], 0.0).
+    """
+    values = [float(value) for value in dashes or []]
+    period = sum(abs(value) for value in values)
+    if not values or period <= 0.0:
+        return [], 0.0
+    tol = period * 1.0e-12
+    pieces = []
+    position = 0.0
+    for value in values:
+        if value > 0.0:
+            pieces.append([position, position + value])
+        elif value == 0.0:
+            pieces.append([position, position + float(dot_length)])
+        position += abs(value)
+    if not pieces:
+        return [], 0.0
+    wrapped = []
+    for start, end in pieces:
+        if end > period + tol:
+            wrapped.append([start, period])
+            wrapped.append([0.0, min(end - period, period)])
+        else:
+            wrapped.append([start, min(end, period)])
+    wrapped.sort()
+    merged = []
+    for start, end in wrapped:
+        if merged and start <= merged[-1][1] + tol:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    if merged[0][0] <= tol and merged[-1][1] >= period - tol:
+        if len(merged) == 1:
+            return [], 0.0
+        # The last stretch runs on into the next period's first one.
+        first = merged.pop(0)
+        last = merged.pop()
+        merged.insert(0, [last[0] - period, first[1]])
+    lead = merged[0][0]
+    segments = []
+    for index, (start, end) in enumerate(merged):
+        following = merged[index + 1][0] if index + 1 < len(merged) else merged[0][0] + period
+        segments.append(end - start)
+        segments.append(following - end)
+    return segments, lead
+
+
+def grids_fingerprint(grids):
+    """A stable hash of grid dictionaries, to 1e-9 ft.
+
+    Values are written with a fixed "%.9f" format, never json's float repr,
+    which differs between CPython and IronPython's netfx and netcore engines:
+    a pattern stored in Revit 2024 must fingerprint the same in Revit 2026.
+    """
+    def f(value):
+        text = "%.9f" % float(value)
+        return "0.000000000" if text == "-0.000000000" else text
+
+    parts = []
+    for g in grids or []:
+        values = [g["angle"], g["origin"]["u"], g["origin"]["v"], g["shift"], g["offset"]]
+        dashes = ",".join(f(v) for v in (g.get("dashes") or []))
+        parts.append(";".join(f(v) for v in values) + ";[" + dashes + "]")
+    text = "|".join(parts)
+    return hashlib.sha1(text.encode("ascii")).hexdigest()
+
+
+def usage_sentence(name, usage):
+    """The Update warning, counting only what was counted, and saying so."""
+    parts = []
+    for count, singular, plural in (
+            (usage.get("region_types", 0), "filled region type", "filled region types"),
+            (usage.get("materials", 0), "material", "materials"),
+            (usage.get("template_overrides", 0), "view-template filter override",
+             "view-template filter overrides")):
+        if count:
+            parts.append("{} {}".format(count, singular if count == 1 else plural))
+    if not parts:
+        counted = "nothing this tool can count uses it"
+        return ("Updating '{}' changes the pattern in place; {}. Overrides in individual "
+                "views and color schemes aren't counted.").format(name, counted)
+    if len(parts) > 1:
+        listed = ", ".join(parts[:-1]) + ", and " + parts[-1]
+    else:
+        listed = parts[0]
+    # One thing using the pattern "uses" it; more than one "use" it.
+    single = sum(usage.get(key, 0) for key in ("region_types", "materials", "template_overrides")) == 1
+    return ("Updating '{}' changes {} that {} it. Overrides in individual views and "
+            "color schemes aren't counted.").format(name, listed, "uses" if single else "use")
+
+
+# ---- Revit side -------------------------------------------------------------
+
+def _db():
+    from Autodesk.Revit import DB  # noqa: imported lazily for CPython tests
+    return DB
+
+
+def fill_grid_to_dict(grid):
+    segments = [float(value) for value in grid.GetSegments()]
+    return {
+        "angle": float(grid.Angle),
+        "origin": {"u": float(grid.Origin.U), "v": float(grid.Origin.V)},
+        "shift": float(grid.Shift),
+        "offset": float(grid.Offset),
+        "dashes": revit_segments_to_dashes(segments),
+        "segments": segments,
+    }
+
+
+def dict_to_fill_grid(data):
+    """A DB.FillGrid from a grid dictionary.
+
+    A grid read from Revit carries its raw "segments" and is written back
+    with them and its origin untouched (exact, Revit's own padding zeros
+    included). One from a .pat file has only signed "dashes", converted by
+    dashes_to_revit_segments with dots kept as dots.
+    """
+    DB = _db()
+    if data.get("segments") is not None:
+        segments, lead = [abs(float(value)) for value in data["segments"]], 0.0
+    else:
+        segments, lead = dashes_to_revit_segments(data.get("dashes") or [])
+    angle = float(data["angle"])
+    u = float(data["origin"]["u"]) + lead * math.cos(angle)
+    v = float(data["origin"]["v"]) + lead * math.sin(angle)
+    grid = DB.FillGrid()
+    grid.Angle = angle
+    grid.Origin = DB.UV(u, v)
+    grid.Offset = float(data["offset"])
+    grid.Shift = float(data["shift"])
+    if segments:
+        from System.Collections.Generic import List
+        grid.SetSegments(List[float](segments))
+    return grid
+
+
+def orientation_name(value):
+    text = str(value)
+    for name in ORIENTATION_NAMES:
+        if text.endswith(name):
+            return name
+    return "ToHost"
+
+
+def orientation_value(name):
+    DB = _db()
+    return getattr(DB.FillPatternHostOrientation, name if name in ORIENTATION_NAMES else "ToHost")
+
+
+def pattern_grids(element):
+    return [fill_grid_to_dict(g) for g in element.GetFillPattern().GetFillGrids()]
+
+
+def target_name(pattern):
+    DB = _db()
+    return "model" if pattern.Target == DB.FillPatternTarget.Model else "drafting"
+
+
+def list_patterns(doc, has_drawing=None):
+    DB = _db()
+    from {{ package }}.compat import eid_int
+    rows = []
+    for element in DB.FilteredElementCollector(doc).OfClass(DB.FillPatternElement):
+        pattern = element.GetFillPattern()
+        if pattern.IsSolidFill:
+            continue
+        rows.append({
+            "id": eid_int(element.Id),
+            "name": pattern.Name,
+            "target": target_name(pattern),
+            "has_studio_drawing": bool(has_drawing(element)) if has_drawing else False,
+        })
+    rows.sort(key=lambda row: (row["name"].lower(), row["target"]))
+    return rows
+
+
+def usage_counts(doc, pattern_id):
+    """Filled region types, materials, and view-template filter overrides
+    that use the pattern. Individual views and color schemes aren't counted:
+    scanning every view on each check would make Update slow."""
+    DB = _db()
+    from {{ package }}.compat import eid_int
+    target = eid_int(pattern_id)
+
+    def uses(*ids):
+        for value in ids:
+            try:
+                if value is not None and eid_int(value) == target:
+                    return True
+            except Exception:
+                continue
+        return False
+
+    region_types = 0
+    for region_type in DB.FilteredElementCollector(doc).OfClass(DB.FilledRegionType):
+        if uses(region_type.ForegroundPatternId, region_type.BackgroundPatternId):
+            region_types += 1
+    materials = 0
+    for material in DB.FilteredElementCollector(doc).OfClass(DB.Material):
+        if uses(material.SurfaceForegroundPatternId, material.SurfaceBackgroundPatternId,
+                material.CutForegroundPatternId, material.CutBackgroundPatternId):
+            materials += 1
+    overrides = 0
+    for view in DB.FilteredElementCollector(doc).OfClass(DB.View):
+        if not view.IsTemplate:
+            continue
+        try:
+            filter_ids = list(view.GetFilters())
+        except Exception:
+            continue
+        for filter_id in filter_ids:
+            try:
+                ogs = view.GetFilterOverrides(filter_id)
+            except Exception:
+                continue
+            if uses(ogs.SurfaceForegroundPatternId, ogs.SurfaceBackgroundPatternId,
+                    ogs.CutForegroundPatternId, ogs.CutBackgroundPatternId):
+                overrides += 1
+    return {"region_types": region_types, "materials": materials, "template_overrides": overrides}

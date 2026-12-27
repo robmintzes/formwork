@@ -1,0 +1,184 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Pattern Studio's Extensible Storage schemas (shared by its Revit-side code).
+
+Two schemas, each with its own fixed GUID:
+
+- the mark on every guide view Pattern Studio makes, so a re-run can find and
+  refresh its own view and never touch a hand-made one;
+- the drawing stored on every pattern Pattern Studio creates or updates,
+  so the pattern reopens exactly as drawn.
+
+Access is Public for read and write; the vendor id records ownership only.
+Vendor and Application access levels break under pyRevit, because Revit checks
+the CALLING add-in's vendor, which for a pyRevit tool is pyRevit's own
+("eirannejad"): Vendor-level write would deny our own SetEntity, and
+Application level would tie the data to pyRevit's add-in id.
+
+Schema.Lookup returns whatever was registered first in a Revit session, so a
+schema's fields never change under its GUID. A changed field list needs a new
+GUID (and a reader for the old one).
+
+Revit and .NET types are imported inside the functions so the constants import
+cleanly under CPython for the offline tests. ASCII only; IronPython 2.7.
+"""
+
+__author__ = {{ author_literal }}
+
+TOOL_NAME = "Pattern Studio"
+
+# Recorded in each schema for ownership. 4-253 letters, digits, or a few
+# punctuation marks (SchemaBuilder.VendorIdIsValid); Revit stores it upper-case.
+VENDOR_ID = "FMWK"
+
+# The guide-view mark. Fixed forever: changing the GUID orphans every guide
+# view already marked in a project.
+GUIDE_VIEW_SCHEMA_GUID = "33eb0454-1dd5-450d-82c5-1b7bc27395aa"
+GUIDE_VIEW_SCHEMA_NAME = "FormworkPatternStudioGuideView"
+GUIDE_VIEW_VERSION = 1
+
+# The detail lines and filled region Pattern Studio drew in the view, as an
+# ElementId array. A refresh deletes only these, so lines and regions someone
+# else added to the view are never touched.
+DRAWN_IDS_FIELD = "DrawnIds"
+
+
+def guide_view_schema():
+    """The guide-view schema, registering it in this Revit session if needed.
+
+    Building a schema is not a document change, so this needs no transaction.
+    """
+    import clr
+    from System import Guid, Int32, String
+    from Autodesk.Revit.DB import ElementId
+    from Autodesk.Revit.DB.ExtensibleStorage import AccessLevel, Schema, SchemaBuilder
+
+    guid = Guid(GUIDE_VIEW_SCHEMA_GUID)
+    schema = Schema.Lookup(guid)
+    if schema is not None:
+        return schema
+    builder = SchemaBuilder(guid)
+    builder.SetSchemaName(GUIDE_VIEW_SCHEMA_NAME)
+    builder.SetDocumentation(
+        "Marks a drafting view as a Pattern Studio guide view for one pattern.")
+    builder.SetReadAccessLevel(AccessLevel.Public)
+    builder.SetWriteAccessLevel(AccessLevel.Public)
+    builder.SetVendorId(VENDOR_ID)
+    builder.AddSimpleField("Tool", clr.GetClrType(String))
+    builder.AddSimpleField("PatternName", clr.GetClrType(String))
+    builder.AddSimpleField("Target", clr.GetClrType(String))
+    builder.AddSimpleField("Version", clr.GetClrType(Int32))
+    # An array field's contents may be any simple-field type, ElementId included
+    # (SchemaBuilder.AddArrayField, 2022 through 2026).
+    builder.AddArrayField(DRAWN_IDS_FIELD, clr.GetClrType(ElementId))
+    return builder.Finish()
+
+
+def write_guide_mark(schema, view, pattern_name, target, drawn_ids):
+    """Mark ``view`` as the guide for one pattern. Inside a transaction.
+
+    ``drawn_ids`` are the ElementIds of the detail lines and filled region this
+    run drew in the view.
+    """
+    from System import Int32, String
+    from System.Collections.Generic import IList, List
+    from Autodesk.Revit.DB import ElementId
+    from Autodesk.Revit.DB.ExtensibleStorage import Entity
+
+    entity = Entity(schema)
+    entity.Set[String]("Tool", TOOL_NAME)
+    entity.Set[String]("PatternName", pattern_name)
+    entity.Set[String]("Target", target)
+    entity.Set[Int32]("Version", GUIDE_VIEW_VERSION)
+    # Entity.Set's type argument must match the field exactly: IList<ElementId>
+    # for an ElementId array.
+    entity.Set[IList[ElementId]](DRAWN_IDS_FIELD, List[ElementId](list(drawn_ids)))
+    view.SetEntity(entity)
+
+
+def read_guide_mark(schema, view):
+    """The pattern a view is marked for, or None when Pattern Studio did not mark it.
+
+    Returns {"pattern_name", "target", "version", "drawn_ids"}; drawn_ids is a
+    list of ElementIds, some of which may since have been deleted.
+    """
+    from System import Int32, String
+    from System.Collections.Generic import IList
+    from Autodesk.Revit.DB import ElementId
+
+    entity = view.GetEntity(schema)
+    if entity is None or not entity.IsValid():
+        return None
+    if entity.Get[String]("Tool") != TOOL_NAME:
+        return None
+    drawn = entity.Get[IList[ElementId]](DRAWN_IDS_FIELD)
+    return {
+        "pattern_name": entity.Get[String]("PatternName"),
+        "target": entity.Get[String]("Target"),
+        "version": int(entity.Get[Int32]("Version")),
+        "drawn_ids": list(drawn) if drawn is not None else [],
+    }
+
+
+# The drawing stored on a FillPatternElement. Fixed forever, like the mark.
+DRAWING_SCHEMA_GUID = "d884dd9e-b5fb-408a-885d-84075391ca84"
+DRAWING_SCHEMA_NAME = "FormworkPatternStudioDrawing"
+DRAWING_VERSION = 1
+
+# Entity.Set refuses strings over 16 million characters (2022 through 2026);
+# a drawing past this cap is not stored and the pattern reopens rebuilt.
+DRAWING_MAX_CHARS = 8000000
+
+
+def drawing_schema():
+    """The pattern-drawing schema, registering it in this Revit session if needed."""
+    import clr
+    from System import Guid, Int32, String
+    from Autodesk.Revit.DB.ExtensibleStorage import AccessLevel, Schema, SchemaBuilder
+
+    guid = Guid(DRAWING_SCHEMA_GUID)
+    schema = Schema.Lookup(guid)
+    if schema is not None:
+        return schema
+    builder = SchemaBuilder(guid)
+    builder.SetSchemaName(DRAWING_SCHEMA_NAME)
+    builder.SetDocumentation(
+        "The Pattern Studio drawing a fill pattern was made from, with a fingerprint "
+        "of the fill grids it produced.")
+    builder.SetReadAccessLevel(AccessLevel.Public)
+    builder.SetWriteAccessLevel(AccessLevel.Public)
+    builder.SetVendorId(VENDOR_ID)
+    builder.AddSimpleField("Tool", clr.GetClrType(String))
+    builder.AddSimpleField("Version", clr.GetClrType(Int32))
+    builder.AddSimpleField("Drawing", clr.GetClrType(String))
+    builder.AddSimpleField("Fingerprint", clr.GetClrType(String))
+    return builder.Finish()
+
+
+def write_drawing(schema, element, drawing_json, fingerprint):
+    """Store a drawing (ASCII JSON) on a fill pattern element. Inside a transaction."""
+    from System import Int32, String
+    from Autodesk.Revit.DB.ExtensibleStorage import Entity
+
+    entity = Entity(schema)
+    entity.Set[String]("Tool", TOOL_NAME)
+    entity.Set[Int32]("Version", DRAWING_VERSION)
+    entity.Set[String]("Drawing", drawing_json)
+    entity.Set[String]("Fingerprint", fingerprint)
+    element.SetEntity(entity)
+
+
+def read_drawing(schema, element):
+    """{"drawing": json text, "fingerprint", "version"} or None."""
+    from System import Int32, String
+
+    entity = element.GetEntity(schema)
+    if entity is None or not entity.IsValid():
+        return None
+    if entity.Get[String]("Tool") != TOOL_NAME:
+        return None
+    return {
+        "drawing": entity.Get[String]("Drawing"),
+        "fingerprint": entity.Get[String]("Fingerprint"),
+        "version": int(entity.Get[Int32]("Version")),
+    }
