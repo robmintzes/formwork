@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Offline host for pyRevit's .NET Core IronPython 2.7.12 engine. Built on demand by
+    tests/support/ironpython.py into a cache folder outside the repo, with
+    -p:PyRevitEngineDir=<pyRevit>\bin\netcore\engines\IPY2712PR. The engine assemblies are
+    compile-time references only (Private=false): nothing from pyRevit is copied into the
+    build output, and Program.cs resolves them from the pyRevit install at run time.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>FormworkIronPythonHost</AssemblyName>
+    <RootNamespace>FormworkIronPythonHost</RootNamespace>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <UseAppHost>false</UseAppHost>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <Target Name="RequirePyRevitEngineDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(PyRevitEngineDir)' == ''" Text="Pass -p:PyRevitEngineDir=&lt;pyRevit&gt;\bin\netcore\engines\IPY2712PR" />
+  </Target>
+
+  <!--
+    Revit 2025+ is a WPF application, so its process has Microsoft.WindowsDesktop.App's
+    assemblies available by name (System.Security.Cryptography.ProtectedData among them).
+    Referencing the framework puts the same set within reach of clr.AddReference here; the
+    host still loads nothing on a script's behalf.
+  -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="pyRevitLabs.IronPython">
+      <HintPath>$(PyRevitEngineDir)\pyRevitLabs.IronPython.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="pyRevitLabs.Microsoft.Scripting">
+      <HintPath>$(PyRevitEngineDir)\pyRevitLabs.Microsoft.Scripting.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
