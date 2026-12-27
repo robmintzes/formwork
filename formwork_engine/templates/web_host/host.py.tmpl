@@ -13,14 +13,17 @@ Generated, managed file: regenerate, do not edit. A tool subclasses
   - a locked-down page: navigation outside those two hosts, new windows,
     downloads and permission prompts are all refused;
   - bridge wiring from ``WebMessageReceived`` to ``Bridge.dispatch_json``;
+  - an opening note under the browser view, so a slow start never looks frozen;
   - an initialization watchdog with a plain-language timeout message;
   - a modeless window pumped by a ``DispatcherFrame``.
 
 Where WebView2 comes from. Revit 2024 and later ship the WebView2 Core and Wpf
-assemblies beside ``Revit.exe`` and load them in-process, so this host uses those
-and ships no WebView2 binaries of its own. The folder is derived from the running
-process at run time. ``webview2_support`` explains the one residual case (a Revit
-release that ships none) and the environment variable that handles it.
+assemblies beside ``Revit.exe``, and pyRevit 7 loads its own pair when Revit starts.
+This host uses a pair already loaded in Revit's own load context, and otherwise loads
+the one in the running Revit folder. It creates the control in code, because XAML would
+resolve the assembly by name and could take a copy that belongs to someone else. It
+ships no WebView2 binaries. ``webview2_support`` explains the choice, the one residual
+case (a Revit release that ships none) and the environment variable that handles it.
 
 Why the host creates the WebView2 environment itself. Revit 2024 bundles WebView2
 SDK 1.0.1343.22, whose Wpf assembly calls a ``CoreWebView2EnvironmentOptions``
@@ -29,7 +32,13 @@ constructor that its own Core lacks. That call sits in
 only when ``CreationProperties`` is set and no environment is passed to
 ``EnsureCoreWebView2Async``. This host never sets ``CreationProperties``: it calls
 ``CoreWebView2Environment.CreateAsync`` (a Core method that is present in every
-shipped version), then passes the environment to ``EnsureCoreWebView2Async``.
+shipped version), then passes the environment to ``EnsureCoreWebView2Async``. The
+types come from the control itself, so they always belong to the Core it binds.
+
+Closing. Escape and the close box close the window. A tool whose page holds work the
+user could lose sets ``guard_close = True``: Escape then reaches the page as a
+cancelable ``{{ ns }}:escape`` event, and an unclaimed Escape or the close box as
+``{{ ns }}:close-request``; the page decides, and calls ``close_window`` to finish.
 
 Threading. ``WebMessageReceived`` fires on the window's dispatcher thread, which
 for pyRevit-hosted windows is Revit's main thread, one event at a time. Exposed
@@ -42,7 +51,7 @@ Message protocol. Responses carry ``id``:
 Events carry ``event`` and no ``id``: {"event": "progress", "data": {...}}.
 The page uses ``window.{{ ns }}.call(name, args)``, ``.on(name, fn)`` and ``.off``.
 
-Nothing here has been run inside Revit; see the foundation specification.
+What has been run inside Revit is listed in the foundation's verification matrix.
 """
 from __future__ import absolute_import, print_function
 
@@ -58,6 +67,7 @@ clr.AddReference("System.Xaml")
 import System
 from System import TimeSpan, Uri
 from System.Diagnostics import Process
+from System.Windows import Visibility
 from System.Windows.Input import Key
 from System.Windows.Threading import Dispatcher, DispatcherFrame, DispatcherTimer
 from pyrevit import forms
@@ -78,27 +88,74 @@ INIT_TIMEOUT_SECONDS = 20
 ENV_POLL_MILLISECONDS = 50
 
 # WebView2 needs a writable user data folder; the default (beside the host
-# executable) is read-only under Revit's install folder. A sub-folder per Core
-# version keeps Revit releases that run side by side from sharing one data
-# folder with different environment options, which WebView2 rejects.
+# executable) is read-only under Revit's install folder. One sub-folder per Revit
+# year and Core version: see ``webview2_support.profile_leaf``.
 USER_DATA_ROOT = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
     "{{ ns }}", "WebView2",
 )
 
 
+# What a guarded window (``guard_close``) sends the page on Escape: a cancelable
+# escape event first, so an open menu or a half-drawn shape can take it, then a
+# close request only when nothing did.
+CLOSE_REQUEST_SCRIPT = "window.dispatchEvent(new CustomEvent('{{ ns }}:close-request'));"
+ESCAPE_SCRIPT = (
+    "(function(){var e=new CustomEvent('{{ ns }}:escape',{cancelable:true});"
+    "window.dispatchEvent(e);if(!e.defaultPrevented){" + CLOSE_REQUEST_SCRIPT + "}})();")
+
+
 class WebView2HostError(Exception):
     """The WebView2 assemblies could not be loaded; the message says what to do."""
 
 
-def _loaded_assembly(simple_name):
+def _default_load_context():
+    """(AssemblyLoadContext type, default context) on .NET 8 and later, else None."""
+    try:
+        clr.AddReference("System.Runtime.Loader")
+    except Exception:
+        pass
+    try:
+        from System.Runtime.Loader import AssemblyLoadContext
+    except ImportError:
+        return None  # .NET Framework: one space for every assembly
+    return AssemblyLoadContext, AssemblyLoadContext.Default
+
+
+def _loaded_assemblies(simple_name):
+    """Assemblies with this name in Revit's own load context, in load order.
+
+    Copies in other contexts are left out: pyRevit 7.1 keeps its WebView2 in one.
+    """
+    contexts = _default_load_context()
+    found = []
     for assembly in System.AppDomain.CurrentDomain.GetAssemblies():
         try:
-            if assembly.GetName().Name == simple_name:
-                return assembly
+            if assembly.GetName().Name != simple_name:
+                continue
+            if contexts is not None and contexts[0].GetLoadContext(assembly) != contexts[1]:
+                continue
+            found.append(assembly)
         except Exception:
             pass
-    return None
+    return found
+
+
+def _version_of(assembly):
+    return str(assembly.GetName().Version)
+
+
+def _object_array(values):
+    return System.Array[System.Object](values)
+
+
+def _revit_version():
+    """Revit's year as text ("2026"), or None outside a Revit session."""
+    try:
+        from pyrevit import HOST_APP
+        return str(HOST_APP.version)
+    except Exception:
+        return None
 
 
 def _process_path():
@@ -116,72 +173,52 @@ def _assembly_location(assembly):
         return "(no location)"
 
 
-def ensure_webview2_assemblies(tool_title="This tool"):
-    """Make the Core and Wpf assemblies available; return the Core version string.
+def find_control_assembly(tool_title="This tool"):
+    """The WebView2 Wpf assembly to create the control from, loaded and ready.
 
-    Prefers assemblies Revit already loaded, otherwise loads them from the
-    running Revit folder (then from the override folder). Raises
-    ``WebView2HostError`` with an actionable message when they cannot be found
-    or loaded.
+    Raises ``WebView2HostError`` with an actionable message when there is none.
     """
+    controls = _loaded_assemblies(support.WPF_ASSEMBLY)
+    if controls:
+        cores = [_version_of(item) for item in _loaded_assemblies(support.CORE_ASSEMBLY)]
+        return controls[support.pick_control(
+            [support.core_reference_of(item) for item in controls], cores)]
+
     directories = support.search_directories(_process_path(), os.environ)
-    missing = []
-    for simple_name in support.WEBVIEW2_ASSEMBLIES:
-        loaded = _loaded_assembly(simple_name)
-        if loaded is not None:
-            # Revit loaded it, but IronPython imports namespaces only from
-            # assemblies referenced through clr. Without this, importing
-            # Microsoft.Web.WebView2.Core fails with "No module named Web".
-            try:
-                clr.AddReference(loaded)
-            except Exception as exc:
-                raise WebView2HostError(
-                    "{0} could not reference {1} from {2}: {3}".format(
-                        tool_title, simple_name, _assembly_location(loaded), exc))
-            continue
-        path = support.find_assembly(simple_name, directories)
-        if path is None:
-            missing.append(simple_name + ".dll")
-            continue
-        try:
-            clr.AddReferenceToFileAndPath(path)
-        except Exception as exc:
-            raise WebView2HostError(
-                "{0} could not load {1}: {2}".format(tool_title, path, exc))
-        if _loaded_assembly(simple_name) is None:
-            raise WebView2HostError(
-                "{0} loaded {1} but the assembly {2} is still unavailable.".format(
-                    tool_title, path, simple_name))
-    if missing:
+    folder, missing = support.find_pair(directories)
+    if folder is None:
         log("WebView2 assemblies missing: {0}; searched {1}", missing, directories)
         raise WebView2HostError(support.missing_message(tool_title, missing, directories))
-    return _log_runtime_state(directories)
-
-
-def _log_runtime_state(directories):
-    """Log what actually loaded; return the Core version string."""
-    core_version = "unknown"
-    versions = {}
+    # LoadFrom, not clr.AddReferenceToFileAndPath: that one ends in Assembly.LoadFile,
+    # which on .NET 8 and later puts the copy in a load context of its own.
     for simple_name in support.WEBVIEW2_ASSEMBLIES:
-        assembly = _loaded_assembly(simple_name)
-        if assembly is None:
-            continue
-        version = str(assembly.GetName().Version)
-        versions[simple_name] = version
-        log("WV2 assembly: {0} v{1} <- {2}", simple_name, version, _assembly_location(assembly))
-    core_version = versions.get(support.CORE_ASSEMBLY, core_version)
-    if len(set(versions.values())) > 1:
-        log("WV2 WARNING: Core and Wpf versions differ: {0}. A mixed pair can fail "
-            "with MissingMethodException.", versions)
-    core = _loaded_assembly(support.CORE_ASSEMBLY)
-    if core is not None:
-        core_dir = os.path.dirname(_assembly_location(core))
-        loader = support.find_native_loader(core_dir)
-        log("WV2 native loader for the Core folder: {0}", loader or "not found beside the Core")
+        if _loaded_assemblies(simple_name):
+            continue  # a Core that is already here cannot be loaded twice
+        path = os.path.join(folder, simple_name + ".dll")
+        try:
+            System.Reflection.Assembly.LoadFrom(path)
+        except Exception as exc:
+            raise WebView2HostError("{0} could not load {1}: {2}".format(tool_title, path, exc))
+    controls = _loaded_assemblies(support.WPF_ASSEMBLY)
+    if not controls:
+        raise WebView2HostError("{0} loaded the WebView2 control from {1} but it is still "
+                                "unavailable.".format(tool_title, folder))
+    return controls[0]
+
+
+def _log_pair(wpf, core):
+    """Log the pair the live control uses, and anything about it that looks wrong."""
+    for assembly in (wpf, core):
+        log("WV2 assembly: {0} v{1} <- {2}",
+            assembly.GetName().Name, _version_of(assembly), _assembly_location(assembly))
+    warning = support.mixed_pair_warning(support.core_reference_of(wpf), _version_of(core))
+    if warning:
+        log(warning)
+    loader = support.find_native_loader(os.path.dirname(_assembly_location(core)))
+    log("WV2 native loader for the Core folder: {0}", loader or "not found beside the Core")
     log("WV2 process: {0}", _process_path())
     log("WV2 WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = {0}",
         os.environ.get("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "(unset)"))
-    return core_version
 
 
 def _enum_value(enum_type, name):
@@ -199,6 +236,7 @@ class WebToolWindow(forms.WPFWindow):
     html_file = None    # required: absolute path to the tool's .html
     title = "Web tool"
     allow_devtools = False  # a developer may set True in a subclass
+    guard_close = False     # True: the page is asked before Escape or the close box closes
 
     def __init__(self):
         show_output()
@@ -208,12 +246,17 @@ class WebToolWindow(forms.WPFWindow):
             raise ValueError("html_file must name an existing file: {0!r}".format(self.html_file))
         log("HTML file: {0}", self.html_file)
 
-        self._core_version = ensure_webview2_assemblies(self.title)
+        control_assembly = find_control_assembly(self.title)
 
         # Own Escape: pyRevit's default handler is registered during WPFWindow
         # initialization and would close the window before ours could run.
         forms.WPFWindow.__init__(self, SHELL_XAML, handle_esc=False)
         self.Title = self.title
+        self._add_control(control_assembly)
+        try:
+            self.OpeningTitle.Text = u"Opening {0}".format(self.title)
+        except Exception as exc:
+            log("WARN: could not name the opening note: {0}", exc)
 
         self._bridge = Bridge(self, on_error=self._log_bridge_error)
         log("Bridge: exposed methods = {0}", sorted(self._bridge.methods.keys()))
@@ -226,16 +269,31 @@ class WebToolWindow(forms.WPFWindow):
         self._env_task = None
         self._env_poll = None
         self._process_recovery_attempted = False
+        self._page_ready = False    # the page has loaded and can answer a close request
+        self._allow_close = False   # the page (or the host) has decided to close
         self._core_handlers = []
 
         self.PreviewKeyDown += self._on_preview_key_down
+        self.Closing += self._on_window_closing
         self.Loaded += self._on_window_loaded
         self.Closed += self._on_window_closed
 
     # ------------------------------------------------------------ Init
 
+    def _add_control(self, control_assembly):
+        """Create the WebView2 control over the opening note and note its Core version."""
+        try:
+            control_type = control_assembly.GetType(support.CONTROL_TYPE, True)
+            self.WebView = System.Activator.CreateInstance(control_type)
+            self.Surface.Children.Add(self.WebView)
+            core = support.environment_type_of(self.WebView).Assembly
+        except Exception as exc:
+            raise WebView2HostError("{0} could not create its browser view: {1}".format(self.title, exc))
+        self._core_version = _version_of(core)
+        _log_pair(control_assembly, core)
+
     def _user_data_folder(self):
-        folder = os.path.join(USER_DATA_ROOT, self._core_version)
+        folder = os.path.join(USER_DATA_ROOT, support.profile_leaf(_revit_version(), self._core_version))
         if not os.path.isdir(folder):
             try:
                 os.makedirs(folder)
@@ -252,6 +310,7 @@ class WebToolWindow(forms.WPFWindow):
         try:
             self.WebView.CoreWebView2InitializationCompleted += self._on_init
             self.WebView.WebMessageReceived += self._on_message
+            self.WebView.NavigationCompleted += self._on_first_navigation
         except Exception as exc:
             self._fail("Could not attach WebView2 handlers: {0}".format(exc))
             return
@@ -267,16 +326,20 @@ class WebToolWindow(forms.WPFWindow):
 
         folder = self._user_data_folder()
         log("WebView2 user data folder: {0}", folder)
+        log("WebView2 browser arguments: {0}", support.BROWSER_ARGUMENTS)
         try:
-            from Microsoft.Web.WebView2.Core import CoreWebView2Environment
-        except ImportError as exc:
-            # Not a runtime problem: the assemblies loaded but Python cannot see them.
-            self._fail("WebView2 is loaded but Python cannot import it: {0}. This is a "
+            self._env_task = support.create_environment(
+                self.WebView, folder, support.BROWSER_ARGUMENTS, _object_array)
+        except TypeError as exc:
+            # Not a runtime problem: the control and its Core do not fit together.
+            self._fail("WebView2 is loaded but its parts do not match: {0}. This is a "
                        "host defect, not a missing runtime; the log lists the loaded "
                        "assemblies.".format(exc))
             return
+        except Exception as exc:
+            self._fail("WebView2 initialization failed: {0}\n\n{1}".format(exc, support.runtime_hint()))
+            return
         try:
-            self._env_task = CoreWebView2Environment.CreateAsync(None, folder, None)
             # Poll on the UI thread rather than task.ContinueWith: IronPython cannot
             # choose between ContinueWith(Action<Task<T>>) and the contravariant
             # ContinueWith(Action<Task>) (live Revit 2026, 2026-10-01). The init
@@ -320,13 +383,9 @@ class WebToolWindow(forms.WPFWindow):
             self._fail("WebView2 could not create its browser environment: {0}\n\n{1}".format(
                 detail, support.runtime_hint()))
             return
-        environment = task.Result
         log("WebView2 environment created; initializing the control")
         try:
-            try:
-                self.WebView.EnsureCoreWebView2Async(environment, None)
-            except TypeError:
-                self.WebView.EnsureCoreWebView2Async(environment)
+            self.WebView.EnsureCoreWebView2Async(task.Result)
             log("EnsureCoreWebView2Async returned (task pending)")
         except Exception as exc:
             self._fail("WebView2 initialization failed: {0}\n\n{1}".format(exc, support.runtime_hint()))
@@ -340,6 +399,7 @@ class WebToolWindow(forms.WPFWindow):
             forms.alert(message, title=self.title)
         except Exception:
             pass
+        self._allow_close = True
         try:
             self.Close()
         except Exception:
@@ -387,6 +447,17 @@ class WebToolWindow(forms.WPFWindow):
         for message in self._pre_init_queue:
             core.PostWebMessageAsJson(message)
         self._pre_init_queue = []
+
+    def _on_first_navigation(self, sender, args):
+        """The page has painted over the opening note; take the note out of the way."""
+        try:
+            self.WebView.NavigationCompleted -= self._on_first_navigation
+            self.OpeningNote.Visibility = Visibility.Collapsed
+            self._page_ready = bool(args.IsSuccess)
+            if not self._page_ready:
+                log("ERROR: the page did not load: {0}", getattr(args, "WebErrorStatus", "unknown"))
+        except Exception as exc:
+            log("WARN: first navigation handling failed: {0}", exc)
 
     def _subscribe(self, core, event_name, handler):
         """Attach a CoreWebView2 event handler and remember it for cleanup.
@@ -473,14 +544,38 @@ class WebToolWindow(forms.WPFWindow):
         log("Window Closed event fired")
         self._cleanup()
 
+    def _ask_page(self, script):
+        """Run a close or Escape script in the page; False when no page can answer."""
+        if not (self.guard_close and self._page_ready):
+            return False
+        try:
+            core = self.WebView.CoreWebView2
+            if core is None:
+                return False
+            core.ExecuteScriptAsync(script)
+            return True
+        except Exception as exc:
+            log("WARN: could not reach the page: {0}", exc)
+            return False
+
+    def _on_window_closing(self, sender, args):
+        """Let a guarded page decide. A page that cannot answer never traps the user."""
+        if self._allow_close or self._disposed:
+            return
+        if self._ask_page(CLOSE_REQUEST_SCRIPT):
+            args.Cancel = True
+            log("Window close intercepted; the page was asked")
+
     def _on_preview_key_down(self, sender, args):
-        """Escape closes the tool. WebView2 surfaces Escape to the host as a routed
-        key event even when the page handled it, and an unhandled Escape then
-        reaches Revit, where it is universal cancel."""
+        """Escape closes the tool, or goes to a guarded page first. WebView2 surfaces
+        Escape to the host as a routed key event even when the page handled it, and an
+        unhandled Escape then reaches Revit, where it is universal cancel."""
         try:
             if args.Key == Key.Escape:
                 args.Handled = True
-                self.Close()
+                if not self._ask_page(ESCAPE_SCRIPT):
+                    self._allow_close = True
+                    self.Close()
         except Exception as exc:
             log("WARN: Escape handling failed: {0}", exc)
 
@@ -510,10 +605,12 @@ class WebToolWindow(forms.WPFWindow):
 
     def _detach_window_handlers(self):
         self.PreviewKeyDown -= self._on_preview_key_down
+        self.Closing -= self._on_window_closing
 
     def _detach_control_handlers(self):
         self.WebView.CoreWebView2InitializationCompleted -= self._on_init
         self.WebView.WebMessageReceived -= self._on_message
+        self.WebView.NavigationCompleted -= self._on_first_navigation
 
     def _detach_core_handlers(self):
         core = self.WebView.CoreWebView2
@@ -542,6 +639,7 @@ class WebToolWindow(forms.WPFWindow):
             return
         if self._process_recovery_attempted:
             log("WebView2 renderer recovery already attempted; reload suppressed")
+            self._page_ready = False  # nothing left to ask before closing
             try:
                 forms.alert(
                     "{0}'s browser view failed twice. Close and reopen the tool; "
@@ -607,6 +705,7 @@ class WebToolWindow(forms.WPFWindow):
     def close_window(self):
         """Called by ``window.{{ ns }}.close()``: the tool is finished."""
         log("close_window: tool finishing")
+        self._allow_close = True
         self.Close()
         return {"closed": True}
 

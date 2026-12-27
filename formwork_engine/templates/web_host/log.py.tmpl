@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 r"""Diagnostic logging for the web host (generated, managed file).
 
-Prints tagged lines to the pyRevit output panel and appends them to a log file
-under the user's local application data folder:
+Appends tagged lines to a log file under the user's local application data folder:
 
     %LOCALAPPDATA%\{{ ns }}\logs\web.log
+    [2026-08-27 14:23:08 pid:12345] [{{ ns }}_web] message text here
 
-    pyRevit output: [{{ ns }}_web 14:23:08] message text here
-    log file:       [2026-08-27 14:23:08 pid:12345] [{{ ns }}_web] message text here
+The pyRevit output panel stays closed: the tool's own window says what it is doing,
+and failures raise alerts. Ctrl+click the button (pyRevit debug mode) or set
+``{{ console_env }}=1`` to print the same lines there; ``=0`` keeps them out.
 
 The log file is truncated when it passes 5 MB (one generation only; this module
 never deletes files).
@@ -28,6 +29,19 @@ LOG_DIR = os.path.join(
 LOG_FILE = os.path.join(LOG_DIR, "web.log")
 MAX_LOG_SIZE = 5 * 1024 * 1024
 MAX_LINE = 800
+CONSOLE_ENV = "{{ console_env }}"
+
+
+def console_enabled():
+    """True when diagnostics should also go to the pyRevit output panel."""
+    forced = os.environ.get(CONSOLE_ENV, "").strip()
+    if forced in ("0", "1"):
+        return forced == "1"
+    try:
+        from pyrevit import EXEC_PARAMS
+        return bool(EXEC_PARAMS.debug_mode)
+    except Exception:
+        return False
 
 
 def _text(value):
@@ -62,7 +76,7 @@ def _append_persistent_log(formatted_line):
 
 
 def log(msg, *args):
-    """Print a tagged diagnostic line and append it to the log file."""
+    """Append a diagnostic line to the log file; print it when the console is on."""
     try:
         line = msg.format(*args) if args else msg
     except Exception:
@@ -70,15 +84,18 @@ def log(msg, *args):
     # A 100 KB JSON blob in a message must not flood the output panel.
     if len(line) > MAX_LINE:
         line = line[:MAX_LINE - 20] + "... [truncated]"
-    try:
-        print("{0} {1}] {2}".format(PREFIX, time.strftime("%H:%M:%S"), line))
-    except Exception:
-        pass
+    if console_enabled():
+        try:
+            print("{0} {1}] {2}".format(PREFIX, time.strftime("%H:%M:%S"), line))
+        except Exception:
+            pass
     _append_persistent_log(line)
 
 
 def show_output():
-    """Show the pyRevit output panel so the user sees logs immediately."""
+    """Show the pyRevit output panel, but only when the console is on."""
+    if not console_enabled():
+        return
     try:
         from pyrevit import script
         script.get_output().show()

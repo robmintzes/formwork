@@ -3,11 +3,20 @@
      window keeps standard operating-system chrome; the page carries the branding. -->
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="{{ title }}"
         Width="1180" Height="720"
         MinWidth="640" MinHeight="480"
         WindowStartupLocation="CenterScreen"
         Background="{{ background }}">
-  <wv2:WebView2 x:Name="WebView"/>
+  <!-- The host adds the WebView2 control to this grid, above the note: the note shows from
+       the moment the window appears until the page paints over it, so a slow start never
+       looks frozen. -->
+  <Grid x:Name="Surface">
+    <StackPanel x:Name="OpeningNote" HorizontalAlignment="Center" VerticalAlignment="Center">
+      <TextBlock x:Name="OpeningTitle" Text="Opening" FontFamily="Segoe UI" FontSize="16"
+                 Foreground="{{ text_primary }}" HorizontalAlignment="Center"/>
+      <TextBlock Text="Getting the window ready." FontFamily="Segoe UI" FontSize="12"
+                 Foreground="{{ text_secondary }}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+    </StackPanel>
+  </Grid>
 </Window>

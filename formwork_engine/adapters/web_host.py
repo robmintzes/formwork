@@ -6,8 +6,9 @@ that hosts a tool's HTML in a WebView2 control, the generated assets that HTML l
 read-only ``Web Tool Demo`` pushbutton: a report console that lists view counts by view type.
 
 The WebView2 assemblies are not shipped. Every Revit from 2024 carries
-``Microsoft.Web.WebView2.Core`` and ``.Wpf`` beside ``Revit.exe``; the generated host finds
-them at run time in the running Revit folder and creates the WebView2 environment itself,
+``Microsoft.Web.WebView2.Core`` and ``.Wpf`` beside ``Revit.exe``, and pyRevit 7 loads its own
+pair; the generated host uses a pair already in Revit's own load context, else the one in the
+running Revit folder. It creates the WebView2 environment itself,
 which avoids a defect in the Wpf assembly that Revit 2024 bundles. See FOUNDATION_SPEC 8.5.
 
 Ported from Rob Mintzes's Rockwell Group pyRevit web library under the scoped permission
@@ -74,6 +75,11 @@ def override_env_name(namespace: str) -> str:
     return "{}_WEBVIEW2_DIR".format(namespace.upper())
 
 
+def console_env_name(namespace: str) -> str:
+    """Environment variable that prints the host's log to the pyRevit output panel."""
+    return "{}_WEB_CONSOLE".format(namespace.upper())
+
+
 def _font_url(font: FontSpec, font_file: FontFile) -> str:
     """Stylesheet-relative URL: tool.css and fonts/ both sit in the assets folder."""
     return "fonts/{}/{}".format(kebab(font.family), font_file.path.rsplit("/", 1)[-1])
@@ -118,7 +124,7 @@ def _package_module(profile: Profile, name: str) -> str:
     if name in ("session.py", "compat.py"):
         return render_file("web_host/" + name + ".tmpl", {})
     if name == "log.py":
-        return render_file("web_host/log.py.tmpl", {"ns": values["ns"]})
+        return render_file("web_host/log.py.tmpl", {"ns": values["ns"], "console_env": console_env_name(values["ns"])})
     if name == "webview2_support.py":
         return render_file(
             "web_host/webview2_support.py.tmpl",
@@ -143,6 +149,8 @@ def _shell_xaml(profile: Profile) -> str:
             "foundation_version": __version__,
             "title": xml(profile.config.identity.short_name),
             "background": background.argb_hex,
+            "text_primary": profile.tokens.color("color.text.primary").argb_hex,
+            "text_secondary": profile.tokens.color("color.text.secondary").argb_hex,
         },
     )
 
