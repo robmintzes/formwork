@@ -1,0 +1,109 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Read and write Pattern Studio exchange files without Revit.
+
+The editor owns the drawing format; the host checks the envelope, gets a
+path through the caller's save dialog, and writes ASCII JSON. A caller can
+also read the document without opening the editor.
+"""
+import io
+import json
+import os
+import re
+
+__author__ = {{ author_literal }}
+
+EXTENSION = "fwpattern"
+FORMAT_ID = "formwork-pattern-studio"
+LEGACY_FORMAT = ("rgpattern", "rgdt-pattern-studio")
+FORMAT_VERSION = 1
+CANCELED_MESSAGE = "Nothing was saved."
+
+NOT_A_FILE = "The page sent something that isn't a Pattern Studio file, so nothing was saved."
+NO_DRAWING = "There's no drawing to save."
+
+
+def check_document(document):
+    """The sentences that stop a save, or an empty list for a valid document."""
+    if not isinstance(document, dict):
+        return [NOT_A_FILE]
+    version = document.get("version")
+    if (document.get("format") not in (FORMAT_ID, LEGACY_FORMAT[1]) or isinstance(version, bool)
+            or version != FORMAT_VERSION):
+        return [NOT_A_FILE]
+    drawing = document.get("drawing")
+    shapes = drawing.get("shapes") if isinstance(drawing, dict) else None
+    if not isinstance(shapes, list) or not shapes:
+        return [NO_DRAWING]
+    return []
+
+
+def load_document(path):
+    """Read a current or legacy document, preserving its format id."""
+    extension = os.path.splitext(path)[1].lower().lstrip(".")
+    if extension not in (EXTENSION, LEGACY_FORMAT[0]):
+        raise ValueError("Choose a Pattern Studio file.")
+    with io.open(path, "r", encoding="utf-8-sig") as handle:
+        document = json.load(handle)
+    errors = check_document(document)
+    if errors:
+        raise ValueError("The file does not contain a supported Pattern Studio drawing.")
+    return document
+
+
+_NON_ASCII = re.compile("[^\\x00-\\x7f]")
+
+
+def _escape(match):
+    code = ord(match.group(0))
+    if code > 0xFFFF:
+        # CPython hands over a whole astral character; JSON spells it as a
+        # surrogate pair. (IronPython's strings are UTF-16, so it already
+        # matches each half on its own and never gets here.)
+        code -= 0x10000
+        return "\\u%04x\\u%04x" % (0xD800 + (code >> 10), 0xDC00 + (code & 0x3FF))
+    return "\\u%04x" % code
+
+
+def dumps_document(document):
+    """The file's text: compact JSON with every non-ASCII character escaped.
+
+    json.dumps(ensure_ascii=True) is not used: on pyRevit's IronPython 2.7.12
+    it throws on any non-ASCII text (its encoder decodes the already-unicode
+    string as UTF-8), so a pattern named Cafe with an accent could never be
+    saved. The escaping is done here instead, the same way JSON does it.
+    """
+    return _NON_ASCII.sub(_escape, json.dumps(document, ensure_ascii=False, separators=(",", ":")))
+
+
+def save_document(document, choose_path, default_name):
+    """Check the document, ask choose_path(default_name) for a path, and write the file.
+
+    Returns {"path": path}, or {"path": None, "message": CANCELED_MESSAGE}
+    when the dialog was canceled. Raises ValueError with the check's
+    sentences before the dialog opens; a write failure raises as it is, so
+    the page can say why.
+    """
+    errors = check_document(document)
+    if errors:
+        raise ValueError(" ".join(errors))
+    # The default name carries the extension: WinForms reads ".5" in
+    # "Herringbone 2.5" as one, adds none, and would ask about overwriting
+    # the wrong file.
+    path = choose_path(default_name + "." + EXTENSION)
+    if not path:
+        return {"path": None, "message": CANCELED_MESSAGE}
+    if not path.lower().endswith("." + EXTENSION):
+        # Typed without the extension: the dialog's overwrite question was
+        # about another name, so an existing file here is never replaced.
+        if path.lower().endswith("." + LEGACY_FORMAT[0]):
+            path = os.path.splitext(path)[0]
+        path = path + "." + EXTENSION
+        if os.path.exists(path):
+            return {"path": None, "message": (
+                "Nothing was saved: {} already exists. Save again and choose it in the dialog to "
+                "replace it.").format(os.path.basename(path))}
+    text = dumps_document(dict(document, format=FORMAT_ID))
+    with io.open(path, "w", encoding="ascii", newline="\n") as handle:
+        handle.write(text)
+    return {"path": path}
