@@ -312,7 +312,7 @@
           <g id="ps-trace-layer"></g>
         </svg>
         <div class="pr-toast" id="live-message" role="status" aria-live="polite" data-tone="info"></div>
-        <div class="pr-status" id="pr-status" role="status" aria-live="polite"></div>
+        <div class="pr-status" id="pr-status"></div>
         <div class="pr-cursor-prompt" id="cursor-prompt" aria-hidden="true" hidden></div>
       </div>
 
@@ -365,14 +365,17 @@
     <div class="ws-resizer" id="guide-resizer" role="separator" tabindex="0" aria-label="Resize the diagnostics"
          aria-orientation="vertical" title="Drag to resize; arrow keys adjust; double-click resets"></div>
     <aside class="pr-guide" aria-label="Diagnostics">
+      <button class="pr-checks-toggle" id="checks-toggle" type="button" aria-expanded="false" data-state="idle">
+        <span>Checks</span><span class="pr-checks-toggle__state" id="checks-toggle-state">Nothing drawn yet</span>
+      </button>
       <section data-panel="seam">
-        <div class="pr-status-block" id="seam-status" data-state="blocked">
+        <div class="pr-status-block" id="seam-status" data-state="idle">
           <div class="pr-status__label">Repeat check</div>
           <div class="pr-status__title" id="seam-title">Nothing drawn yet</div>
           <div class="pr-status__copy" id="seam-copy">Choose a way to start, or draw inside the blue repeat cell.</div>
         </div>
         <div class="ws-eyebrow">Checks</div>
-        <ul class="pr-issues" id="issue-list"></ul>
+        <ul class="pr-issues" id="issue-list" tabindex="-1"></ul>
       </section>
       <section data-panel="scale">
         <div class="ws-eyebrow" id="scale-panel-title">At scale</div>
@@ -381,9 +384,9 @@
     </aside>
   </main>
 
-  <div class="pr-start" id="start-state" hidden data-mode="blocks" data-over-drawing="false">
+  <div class="pr-start" id="start-state" hidden data-mode="blocks" data-over-drawing="false" role="dialog" aria-labelledby="start-title">
     <div class="pr-import" id="import-review">
-      <div class="ws-eyebrow">From your Revit selection</div>
+      <h2 class="pr-modal-title" id="import-title">From your Revit selection</h2>
       <section class="pr-import__card" id="import-card" aria-label="Review the Revit selection"></section>
       <div class="pr-import__others" id="import-others">
         <div class="ws-eyebrow">Or start another way</div>
@@ -481,6 +484,7 @@
       </div>
     </div>
     <div class="pr-start__grid">
+      <h2 class="pr-modal-title pr-start__title" id="start-title">Start a pattern</h2>
       <button class="pr-start__block" type="button" data-path="material">
         <svg class="pr-start__icon" viewBox="0 0 24 24" aria-hidden="true">
           <rect x="3.5" y="4" width="17" height="16" rx="1.5"></rect>
@@ -528,7 +532,7 @@
   <div class="pr-overlay" id="shortcuts-overlay" hidden role="dialog" aria-modal="true"
        aria-label="Keyboard shortcuts">
     <div class="pr-overlay-box">
-      <div class="ws-eyebrow">Keyboard shortcuts</div>
+      <h2 class="pr-modal-title">Keyboard shortcuts</h2>
       <div class="pr-keygroups" id="shortcut-groups"></div>
       <div class="ws-action-row">
         <button class="btn btn--secondary ws-btn" type="button" id="shortcuts-close">Close</button>
@@ -606,7 +610,7 @@
         <h2 class="pr-modal-title" id="warning-modal-title">Before Revit creates the pattern</h2>
         <p class="ws-caption pr-warning-lead" id="warning-modal-lead">Nothing has changed in Revit yet. Go ahead anyway, or cancel and fix the drawing first.</p>
       </div>
-      <ul class="pr-warning-list" id="warning-list"></ul>
+      <ul class="pr-warning-list" id="warning-list" aria-label="Things to check"></ul>
       <div class="pr-modal-actions">
         <button class="btn btn--secondary ws-btn" id="warning-cancel" type="button">Cancel</button>
         <button class="btn btn--primary ws-btn--primary" id="warning-confirm" type="button">Create anyway</button>

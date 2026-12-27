@@ -204,11 +204,14 @@ function renderDiagnostics() {
   var title = $("seam-title");
   var text = $("seam-copy");
   var list = $("issue-list");
+  // A rebuild must not drop keyboard focus onto the page body.
+  var active = document.activeElement;
+  var held = active && list.contains(active) ? active.textContent : null;
   clear(list);
 
   var limited = analysis.issues.some(function (issue) { return issue.kind === "limit"; });
   if (!S.shapes.length) {
-    status.dataset.state = "blocked";
+    status.dataset.state = "idle";
     title.textContent = "Nothing drawn yet";
     text.textContent = "Choose a way to start, or draw inside the blue repeat cell.";
   } else if (limited) {
@@ -268,15 +271,16 @@ function renderDiagnostics() {
   } else {
     visible.forEach(function (group) {
       var item = document.createElement("li");
-      item.textContent = group.count > 1
+      var label = group.count > 1
         ? group.text + "  (" + group.count + ")"
         : group.text;
       var kind = analysis.issues[group.index].kind;
       if (kind === "scale" || kind === "gap") {
         // Not a place on the canvas: a fix, offered as a button.
+        item.textContent = label;
         var fix = document.createElement("button");
         fix.type = "button";
-        fix.className = "ws-btn pr-issue-fix";
+        fix.className = "btn btn--secondary ws-btn pr-issue-fix";
         fix.textContent = kind === "scale" ? "Use paper size" : "Fit cell to drawing";
         fix.addEventListener("click", function () {
           if (kind === "scale") PR.useImportPaperSize();
@@ -289,7 +293,7 @@ function renderDiagnostics() {
           fixes.className = "pr-issue-fixes";
           var fill = document.createElement("button");
           fill.type = "button";
-          fill.className = "ws-btn pr-issue-fix";
+          fill.className = "btn btn--secondary ws-btn pr-issue-fix";
           fill.id = "issue-fill-cell";
           fill.textContent = "Scale drawing to fill cell";
           fill.setAttribute("data-card-title", "Scale drawing to fill cell");
@@ -306,39 +310,53 @@ function renderDiagnostics() {
         list.appendChild(item);
         return;
       }
+      // Point at the first occurrence of this finding, not at a loop index
+      // that no longer exists now that rows are grouped.
+      var at = group.index;
+      // A finding about a shape is a button that goes to it, beside its fix.
+      var go = null;
+      if (analysis.issues[at].shapeId) {
+        go = document.createElement("button");
+        go.type = "button";
+        go.className = "pr-issue-go";
+        go.textContent = label;
+        item.appendChild(go);
+      } else {
+        item.textContent = label;
+      }
       if ((kind === "trim" || kind === "seam") && !wrapOffered &&
           PR.hasWrappableOverhang && PR.hasWrappableOverhang()) {
         wrapOffered = true;
         var wrapBtn = document.createElement("button");
         wrapBtn.type = "button";
-        wrapBtn.className = "ws-btn pr-issue-fix";
+        wrapBtn.className = "btn btn--secondary ws-btn pr-issue-fix";
         wrapBtn.textContent = "Wrap across cell edges";
-        wrapBtn.addEventListener("click", function (event) {
-          event.stopPropagation();
-          PR.wrapAcrossCellEdges();
-        });
+        wrapBtn.addEventListener("click", function () { PR.wrapAcrossCellEdges(); });
         item.appendChild(wrapBtn);
       }
-      item.setAttribute("data-issue-index", group.index);
-      item.setAttribute("tabindex", "0");
-      item.setAttribute("role", "button");
-      // Point at the first occurrence of this finding, not at a loop index
-      // that no longer exists now that rows are grouped.
-      var at = group.index;
+      item.setAttribute("data-issue-index", at);
       item.addEventListener("mouseenter", function () { setHoveredIssue(at); });
       item.addEventListener("mouseleave", function () { setHoveredIssue(null); });
-      item.addEventListener("focus", function () { setHoveredIssue(at); });
-      item.addEventListener("blur", function () { setHoveredIssue(null); });
-      item.addEventListener("click", function () {
-        var linked = S.analysis.issues[at];
-        if (linked && linked.shapeId) {
-          S.selectedIds = [linked.shapeId];
-          setTool("select");
-          setHoveredIssue(at);
-        }
-      });
+      if (go) {
+        go.addEventListener("focus", function () { setHoveredIssue(at); });
+        go.addEventListener("blur", function () { setHoveredIssue(null); });
+        go.addEventListener("click", function () {
+          var linked = S.analysis.issues[at];
+          if (linked && linked.shapeId) {
+            S.selectedIds = [linked.shapeId];
+            setTool("select");
+            setHoveredIssue(at);
+          }
+        });
+      }
       list.appendChild(item);
     });
+  }
+
+  if (held !== null) {
+    var buttons = Array.prototype.slice.call(list.querySelectorAll("button"));
+    var again = buttons.filter(function (button) { return button.textContent === held; })[0] || buttons[0];
+    (again || list).focus();
   }
 
   if (analysis.patternCell && analysis.patternCell.rows > 1 && S.shapes.length) {
@@ -357,5 +375,8 @@ function renderDiagnostics() {
   PR.setUnavailable(create, !!why);
   create.setAttribute("data-card-unavailable", why || "Not available right now.");
   PR.syncCommandEnablement();
+  // The narrow window's strip says what the panel it folds would.
+  $("checks-toggle-state").textContent = title.textContent;
+  $("checks-toggle").setAttribute("data-state", status.dataset.state);
   if (PR.syncModelScaleOffer) PR.syncModelScaleOffer();
 }

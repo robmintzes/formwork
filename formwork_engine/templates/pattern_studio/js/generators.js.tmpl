@@ -304,7 +304,7 @@ function transformDetailCopy(shape, origin, angle, dx, dy) {
 function applyScatterDetail(params) {
   var source = detailSourceShapes(params.scope || "cell", false);
   if (!source.length) {
-    genRefuse("Draw or select geometry to scatter.");
+    genRefuse("Draw or select shapes to scatter.");
     return false;
   }
   var copies = Math.max(1, Math.min(100, params.count || 6));
@@ -325,7 +325,7 @@ function applyScatterDetail(params) {
   S.shapes = S.shapes.concat(made);
   commitHistory();
   render();
-  $("live-message").textContent = "Added " + made.length + " scattered object(s).";
+  $("live-message").textContent = "Added " + plural(made.length, "scattered shape", "scattered shapes") + ".";
   return true;
 }
 
@@ -420,25 +420,23 @@ function applyStippleGenerator(params) {
     marks++;
   }
 
-  if (replaceExisting) {
-    // Destructive, so it confirms here rather than before the modal opens --
-    // the user has to see the options before being asked to discard work.
-    if (S.shapes.length && !window.confirm(
-        "Replace the current drawing with stipple? This clears " +
-        S.shapes.length + " object(s).")) {
-      return false;
-    }
-    S.shapes = newStipples;
-  } else {
-    S.shapes = S.shapes.concat(newStipples);
+  function place() {
+    S.shapes = replaceExisting ? newStipples : S.shapes.concat(newStipples);
+    S.selectedIds = [];
+    commitHistory();
+    render();
+    $("live-message").textContent = "Added " + marks + " mark" + (marks === 1 ? "" : "s") +
+      (capped ? ", where Revit's limit of " + LINE_CEILING + " lines stopped it." : ".");
+    return true;
   }
 
-  S.selectedIds = [];
-  commitHistory();
-  render();
-  $("live-message").textContent = "Added " + marks + " mark" + (marks === 1 ? "" : "s") +
-    (capped ? ", where Revit's limit of " + LINE_CEILING + " lines stopped it." : ".");
-  return true;
+  // Destructive, so it asks here rather than before the modal opens --
+  // the user has to see the options before being asked to discard work.
+  if (replaceExisting && S.shapes.length) {
+    return PR.ask("Replace the drawing with stipple?", "This clears " + plural(S.shapes.length, "shape", "shapes") + ".",
+      "Replace drawing", "Keep drawing").then(function (yes) { return yes ? place() : false; });
+  }
+  return place();
 }
 
 /* A 90 degree herringbone repeats on a square 2 lcm(L, W) on a side: the
@@ -1060,25 +1058,18 @@ function openGeneratorModal(genType) {
     PR.ensureGenResizer();
     PR.updateGenPreview();
   }
-  // Keyboard users land in the dialog, not on the control behind its
-  // backdrop; what had focus (the card that opened it) is kept for Cancel.
-  var opener = document.activeElement;
-  PR.genOpener = opener && opener !== document.body && !$("gen-modal").contains(opener) ? opener : null;
+  // Keyboard users land in the dialog; focus goes back to what opened it.
   var first = $("modal-gen-form").querySelector("input, select, textarea");
+  PR.openDialog("gen-modal", {focus: first, fallback: $("tool-select"),
+    onEscape: function () { PR.closeGeneratorModal(); }});
   if (first) first.focus();
 }
 
-/* opts.restoreFocus (Cancel, Escape): focus goes back to whatever opened
-   the dialog, when it is still there and shown. */
-PR.closeGeneratorModal = function (opts) {
+PR.closeGeneratorModal = function () {
   $("gen-modal").classList.remove("is-open");
   S.activeGen = null;
   PR.genError("");
-  var opener = PR.genOpener;
-  PR.genOpener = null;
-  if (opts && opts.restoreFocus === true && opener && opener.isConnected && opener.offsetParent !== null) {
-    opener.focus();
-  }
+  PR.closeDialog("gen-modal");
 };
 
 /* The dialog's Target and Working units show its own values, which start
@@ -1370,10 +1361,14 @@ function applyActiveGenerator() {
     }
     applied = applyStippleGenerator(stippleParams);
   }
-  if (applied !== false) {
+  var settle = function (done) {
+    if (done === false) return;
     PR.rememberGeneratorFields();
     PR.closeGeneratorModal();
-  }
+  };
+  // Stipple that replaces the drawing answers once it has been asked.
+  if (applied && applied.then) applied.then(settle);
+  else settle(applied);
 }
 
 /* =========================================================================

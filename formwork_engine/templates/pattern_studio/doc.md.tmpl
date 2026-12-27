@@ -22,7 +22,7 @@ Click the button. If you had lines selected in Revit, they are offered first. Ot
 
 - The **repeat cell** is the outlined box. Everything in it repeats in both directions. Lines may run
   past its edge; only what is inside is used.
-- **Repeat check** says whether lines meet across the cell's edges. Click a problem to go to it.
+- **Repeat check** says whether lines meet across the cell's edges. Choose a problem to go to it.
 - **At scale** shows the pattern as it prints.
 - Every command has a key code, shown on its button. `Ctrl K` finds any command or setting, and `?`
   lists the keys.
@@ -44,9 +44,9 @@ The window then closes, Revit makes the pattern, and a result lists what was mad
   changes. The tool counts the filled region types, materials and view-template filters first.
 - **Opening it again.** The drawing is stored with the pattern, so it opens as you drew it. If someone
   changed the pattern another way, it opens rebuilt from its lines.
-- **Guide view.** A drafting view with the drawing at true size and a 3 x 3 sample. If the project has a drafting
-  view named `CUSTOM PATTERN + GUIDE`, the guide is a copy of it, and its four reference planes and their
-  dimensions are fitted to the cell. Running the tool again redraws its own guide view and leaves lines, planes
+- **Guide view.** A drafting view with the drawing at true size and a 3 × 3 sample. If the project has a drafting
+  view named `CUSTOM PATTERN + GUIDE`, the guide is a copy of it, with its four reference planes and their
+  dimensions moved to the cell. Running the tool again redraws its own guide view and leaves lines, planes
   and notes you added. A dimension or tag attached to its old lines goes with them, and the result says so.
 - **Families.** In the family editor a filled region can only show a drafting pattern.
 - **If Revit refuses the pattern,** nothing is kept, the result says why, and the tool opens again with your

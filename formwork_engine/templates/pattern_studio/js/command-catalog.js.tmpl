@@ -255,6 +255,11 @@ PR.SETTINGS = [
 /* Scroll a setting into view (opening its step if folded), focus it, and
    outline it. A segmented radio outlines its group and focuses its choice. */
 PR.revealSetting = function (setting) {
+  // The start cards cover what is below the header and keep focus out of it.
+  if (setting.where !== "Header" && PR.startShowing() && !PR.pendingSource) {
+    PR.startStateDismissed = true;
+    PR.closeStart();
+  }
   var all = document.querySelectorAll(setting.el);
   var el = null;
   for (var i = 0; i < all.length; i += 1) {

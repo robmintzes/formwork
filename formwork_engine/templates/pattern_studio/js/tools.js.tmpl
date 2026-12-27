@@ -542,7 +542,7 @@ function hideHud() {
    already produces, then hand each one back as its own shape. */
 function explodeSelected() {
   if (!S.selectedIds.length) {
-    $("live-message").textContent = "Select geometry to explode.";
+    $("live-message").textContent = "Select shapes to explode.";
     return 0;
   }
   var targets = S.shapes.filter(function (sh) { return S.selectedIds.indexOf(sh.id) >= 0; });
@@ -569,7 +569,7 @@ function explodeSelected() {
   commitHistory();
   render();
   $("live-message").textContent =
-    "Exploded " + explodable.length + " object(s) into " + fresh.length + " segment(s).";
+    "Exploded " + plural(explodable.length, "shape", "shapes") + " into " + plural(fresh.length, "segment", "segments") + ".";
   return fresh.length;
 }
 PR.explodeSelected = explodeSelected;
