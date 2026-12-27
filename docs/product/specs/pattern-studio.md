@@ -1,6 +1,6 @@
 # Pattern Studio port
 
-Status: built, in review, 2026-12-27. License: GPL-3.0-only, in a folder of its own
+Status: built and reviewed, not yet run in Revit, 2026-12-27. License: GPL-3.0-only, in a folder of its own
 ([ADR 0011](../../decisions/0011-tools-under-gpl.md)).
 
 Pattern Studio draws or imports linework, checks its repeat, and creates a Revit fill pattern. It is

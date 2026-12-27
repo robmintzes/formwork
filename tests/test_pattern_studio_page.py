@@ -600,6 +600,50 @@ assert.equal(p.$("start-state").hidden, true, "the setting is behind the cards, 
 assert.equal(p.dialogs.length, 0);
 ''')
 
+    def test_a_command_found_over_the_cards_closes_them_too(self):
+        self.run_node(HOSTED + r'''
+const p = page(revit({}));
+await p.settle();
+p.run(`var find = function (id) { return PR.searchEntries().filter(function (e) { return e.id === id; })[0]; };`);
+p.run(`find("pattern-types").run()`);
+assert.equal(p.$("start-state").hidden, false, "this one is on the cards");
+assert.equal(p.value(`PR.startMode`), "types");
+p.run(`find("Endpoint snap").run()`);
+assert.equal(p.$("start-state").hidden, true);
+assert.equal(p.dialogs.length, 0);
+''')
+
+    def test_a_revit_selection_in_review_is_answered_before_anything_behind_it(self):
+        self.run_node(HOSTED + r'''
+const p = page(revit({}));
+await p.settle();
+p.run(`PR.pendingSource = {shapes: []}; PR.syncStartState(); var ran = 0;`);
+assert.equal(p.value(`PR.leaveStart()`), false);
+assert.equal(p.$("start-state").hidden, false);
+assert.match(p.$("live-message").textContent, /Revit selection first/);
+''')
+
+    def test_the_first_screen_has_a_way_out(self):
+        self.run_node(HOSTED + r'''
+const p = page(revit({}));
+await p.settle();
+assert.equal(p.$("start-close").textContent, "Close Pattern Studio");
+p.$("start-close").click();
+await p.settle();
+assert.ok(p.posted.some(([name]) => name === "close_window"));
+
+const over = page();                                            // opens on a drawing
+await over.settle();
+over.run(`PR.showStart()`);
+assert.equal(over.$("start-close").textContent, "Back to the drawing");
+over.$("start-close").click();
+assert.equal(over.$("start-state").hidden, true);
+assert.deepEqual(over.window.confirms, []);
+''')
+        css = (TEMPLATE_DIR / "pattern_studio/tool.css.tmpl").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"([^{}]*)\{ display: none; \}", css[css.index(".pr-start__close {"):])[0].strip(),
+                         '.pr-start[data-mode="review"][data-over-drawing="true"] .pr-start__close')
+
 
 class CheckRowTests(PageCase):
     def test_a_problem_is_a_button_beside_its_fix(self):

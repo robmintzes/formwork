@@ -451,7 +451,8 @@
   // What a command or control does. An element under root with data-card-title (and
   // optionally -code, -body, -how, and -unavailable, shown while it is aria-disabled)
   // gets a card after a pause of the pointer, or at once on keyboard focus. One card
-  // serves the page. It never takes focus, and stays while the pointer is on it.
+  // serves the page. It never takes focus, stays while the pointer is on it, and goes
+  // when anything else is pressed. One the keyboard opened lets the pointer through.
   //   var cards = ui.wireHoverCards(root, {delay: 300});   // {close(), refresh()}
   var card = { element: null, owner: null, described: null, timer: null };
 
@@ -517,6 +518,7 @@
     if (data("how")) box.appendChild(part("p", "ws-card__how", data("how")));
     owner.removeAttribute("title");
     box.hidden = false;
+    box.style.pointerEvents = heldByKeyboard(owner) ? "none" : "";
     var at = owner.getBoundingClientRect(), size = box.getBoundingClientRect();
     var left = Math.min(at.left, window.innerWidth - size.width - 8);
     var top = at.bottom + 6;
@@ -594,7 +596,10 @@
   var pointed = false;
 
   if (window.addEventListener) {
-    window.addEventListener("pointerdown", function () { pointed = true; }, true);
+    window.addEventListener("pointerdown", function (event) {
+      pointed = true;
+      if (card.owner && !card.owner.contains(event.target)) closeCard();
+    }, true);
     window.addEventListener("keydown", function (event) { if (event.key === "Tab") pointed = false; }, true);
   }
 
@@ -668,20 +673,27 @@
     });
   }
 
-  // Everything beside the top dialog, and beside each of its parents, goes inert.
-  // Menus, cards and the announcer live on the body and stay as they are.
+  // Everything beside the top dialog, and beside each of its parents, goes inert, except
+  // what it keeps. Menus, cards and the announcer live on the body and stay as they are.
+  // A dialog under another one is marked, so that only the top one shades the page.
   function isolate() {
     madeInert.forEach(function (element) { element.removeAttribute("inert"); });
     madeInert = [];
     var top = dialogs[dialogs.length - 1];
     if (!top) return;
+    dialogs.forEach(function (dialog) { dialog.element.classList[dialog === top ? "remove" : "add"]("ws-dialog-under"); });
+    function hold(other) {
+      if (other === live || top.keep.indexOf(other) >= 0 || other.hasAttribute("inert")) return;
+      if (other.classList.contains("ws-menu") || other.classList.contains("ws-card")) return;
+      if (top.keep.some(function (kept) { return other.contains(kept); })) {
+        Array.prototype.forEach.call(other.children, hold);
+        return;
+      }
+      other.setAttribute("inert", "");
+      madeInert.push(other);
+    }
     for (var node = top.element; node && node !== document.body && node.parentNode; node = node.parentNode) {
-      Array.prototype.forEach.call(node.parentNode.children, function (other) {
-        if (other === node || other === live || top.keep.indexOf(other) >= 0 || other.hasAttribute("inert")) return;
-        if (other.classList.contains("ws-menu") || other.classList.contains("ws-card")) return;
-        other.setAttribute("inert", "");
-        madeInert.push(other);
-      });
+      Array.prototype.forEach.call(node.parentNode.children, function (other) { if (other !== node) hold(other); });
     }
   }
 
@@ -706,6 +718,7 @@
         if (at < 0) return false;
         var onTop = at === dialogs.length - 1;
         dialogs.splice(at, 1);
+        element.classList.remove("ws-dialog-under");
         isolate();
         var active = document.activeElement;
         // Focus the page has already moved elsewhere stays where it was put.
@@ -719,6 +732,11 @@
   }
 
   function dialogOpen() { return dialogs.length ? dialogs[dialogs.length - 1].element : null; }
+
+  // For what sits beside an open dialog and lets go of focus: back to where it was.
+  function returnFocus(element) {
+    if (dialogs.length && usable(element)) element.focus({ preventScroll: true });
+  }
 
   // An open menu or card is inside the dialog, so it closes first.
   function escapeDialog(dialog) {
@@ -932,10 +950,13 @@
       if (document.activeElement !== input) return false;
       close();
       input.blur();
+      returnFocus(from);
       if (options.onEscape) options.onEscape();
       return true;
     }
 
+    var from = null;     // what had focus before the field
+    input.addEventListener("focusin", function (event) { from = event.relatedTarget || null; });
     input.addEventListener("input", render);
     input.addEventListener("keydown", function (event) {
       var key = event.key;

@@ -415,6 +415,9 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   part, one rejected). Round two by Claude Fable 5.2, because Astra had reached its usage limit (five findings, four
   accepted; the fifth concerned models marked by an earlier build, and there are none). The four last fixes have
   tests but no third review.
+- **Interface review:** both rounds by Claude Fable 5.2. The second found seven defects; all are fixed, with one more
+  found while fixing them (a pattern type picked in the search closed the picker it had opened). These fixes have
+  tests and were checked in a browser, but had no third review.
 
 ## Not imported (remaining material)
 

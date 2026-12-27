@@ -255,11 +255,8 @@ PR.SETTINGS = [
 /* Scroll a setting into view (opening its step if folded), focus it, and
    outline it. A segmented radio outlines its group and focuses its choice. */
 PR.revealSetting = function (setting) {
-  // The start cards cover what is below the header and keep focus out of it.
-  if (setting.where !== "Header" && PR.startShowing() && !PR.pendingSource) {
-    PR.startStateDismissed = true;
-    PR.closeStart();
-  }
+  // The start cards cover what is below the header, except what is on them.
+  if (setting.where !== "Header" && !$("start-state").contains(document.querySelector(setting.el)) && !PR.leaveStart()) return;
   var all = document.querySelectorAll(setting.el);
   var el = null;
   for (var i = 0; i < all.length; i += 1) {
@@ -295,7 +292,7 @@ PR.searchEntries = function () {
   function command(label, code, where, run, opts) {
     opts = opts || {};
     var entry = {id: opts.id || label, label: label, code: code || "", kind: "command", where: where,
-      synonyms: opts.synonyms || [], run: run};
+      synonyms: opts.synonyms || [], run: function () { if (where === "Start" || PR.leaveStart()) run(); }};
     if (opts.gate) {
       // Available exactly when the ribbon's own button is.
       entry.available = function () { return $(opts.gate).getAttribute("aria-disabled") !== "true"; };
@@ -359,7 +356,7 @@ PR.searchEntries = function () {
       synonyms: setting.synonyms || [], run: function () { PR.revealSetting(setting); }});
   });
   // The ways to start that open something rather than reveal a control.
-  command("Pattern types", "", "Start", function () { PR.showStart("types"); },
+  command("Pattern types", "", "Start", function () { PR.startPath("generator"); },
           {id: "pattern-types", synonyms: ["starter", "start from", "preset", "brick", "tile", "parquet", "stone", "ornate", "library"]});
   command("Open existing pattern", "", "Start", function () { PR.openProjectPattern(); },
           {id: "open-existing", synonyms: ["project pattern", "open"]});
@@ -380,7 +377,7 @@ PR.searchEntries = function () {
       where: "Pattern types" + (category ? " ▸ " + category.name : ""),
       synonyms: ["starter", "start from", "preset"].concat(type && type.synonyms ? type.synonyms : []),
       run: function () {
-        PR.showStart("types");
+        PR.startPath("generator");
         if (PR.setPickerCategory) PR.setPickerCategory("all");
         PR.revealSetting(setting);
       }});

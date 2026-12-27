@@ -532,6 +532,41 @@ tabTo(apply); press("Tab"); assert.equal(at(), search);                     // r
 press("Tab", {shiftKey: true}); assert.equal(at(), apply);
 ''')
 
+    def test_a_kept_part_inside_another_stays_reachable(self):
+        self.run_node(kit() + DIALOG + r'''
+const help = make("button", "", {}, "Help"), bar = make("div", "", {}, help), aside = make("div");
+main.appendChild(bar); main.appendChild(aside);
+const dialog = ui.openDialog(modal, {keep: [bar]});
+assert.ok(!main.hasAttribute("inert") && !bar.hasAttribute("inert"));
+assert.ok(opener.hasAttribute("inert") && aside.hasAttribute("inert") && header.hasAttribute("inert"));
+tabTo(apply); press("Tab"); assert.equal(at(), help);
+dialog.close();
+assert.ok(![opener, aside, header].some(el => el.hasAttribute("inert")));
+''')
+
+    def test_only_the_top_dialog_shades_the_page(self):
+        self.run_node(kit() + DIALOG + r'''
+const second = add(make("div", "modal", {}, make("button", "", {}, "Ok")));
+const shaded = () => [modal, second].map(el => !el.classList.contains("ws-dialog-under"));
+const under = ui.openDialog(modal);
+assert.deepEqual(shaded(), [true, true]);
+const over = ui.openDialog(second);
+assert.deepEqual(shaded(), [false, true]);
+over.close(); assert.deepEqual(shaded(), [true, true]);
+const again = ui.openDialog(second);
+under.close(); again.close();
+assert.deepEqual(shaded(), [true, true]);                                   // closed out of order leaves no mark
+''')
+
+    def test_leaving_the_search_returns_to_the_dialog_it_sits_beside(self):
+        self.run_node(kit() + DIALOG + r'''
+const find = header.appendChild(make("input", "ws-search__input", {id: "find"}));
+ui.wireCommandSearch(find, []);
+ui.openDialog(modal, {keep: [header], focus: cancel});
+press("k", {ctrlKey: true}); assert.equal(at(), find);
+press("Escape"); assert.equal(at(), cancel);
+''')
+
     def test_escape_is_the_dialogs_from_the_key_and_from_the_host(self):
         self.run_node(kit() + DIALOG + r'''
 let asked = 0;
@@ -685,8 +720,17 @@ out(save, card()); assert.ok(open(), "on its way to the card");
 dispatch(card(), "pointerout", {relatedTarget: card().children[0]}); assert.ok(open(), "inside the card");
 dispatch(card(), "pointerout", {relatedTarget: save}); assert.ok(open(), "back on its command");
 dispatch(card(), "pointerout", {relatedTarget: null}); assert.ok(!open());
-over(save); tick(300);
+over(save); tick(300); assert.equal(card().style.pointerEvents, "");
 assert.ok(dispatch(card(), "mousedown").defaultPrevented, "a press on the card leaves focus where it is");
+dispatch(card(), "pointerdown"); assert.ok(!open(), "and puts it away");
+''')
+
+    def test_a_card_the_keyboard_opened_is_never_in_the_pointers_way(self):
+        self.run_node(kit() + CARDS + r'''
+tabTo(save); assert.ok(open());
+assert.equal(card().style.pointerEvents, "none");                           // the press lands on what is under it
+dispatch(add(make("div")), "pointerdown"); assert.ok(!open());
+over(move); tick(300); assert.equal(card().style.pointerEvents, "");
 ''')
 
 

@@ -19,6 +19,8 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
   (pyChilizer); Copy Filters, 3D by Workset (EF-Tools). The rest of Formwork stays MIT.
 - **Left out for now:** tools credited to others with no permission recorded. Tag Doctor,
   Replace Element, 3D by Scope Box, BIM Help (Junho Lee); the Mask View buttons (Shuang Bi).
+- **Waiting on Rob:** Legend Labels and 3D by Workset also credit Junho Lee, on top of the GPL authors. The
+  decision for GPL-3.0 covers the GPL part only, so neither is started until Junho's part is cleared.
 - **Pattern Studio is in,** with pyRevit's engine as it is. A clean-room replacement was started
   and stopped the same day; it stays on `robmintzes/pattern-engine`, unmerged.
 
@@ -39,9 +41,9 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    Demo first, then Array Along Path, whose list is at the end of its guide (`doc.md`). Nothing
    generated here has run in Revit yet.
 2. The Array Along Path bugs that the source tool shares are reported there as issue #874.
-3. The licensed tools: Reload and Pattern Studio are built. Pattern Studio needs its two code reviews, its
-   interface review, and the live list at the end of its guide. Next are 3D by Workset, Copy Filters, Legend
-   Labels, InPlace to Loadable and Renumber Along Path.
+3. The licensed tools: Reload and Pattern Studio are built and reviewed. Pattern Studio needs the live list at
+   the end of its guide; neither is in `D:/Live Check/BIMxBert` yet. Next are Copy Filters, InPlace to
+   Loadable and Renumber Along Path, then Legend Labels and 3D by Workset once they are cleared.
 4. Then Spline to Arcs, Segment Slicer, Grid Bubbles, Crop Adjust, and the review-table tools.
 
 ## Incremental Edit Log
@@ -51,4 +53,6 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - 2026-12-27: Array Along Path and the shared kit written by Opus; reviewed by GPT-6.3 Astra,
   Gemini 4 Neon and Claude Fable 5.2. Pattern engine written clean-room by Sol.
 - 2026-12-27: Pattern Studio. Python modules ported by GPT-6.2 Sol; kit menus and the page's logic by two Claude
-  Sonnet 5.6 builders; the Revit side, the look and the joining by Opus.
+  Sonnet 5.6 builders; the Revit side, the look and the joining by Opus. Code reviewed by GPT-6.3 Astra, Gemini 4
+  Neon and Claude Fable 5.2 (in Astra's place for round two, at its usage limit); interface by Fable, fixes by Sonnet
+  and Opus. Both reviews had their two rounds.

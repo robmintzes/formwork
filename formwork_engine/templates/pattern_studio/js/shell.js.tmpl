@@ -1292,6 +1292,8 @@ PR.syncStartState = function () {
   element.dataset.mode = reviewing ? "review" : PR.startMode;
   element.dataset.overDrawing = asked && hasGeometry ? "true" : "false";
   element.hidden = !asked && (hasGeometry || PR.startStateDismissed);
+  // The cards cover the rail's Close, so before there is a drawing they carry their own.
+  $("start-close").textContent = hasGeometry ? "Back to the drawing" : "Close Pattern Studio";
   // The cards sit over everything below the header: the ribbon, both rails,
   // and the canvas, dimmed behind them.
   var header = document.querySelector(".ws-tool-header");
@@ -1329,6 +1331,20 @@ PR.holdStart = function (element, header) {
 PR.startShowing = function () {
   var element = $("start-state");
   return !!element && !element.hidden;
+};
+
+/* What the search finds behind the cards needs them out of the way. False while linework
+   from Revit waits for an answer: that comes first. */
+PR.leaveStart = function () {
+  if (!PR.startShowing()) return true;
+  if (PR.pendingSource) {
+    $("live-message").textContent = "Choose what to do with your Revit selection first.";
+    PR.syncStartState();
+    return false;
+  }
+  PR.startStateDismissed = true;
+  PR.closeStart();
+  return true;
 };
 
 /* Back to the plain start: the cards, not asked for over anything. */
@@ -1707,7 +1723,7 @@ function bind() {
   });
 
   $("start-another").addEventListener("click", function () { PR.showStart("blocks"); });
-  $("start-close").addEventListener("click", PR.closeStart);
+  $("start-close").addEventListener("click", function () { if (S.shapes.length) PR.closeStart(); else PR.requestClose(); });
   $("start-types-back").addEventListener("click", function () { PR.backOutOfStart(); });
 
   $("start-over").addEventListener("click", function () {
