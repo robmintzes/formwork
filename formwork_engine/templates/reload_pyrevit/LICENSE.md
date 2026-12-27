@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
 # License
 
 Everything in this folder is under GPL-3.0-only, not the MIT license that covers the rest of
