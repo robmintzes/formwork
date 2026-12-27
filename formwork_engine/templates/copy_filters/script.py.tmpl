@@ -41,6 +41,7 @@ STALE = u"The model or your choices changed since the preview. Check the preview
 OWN_FILTERS = u"own filters"
 RUN_ACTIVE = u"Copy Filters is still copying. Wait for it to finish, or press Stop."
 STOPPING = u"Stopping after the current template."
+NOT_CHOICES = u"Copy Filters can't use what the page sent. Close the window and open it again."
 UNBUILT = u"Copy Filters could not report how the copy went ({0}). Each card shows how its template ended."
 
 # What a run tells the page (window.{{ ns }}.on(name, handler)); see execute.
@@ -48,16 +49,40 @@ EVENT_PROGRESS = "copy_progress"
 EVENT_FINISHED = "copy_finished"
 EVENT_STOPPING = "copy_stopping"
 
+try:
+    INTEGERS, TEXT = (int, long), unicode  # noqa: F821 - IronPython 2.7
+except NameError:
+    INTEGERS, TEXT = (int,), str
+
 
 def _clean(value):
     return u"" if value is None else u"{0}".format(value).strip()
 
 
-def _int_or_none(value):
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
+def _is_id(value):
+    return isinstance(value, INTEGERS) and not isinstance(value, bool)
+
+
+def _is_ids(value):
+    return isinstance(value, list) and all(_is_id(item) for item in value)
+
+
+def _is_choice(choice):
+    """One template's choice: {"scope": "all"}, or {"scope": "some", "view_ids", "new_name", "view_type"}."""
+    if not isinstance(choice, dict) or choice.get("scope") not in ("all", "some"):
+        return False
+    return choice["scope"] == "all" or (
+        _is_ids(choice.get("view_ids")) and isinstance(choice.get("new_name"), (TEXT, type(None)))
+        and isinstance(choice.get("view_type"), (bool, type(None))))
+
+
+def check_choices(source_id, item_ids=None, selection=None):
+    """The page's values, before anything looks them up. Raises ValueError for one that is not a choice."""
+    selection = {} if selection is None else selection
+    if not ((source_id is None or _is_id(source_id)) and _is_ids([] if item_ids is None else item_ids)
+            and isinstance(selection, dict)
+            and all(key.isdigit() and _is_choice(choice) for key, choice in selection.items())):
+        raise ValueError(NOT_CHOICES)
 
 
 def _error_text(error):
@@ -120,7 +145,7 @@ class CopyFiltersWindow(WebToolWindow):
     def __init__(self, doc):
         self.doc = doc
         self._snapshot = None      # the inventory the preview plans from; read again after each run
-        self._last_plan = None     # {"fingerprint", "inventory"} of the last preview; execute must match it
+        self._last_plan = None     # {"fingerprint", "shown", "inventory"} of the last preview; execute must match it
         self._run = None           # the run in progress, or None: see execute
         self._steps = None         # the generator a run steps through, one template per dispatcher callback
         self._stop = False
@@ -157,13 +182,12 @@ class CopyFiltersWindow(WebToolWindow):
 
     def _source_view(self, source_id):
         """The source view or template the page named, or None when it is no longer one."""
-        value = _int_or_none(source_id)
-        element = None if value is None else self.doc.GetElement(eid(value))
+        element = None if source_id is None else self.doc.GetElement(eid(source_id))
         return element if isinstance(element, View) else None
 
     def _chosen_items(self, view, item_ids):
         """[{"id", "name"}]: the chosen filters that are on the source now, in the source's own order."""
-        wanted = set(_int_or_none(value) for value in item_ids or [])
+        wanted = set(item_ids or [])
         items = []
         for item_id in filters.read_template_filter_ids(view):
             element = self.doc.GetElement(eid(item_id)) if item_id in wanted else None
@@ -172,13 +196,22 @@ class CopyFiltersWindow(WebToolWindow):
         return items
 
     def _build(self, snapshot, source_id, item_ids, selection):
-        """(source view, chosen filters, plan) for one request; the source and its filters are read now."""
+        """(source view, chosen filters, plan, shown) for one request; the source and its filters are read now.
+
+        ``shown`` is what the page showed and the plan's fingerprint leaves out: the filters' looks and
+        order at the source, and which views use each template. A run needs both to be as they were."""
+        check_choices(source_id, item_ids, selection)
         view = self._source_view(source_id)
         source, items = None, []
         if view is not None:
-            source = {"id": int(source_id), "name": _clean(view.Name), "kind": "template" if view.IsTemplate else "view"}
+            source = {"id": source_id, "name": _clean(view.Name), "kind": "template" if view.IsTemplate else "view"}
             items = self._chosen_items(view, item_ids)
-        return view, items, planner.build_plan(snapshot, source, items, selection or {}, section.plan_template, section.NOUN)
+        plan = planner.build_plan(snapshot, source, items, selection or {}, section.plan_template, section.NOUN)
+        looks = [(item["id"], filters.read_look(view, eid(item["id"]))) for item in items]
+        reached = set(op["template_id"] for op in plan["operations"] if op["kind"] != "skip")
+        users = dict((record["id"], sorted((used["id"], used["dependents"]) for used in record["views"]))
+                     for record in snapshot["templates"] if record["id"] in reached)
+        return view, items, plan, {"looks": looks, "users": users}
 
     # -- what the page calls ------------------------------------------------------
     @expose
@@ -194,6 +227,7 @@ class CopyFiltersWindow(WebToolWindow):
     @expose
     def get_filters(self, source_id=None):
         """{"items": [{"id", "name", "look", "swatch_rgb", "words"}]}, in the source's own order."""
+        check_choices(source_id)
         view = self._source_view(source_id)
         items = [] if view is None else filters.read_source_filters(self.doc, view)
         for item in items:
@@ -206,8 +240,8 @@ class CopyFiltersWindow(WebToolWindow):
         if self._run is not None:
             raise RuntimeError(RUN_ACTIVE)
         snapshot = self._snapshot or self._read_inventory()
-        result = self._build(snapshot, source_id, item_ids, selection)[2]
-        self._last_plan = {"fingerprint": result["fingerprint"], "inventory": snapshot}
+        _, _, result, shown = self._build(snapshot, source_id, item_ids, selection)
+        self._last_plan = {"fingerprint": result["fingerprint"], "shown": shown, "inventory": snapshot}
         return result
 
     @expose
@@ -230,6 +264,7 @@ class CopyFiltersWindow(WebToolWindow):
         """
         if self._run is not None:
             raise RuntimeError(RUN_ACTIVE)
+        check_choices(source_id, item_ids, selection)
         away = document_away(self.doc)
         if away:
             return copy_run.refusal(away, u"Not run: " + away)
@@ -239,8 +274,8 @@ class CopyFiltersWindow(WebToolWindow):
         fresh, last = self._read_inventory(), self._last_plan
         if last is not None:
             fresh = copy_run.overlay_ownership(fresh, last["inventory"])
-        view, items, plan = self._build(fresh, source_id, item_ids, selection)
-        if last is None or not fingerprint == last["fingerprint"] == plan["fingerprint"]:
+        view, items, plan, shown = self._build(fresh, source_id, item_ids, selection)
+        if last is None or not fingerprint == last["fingerprint"] == plan["fingerprint"] or shown != last["shown"]:
             log(u"Copy Filters: refused, the preview is stale")
             return copy_run.refusal(STALE, u"Not run: " + STALE)
         if not plan["ready"]:
@@ -292,8 +327,11 @@ class CopyFiltersWindow(WebToolWindow):
         run = self._run
         total = len(run["to_run"])
         for index, op in enumerate(run["to_run"]):
-            if self._stop:
+            if self._stop or self._disposed:     # disposed: closed without being asked, as when Revit shuts it
                 run["canceled"] = True
+                return
+            run["error"] = document_away(self.doc)
+            if run["error"]:
                 return
             record = self._write(op)
             run["records"].append(record)
@@ -316,7 +354,8 @@ class CopyFiltersWindow(WebToolWindow):
                 "status": copy_run.SUCCESS if outcome["status"] == runner.SUCCESS else copy_run.FAILED}
 
     def _finish(self):
-        """End the run and say how it went. The page keeps its choices locked until this arrives."""
+        """End the run and say how it went. The page keeps its choices locked until this arrives. When
+        there is no page to take it, Revit's own message box does: a run never ends without a word."""
         run, self._run, self._steps = self._run, None, None
         self._last_plan = self._snapshot = None      # the model changed
         try:
@@ -327,14 +366,23 @@ class CopyFiltersWindow(WebToolWindow):
             result = unbuilt_result(run["records"], error)
         for line in [result["summary"]] + result["log"]:
             log(u"Copy Filters: {0}", line)
-        self._post(EVENT_FINISHED, result)
+        if not self._post(EVENT_FINISHED, result):
+            try:
+                forms.alert(u"\n".join([result["summary"], u""] + result["log"]), title=TITLE)
+            except Exception:
+                log(u"Copy Filters: could not show the result: {0}", traceback.format_exc())
 
     def _post(self, name, data):
-        """An event for the page, logged and not raised: a run goes on without its page."""
+        """An event for the page, logged and not raised: a run goes on without its page. False when it
+        did not go out."""
+        if self._disposed:
+            return False
         try:
             self.post_event(name, data)
+            return True
         except Exception:
             log(u"Copy Filters: could not post {0}: {1}", name, traceback.format_exc())
+            return False
 
 
 def main():

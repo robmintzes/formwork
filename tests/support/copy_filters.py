@@ -22,7 +22,7 @@ class Window:
     the dispatcher callbacks waiting for the window to be idle."""
 
     def __init__(self):
-        self.sent, self.queue, self.closed, self._allow_close = [], [], False, False
+        self.sent, self.queue, self.closed, self._allow_close, self._disposed = [], [], False, False, False
         self.Dispatcher = types.SimpleNamespace(BeginInvoke=lambda priority, action: self.queue.append(action))
 
     def post_event(self, name, data=None):

@@ -20,8 +20,11 @@ class ToolCase(unittest.TestCase):
         context = loaded(PROFILE, self.doc, self.alerts)
         self.script = context.__enter__()
         self.addCleanup(context.__exit__, None, None, None)
-        self.window = self.script.CopyFiltersWindow(self.doc)
+        self.open()
+
+    def open(self):
         from bimxbert_web.bridge import Bridge
+        self.window = self.script.CopyFiltersWindow(self.doc)
         self.bridge = Bridge(self.window)
 
     def call(self, method, **kwargs):
@@ -93,7 +96,7 @@ class ReadingTests(ToolCase):
         self.assertEqual([i["name"] for i in items], [row[0] for row in revit_views.FILTERS])
         self.assertEqual([i["words"] for i in items][:3], ["halftone, red lines", "halftone", "red fill, 40% transparent"])
         self.assertEqual((items[4]["words"], items[6]["words"], items[7]["swatch_rgb"]), ("hidden", "turned off", None))
-        for gone in (None, "x", 999999, self.doc.named("Furniture").Id.Value):           # nothing, nonsense, not a view
+        for gone in (None, 999999, self.doc.named("Furniture").Id.Value):                # nothing, gone, not a view
             self.assertEqual(self.call("get_filters", source_id=gone), {"items": []})
 
 
@@ -194,6 +197,44 @@ class RefusalTests(ToolCase):
         self.doc.named("Level 1 - Finishes").template_id = self.template("Construction Plan").Id
         self.assertIn("changed since the preview", self.refused(asked, shown))              # a view moved in Revit
 
+    def test_what_the_preview_showed_of_the_source_and_the_views_has_to_hold(self):
+        def look(view):
+            view.rows[0][1] = False                                    # hidden at the source now
+
+        def order(view):
+            view.rows.reverse()                                       # filters are added in the source's order
+
+        def views(view):                                               # one view in, one out: the count is the same
+            self.doc.named("Level 1 - Finishes").template_id = view.Id
+            self.doc.named("Level 1 - Construction").template_id = self.template("Finish Plan").Id
+
+        def dependents(view):                                          # not one of the views that move
+            self.doc.named("Level 3 - Furniture").add_dependent("Level 3 - Furniture - East")
+        for change in (look, order, views, dependents):
+            with self.subTest(change=change.__name__):
+                asked = self.ask(Finish_Plan="all", Furniture_Plan={"views": ["Level 1 - Furniture"]})
+                shown = self.call("plan", **asked)["fingerprint"]
+                saved = self.doc.snapshot()
+                change(self.template("Construction Plan"))
+                self.assertIn("changed since the preview", self.refused(asked, shown))
+                self.doc.restore(saved)
+
+    def test_the_page_can_only_send_choices(self):
+        good = self.ask(Finish_Plan="all", Furniture_Plan={"views": ["Level 1 - Furniture"], "new_name": "Copy", "view_type": True})
+        some = str(self.template("Furniture Plan").Id.Value)
+        self.assertTrue(self.call("plan", **good)["ready"])
+        for change in ({"source_id": 1015.7}, {"source_id": True}, {"source_id": "1015"}, {"item_ids": [1007.9]}, {"item_ids": "10"},
+                       {"selection": []}, {"selection": {"x": {"scope": "all"}}}, {"selection": {some: "all"}}, {"selection": {some: {"scope": "every"}}},
+                       {"selection": {some: {"scope": "some", "view_ids": None}}}, {"selection": {some: {"scope": "some", "view_ids": [1.5]}}},
+                       {"selection": {some: {"scope": "some", "view_ids": [], "new_name": 123}}},
+                       {"selection": {some: {"scope": "some", "view_ids": [], "view_type": "yes"}}}):
+            with self.subTest(change=change):
+                for method in ("plan", "execute"):
+                    with self.assertRaisesRegex(AssertionError, "page sent"):
+                        self.call(method, **dict(good, **change))
+        with self.assertRaisesRegex(AssertionError, "page sent"):
+            self.call("get_filters", source_id=1015.7)
+
     def test_a_plan_that_is_not_ready_says_what_is_missing(self):
         asked = dict(self.ask(Finish_Plan="all"), item_ids=[])
         self.assertEqual(self.refused(asked, self.call("plan", **asked)["fingerprint"]), "Pick at least one filter.")
@@ -246,6 +287,31 @@ class StopTests(ToolCase):
         self.assertFalse(self.window.closed)                          # the page is asked again, as at any other time
         self.call("close_window")
         self.assertTrue(self.window.closed)
+
+    def test_a_run_ends_when_its_window_or_its_project_goes_away(self):
+        self.begin()
+        self.window._disposed = True                                  # closed without being asked, as when Revit shuts it
+        while self.window.queue:
+            self.window.queue.pop(0)()
+        self.assertEqual((self.looks("Finish Plan"), self.events("copy_finished")), ([], []))
+        self.assertIn("Stopped after 1 of 3 templates; 1 changed.", self.alerts[0])               # nobody is left to show it
+
+        self.open()
+        self.start(Finish_Plan="all", Lighting_Plan="all")
+        self.window.queue.pop(0)()
+        self.script.revit.doc = revit_views.Document("Other")
+        result = self.drain()
+        self.assertEqual((result["status"], result["counts"]["not_run"], self.looks("Lighting Plan")), ("partial", 1, []))
+        self.assertIn("Go back to 'Harbor Library'", result["log"][-1])
+
+    def test_a_result_the_page_cannot_take_is_shown_another_way(self):
+        self.start(Finish_Plan="all")
+        with mock.patch.object(self.window, "post_event", side_effect=RuntimeError("The page is gone.")):
+            while self.window.queue:
+                self.window.queue.pop(0)()
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIn("Copied 2 filters to 1 template.", self.alerts[0])
+        self.assertIn("Changed: Finish Plan", self.alerts[0])
 
     def test_a_stop_belongs_to_one_run(self):
         self.begin()
