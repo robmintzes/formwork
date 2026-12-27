@@ -1,0 +1,415 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - state.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+"use strict";
+
+var hosted = !!(window.chrome && window.chrome.webview && window.{{ ns }});
+var $ = function (id) { return document.getElementById(id); };
+// Read from the canvas: a quoted address here would fail the offline check.
+var SVGNS = $("canvas").namespaceURI;
+var SNAP_STORAGE_KEY = "{{ ns }}.patternStudio.snaps";
+var ORTHO_ANGLE_STORAGE_KEY = "{{ ns }}.patternStudio.ortho-angle";
+
+function loadOrthoAngle() {
+  try {
+    var raw = window.localStorage.getItem(ORTHO_ANGLE_STORAGE_KEY);
+    if (raw !== null) {
+      var parsed = parseFloat(raw);
+      if (isFinite(parsed) && parsed >= 1 && parsed <= 90) {
+        return Math.round(parsed * 100) / 100;
+      }
+    }
+  } catch (error) {
+    // Hardened profiles may deny storage; fall back to 90 degrees.
+  }
+  return 90;
+}
+
+function loadSnapPreferences() {
+  var snaps = {
+    endpoint: true,
+    midpoint: true,
+    center: true,
+    intersection: true,
+    quadrant: true,
+    perpendicular: true,
+    edge: true
+  };
+  try {
+    var stored = JSON.parse(window.localStorage.getItem(SNAP_STORAGE_KEY) || "null");
+    Object.keys(snaps).forEach(function (kind) {
+      if (stored && typeof stored[kind] === "boolean") snaps[kind] = stored[kind];
+    });
+  } catch (error) {
+    // A hardened WebView2 profile may deny storage. The
+    // controls still work for the current session when persistence is denied.
+  }
+  return snaps;
+}
+
+/* =========================================================================
+   Panel values: each command panel and pattern-type dialog opens at the
+   value last applied, per user, across sessions. A length is kept with the
+   unit it was typed in (a drawing works in its own unit) and converted on
+   recall. A hardened profile may deny storage; the values then hold
+   for the session.
+   ========================================================================= */
+
+var PANEL_VALUES_STORAGE_KEY = "{{ ns }}.patternStudio.panel-values";
+var panelValues = null;
+
+function loadPanelValues() {
+  if (panelValues) return panelValues;
+  panelValues = {};
+  try {
+    var stored = JSON.parse(window.localStorage.getItem(PANEL_VALUES_STORAGE_KEY) || "null");
+    if (stored && typeof stored === "object") panelValues = stored;
+  } catch (error) {
+    // Denied or unreadable storage: start empty and keep values in memory.
+  }
+  return panelValues;
+}
+
+function rememberPanelValue(key, value, isLength) {
+  var values = loadPanelValues();
+  values[key] = {v: value, u: isLength ? S.unit : null};
+  try {
+    window.localStorage.setItem(PANEL_VALUES_STORAGE_KEY, JSON.stringify(values));
+  } catch (error) {
+    // Session only; see loadPanelValues.
+  }
+}
+
+/* A length converted between units, at full precision, except that one
+   within 1e-6 of a clean decimal (up to three places) is that decimal: 500
+   mm to inches and back is 500, not 499.9999906. Inches are never
+   snapped to six places, which is what lost the precision. */
+function snapCleanLength(value) {
+  if (!isFinite(value)) return value;
+  for (var places = 0; places <= 3; places++) {
+    var scale = Math.pow(10, places);
+    var clean = Math.round(value * scale) / scale;
+    if (Math.abs(value - clean) <= 1.0e-6) return clean;
+  }
+  return value;
+}
+
+function recallPanelValue(key, fallback, opts) {
+  opts = opts || {};
+  var saved = loadPanelValues()[key];
+  if (!saved || typeof saved.v !== typeof fallback) return fallback;
+  var value = saved.v;
+  if (typeof value === "number") {
+    if (!isFinite(value)) return fallback;
+    if (opts.length && saved.u && saved.u !== S.unit) {
+      value = snapCleanLength(saved.u === "in" ? value * 25.4 : value / 25.4);
+    }
+  }
+  if (opts.valid && !opts.valid(value)) return fallback;
+  return value;
+}
+
+window.rememberPanelValue = rememberPanelValue;
+window.recallPanelValue = recallPanelValue;
+
+function reportClientError(message, stack) {
+  if (hosted) {
+    window.{{ ns }}.call("client_error", {message: String(message), stack: String(stack || "")})
+      .catch(function () {});
+  } else {
+    console.error(message, stack || "");
+  }
+}
+window.addEventListener("error", function (event) {
+  reportClientError(event.message, event.error && event.error.stack);
+});
+
+/* =========================================================================
+   Application State
+   ========================================================================= */
+
+var S = {
+  shapes: [],
+  // Dimensions (dimension.js): annotation saved with the drawing, never
+  // compiled into the pattern.
+  dims: [],
+  selectedDimId: null,
+  cell: {width: 12, height: 12},
+  unit: "in",
+  grid: 1,
+  gridScope: "cell",      // "cell" | "field" | "viewport"
+  gridVisible: true,
+  tileMatrix: 3,          // 1 | 3 | 5 | 7
+  tileStagger: 0,         // 0 | 0.5 | 0.3333
+  underlay: {
+    url: null,
+    x: 0,
+    y: 0,
+    width: 12,
+    height: 12,
+    naturalAspect: null,
+    opacity: 0.45,
+    locked: false,
+    visible: true
+  },
+  tool: "select",
+  selectedIds: [],
+  alignToCell: false,
+  polygonSides: 6,
+  draft: null,
+  polylinePoints: [],
+  splinePoints: [],
+  arcPoints: [],
+  calibratePoints: [],
+  trimCornerRef: null,
+  trimBoundaryRef: null,
+  pointer: null,
+  cursorPosition: null,
+  statusDetail: "",
+  sessionState: "editing",
+  history: [],
+  historyIndex: -1,
+  cam: {scale: 20, tx: 0, ty: 0},
+  spaceDown: false,
+  busy: false,
+  hoveredIssue: null,
+  activeSnap: null,
+  cursorSnap: null,
+  lastSnapKind: "free",
+  hoverShapeId: null,
+  trimPreview: null,
+  splitPreview: null,
+  snaps: loadSnapPreferences(),
+  snapsOff: false,
+  orthoAngle: loadOrthoAngle(),
+  activeGen: null,
+  analysis: {issues: [], pairs: 0, fatal: 0, effectiveLines: []}
+};
+
+function svg(tag, attrs, parent) {
+  var node = document.createElementNS(SVGNS, tag);
+  Object.keys(attrs || {}).forEach(function (key) { node.setAttribute(key, attrs[key]); });
+  if (parent) parent.appendChild(node);
+  return node;
+}
+function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+function copy(value) { return JSON.parse(JSON.stringify(value)); }
+function clamp(value, low, high) { return Math.max(low, Math.min(high, value)); }
+function near(a, b, tolerance) { return Math.abs(a - b) <= tolerance; }
+function lineLength(line) {
+  return Math.hypot(line.b.x - line.a.x, line.b.y - line.a.y);
+}
+function nextId() { return "shape-" + Date.now() + "-" + Math.floor(Math.random() * 100000); }
+function fmt(value) {
+  if (!isFinite(value)) return "–";
+  var decimals = S.unit === "mm" ? 1 : 3;
+  return Number(value.toFixed(decimals)).toString();
+}
+
+function worldToScreen(point) {
+  return {x: S.cam.tx + point.x * S.cam.scale, y: S.cam.ty - point.y * S.cam.scale};
+}
+function canvasToWorld(canvasX, canvasY) {
+  return {
+    x: (canvasX - S.cam.tx) / S.cam.scale,
+    y: (S.cam.ty - canvasY) / S.cam.scale
+  };
+}
+function screenToWorld(clientX, clientY) {
+  var rect = $("canvas").getBoundingClientRect();
+  return canvasToWorld(clientX - rect.left, clientY - rect.top);
+}
+function fitCamera() {
+  var wrap = $("canvas-wrap");
+  var width = Math.max(wrap.clientWidth, 300);
+  var height = Math.max(wrap.clientHeight, 260);
+  var matrix = Math.max(1, S.tileMatrix);
+  var spanFactor = matrix === 1 ? 1.4 : (matrix + 0.4);
+  // A shown image is part of what Fit shows: the field and the image together.
+  if (S.underlay && S.underlay.url && S.underlay.visible) {
+    var k = Math.floor(matrix / 2);
+    var padW = 0.2 * S.cell.width, padH = 0.2 * S.cell.height;
+    var u = S.underlay, uPadW = 0.04 * u.width, uPadH = 0.04 * u.height;
+    fitCameraToBounds({
+      minX: Math.min(-k * S.cell.width - padW, u.x - uPadW),
+      maxX: Math.max((k + 1) * S.cell.width + padW, u.x + u.width + uPadW),
+      minY: Math.min(-k * S.cell.height - padH, u.y - uPadH),
+      maxY: Math.max((k + 1) * S.cell.height + padH, u.y + u.height + uPadH)
+    }, 0);
+    return;
+  }
+  S.cam.scale = Math.max(0.01, Math.min(width / (spanFactor * S.cell.width),
+                                        height / (spanFactor * S.cell.height)));
+  S.cam.tx = width / 2 - (S.cell.width / 2) * S.cam.scale;
+  S.cam.ty = height / 2 + (S.cell.height / 2) * S.cam.scale;
+}
+
+/* Fit the view to world bounds, padded by `pad` of their size on each side.
+   The status bar's 28 px at the foot are left clear. */
+function fitCameraToBounds(b, pad) {
+  var wrap = $("canvas-wrap");
+  var width = Math.max(wrap.clientWidth, 300);
+  var height = Math.max(wrap.clientHeight, 260) - 28;
+  var spanX = Math.max(1.0e-9, (b.maxX - b.minX) * (1 + 2 * (pad || 0)));
+  var spanY = Math.max(1.0e-9, (b.maxY - b.minY) * (1 + 2 * (pad || 0)));
+  S.cam.scale = clamp(Math.min(width / spanX, height / spanY), 0.01, 5000);
+  S.cam.tx = width / 2 - ((b.minX + b.maxX) / 2) * S.cam.scale;
+  S.cam.ty = height / 2 + ((b.minY + b.maxY) / 2) * S.cam.scale;
+}
+function shifted(point, ix, iy) {
+  var rows = staggerRows();
+  var shiftX = rows > 1 ? (((iy % rows) + rows) % rows) * S.cell.width / rows : 0;
+  return {x: point.x + ix * S.cell.width + shiftX, y: point.y + iy * S.cell.height};
+}
+function screenLine(parent, a, b, className, attrs) {
+  var p1 = worldToScreen(a);
+  var p2 = worldToScreen(b);
+  var base = {x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, "class": className,
+              "vector-effect": "non-scaling-stroke"};
+  Object.keys(attrs || {}).forEach(function (key) { base[key] = attrs[key]; });
+  return svg("line", base, parent);
+}
+
+/* =========================================================================
+   History Management
+   ========================================================================= */
+
+/* The workbench's Target ("model" or "drafting"), or null before the page
+   has its radios. */
+function snapshotTarget() {
+  var checked = document.querySelector('input[name="target"]:checked');
+  return checked ? checked.value : null;
+}
+
+function restoreTarget(target) {
+  if (!target) return;
+  var radio = document.querySelector('input[name="target"][value="' + target + '"]');
+  if (!radio || radio.checked) return;
+  radio.checked = true;
+  if (typeof syncOutputs === "function") syncOutputs();
+  if (PR.dismissModelScale) PR.dismissModelScale();
+}
+
+function stateSnapshot() {
+  return {
+    shapes: copy(S.shapes),
+    dims: copy(S.dims || []),
+    cell: copy(S.cell),
+    unit: S.unit,
+    // The target is part of each step too: a pattern type's Apply can set
+    // it with the units, and an undo of that Apply must put both back.
+    target: snapshotTarget(),
+    grid: S.grid,
+    tileStagger: S.tileStagger,
+    underlay: copy(S.underlay),
+    selectedIds: S.selectedIds.slice(),
+    // What the drawing is linked to (the pattern opened for Update, the view
+    // its linework came from) is part of each step, so an undo past an Open
+    // or an import unlinks it too.
+    link: {opened: window.PR && PR.opened ? copy(PR.opened) : null,
+           importSource: window.PR && PR.importSource ? copy(PR.importSource) : null,
+           importScale: window.PR && PR.importScale ? copy(PR.importScale) : null}
+  };
+}
+
+/* After a link is set on the step just recorded (an Open, an import), keep
+   it with that step. */
+function recordLinkInHistory() {
+  var snap = S.history[S.historyIndex];
+  if (snap) snap.link = stateSnapshot().link;
+}
+
+/* Switching the Target by hand is no undo step of its own: the step shown
+   takes the new target, so a later undo returns to it rather than to the
+   target that step was first recorded with. A pattern type's Apply sets
+   the target inside its own step and doesn't come through here. */
+function recordTargetInHistory() {
+  var snap = S.history[S.historyIndex];
+  if (snap) snap.target = snapshotTarget();
+}
+/* The primary button always names what it will do, "Create pattern" or
+   "Update pattern"; warnings are asked about in a dialog, never by
+   relabeling the button. */
+function syncCreateLabel() {
+  if (PR.syncPrimaryLabel) PR.syncPrimaryLabel();
+  else $("create-pattern").textContent = "Create pattern";
+}
+function commitHistory() {
+  if (PR.invalidateSnapCandidates) PR.invalidateSnapCandidates();
+  // A dimension whose shape is gone (deleted, exploded, trimmed away) goes too.
+  if (PR.pruneDims) PR.pruneDims();
+  // Every drawing change bumps the revision; caches key on it, never on
+  // historyIndex, which stops moving once history reaches its cap.
+  S.revision = (S.revision || 0) + 1;
+  // Committed changes retarget the motif; the next render morphs to them.
+  // Boot commits while firstPaint is set, so first paint stays instant.
+  if (!PR.firstPaint) PR.renderReason = "parameter";
+  var snap = stateSnapshot();
+  var encoded = JSON.stringify(snap);
+  if (S.historyIndex >= 0 && JSON.stringify(S.history[S.historyIndex]) === encoded) return;
+  S.history = S.history.slice(0, S.historyIndex + 1);
+  S.history.push(snap);
+  if (S.history.length > 60) S.history.shift();
+  S.historyIndex = S.history.length - 1;
+  syncCreateLabel();
+  syncHistoryButtons();
+}
+function restoreHistory(index) {
+  if (PR.invalidateSnapCandidates) PR.invalidateSnapCandidates();
+  if (index < 0 || index >= S.history.length) return;
+  // Undo/redo replaces the drawing under any move, entry, or command.
+  if (PR.endInteraction) PR.endInteraction();
+  S.revision = (S.revision || 0) + 1;
+  S.historyIndex = index;
+  var snap = copy(S.history[index]);
+  S.shapes = snap.shapes || [];
+  S.dims = snap.dims || [];
+  S.selectedDimId = null;
+  S.cell = snap.cell;
+  S.unit = snap.unit;
+  restoreTarget(snap.target);
+  S.grid = snap.grid;
+  S.tileStagger = snap.tileStagger || 0;
+  PR.syncRowOffset();
+  if (snap.underlay) S.underlay = snap.underlay;
+  S.selectedIds = snap.selectedIds || [];
+  if (snap.link) {
+    PR.opened = snap.link.opened || null;
+    PR.importSource = snap.link.importSource || null;
+    PR.importScale = snap.link.importScale || null;
+  }
+  S.draft = null;
+  S.polylinePoints = [];
+  S.splinePoints = [];
+  S.arcPoints = [];
+  S.calibratePoints = [];
+  S.trimCornerRef = null;
+  S.trimBoundaryRef = null;
+  S.cursorSnap = null;
+  S.hoverShapeId = null;
+  S.trimPreview = null;
+  S.splitPreview = null;
+  PR.renderReason = "parameter";
+  syncInputs();
+  syncCreateLabel();
+  render();
+  syncHistoryButtons();
+}
+function syncHistoryButtons() {
+  PR.setUnavailable($("undo"), S.historyIndex <= 0);
+  PR.setUnavailable($("redo"), S.historyIndex >= S.history.length - 1);
+}
+
+/* The tests address these by name. */
+window.PR = window.PR || {};
+window.S = S;
+PR.fitCameraToBounds = fitCameraToBounds;
+PR.recordLinkInHistory = recordLinkInHistory;
+PR.recordTargetInHistory = recordTargetInHistory;
+
+/* Motion reason plumbing (presentation only): render() consumes one pending
+ * reason per pass; history commits mark parameter renders, camera gestures
+ * mark camera renders, and everything else draws instantly as direct. */
+PR.renderReason = null;
+PR.firstPaint = true;

@@ -1,0 +1,200 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - pattern-file.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+"use strict";
+
+/* =========================================================================
+   Pattern Studio pattern files (.fwpattern)
+   =========================================================================
+   One pattern per file: its name, target, and orientation, the editable
+   drawing exactly as Create stores it on a pattern (studio_drawing), and
+   payload()'s own fields for Revit, so a later loader can make the pattern
+   without opening the editor. The page owns the format; the host only
+   shows the save dialog and writes the text (the pattern_file module).
+
+   Readers ignore fields they don't know, so later versions can add some,
+   and refuse a version newer than they know. A file is checked whole
+   before anything opens: a refusal never half-opens.
+
+   Pure functions only: no DOM, no S. */
+
+var PSPatternFile = (function () {
+  var FORMAT = "formwork-pattern-studio";
+  var VERSION = 1;
+  var DRAWING_VERSION = 1;
+  var EXTENSION = ".fwpattern";
+  // The tool this was ported from writes the same document under its own names.
+  // Reading takes those files too; nothing here writes them.
+  var SOURCE_TOOL = {extension: ".rgpattern", format: "rgdt-pattern-studio"};
+  // The names the library module's ORIENTATION_NAMES writes.
+  var ORIENTATIONS = ["ToView", "AsText", "ToHost"];
+  // The units a drawing can be in (open-pattern.js's FEET_PER_UNIT, which
+  // loads after this file).
+  var UNITS = ["in", "mm"];
+  var TARGETS = ["model", "drafting"];
+  // payload()'s fields that Revit's side reads to make a pattern.
+  var REVIT_FIELDS = ["unit", "cell", "stagger_rows", "lines", "shape_kinds", "guide_shapes"];
+
+  /* The pattern-file extension the name ends with, or "". */
+  function extensionOf(fileName) {
+    var name = String(fileName || "").toLowerCase();
+    return [EXTENSION, SOURCE_TOOL.extension].filter(function (extension) {
+      return name.length > extension.length && name.slice(-extension.length) === extension;
+    })[0] || "";
+  }
+
+  function isPatternFileName(fileName) {
+    return extensionOf(fileName) !== "";
+  }
+
+  /* data is payload(); savedAt an ISO UTC string. Only these fields go in,
+     so nothing else (a user name, a view link, the trace image) can ride
+     along. */
+  function build(data, savedAt) {
+    var revit = {};
+    REVIT_FIELDS.forEach(function (key) { revit[key] = data[key]; });
+    return {
+      format: FORMAT,
+      version: VERSION,
+      saved_at: savedAt,
+      name: String(data.name || "").trim() || "Pattern",
+      target: data.target,
+      host_orientation: data.host_orientation || null,
+      drawing: data.studio_drawing,
+      revit: revit
+    };
+  }
+
+  function isObject(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function isWhole(value) {
+    return typeof value === "number" && isFinite(value) && Math.floor(value) === value;
+  }
+
+  function isLength(value) {
+    return typeof value === "number" && isFinite(value) && value > 0;
+  }
+
+  function stem(fileName) {
+    var name = String(fileName || "");
+    return name.slice(0, name.length - extensionOf(name).length);
+  }
+
+  function isNumber(value) {
+    return typeof value === "number" && isFinite(value);
+  }
+
+  function isPoint(value) {
+    return isObject(value) && isNumber(value.x) && isNumber(value.y);
+  }
+
+  function arePoints(list) {
+    return Array.isArray(list) && list.every(isPoint);
+  }
+
+  /* What each shape type needs (geometry.js shapeToLines reads exactly
+     these). A file that passes can't break the editor after the drawing
+     has been replaced. */
+  var SHAPE_FIELDS = {
+    line: function (s) { return isPoint(s.a) && isPoint(s.b); },
+    rect: function (s) { return isPoint(s.a) && isPoint(s.b); },
+    circle: function (s) { return isPoint(s.center) && isNumber(s.radius); },
+    polygon: function (s) {
+      return isPoint(s.center) && isPoint(s.radiusPt) && (s.sides === undefined || isNumber(s.sides));
+    },
+    arc: function (s) { return isPoint(s.p1) && isPoint(s.p2) && isPoint(s.p3); },
+    polyline: function (s) { return arePoints(s.points); },
+    spline: function (s) { return arePoints(s.points); }
+  };
+
+  function isDimRef(ref) {
+    return isObject(ref);
+  }
+
+  /* "newer" for a shape type this reader doesn't know (it would open as
+     nothing), "damaged" for anything else wrong, or null. */
+  function drawingProblem(doc) {
+    var d = doc.drawing;
+    if (!isObject(d)) return "damaged";
+    if (!Array.isArray(d.shapes)) return "damaged";
+    for (var i = 0; i < d.shapes.length; i++) {
+      var shape = d.shapes[i];
+      if (!isObject(shape) || typeof shape.type !== "string" ||
+          shape.id === undefined || shape.id === null) return "damaged";
+      if (!SHAPE_FIELDS.hasOwnProperty(shape.type)) return "newer";
+      if (!SHAPE_FIELDS[shape.type](shape)) return "damaged";
+    }
+    if (!isObject(d.cell) || !isLength(d.cell.width) || !isLength(d.cell.height)) return "damaged";
+    if (UNITS.indexOf(d.unit) < 0) return "damaged";
+    if (d.dims !== undefined) {
+      if (!Array.isArray(d.dims)) return "damaged";
+      for (var j = 0; j < d.dims.length; j++) {
+        var dim = d.dims[j];
+        if (!isObject(dim) || (dim.at !== undefined && dim.at !== null && !isPoint(dim.at))) return "damaged";
+        var hasRefs = Array.isArray(dim.refs) && dim.refs.length >= 2 && dim.refs.every(isDimRef);
+        var hasPair = isDimRef(dim.a) && isDimRef(dim.b);
+        if (!hasRefs && !hasPair) return "damaged";
+      }
+    }
+    if (d.stagger !== undefined && !isNumber(d.stagger)) return "damaged";
+    if (TARGETS.indexOf(doc.target) < 0) return "damaged";
+    if (doc.host_orientation !== undefined && doc.host_orientation !== null &&
+        ORIENTATIONS.indexOf(doc.host_orientation) < 0) return "damaged";
+    return null;
+  }
+
+  /* {info} for PR.loadOpened, or {error}: one sentence saying why not. */
+  function read(text, fileName) {
+    var label = String(fileName || "That file");
+    var doc;
+    try {
+      doc = JSON.parse(text);
+    } catch (error) {
+      return {error: label + " can't be read: it isn't a Pattern Studio file, or it's damaged."};
+    }
+    if (!isObject(doc) || (doc.format !== FORMAT && doc.format !== SOURCE_TOOL.format) || !isWhole(doc.version) || doc.version < 1) {
+      return {error: label + " isn't a Pattern Studio file."};
+    }
+    var newer = "This file was saved by a newer Pattern Studio; update the toolbar to open it.";
+    if (doc.version > VERSION) return {error: newer};
+    if (isObject(doc.drawing) && isWhole(doc.drawing.version) && doc.drawing.version > DRAWING_VERSION) {
+      return {error: newer};
+    }
+    var problem = drawingProblem(doc);
+    if (problem === "newer") return {error: newer};
+    if (problem) return {error: label + " is damaged: its drawing can't be read."};
+    var studio = {};
+    Object.keys(doc.drawing).forEach(function (key) { studio[key] = doc.drawing[key]; });
+    if (studio.dims === undefined) studio.dims = [];
+    if (studio.stagger === undefined) studio.stagger = 0;
+    var name = typeof doc.name === "string" ? doc.name.trim() : "";
+    return {info: {
+      name: name || stem(fileName),
+      target: doc.target,
+      unit: studio.unit,
+      source: "file",
+      id: null,
+      orientation: doc.host_orientation || null,
+      gridsFeet: null,
+      usage: null,
+      guideView: null,
+      studio: studio,
+      fileName: fileName
+    }};
+  }
+
+  return {
+    FORMAT: FORMAT,
+    VERSION: VERSION,
+    EXTENSION: EXTENSION,
+    ORIENTATIONS: ORIENTATIONS,
+    isPatternFileName: isPatternFileName,
+    build: build,
+    read: read
+  };
+})();
+
+window.PSPatternFile = PSPatternFile;

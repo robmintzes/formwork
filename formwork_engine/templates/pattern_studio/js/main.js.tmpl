@@ -1,0 +1,293 @@
+"use strict";
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - main.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+function payload() {
+  var patternCell = getPatternCell();
+  // A staggered repeat ships its compiled, pre-clipped taller cell; a plain
+  // one keeps shipping unclipped authored lines for Python to clip.
+  var lines = patternCell.rows > 1
+    ? getPatternLines().map(function (l) { return {id: l.id, shapeId: l.shapeId, a: l.a, b: l.b}; })
+    : getAllCompiledLines();
+  // Curves reach Revit as short segments; each segment carries its shapeId,
+  // and this says which shapes are curves, so warnings count what was drawn.
+  var shapeKinds = {};
+  S.shapes.forEach(function (shape) { shapeKinds[shape.id] = shape.type; });
+  return {
+    name: $("pattern-name").value,
+    target: currentTarget(),
+    unit: S.unit,
+    cell: {width: patternCell.width, height: patternCell.height},
+    authored_cell: copy(S.cell),
+    stagger_rows: patternCell.rows,
+    // Opened from Revit or a .pat file: where it came from, how it orients,
+    // and (only while the drawing is unedited) the original grids in
+    // internal feet, so a rename or re-save writes the pattern back exactly.
+    // The id goes only while this run updates the opened pattern, so Revit
+    // can say if it was renamed or deleted since. No orientation (nothing
+    // opened, or a .pat file) keeps a same-named pattern's own.
+    source_pattern_id: PR.isUpdatingOpened && PR.isUpdatingOpened() ? PR.opened.id : null,
+    host_orientation: PR.opened && PR.opened.orientation ? PR.opened.orientation : null,
+    original_grids: PR.openedUnchanged && PR.openedUnchanged() ? PR.opened.gridsFeet : null,
+    studio_drawing: {version: 1, unit: S.unit, cell: copy(S.cell), stagger: S.tileStagger || 0,
+                     shapes: copy(S.shapes), dims: copy(PR.liveDims ? PR.liveDims() : [])},
+    lines: lines,
+    guide_shapes: PR.guideShapes(),
+    shape_kinds: shapeKinds,
+    // Imported from a Revit view: which one. When the guide view refreshed is
+    // that view, the drawing replaces the linework picked from it.
+    source_view_id: PR.importSource ? PR.importSource.viewId : null,
+    source_picked_ids: PR.importSource ? PR.importSource.pickedIds : [],
+    create_region_type: $("create-region-type").checked,
+    create_guide_view: $("create-guide-view").checked,
+    seam_issue_count: S.analysis.seamCount,
+    ignored_line_count: S.analysis.ignoredCount,
+    trimmed_line_count: S.analysis.trimCount
+  };
+}
+
+/* The page's own warnings in plain words, one per kind with a count, the
+   same sentences Revit's check uses. Inside Revit, Revit's check sends the
+   line and edge warnings itself, so the page adds only the drafting-scale
+   one, which Revit can't see. */
+function plural(count, one, many) {
+  return count + " " + (count === 1 ? one : many);
+}
+
+/* The same sentence Python's outside_warning writes: shapes counted as
+   drawn, the short segments curves become in parentheses. */
+PR.outsideWarning = function (shapes, segments, whole) {
+  var they = shapes === 1 ? "it disappears" : "they disappear";
+  if (whole && segments === shapes) {
+    return plural(shapes, "line lies", "lines lie") + " completely outside the repeat cell, so " + they + " from the pattern.";
+  }
+  if (whole) {
+    return plural(shapes, "shape", "shapes") + " (" + plural(segments, "short segment", "short segments") + ") " +
+      (shapes === 1 ? "lies" : "lie") + " completely outside the repeat cell, so " + they + " from the pattern.";
+  }
+  return "Parts of " + plural(shapes, "shape", "shapes") + " (" + plural(segments, "short segment", "short segments") +
+    ") lie outside the repeat cell, so those parts disappear from the pattern.";
+};
+
+PR.pageWarnings = function (hostedCheck) {
+  var analysis = S.analysis;
+  var out = [];
+  if (!hostedCheck && analysis.ignoredCount) {
+    var totals = {}, outside = {};
+    getAllCompiledLines().forEach(function (line) { totals[line.shapeId] = (totals[line.shapeId] || 0) + 1; });
+    analysis.issues.forEach(function (issue) {
+      if (issue.kind === "ignored") outside[issue.shapeId] = (outside[issue.shapeId] || 0) + 1;
+    });
+    var shapes = Object.keys(outside);
+    var whole = shapes.every(function (id) { return outside[id] === totals[id]; });
+    out.push(PR.outsideWarning(shapes.length, analysis.ignoredCount, whole));
+  }
+  if (!hostedCheck && analysis.seamCount) {
+    out.push(plural(analysis.seamCount, "line end touches", "line ends touch") +
+      " the edge of the repeat cell with no matching line on the opposite edge, so the pattern " +
+      "will show a break there every time it repeats.");
+  }
+  // Revit's check can't see these: a cell drawn at a view's scale, and a
+  // drawing that stops short of an edge (an empty strip in every repeat).
+  analysis.issues.forEach(function (issue) {
+    if ((issue.kind === "scale" || issue.kind === "gap") && out.indexOf(issue.text) < 0) out.push(issue.text);
+  });
+  return out;
+};
+
+/* The drawing as the guide view draws it in Revit: lines, three-point arcs
+   (ends p1 and p2, p3 on the arc, as the Arc tool draws them), and whole
+   circles; splines and polygons as their segments. Authored, not clipped,
+   so picking the guide's linework brings this drawing back. Null with a row
+   offset: the compiled cell is taller than the drawing, and the guide draws
+   the compiled lines. */
+PR.guideShapes = function () {
+  if (S.tileStagger) return null;
+  var out = [];
+  S.shapes.forEach(function (shape) {
+    if (shape.type === "circle") {
+      out.push({kind: "circle", center: copy(shape.center), radius: shape.radius});
+      return;
+    }
+    if (shape.type === "arc" && circumcircle(shape.p1, shape.p3, shape.p2)) {
+      out.push({kind: "arc", p1: copy(shape.p1), p2: copy(shape.p2), p3: copy(shape.p3)});
+      return;
+    }
+    shapeToLines(shape).forEach(function (l) { out.push({kind: "line", a: copy(l.a), b: copy(l.b)}); });
+  });
+  return out;
+};
+
+function runExecute(data) {
+  setBusy(true);
+  if (hosted) {
+    window.{{ ns }}.call("execute", {payload: data})
+      .then(function (executeResult) {
+        // Python writes after this window closes and shows the result there, so the
+        // page stays busy: nothing more can be sent, and there is no result to show.
+        if (!executeResult || !executeResult.accepted) throw new Error("The request was not accepted.");
+        showValidation(["Closing this window to make the pattern in Revit."]);
+        return window.{{ ns }}.close();
+      })
+      .catch(function (error) {
+        setBusy(false);
+        PR.setSessionState("failed");
+        reportClientError("execute failed: " + error.message, error.pythonTraceback);
+        showValidation(["Revit couldn't create the pattern: " + error.message + " Nothing was created."], "error");
+      });
+  } else {
+    setTimeout(function () {
+      setBusy(false);
+      PR.setSessionState("success");
+      showValidation(["Browser preview: pattern payload validated."]);
+    }, 250);
+  }
+}
+
+/* ---- the warning dialog ----------------------------------------------------
+   Warnings are decisions to make before Revit changes anything (an Update's
+   reach, lines Revit will tilt or drop), so they are asked about here, all of
+   them, with Cancel and "Create anyway" / "Update anyway". Cancel has focus:
+   Enter alone never goes past a warning. */
+PR.warningDialogOpen = function () {
+  return $("warning-modal").classList.contains("is-open");
+};
+
+PR.showWarningDialog = function (warnings, updating, name, onConfirm) {
+  var verb = updating ? "Update" : "Create";
+  var title = name ? "Before Revit " + (updating ? "updates" : "creates") + " \u201c" + name + "\u201d"
+                   : "Before Revit " + (updating ? "updates" : "creates") + " the pattern";
+  $("warning-modal-title").textContent = title;
+  $("warning-modal-count").textContent = warnings.length === 1 ? "1 thing to check" : warnings.length + " things to check";
+  var list = $("warning-list");
+  clear(list);
+  warnings.forEach(function (text) {
+    var item = document.createElement("li");
+    item.className = "pr-warning-item";
+    item.textContent = text;
+    list.appendChild(item);
+  });
+  $("warning-confirm").textContent = verb + " anyway";
+  PR.pendingWarningConfirm = onConfirm;
+  $("warning-modal").classList.add("is-open");
+  $("warning-cancel").focus();
+};
+
+PR.closeWarningDialog = function (confirmed) {
+  if (!PR.warningDialogOpen()) return false;
+  $("warning-modal").classList.remove("is-open");
+  var onConfirm = PR.pendingWarningConfirm;
+  PR.pendingWarningConfirm = null;
+  if (confirmed && onConfirm) {
+    onConfirm();
+  } else {
+    PR.setSessionState("editing");
+    $("live-message").textContent = "Nothing was sent to Revit.";
+    $("create-pattern").focus();
+  }
+  return true;
+};
+
+/* Tab stays inside the dialog; Enter acts on the focused button. */
+PR.warningDialogKey = function (event) {
+  if (event.key !== "Tab") return;
+  var first = $("warning-cancel"), last = $("warning-confirm");
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  else if (document.activeElement !== first && document.activeElement !== last) { event.preventDefault(); first.focus(); }
+};
+
+PR.warningDialogInit = function () {
+  $("warning-cancel").addEventListener("click", function () { PR.closeWarningDialog(false); });
+  $("warning-confirm").addEventListener("click", function () { PR.closeWarningDialog(true); });
+};
+
+function createPattern() {
+  if (S.busy || PR.warningDialogOpen()) return;
+  // Unavailable (nothing drawn, a blocking problem): its card says why.
+  if ($("create-pattern").getAttribute("aria-disabled") === "true") return;
+  PR.setSessionState("validating");
+
+  var data = payload();
+  var validationPromise = hosted
+    ? window.{{ ns }}.call("validate", {payload: data})
+    : Promise.resolve({valid: true, errors: [], warnings: []});
+
+  validationPromise.then(function (result) {
+    if (!result.valid) {
+      PR.setSessionState("failed");
+      showValidation(result.errors && result.errors.length ? result.errors : ["Revit refused the pattern."], "error");
+      return;
+    }
+    var warnings = (result.warnings || []).slice();
+    PR.pageWarnings(hosted).forEach(function (text) {
+      if (warnings.indexOf(text) < 0) warnings.push(text);
+    });
+    if (warnings.length) {
+      PR.setSessionState("editing");
+      var updating = !!(PR.isUpdatingOpened && PR.isUpdatingOpened());
+      PR.showWarningDialog(warnings, updating, data.name.trim(), function () { runExecute(data); });
+      return;
+    }
+    runExecute(data);
+  }).catch(function (error) {
+    PR.setSessionState("failed");
+    reportClientError("validate failed: " + error.message, error.pythonTraceback);
+    showValidation(["Revit couldn't check the pattern: " + error.message], "error");
+  });
+}
+
+function demoData() {
+  return {
+    unit: "in",
+    cell: {width: 12, height: 12},
+    lines: [
+      {id: "demo-1", a: {x: 0, y: 0}, b: {x: 12, y: 12}},
+      {id: "demo-2", a: {x: 0, y: 12}, b: {x: 12, y: 0}}
+    ],
+    source: null,
+    guide_anchor_found: true
+  };
+}
+
+function boot(data) {
+  S.unit = data.unit || "in";
+  S.cell = data.cell || {width: 12, height: 12};
+  // The browser simulation draws its demo; Revit's linework never seeds the
+  // drawing here. It waits on the review card (import-source.js) instead.
+  var rawLines = data.lines || [];
+  var seedShapes = rawLines.map(function (l) {
+    return {id: l.id || nextId(), type: "line", a: l.a, b: l.b};
+  });
+  S.shapes = [];
+  S.selectedIds = [];
+  S.guideAnchorFound = data.guide_anchor_found !== false;
+  S.grid = S.unit === "mm" ? 25 : 1;
+  syncInputs();
+  bind();
+  syncOutputs();
+  setTool("select");
+  // setTool renders the empty canvas and consumes firstPaint; the seeded
+  // paint below is the true first paint and must stay entrance-free.
+  PR.firstPaint = true;
+  PR.reseed(function () {
+    S.shapes = seedShapes;
+    S.selectedIds = S.shapes.length ? [S.shapes[0].id] : [];
+    PR.setSourceSummary(!hosted && seedShapes.length ? "Browser simulation" : "");
+  });
+  PR.receiveSource(data.source || null);
+  // Without rAF (hardened hosts, failure drills) paint synchronously.
+  var firstPaint = function () { fitCamera(); render(); PR.syncTrimSplit(); PR.syncRailScroll(); };
+  if (window.requestAnimationFrame) { requestAnimationFrame(firstPaint); } else { firstPaint(); }
+}
+
+if (hosted) {
+  window.{{ ns }}.call("init_data", {}).then(boot).catch(function (error) {
+    reportClientError("init_data failed: " + error.message, error.pythonTraceback);
+    PR.setSessionState("failed");
+  });
+} else {
+  document.title += " (browser simulation)";
+  boot(demoData());
+}

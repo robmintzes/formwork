@@ -1,0 +1,118 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - units.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+"use strict";
+
+/* =========================================================================
+   Typed lengths in, honest lengths out
+   =========================================================================
+   A precision tool must never display a value that merely looks exact.
+   Inches print as a fraction only when the value really is a 1/64" step;
+   anything else prints as a four-place decimal, marked approximate when the
+   four places had to round it. */
+
+var APPROX_MARK = String.fromCharCode(0x2248);
+var FRACTION_STEPS = 64;
+var FRACTION_TOLERANCE = 1.0e-6;
+
+function parseInchMagnitude(text) {
+  var s = text.replace(/"\s*$/, "").trim();
+  if (s === "") return 0;
+  var match = s.match(/^(\d+(?:\.\d+)?|\.\d+)$/);
+  if (match) return Number(match[1]);
+  match = s.match(/^(\d+)\/(\d+)$/);
+  if (match) return Number(match[2]) === 0 ? null : Number(match[1]) / Number(match[2]);
+  match = s.match(/^(\d+)[\s-]+(\d+)\/(\d+)$/);
+  if (match) {
+    if (Number(match[3]) === 0) return null;
+    return Number(match[1]) + Number(match[2]) / Number(match[3]);
+  }
+  return null;
+}
+
+function parseLength(text, unit) {
+  var s = String(text === undefined || text === null ? "" : text).trim();
+  // A field shown rounded carries the approximately sign; reading it back
+  // takes the digits shown.
+  if (s.charAt(0) === APPROX_MARK) s = s.slice(1).trim();
+  if (s === "") return null;
+  // A typed unit wins over the working unit, the way Revit takes 300 mm in
+  // an imperial project and 2" in a metric one.
+  var metric = s.match(/^(.*?)\s*mm$/i);
+  if (metric) {
+    // Millimeters take a plain decimal: "1'-6 mm" or '2" mm' is nonsense.
+    var mmText = metric[1].trim(), mmSign = 1;
+    if (mmText.charAt(0) === "-") { mmSign = -1; mmText = mmText.slice(1).trim(); }
+    if (!/^(\d+(\.\d+)?|\.\d+)$/.test(mmText)) return null;
+    var mm = mmSign * Number(mmText);
+    return unit === "mm" ? mm : mm / 25.4;
+  }
+  if (unit === "mm" && /['"]/.test(s)) {
+    var inches = parseLength(s, "in");
+    return inches === null ? null : inches * 25.4;
+  }
+  var sign = 1;
+  if (s.charAt(0) === "-") { sign = -1; s = s.slice(1).trim(); }
+  if (s === "") return null;
+  if (unit === "mm") {
+    return /^(\d+(\.\d+)?|\.\d+)$/.test(s) ? sign * Number(s) : null;
+  }
+  var feet = 0;
+  var feetMatch = s.match(/^(\d+(?:\.\d+)?)\s*'\s*-?\s*(.*)$/);
+  if (feetMatch) {
+    feet = Number(feetMatch[1]);
+    s = feetMatch[2];
+  }
+  var inches = parseInchMagnitude(s);
+  if (inches === null) return null;
+  if (!feetMatch && s.replace(/"\s*$/, "").trim() === "") return null;
+  return sign * (feet * 12 + inches);
+}
+
+function gcd(a, b) {
+  while (b) { var t = b; b = a % b; a = t; }
+  return a;
+}
+
+function formatLength(value, unit) {
+  if (!isFinite(value)) return "–";
+  if (unit === "mm") {
+    var mmFixed = Number(value.toFixed(1));
+    return (Math.abs(mmFixed - value) > 1.0e-9 ? APPROX_MARK : "") + mmFixed.toString() + " mm";
+  }
+  var magnitude = Math.abs(value);
+  var sign = value < 0 && magnitude > FRACTION_TOLERANCE ? "-" : "";
+  var steps = Math.round(magnitude * FRACTION_STEPS);
+  if (Math.abs(magnitude - steps / FRACTION_STEPS) <= FRACTION_TOLERANCE) {
+    var whole = Math.floor(steps / FRACTION_STEPS);
+    var rest = steps % FRACTION_STEPS;
+    if (!rest) return (whole ? sign : "") + whole + "\"";
+    var divisor = gcd(rest, FRACTION_STEPS);
+    var fraction = (rest / divisor) + "/" + (FRACTION_STEPS / divisor);
+    return sign + (whole ? whole + " " : "") + fraction + "\"";
+  }
+  var fixed = magnitude.toFixed(4);
+  var rounded = Math.abs(Number(fixed) - magnitude) > 1.0e-9;
+  return (rounded ? APPROX_MARK : "") + sign + fixed + "\"";
+}
+
+function parseAngle(text) {
+  var s = String(text === undefined || text === null ? "" : text).trim()
+    .replace(/\s*(deg|°)$/i, "");
+  return /^-?(\d+(\.\d+)?|\.\d+)$/.test(s) ? Number(s) : null;
+}
+
+function parseFactor(text) {
+  var s = String(text === undefined || text === null ? "" : text).trim();
+  var value = null;
+  if (/^(\d+(\.\d+)?|\.\d+)$/.test(s)) value = Number(s);
+  var match = s.match(/^(\d+)\/(\d+)$/);
+  if (match && Number(match[2]) !== 0) value = Number(match[1]) / Number(match[2]);
+  return value !== null && value > 0 && isFinite(value) ? value : null;
+}
+
+window.parseLength = parseLength;
+window.formatLength = formatLength;
+window.parseAngle = parseAngle;
+window.parseFactor = parseFactor;

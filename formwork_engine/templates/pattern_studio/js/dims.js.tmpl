@@ -1,0 +1,312 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - dims.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+"use strict";
+
+/* =========================================================================
+   Temporary dimensions
+   =========================================================================
+   Drawn in screen space on the overlay layer, so ticks and labels keep one
+   size at every zoom. World points go in; the caller decides what they
+   measure. Labels stay horizontal for legibility at any dimension angle. */
+
+var DIM_TICK = 4;
+var DIM_WITNESS_GAP = 3;
+
+PR.drawDimension = function (layer, p1, p2, opts) {
+  opts = opts || {};
+  var s1 = worldToScreen(p1);
+  var s2 = worldToScreen(p2);
+  var dx = s2.x - s1.x, dy = s2.y - s1.y;
+  var len = Math.hypot(dx, dy);
+  var g = svg("g", {"class": "pr-dim", "data-kind": opts.kind || "move"}, layer);
+  if (len < 1) return g;
+  var ux = dx / len, uy = dy / len;
+  // Screen-space normal; the default side is "above" the measured span.
+  var nx = uy, ny = -ux;
+  if (ny > 0 || (Math.abs(ny) < 1.0e-9 && nx < 0)) { nx = -nx; ny = -ny; }
+  var offset = opts.offset === undefined ? 14 : opts.offset;
+  if (opts.flip) { nx = -nx; ny = -ny; }
+  // Placed through a point: the dimension stands off on that point's side,
+  // as far as the point is from the measured span (at least minOffset).
+  if (opts.offsetPoint) {
+    var sp = worldToScreen(opts.offsetPoint);
+    var reach = (sp.x - s1.x) * nx + (sp.y - s1.y) * ny;
+    if (reach < 0) { nx = -nx; ny = -ny; reach = -reach; }
+    offset = Math.max(reach, opts.minOffset || 0);
+  }
+  // Keep the dimension off the geometry it describes.
+  if (opts.awayFrom) {
+    var sa = worldToScreen(opts.awayFrom);
+    var mx = (s1.x + s2.x) / 2, my = (s1.y + s2.y) / 2;
+    if ((sa.x - mx) * nx + (sa.y - my) * ny > 1) { nx = -nx; ny = -ny; }
+  }
+  var a = {x: s1.x + nx * offset, y: s1.y + ny * offset};
+  var b = {x: s2.x + nx * offset, y: s2.y + ny * offset};
+  if (offset) {
+    svg("line", {x1: s1.x + nx * DIM_WITNESS_GAP, y1: s1.y + ny * DIM_WITNESS_GAP,
+                 x2: a.x + nx * DIM_TICK, y2: a.y + ny * DIM_TICK, "class": "pr-dim__witness"}, g);
+    svg("line", {x1: s2.x + nx * DIM_WITNESS_GAP, y1: s2.y + ny * DIM_WITNESS_GAP,
+                 x2: b.x + nx * DIM_TICK, y2: b.y + ny * DIM_TICK, "class": "pr-dim__witness"}, g);
+  }
+  svg("line", {x1: a.x, y1: a.y, x2: b.x, y2: b.y, "class": "pr-dim__line"}, g);
+  // A wide, unpainted stroke along the line, so a placed dimension can be
+  // clicked to select it. It stops 8 px short of each end: the ends sit on
+  // the geometry measured, and a click there is for that geometry.
+  if (opts.hit && len > 24) {
+    svg("line", {x1: a.x + ux * 8, y1: a.y + uy * 8, x2: b.x - ux * 8, y2: b.y - uy * 8, "class": "pr-dim__hit"}, g);
+  }
+  // Architectural ticks: short slashes at 45 degrees to the dimension line.
+  var tx = (ux + nx) * DIM_TICK * Math.SQRT1_2, ty = (uy + ny) * DIM_TICK * Math.SQRT1_2;
+  [a, b].forEach(function (p) {
+    svg("line", {x1: p.x - tx, y1: p.y - ty, x2: p.x + tx, y2: p.y + ty, "class": "pr-dim__tick"}, g);
+  });
+  if (opts.label) {
+    var mid = {x: (a.x + b.x) / 2 + nx * 10, y: (a.y + b.y) / 2 + ny * 10};
+    var label = svg("g", {"class": "pr-dim__label" + (opts.editable ? " is-editable" : ""),
+                          "data-x": mid.x, "data-y": mid.y}, g);
+    var bg = svg("rect", {"class": "pr-dim__label-bg", rx: 2}, label);
+    var text = svg("text", {x: mid.x, y: mid.y, "text-anchor": "middle",
+                            "dominant-baseline": "central"}, label);
+    text.textContent = opts.label;
+    var box = text.getBBox();
+    bg.setAttribute("x", box.x - 3);
+    bg.setAttribute("y", box.y - 1);
+    bg.setAttribute("width", box.width + 6);
+    bg.setAttribute("height", box.height + 2);
+    if (opts.editable && opts.onEdit) {
+      label.setAttribute("role", "button");
+      label.setAttribute("tabindex", "0");
+      label.addEventListener("pointerdown", function (event) {
+        event.stopPropagation();
+        event.preventDefault();
+        opts.onEdit(event);
+      });
+    } else if (opts.onLabelDown) {
+      // Not editable now, but a click on it is still for it, never a box.
+      label.classList.add("is-clickable");
+      label.addEventListener("pointerdown", function (event) {
+        if (event.button !== 0) return;
+        event.stopPropagation();
+        event.preventDefault();
+        opts.onLabelDown(event);
+      });
+    }
+  }
+  return g;
+};
+
+/* Temporary dimensions while drawing, as Revit shows them: a line's length
+   along it, a rectangle's width and height, a circle's or polygon's radius,
+   a polyline's current segment. */
+PR.drawDraftDims = function (layer) {
+  var d = S.draft;
+  if (!d) return;
+  var len = function (a, b) { return Math.hypot(b.x - a.x, b.y - a.y); };
+  var dim = function (a, b, label, awayFrom) {
+    if (len(a, b) * S.cam.scale < 12) return;
+    PR.drawDimension(layer, a, b, {kind: "draft", offset: 16, label: label, awayFrom: awayFrom || null});
+  };
+  if (d.type === "line" && d.b) {
+    dim(d.a, d.b, formatLength(len(d.a, d.b), S.unit));
+  } else if (d.type === "rect" && d.b) {
+    var x0 = Math.min(d.a.x, d.b.x), x1 = Math.max(d.a.x, d.b.x);
+    var y0 = Math.min(d.a.y, d.b.y), y1 = Math.max(d.a.y, d.b.y);
+    var mid = {x: (x0 + x1) / 2, y: (y0 + y1) / 2};
+    dim({x: x0, y: y0}, {x: x1, y: y0}, formatLength(x1 - x0, S.unit), mid);
+    dim({x: x1, y: y0}, {x: x1, y: y1}, formatLength(y1 - y0, S.unit), mid);
+  } else if ((d.type === "circle" || d.type === "polygon") && d.b) {
+    if (len(d.a, d.b) * S.cam.scale >= 12) {
+      PR.drawDimension(layer, d.a, d.b, {kind: "draft", offset: 0, label: "R " + formatLength(len(d.a, d.b), S.unit)});
+    }
+  } else if (d.type === "polyline" && d.current && S.polylinePoints.length) {
+    var last = S.polylinePoints[S.polylinePoints.length - 1];
+    dim(last, d.current, formatLength(len(last, d.current), S.unit));
+  } else if (d.type === "arc" && d.current) {
+    if (S.arcPoints.length === 1) {
+      dim(S.arcPoints[0], d.current, formatLength(len(S.arcPoints[0], d.current), S.unit));
+    } else if (S.arcPoints.length === 2 && typeof circumcircle === "function") {
+      var cc = circumcircle(S.arcPoints[0], S.arcPoints[1], d.current);
+      if (cc && cc.radius * S.cam.scale >= 12) {
+        PR.drawDimension(layer, cc.center, d.current, {kind: "draft", offset: 0, label: "R " + formatLength(cc.radius, S.unit)});
+      }
+    }
+  }
+};
+
+/* Client coordinates of a dimension label, for anchoring an entry field. */
+PR.labelClientPoint = function (labelNode) {
+  var rect = $("canvas").getBoundingClientRect();
+  return {x: rect.left + Number(labelNode.getAttribute("data-x")),
+          y: rect.top + Number(labelNode.getAttribute("data-y"))};
+};
+
+/* Overlay hook called from render.js drawOverlay(). Each source draws only
+   when it is the active moment, so the canvas never shows two kinds of
+   number at once. */
+PR.drawMeasureOverlay = function (layer) {
+  if (S.move) {
+    PR.drawMoveOverlay(layer);
+    return;
+  }
+  if (PR.drawCommandOverlay && PR.drawCommandOverlay(layer)) return;
+  if (PR.drawGapOverlay) PR.drawGapOverlay(layer);
+};
+
+/* =========================================================================
+   Gap dimensions on a selection (Select mode only)
+   =========================================================================
+   The clear gap from the selection to its nearest neighbor in each of the
+   four directions, or to the repeat cell's edge when there is no neighbor
+   and the selection sits inside the cell. Gaps are between bounding boxes,
+   which is exact for orthogonal geometry and an approximation for diagonal
+   lines and curves. */
+
+var GAP_EPS = 1.0e-9;
+
+function overlapMid(lo1, hi1, lo2, hi2) {
+  var lo = Math.max(lo1, lo2), hi = Math.min(hi1, hi2);
+  return hi - lo > GAP_EPS ? (lo + hi) / 2 : null;
+}
+
+function computeGapDims(sel, others, cell) {
+  var best = {left: null, right: null, down: null, up: null};
+  others.forEach(function (o) {
+    var yMid = overlapMid(sel.minY, sel.maxY, o.minY, o.maxY);
+    if (yMid !== null) {
+      if (o.minX >= sel.maxX - GAP_EPS) {
+        var gr = o.minX - sel.maxX;
+        if (!best.right || gr < best.right.gap) best.right = {gap: gr, at: yMid, edge: o.minX};
+      } else if (o.maxX <= sel.minX + GAP_EPS) {
+        var gl = sel.minX - o.maxX;
+        if (!best.left || gl < best.left.gap) best.left = {gap: gl, at: yMid, edge: o.maxX};
+      }
+    }
+    var xMid = overlapMid(sel.minX, sel.maxX, o.minX, o.maxX);
+    if (xMid !== null) {
+      if (o.minY >= sel.maxY - GAP_EPS) {
+        var gu = o.minY - sel.maxY;
+        if (!best.up || gu < best.up.gap) best.up = {gap: gu, at: xMid, edge: o.minY};
+      } else if (o.maxY <= sel.minY + GAP_EPS) {
+        var gd = sel.minY - o.maxY;
+        if (!best.down || gd < best.down.gap) best.down = {gap: gd, at: xMid, edge: o.maxY};
+      }
+    }
+  });
+  var inside = sel.minX >= -GAP_EPS && sel.minY >= -GAP_EPS &&
+               sel.maxX <= cell.width + GAP_EPS && sel.maxY <= cell.height + GAP_EPS;
+  var cx = (sel.minX + sel.maxX) / 2, cy = (sel.minY + sel.maxY) / 2;
+  if (inside) {
+    if (!best.right) best.right = {gap: cell.width - sel.maxX, at: cy, edge: cell.width, cell: true};
+    if (!best.left) best.left = {gap: sel.minX, at: cy, edge: 0, cell: true};
+    if (!best.up) best.up = {gap: cell.height - sel.maxY, at: cx, edge: cell.height, cell: true};
+    if (!best.down) best.down = {gap: sel.minY, at: cx, edge: 0, cell: true};
+  }
+  var out = [];
+  var push = function (dir, axis, from, to, hit) {
+    if (!hit || !(hit.gap > GAP_EPS)) return;
+    out.push({dir: dir, axis: axis, gap: hit.gap, from: from, to: to, target: hit.cell ? "cell" : "shape"});
+  };
+  if (best.left) push("left", "x", {x: best.left.edge, y: best.left.at}, {x: sel.minX, y: best.left.at}, best.left);
+  if (best.right) push("right", "x", {x: sel.maxX, y: best.right.at}, {x: best.right.edge, y: best.right.at}, best.right);
+  if (best.down) push("down", "y", {x: best.down.at, y: best.down.edge}, {x: best.down.at, y: sel.minY}, best.down);
+  if (best.up) push("up", "y", {x: best.up.at, y: sel.maxY}, {x: best.up.at, y: best.up.edge}, best.up);
+  return out;
+}
+
+PR.gapCache = {key: null, dims: []};
+PR.gapComputeCount = 0;
+
+PR.currentGapDims = function () {
+  var key = (S.revision || 0) + "|" + S.selectedIds.join(",") + "|" + S.cell.width + "x" + S.cell.height +
+    "|" + S.shapes.length;
+  if (PR.gapCache.key === key) return PR.gapCache.dims;
+  PR.gapComputeCount += 1;
+  var sel = selectionBounds(S.selectedIds);
+  var dims = [];
+  if (sel) {
+    var chosen = {};
+    S.selectedIds.forEach(function (id) { chosen[id] = true; });
+    var others = [];
+    S.shapes.forEach(function (s) { if (!chosen[s.id]) others.push(getShapeBounds(s)); });
+    dims = computeGapDims(sel, others, S.cell);
+  }
+  PR.gapCache = {key: key, dims: dims, sel: sel};
+  return dims;
+};
+
+/* Gap dimensions are drawn beside the selection, not through it, so their
+   labels never sit where a user grabs the geometry: horizontal gaps run
+   along the selection's bottom edge and vertical gaps along its right edge,
+   pushed outward with witness lines to the measured edges. */
+function gapDrawPoints(dim, sel) {
+  if (dim.axis === "x") {
+    var y = sel.minY;
+    return dim.dir === "left"
+      ? {a: {x: dim.from.x, y: y}, b: {x: sel.minX, y: y}}
+      : {a: {x: sel.maxX, y: y}, b: {x: dim.to.x, y: y}};
+  }
+  var x = sel.maxX;
+  return dim.dir === "down"
+    ? {a: {x: x, y: dim.from.y}, b: {x: x, y: sel.minY}}
+    : {a: {x: x, y: sel.maxY}, b: {x: x, y: dim.to.y}};
+}
+
+/* Slide the selection along one axis so that gap becomes `value`; the
+   neighbor (or cell edge) stays where it is. */
+PR.setGap = function (dim, value) {
+  var change = dim.gap - value;
+  var dx = 0, dy = 0;
+  if (dim.dir === "right") dx = change;
+  else if (dim.dir === "left") dx = -change;
+  else if (dim.dir === "up") dy = change;
+  else dy = -change;
+  var chosen = {};
+  S.selectedIds.forEach(function (id) { chosen[id] = true; });
+  S.shapes = S.shapes.map(function (s) { return chosen[s.id] ? translateShape(s, dx, dy) : s; });
+  commitHistory();
+  $("live-message").textContent = "Gap set to " + formatLength(value, S.unit) + ".";
+  render();
+};
+
+PR.drawGapOverlay = function (layer) {
+  var editingGap = PR.entry && PR.entry.opts.gap;
+  if (S.tool !== "select" || !S.selectedIds.length || S.pointer || S.draft) return;
+  if (PR.entryActive() && !editingGap) return;
+  var dims = PR.currentGapDims();
+  var sel = PR.gapCache.sel;
+  if (!sel) return;
+  var center = {x: sel.cx, y: sel.cy};
+  dims.forEach(function (dim) {
+    // A placed dimension already says this, and its value moves the same
+    // line: one number, not two side by side.
+    if (PR.dimMeasuresGap && PR.dimMeasuresGap(dim.axis, dim.gap)) return;
+    var pts = gapDrawPoints(dim, sel);
+    var node = PR.drawDimension(layer, pts.a, pts.b, {
+      kind: "gap", offset: 18, awayFrom: center, editable: true, label: formatLength(dim.gap, S.unit),
+      onEdit: function () {
+        var label = node.querySelector(".pr-dim__label");
+        var at = PR.labelClientPoint(label);
+        PR.openEntry({
+          clientX: at.x, clientY: at.y, kind: "length", gap: true, selectAll: true,
+          initial: String(Number(dim.gap.toFixed(6))), label: "Gap",
+          onCommit: function (value) {
+            if (value < 0) {
+              PR.entry.input.setAttribute("aria-invalid", "true");
+              return false;
+            }
+            PR.closeEntry();
+            PR.setGap(dim, value);
+            return true;
+          }
+        });
+        render(true);
+      }
+    });
+    node.setAttribute("data-dir", dim.dir);
+    node.setAttribute("data-target", dim.target);
+  });
+};
+
+window.computeGapDims = computeGapDims;

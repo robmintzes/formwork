@@ -1,0 +1,1478 @@
+"use strict";
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - generators.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+function applyPreset(name) {
+  var width = S.unit === "mm" ? 300 : 12;
+  var height = width;
+  S.cell = {width: width, height: height};
+  S.grid = S.unit === "mm" ? 25 : 1;
+  S.shapes = [];
+  function addLine(ax, ay, bx, by) {
+    S.shapes.push({id: nextId(), type: "line", a: {x: ax, y: ay}, b: {x: bx, y: by}});
+  }
+  if (name === "diagonal" || name === "crosshatch") addLine(0, 0, width, height);
+  if (name === "crosshatch") addLine(0, height, width, 0);
+  if (name === "grid") {
+    addLine(0, height / 2, width, height / 2);
+    addLine(width / 2, 0, width / 2, height);
+  }
+  S.selectedIds = S.shapes.length ? [S.shapes[0].id] : [];
+  PR.adaptGridToCell();
+  commitHistory();
+  syncInputs();
+  fitCamera();
+  render();
+}
+
+/* Generators that can add to an existing drawing rather than define it.
+
+   Texture is not always a starting point. Stipple fills into geometry you
+   already drew, and its modal has owned the replace-or-add decision from the
+   start -- but PR.reseed used to clear the canvas before the generator ran,
+   which made the additive branch below unreachable. Anything listed here
+   bypasses reseed and decides for itself. */
+PR.ADDITIVE_GENERATORS = {
+  hatch: true,
+  "crosshatch-detail": true,
+  "scatter-detail": true,
+  stipple: true
+};
+
+/* A generator's refusal: in its dialog while that is open, and as a message. */
+function genRefuse(text) {
+  $("live-message").textContent = text;
+  if ($("gen-modal").classList.contains("is-open") && PR.genError) PR.genError(text);
+}
+
+function isClosedDetailShape(shape) {
+  return shape && (
+    shape.type === "rect" ||
+    shape.type === "circle" ||
+    shape.type === "polygon" ||
+    ((shape.type === "polyline" || shape.type === "spline") && shape.closed)
+  );
+}
+
+function detailSourceShapes(scope, closedOnly) {
+  var selected = S.shapes.filter(function (shape) {
+    return S.selectedIds.indexOf(shape.id) >= 0 && (!closedOnly || isClosedDetailShape(shape));
+  });
+  if (scope === "selection") return selected;
+  return S.shapes.slice();
+}
+
+function detailRegionTargets() {
+  var selected = S.shapes.filter(function (shape) {
+    return S.selectedIds.indexOf(shape.id) >= 0;
+  });
+  return selected.length ? extractEnclosedRegionsFromShapes(selected) : [];
+}
+
+function detailScopeOptions(closedOnly) {
+  var canSelect = closedOnly
+    ? detailRegionTargets().length > 0
+    : detailSourceShapes("selection", false).length > 0;
+  return (
+    '<option value="selection"' + (canSelect ? ' selected' : ' disabled') +
+      '>' + (closedOnly ? 'The selected regions' : 'The selection') + '</option>' +
+    (closedOnly ? '<option value="pick">Pick region on canvas\u2026</option>' : '') +
+    '<option value="cell"' + (canSelect ? '' : ' selected') + '>' + (closedOnly ? 'The whole cell' : 'The whole drawing') + '</option>'
+  );
+}
+
+function detailBounds(shapes) {
+  var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  shapes.forEach(function (shape) {
+    var bounds = getShapeBounds(shape);
+    minX = Math.min(minX, bounds.minX);
+    maxX = Math.max(maxX, bounds.maxX);
+    minY = Math.min(minY, bounds.minY);
+    maxY = Math.max(maxY, bounds.maxY);
+  });
+  return {
+    minX: minX, maxX: maxX, minY: minY, maxY: maxY,
+    cx: (minX + maxX) / 2, cy: (minY + maxY) / 2,
+    w: maxX - minX, h: maxY - minY
+  };
+}
+
+function regionFromShape(shape) {
+  return {
+    outer: shapeToLines(shape).map(function (line) { return line.a; }),
+    holes: [],
+    bounds: getShapeBounds(shape),
+    shape: shape
+  };
+}
+
+function pointInsideRegion(point, region) {
+  if (!region) return false;
+  if (region.shape && (region.shape.type === "rect" || region.shape.type === "circle") &&
+      (!region.holes || !region.holes.length)) {
+    return isPointInShape(point, region.shape);
+  }
+  if (!region.outer || region.outer.length < 3 || !isPointInPolygon(point, region.outer)) return false;
+  if (region.holes && region.holes.some(function (hole) { return isPointInPolygon(point, hole); })) return false;
+  return true;
+}
+
+function regionEdges(region) {
+  var edges = [];
+  var addLoop = function (pts) {
+    for (var i = 0; i < pts.length; i++) {
+      edges.push({a: pts[i], b: pts[(i + 1) % pts.length]});
+    }
+  };
+  if (region.shape && (!region.holes || !region.holes.length)) {
+    return shapeToLines(region.shape);
+  }
+  if (region.outer && region.outer.length > 2) addLoop(region.outer);
+  (region.holes || []).forEach(addLoop);
+  return edges;
+}
+
+function detailCross(a, b) { return a.x * b.y - a.y * b.x; }
+
+function clipInfiniteDetailLine(point, direction, target) {
+  var region = target && target.outer ? target : regionFromShape(target);
+  var bounds = region.bounds || getShapeBounds(target);
+  var corners = [
+    {x: bounds.minX, y: bounds.minY}, {x: bounds.maxX, y: bounds.minY},
+    {x: bounds.maxX, y: bounds.maxY}, {x: bounds.minX, y: bounds.maxY}
+  ];
+  var limits = corners.map(function (corner) {
+    return (corner.x - point.x) * direction.x + (corner.y - point.y) * direction.y;
+  });
+  var start = Math.min.apply(Math, limits) - 0.001;
+  var end = Math.max.apply(Math, limits) + 0.001;
+  var cuts = [start, end];
+
+  regionEdges(region).forEach(function (edge) {
+    var edgeVector = {x: edge.b.x - edge.a.x, y: edge.b.y - edge.a.y};
+    var denominator = detailCross(direction, edgeVector);
+    if (Math.abs(denominator) < 1.0e-9) return;
+    var delta = {x: edge.a.x - point.x, y: edge.a.y - point.y};
+    var alongLine = detailCross(delta, edgeVector) / denominator;
+    var alongEdge = detailCross(delta, direction) / denominator;
+    if (alongEdge >= -1.0e-7 && alongEdge <= 1 + 1.0e-7) cuts.push(alongLine);
+  });
+
+  cuts.sort(function (a, b) { return a - b; });
+  var unique = [];
+  cuts.forEach(function (value) {
+    if (!unique.length || Math.abs(value - unique[unique.length - 1]) > 1.0e-6) unique.push(value);
+  });
+
+  var segments = [];
+  for (var i = 0; i < unique.length - 1; i++) {
+    var a = unique[i], b = unique[i + 1];
+    if (b - a < 1.0e-6) continue;
+    var middle = (a + b) / 2;
+    var midpoint = {x: point.x + direction.x * middle, y: point.y + direction.y * middle};
+    if (!pointInsideRegion(midpoint, region)) continue;
+    segments.push({
+      a: {x: point.x + direction.x * a, y: point.y + direction.y * a},
+      b: {x: point.x + direction.x * b, y: point.y + direction.y * b}
+    });
+  }
+  return segments;
+}
+
+function generateHatchDetail(angleDeg, spacing, scope, explicitRegions) {
+  var targets;
+  if (explicitRegions && explicitRegions.length) {
+    targets = explicitRegions;
+  } else if (scope === "selection") {
+    targets = detailRegionTargets();
+    if (!targets.length) {
+      genRefuse("Select at least one closed shape or lines forming a closed boundary.");
+      return [];
+    }
+  } else {
+    targets = [regionFromShape({
+      id: "detail-cell", type: "rect",
+      a: {x: 0, y: 0}, b: {x: S.cell.width, y: S.cell.height}
+    })];
+  }
+
+  var radians = angleDeg * Math.PI / 180;
+  var direction = {x: Math.cos(radians), y: Math.sin(radians)};
+  var normal = {x: -direction.y, y: direction.x};
+  var safeSpacing = Math.max(0.001, spacing);
+  var made = [];
+  var seen = {};
+
+  targets.forEach(function (target) {
+    var bounds = target.bounds || getShapeBounds(target);
+    var corners = [
+      {x: bounds.minX, y: bounds.minY}, {x: bounds.maxX, y: bounds.minY},
+      {x: bounds.maxX, y: bounds.maxY}, {x: bounds.minX, y: bounds.maxY}
+    ];
+    var projections = corners.map(function (corner) { return corner.x * normal.x + corner.y * normal.y; });
+    var first = Math.floor(Math.min.apply(Math, projections) / safeSpacing) * safeSpacing;
+    var last = Math.ceil(Math.max.apply(Math, projections) / safeSpacing) * safeSpacing;
+    for (var offset = first; offset <= last + 1.0e-7; offset += safeSpacing) {
+      var point = {x: normal.x * offset, y: normal.y * offset};
+      clipInfiniteDetailLine(point, direction, target).forEach(function (segment) {
+        var key = [segment.a.x, segment.a.y, segment.b.x, segment.b.y].map(function (value) {
+          return Math.round(value * 100000);
+        }).join(":");
+        var reverseKey = [segment.b.x, segment.b.y, segment.a.x, segment.a.y].map(function (value) {
+          return Math.round(value * 100000);
+        }).join(":");
+        if (seen[key] || seen[reverseKey]) return;
+        seen[key] = true;
+        made.push({id: nextId(), type: "line", a: segment.a, b: segment.b});
+      });
+    }
+  });
+  return made;
+}
+
+/* The spacing nearest `spacing` at which parallel lines at `angleDeg` repeat
+   across a W x H cell: shifted one cell along either axis, every line lands on
+   another. That needs W sin(angle) and H cos(angle) to be whole multiples of
+   the spacing. Null when no spacing does: an angle whose slope is no simple
+   ratio of the cell's sides (30 degrees in a square cell). */
+function seamlessSpacing(angleDeg, spacing, cell) {
+  var t = angleDeg * Math.PI / 180;
+  var across = Math.abs(cell.width * Math.sin(t)), up = Math.abs(cell.height * Math.cos(t));
+  var eps = 1.0e-9 * Math.max(1, cell.width, cell.height);
+  var unit = null;
+  if (across < eps && up < eps) return null;
+  if (across < eps) unit = up;
+  else if (up < eps) unit = across;
+  else {
+    var ratio = across / up;
+    for (var q = 1; q <= 48 && unit === null; q++) {
+      var p = Math.round(ratio * q);
+      if (p >= 1 && Math.abs(p / q - ratio) <= 1.0e-7 * ratio) unit = up / q;
+    }
+    if (unit === null) return null;
+  }
+  return unit / Math.max(1, Math.round(unit / spacing));
+}
+
+/* The spacing a whole-cell hatch uses, and what to say about it. */
+function hatchSpacingFor(angleDeg, spacing, scope) {
+  if (scope === "pick") {
+    return {spacing: spacing, note: "Click inside any enclosed boundary or cell pocket on the canvas."};
+  }
+  if (scope !== "cell") return {spacing: spacing, note: ""};
+  var seamless = seamlessSpacing(angleDeg, spacing, S.cell);
+  if (seamless === null) {
+    return {spacing: spacing, note: "At " + Number(angleDeg.toFixed(2)) + "\u00b0 the lines can't line up across the " +
+      "cell's edges, so the pattern shows breaks there. 0\u00b0, 45\u00b0, and 90\u00b0 repeat cleanly."};
+  }
+  return {spacing: seamless, adjusted: Math.abs(seamless - spacing) > 1.0e-9,
+          note: "Spaced " + formatLength(seamless, S.unit) + " apart so the lines repeat across the cell's edges."};
+}
+
+function applyHatchDetail(params) {
+  var made = generateHatchDetail(params.angle || 45, params.spacing, params.scope || "cell", params.regions);
+  if (!made.length) return [];
+  S.shapes = S.shapes.concat(made);
+  commitHistory();
+  render();
+  $("live-message").textContent = "Added " + made.length + " hatch line" + (made.length === 1 ? "" : "s") + "." +
+    (params.note ? " " + params.note : "");
+  return made;
+}
+
+function applyCrosshatchDetail(params) {
+  var first = generateHatchDetail(params.angle || 45, params.spacing, params.scope || "cell", params.regions);
+  var second = generateHatchDetail((params.angle || 45) + 90, params.spacing2 || params.spacing, params.scope || "cell", params.regions);
+  var made = first.concat(second);
+  if (!made.length) return [];
+  S.shapes = S.shapes.concat(made);
+  commitHistory();
+  render();
+  $("live-message").textContent = "Added " + made.length + " crosshatch line" + (made.length === 1 ? "" : "s") + "." +
+    (params.note ? " " + params.note : "");
+  return made;
+}
+
+function transformDetailCopy(shape, origin, angle, dx, dy) {
+  var turned = angle ? rotateShape(shape, origin, angle * 180 / Math.PI) : shape;
+  var cloned = translateShape(turned, dx, dy);
+  cloned.id = nextId();
+  return cloned;
+}
+
+function applyScatterDetail(params) {
+  var source = detailSourceShapes(params.scope || "cell", false);
+  if (!source.length) {
+    genRefuse("Draw or select geometry to scatter.");
+    return false;
+  }
+  var copies = Math.max(1, Math.min(100, params.count || 6));
+  var maxRotation = Math.max(0, Math.min(180, params.rotation || 0)) * Math.PI / 180;
+  var bounds = detailBounds(source);
+  var radius = Math.max(0, params.radius || 0);
+  var made = [];
+  for (var i = 0; i < copies; i++) {
+    var angle = (Math.random() * 2 - 1) * maxRotation;
+    var distance = Math.sqrt(Math.random()) * radius;
+    var direction = Math.random() * Math.PI * 2;
+    var dx = Math.cos(direction) * distance;
+    var dy = Math.sin(direction) * distance;
+    source.forEach(function (shape) {
+      made.push(transformDetailCopy(shape, {x: bounds.cx, y: bounds.cy}, angle, dx, dy));
+    });
+  }
+  S.shapes = S.shapes.concat(made);
+  commitHistory();
+  render();
+  $("live-message").textContent = "Added " + made.length + " scattered object(s).";
+  return true;
+}
+
+function applyStippleGenerator(params) {
+  var count = params.count || 120;
+  var len = params.length || (S.unit === "mm" ? 1.5 : 0.06);
+  var orientation = params.orientation || "random";
+  var fillTarget = params.fillTarget || "cell";
+  var wrapSeams = params.wrapSeams !== false;
+  var replaceExisting = params.replace !== false;
+
+  var targetRegions = [];
+  if (params.regions && params.regions.length) {
+    targetRegions = params.regions;
+  } else if (fillTarget === "selection") {
+    targetRegions = detailRegionTargets();
+    if (!targetRegions.length) {
+      genRefuse("Select at least one closed shape or lines forming a closed boundary.");
+      return false;
+    }
+  }
+
+  var bounds = {minX: 0, maxX: S.cell.width, minY: 0, maxY: S.cell.height};
+  if (targetRegions.length > 0) {
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    targetRegions.forEach(function (r) {
+      var b = r.bounds;
+      minX = Math.min(minX, b.minX); maxX = Math.max(maxX, b.maxX);
+      minY = Math.min(minY, b.minY); maxY = Math.max(maxY, b.maxY);
+    });
+    bounds = {minX: minX, maxX: maxX, minY: minY, maxY: maxY};
+  }
+
+  // Revit holds 1,200 lines; a mark that crosses an edge is two or more.
+  var budget = LINE_CEILING - (replaceExisting ? 0 : getAllCompiledLines().length);
+  var newStipples = [];
+  var marks = 0;
+  var capped = false;
+  var halfLen = Math.max(0.001, len / 2);
+  var attempts = 0;
+  var maxAttempts = count * (targetRegions.length > 0 ? 40 : 20);
+  var W = S.cell.width, H = S.cell.height;
+  var edgeTol = Math.max(0.001, Math.min(W, H) * 0.003);
+
+  while (marks < count && attempts < maxAttempts) {
+    attempts++;
+    var cx = bounds.minX + Math.random() * (bounds.maxX - bounds.minX);
+    var cy = bounds.minY + Math.random() * (bounds.maxY - bounds.minY);
+
+    var angle = Math.random() * Math.PI;
+    if (orientation === "cross") {
+      angle = (Math.floor(Math.random() * 4) * 45) * Math.PI / 180;
+    } else if (orientation === "horizontal") {
+      angle = (Math.random() * 40 - 20) * Math.PI / 180;
+    } else if (orientation === "vertical") {
+      angle = (Math.PI / 2) + (Math.random() * 40 - 20) * Math.PI / 180;
+    }
+
+    var cosA = Math.cos(angle) * halfLen;
+    var sinA = Math.sin(angle) * halfLen;
+    var ax = cx - cosA, ay = cy - sinA, bx = cx + cosA, by = cy + sinA;
+
+    if (targetRegions.length > 0) {
+      var insideAny = targetRegions.some(function (r) {
+        return pointInsideRegion({x: cx, y: cy}, r) &&
+               pointInsideRegion({x: ax, y: ay}, r) &&
+               pointInsideRegion({x: bx, y: by}, r);
+      });
+      if (!insideAny) continue;
+    }
+
+    var pieces = [{dx: 0, dy: 0}];
+    if (wrapSeams && targetRegions.length === 0) {
+      // A mark ending a hair inside an edge without crossing it reads as
+      // touching that edge (the repeat check's tolerance), with nothing
+      // across from it: draw another mark instead.
+      var touches = function (v, size) { return v > 0 && v < size && (v < edgeTol || v > size - edgeTol); };
+      if (touches(ax, W) || touches(bx, W) || touches(ay, H) || touches(by, H)) continue;
+      // A mark that crosses an edge comes back in across the opposite one,
+      // so both halves meet where the pattern repeats. One that only comes
+      // near an edge has nothing to wrap.
+      var wrapX = Math.min(ax, bx) < 0 ? W : (Math.max(ax, bx) > W ? -W : 0);
+      var wrapY = Math.min(ay, by) < 0 ? H : (Math.max(ay, by) > H ? -H : 0);
+      if (wrapX) pieces.push({dx: wrapX, dy: 0});
+      if (wrapY) pieces.push({dx: 0, dy: wrapY});
+      if (wrapX && wrapY) pieces.push({dx: wrapX, dy: wrapY});
+    }
+    if (newStipples.length + pieces.length > budget) { capped = true; break; }
+    pieces.forEach(function (o) {
+      newStipples.push({id: nextId(), type: "line", a: {x: ax + o.dx, y: ay + o.dy}, b: {x: bx + o.dx, y: by + o.dy}});
+    });
+    marks++;
+  }
+
+  if (replaceExisting) {
+    // Destructive, so it confirms here rather than before the modal opens --
+    // the user has to see the options before being asked to discard work.
+    if (S.shapes.length && !window.confirm(
+        "Replace the current drawing with stipple? This clears " +
+        S.shapes.length + " object(s).")) {
+      return false;
+    }
+    S.shapes = newStipples;
+  } else {
+    S.shapes = S.shapes.concat(newStipples);
+  }
+
+  S.selectedIds = [];
+  commitHistory();
+  render();
+  $("live-message").textContent = "Added " + marks + " mark" + (marks === 1 ? "" : "s") +
+    (capped ? ", where Revit's limit of " + LINE_CEILING + " lines stopped it." : ".");
+  return true;
+}
+
+/* A 90 degree herringbone repeats on a square 2 lcm(L, W) on a side: the
+   smallest i W that is also a whole number j of L. That is checked on the
+   sizes as typed, to 1e-9 of the larger, never on sizes rounded to a grid
+   first. Planks with no small common
+   measure (12 x 3.3) repeat every few hundred feet, far past Revit's 1,200
+   lines: past HERRINGBONE_MAX_PLANKS in the square this returns null. */
+var HERRINGBONE_MAX_PLANKS = 300;
+function herringboneLcm(L, W) {
+  // Planks in the square: (2 i W)^2 / (L W) = 4 i^2 W / L.
+  var limit = Math.floor(Math.sqrt(HERRINGBONE_MAX_PLANKS * L / (4 * W)));
+  if (!(limit >= 1)) return null;
+  limit = Math.min(limit, 100000);
+  var tol = 1.0e-9 * Math.max(L, W);
+  for (var i = 1; i <= limit; i++) {
+    var j = Math.round(i * W / L);
+    if (j >= 1 && Math.abs(i * W - j * L) <= tol) return i * W;
+  }
+  return null;
+}
+
+/* Planks this many times longer than wide (or wider than long) are refused
+   before anything is built: a herringbone's lattice holds about that many
+   planks around its cell, and 3,000" by 3" froze the page for seconds. */
+var HERRINGBONE_MAX_RATIO = 1000;
+
+/* What stops this herringbone being built, in a sentence, or null. width
+   is the unit's width: two planks for a double herringbone. */
+function herringboneProblem(length, width, angle, unit) {
+  unit = unit || S.unit;
+  var L = length || (unit === "mm" ? 300 : 12);
+  var W = width || (unit === "mm" ? 75 : 3);
+  if (!isFinite(L) || !isFinite(W) || !(L > 0) || !(W > 0)) return "Type a plank length and width over zero.";
+  if (Math.max(L, W) > HERRINGBONE_MAX_RATIO * Math.min(L, W)) {
+    return "The plank length and width are more than " + HERRINGBONE_MAX_RATIO.toLocaleString("en-US") +
+      " times apart: too long and thin a plank to lay out. Bring them closer.";
+  }
+  if ((angle || 45) === 45) return null;
+  if (herringboneLcm(L, W) !== null) return null;
+  return "A 90° herringbone of these planks doesn't repeat within " + HERRINGBONE_MAX_PLANKS +
+    " planks, because their sizes share no small common measure: far more lines than a Revit pattern holds. " +
+    "Use sizes in a simple ratio, such as 12 × 3.";
+}
+
+/* A built pattern type ({cell, segs, stagger}) becomes the drawing. The
+   types that predate the library keep their own grid handling: only
+   herringbone and the library's types reset the grid step.
+
+   Revit's 1,200 lines are checked here, before the drawing changes, so a
+   direct applyX call is held to them as the dialog is. Returns false when refused. */
+function applyBuiltPattern(res, opts) {
+  opts = opts || {};
+  var count = res.segs.length * (res.stagger ? 2 : 1);
+  if (count > LINE_CEILING) {
+    genRefuse("This makes " + count.toLocaleString("en-US") + " lines; Revit fill patterns hold at most " +
+      LINE_CEILING.toLocaleString("en-US") + ". Use larger sizes.");
+    return false;
+  }
+  S.cell = {width: res.cell.width, height: res.cell.height};
+  if (opts.resetGrid) S.grid = S.unit === "mm" ? 25 : 1;
+  S.shapes = res.segs.map(function (ln) {
+    return {id: nextId(), type: "line", a: {x: ln.a.x, y: ln.a.y}, b: {x: ln.b.x, y: ln.b.y}};
+  });
+  if (res.stagger !== undefined) {
+    S.tileStagger = res.stagger || 0;
+    if (PR.syncRowOffset) PR.syncRowOffset();
+  }
+  S.selectedIds = [];
+  PR.adaptGridToCell();
+  commitHistory();
+  syncInputs();
+  fitCamera();
+  render();
+  return true;
+}
+
+function buildHerringbone(params, unit) {
+  unit = unit || S.unit;
+  var L = params.length || (unit === "mm" ? 300 : 12);
+  var plank = params.width || (unit === "mm" ? 75 : 3);
+  var double = params.planks === "double";
+  // A double herringbone lays two planks side by side as one unit.
+  var W = double ? 2 * plank : plank;
+  var angleDeg = params.angle || 45;
+
+  // A herringbone is one vertical plank and one horizontal plank at its foot,
+  // repeated on the lattice (W, W) and (L, -L): the area per repeat is 2LW,
+  // so the planks cover the plane with no gaps (checked numerically for
+  // several plank sizes). At 45 degrees that lattice turns onto the axes,
+  // so the repeat cell is sqrt(2) L by sqrt(2) W. At 90 degrees the smallest
+  // rectangle in the lattice is a square 2LW / gcd(L, W) on a side.
+  var problem = herringboneProblem(L, W, angleDeg, unit);
+  if (problem) throw new RangeError(problem);
+  var cellW, cellH;
+  if (angleDeg === 45) {
+    cellW = L * Math.SQRT2;
+    cellH = W * Math.SQRT2;
+  } else {
+    var side = 2 * herringboneLcm(L, W);
+    cellW = side;
+    cellH = side;
+  }
+
+  var rawLines = [];
+  function toXY(c) {
+    if (angleDeg === 45) return {x: (c.u - c.v) * Math.SQRT1_2, y: (c.u + c.v) * Math.SQRT1_2};
+    return {x: c.u, y: c.v};
+  }
+
+  // orient "v": a plank running up (uw = W, vh = L); "h": across (uw = L,
+  // vh = W). The joint between a double unit's two planks runs down its
+  // length, so it follows the orientation, never the box's shape: a
+  // 6 x 3 double unit is square, and a 5 x 3 one is wider than long.
+  function addPlank(u0, v0, uw, vh, orient) {
+    var corners = [
+      {u: u0, v: v0},
+      {u: u0 + uw, v: v0},
+      {u: u0 + uw, v: v0 + vh},
+      {u: u0, v: v0 + vh}
+    ].map(toXY);
+    for (var k = 0; k < 4; k++) rawLines.push({a: corners[k], b: corners[(k + 1) % 4]});
+    if (double) {
+      if (orient === "v") rawLines.push({a: toXY({u: u0 + uw / 2, v: v0}), b: toXY({u: u0 + uw / 2, v: v0 + vh})});
+      else rawLines.push({a: toXY({u: u0, v: v0 + vh / 2}), b: toXY({u: u0 + uw, v: v0 + vh / 2})});
+    }
+  }
+
+  // The cell's box in plank coordinates (u, v), widened by a plank pair so
+  // every plank that reaches the cell has its foot inside it.
+  var uMin, uMax, vMin, vMax;
+  if (angleDeg === 45) {
+    uMin = 0; uMax = (cellW + cellH) * Math.SQRT1_2;
+    vMin = -cellW * Math.SQRT1_2; vMax = cellH * Math.SQRT1_2;
+  } else {
+    uMin = 0; uMax = cellW; vMin = 0; vMax = cellH;
+  }
+  var pad = 1.0e-9 * Math.max(cellW, cellH);
+  uMin -= W + L + pad; uMax += pad;
+  vMin -= Math.max(L, W) + pad; vMax += pad;
+  // A plank pair sits on the lattice point (u, v) = (i W + j L, i W - j L),
+  // so i = (u + v) / 2W and j = (u - v) / 2L: each j takes the i that keep
+  // u and v in the box. The count is known, and bounded, before any loop.
+  var j0 = Math.floor((uMin - vMax) / (2 * L)), j1 = Math.ceil((uMax - vMin) / (2 * L));
+  if (!(j1 - j0 <= HERRINGBONE_MAX_PAIRS)) throw new RangeError("These planks are too long and thin to lay out.");
+  var ranges = [], pairs = 0;
+  for (var j = j0; j <= j1; j++) {
+    var i0 = Math.ceil(Math.max((uMin - j * L) / W, (vMin + j * L) / W));
+    var i1 = Math.floor(Math.min((uMax - j * L) / W, (vMax + j * L) / W));
+    if (i1 >= i0) { ranges.push([j, i0, i1]); pairs += i1 - i0 + 1; }
+    if (pairs > HERRINGBONE_MAX_PAIRS) throw new RangeError("These planks are too long and thin to lay out.");
+  }
+  ranges.forEach(function (r) {
+    for (var i = r[1]; i <= r[2]; i++) {
+      var baseU = i * W + r[0] * L;
+      var baseV = i * W - r[0] * L;
+      addPlank(baseU, baseV, W, L, "v");      // a plank running up
+      addPlank(baseU + W, baseV, L, W, "h");  // and one across, at its foot
+    }
+  });
+
+  // Clip all lines into the repeat cell [0, cellW] x [0, cellH]
+  var clipped = [];
+  var minPiece = 1.0e-9 * Math.max(cellW, cellH);
+  rawLines.forEach(function (ln) {
+    var dx = ln.b.x - ln.a.x;
+    var dy = ln.b.y - ln.a.y;
+    var p = [-dx, dx, -dy, dy];
+    var q = [ln.a.x, cellW - ln.a.x, ln.a.y, cellH - ln.a.y];
+    var u1 = 0, u2 = 1;
+    var possible = true;
+    for (var i = 0; i < 4; i++) {
+      if (Math.abs(p[i]) < 1.0e-9) {
+        if (q[i] < 0) { possible = false; break; }
+      } else {
+        var r = q[i] / p[i];
+        if (p[i] < 0) u1 = Math.max(u1, r);
+        else u2 = Math.min(u2, r);
+      }
+    }
+    if (possible && u1 <= u2) {
+      var ax = ln.a.x + u1 * dx;
+      var ay = ln.a.y + u1 * dy;
+      var bx = ln.a.x + u2 * dx;
+      var by = ln.a.y + u2 * dy;
+      if (Math.hypot(bx - ax, by - ay) > minPiece) {
+        clipped.push({a: {x: ax, y: ay}, b: {x: bx, y: by}});
+      }
+    }
+  });
+
+  // Every joint as one line: the edge two planks share, the pieces of a
+  // joint that runs on past several planks, and the copies on the cell's
+  // right and top edges all merge.
+  return {cell: {width: cellW, height: cellH}, segs: PatternTypes.mergeCollinear(clipped, cellW, cellH)};
+}
+var HERRINGBONE_MAX_PAIRS = 200000;
+
+function applyHerringbone(params) {
+  var unit = S.unit;
+  var width = params.width || (unit === "mm" ? 75 : 3);
+  var problem = herringboneProblem(params.length, params.planks === "double" ? 2 * width : width, params.angle || 45, unit);
+  if (problem) { genRefuse(problem); return false; }
+  return applyBuiltPattern(buildHerringbone(params, unit), {resetGrid: true});
+}
+
+/* One course per step of the bond: a half bond repeats every two courses, a
+   third bond every three (head joints at 0, 1/3, and 2/3 of the brick), and a
+   stack bond every course. */
+function bondCourses(stagger) {
+  if (!(stagger > 0) || stagger >= 1) return {courses: 1, step: 0};
+  // The fewest courses after which the head joints come back to the start:
+  // the denominator of the stagger as a fraction (0.3333 reads as 1/3).
+  for (var q = 2; q <= 12; q++) {
+    var p = Math.round(stagger * q);
+    if (p > 0 && Math.abs(stagger * q - p) < 0.01) return {courses: q, step: p / q};
+  }
+  return {courses: 12, step: Math.round(stagger * 12) / 12};
+}
+
+function buildRunningBond(params, unit) {
+  unit = unit || S.unit;
+  var L = params.length || (unit === "mm" ? 200 : 8);
+  var H = params.height || (unit === "mm" ? 65 : 2.25);
+  var J = params.joint !== undefined ? params.joint : (unit === "mm" ? 10 : 0.375);
+  var stagger = params.stagger === undefined || !isFinite(params.stagger) ? 0.5 : params.stagger;
+  var bond = bondCourses(stagger);
+
+  var cellW = L + J;
+  var course = H + J;
+  var cellH = course * bond.courses;
+  var segs = [];
+  function addLine(ax, ay, bx, by) { segs.push({a: {x: ax, y: ay}, b: {x: bx, y: by}}); }
+
+  for (var k = 0; k <= bond.courses; k++) addLine(0, k * course, cellW, k * course);
+  for (var c = 0; c < bond.courses; c++) {
+    var shift = (c * bond.step) % 1;
+    if (shift < 1.0e-9 || shift > 1 - 1.0e-9) {
+      addLine(0, c * course, 0, (c + 1) * course);
+      addLine(cellW, c * course, cellW, (c + 1) * course);
+    } else {
+      addLine(cellW * shift, c * course, cellW * shift, (c + 1) * course);
+    }
+  }
+  return {cell: {width: cellW, height: cellH}, segs: segs};
+}
+
+function applyRunningBond(params) { return applyBuiltPattern(buildRunningBond(params, S.unit)); }
+
+function buildBasketweave(params, unit) {
+  unit = unit || S.unit;
+  var L = params.length || (unit === "mm" ? 200 : 8);
+  var W = L / 2;
+  var segs = [];
+  function addLine(ax, ay, bx, by) { segs.push({a: {x: ax, y: ay}, b: {x: bx, y: by}}); }
+
+  addLine(0, 0, L, 0);
+  addLine(0, W, L, W);
+  addLine(0, L, L, L);
+  addLine(0, 0, 0, L);
+  addLine(L, 0, L, L);
+
+  addLine(L, 0, L * 2, 0);
+  addLine(L + W, 0, L + W, L);
+  addLine(L * 2, 0, L * 2, L);
+  addLine(L, L, L * 2, L);
+
+  addLine(0, L, 0, L * 2);
+  addLine(W, L, W, L * 2);
+  addLine(L, L, L, L * 2);
+  addLine(0, L * 2, L, L * 2);
+
+  addLine(L, L + W, L * 2, L + W);
+  addLine(L, L * 2, L * 2, L * 2);
+  addLine(L * 2, L, L * 2, L * 2);
+  // One line per joint: the blocks' shared edges and the cell's right and
+  // top edges (copies of its left and bottom) merge.
+  return {cell: {width: L * 2, height: L * 2}, segs: PatternTypes.mergeCollinear(segs, L * 2, L * 2)};
+}
+
+function applyBasketweave(params) { return applyBuiltPattern(buildBasketweave(params, S.unit)); }
+
+function buildHexagonGrid(params, unit) {
+  unit = unit || S.unit;
+  var R = params.radius || (unit === "mm" ? 100 : 4);
+  var h = R / 2;
+  var w = Math.sqrt(3) * R / 2;
+  var segs = [];
+  function addLine(ax, ay, bx, by) { segs.push({a: {x: ax, y: ay}, b: {x: bx, y: by}}); }
+
+  addLine(w, 0, 0, h);
+  addLine(0, h, 0, h + R);
+  addLine(0, h + R, w, 2 * R);
+  addLine(w, 2 * R, 2 * w, h + R);
+  addLine(2 * w, h + R, 2 * w, h);
+  addLine(2 * w, h, w, 0);
+  addLine(w, 2 * R, w, 3 * R);
+  return {cell: {width: Math.sqrt(3) * R, height: 3 * R}, segs: segs};
+}
+
+function applyHexagonGrid(params) { return applyBuiltPattern(buildHexagonGrid(params, S.unit)); }
+
+/* Without the cross, only the diamond's four sides. */
+function buildDiamondGrid(params, unit) {
+  unit = unit || S.unit;
+  var W = params.width || (unit === "mm" ? 150 : 6);
+  var H = params.height || (unit === "mm" ? 150 : 6);
+  var segs = [];
+  function addLine(ax, ay, bx, by) { segs.push({a: {x: ax, y: ay}, b: {x: bx, y: by}}); }
+
+  addLine(0, H / 2, W / 2, H);
+  addLine(W / 2, H, W, H / 2);
+  addLine(W, H / 2, W / 2, 0);
+  addLine(W / 2, 0, 0, H / 2);
+  if (params.cross !== false) {
+    addLine(0, 0, W, H);
+    addLine(0, H, W, 0);
+  }
+  return {cell: {width: W, height: H}, segs: segs};
+}
+
+function applyDiamondGrid(params) { return applyBuiltPattern(buildDiamondGrid(params, S.unit)); }
+
+PatternTypes.legacy["running-bond"] = buildRunningBond;
+PatternTypes.legacy.subway = buildRunningBond;
+PatternTypes.legacy.basketweave = buildBasketweave;
+PatternTypes.legacy.hexagon = buildHexagonGrid;
+PatternTypes.legacy.herringbone = buildHerringbone;
+PatternTypes.legacy.diamond = buildDiamondGrid;
+// Herringbone's sizes must share a small measure at 90 degrees; checked
+// before reseed, like every type's own problem.
+PatternTypes.byId.herringbone.problem = function (p, unit) {
+  return herringboneProblem(p.length, p.planks === "double" ? 2 * p.width : p.width, p.angle, unit);
+};
+
+/* =========================================================================
+   The pattern-type dialog
+   =========================================================================
+   A pattern type opens a configurator: its settings on the left, a live
+   preview of the cell and the eight around it on the right, between them
+   a ws-resizer. The dialog also sets the pattern's target and working
+   units, which reach the workbench only when Apply is accepted; nothing in
+   the drawing changes before that. The Fill dialogs (hatch, crosshatch,
+   scatter, stipple) work in the drawing as it is and stay one column. */
+
+// The working unit the dialog's lengths are in, and the target it sets.
+PR.genUnit = "in";
+PR.genTarget = "model";
+
+/* A generator length shows its unit and takes a typed one, like the cell
+   size fields (units.js). opts.zero: zero is allowed (a joint width). */
+function genLengthField(id, label, value, opts) {
+  var zero = !!(opts && opts.zero);
+  value = recallPanelValue(genMemoryKey(id), value,
+    {length: true, valid: function (v) { return zero ? v >= 0 : v > 0; }});
+  var shown = formatLength(value, PR.genUnit).replace(/"/g, "&quot;");
+  return '<div class="ws-field"><label class="ws-field__label" for="' + id + '">' + label + '</label>' +
+    '<input class="ws-input" id="' + id + '" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="' +
+    shown + '" data-shown="' + shown + '" data-value="' + value + '" data-length="' + label + '"' +
+    (opts && opts.zero ? ' data-zero="true"' : '') + '></div>';
+}
+
+/* Each pattern type keeps its own last values: gen-l is a herringbone
+   plank and a running-bond brick. */
+function genMemoryKey(id) {
+  return "gen." + S.activeGen + "." + id;
+}
+
+/* Called when the dialog is accepted: the pattern was made, or a fill pick
+   starts with these values. A refused value, a declined "Replace the current
+   drawing?", and a texture that adds nothing are never kept.
+   A pattern type's choices (its selects and checks) are kept too. */
+PR.rememberGeneratorFields = function () {
+  var form = $("modal-gen-form");
+  form.querySelectorAll("[data-length]").forEach(function (el) {
+    var value = genLength(el.id);
+    if (isFinite(value)) rememberPanelValue(genMemoryKey(el.id), value, true);
+  });
+  form.querySelectorAll("[data-number]").forEach(function (el) {
+    var value = Number(el.value);
+    if (el.value.trim() !== "" && isFinite(value)) rememberPanelValue(genMemoryKey(el.id), value);
+  });
+  form.querySelectorAll("[data-remember]").forEach(function (el) {
+    rememberPanelValue(genMemoryKey(el.id), el.type === "checkbox" ? el.checked : el.value);
+  });
+};
+
+/* A field left as shown keeps the exact value behind it, so accepting a
+   default never applies its rounding. */
+function genLength(id) {
+  var el = $(id);
+  if (el.dataset.shown !== undefined && el.value === el.dataset.shown) return Number(el.dataset.value);
+  var value = parseLength(el.value, PR.genUnit);
+  return value === null ? NaN : value;
+}
+
+function genNumberField(id, label, value, min, max, step) {
+  value = recallPanelValue(genMemoryKey(id), value, {valid: function (v) { return v >= min && v <= max; }});
+  return '<div class="ws-field"><label class="ws-field__label" for="' + id + '">' + label + '</label>' +
+    '<input class="ws-input" id="' + id + '" type="number" min="' + min + '" max="' + max + '" step="' + step +
+    '" value="' + value + '" data-number="' + label + '"></div>';
+}
+
+function genSelectField(id, label, options, remember) {
+  return '<div class="ws-field"><label class="ws-field__label" for="' + id + '">' + label + '</label>' +
+    '<select class="ws-input" id="' + id + '"' + (remember ? ' data-remember="true"' : '') + '>' + options + '</select></div>';
+}
+
+function genCheckField(id, label, checked) {
+  return '<label class="ws-check"><input type="checkbox" id="' + id + '" data-remember="true"' + (checked ? ' checked' : '') +
+    '><span class="ws-check__box" aria-hidden="true"></span><span>' + label + '</span></label>';
+}
+
+/* A pattern type's fields from the library: lengths and numbers two to a
+   row, then its choices, each remembered per type. */
+function genTypeFieldsHtml(type) {
+  var cells = [], checks = [];
+  type.fields.forEach(function (f) {
+    if (f.kind === "length") {
+      cells.push(genLengthField(f.id, f.label, f.def[PR.genUnit], {zero: !!f.zero}));
+    } else if (f.kind === "number") {
+      cells.push(genNumberField(f.id, f.label, f.def, f.min, f.max, f.step));
+    } else if (f.kind === "select") {
+      var values = f.options.map(function (o) { return o[0]; });
+      var chosen = recallPanelValue(genMemoryKey(f.id), f.def, {valid: function (v) { return values.indexOf(v) >= 0; }});
+      cells.push(genSelectField(f.id, f.label, f.options.map(function (o) {
+        return '<option value="' + o[0] + '"' + (o[0] === chosen ? ' selected' : '') + '>' + o[1] + '</option>';
+      }).join(""), true));
+    } else if (f.kind === "check") {
+      checks.push(genCheckField(f.id, f.label, recallPanelValue(genMemoryKey(f.id), f.def)));
+    }
+  });
+  var html = "";
+  for (var i = 0; i < cells.length; i += 2) {
+    html += '<div class="pr-two">' + cells[i] + (cells[i + 1] || "") + '</div>';
+  }
+  if (checks.length) html += '<div class="pr-gen-checks">' + checks.join("") + '</div>';
+  return html;
+}
+
+/* The dialog's values for a pattern type, in PR.genUnit, or null when a
+   field doesn't read. */
+PR.readGenParams = function (type) {
+  var p = {}, ok = true;
+  type.fields.forEach(function (f) {
+    var el = $(f.id);
+    if (!el) { ok = false; return; }
+    if (f.kind === "length") {
+      var v = genLength(f.id);
+      if (!isFinite(v) || v < 0 || (v === 0 && !f.zero)) ok = false;
+      p[f.key] = v;
+    } else if (f.kind === "number") {
+      var n = Number(el.value);
+      if (el.value.trim() === "" || !isFinite(n) || n < f.min || n > f.max) ok = false;
+      p[f.key] = n;
+    } else if (f.kind === "select") {
+      p[f.key] = f.numeric ? parseFloat(el.value) : el.value;
+    } else if (f.kind === "check") {
+      p[f.key] = el.checked;
+    }
+  });
+  return ok ? p : null;
+};
+
+/* A length too small for formatLength's rounding to show. */
+function genTinyLength(value, unit) {
+  if (!isFinite(value)) return "no length";
+  var shown = Number(Math.abs(value).toPrecision(2));
+  return unit === "mm" ? shown + " mm" : shown + "\"";
+}
+
+function genDegrees(radians) {
+  var deg = radians * 180 / Math.PI;
+  return deg < 0.001 ? "less than 0.001°" : Number(deg.toFixed(3)) + "°";
+}
+
+function genScaledResult(res, k) {
+  return {cell: {width: res.cell.width * k, height: res.cell.height * k}, stagger: res.stagger,
+    segs: res.segs.map(function (s) { return {a: {x: s.a.x * k, y: s.a.y * k}, b: {x: s.b.x * k, y: s.b.y * k}}; })};
+}
+
+/* What Create's engine would do wrong with a built result for this unit
+   and target, in a sentence, or null: a cell or line too small for it, or
+   lines it would turn. The way out is named when one exists: smaller sizes
+   (the engine repeats only short steps across a large cell), the Model
+   target (its domain is ten times Drafting's), or a simpler ratio. */
+PR.genRevitProblem = function (res, unit, target) {
+  var size = PatternTypes.revitSizeProblem(res, unit);
+  if (size && size.kind === "cell") {
+    return "The repeat cell would be only " + genTinyLength(size.size, unit) + " across, too small for Revit (at least " +
+      genTinyLength(size.min, unit) + "). Use larger sizes.";
+  }
+  if (size) {
+    return "These sizes make a line only " + genTinyLength(size.size, unit) + " long, too short for Revit to keep (at least " +
+      genTinyLength(size.min, unit) + "). Change the sizes so no line is that short.";
+  }
+  var turns = PatternTypes.revitTurns(res, unit, target);
+  if (!turns.turned) return null;
+  var fixes = [];
+  if (!PatternTypes.revitTurns(genScaledResult(res, 0.25), unit, target).turned) fixes.push("use smaller sizes");
+  if (target === "drafting" && !PatternTypes.revitTurns(res, unit, "model").turned) fixes.push("set Target to Model");
+  if (!fixes.length) fixes.push("use sizes in a simpler ratio, such as 12 × 3");
+  var text = "In a " + (target === "drafting" ? "Drafting" : "Model") + " pattern, Revit would turn " +
+    (turns.turned === turns.lines ? (turns.lines === 1 ? "the line" : "all " + turns.lines + " lines") :
+      turns.turned + " of these " + turns.lines + " lines") +
+    " by up to " + genDegrees(turns.worst) + " onto angles it can repeat, and the pattern would break. To keep them, " +
+    fixes.join(" or ") + ".";
+  return text;
+};
+
+/* The type's own problem with these values, then what Revit's engine would
+   do with them, then Revit's 1,200 lines. A builder that refuses its sizes
+   (a herringbone plank too thin to lay out) or fails is a problem too,
+   never an exception out of the preview. */
+PR.genTypeProblem = function (type, p) {
+  var problem = type.problem ? type.problem(p, PR.genUnit) : null;
+  if (problem) return {problem: problem};
+  var res;
+  try {
+    res = PatternTypes.build(type, p, PR.genUnit);
+  } catch (error) {
+    return {problem: error instanceof RangeError ? error.message :
+      "These sizes can't be built (" + (error && error.message ? error.message : error) + ")."};
+  }
+  var revit = PR.genRevitProblem(res, PR.genUnit, PR.genTarget);
+  if (revit) return {problem: revit};
+  var count = res.segs.length * (res.stagger ? 2 : 1);
+  if (count > LINE_CEILING) {
+    return {res: res, problem: "This makes " + count.toLocaleString("en-US") + " lines; Revit fill patterns hold at most " +
+      LINE_CEILING.toLocaleString("en-US") + ". Use larger sizes."};
+  }
+  return {res: res, problem: null};
+};
+
+/* Sentence case and plain words, the same names the menus use. */
+var GENERATOR_TITLES = {
+  hatch: "Hatch field", "crosshatch-detail": "Crosshatch field", "scatter-detail": "Scatter repeat",
+  stipple: "Stipple texture"
+};
+
+/* Where the drawing came from, for the line under the pattern name: the
+   type's name and its first sizes ("Running bond · 8" × 2 1/4""). */
+PR.genSourceSummary = function () {
+  var type = PatternTypes.byId[S.activeGen];
+  if (!type) return null;
+  var lengths = type.fields.filter(function (f) { return f.kind === "length" && !f.zero; })
+    .slice(0, type.summaryFields || 2)
+    .map(function (f) { return genLength(f.id); })
+    .filter(function (v) { return isFinite(v); });
+  if (!lengths.length) return type.name;
+  return type.name + " · " + lengths.map(function (v) { return formatLength(v, PR.genUnit); }).join(" × ");
+};
+
+function openGeneratorModal(genType) {
+  S.activeGen = genType;
+  PR.genUnit = S.unit;
+  PR.genTarget = typeof currentTarget === "function" ? currentTarget() : "model";
+  var form = $("modal-gen-form");
+  clear(form);
+  PR.genError("");
+  var isMm = S.unit === "mm";
+  var type = PatternTypes.byId[genType];
+  $("modal-gen-title").textContent = type ? type.name : (GENERATOR_TITLES[genType] || "Pattern settings");
+  $("gen-modal").dataset.layout = type ? "split" : "single";
+
+  if (type) {
+    form.innerHTML = genTypeFieldsHtml(type);
+    PR.syncGenContext();
+  } else if (genType === "hatch" || genType === "crosshatch-detail") {
+    var startSpacing = seamlessSpacing(45, isMm ? 25 : 1, S.cell) || (isMm ? 25 : 1);
+    form.innerHTML =
+      '<div class="pr-two">' +
+      genNumberField("gen-hatch-angle", "Angle (°)", 45, -360, 360, 5) +
+      genLengthField("gen-hatch-spacing", "Spacing", startSpacing) +
+      '</div>' +
+      genSelectField("gen-detail-scope", "Fill", detailScopeOptions(true)) +
+      '<div class="ws-field__desc" id="gen-hatch-note"></div>';
+    var syncNote = function () {
+      var angle = parseFloat($("gen-hatch-angle").value);
+      var spacing = genLength("gen-hatch-spacing");
+      var scope = $("gen-detail-scope").value;
+      $("gen-hatch-note").textContent = isFinite(angle) && spacing > 0 ? hatchSpacingFor(angle, spacing, scope).note : "";
+    };
+    ["gen-hatch-angle", "gen-hatch-spacing", "gen-detail-scope"].forEach(function (id) {
+      $(id).addEventListener("input", syncNote);
+      $(id).addEventListener("change", syncNote);
+    });
+    syncNote();
+  } else if (genType === "scatter-detail") {
+    form.innerHTML =
+      '<div class="pr-two">' +
+      genNumberField("gen-scatter-count", "Copies", 6, 1, 100, 1) +
+      genLengthField("gen-scatter-radius", "Spread", isMm ? 75 : 3, {zero: true}) +
+      '</div>' +
+      '<div class="pr-two">' +
+      genNumberField("gen-scatter-rotation", "Turn each up to (°)", 15, 0, 180, 5) +
+      genSelectField("gen-detail-scope", "Copy", detailScopeOptions(false)) +
+      '</div>';
+  } else if (genType === "stipple") {
+    form.innerHTML =
+      '<div class="pr-two">' +
+      genNumberField("gen-stipple-count", "Marks", 150, 10, LINE_CEILING, 10) +
+      genLengthField("gen-stipple-len", "Mark length", isMm ? 1.5 : 0.06) +
+      '</div>' +
+      '<div class="pr-two">' +
+      genSelectField("gen-stipple-orient", "Direction",
+        '<option value="random">Any direction</option><option value="cross">0°, 45°, 90°, 135°</option>' +
+        '<option value="horizontal">Mostly across</option><option value="vertical">Mostly up and down</option>') +
+      genSelectField("gen-detail-scope", "Fill", detailScopeOptions(true)) +
+      '</div>' +
+      '<div class="pr-gen-checks">' +
+      '  <label class="ws-check"><input type="checkbox" id="gen-stipple-wrap" checked><span class="ws-check__box" aria-hidden="true"></span><span>Carry marks across the cell\'s edges</span></label>' +
+      '  <label class="ws-check"><input type="checkbox" id="gen-stipple-replace" ' + (S.shapes.length ? '' : 'checked') + '><span class="ws-check__box" aria-hidden="true"></span><span>Replace the drawing</span></label>' +
+      '</div>';
+  }
+
+  $("gen-modal").classList.add("is-open");
+  if (type) {
+    PR.ensureGenResizer();
+    PR.updateGenPreview();
+  }
+  // Keyboard users land in the dialog, not on the control behind its
+  // backdrop; what had focus (the card that opened it) is kept for Cancel.
+  var opener = document.activeElement;
+  PR.genOpener = opener && opener !== document.body && !$("gen-modal").contains(opener) ? opener : null;
+  var first = $("modal-gen-form").querySelector("input, select, textarea");
+  if (first) first.focus();
+}
+
+/* opts.restoreFocus (Cancel, Escape): focus goes back to whatever opened
+   the dialog, when it is still there and shown. */
+PR.closeGeneratorModal = function (opts) {
+  $("gen-modal").classList.remove("is-open");
+  S.activeGen = null;
+  PR.genError("");
+  var opener = PR.genOpener;
+  PR.genOpener = null;
+  if (opts && opts.restoreFocus === true && opener && opener.isConnected && opener.offsetParent !== null) {
+    opener.focus();
+  }
+};
+
+/* The dialog's Target and Working units show its own values, which start
+   as the workbench's. */
+PR.syncGenContext = function () {
+  document.querySelectorAll('input[name="gen-target"]').forEach(function (r) { r.checked = r.value === PR.genTarget; });
+  document.querySelectorAll('input[name="gen-units"]').forEach(function (r) { r.checked = r.value === PR.genUnit; });
+};
+
+/* Switching the dialog's units converts every length shown, so the
+   pattern stays the same size; values that don't read are left as typed. */
+PR.setGenUnit = function (next) {
+  if (next === PR.genUnit) return;
+  var factor = next === "mm" ? 25.4 : 1 / 25.4;
+  $("modal-gen-form").querySelectorAll("[data-length]").forEach(function (el) {
+    var value = genLength(el.id);
+    if (!isFinite(value)) return;
+    var converted = snapCleanLength(value * factor);
+    var shown = formatLength(converted, next);
+    el.value = shown;
+    el.dataset.shown = shown;
+    el.dataset.value = String(converted);
+  });
+  PR.genUnit = next;
+  PR.updateGenPreview();
+};
+
+/* The workbench takes the dialog's target and units: called inside reseed,
+   after the drawing was cleared, so the unit switch scales only the cell,
+   the grid, and the trace image, and makes no undo step of its own. */
+PR.applyGenContext = function () {
+  if (PR.genUnit !== S.unit && PR.setUnitQuiet) PR.setUnitQuiet(PR.genUnit);
+  var target = document.querySelector('input[name="target"][value="' + PR.genTarget + '"]');
+  if (target && !target.checked) {
+    target.checked = true;
+    // The step before Apply keeps the target it had, so undoing Apply
+    // brings that target back.
+    PR.applyingGenContext = true;
+    try {
+      target.dispatchEvent(new Event("change", {bubbles: true}));
+    } finally {
+      PR.applyingGenContext = false;
+    }
+  }
+};
+
+/* The live preview: the cell and the eight around it, the cell outlined,
+   with its size and its line count against Revit's 1,200. Nothing in the
+   drawing changes. */
+var GEN_LINE_WARN = 0.8;
+PR.updateGenPreview = function () {
+  var type = PatternTypes.byId[S.activeGen];
+  var modal = $("gen-modal");
+  if (!type || !modal.classList.contains("is-open")) return;
+  var svg = $("gen-preview"), note = $("gen-preview-note");
+  var cellOut = $("gen-cell-readout"), linesOut = $("gen-line-readout");
+  // Any refusal or failure empties the frame and resets both readouts, so
+  // no number from an earlier value is left standing.
+  var invalid = function (text) {
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    svg.setAttribute("viewBox", "0 0 300 300");
+    note.textContent = text;
+    note.hidden = false;
+    cellOut.textContent = "–";
+    linesOut.textContent = "– / " + LINE_CEILING.toLocaleString("en-US") + " lines";
+    linesOut.dataset.state = "idle";
+    modal.dataset.previewState = "invalid";
+  };
+  var p, checked, drawn;
+  try {
+    p = PR.readGenParams(type);
+    checked = p ? PR.genTypeProblem(type, p) : null;
+    if (!p || (checked.problem && !checked.res)) {
+      invalid(p ? checked.problem : "Type a size in every field to see the pattern.");
+      return;
+    }
+    drawn = PatternTypes.drawPreview(svg, checked.res);
+  } catch (error) {
+    invalid("This pattern can't be previewed: " + (error && error.message ? error.message : error));
+    return;
+  }
+  var res = checked.res;
+  if (!drawn.drawn) {
+    invalid("Too many lines to preview at these sizes.");
+    // The readouts still say what Apply would make.
+  } else {
+    note.hidden = true;
+    note.textContent = "";
+  }
+  cellOut.textContent = formatLength(res.cell.width, PR.genUnit) + " × " + formatLength(res.cell.height, PR.genUnit) +
+    (drawn.drawn && drawn.partial ? " · preview shows its middle" : "");
+  var count = res.segs.length * (res.stagger ? 2 : 1);
+  var state = count > LINE_CEILING ? "over" : count > LINE_CEILING * GEN_LINE_WARN ? "warn" : "ok";
+  linesOut.textContent = count.toLocaleString("en-US") + " / " + LINE_CEILING.toLocaleString("en-US") + " lines" +
+    (state === "over" ? " · over Revit's limit" : state === "warn" ? " · near Revit's limit" : "");
+  linesOut.dataset.state = state;
+  modal.dataset.previewState = state;
+};
+
+/* The splitter between settings and preview, wired the first time the
+   dialog is shown: a hidden dialog has no width to clamp against. */
+var GEN_RESIZER = {
+  property: "--pr-gen-preview-width", storageKey: "{{ ns }}.patternStudio.gen-preview-width",
+  initial: 320, min: 240, max: 520, mainMin: 260
+};
+PR.genResizerWired = false;
+PR.ensureGenResizer = function () {
+  var handle = $("gen-resizer"), body = $("gen-body"), pane = $("gen-preview-pane");
+  if (!handle || !body || !pane || !body.clientWidth) return;
+  if (PR.genResizerWired) { PR.syncGenResizer(); return; }
+  PR.genResizerWired = true;
+  if (window.{{ ns }}ui && {{ ns }}ui.wireResizablePane && {{ ns }}ui.wireResizablePane.edges &&
+      {{ ns }}ui.wireResizablePane.edges.indexOf("end") >= 0) {
+    {{ ns }}ui.wireResizablePane(handle, {
+      layout: body,
+      pane: pane,
+      property: GEN_RESIZER.property,
+      storageKey: GEN_RESIZER.storageKey,
+      initial: GEN_RESIZER.initial,
+      min: GEN_RESIZER.min,
+      max: GEN_RESIZER.max,
+      mainMin: GEN_RESIZER.mainMin,
+      edge: "end"
+    });
+  } else {
+    handle.style.visibility = "hidden";
+    handle.tabIndex = -1;
+    PR.genResizerFallback = true;
+  }
+};
+
+/* The shared splitter re-clamps on every window resize, also while the
+   dialog is hidden and has no width, which leaves the preview at its
+   minimum. Each later opening restores the width remembered (or the
+   default), clamped to the room the dialog has now. */
+PR.syncGenResizer = function () {
+  if (PR.genResizerFallback) return;
+  var handle = $("gen-resizer"), body = $("gen-body");
+  var preferred = GEN_RESIZER.initial;
+  try {
+    var saved = Number(window.localStorage.getItem(GEN_RESIZER.storageKey));
+    if (saved >= GEN_RESIZER.min && saved <= GEN_RESIZER.max) preferred = saved;
+  } catch (error) {
+    // Storage denied: the default.
+  }
+  var room = Math.max(GEN_RESIZER.min, Math.min(GEN_RESIZER.max, body.clientWidth - GEN_RESIZER.mainMin - handle.offsetWidth));
+  var width = Math.max(GEN_RESIZER.min, Math.min(room, preferred));
+  body.style.setProperty(GEN_RESIZER.property, width + "px");
+  handle.setAttribute("aria-valuemax", room);
+  handle.setAttribute("aria-valuenow", Math.round(width));
+};
+
+/* What is wrong with the dialog's values, in a sentence, or null. Every
+   length must read as one (and be over zero, or zero where allowed), every
+   number must sit in its range, and the result must fit in Revit. The field
+   at fault is marked. */
+PR.generatorProblem = function () {
+  var form = $("modal-gen-form");
+  var problem = null;
+  form.querySelectorAll("[aria-invalid]").forEach(function (el) { el.removeAttribute("aria-invalid"); });
+  var refuse = function (el, text) {
+    if (problem) return;
+    problem = text;
+    if (el) { el.setAttribute("aria-invalid", "true"); el.focus(); }
+  };
+  form.querySelectorAll("[data-length]").forEach(function (el) {
+    var name = el.getAttribute("data-length");
+    var value = genLength(el.id);
+    if (!isFinite(value)) refuse(el, name + ": type a length such as 8\", 1'-6\", or 200 mm.");
+    else if (value < 0 || (value === 0 && el.getAttribute("data-zero") !== "true")) {
+      refuse(el, name + " must be " + (el.getAttribute("data-zero") === "true" ? "zero or more." : "more than zero."));
+    }
+  });
+  form.querySelectorAll("[data-number]").forEach(function (el) {
+    var value = Number(el.value);
+    var min = Number(el.min), max = Number(el.max);
+    if (el.value.trim() === "" || !isFinite(value) || value < min || value > max) {
+      refuse(el, el.getAttribute("data-number").replace(/ \(°\)$/, "") + ": use a number from " + min + " to " + max + ".");
+    }
+  });
+  if (problem) return problem;
+  var gen = S.activeGen;
+  var type = PatternTypes.byId[gen];
+  if (type) {
+    var p = PR.readGenParams(type);
+    if (p) problem = PR.genTypeProblem(type, p).problem;
+  } else if (gen === "stipple") {
+    var replacing = $("gen-stipple-replace").checked;
+    var room = LINE_CEILING - (replacing ? 0 : getAllCompiledLines().length);
+    var marks = parseInt($("gen-stipple-count").value, 10);
+    if (room <= 0) problem = "The drawing already has Revit's limit of " + LINE_CEILING + " lines; nothing more fits.";
+    else if (marks > room) {
+      problem = "Revit fill patterns hold at most " + LINE_CEILING + " lines. The drawing has " +
+        (LINE_CEILING - room) + ", so add " + room + " marks or fewer, or replace the drawing.";
+      $("gen-stipple-count").setAttribute("aria-invalid", "true");
+    }
+  }
+  return problem;
+};
+
+/* Small cells get a grid step to suit them: when the cell's short side holds
+   fewer than four steps, the largest standard step that fits eight. Only
+   ever finer, never coarser, so a step someone chose survives. Returns true
+   when it changed the step. */
+var GRID_STEPS = {"in": [1, 0.5, 0.25, 0.125, 0.0625], mm: [25, 10, 5, 2, 1]};
+
+PR.adaptGridToCell = function () {
+  var side = Math.min(S.cell.width, S.cell.height);
+  if (!(side > 0) || !(S.grid > 0) || side / S.grid >= 4) return false;
+  var steps = GRID_STEPS[S.unit] || GRID_STEPS["in"];
+  var pick = steps[steps.length - 1];
+  for (var i = 0; i < steps.length; i++) {
+    if (side / steps[i] >= 8) { pick = steps[i]; break; }
+  }
+  if (pick >= S.grid) return false;
+  S.grid = pick;
+  return true;
+};
+
+/* After the whole drawing is scaled (Drafting to Model), the old step is a
+   step for the old size, so this one may go coarser too: the largest
+   standard step that fits eight in the cell's short side, else the finest.
+   Returns true when it changed the step. */
+PR.fitGridToCell = function () {
+  var side = Math.min(S.cell.width, S.cell.height);
+  if (!(side > 0)) return false;
+  var steps = GRID_STEPS[S.unit] || GRID_STEPS["in"];
+  var pick = steps[steps.length - 1];
+  for (var i = 0; i < steps.length; i++) {
+    if (side / steps[i] >= 8) { pick = steps[i]; break; }
+  }
+  if (pick === S.grid) return false;
+  S.grid = pick;
+  return true;
+};
+
+function applyActiveGenerator() {
+  var gen = S.activeGen;
+  var applied = true;
+  var type = PatternTypes.byId[gen];
+  if (type) {
+    var p = PR.readGenParams(type);
+    if (!p) return;
+    applied = applyBuiltPattern(PatternTypes.build(type, p, S.unit),
+      {resetGrid: !type.legacy || gen === "herringbone"});
+  } else if (gen === "hatch" || gen === "crosshatch-detail") {
+    var angle = parseFloat($("gen-hatch-angle").value) || 0;
+    var typed = genLength("gen-hatch-spacing");
+    var scope = $("gen-detail-scope").value;
+    if (scope === "pick") {
+      var pickParams = {angle: angle, spacing: typed, spacing2: typed, scope: "pick", note: ""};
+      PR.rememberGeneratorFields();
+      PR.closeGeneratorModal();
+      if (PR.startFillPick) PR.startFillPick(gen, pickParams);
+      return;
+    }
+    var first = hatchSpacingFor(angle, typed, scope);
+    var params = {angle: angle, spacing: first.spacing, scope: scope, note: first.note};
+    if (gen === "hatch") {
+      applied = applyHatchDetail(params).length > 0;
+    } else {
+      params.spacing2 = hatchSpacingFor(angle + 90, typed, scope).spacing;
+      applied = applyCrosshatchDetail(params).length > 0;
+    }
+  } else if (gen === "scatter-detail") {
+    applied = applyScatterDetail({
+      count: parseInt($("gen-scatter-count").value, 10) || 1,
+      radius: genLength("gen-scatter-radius") || 0,
+      rotation: parseFloat($("gen-scatter-rotation").value) || 0,
+      scope: $("gen-detail-scope").value
+    });
+  } else if (gen === "stipple") {
+    var stippleScope = $("gen-detail-scope").value;
+    var stippleParams = {
+      count: parseInt($("gen-stipple-count").value, 10) || 120,
+      length: genLength("gen-stipple-len"),
+      orientation: $("gen-stipple-orient").value,
+      fillTarget: stippleScope,
+      wrapSeams: $("gen-stipple-wrap").checked,
+      replace: $("gen-stipple-replace").checked
+    };
+    if (stippleScope === "pick") {
+      stippleParams.wrapSeams = false;
+      stippleParams.replace = false;
+      PR.rememberGeneratorFields();
+      PR.closeGeneratorModal();
+      if (PR.startFillPick) PR.startFillPick("stipple", stippleParams);
+      return;
+    }
+    applied = applyStippleGenerator(stippleParams);
+  }
+  if (applied !== false) {
+    PR.rememberGeneratorFields();
+    PR.closeGeneratorModal();
+  }
+}
+
+/* =========================================================================
+   The pattern-type picker: a swatch on every card, drawn from the type's
+   own builder at its defaults, and category filters. Swatches are built
+   the first time the picker shows, not at load.
+   ========================================================================= */
+
+PR.pickerCategory = "all";
+
+PR.ensurePickerSwatches = function () {
+  if (PR.pickerSwatchesBuilt) return;
+  PR.pickerSwatchesBuilt = true;
+  document.querySelectorAll("#starters [data-gen]").forEach(function (button) {
+    var type = PatternTypes.byId[button.getAttribute("data-gen")];
+    if (!type || button.querySelector(".pr-swatch")) return;
+    var name = document.createElement("span");
+    name.className = "pr-types__name";
+    name.textContent = button.textContent;
+    button.textContent = "";
+    var frame = document.createElement("span");
+    frame.className = "pr-swatch-frame";
+    frame.appendChild(PatternTypes.swatchSvg(type));
+    button.appendChild(frame);
+    button.appendChild(name);
+  });
+};
+
+/* All shows every category under its heading; a category shows only its
+   cards. */
+PR.setPickerCategory = function (cat) {
+  PR.pickerCategory = cat || "all";
+  document.querySelectorAll('input[name="pattern-cat"]').forEach(function (r) { r.checked = r.value === PR.pickerCategory; });
+  var picker = $("type-picker");
+  if (picker) picker.dataset.category = PR.pickerCategory;
+  document.querySelectorAll("#starters .pr-starter-cat").forEach(function (section) {
+    section.hidden = PR.pickerCategory !== "all" && section.dataset.cat !== PR.pickerCategory;
+  });
+  var scroller = document.querySelector("#starters .pr-starters__scroll");
+  if (scroller) scroller.scrollTop = 0;
+};
+
+/* Arrow keys move between the cards the way they are laid out. */
+PR.pickerKey = function (event) {
+  var keys = {ArrowLeft: 1, ArrowRight: 1, ArrowUp: 1, ArrowDown: 1, Home: 1, End: 1};
+  if (!keys[event.key]) return;
+  var current = event.target.closest && event.target.closest("[data-gen], [data-preset]");
+  if (!current || !$("starters").contains(current)) return;
+  var cards = Array.prototype.filter.call($("starters").querySelectorAll("[data-gen], [data-preset]"), function (b) {
+    return b.offsetParent !== null;
+  });
+  var index = cards.indexOf(current);
+  if (index < 0) return;
+  var next = null;
+  if (event.key === "Home") next = cards[0];
+  else if (event.key === "End") next = cards[cards.length - 1];
+  else if (event.key === "ArrowLeft") next = cards[index - 1];
+  else if (event.key === "ArrowRight") next = cards[index + 1];
+  else next = PR.pickerVerticalTarget(current, cards, event.key === "ArrowDown");
+  event.preventDefault();
+  if (next) next.focus();
+};
+
+/* Up and down go by the grid's rows, not by distance on screen: the cards
+   in the scroller in rows of their own, every category's in turn, and
+   Start blank after the last row. Down from the last row is Start blank;
+   down from Start blank stays; up from Start blank is the last row. */
+PR.pickerVerticalTarget = function (current, cards, down) {
+  var scroller = document.querySelector("#starters .pr-starters__scroll");
+  var inGrid = cards.filter(function (card) { return scroller && scroller.contains(card); });
+  var outside = cards.filter(function (card) { return inGrid.indexOf(card) < 0; });
+  // Rows by layout position within the scroller, which scrolling never
+  // changes; a card within a few pixels of a row's top is in that row.
+  var rows = [];
+  inGrid.map(function (card) {
+    var r = card.getBoundingClientRect();
+    return {card: card, top: r.top, cx: r.left + r.width / 2};
+  }).sort(function (a, b) { return a.top - b.top || a.cx - b.cx; }).forEach(function (item) {
+    var row = rows[rows.length - 1];
+    if (row && Math.abs(item.top - row.top) <= 4) row.items.push(item);
+    else rows.push({top: item.top, items: [item]});
+  });
+  var nearest = function (row, cx) {
+    var best = null;
+    row.items.forEach(function (item) {
+      if (!best || Math.abs(item.cx - cx) < Math.abs(best.cx - cx)) best = item;
+    });
+    return best ? best.card : null;
+  };
+  var r = current.getBoundingClientRect(), cx = r.left + r.width / 2;
+  if (outside.indexOf(current) >= 0) {
+    // Start blank: only up leads anywhere, to the scroller's last row.
+    return down || !rows.length ? null : nearest(rows[rows.length - 1], cx);
+  }
+  var at = -1;
+  rows.forEach(function (row, i) {
+    if (row.items.some(function (item) { return item.card === current; })) at = i;
+  });
+  if (at < 0) return null;
+  if (down) return at + 1 < rows.length ? nearest(rows[at + 1], cx) : (outside[0] || null);
+  return at > 0 ? nearest(rows[at - 1], cx) : null;
+};

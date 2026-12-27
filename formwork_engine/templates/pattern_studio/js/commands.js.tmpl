@@ -1,0 +1,1930 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - commands.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+"use strict";
+
+/* =========================================================================
+   Inline entry
+   =========================================================================
+   One small field on the canvas for every typed value: a move distance, a
+   gap, an angle, a factor. It parses in the working unit and refuses bad
+   input in place rather than moving anything. */
+
+PR.entry = null;
+
+PR.entryActive = function () { return !!PR.entry; };
+
+PR.openEntry = function (opts) {
+  PR.closeEntry();
+  var wrap = $("canvas-wrap");
+  var input = document.createElement("input");
+  input.id = "pr-entry";
+  input.className = "ws-input pr-entry";
+  input.type = "text";
+  input.setAttribute("autocomplete", "off");
+  input.setAttribute("spellcheck", "false");
+  input.setAttribute("aria-label", opts.label || "Value");
+  if (opts.placeholder) input.placeholder = opts.placeholder;
+  input.value = opts.initial || "";
+  var rect = wrap.getBoundingClientRect();
+  input.style.left = Math.round(opts.clientX - rect.left) + "px";
+  input.style.top = Math.round(opts.clientY - rect.top) + "px";
+  wrap.appendChild(input);
+  PR.entry = {input: input, opts: opts};
+  // The box sits at the pointer, so the prompt beside it steps aside.
+  if (PR.updateCursorPrompt) PR.updateCursorPrompt();
+
+  input.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      var value = PR.parseEntryValue(opts.kind, input.value);
+      if (value === null) {
+        input.setAttribute("aria-invalid", "true");
+        return;
+      }
+      var keep = opts.onCommit(value) === false;
+      if (!keep) PR.closeEntry();
+    }
+  });
+  input.addEventListener("input", function () { input.removeAttribute("aria-invalid"); });
+  input.focus();
+  if (opts.selectAll) {
+    input.select();
+  } else {
+    var end = input.value.length;
+    input.setSelectionRange(end, end);
+  }
+  return input;
+};
+
+PR.parseRectDims = function (text) {
+  var raw = String(text || "").trim();
+  if (!raw) return null;
+  var parts = raw.split(/\s*[,x\u00d7]\s*/i);
+  if (parts.length === 1) {
+    var s = parseLength(parts[0], S.unit);
+    return (s !== null && s > 0) ? {w: s, h: s} : null;
+  }
+  if (parts.length === 2) {
+    var w = parseLength(parts[0], S.unit);
+    var h = parseLength(parts[1], S.unit);
+    return (w !== null && h !== null && w > 0 && h > 0) ? {w: w, h: h} : null;
+  }
+  return null;
+};
+
+PR.parseEntryValue = function (kind, text) {
+  if (kind === "angle") return parseAngle(text);
+  if (kind === "factor") return parseFactor(text);
+  if (kind === "positive-length") {
+    var v = parseLength(text, S.unit);
+    return (v !== null && v > 0) ? v : null;
+  }
+  if (kind === "rect-dims") return PR.parseRectDims(text);
+  return parseLength(text, S.unit);
+};
+
+PR.closeEntry = function () {
+  if (!PR.entry) return;
+  var node = PR.entry.input;
+  PR.entry = null;
+  if (node.parentNode) node.parentNode.removeChild(node);
+  if (PR.updateCursorPrompt) PR.updateCursorPrompt();
+};
+
+/* Escape with an entry open cancels the entry and whatever it was for. */
+PR.cancelEntry = function () {
+  if (!PR.entry) return false;
+  var onCancel = PR.entry.opts.onCancel;
+  PR.closeEntry();
+  if (onCancel) onCancel();
+  return true;
+};
+
+/* =========================================================================
+   Move sessions (drag, Move, Copy)
+   ========================================================================= */
+
+S.move = null;
+
+/* Directions within this many degrees of a 45-degree multiple snap to it,
+   so a nearly level drag is exactly level. */
+var ANGLE_SNAP_DEG = 3;
+
+PR.snapAngle = function (dx, dy, forceOrtho) {
+  var len = Math.hypot(dx, dy);
+  if (len < 1.0e-12) return {dx: 0, dy: 0, angleDeg: 0, snapped: false};
+  var deg = Math.atan2(dy, dx) * 180 / Math.PI;
+  var orthoStep = (S.orthoAngle >= 1 && S.orthoAngle <= 90) ? S.orthoAngle : 90;
+  var step = forceOrtho ? orthoStep : 45;
+  var target = Math.round(deg / step) * step;
+  if (forceOrtho || (!S.snapsOff && Math.abs(deg - target) <= ANGLE_SNAP_DEG)) {
+    var rad = target * Math.PI / 180;
+    var ux = Math.cos(rad), uy = Math.sin(rad);
+    // Clean the cosines of 0/90/180 so a level move is exactly level.
+    if (Math.abs(ux) < 1.0e-12) ux = 0;
+    if (Math.abs(uy) < 1.0e-12) uy = 0;
+    var along = dx * ux + dy * uy;
+    return {dx: along * ux, dy: along * uy, angleDeg: ((target % 360) + 360) % 360, snapped: true};
+  }
+  return {dx: dx, dy: dy, angleDeg: ((deg % 360) + 360) % 360, snapped: false};
+};
+
+function nearestSelectionSnap(ids, point) {
+  var wanted = {};
+  ids.forEach(function (id) { wanted[id] = true; });
+  var tol = 12 / S.cam.scale;
+  var best = null;
+  S.shapes.forEach(function (shape) {
+    if (!wanted[shape.id]) return;
+    shapeSnapPoints(shape).forEach(function (c) {
+      var d = Math.hypot(point.x - c.x, point.y - c.y);
+      if (d <= tol && (!best || d < best.d)) best = {x: c.x, y: c.y, d: d};
+    });
+  });
+  return best ? {x: best.x, y: best.y} : null;
+}
+
+/* opts: {ids, point, mode: "drag"|"command", copy} */
+PR.beginMoveSession = function (opts) {
+  var originals = {};
+  var exclude = {};
+  opts.ids.forEach(function (id) { exclude[id] = true; });
+  S.shapes.forEach(function (s) { if (exclude[s.id]) originals[s.id] = copy(s); });
+  var grab = (opts.exactGrab ? null : nearestSelectionSnap(opts.ids, opts.point)) ||
+    {x: opts.point.x, y: opts.point.y};
+  S.move = {
+    ids: opts.ids.slice(),
+    originals: originals,
+    exclude: exclude,
+    mode: opts.mode || "drag",
+    copy: !!opts.copy,
+    grab: grab,
+    offset: {x: grab.x - opts.point.x, y: grab.y - opts.point.y},
+    delta: {x: 0, y: 0},
+    distance: 0,
+    angleDeg: 0,
+    angleSnapped: true,
+    dir: null,
+    locked: false
+  };
+  return S.move;
+};
+
+PR.applyMoveDelta = function (dx, dy) {
+  var m = S.move;
+  m.delta = {x: dx, y: dy};
+  m.distance = Math.hypot(dx, dy);
+  if (m.distance > 1.0e-12) {
+    m.dir = {x: dx / m.distance, y: dy / m.distance};
+  }
+  S.shapes = S.shapes.map(function (s) {
+    var orig = m.originals[s.id];
+    return orig ? translateShape(orig, dx, dy) : s;
+  });
+};
+
+/* Object snaps act on where the grab point lands; otherwise the grid rounds
+   the delta, so geometry keeps its own offsets from the grid. */
+PR.updateMoveSession = function (point, event) {
+  var m = S.move;
+  if (!m || m.locked) return;
+  if (event) m.copy = m.mode === "drag" ? !!(event.ctrlKey || event.metaKey) : m.copy;
+  var raw = {x: point.x + m.offset.x, y: point.y + m.offset.y};
+  var dx, dy;
+  var snap = PR.findObjectSnap(raw, m.exclude);
+  S.activeSnap = snap;
+  if (snap) {
+    dx = snap.x - m.grab.x;
+    dy = snap.y - m.grab.y;
+    var deg = Math.atan2(dy, dx) * 180 / Math.PI;
+    m.angleDeg = ((deg % 360) + 360) % 360;
+    m.angleSnapped = Math.abs(deg / 45 - Math.round(deg / 45)) <= 1.0e-9;
+  } else {
+    dx = raw.x - m.grab.x;
+    dy = raw.y - m.grab.y;
+    if (!S.snapsOff && $("snap-grid").checked) {
+      var step = S.grid > 0 ? S.grid : 1;
+      dx = Math.round(dx / step) * step;
+      dy = Math.round(dy / step) * step;
+    }
+    var ortho = $("snap-ortho").checked;
+    if (event && event.shiftKey) ortho = !ortho;
+    var snapped = PR.snapAngle(dx, dy, ortho);
+    dx = snapped.dx;
+    dy = snapped.dy;
+    if (snapped.snapped && !S.snapsOff && $("snap-grid").checked && dx && dy &&
+        Math.abs(Math.abs(dx) - Math.abs(dy)) <= 1.0e-6) {
+      // A 45-degree projection of a grid move lands between grid steps;
+      // put it back on the grid, still at 45 degrees.
+      var gstep = S.grid > 0 ? S.grid : 1;
+      var mag = Math.round(((Math.abs(dx) + Math.abs(dy)) / 2) / gstep) * gstep;
+      dx = (dx < 0 ? -1 : 1) * mag;
+      dy = (dy < 0 ? -1 : 1) * mag;
+    }
+    m.angleDeg = snapped.angleDeg;
+    m.angleSnapped = snapped.snapped;
+  }
+  PR.applyMoveDelta(dx, dy);
+  updateHud(0, 0, (m.copy ? "Copy " : "Move ") + formatLength(m.distance, S.unit) +
+    "  Δx " + formatLength(dx, S.unit) + "  Δy " + formatLength(dy, S.unit));
+};
+
+PR.moveLabelText = function () {
+  var m = S.move;
+  var text = formatLength(m.distance, S.unit);
+  if (!m.angleSnapped && m.distance > 1.0e-9) text += "  " + m.angleDeg.toFixed(1) + "°";
+  return (m.copy ? "Copy " : "") + text;
+};
+
+PR.drawMoveOverlay = function (layer) {
+  var m = S.move;
+  if (!m) return;
+  Object.keys(m.originals).forEach(function (id) {
+    shapeToLines(m.originals[id]).forEach(function (line) {
+      screenLine(layer, line.a, line.b, "pr-line-ghost pr-move-ghost");
+    });
+  });
+  if (m.distance <= 1.0e-9) return;
+  var end = {x: m.grab.x + m.delta.x, y: m.grab.y + m.delta.y};
+  screenLine(layer, m.grab, end, "pr-move-band");
+  var s = worldToScreen(m.grab);
+  svg("circle", {cx: s.x, cy: s.y, r: 3, "class": "pr-move-base"}, layer);
+  var bounds = selectionBounds(m.ids);
+  PR.drawDimension(layer, m.grab, end, {kind: "move", label: PR.moveLabelText(), offset: 16,
+                                         awayFrom: bounds ? {x: bounds.cx, y: bounds.cy} : null});
+};
+
+/* Typing a number mid-move opens the entry at the move label and locks the
+   direction. Returns true when the key was taken. */
+PR.captureTypedMoveKey = function (event) {
+  var m = S.move;
+  if (!m || PR.entryActive() || event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (!/^[0-9.\-\/'"]$/.test(event.key)) return false;
+  event.preventDefault();
+  // Lock only once there is a direction to lock; until then the cursor
+  // still steers, and Enter uses whatever direction it shows.
+  m.locked = !!m.dir;
+  var label = document.querySelector('#overlay-layer .pr-dim[data-kind="move"] .pr-dim__label');
+  var at = label ? PR.labelClientPoint(label) : (function () {
+    var rect = $("canvas").getBoundingClientRect();
+    var p = worldToScreen({x: m.grab.x + m.delta.x, y: m.grab.y + m.delta.y});
+    return {x: rect.left + p.x, y: rect.top + p.y};
+  })();
+  PR.openEntry({
+    clientX: at.x, clientY: at.y, kind: "length", initial: event.key, label: "Move distance",
+    onCommit: function (value) {
+      var dir = m.dir;
+      if (!dir) {
+        $("live-message").textContent = "Move the cursor to show a direction first.";
+        return false;
+      }
+      PR.applyMoveDelta(dir.x * value, dir.y * value);
+      if (m.copy && m.mode === "command") PR.placeCopy();
+      else PR.endMoveSession(true);
+      return true;
+    },
+    onCancel: function () { PR.endMoveSession(false); }
+  });
+  return true;
+};
+
+/* Typing a number while drawing Line, Polyline, Circle, Polygon, or Rectangle
+   opens an inline field at the draft dimension and applies exact measurements. */
+PR.captureTypedDraftKey = function (event) {
+  var d = S.draft;
+  if (!d || PR.entryActive() || S.pointer || event.ctrlKey || event.metaKey || event.altKey) return false;
+  var kind = d.type;
+  if (["line", "polyline", "circle", "polygon", "rect"].indexOf(kind) < 0) return false;
+  if (!/^[0-9.\/'"]$/.test(event.key)) return false;
+  event.preventDefault();
+
+  var curPoint = function () {
+    if (kind === "line" || kind === "polygon" || kind === "rect") return {anchor: d.a, cur: d.b || d.a};
+    if (kind === "circle") return {anchor: d.a, cur: d.b || d.a};
+    if (kind === "polyline") {
+      var lastP = S.polylinePoints[S.polylinePoints.length - 1];
+      return lastP ? {anchor: lastP, cur: d.current || lastP} : null;
+    }
+    return null;
+  };
+  var pair = curPoint();
+  if (!pair) return false;
+  var dx0 = pair.cur.x - pair.anchor.x;
+  var dy0 = pair.cur.y - pair.anchor.y;
+  var dist0 = Math.hypot(dx0, dy0);
+  var lockedDir = dist0 > 1.0e-9 ? {x: dx0 / dist0, y: dy0 / dist0} : null;
+  var quad0 = {sx: dx0 < -1.0e-9 ? -1 : 1, sy: dy0 < -1.0e-9 ? -1 : 1};
+
+  var labels = {
+    line: "Line length",
+    polyline: "Segment length",
+    circle: "Circle radius",
+    polygon: "Polygon radius",
+    rect: "Rectangle width, height"
+  };
+  var dimLabel = document.querySelector('#overlay-layer .pr-dim[data-kind="draft"] .pr-dim__label');
+  var at = dimLabel ? PR.labelClientPoint(dimLabel) : (function () {
+    var rect = $("canvas").getBoundingClientRect();
+    var sc = worldToScreen(pair.cur);
+    return {x: rect.left + sc.x, y: rect.top + sc.y};
+  })();
+
+  PR.openEntry({
+    clientX: at.x,
+    clientY: at.y,
+    kind: kind === "rect" ? "rect-dims" : "positive-length",
+    initial: event.key,
+    label: labels[kind],
+    draftLocked: kind === "circle" || !!lockedDir,
+    onCommit: function (value) {
+      var live = curPoint();
+      var resolveDir = function (fallback) {
+        if (lockedDir) return lockedDir;
+        if (live) {
+          var ldx = live.cur.x - live.anchor.x;
+          var ldy = live.cur.y - live.anchor.y;
+          var ldist = Math.hypot(ldx, ldy);
+          if (ldist > 1.0e-9) return {x: ldx / ldist, y: ldy / ldist};
+        }
+        return fallback || null;
+      };
+      if (kind === "line") {
+        var lineDir = resolveDir(null);
+        if (!lineDir) {
+          $("live-message").textContent = "Move the cursor to show a direction first.";
+          return false;
+        }
+        var lineShape = {
+          id: nextId(), type: "line", a: copy(d.a),
+          b: {x: d.a.x + lineDir.x * value, y: d.a.y + lineDir.y * value}
+        };
+        S.shapes.push(lineShape);
+        S.selectedIds = [lineShape.id];
+        S.draft = null;
+        commitHistory();
+        hideHud();
+        render();
+        $("live-message").textContent = "Line " + formatLength(value, S.unit) + ".";
+      } else if (kind === "polyline") {
+        var polyDir = resolveDir(null);
+        if (!polyDir) {
+          $("live-message").textContent = "Move the cursor to show a direction first.";
+          return false;
+        }
+        var prev = S.polylinePoints[S.polylinePoints.length - 1];
+        var nextPt = {x: prev.x + polyDir.x * value, y: prev.y + polyDir.y * value};
+        S.polylinePoints.push(nextPt);
+        S.draft = {type: "polyline", current: copy(nextPt)};
+        S.cursorPosition = copy(nextPt);
+        render();
+        $("live-message").textContent = "Segment " + formatLength(value, S.unit) + ".";
+      } else if (kind === "circle") {
+        var circShape = {id: nextId(), type: "circle", center: copy(d.a), radius: value};
+        S.shapes.push(circShape);
+        S.selectedIds = [circShape.id];
+        S.draft = null;
+        commitHistory();
+        hideHud();
+        render();
+        $("live-message").textContent = "Circle radius " + formatLength(value, S.unit) + ".";
+      } else if (kind === "polygon") {
+        var polyGDir = resolveDir({x: 1, y: 0});
+        var polyShape = {
+          id: nextId(), type: "polygon", center: copy(d.a),
+          radiusPt: {x: d.a.x + polyGDir.x * value, y: d.a.y + polyGDir.y * value},
+          sides: S.polygonSides
+        };
+        S.shapes.push(polyShape);
+        S.selectedIds = [polyShape.id];
+        S.draft = null;
+        commitHistory();
+        hideHud();
+        render();
+        $("live-message").textContent = "Polygon radius " + formatLength(value, S.unit) + ".";
+      } else if (kind === "rect") {
+        var q = quad0;
+        if (dist0 <= 1.0e-9 && live) {
+          q = {
+            sx: (live.cur.x - live.anchor.x) < -1.0e-9 ? -1 : 1,
+            sy: (live.cur.y - live.anchor.y) < -1.0e-9 ? -1 : 1
+          };
+        }
+        var rectShape = {
+          id: nextId(), type: "rect", a: copy(d.a),
+          b: {x: d.a.x + q.sx * value.w, y: d.a.y + q.sy * value.h}
+        };
+        S.shapes.push(rectShape);
+        S.selectedIds = [rectShape.id];
+        S.draft = null;
+        commitHistory();
+        hideHud();
+        render();
+        $("live-message").textContent = "Rectangle " + formatLength(value.w, S.unit) + " \u00d7 " + formatLength(value.h, S.unit) + ".";
+      }
+      return true;
+    },
+    onCancel: function () { render(true); }
+  });
+  return true;
+};
+
+PR.endMoveSession = function (commit, keepTool) {
+  var m = S.move;
+  if (!m) return;
+  var moved = commit && m.distance > 1.0e-9;
+  var placed = m.placed || [];
+  if (moved && m.copy) {
+    var made = [];
+    S.shapes = S.shapes.map(function (s) {
+      if (!m.originals[s.id]) return s;
+      var clone = copy(s);
+      clone.id = nextId();
+      made.push(clone);
+      return m.originals[s.id];
+    });
+    S.shapes = S.shapes.concat(made);
+    S.selectedIds = made.map(function (s) { return s.id; });
+  } else if (!moved) {
+    S.shapes = S.shapes.map(function (s) { return m.originals[s.id] || s; });
+    if (placed.length) S.selectedIds = placed.slice();
+  }
+  S.move = null;
+  S.pointer = null;
+  S.activeSnap = null;
+  PR.closeEntry();
+  hideHud();
+  if (moved) {
+    commitHistory();
+    $("live-message").textContent = (m.copy ? "Copied " : "Moved ") + formatLength(m.distance, S.unit) + ".";
+  } else if (m.copies) {
+    $("live-message").textContent = m.copies + (m.copies === 1 ? " copy" : " copies") + " placed.";
+  }
+  if (m.mode === "command" && S.tool !== "select" && !keepTool) setTool("select");
+  else render();
+};
+
+/* =========================================================================
+   Move (MV) and Copy (CO)
+   =========================================================================
+   Revit's two-click form: a snapped base point, then a snapped destination
+   or a typed distance in the direction the cursor shows. Move places once;
+   the result stays selected and the tool returns to Select. Copy places a
+   copy at every click until Enter, a right-click, or Escape, like AutoCAD's
+   COPY, Rhino's Copy, and Revit's Copy with Multiple; each copy is its own
+   undo step, and the copies placed stay selected when it ends. */
+
+PR.placeCopy = function () {
+  var m = S.move;
+  if (!m || m.distance <= 1.0e-9 || !Object.keys(m.originals).length) return false;
+  var made = [];
+  S.shapes = S.shapes.map(function (s) {
+    if (!m.originals[s.id]) return s;
+    var clone = copy(s);
+    clone.id = nextId();
+    made.push(clone);
+    return m.originals[s.id];
+  });
+  S.shapes = S.shapes.concat(made);
+  m.placed = (m.placed || []).concat(made.map(function (s) { return s.id; }));
+  m.copies = (m.copies || 0) + 1;
+  m.delta = {x: 0, y: 0};
+  m.distance = 0;
+  m.locked = false;
+  hideHud();
+  commitHistory();
+  $("live-message").textContent = "Copy placed. Click the next destination, or press Enter to finish.";
+  render(true);
+  return true;
+};
+
+function moveCommandDown(name) {
+  return function (point, event) {
+    if (event.button !== 0) return;
+    if (!S.move) {
+      var base = snapPoint(point, null, event.shiftKey);
+      PR.beginMoveSession({ids: S.selectedIds, point: base, mode: "command",
+                           copy: name === "copy", exactGrab: true});
+      render(true);
+      return;
+    }
+    if (PR.entryActive()) return;
+    PR.updateMoveSession(point, event);
+    if (S.move.copy) PR.placeCopy();
+    else PR.endMoveSession(true);
+  };
+}
+
+PR.tools.move.onDown = moveCommandDown("move");
+PR.tools.copy.onDown = moveCommandDown("copy");
+
+PR.commandPrompts = {
+  move: "Move: click a base point.",
+  copy: "Copy: click a base point."
+};
+
+/* =========================================================================
+   Command panels
+   =========================================================================
+   A small panel anchored inside the canvas, never a modal: the drawing
+   stays visible and editable behind it. It is placed in the first canvas
+   corner that clears both the selection and the status bar. */
+
+PR.commandPanel = null;
+
+PR.openCommandPanel = function (id, title, bodyHtml, titleExtraHtml) {
+  PR.closeCommandPanel();
+  var wrap = $("canvas-wrap");
+  var panel = document.createElement("div");
+  panel.id = id;
+  panel.className = "pr-cmd-panel";
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-label", title);
+  panel.innerHTML = '<div class="pr-cmd-panel__head"><div class="pr-cmd-panel__title">' + title + '</div>' +
+    (titleExtraHtml || '') + '</div>' + bodyHtml;
+  wrap.appendChild(panel);
+  PR.commandPanel = panel;
+  PR.placeCommandPanel();
+  panel.addEventListener("pointerdown", function (event) { event.stopPropagation(); });
+  return panel;
+};
+
+function rectsOverlap(a, b) {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+/* Screen rect (client px) of world bounds, padded. */
+function worldRectToClient(b, pad) {
+  var canvasRect = $("canvas").getBoundingClientRect();
+  var p1 = worldToScreen({x: b.minX, y: b.maxY});
+  var p2 = worldToScreen({x: b.maxX, y: b.minY});
+  return {left: canvasRect.left + p1.x - pad, top: canvasRect.top + p1.y - pad,
+          right: canvasRect.left + p2.x + pad, bottom: canvasRect.top + p2.y + pad};
+}
+
+/* extra: optional world bounds to keep clear too (an Array preview). The
+   panel takes the first canvas corner that clears the selection and the
+   extra; failing that, the first that clears the selection alone; failing
+   that, the corner that covers the least of the selection. */
+PR.placeCommandPanel = function (extra) {
+  var panel = PR.commandPanel;
+  if (!panel) return;
+  var wrapRect = $("canvas-wrap").getBoundingClientRect();
+  var status = $("pr-status") ? $("pr-status").getBoundingClientRect() : null;
+  var sel = selectionBounds(S.selectedIds);
+  var selRect = sel ? worldRectToClient(sel, 8) : null;
+  var bothRect = null;
+  if (sel && extra) {
+    bothRect = worldRectToClient({minX: Math.min(sel.minX, extra.minX), maxX: Math.max(sel.maxX, extra.maxX),
+                                  minY: Math.min(sel.minY, extra.minY), maxY: Math.max(sel.maxY, extra.maxY)}, 8);
+  }
+  var w = panel.offsetWidth, h = panel.offsetHeight, inset = 12;
+  var bottomLimit = (status ? Math.min(status.top, wrapRect.bottom) : wrapRect.bottom) - inset;
+  var spots = [
+    {left: wrapRect.left + inset, top: wrapRect.top + inset},
+    {left: wrapRect.right - inset - w, top: wrapRect.top + inset},
+    {left: wrapRect.left + inset, top: bottomLimit - h},
+    {left: wrapRect.right - inset - w, top: bottomLimit - h}
+  ].map(function (sp) { return {left: sp.left, top: sp.top, right: sp.left + w, bottom: sp.top + h}; });
+  var clear = function (avoid) {
+    for (var i = 0; i < spots.length; i++) if (!avoid || !rectsOverlap(spots[i], avoid)) return spots[i];
+    return null;
+  };
+  var cover = function (r) {
+    return Math.max(0, Math.min(r.right, selRect.right) - Math.max(r.left, selRect.left)) *
+           Math.max(0, Math.min(r.bottom, selRect.bottom) - Math.max(r.top, selRect.top));
+  };
+  var chosen = (bothRect && clear(bothRect)) || clear(selRect) ||
+    spots.slice().sort(function (a, b) { return cover(a) - cover(b); })[0];
+  panel.style.left = Math.round(chosen.left - wrapRect.left) + "px";
+  panel.style.top = Math.round(chosen.top - wrapRect.top) + "px";
+};
+
+PR.closeCommandPanel = function () {
+  if (PR.commandPanel && PR.commandPanel.parentNode) PR.commandPanel.parentNode.removeChild(PR.commandPanel);
+  PR.commandPanel = null;
+  S.panelPrompt = null;
+};
+
+/* Panel fields commit on Enter like any CAD prompt; Escape is handled by
+   the shell, which cancels the command. */
+PR.wirePanelKeys = function (panel, onEnter) {
+  panel.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      onEnter();
+    }
+  });
+};
+
+PR.commandStart = {};
+PR.commandStop = {};
+
+PR.enterCommand = function (tool) {
+  if (PR.commandStart[tool]) PR.commandStart[tool]();
+};
+
+PR.cancelCommand = function () {
+  if (PR.commandStop[S.tool]) PR.commandStop[S.tool]();
+  PR.closeCommandPanel();
+};
+
+/* Ends any entry, move session, and command state without changing tools.
+   setTool calls it on every tool change. */
+PR.abortInteraction = function (keepPassivePanel) {
+  if (PR.entry) PR.closeEntry();
+  if (S.move) PR.endMoveSession(false, true);
+  // Calibration's points go with its length field: kept, the tool would
+  // wait for a length with no field to type it in.
+  if (S.calibratePoints.length) {
+    S.calibratePoints = [];
+    if (S.draft && S.draft.type === "calibrate") S.draft = null;
+  }
+  if (!(keepPassivePanel && PR.passivePanel())) PR.cancelCommand();
+};
+
+/* A panel that only holds a setting for the tool (Polygon's sides): it
+   owns no keys and outlives a drawing replaced under it. */
+PR.passivePanel = function () {
+  return !!(PR.commandPanel && PR.commandPanel.getAttribute("data-passive") === "true");
+};
+
+/* For drawing replacements (undo/redo, reseed, unit switch): end it all and
+   leave a command for Select, since its captured inputs are now stale. */
+PR.endInteraction = function () {
+  if (PR.COMMAND_VERBS && PR.COMMAND_VERBS[S.tool]) setTool("select");
+  else PR.abortInteraction(true);
+};
+
+/* True while a typed value, a move, or a command panel owns the keyboard. */
+PR.interactionBusy = function () {
+  return !!(PR.entry || S.move || (PR.commandPanel && !PR.passivePanel()) || PR.pivot);
+};
+
+/* =========================================================================
+   Array (AR)
+   =========================================================================
+   Columns run +X, rows run +Y; spacing is signed. Count includes the
+   original. Gap is the clear space between copies' bounds; pitch is center
+   to center; last is the distance from the original to the last copy, which
+   the copies split evenly (Revit's Move to: Last). Fit to cell sets pitch = cell / count and wraps copies that
+   land past the cell edge back into it, so the run tiles seamlessly. */
+
+var ARRAY_MAX = 50;
+var LINE_CEILING = 1200;
+
+function unionBounds(shapes) {
+  var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  shapes.forEach(function (s) {
+    var b = getShapeBounds(s);
+    minX = Math.min(minX, b.minX); maxX = Math.max(maxX, b.maxX);
+    minY = Math.min(minY, b.minY); maxY = Math.max(maxY, b.maxY);
+  });
+  return {minX: minX, maxX: maxX, minY: minY, maxY: maxY,
+          cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, w: maxX - minX, h: maxY - minY};
+}
+
+function arrayPitch(count, spacing, mode, fit, size, cellSize, sign) {
+  if (count <= 1) return 0;
+  if (fit) return (sign || 1) * cellSize / count;
+  if (mode === "pitch") return spacing;
+  if (mode === "last") return spacing / (count - 1);
+  return (spacing < 0 ? -1 : 1) * (Math.abs(spacing) + size);
+}
+
+/* acrossPerPeriod: for a staggered repeat, moving one cell along y is also
+   a shift of W/rows along x, so the wrap carries that across. */
+function wrapAxis(shape, axis, period, acrossPerPeriod) {
+  var out = [];
+  var b = getShapeBounds(shape);
+  var lo = axis === "x" ? b.minX : b.minY;
+  var hi = axis === "x" ? b.maxX : b.maxY;
+  var shift = 0;
+  var eps = 1.0e-9;
+  var across = acrossPerPeriod || 0;
+  while (lo + shift >= period - eps) shift -= period;
+  while (hi + shift <= eps) shift += period;
+  var move = function (s, d) {
+    var cross = across * (d / period);
+    return translateShape(s, axis === "x" ? d : cross, axis === "y" ? d : 0);
+  };
+  var placed = shift ? move(shape, shift) : shape;
+  out.push(placed);
+  if (lo + shift < -eps) out.push(move(placed, period));
+  if (hi + shift > period + eps) out.push(move(placed, -period));
+  return out;
+}
+
+/* Pure: returns the new shapes only (never the original). */
+function arrayCopies(source, opts, cell) {
+  var bounds = unionBounds(source);
+  var cols = Math.max(1, Math.min(ARRAY_MAX, opts.cols | 0));
+  var rows = Math.max(1, Math.min(ARRAY_MAX, opts.rows | 0));
+  var px = arrayPitch(cols, opts.sx, opts.mode, opts.fitX, bounds.w, cell.width, opts.signX);
+  var py = arrayPitch(rows, opts.sy, opts.mode, opts.fitY, bounds.h, cell.height, opts.signY);
+  // Under a stagger, one cell up is also r/rows of a cell across.
+  var rowShift = opts.staggerRows > 1 ? cell.width / opts.staggerRows : 0;
+  var out = [];
+  for (var j = 0; j < rows; j++) {
+    for (var i = 0; i < cols; i++) {
+      if (!i && !j) continue;
+      source.forEach(function (shape) {
+        var placed = [translateShape(shape, i * px, j * py)];
+        if (opts.fitX) placed = [].concat.apply([], placed.map(function (s) { return wrapAxis(s, "x", cell.width); }));
+        if (opts.fitY) {
+          placed = [].concat.apply([], placed.map(function (s) { return wrapAxis(s, "y", cell.height, rowShift); }));
+          if (rowShift) placed = [].concat.apply([], placed.map(function (s) { return wrapAxis(s, "x", cell.width); }));
+        }
+        placed.forEach(function (s) { s.id = nextId(); out.push(s); });
+      });
+    }
+  }
+  return {copies: out, pitchX: px, pitchY: py, bounds: bounds};
+}
+
+S.array = null;
+
+function arrayInput(id, label, value) {
+  return '<input class="ws-input" id="' + id + '" type="text" inputmode="decimal" autocomplete="off" aria-label="' +
+    label + '" value="' + value + '">';
+}
+
+function arrayAxisRow(axis, label, count, spacing) {
+  var dirArrow = axis === "columns" ? "\u2192" : "\u2191";
+  var dirName = axis === "columns" ? "right" : "up";
+  // − and + step the total, as do Up and Down in its field.
+  return '<span class="pr-cmd-row__label">' + label + '</span>' +
+    '<span class="pr-cmd-stepper">' +
+    '<button class="ws-btn pr-cmd-step" type="button" id="array-' + axis + '-less" aria-label="' + label + ': one fewer">−</button>' +
+    arrayInput("array-" + axis + "-count", label + " total", count) +
+    '<button class="ws-btn pr-cmd-step" type="button" id="array-' + axis + '-more" aria-label="' + label + ': one more">+</button>' +
+    '</span>' +
+    arrayInput("array-" + axis + "-spacing", label + " spacing", spacing) +
+    '<button class="ws-btn pr-cmd-dir" type="button" id="array-' + axis + '-dir" title="Flip direction" aria-label="' +
+    label + ' direction: ' + dirName + '">' + dirArrow + '</button>' +
+    '<label class="ws-check pr-cmd-fit"><input type="checkbox" id="array-' + axis + '-fit">' +
+    '<span class="ws-check__box" aria-hidden="true"></span><span>Fit to cell</span></label>';
+}
+
+/* Step an axis's total by one, within 1 and ARRAY_MAX. A field that does
+   not hold a whole number steps from 1. The panel's input listener redraws. */
+PR.stepArrayCount = function (axis, delta) {
+  var input = $("array-" + axis + "-count");
+  if (!input) return;
+  var n = parseInt(input.value, 10);
+  if (!isFinite(n) || String(n) !== input.value.trim()) n = 1;
+  n = Math.max(1, Math.min(ARRAY_MAX, n + delta));
+  input.value = String(n);
+  input.dispatchEvent(new Event("input", {bubbles: true}));
+};
+
+PR.syncArraySteppers = function () {
+  ["columns", "rows"].forEach(function (axis) {
+    var input = $("array-" + axis + "-count");
+    if (!input) return;
+    var n = parseInt(input.value, 10);
+    $("array-" + axis + "-less").disabled = isFinite(n) && n <= 1;
+    $("array-" + axis + "-more").disabled = isFinite(n) && n >= ARRAY_MAX;
+  });
+};
+
+PR.flipArrayAxis = function (axis) {
+  if (!S.array) return;
+  var key = axis === "columns" ? "x" : "y";
+  S.array.sign[key] = -S.array.sign[key];
+  if (!$("array-" + axis + "-fit").checked) {
+    var input = $("array-" + axis + "-spacing");
+    var val = parseLength(input.value, S.unit);
+    if (val !== null && Math.abs(val) > 1.0e-9) {
+      input.value = String(Number((S.array.sign[key] * Math.abs(val)).toFixed(6)));
+    }
+  }
+  PR.updateArrayPreview();
+};
+
+PR.commandStart.array = function () {
+  var source = S.shapes.filter(function (s) { return S.selectedIds.indexOf(s.id) >= 0; });
+  if (!source.length) { setTool("select"); return; }
+  var step = S.grid > 0 ? S.grid : 1;
+  var unitLabel = S.unit === "mm" ? "mm" : "in";
+  // The panel opens at the last applied values (state.js, panel values).
+  var wholeCount = function (n) { return n === Math.floor(n) && n >= 1 && n <= ARRAY_MAX; };
+  var spacingText = function (key) {
+    return String(Number(recallPanelValue(key, step, {length: true}).toFixed(6)));
+  };
+  var lastMode = recallPanelValue("array.mode", "gap", {valid: function (m) { return m === "gap" || m === "pitch" || m === "last"; }});
+  S.array = {source: source, ids: S.selectedIds.slice(), result: null, opts: null,
+             baseLines: getAllCompiledLines().length, sign: {x: 1, y: 1}};
+  var body =
+    '<div class="pr-cmd-grid">' +
+    '<span></span><span class="pr-cmd-colhead">Total</span><span class="pr-cmd-colhead">Spacing (' + unitLabel + ')</span><span></span><span></span>' +
+    arrayAxisRow("columns", "Columns", String(recallPanelValue("array.columns.count", 3, {valid: wholeCount})),
+                 spacingText("array.columns.spacing")) +
+    arrayAxisRow("rows", "Rows", String(recallPanelValue("array.rows.count", 1, {valid: wholeCount})),
+                 spacingText("array.rows.spacing")) +
+    '</div>' +
+    '<div class="pr-cmd-hint pr-cmd-hint--wide">Total includes the original. Clear gap is space between copies; center to center is the repeat step; to last is the distance to the last copy.</div>' +
+    '<div class="pr-cmd-warning" id="array-warning" role="status"></div>' +
+    '<div class="ws-action-row pr-cmd-actions">' +
+    '<button class="ws-btn" type="button" id="array-cancel">Cancel</button>' +
+    '<button class="ws-btn ws-btn--primary" type="button" id="array-apply">Apply</button></div>';
+  var mode =
+    '<div class="pr-cmd-mode" role="radiogroup" aria-label="Spacing measures">' +
+    '<label class="ws-radio"><input type="radio" name="array-mode" value="gap"' + (lastMode === "gap" ? ' checked' : '') +
+    '><span class="ws-radio__disc" aria-hidden="true"></span><span>Clear gap</span></label>' +
+    '<label class="ws-radio"><input type="radio" name="array-mode" value="pitch"' + (lastMode === "pitch" ? ' checked' : '') +
+    '><span class="ws-radio__disc" aria-hidden="true"></span><span>Center to center</span></label>' +
+    '<label class="ws-radio"><input type="radio" name="array-mode" value="last"' + (lastMode === "last" ? ' checked' : '') +
+    '><span class="ws-radio__disc" aria-hidden="true"></span><span>To last</span></label>' +
+    '</div>';
+  var panel = PR.openCommandPanel("array-panel", "Array", body, mode);
+  PR.setPrompt("array", "Set the count and spacing in the panel. Enter finishes; Esc cancels.");
+  panel.addEventListener("input", PR.updateArrayPreview);
+  panel.addEventListener("change", PR.updateArrayPreview);
+  ["columns", "rows"].forEach(function (axis) {
+    $("array-" + axis + "-less").addEventListener("click", function () { PR.stepArrayCount(axis, -1); });
+    $("array-" + axis + "-more").addEventListener("click", function () { PR.stepArrayCount(axis, 1); });
+    $("array-" + axis + "-count").addEventListener("keydown", function (event) {
+      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+      event.preventDefault();
+      PR.stepArrayCount(axis, event.key === "ArrowUp" ? 1 : -1);
+    });
+  });
+  $("array-columns-dir").addEventListener("click", function () { PR.flipArrayAxis("columns"); });
+  $("array-rows-dir").addEventListener("click", function () { PR.flipArrayAxis("rows"); });
+  $("array-apply").addEventListener("click", PR.applyArray);
+  $("array-cancel").addEventListener("click", function () { setTool("select"); });
+  PR.wirePanelKeys(panel, PR.applyArray);
+  PR.updateArrayPreview();
+  // Placed once, around the opening preview, so it never jumps while typing.
+  if (S.array.result && S.array.result.copies.length) {
+    PR.placeCommandPanel(unionBounds(S.array.source.concat(S.array.result.copies)));
+  }
+  $("array-columns-count").focus();
+  $("array-columns-count").select();
+};
+
+PR.commandStop.array = function () {
+  S.array = null;
+};
+
+PR.readArrayOptions = function () {
+  var mode = (document.querySelector('input[name="array-mode"]:checked') || {}).value || "gap";
+  var count = function (id) {
+    var n = parseInt($(id).value, 10);
+    return isFinite(n) ? Math.max(1, Math.min(ARRAY_MAX, n)) : null;
+  };
+  var opts = {
+    cols: count("array-columns-count"), rows: count("array-rows-count"),
+    sx: parseLength($("array-columns-spacing").value, S.unit),
+    sy: parseLength($("array-rows-spacing").value, S.unit),
+    fitX: $("array-columns-fit").checked, fitY: $("array-rows-fit").checked, mode: mode
+  };
+  ["array-columns-count", "array-rows-count"].forEach(function (id) {
+    $(id).setAttribute("aria-invalid", count(id) === null ? "true" : "false");
+  });
+  $("array-columns-spacing").setAttribute("aria-invalid", opts.sx === null ? "true" : "false");
+  $("array-rows-spacing").setAttribute("aria-invalid", opts.sy === null ? "true" : "false");
+  if (opts.cols === null || opts.rows === null || opts.sx === null || opts.sy === null) return null;
+  return opts;
+};
+
+PR.updateArrayPreview = function (event) {
+  if (!S.array) return;
+  if (event && event.target) {
+    if (event.target.id === "array-columns-spacing") $("array-columns-fit").checked = false;
+    else if (event.target.id === "array-rows-spacing") $("array-rows-fit").checked = false;
+  }
+  PR.syncArraySteppers();
+  var opts = PR.readArrayOptions();
+  if (!opts) { S.array.result = null; render(true); return; }
+  // Direction comes from the typed sign; Fit keeps the last direction.
+  if (!opts.fitX && opts.sx) S.array.sign.x = opts.sx < 0 ? -1 : 1;
+  if (!opts.fitY && opts.sy) S.array.sign.y = opts.sy < 0 ? -1 : 1;
+  $("array-columns-dir").textContent = S.array.sign.x >= 0 ? "\u2192" : "\u2190";
+  $("array-columns-dir").setAttribute("aria-label", "Columns direction: " + (S.array.sign.x >= 0 ? "right" : "left"));
+  $("array-rows-dir").textContent = S.array.sign.y >= 0 ? "\u2191" : "\u2193";
+  $("array-rows-dir").setAttribute("aria-label", "Rows direction: " + (S.array.sign.y >= 0 ? "up" : "down"));
+  opts.signX = S.array.sign.x;
+  opts.signY = S.array.sign.y;
+  opts.staggerRows = staggerRows();
+  var result = arrayCopies(S.array.source, opts, S.cell);
+  S.array.result = result;
+  S.array.opts = opts;
+  var lines = S.array.baseLines;
+  result.copies.forEach(function (s) { lines += shapeToLines(s).length; });
+  lines *= staggerRows();
+  $("array-warning").textContent = lines > LINE_CEILING
+    ? "This would send about " + lines + " lines to Revit; reduce the drawing to " + LINE_CEILING + " lines or fewer."
+    : "";
+  // Fit to cell shows the spacing it chose, in the active mode.
+  var active = document.activeElement;
+  if (opts.fitX && opts.cols > 1 && active !== $("array-columns-spacing")) {
+    PR.writeSpacing("columns", result.pitchX, result.bounds.w);
+  }
+  if (opts.fitY && opts.rows > 1 && active !== $("array-rows-spacing")) {
+    PR.writeSpacing("rows", result.pitchY, result.bounds.h);
+  }
+  render(true);
+};
+
+PR.spacingText = function (pitch, size, mode, count) {
+  var value = mode === "pitch" ? pitch
+    : mode === "last" ? pitch * Math.max(0, (count || 1) - 1)
+    : (pitch < 0 ? -1 : 1) * (Math.abs(pitch) - size);
+  return String(Number(value.toFixed(6)));
+};
+
+/* Write a pitch into an axis's spacing field. In Gap mode a pitch shorter
+   than the selection (an overlap) can't be a gap without its sign reading
+   as a direction, so the panel switches to Center to center first. */
+PR.writeSpacing = function (axis, pitch, size) {
+  var mode = (document.querySelector('input[name="array-mode"]:checked') || {}).value || "gap";
+  if (mode === "gap" && Math.abs(pitch) < size - 1.0e-9) {
+    var pitchRadio = document.querySelector('input[name="array-mode"][value="pitch"]');
+    if (pitchRadio) pitchRadio.checked = true;
+    mode = "pitch";
+    $("live-message").textContent = "The copies overlap, so spacing is shown as center to center.";
+  }
+  // The total as the preview uses it (readArrayOptions clamps to 1..ARRAY_MAX),
+  // so To last writes the distance to the copy actually drawn last.
+  var count = parseInt($("array-" + axis + "-count").value, 10);
+  count = isFinite(count) ? Math.max(1, Math.min(ARRAY_MAX, count)) : 1;
+  $("array-" + axis + "-spacing").value = PR.spacingText(pitch, size, mode, count);
+};
+
+PR.applyArray = function () {
+  if (!S.array) return;
+  PR.updateArrayPreview();
+  var result = S.array.result;
+  if (!result || !result.copies.length) {
+    $("live-message").textContent = "Increase the count to make copies.";
+    return;
+  }
+  PR.rememberArrayValues();
+  S.shapes = S.shapes.concat(result.copies);
+  S.selectedIds = S.array.ids.concat(result.copies.map(function (s) { return s.id; }));
+  var made = result.copies.length;
+  S.array = null;
+  commitHistory();
+  setTool("select");
+  $("live-message").textContent = "Added " + made + " array cop" + (made === 1 ? "y" : "ies") + ".";
+};
+
+/* What the panel holds when an array is applied, for the next Array. The
+   spacings are read from the fields, so a spacing Fit to cell wrote is kept
+   in the measure it is shown in. */
+PR.rememberArrayValues = function () {
+  ["columns", "rows"].forEach(function (axis) {
+    var count = parseInt($("array-" + axis + "-count").value, 10);
+    var spacing = parseLength($("array-" + axis + "-spacing").value, S.unit);
+    if (isFinite(count)) rememberPanelValue("array." + axis + ".count", Math.max(1, Math.min(ARRAY_MAX, count)));
+    if (spacing !== null) rememberPanelValue("array." + axis + ".spacing", spacing, true);
+  });
+  var mode = (document.querySelector('input[name="array-mode"]:checked') || {}).value;
+  if (mode) rememberPanelValue("array.mode", mode);
+};
+
+/* Handles on the last copy of each axis: dragging one sets that axis's
+   spacing, snapped like any other point. */
+PR.arrayHandles = function () {
+  var a = S.array;
+  if (!a || !a.result || !a.opts) return [];
+  var b = a.result.bounds, out = [];
+  if (a.opts.cols > 1) out.push({axis: "columns", x: b.cx + (a.opts.cols - 1) * a.result.pitchX, y: b.cy});
+  if (a.opts.rows > 1) out.push({axis: "rows", x: b.cx, y: b.cy + (a.opts.rows - 1) * a.result.pitchY});
+  return out;
+};
+
+PR.tools.array.onDown = function (point, event) {
+  if (event.button !== 0 || !S.array) return;
+  var tol = 10 / S.cam.scale;
+  var hit = PR.arrayHandles().filter(function (h) { return Math.hypot(point.x - h.x, point.y - h.y) <= tol; })[0];
+  if (!hit) return;
+  S.pointer = {type: "array-handle", axis: hit.axis};
+  event.preventDefault();
+};
+
+PR.dragArrayHandle = function (point, event) {
+  var a = S.array;
+  if (!a || !a.opts) return;
+  var p = snapPoint(point, null, event && event.shiftKey);
+  var axis = S.pointer.axis;
+  var count = axis === "columns" ? a.opts.cols : a.opts.rows;
+  var size = axis === "columns" ? a.result.bounds.w : a.result.bounds.h;
+  var reach = axis === "columns" ? p.x - a.result.bounds.cx : p.y - a.result.bounds.cy;
+  var pitch = reach / (count - 1);
+  $("array-" + axis + "-fit").checked = false;
+  PR.writeSpacing(axis, pitch, size);
+  PR.updateArrayPreview();
+};
+
+PR.drawArrayOverlay = function (layer) {
+  if (S.tool !== "array" || !S.array || !S.array.result) return false;
+  var res = S.array.result;
+  res.copies.forEach(function (shape) {
+    shapeToLines(shape).forEach(function (line) { screenLine(layer, line.a, line.b, "pr-array-preview"); });
+  });
+  var b = res.bounds, gapMode = S.array.opts.mode === "gap", center = {x: b.cx, y: b.cy};
+  // To last measures the whole run: the original's center to the last copy's.
+  var lastMode = S.array.opts.mode === "last";
+  if (S.array.opts.cols > 1 && res.pitchX) {
+    var dx = res.pitchX * (lastMode ? S.array.opts.cols - 1 : 1);
+    var x1 = gapMode ? (dx > 0 ? b.maxX : b.minX) : b.cx;
+    var x2 = gapMode ? (dx > 0 ? b.minX + dx : b.maxX + dx) : b.cx + dx;
+    PR.drawDimension(layer, {x: x1, y: b.minY}, {x: x2, y: b.minY},
+      {kind: "array", offset: 18, awayFrom: center, label: formatLength(Math.abs(x2 - x1), S.unit)});
+  }
+  if (S.array.opts.rows > 1 && res.pitchY) {
+    var dy = res.pitchY * (lastMode ? S.array.opts.rows - 1 : 1);
+    var y1 = gapMode ? (dy > 0 ? b.maxY : b.minY) : b.cy;
+    var y2 = gapMode ? (dy > 0 ? b.minY + dy : b.maxY + dy) : b.cy + dy;
+    PR.drawDimension(layer, {x: b.maxX, y: y1}, {x: b.maxX, y: y2},
+      {kind: "array", offset: 18, awayFrom: center, label: formatLength(Math.abs(y2 - y1), S.unit)});
+  }
+  PR.arrayHandles().forEach(function (h) {
+    var s = worldToScreen(h);
+    svg("rect", {x: s.x - 5, y: s.y - 5, width: 10, height: 10, "class": "pr-array-handle", "data-axis": h.axis}, layer);
+  });
+  return true;
+};
+
+window.arrayCopies = arrayCopies;
+
+/* =========================================================================
+   Offset (OF)
+   =========================================================================
+   Hover a shape to preview the offset on the cursor's side; click to add
+   it. The tool stays active, so a tile can be ringed by its grout joint
+   again and again. The distance persists for the session. */
+
+S.offsetDistance = null;
+PR.offsetState = null;
+
+PR.commandStart.offset = function () {
+  var initial = S.offsetDistance !== null ? S.offsetDistance
+    : recallPanelValue("offset.distance", S.grid > 0 ? S.grid / 4 : 0.25,
+                       {length: true, valid: function (d) { return d > 0; }});
+  var body =
+    '<div class="pr-cmd-row">' +
+    '<label class="pr-cmd-field" for="offset-distance"><span>Distance</span>' +
+    '<input class="ws-input" id="offset-distance" type="text" inputmode="decimal" autocomplete="off" value="' +
+    String(Number(initial.toFixed(6))) + '"></label>' +
+    '<span class="pr-cmd-hint">Hover a shape, then click on the side to offset toward.</span>' +
+    '</div>' +
+    '<div class="pr-cmd-warning" id="offset-warning" role="status"></div>' +
+    '<div class="ws-action-row pr-cmd-actions">' +
+    '<button class="ws-btn ws-btn--primary" type="button" id="offset-done">Done</button></div>';
+  var panel = PR.openCommandPanel("offset-panel", "Offset", body);
+  PR.setPrompt("offset", "Hover a shape, then click the side to offset toward. Done or Esc ends.");
+  // The tool stays on for more offsets; Done ends it, as Esc does.
+  $("offset-done").addEventListener("click", function () { setTool("select"); });
+  panel.addEventListener("input", function () {
+    var d = parseLength($("offset-distance").value, S.unit);
+    $("offset-distance").setAttribute("aria-invalid", d === null || d <= 0 ? "true" : "false");
+    if (d !== null && d > 0) S.offsetDistance = d;
+  });
+  S.offsetDistance = initial;
+  PR.offsetState = {lines: getAllCompiledLines(), hover: null, revision: S.revision};
+};
+
+PR.commandStop.offset = function () {
+  PR.offsetState = null;
+};
+
+/* =========================================================================
+   Polygon (N): its number of sides
+   =========================================================================
+   The panel holds the sides for the next polygons, like Revit's Options Bar.
+   Its field takes focus only when clicked, so the drawing keys still work. */
+
+var POLYGON_SIDES_MIN = 3;
+var POLYGON_SIDES_MAX = 12;
+
+function validSides(n) {
+  return n === Math.floor(n) && n >= POLYGON_SIDES_MIN && n <= POLYGON_SIDES_MAX;
+}
+
+PR.commandStart.polygon = function () {
+  S.polygonSides = recallPanelValue("polygon.sides", S.polygonSides, {valid: validSides});
+  var body =
+    '<div class="pr-cmd-row">' +
+    '<label class="pr-cmd-field" for="polygon-sides"><span>Sides</span>' +
+    '<input class="ws-input" id="polygon-sides" type="text" inputmode="numeric" autocomplete="off" value="' +
+    S.polygonSides + '"></label>' +
+    '<span class="pr-cmd-hint">' + POLYGON_SIDES_MIN + ' to ' + POLYGON_SIDES_MAX + '. Click the center, then a corner.</span>' +
+    '</div>';
+  var panel = PR.openCommandPanel("polygon-panel", "Polygon", body);
+  panel.setAttribute("data-passive", "true");
+  panel.addEventListener("input", function () {
+    var text = $("polygon-sides").value.trim();
+    var n = Number(text);
+    var ok = /^\d+$/.test(text) && n >= POLYGON_SIDES_MIN && n <= POLYGON_SIDES_MAX;
+    $("polygon-sides").setAttribute("aria-invalid", ok ? "false" : "true");
+    if (ok) {
+      S.polygonSides = n;
+      rememberPanelValue("polygon.sides", n);
+      render(true);
+    }
+  });
+  PR.wirePanelKeys(panel, function () { $("polygon-sides").blur(); });
+};
+
+function nearestShapeId(lines, point) {
+  var tol = 10 / S.cam.scale;
+  var best = null;
+  lines.forEach(function (l) {
+    var cp = closestPointOnSegment(point, l);
+    var d = Math.hypot(point.x - cp.x, point.y - cp.y);
+    if (d <= tol && (!best || d < best.d)) best = {d: d, id: l.shapeId};
+  });
+  return best ? best.id : null;
+}
+
+PR.offsetHover = function (point) {
+  var st = PR.offsetState;
+  if (!st) return;
+  if (st.revision !== S.revision) {
+    st.lines = getAllCompiledLines();
+    st.revision = S.revision;
+  }
+  var id = nearestShapeId(st.lines, point);
+  var shape = id ? S.shapes.filter(function (s) { return s.id === id; })[0] : null;
+  var result = shape ? offsetShape(shape, S.offsetDistance, point) : null;
+  st.hover = shape ? {id: id, result: result} : null;
+  $("offset-warning").textContent = result && result.error ? result.error : "";
+  render(true);
+};
+
+PR.tools.offset.onDown = function (point, event) {
+  if (event.button !== 0 || !PR.offsetState) return;
+  PR.offsetHover(point);
+  var hover = PR.offsetState.hover;
+  if (!hover || !hover.result || hover.result.error) return;
+  S.shapes.push(hover.result.shape);
+  S.selectedIds = [hover.result.shape.id];
+  rememberPanelValue("offset.distance", S.offsetDistance, true);
+  commitHistory();
+  PR.offsetState.lines = getAllCompiledLines();
+  PR.offsetState.revision = S.revision;
+  PR.offsetState.hover = null;
+  $("live-message").textContent = "Offset " + formatLength(S.offsetDistance, S.unit) + ".";
+  render();
+};
+
+function drawOffsetOverlay(layer) {
+  if (S.tool !== "offset" || !PR.offsetState || !PR.offsetState.hover) return false;
+  var hover = PR.offsetState.hover;
+  var source = S.shapes.filter(function (s) { return s.id === hover.id; })[0];
+  if (source) shapeToLines(source).forEach(function (l) { screenLine(layer, l.a, l.b, "pr-offset-source"); });
+  if (hover.result && hover.result.shape) {
+    shapeToLines(hover.result.shape).forEach(function (l) { screenLine(layer, l.a, l.b, "pr-array-preview"); });
+  }
+  return true;
+}
+
+/* =========================================================================
+   Rotate (RO) and Scale (RE)
+   =========================================================================
+   Both work about a pivot that starts at the selection's center. A click
+   moves the pivot (snapped). Rotate takes a typed angle, a quick 90/-90/180,
+   or a drag around the pivot (Shift snaps to 15 degrees); Scale takes a
+   typed factor. One apply is one undo step. */
+
+PR.pivot = null;
+
+function pivotStart(kind) {
+  var bounds = selectionBounds(S.selectedIds);
+  if (!bounds) { setTool("select"); return null; }
+  var originals = S.shapes.filter(function (s) { return S.selectedIds.indexOf(s.id) >= 0; });
+  PR.pivot = {kind: kind, center: {x: bounds.cx, y: bounds.cy}, ids: S.selectedIds.slice(),
+              originals: originals, preview: null};
+  return PR.pivot;
+}
+
+PR.applyPivot = function (value) {
+  var p = PR.pivot;
+  if (!p) return;
+  var chosen = {};
+  p.ids.forEach(function (id) { chosen[id] = true; });
+  S.shapes = S.shapes.map(function (s) {
+    if (!chosen[s.id]) return s;
+    return p.kind === "rotate" ? rotateShape(s, p.center, value) : scaleShape(s, p.center, value);
+  });
+  PR.pivot = null;
+  commitHistory();
+  setTool("select");
+  $("live-message").textContent = p.kind === "rotate"
+    ? "Rotated " + Number(value.toFixed(4)) + "°."
+    : "Scaled by " + Number(value.toFixed(6)) + ".";
+};
+
+PR.commandStart.rotate = function () {
+  if (!pivotStart("rotate")) return;
+  var lastAngle = recallPanelValue("rotate.angle", 90);
+  var body =
+    '<div class="pr-cmd-row">' +
+    '<label class="pr-cmd-field" for="rotate-angle"><span>Angle</span>' +
+    '<input class="ws-input" id="rotate-angle" type="text" inputmode="decimal" autocomplete="off" value="' + lastAngle + '"></label>' +
+    '<div class="pr-cmd-quick">' +
+    '<button class="ws-btn" type="button" id="rotate-90">90°</button>' +
+    '<button class="ws-btn" type="button" id="rotate-neg90">−90°</button>' +
+    '<button class="ws-btn" type="button" id="rotate-180">180°</button>' +
+    '</div></div>' +
+    '<div class="pr-cmd-hint">Counterclockwise is positive. Click to move the pivot; drag to rotate (Shift: 15° steps).</div>' +
+    '<div class="ws-action-row pr-cmd-actions">' +
+    '<button class="ws-btn" type="button" id="rotate-cancel">Cancel</button>' +
+    '<button class="ws-btn ws-btn--primary" type="button" id="rotate-apply">Apply</button></div>';
+  var panel = PR.openCommandPanel("rotate-panel", "Rotate", body);
+  PR.setPrompt("rotate", "Type an angle, or drag about the pivot.");
+  var applyTyped = function () {
+    var angle = parseAngle($("rotate-angle").value);
+    if (angle === null) { $("rotate-angle").setAttribute("aria-invalid", "true"); return; }
+    // Only a typed angle is kept; the quick buttons and a drag are one-offs.
+    rememberPanelValue("rotate.angle", angle);
+    PR.applyPivot(angle);
+  };
+  $("rotate-90").addEventListener("click", function () { PR.applyPivot(90); });
+  $("rotate-neg90").addEventListener("click", function () { PR.applyPivot(-90); });
+  $("rotate-180").addEventListener("click", function () { PR.applyPivot(180); });
+  $("rotate-apply").addEventListener("click", applyTyped);
+  $("rotate-cancel").addEventListener("click", function () { setTool("select"); });
+  panel.addEventListener("input", function () {
+    $("rotate-angle").removeAttribute("aria-invalid");
+    var angle = parseAngle($("rotate-angle").value);
+    if (PR.pivot) { PR.pivot.preview = angle; render(true); }
+  });
+  PR.wirePanelKeys(panel, applyTyped);
+  PR.pivot.preview = lastAngle;
+  $("rotate-angle").focus();
+  $("rotate-angle").select();
+  render(true);
+};
+
+PR.commandStart.scale = function () {
+  if (!pivotStart("scale")) return;
+  var lastFactor = recallPanelValue("scale.factor", 2, {valid: function (f) { return f > 0; }});
+  var body =
+    '<div class="pr-cmd-row">' +
+    '<label class="pr-cmd-field" for="scale-factor"><span>Factor</span>' +
+    '<input class="ws-input" id="scale-factor" type="text" inputmode="decimal" autocomplete="off" value="' + lastFactor + '"></label>' +
+    '<span class="pr-cmd-hint">Click to move the pivot.</span></div>' +
+    '<div class="ws-action-row pr-cmd-actions">' +
+    '<button class="ws-btn" type="button" id="scale-cancel">Cancel</button>' +
+    '<button class="ws-btn ws-btn--primary" type="button" id="scale-apply">Apply</button></div>';
+  var panel = PR.openCommandPanel("scale-panel", "Scale", body);
+  PR.setPrompt("scale", "Type a factor; click to move the pivot.");
+  var applyTyped = function () {
+    var factor = parseFactor($("scale-factor").value);
+    if (factor === null) { $("scale-factor").setAttribute("aria-invalid", "true"); return; }
+    rememberPanelValue("scale.factor", factor);
+    PR.applyPivot(factor);
+  };
+  $("scale-apply").addEventListener("click", applyTyped);
+  $("scale-cancel").addEventListener("click", function () { setTool("select"); });
+  panel.addEventListener("input", function () {
+    $("scale-factor").removeAttribute("aria-invalid");
+    if (PR.pivot) { PR.pivot.preview = parseFactor($("scale-factor").value); render(true); }
+  });
+  PR.wirePanelKeys(panel, applyTyped);
+  PR.pivot.preview = lastFactor;
+  $("scale-factor").focus();
+  $("scale-factor").select();
+  render(true);
+};
+
+PR.commandStop.rotate = function () { PR.pivot = null; };
+PR.commandStop.scale = function () { PR.pivot = null; };
+
+function pivotDown(point, event) {
+  if (event.button !== 0 || !PR.pivot) return;
+  S.pointer = {type: "pivot-drag", start: point, moved: false};
+  event.preventDefault();
+}
+PR.tools.rotate.onDown = pivotDown;
+PR.tools.scale.onDown = pivotDown;
+
+PR.dragPivot = function (point, event) {
+  var p = PR.pivot;
+  if (!p) return;
+  var start = S.pointer.start;
+  if (!S.pointer.moved && Math.hypot(point.x - start.x, point.y - start.y) * S.cam.scale < 4) return;
+  S.pointer.moved = true;
+  if (p.kind !== "rotate") return;
+  var a0 = Math.atan2(start.y - p.center.y, start.x - p.center.x);
+  var a1 = Math.atan2(point.y - p.center.y, point.x - p.center.x);
+  var deg = (a1 - a0) * 180 / Math.PI;
+  if (event && event.shiftKey) deg = Math.round(deg / 15) * 15;
+  p.preview = deg;
+  if ($("rotate-angle")) $("rotate-angle").value = String(Number(deg.toFixed(4)));
+  updateHud(0, 0, "Rotate " + deg.toFixed(1) + "°");
+  render(true);
+};
+
+PR.endPivotDrag = function () {
+  var p = PR.pivot;
+  var pointer = S.pointer;
+  S.pointer = null;
+  if (!p || !pointer) return;
+  if (!pointer.moved) {
+    p.center = snapPoint(pointer.start, null, false);
+    $("live-message").textContent = "Pivot moved.";
+    render(true);
+    return;
+  }
+  if (p.kind === "rotate" && p.preview !== null) PR.applyPivot(p.preview);
+};
+
+function drawPivotOverlay(layer) {
+  var p = PR.pivot;
+  if (!p || (S.tool !== "rotate" && S.tool !== "scale")) return false;
+  if (p.preview !== null && p.preview !== undefined) {
+    p.originals.forEach(function (shape) {
+      var moved = p.kind === "rotate" ? rotateShape(shape, p.center, p.preview) : scaleShape(shape, p.center, p.preview);
+      shapeToLines(moved).forEach(function (l) { screenLine(layer, l.a, l.b, "pr-array-preview"); });
+    });
+  }
+  var c = worldToScreen(p.center);
+  svg("circle", {cx: c.x, cy: c.y, r: 5, "class": "pr-pivot"}, layer);
+  svg("line", {x1: c.x - 9, y1: c.y, x2: c.x + 9, y2: c.y, "class": "pr-pivot"}, layer);
+  svg("line", {x1: c.x, y1: c.y - 9, x2: c.x, y2: c.y + 9, "class": "pr-pivot"}, layer);
+  return true;
+}
+
+/* =========================================================================
+   Mirror — Pick axis (MM) & Draw axis (DM)
+   ========================================================================= */
+
+S.mirrorCopy = true;
+PR.mirrorState = null;
+
+function findMirrorAxisCandidate(point) {
+  var tol = 12 / S.cam.scale;
+  var best = null;
+  var STRAIGHT_TYPES = {line: true, rect: true, polyline: true, polygon: true};
+  var trySeg = function (a, b, source) {
+    if (Math.hypot(b.x - a.x, b.y - a.y) <= 1.0e-9) return;
+    var cp = closestPointOnSegment(point, {a: a, b: b});
+    var d = Math.hypot(point.x - cp.x, point.y - cp.y);
+    if (d <= tol && (!best || d < best.d)) best = {a: copy(a), b: copy(b), source: source, d: d};
+  };
+  S.shapes.forEach(function (sh) {
+    if (!STRAIGHT_TYPES[sh.type]) return;
+    shapeToLines(sh).forEach(function (seg) { trySeg(seg.a, seg.b, "shape"); });
+  });
+  if (best) return {a: best.a, b: best.b, source: best.source};
+
+  var w = S.cell.width, h = S.cell.height;
+  var cellAxes = [
+    [{x: 0, y: 0}, {x: w, y: 0}],
+    [{x: w, y: 0}, {x: w, y: h}],
+    [{x: w, y: h}, {x: 0, y: h}],
+    [{x: 0, y: h}, {x: 0, y: 0}],
+    [{x: w / 2, y: 0}, {x: w / 2, y: h}],
+    [{x: 0, y: h / 2}, {x: w, y: h / 2}]
+  ];
+  cellAxes.forEach(function (pair) { trySeg(pair[0], pair[1], "cell"); });
+  return best ? {a: best.a, b: best.b, source: best.source} : null;
+}
+
+function startMirrorCommand(mode) {
+  var originals = S.shapes.filter(function (s) { return S.selectedIds.indexOf(s.id) >= 0; });
+  if (!originals.length) { setTool("select"); return; }
+  PR.mirrorState = {
+    mode: mode,
+    ids: S.selectedIds.slice(),
+    originals: originals.map(copy),
+    start: null,
+    axis: null
+  };
+  var title = mode === "pick" ? "Mirror \u2014 Pick axis" : "Mirror \u2014 Draw axis";
+  var hint = mode === "pick"
+    ? "Click a line, straight edge, or cell axis."
+    : "Click two points to draw the mirror axis (Shift: Ortho).";
+  var copyToggle =
+    '<label class="ws-check"><input type="checkbox" id="mirror-copy"' + (S.mirrorCopy ? ' checked' : '') + '>' +
+    '<span class="ws-check__box" aria-hidden="true"></span><span>Copy</span></label>';
+  var body =
+    '<div class="pr-cmd-hint pr-cmd-hint--wide">' + hint + '</div>' +
+    '<div class="ws-action-row pr-cmd-actions">' +
+    '<button class="ws-btn" type="button" id="mirror-cancel">Cancel</button></div>';
+  PR.openCommandPanel("mirror-panel", title, body, copyToggle);
+  $("mirror-copy").addEventListener("change", function () {
+    S.mirrorCopy = this.checked;
+    render(true);
+  });
+  $("mirror-cancel").addEventListener("click", function () { setTool("select"); });
+  PR.setPrompt("mirror-" + mode, mode === "pick"
+    ? "Click a line, straight edge, or cell axis to mirror across."
+    : "Click the first point of the mirror axis.");
+  render(true);
+}
+
+PR.commandStart["mirror-pick"] = function () { startMirrorCommand("pick"); };
+PR.commandStart["mirror-draw"] = function () { startMirrorCommand("draw"); };
+
+PR.commandStop["mirror-pick"] = PR.commandStop["mirror-draw"] = function () {
+  PR.mirrorState = null;
+  S.cursorSnap = null;
+  S.activeSnap = null;
+  hideHud();
+};
+
+PR.commitMirrorAxis = function (a, b) {
+  var st = PR.mirrorState;
+  if (!st || Math.hypot(b.x - a.x, b.y - a.y) <= 1.0e-6) return false;
+  var makeCopy = !!S.mirrorCopy;
+  var chosen = {};
+  st.ids.forEach(function (id) { chosen[id] = true; });
+  if (makeCopy) {
+    var created = [];
+    S.shapes.forEach(function (s) {
+      if (!chosen[s.id]) return;
+      var mirrored = mirrorShapeAcrossLine(s, a, b);
+      mirrored.id = nextId();
+      created.push(mirrored);
+    });
+    S.shapes = S.shapes.concat(created);
+    S.selectedIds = created.map(function (s) { return s.id; });
+  } else {
+    S.shapes = S.shapes.map(function (s) {
+      return chosen[s.id] ? mirrorShapeAcrossLine(s, a, b) : s;
+    });
+    S.selectedIds = st.ids.slice();
+  }
+  PR.mirrorState = null;
+  commitHistory();
+  setTool("select");
+  $("live-message").textContent = makeCopy ? "Mirrored copy across axis." : "Mirrored across axis.";
+  return true;
+};
+
+PR.mirrorHover = function (point, event) {
+  var st = PR.mirrorState;
+  if (!st) return;
+  if (st.mode === "pick") {
+    S.cursorSnap = null;
+    S.activeSnap = null;
+    st.axis = findMirrorAxisCandidate(point);
+    if (st.axis) {
+      var pickAng = Math.atan2(st.axis.b.y - st.axis.a.y, st.axis.b.x - st.axis.a.x) * 180 / Math.PI;
+      updateHud(event ? event.clientX : 0, event ? event.clientY : 0, "Axis \u2220 " + pickAng.toFixed(1) + "\u00b0");
+    } else {
+      hideHud();
+    }
+    render(true);
+    return;
+  }
+  if (!st.start) {
+    var p0 = snapPoint(point, null, event && event.shiftKey);
+    S.cursorPosition = p0;
+    S.cursorSnap = {x: p0.x, y: p0.y, kind: S.lastSnapKind};
+    st.axis = null;
+    hideHud();
+  } else {
+    var p1 = snapPoint(point, st.start, event && event.shiftKey);
+    S.cursorPosition = p1;
+    S.cursorSnap = {x: p1.x, y: p1.y, kind: S.lastSnapKind};
+    if (Math.hypot(p1.x - st.start.x, p1.y - st.start.y) > 1.0e-6) {
+      st.axis = {a: st.start, b: p1};
+      var drawAng = Math.atan2(p1.y - st.start.y, p1.x - st.start.x) * 180 / Math.PI;
+      updateHud(event ? event.clientX : 0, event ? event.clientY : 0, "Axis \u2220 " + drawAng.toFixed(1) + "\u00b0");
+    } else {
+      st.axis = null;
+      hideHud();
+    }
+  }
+  render(true);
+};
+
+PR.tools["mirror-pick"].onDown = function (point, event) {
+  if (event.button !== 0 || !PR.mirrorState) return;
+  PR.mirrorHover(point, event);
+  if (PR.mirrorState.axis) {
+    PR.commitMirrorAxis(PR.mirrorState.axis.a, PR.mirrorState.axis.b);
+  } else {
+    $("live-message").textContent = "Click a line, straight edge, or cell axis.";
+  }
+};
+
+PR.tools["mirror-draw"].onDown = function (point, event) {
+  if (event.button !== 0 || !PR.mirrorState) return;
+  if (!PR.mirrorState.start) {
+    PR.mirrorState.start = snapPoint(point, null, event.shiftKey);
+    PR.setPrompt("mirror-draw", "Click the second point of the mirror axis.");
+    render(true);
+    return;
+  }
+  var end = snapPoint(point, PR.mirrorState.start, event.shiftKey);
+  if (Math.hypot(end.x - PR.mirrorState.start.x, end.y - PR.mirrorState.start.y) <= 1.0e-6) {
+    $("live-message").textContent = "Click a second point away from the first.";
+    return;
+  }
+  PR.commitMirrorAxis(PR.mirrorState.start, end);
+};
+
+function drawMirrorOverlay(layer) {
+  var st = PR.mirrorState;
+  if (!st || (S.tool !== "mirror-pick" && S.tool !== "mirror-draw")) return false;
+  if (st.axis) {
+    var a = st.axis.a, b = st.axis.b;
+    var dx = b.x - a.x, dy = b.y - a.y;
+    var len = Math.hypot(dx, dy);
+    if (len > 1.0e-9) {
+      var ux = dx / len, uy = dy / len;
+      var span = Math.max(S.cell.width, S.cell.height, len) * 2 + 10;
+      var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      screenLine(layer, {x: mx - ux * span, y: my - uy * span},
+        {x: mx + ux * span, y: my + uy * span}, "pr-mirror-axis");
+      screenLine(layer, a, b, "pr-mirror-axis-seg");
+    }
+    st.originals.forEach(function (shape) {
+      var mirrored = mirrorShapeAcrossLine(shape, a, b);
+      shapeToLines(mirrored).forEach(function (l) { screenLine(layer, l.a, l.b, "pr-array-preview"); });
+    });
+  }
+  if (st.start) {
+    var sp = worldToScreen(st.start);
+    svg("circle", {cx: sp.x, cy: sp.y, r: 3.5, "class": "pr-move-base"}, layer);
+  }
+  return true;
+}
+
+/* =========================================================================
+   Enclosed-region pick-point Fill (fill-pick)
+   ========================================================================= */
+
+PR.fillPickState = null;
+PR.pendingFillPick = null;
+
+function buildFillArrangement(addedIds) {
+  var segs = [];
+  S.shapes.forEach(function (sh) {
+    if (addedIds && addedIds[sh.id]) return;
+    shapeToLines(sh).forEach(function (l) { segs.push(l); });
+  });
+  var W = S.cell.width, H = S.cell.height;
+  segs.push({a: {x: 0, y: 0}, b: {x: W, y: 0}});
+  segs.push({a: {x: W, y: 0}, b: {x: W, y: H}});
+  segs.push({a: {x: W, y: H}, b: {x: 0, y: H}});
+  segs.push({a: {x: 0, y: H}, b: {x: 0, y: 0}});
+  return buildPlanarArrangement(segs);
+}
+
+PR.startFillPick = function (gen, params) {
+  PR.pendingFillPick = {gen: gen, params: copy(params || {})};
+  setTool("fill-pick");
+};
+
+PR.commandStart["fill-pick"] = function () {
+  var pending = PR.pendingFillPick;
+  PR.pendingFillPick = null;
+  if (!pending) { setTool("select"); return; }
+  var titles = {hatch: "hatch", "crosshatch-detail": "crosshatch", stipple: "stipple"};
+  var label = titles[pending.gen] || "fill";
+  PR.fillPickState = {
+    gen: pending.gen,
+    params: pending.params,
+    addedIds: {},
+    arrangement: null,
+    arrangementKey: "",
+    hoverRegion: null
+  };
+  var body =
+    '<div class="pr-cmd-hint pr-cmd-hint--wide">Click inside any enclosed boundary or cell pocket to apply ' +
+    label + '. Click more regions to keep filling.</div>' +
+    '<div class="ws-action-row pr-cmd-actions">' +
+    '<button class="ws-btn ws-btn--primary" type="button" id="fill-pick-done">Done</button></div>';
+  PR.openCommandPanel("fill-pick-panel", "Fill \u2014 Pick region", body);
+  $("fill-pick-done").addEventListener("click", function () { setTool("select"); });
+  PR.setPrompt("fill-pick", "Click inside any enclosed region to fill it. Done or Esc ends.");
+  PR.refreshFillPickArrangement();
+};
+
+PR.commandStop["fill-pick"] = function () {
+  PR.fillPickState = null;
+  S.cursorSnap = null;
+  S.activeSnap = null;
+};
+
+PR.refreshFillPickArrangement = function () {
+  var st = PR.fillPickState;
+  if (!st) return null;
+  var key = (S.revision || 0) + "|" + S.cell.width + "x" + S.cell.height + "|" + Object.keys(st.addedIds).length;
+  if (st.arrangementKey !== key || !st.arrangement) {
+    st.arrangement = buildFillArrangement(st.addedIds);
+    st.arrangementKey = key;
+  }
+  return st.arrangement;
+};
+
+PR.fillPickHover = function (point) {
+  var st = PR.fillPickState;
+  if (!st) return;
+  S.cursorSnap = null;
+  S.activeSnap = null;
+  var arr = PR.refreshFillPickArrangement();
+  var next = arr ? findEnclosingRegion(point, arr) : null;
+  var changed = (!!st.hoverRegion !== !!next) ||
+    (st.hoverRegion && next && (Math.abs(st.hoverRegion.area - next.area) > 1.0e-7 ||
+      st.hoverRegion.bounds.minX !== next.bounds.minX || st.hoverRegion.bounds.minY !== next.bounds.minY));
+  st.hoverRegion = next;
+  if (changed) render(true);
+};
+
+PR.tools["fill-pick"].onDown = function (point, event) {
+  var st = PR.fillPickState;
+  if (event.button !== 0 || !st) return;
+  var arr = PR.refreshFillPickArrangement();
+  var region = arr ? findEnclosingRegion(point, arr) : null;
+  if (!region) {
+    $("live-message").textContent = "No enclosed boundary at that point. Close any gaps or click inside an enclosed region.";
+    return;
+  }
+  var prevLen = S.shapes.length;
+  var p = copy(st.params || {});
+  p.regions = [region];
+  if (st.gen === "hatch") {
+    p.scope = "selection";
+    applyHatchDetail(p);
+  } else if (st.gen === "crosshatch-detail") {
+    p.scope = "selection";
+    applyCrosshatchDetail(p);
+  } else if (st.gen === "stipple") {
+    p.fillTarget = "selection";
+    p.wrapSeams = false;
+    p.replace = false;
+    applyStippleGenerator(p);
+  }
+  for (var i = prevLen; i < S.shapes.length; i++) {
+    st.addedIds[S.shapes[i].id] = true;
+  }
+  render(true);
+};
+
+function drawFillPickOverlay(layer) {
+  var st = PR.fillPickState;
+  if (!st || S.tool !== "fill-pick" || !st.hoverRegion) return false;
+  var reg = st.hoverRegion;
+  var loopPath = function (pts) {
+    if (!pts || !pts.length) return "";
+    return pts.map(function (pt, idx) {
+      var s = worldToScreen(pt);
+      return (idx === 0 ? "M" : "L") + s.x.toFixed(2) + " " + s.y.toFixed(2);
+    }).join(" ") + " Z";
+  };
+  var d = loopPath(reg.outer);
+  (reg.holes || []).forEach(function (hole) { d += " " + loopPath(hole); });
+  svg("path", {d: d, "fill-rule": "evenodd", "class": "pr-fill-region-preview"}, layer);
+  return true;
+}
+
+/* =========================================================================
+   One-click Wrap Across Cell Edges
+   ========================================================================= */
+
+function shapeWrapSignature(sh) {
+  var r = function (v) { return Math.round(v * 10000); };
+  var pts = [];
+  if (sh.type === "line" || sh.type === "rect") {
+    pts = [sh.a, sh.b];
+  } else if (sh.type === "circle") {
+    pts = [sh.center, {x: sh.radius, y: 0}];
+  } else if (sh.type === "polygon") {
+    pts = [sh.center, sh.radiusPt, {x: sh.sides || 6, y: 0}];
+  } else if (sh.type === "polyline" || sh.type === "spline") {
+    pts = sh.points || [];
+  } else if (sh.type === "arc") {
+    pts = [sh.p1, sh.p2, sh.p3];
+  }
+  var body = pts.map(function (p) { return r(p.x) + "," + r(p.y); }).join(";");
+  if (sh.type === "line") {
+    var rev = [sh.b, sh.a].map(function (p) { return r(p.x) + "," + r(p.y); }).join(";");
+    if (rev < body) body = rev;
+  }
+  return sh.type + "|" + (sh.closed ? "1" : "0") + "|" + body;
+}
+
+PR.computeWrappedCopies = function (shapes) {
+  var list = shapes || S.shapes;
+  var W = S.cell.width, H = S.cell.height;
+  var rows = typeof staggerRows === "function" ? staggerRows() : 1;
+  var eps = 1.0e-5;
+  var existing = {};
+  S.shapes.forEach(function (sh) { existing[shapeWrapSignature(sh)] = true; });
+  var copies = [];
+
+  list.forEach(function (sh) {
+    var b = getShapeBounds(sh);
+    var overhangs = b.minX < -eps || b.maxX > W + eps || b.minY < -eps || b.maxY > H + eps;
+    if (!overhangs) return;
+    var hasCellContent = shapeToLines(sh).some(function (l) { return !!clipLineToCell(l); });
+    if (!hasCellContent) return;
+
+    var xRange = rows > 1 ? [-2, -1, 0, 1, 2] : [-1, 0, 1];
+    [-1, 0, 1].forEach(function (iy) {
+      var dy = iy * H;
+      var staggerShift = (rows > 1 && iy !== 0) ? (iy * W / rows) : 0;
+      (iy === 0 ? [-1, 0, 1] : xRange).forEach(function (ix) {
+        var dx = ix * W + staggerShift;
+        if (Math.abs(dx) < eps && Math.abs(dy) < eps) return;
+        var cand = translateShape(sh, dx, dy);
+        var hitsCell = shapeToLines(cand).some(function (l) { return !!clipLineToCell(l); });
+        if (!hitsCell) return;
+        var sig = shapeWrapSignature(cand);
+        if (existing[sig]) return;
+        existing[sig] = true;
+        cand.id = nextId();
+        copies.push(cand);
+      });
+    });
+  });
+  return copies;
+};
+
+PR.hasWrappableOverhang = function () {
+  return PR.computeWrappedCopies(S.shapes).length > 0;
+};
+
+PR.wrapAcrossCellEdges = function (selectedOnly) {
+  var source = S.shapes;
+  if (S.selectedIds.length) {
+    var sel = S.shapes.filter(function (s) { return S.selectedIds.indexOf(s.id) >= 0; });
+    if (selectedOnly || PR.computeWrappedCopies(sel).length > 0) source = sel;
+  }
+  var copies = PR.computeWrappedCopies(source);
+  if (!copies.length) {
+    $("live-message").textContent = "No overhanging shapes need wrapping across the cell edges.";
+    return 0;
+  }
+  var addedLines = 0;
+  copies.forEach(function (c) { addedLines += shapeToLines(c).length; });
+  if (getAllCompiledLines().length + addedLines > LINE_CEILING) {
+    $("live-message").textContent = "Wrapping would exceed Revit's " + LINE_CEILING + "-line limit.";
+    return 0;
+  }
+  S.shapes = S.shapes.concat(copies);
+  S.selectedIds = copies.map(function (c) { return c.id; });
+  commitHistory();
+  render();
+  $("live-message").textContent = "Wrapped " + copies.length + " cop" + (copies.length === 1 ? "y" : "ies") +
+    " across the cell edges.";
+  return copies.length;
+};
+
+/* =========================================================================
+   Align and Distribute
+   ========================================================================= */
+
+var ALIGN_LABELS = {
+  left: "left",
+  "center-x": "horizontal center",
+  right: "right",
+  top: "top",
+  "center-y": "vertical middle",
+  bottom: "bottom",
+  "dist-center-x": "centers horizontally",
+  "dist-center-y": "centers vertically",
+  "dist-gap-x": "with equal horizontal gaps",
+  "dist-gap-y": "with equal vertical gaps"
+};
+
+PR.alignSelected = function (action, opts) {
+  if (!ALIGN_LABELS[action]) return false;
+  // Finish or abort an active command panel before mutating shapes, keeping the selection.
+  if (PR.commandPanel || (S.tool && PR.COMMAND_VERBS && PR.COMMAND_VERBS[S.tool])) setTool("select");
+  var toCell = opts && opts.toCell !== undefined ? !!opts.toCell : !!S.alignToCell;
+  var wanted = {};
+  (S.selectedIds || []).forEach(function (id) { wanted[id] = true; });
+  var items = [];
+  S.shapes.forEach(function (shape, index) {
+    if (!wanted[shape.id]) return;
+    var b = getShapeBounds(shape);
+    items.push({
+      shape: shape,
+      index: index,
+      bounds: b,
+      w: b.maxX - b.minX,
+      h: b.maxY - b.minY,
+      cx: (b.minX + b.maxX) / 2,
+      cy: (b.minY + b.maxY) / 2
+    });
+  });
+
+  var isDist = action.indexOf("dist-") === 0;
+  if (!items.length) {
+    $("live-message").textContent = "Select shapes first.";
+    return false;
+  }
+  if (isDist && items.length < 3) {
+    $("live-message").textContent = "Select three or more shapes to distribute.";
+    return false;
+  }
+  if (!isDist && !toCell && items.length < 2) {
+    $("live-message").textContent = "Select two or more shapes, or turn on Relative to repeat cell.";
+    return false;
+  }
+
+  var deltas = {};
+  if (!isDist) {
+    var ref;
+    if (toCell) {
+      ref = {
+        minX: 0, maxX: S.cell.width,
+        minY: 0, maxY: S.cell.height,
+        cx: S.cell.width / 2, cy: S.cell.height / 2
+      };
+    } else {
+      ref = selectionBounds(items.map(function (it) { return it.shape.id; }));
+    }
+    items.forEach(function (it) {
+      var dx = 0, dy = 0;
+      if (action === "left") dx = ref.minX - it.bounds.minX;
+      else if (action === "center-x") dx = ref.cx - it.cx;
+      else if (action === "right") dx = ref.maxX - it.bounds.maxX;
+      else if (action === "top") dy = ref.maxY - it.bounds.maxY;
+      else if (action === "center-y") dy = ref.cy - it.cy;
+      else if (action === "bottom") dy = ref.minY - it.bounds.minY;
+      deltas[it.shape.id] = {dx: dx, dy: dy};
+    });
+  } else {
+    var horiz = action === "dist-center-x" || action === "dist-gap-x";
+    var byGap = action === "dist-gap-x" || action === "dist-gap-y";
+    var loKey = horiz ? "minX" : "minY";
+    var hiKey = horiz ? "maxX" : "maxY";
+    var centerKey = horiz ? "cx" : "cy";
+    var sizeKey = horiz ? "w" : "h";
+    var cellSpan = horiz ? S.cell.width : S.cell.height;
+    var sorted = items.slice().sort(function (a, b) {
+      var primary = byGap ? (a.bounds[loKey] - b.bounds[loKey]) : (a[centerKey] - b[centerKey]);
+      if (Math.abs(primary) > 1.0e-9) return primary;
+      var secondary = byGap ? (a.bounds[hiKey] - b.bounds[hiKey]) : (a.bounds[loKey] - b.bounds[loKey]);
+      if (Math.abs(secondary) > 1.0e-9) return secondary;
+      return a.index - b.index;
+    });
+    var n = sorted.length;
+    if (!byGap) {
+      var startC = toCell ? (sorted[0][sizeKey] / 2) : sorted[0][centerKey];
+      var endC = toCell ? (cellSpan - sorted[n - 1][sizeKey] / 2) : sorted[n - 1][centerKey];
+      var step = (endC - startC) / (n - 1);
+      sorted.forEach(function (it, i) {
+        var targetC = startC + step * i;
+        var shift = targetC - it[centerKey];
+        deltas[it.shape.id] = horiz ? {dx: shift, dy: 0} : {dx: 0, dy: shift};
+      });
+    } else {
+      var spanStart = toCell ? 0 : Infinity;
+      var spanEnd = toCell ? cellSpan : -Infinity;
+      var totalSize = 0;
+      sorted.forEach(function (it) {
+        totalSize += it[sizeKey];
+        if (!toCell) {
+          spanStart = Math.min(spanStart, it.bounds[loKey]);
+          spanEnd = Math.max(spanEnd, it.bounds[hiKey]);
+        }
+      });
+      var gap = (spanEnd - spanStart - totalSize) / (n - 1);
+      var cursor = spanStart;
+      sorted.forEach(function (it) {
+        var shift = cursor - it.bounds[loKey];
+        deltas[it.shape.id] = horiz ? {dx: shift, dy: 0} : {dx: 0, dy: shift};
+        cursor += it[sizeKey] + gap;
+      });
+    }
+  }
+
+  var moved = false;
+  var eps = 1.0e-9;
+  var nextShapes = S.shapes.map(function (shape) {
+    var d = deltas[shape.id];
+    if (!d || (Math.abs(d.dx) <= eps && Math.abs(d.dy) <= eps)) return shape;
+    moved = true;
+    return translateShape(shape, d.dx, d.dy);
+  });
+
+  if (!moved) {
+    $("live-message").textContent = isDist ? "Already evenly distributed." : "Already aligned.";
+    return false;
+  }
+
+  S.shapes = nextShapes;
+  commitHistory();
+  render();
+  var noun = items.length === 1 ? "1 shape" : items.length + " shapes";
+  var targetPhrase = toCell ? " to the repeat cell" : "";
+  if (isDist) {
+    $("live-message").textContent = "Distributed " + noun + " " + ALIGN_LABELS[action] +
+      (toCell ? " across the repeat cell." : ".");
+  } else {
+    $("live-message").textContent = "Aligned " + noun + " " + ALIGN_LABELS[action] + targetPhrase + ".";
+  }
+  return true;
+};
+
+PR.drawCommandOverlay = function (layer) {
+  return PR.drawArrayOverlay(layer) || drawOffsetOverlay(layer) || drawPivotOverlay(layer) ||
+         drawMirrorOverlay(layer) || drawFillPickOverlay(layer);
+};

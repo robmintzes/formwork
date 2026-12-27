@@ -1,0 +1,751 @@
+"use strict";
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - geometry.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+/* =========================================================================
+   Catmull-Rom Spline Interpolator
+   ========================================================================= */
+
+function catmullRomToLines(points, closed, shapeId) {
+  if (!points || points.length < 2) return [];
+  if (points.length === 2) {
+    return [{id: shapeId + "-0", shapeId: shapeId, a: copy(points[0]), b: copy(points[1])}];
+  }
+  var pts = points.slice();
+  if (closed) {
+    pts.push(points[0]);
+  }
+  var lines = [];
+  var n = pts.length;
+  var segPerSpan = 16;
+  var prevPt = copy(pts[0]);
+  var segIdx = 0;
+
+  for (var i = 0; i < n - 1; i++) {
+    var p0 = i > 0 ? pts[i - 1] : (closed ? pts[n - 2] : pts[0]);
+    var p1 = pts[i];
+    var p2 = pts[i + 1];
+    var p3 = (i + 2 < n) ? pts[i + 2] : (closed ? pts[1] : p2);
+
+    for (var step = 1; step <= segPerSpan; step++) {
+      var t = step / segPerSpan;
+      var t2 = t * t;
+      var t3 = t2 * t;
+
+      var f1 = -0.5 * t3 + t2 - 0.5 * t;
+      var f2 = 1.5 * t3 - 2.5 * t2 + 1.0;
+      var f3 = -1.5 * t3 + 2.0 * t2 + 0.5 * t;
+      var f4 = 0.5 * t3 - 0.5 * t2;
+
+      var curPt = {
+        x: f1 * p0.x + f2 * p1.x + f3 * p2.x + f4 * p3.x,
+        y: f1 * p0.y + f2 * p1.y + f3 * p2.y + f4 * p3.y
+      };
+
+      lines.push({
+        id: shapeId + "-" + (segIdx++),
+        shapeId: shapeId,
+        a: prevPt,
+        b: curPt
+      });
+      prevPt = curPt;
+    }
+  }
+  return lines;
+}
+
+/* =========================================================================
+   Shape Abstraction & JIT Line Tessellation
+   ========================================================================= */
+
+function shapeToLines(shape) {
+  var lines = [];
+  if (shape.type === "line") {
+    lines.push({id: shape.id, shapeId: shape.id, a: shape.a, b: shape.b});
+  } else if (shape.type === "rect") {
+    var x0 = Math.min(shape.a.x, shape.b.x);
+    var x1 = Math.max(shape.a.x, shape.b.x);
+    var y0 = Math.min(shape.a.y, shape.b.y);
+    var y1 = Math.max(shape.a.y, shape.b.y);
+    lines.push({id: shape.id + "-0", shapeId: shape.id, a: {x: x0, y: y0}, b: {x: x1, y: y0}});
+    lines.push({id: shape.id + "-1", shapeId: shape.id, a: {x: x1, y: y0}, b: {x: x1, y: y1}});
+    lines.push({id: shape.id + "-2", shapeId: shape.id, a: {x: x1, y: y1}, b: {x: x0, y: y1}});
+    lines.push({id: shape.id + "-3", shapeId: shape.id, a: {x: x0, y: y1}, b: {x: x0, y: y0}});
+  } else if (shape.type === "circle") {
+    var segs = 32;
+    var prev = {x: shape.center.x + shape.radius, y: shape.center.y};
+    for (var i = 1; i <= segs; i++) {
+      var angle = (i / segs) * 2 * Math.PI;
+      var curr = {x: shape.center.x + shape.radius * Math.cos(angle), y: shape.center.y + shape.radius * Math.sin(angle)};
+      lines.push({id: shape.id + "-" + i, shapeId: shape.id, a: prev, b: curr});
+      prev = curr;
+    }
+  } else if (shape.type === "polyline") {
+    var pts = shape.points || [];
+    for (var j = 0; j < pts.length - 1; j++) {
+      lines.push({id: shape.id + "-" + j, shapeId: shape.id, a: pts[j], b: pts[j + 1]});
+    }
+    if (shape.closed && pts.length > 2) {
+      lines.push({id: shape.id + "-c", shapeId: shape.id, a: pts[pts.length - 1], b: pts[0]});
+    }
+  } else if (shape.type === "spline") {
+    return catmullRomToLines(shape.points || [], shape.closed, shape.id);
+  } else if (shape.type === "polygon") {
+    var sides = Math.max(3, shape.sides || 6);
+    var r = Math.hypot(shape.radiusPt.x - shape.center.x, shape.radiusPt.y - shape.center.y);
+    var startAngle = Math.atan2(shape.radiusPt.y - shape.center.y, shape.radiusPt.x - shape.center.x);
+    var pPrev = copy(shape.radiusPt);
+    for (var k = 1; k <= sides; k++) {
+      var ang = startAngle + (k / sides) * 2 * Math.PI;
+      var pCurr = {x: shape.center.x + r * Math.cos(ang), y: shape.center.y + r * Math.sin(ang)};
+      lines.push({id: shape.id + "-" + k, shapeId: shape.id, a: pPrev, b: pCurr});
+      pPrev = pCurr;
+    }
+  } else if (shape.type === "arc") {
+    var p1 = shape.p1, p2 = shape.p2, p3 = shape.p3;
+    var d = 2 * (p1.x * (p2.y - p3.y) + p2.x * (p3.y - p1.y) + p3.x * (p1.y - p2.y));
+    if (Math.abs(d) < 1.0e-9) {
+      lines.push({id: shape.id + "-0", shapeId: shape.id, a: copy(p1), b: copy(p2)});
+    } else {
+      var ux = ((p1.x * p1.x + p1.y * p1.y) * (p2.y - p3.y) + (p2.x * p2.x + p2.y * p2.y) * (p3.y - p1.y) + (p3.x * p3.x + p3.y * p3.y) * (p1.y - p2.y)) / d;
+      var uy = ((p1.x * p1.x + p1.y * p1.y) * (p3.x - p2.x) + (p2.x * p2.x + p2.y * p2.y) * (p1.x - p3.x) + (p3.x * p3.x + p3.y * p3.y) * (p2.x - p1.x)) / d;
+      var radius = Math.hypot(p1.x - ux, p1.y - uy);
+      var a1 = Math.atan2(p1.y - uy, p1.x - ux);
+      var a2 = Math.atan2(p2.y - uy, p2.x - ux);
+      var a3 = Math.atan2(p3.y - uy, p3.x - ux);
+      var norm = function (a) {
+        while (a < 0) a += 2 * Math.PI;
+        while (a >= 2 * Math.PI) a -= 2 * Math.PI;
+        return a;
+      };
+      var s2 = norm(a2 - a1);
+      var s3 = norm(a3 - a1);
+      var isCw = s3 > s2;
+      var totalSweep = isCw ? -(2 * Math.PI - s2) : s2;
+      var segCount = 20;
+      var aPrev = copy(p1);
+      for (var m = 1; m <= segCount; m++) {
+        var t = m / segCount;
+        var curAng = a1 + t * totalSweep;
+        var aCurr = {x: ux + radius * Math.cos(curAng), y: uy + radius * Math.sin(curAng)};
+        lines.push({id: shape.id + "-" + m, shapeId: shape.id, a: aPrev, b: aCurr});
+        aPrev = aCurr;
+      }
+    }
+  }
+  return lines;
+}
+
+function getAllCompiledLines() {
+  var all = [];
+  S.shapes.forEach(function (s) {
+    var lns = shapeToLines(s);
+    lns.forEach(function (l) { all.push(l); });
+  });
+  return all;
+}
+
+function getShapeBounds(shape) {
+  var lns = shapeToLines(shape);
+  var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  lns.forEach(function (l) {
+    minX = Math.min(minX, l.a.x, l.b.x);
+    maxX = Math.max(maxX, l.a.x, l.b.x);
+    minY = Math.min(minY, l.a.y, l.b.y);
+    maxY = Math.max(maxY, l.a.y, l.b.y);
+  });
+  return {minX: minX, maxX: maxX, minY: minY, maxY: maxY,
+          cx: (minX + maxX) / 2, cy: (minY + maxY) / 2,
+          w: maxX - minX, h: maxY - minY};
+}
+
+/* True when segment a-b has any point inside or on the box (Liang-Barsky
+   clipping, edges inclusive). */
+function segmentTouchesBox(a, b, box) {
+  var dx = b.x - a.x, dy = b.y - a.y;
+  var p = [-dx, dx, -dy, dy];
+  var q = [a.x - box.minX, box.maxX - a.x, a.y - box.minY, box.maxY - a.y];
+  var t0 = 0, t1 = 1;
+  for (var i = 0; i < 4; i++) {
+    if (p[i] === 0) {
+      if (q[i] < 0) return false;
+    } else {
+      var r = q[i] / p[i];
+      if (p[i] < 0) { if (r > t0) t0 = r; } else if (r < t1) t1 = r;
+      if (t0 > t1) return false;
+    }
+  }
+  return true;
+}
+
+/* A crossing box (dragged right to left) takes a shape when the box touches
+   the drawn line itself, not just the shape's bounding box: a long diagonal's
+   bounding box covers most of the cell, so a small box anywhere near it took
+   it. A box wholly inside a closed shape touches
+   no line of it and takes nothing, as in Revit. */
+function shapeTouchesBox(shape, box) {
+  var lns = shapeToLines(shape);
+  for (var i = 0; i < lns.length; i++) {
+    if (segmentTouchesBox(lns[i].a, lns[i].b, box)) return true;
+  }
+  return false;
+}
+
+/* =========================================================================
+   Point in Polygon / Shape Tester
+   ========================================================================= */
+
+function isPointInPolygon(pt, polygonPts) {
+  var inside = false;
+  for (var i = 0, j = polygonPts.length - 1; i < polygonPts.length; j = i++) {
+    var xi = polygonPts[i].x, yi = polygonPts[i].y;
+    var xj = polygonPts[j].x, yj = polygonPts[j].y;
+    var intersect = ((yi > pt.y) !== (yj > pt.y)) &&
+      (pt.x < (xj - xi) * (pt.y - yi) / ((yj - yi) || 1.0e-9) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function isPointInShape(pt, shape) {
+  if (shape.type === "rect") {
+    var minX = Math.min(shape.a.x, shape.b.x), maxX = Math.max(shape.a.x, shape.b.x);
+    var minY = Math.min(shape.a.y, shape.b.y), maxY = Math.max(shape.a.y, shape.b.y);
+    return pt.x >= minX && pt.x <= maxX && pt.y >= minY && pt.y <= maxY;
+  } else if (shape.type === "circle") {
+    return Math.hypot(pt.x - shape.center.x, pt.y - shape.center.y) <= shape.radius;
+  } else if (shape.type === "polygon") {
+    var polyLines = shapeToLines(shape);
+    var pts = polyLines.map(function (l) { return l.a; });
+    return isPointInPolygon(pt, pts);
+  } else if (shape.type === "polyline") {
+    var ptsList = (shape.points || []).slice();
+    return isPointInPolygon(pt, ptsList);
+  } else if (shape.type === "spline") {
+    var splinePts = shapeToLines(shape).map(function (l) { return l.a; });
+    return splinePts.length > 2 && isPointInPolygon(pt, splinePts);
+  }
+  return true;
+}
+
+function polygonSignedArea(points) {
+  var area = 0;
+  for (var i = 0; i < points.length; i++) {
+    var p = points[i], q = points[(i + 1) % points.length];
+    area += p.x * q.y - q.x * p.y;
+  }
+  return area / 2;
+}
+
+function boundsFromPoints(points) {
+  var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (var i = 0; i < points.length; i++) {
+    var p = points[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return {minX: minX, maxX: maxX, minY: minY, maxY: maxY,
+          cx: (minX + maxX) / 2, cy: (minY + maxY) / 2,
+          w: maxX - minX, h: maxY - minY};
+}
+
+/* Finds a point strictly inside a simple polygon even when concave. */
+function faceInteriorPoint(face) {
+  var pts = face.points;
+  var n = pts.length;
+  if (!n) return {x: 0, y: 0};
+  var cx = 0, cy = 0;
+  for (var i = 0; i < n; i++) { cx += pts[i].x; cy += pts[i].y; }
+  cx /= n; cy /= n;
+  if (isPointInPolygon({x: cx, y: cy}, pts)) return {x: cx, y: cy};
+  var b = face.bounds || boundsFromPoints(pts);
+  for (var slice = 1; slice <= 5; slice++) {
+    var y = b.minY + (b.maxY - b.minY) * (slice / 6);
+    var xs = [];
+    for (var j = 0; j < n; j++) {
+      var p1 = pts[j], p2 = pts[(j + 1) % n];
+      if ((p1.y > y) !== (p2.y > y)) {
+        xs.push(p1.x + (y - p1.y) * (p2.x - p1.x) / (p2.y - p1.y));
+      }
+    }
+    xs.sort(function (a, c) { return a - c; });
+    if (xs.length >= 2) {
+      var testPt = {x: (xs[0] + xs[1]) / 2, y: y};
+      if (isPointInPolygon(testPt, pts)) return testPt;
+    }
+  }
+  return {x: cx, y: cy};
+}
+
+/* Splits planar segments at crossings and T-junctions, prunes open whiskers,
+   and walks minimal counterclockwise faces via planar half-edges. */
+function buildPlanarArrangement(segments, eps) {
+  var refSize = (typeof S !== "undefined" && S.cell) ? Math.max(S.cell.width, S.cell.height, 1) : 12;
+  var tol = eps || Math.max(1.0e-5, refSize * 1.0e-5);
+  var snapEps = Math.max(1.0e-4, tol * 4);
+  var MAX_ARRANGEMENT_SEGS = 900;
+
+  var segs = [];
+  for (var i = 0; i < (segments || []).length; i++) {
+    var s = segments[i];
+    if (!s || !s.a || !s.b) continue;
+    var len = Math.hypot(s.b.x - s.a.x, s.b.y - s.a.y);
+    if (len <= snapEps) continue;
+    segs.push({
+      a: s.a, b: s.b,
+      dx: s.b.x - s.a.x, dy: s.b.y - s.a.y, lenSq: len * len, len: len,
+      minX: Math.min(s.a.x, s.b.x) - snapEps, maxX: Math.max(s.a.x, s.b.x) + snapEps,
+      minY: Math.min(s.a.y, s.b.y) - snapEps, maxY: Math.max(s.a.y, s.b.y) + snapEps
+    });
+    if (segs.length >= MAX_ARRANGEMENT_SEGS) break;
+  }
+  if (!segs.length) return {faces: []};
+
+  var splits = segs.map(function () { return [0, 1]; });
+  var projectParam = function (pt, seg) {
+    var t = ((pt.x - seg.a.x) * seg.dx + (pt.y - seg.a.y) * seg.dy) / seg.lenSq;
+    if (t <= snapEps / seg.len || t >= 1 - snapEps / seg.len) return null;
+    var px = seg.a.x + t * seg.dx, py = seg.a.y + t * seg.dy;
+    return Math.hypot(pt.x - px, pt.y - py) <= snapEps ? t : null;
+  };
+
+  for (var aIdx = 0; aIdx < segs.length; aIdx++) {
+    var s1 = segs[aIdx];
+    for (var bIdx = aIdx + 1; bIdx < segs.length; bIdx++) {
+      var s2 = segs[bIdx];
+      if (s1.maxX < s2.minX || s2.maxX < s1.minX || s1.maxY < s2.minY || s2.maxY < s1.minY) continue;
+      var denom = s1.dx * s2.dy - s1.dy * s2.dx;
+      if (Math.abs(denom) > 1.0e-12) {
+        var rx = s2.a.x - s1.a.x, ry = s2.a.y - s1.a.y;
+        var t = (rx * s2.dy - ry * s2.dx) / denom;
+        var u = (rx * s1.dy - ry * s1.dx) / denom;
+        if (t >= -1.0e-5 && t <= 1 + 1.0e-5 && u >= -1.0e-5 && u <= 1 + 1.0e-5) {
+          splits[aIdx].push(clamp(t, 0, 1));
+          splits[bIdx].push(clamp(u, 0, 1));
+        }
+      }
+      var p1a = projectParam(s2.a, s1); if (p1a !== null) splits[aIdx].push(p1a);
+      var p1b = projectParam(s2.b, s1); if (p1b !== null) splits[aIdx].push(p1b);
+      var p2a = projectParam(s1.a, s2); if (p2a !== null) splits[bIdx].push(p2a);
+      var p2b = projectParam(s1.b, s2); if (p2b !== null) splits[bIdx].push(p2b);
+    }
+  }
+
+  var verts = [];
+  var bucketSize = snapEps * 2;
+  var buckets = {};
+  var getVertex = function (x, y) {
+    var gx = Math.floor(x / bucketSize), gy = Math.floor(y / bucketSize);
+    for (var ox = -1; ox <= 1; ox++) {
+      for (var oy = -1; oy <= 1; oy++) {
+        var arr = buckets[(gx + ox) + "," + (gy + oy)];
+        if (!arr) continue;
+        for (var m = 0; m < arr.length; m++) {
+          var v = verts[arr[m]];
+          if (Math.hypot(v.x - x, v.y - y) <= snapEps) return arr[m];
+        }
+      }
+    }
+    var id = verts.length;
+    verts.push({x: x, y: y});
+    var key = gx + "," + gy;
+    if (!buckets[key]) buckets[key] = [];
+    buckets[key].push(id);
+    return id;
+  };
+
+  var edges = [];
+  var edgeSeen = {};
+  for (var si = 0; si < segs.length; si++) {
+    var seg = segs[si];
+    var ts = splits[si].sort(function (a, b) { return a - b; });
+    var uniqueTs = [];
+    for (var ti = 0; ti < ts.length; ti++) {
+      if (!uniqueTs.length || (ts[ti] - uniqueTs[uniqueTs.length - 1]) * seg.len > snapEps) {
+        uniqueTs.push(ts[ti]);
+      }
+    }
+    if (uniqueTs.length && 1 - uniqueTs[uniqueTs.length - 1] <= snapEps / seg.len) {
+      uniqueTs[uniqueTs.length - 1] = 1;
+    } else if (!uniqueTs.length || uniqueTs[uniqueTs.length - 1] < 1) {
+      uniqueTs.push(1);
+    }
+    for (var k = 0; k < uniqueTs.length - 1; k++) {
+      var t0 = uniqueTs[k], t1 = uniqueTs[k + 1];
+      var ax = seg.a.x + t0 * seg.dx, ay = seg.a.y + t0 * seg.dy;
+      var bx = seg.a.x + t1 * seg.dx, by = seg.a.y + t1 * seg.dy;
+      if (Math.hypot(bx - ax, by - ay) <= snapEps) continue;
+      var u = getVertex(ax, ay);
+      var v = getVertex(bx, by);
+      if (u === v) continue;
+      var eKey = u < v ? (u + ":" + v) : (v + ":" + u);
+      if (edgeSeen[eKey]) continue;
+      edgeSeen[eKey] = true;
+      edges.push({u: u, v: v, alive: true});
+    }
+  }
+  if (!edges.length) return {faces: []};
+
+  // Iteratively prune degree-1 filaments (dangling whiskers/spurs).
+  var vEdges = verts.map(function () { return []; });
+  var deg = new Array(verts.length).fill(0);
+  edges.forEach(function (e, idx) {
+    vEdges[e.u].push(idx); deg[e.u] += 1;
+    vEdges[e.v].push(idx); deg[e.v] += 1;
+  });
+  var pruneQueue = [];
+  for (var vi = 0; vi < verts.length; vi++) {
+    if (deg[vi] === 1) pruneQueue.push(vi);
+  }
+  for (var qi = 0; qi < pruneQueue.length; qi++) {
+    var pv = pruneQueue[qi];
+    if (deg[pv] !== 1) continue;
+    var inc = vEdges[pv];
+    for (var ei = 0; ei < inc.length; ei++) {
+      var edge = edges[inc[ei]];
+      if (!edge.alive) continue;
+      edge.alive = false;
+      deg[edge.u] -= 1;
+      deg[edge.v] -= 1;
+      var other = edge.u === pv ? edge.v : edge.u;
+      if (deg[other] === 1) pruneQueue.push(other);
+      break;
+    }
+  }
+
+  var halfEdges = [];
+  var adj = verts.map(function () { return []; });
+  edges.forEach(function (e) {
+    if (!e.alive) return;
+    var va = verts[e.u], vb = verts[e.v];
+    var id1 = halfEdges.length, id2 = id1 + 1;
+    halfEdges.push({u: e.u, v: e.v, twin: id2, angle: Math.atan2(vb.y - va.y, vb.x - va.x), visited: false, outIdx: 0});
+    halfEdges.push({u: e.v, v: e.u, twin: id1, angle: Math.atan2(va.y - vb.y, va.x - vb.x), visited: false, outIdx: 0});
+    adj[e.u].push(id1);
+    adj[e.v].push(id2);
+  });
+  if (!halfEdges.length) return {faces: []};
+
+  adj.forEach(function (list) {
+    list.sort(function (a, b) { return halfEdges[a].angle - halfEdges[b].angle; });
+    list.forEach(function (heId, idx) { halfEdges[heId].outIdx = idx; });
+  });
+
+  var faces = [];
+  var minArea = snapEps * snapEps * 10;
+  for (var hi = 0; hi < halfEdges.length; hi++) {
+    if (halfEdges[hi].visited) continue;
+    var curId = hi;
+    var ring = [];
+    var closed = false;
+    var guard = halfEdges.length + 2;
+    while (guard-- > 0) {
+      var cur = halfEdges[curId];
+      if (cur.visited) { closed = curId === hi; break; }
+      cur.visited = true;
+      ring.push({x: verts[cur.u].x, y: verts[cur.u].y});
+      var outList = adj[cur.v];
+      if (!outList || !outList.length) break;
+      var twin = halfEdges[cur.twin];
+      curId = outList[(twin.outIdx - 1 + outList.length) % outList.length];
+    }
+    if (!closed || ring.length < 3) continue;
+    var area = polygonSignedArea(ring);
+    if (area > minArea) {
+      faces.push({points: ring, area: area, bounds: boundsFromPoints(ring)});
+    }
+  }
+  return {faces: faces};
+}
+
+function collectTopLevelHoles(outerFace, allFaces, excludePoint) {
+  var outerPts = outerFace.points, ob = outerFace.bounds;
+  var candidates = [];
+  for (var i = 0; i < allFaces.length; i++) {
+    var f = allFaces[i];
+    if (f === outerFace || f.area >= outerFace.area - 1.0e-7) continue;
+    if (excludePoint && isPointInPolygon(excludePoint, f.points)) continue;
+    if (f.bounds.minX < ob.minX - 1.0e-4 || f.bounds.maxX > ob.maxX + 1.0e-4 ||
+        f.bounds.minY < ob.minY - 1.0e-4 || f.bounds.maxY > ob.maxY + 1.0e-4) continue;
+    var testPt = faceInteriorPoint(f);
+    if (isPointInPolygon(testPt, outerPts)) {
+      candidates.push({face: f, pt: testPt});
+    }
+  }
+  return candidates.filter(function (c, idx) {
+    for (var k = 0; k < candidates.length; k++) {
+      if (k !== idx && candidates[k].face.area > c.face.area &&
+          isPointInPolygon(c.pt, candidates[k].face.points)) {
+        return false;
+      }
+    }
+    return true;
+  }).map(function (c) { return c.face.points; });
+}
+
+function findEnclosingRegion(point, arrangement) {
+  if (!arrangement || !arrangement.faces || !arrangement.faces.length) return null;
+  var containing = [];
+  for (var i = 0; i < arrangement.faces.length; i++) {
+    var f = arrangement.faces[i], b = f.bounds;
+    if (point.x < b.minX || point.x > b.maxX || point.y < b.minY || point.y > b.maxY) continue;
+    if (isPointInPolygon(point, f.points)) containing.push(f);
+  }
+  if (!containing.length) return null;
+  containing.sort(function (a, b) { return a.area - b.area; });
+  var outerFace = containing[0];
+  var holes = collectTopLevelHoles(outerFace, arrangement.faces, point);
+  return {outer: outerFace.points, holes: holes, area: outerFace.area, bounds: outerFace.bounds};
+}
+
+function isStandaloneClosedShape(shape) {
+  return shape && (
+    shape.type === "rect" || shape.type === "circle" || shape.type === "polygon" ||
+    ((shape.type === "polyline" || shape.type === "spline") && shape.closed)
+  );
+}
+
+function extractEnclosedRegionsFromShapes(shapes) {
+  if (!shapes || !shapes.length) return [];
+  var allClosed = shapes.every(isStandaloneClosedShape);
+  if (allClosed) {
+    return shapes.map(function (sh) {
+      return {
+        outer: shapeToLines(sh).map(function (l) { return l.a; }),
+        holes: [],
+        bounds: getShapeBounds(sh),
+        shape: sh
+      };
+    });
+  }
+  var segs = [];
+  shapes.forEach(function (sh) {
+    shapeToLines(sh).forEach(function (l) { segs.push(l); });
+  });
+  var arr = buildPlanarArrangement(segs);
+  return arr.faces.map(function (f) {
+    return {
+      outer: f.points,
+      holes: collectTopLevelHoles(f, arr.faces, null),
+      bounds: f.bounds,
+      area: f.area
+    };
+  });
+}
+
+/* =========================================================================
+   Revit-Style Line Intersection Math & Trim/Split
+   ========================================================================= */
+
+function lineLineIntersection(l1, l2) {
+  var x1 = l1.a.x, y1 = l1.a.y, x2 = l1.b.x, y2 = l1.b.y;
+  var x3 = l2.a.x, y3 = l2.a.y, x4 = l2.b.x, y4 = l2.b.y;
+  var denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+  if (Math.abs(denom) < 1.0e-9) return null;
+  var t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom;
+  return {
+    x: x1 + t * (x2 - x1),
+    y: y1 + t * (y2 - y1),
+    t: t
+  };
+}
+
+function trimLineResult(line, newEndPt, clickPt) {
+  var dx = line.b.x - line.a.x;
+  var dy = line.b.y - line.a.y;
+  var lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1.0e-12) return null;
+  var tInt = ((newEndPt.x - line.a.x) * dx + (newEndPt.y - line.a.y) * dy) / lenSq;
+  var tClick = ((clickPt.x - line.a.x) * dx + (clickPt.y - line.a.y) * dy) / lenSq;
+  var replaceA;
+  if (tInt < 0) {
+    replaceA = true;
+  } else if (tInt > 1) {
+    replaceA = false;
+  } else {
+    replaceA = tClick > tInt;
+  }
+  var endPt = {x: newEndPt.x, y: newEndPt.y};
+  var nextA = replaceA ? copy(endPt) : copy(line.a);
+  var nextB = replaceA ? copy(line.b) : copy(endPt);
+  if (Math.hypot(nextB.x - nextA.x, nextB.y - nextA.y) <= 1.0e-6) return null;
+  var removed = null;
+  var extended = null;
+  if (tInt >= 0 && tInt <= 1) {
+    removed = replaceA ? {a: copy(line.a), b: copy(endPt)} : {a: copy(endPt), b: copy(line.b)};
+  } else if (tInt < 0) {
+    extended = {a: copy(endPt), b: copy(line.a)};
+  } else {
+    extended = {a: copy(line.b), b: copy(endPt)};
+  }
+  return {kept: {a: nextA, b: nextB}, removed: removed, extended: extended};
+}
+
+function trimLinePreserveClick(line, newEndPt, clickPt) {
+  var res = trimLineResult(line, newEndPt, clickPt);
+  if (!res) return false;
+  line.a = res.kept.a;
+  line.b = res.kept.b;
+  return true;
+}
+
+function previewTrimLine(line, newEndPt, clickPt) {
+  return trimLineResult(line, newEndPt, clickPt);
+}
+
+function projectSplitPoint(line, rawPoint, objectSnap) {
+  var dx = line.b.x - line.a.x;
+  var dy = line.b.y - line.a.y;
+  var lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1.0e-12) return null;
+  var pt = null;
+  if (objectSnap) {
+    var snapProj = closestPointOnSegment(objectSnap, line);
+    if (Math.hypot(objectSnap.x - snapProj.x, objectSnap.y - snapProj.y) <= 1.0e-4) {
+      pt = snapProj;
+    }
+  }
+  if (!pt) {
+    pt = closestPointOnSegment(rawPoint, line);
+    var gridEnabled = typeof $ === "function" && $("snap-grid") && $("snap-grid").checked && !S.snapsOff;
+    if (gridEnabled && S.grid > 0) {
+      if (Math.abs(dy) <= 1.0e-9) {
+        pt.x = clamp(Math.round(pt.x / S.grid) * S.grid, Math.min(line.a.x, line.b.x), Math.max(line.a.x, line.b.x));
+      } else if (Math.abs(dx) <= 1.0e-9) {
+        pt.y = clamp(Math.round(pt.y / S.grid) * S.grid, Math.min(line.a.y, line.b.y), Math.max(line.a.y, line.b.y));
+      }
+    }
+  }
+  if (Math.hypot(pt.x - line.a.x, pt.y - line.a.y) <= 1.0e-4 ||
+      Math.hypot(pt.x - line.b.x, pt.y - line.b.y) <= 1.0e-4) {
+    return null;
+  }
+  return pt;
+}
+
+function arcMidpoint(p1, p2, p3) {
+  var d = 2 * (p1.x * (p2.y - p3.y) + p2.x * (p3.y - p1.y) + p3.x * (p1.y - p2.y));
+  if (Math.abs(d) < 1.0e-9) {
+    return {x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2};
+  }
+  var ux = ((p1.x * p1.x + p1.y * p1.y) * (p2.y - p3.y) + (p2.x * p2.x + p2.y * p2.y) * (p3.y - p1.y) + (p3.x * p3.x + p3.y * p3.y) * (p1.y - p2.y)) / d;
+  var uy = ((p1.x * p1.x + p1.y * p1.y) * (p3.x - p2.x) + (p2.x * p2.x + p2.y * p2.y) * (p1.x - p3.x) + (p3.x * p3.x + p3.y * p3.y) * (p2.x - p1.x)) / d;
+  var radius = Math.hypot(p1.x - ux, p1.y - uy);
+  var a1 = Math.atan2(p1.y - uy, p1.x - ux);
+  var a2 = Math.atan2(p2.y - uy, p2.x - ux);
+  var a3 = Math.atan2(p3.y - uy, p3.x - ux);
+  var norm = function (a) {
+    while (a < 0) a += 2 * Math.PI;
+    while (a >= 2 * Math.PI) a -= 2 * Math.PI;
+    return a;
+  };
+  var s2 = norm(a2 - a1);
+  var s3 = norm(a3 - a1);
+  var isCw = s3 > s2;
+  var totalSweep = isCw ? -(2 * Math.PI - s2) : s2;
+  var midAng = a1 + 0.5 * totalSweep;
+  return {x: ux + radius * Math.cos(midAng), y: uy + radius * Math.sin(midAng)};
+}
+
+window.previewTrimLine = previewTrimLine;
+window.projectSplitPoint = projectSplitPoint;
+window.arcMidpoint = arcMidpoint;
+window.buildPlanarArrangement = buildPlanarArrangement;
+window.findEnclosingRegion = findEnclosingRegion;
+window.extractEnclosedRegionsFromShapes = extractEnclosedRegionsFromShapes;
+
+/* =========================================================================
+   Liang-Barsky Line Clipping & Seam Diagnostics
+   ========================================================================= */
+
+function clipLineToCell(line, cell) {
+  var box = cell || S.cell;
+  return clipLineToBox(line, 0, 0, box.width, box.height);
+}
+
+function clipLineToBox(line, minX, minY, maxX, maxY) {
+  var dx = line.b.x - line.a.x;
+  var dy = line.b.y - line.a.y;
+  var p = [-dx, dx, -dy, dy];
+  var q = [line.a.x - minX, maxX - line.a.x, line.a.y - minY, maxY - line.a.y];
+  var start = 0;
+  var end = 1;
+  for (var i = 0; i < 4; i++) {
+    if (Math.abs(p[i]) <= 1.0e-12) {
+      if (q[i] < 0) return null;
+      continue;
+    }
+    var ratio = q[i] / p[i];
+    if (p[i] < 0) start = Math.max(start, ratio);
+    else end = Math.min(end, ratio);
+    if (start > end) return null;
+  }
+  var clippedA = {x: line.a.x + start * dx, y: line.a.y + start * dy};
+  var clippedB = {x: line.a.x + end * dx, y: line.a.y + end * dy};
+  if (Math.hypot(clippedB.x - clippedA.x, clippedB.y - clippedA.y) <=
+      Math.max(maxX - minX, maxY - minY, 1) * 1.0e-9) return null;
+  return {
+    id: line.id,
+    shapeId: line.shapeId,
+    a: clippedA,
+    b: clippedB,
+    trimmedA: start > 1.0e-9,
+    trimmedB: end < 1 - 1.0e-9
+  };
+}
+
+/* =========================================================================
+   Staggered repeats compile to a taller rectangular cell
+   =========================================================================
+   Revit fill patterns repeat on a rectangle. A row offset (alternate rows
+   slid sideways by 1/2 or 1/3 of a cell, as in running bond) is therefore
+   sent as a cell two or three rows tall with the shifted rows baked in. The authored drawing is never
+   rewritten; this expansion happens at compile time only. */
+
+function staggerRows() {
+  var s = S.tileStagger || 0;
+  if (!(s > 0)) return 1;
+  var rows = Math.round(1 / s);
+  return (rows === 2 || rows === 3) ? rows : 1;
+}
+
+function getPatternCell() {
+  var rows = staggerRows();
+  return {width: S.cell.width, height: S.cell.height * rows, rows: rows};
+}
+
+/* baseLines are already clipped to the authored W x H cell. Row r copies
+   them shifted right by r/rows of a cell and up by r cells, with a second
+   copy one cell to the left so the part pushed past the right edge wraps. */
+function expandStaggerLines(baseLines, rows) {
+  var W = S.cell.width, H = S.cell.height;
+  var out = baseLines.map(function (line) { return copy(line); });
+  for (var r = 1; r < rows; r++) {
+    var shiftX = r * W / rows;
+    [shiftX, shiftX - W].forEach(function (dx) {
+      baseLines.forEach(function (line) {
+        var moved = {id: line.id + "-r" + r + (dx < 0 ? "w" : ""), shapeId: line.shapeId,
+                     a: {x: line.a.x + dx, y: line.a.y + r * H},
+                     b: {x: line.b.x + dx, y: line.b.y + r * H}};
+        var clipped = clipLineToBox(moved, 0, r * H, W, (r + 1) * H);
+        // Python rejects lines of 1e-6 or less; drop slivers well above that.
+        if (clipped && Math.hypot(clipped.b.x - clipped.a.x, clipped.b.y - clipped.a.y) > 1.0e-5) out.push(clipped);
+      });
+    });
+  }
+  return out;
+}
+
+function getPatternLines() {
+  var rows = staggerRows();
+  if (rows === 1) return getAllCompiledLines();
+  var base = [];
+  getAllCompiledLines().forEach(function (line) {
+    var clipped = clipLineToCell(line);
+    if (clipped) base.push(clipped);
+  });
+  return expandStaggerLines(base, rows);
+}
