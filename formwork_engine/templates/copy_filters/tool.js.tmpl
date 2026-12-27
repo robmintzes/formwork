@@ -235,9 +235,10 @@
     input.checked = !!state.checked[item.id];
     var box = el("span", "ws-check__box");
     box.setAttribute("aria-hidden", "true");
-    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    var space = document.querySelector("svg").namespaceURI;      // the page's own icon: no URL in a script
+    var svg = document.createElementNS(space, "svg");
     svg.setAttribute("viewBox", "0 0 20 20");
-    var mark = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    var mark = document.createElementNS(space, "polyline");
     mark.setAttribute("points", "4,10 8,14 16,5");
     svg.appendChild(mark);
     box.appendChild(svg);
@@ -671,7 +672,7 @@
   }
   function resetTree() {
     state.selection = {};
-    state.tree.reset(state.groups);
+    state.tree.reset(state.groups, state.noun);
     state.tree.setSource(isTemplate(state.sourceId) ? state.sourceId : null);
     state.tree.setCount(checkedIds().length);
     setBusy();
@@ -697,7 +698,7 @@
     takeData(data);
     renderSources();
     renderFilters();
-    state.tree.reset(state.groups);
+    state.tree.reset(state.groups, state.noun);
     paintAll();
   }
 

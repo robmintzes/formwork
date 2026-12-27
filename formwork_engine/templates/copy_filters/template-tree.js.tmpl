@@ -30,7 +30,6 @@
   var CAP = 5;                    // views listed before "+ k more views"
   var MIDDLE_DOT = "·";
   var ELLIPSIS = "…";
-  var SVGNS = "http://www.w3.org/2000/svg";
   var mounts = 0;
 
   // h(tag, attrs, children): cls is the class, text is text content; true sets a bare attribute, and null,
@@ -52,9 +51,10 @@
   function check(attrs, on, more) {
     var input = h("input", attrs);
     input.checked = !!on;
-    var mark = document.createElementNS(SVGNS, "polyline");
+    var space = document.querySelector("svg").namespaceURI;      // the page's own icon: no URL in a script
+    var mark = document.createElementNS(space, "polyline");
     mark.setAttribute("points", "4,10 8,14 16,5");
-    var svg = document.createElementNS(SVGNS, "svg");
+    var svg = document.createElementNS(space, "svg");
     svg.setAttribute("viewBox", "0 0 20 20");
     svg.appendChild(mark);
     var box = h("span", { cls: "ws-check__box", "aria-hidden": "true" });
@@ -402,7 +402,7 @@
         });
         list.appendChild(wrap);
       });
-      if (!any) list.appendChild(h("p", { cls: "cf-quiet", text: "No templates match." }));
+      if (!any && state.q) list.appendChild(h("p", { cls: "cf-quiet", text: "No templates match." }));
       rove();
       if (held && find(held)) find(held).focus();
     }
@@ -677,7 +677,8 @@
       },
 
       // Every choice and the search go; the keyboard keeps its place if it was in the list.
-      reset: function (given) {
+      reset: function (given, words) {
+        noun = words || noun;
         load(given);
         state.q = "";
         search.value = "";

@@ -15,6 +15,9 @@ import unittest
 from formwork_engine.adapters import web_host
 from formwork_engine.adapters.copy_filters import TOOL
 from formwork_engine.adapters.tool_port import render_template, template_values
+from formwork_engine.checks import check_outputs
+from formwork_engine.diagnostics import Diagnostics
+from formwork_engine.outputs import text_file
 from tests.support.copy_filters import PreviewHost
 from tests.test_tool_kit_menus import STAND_IN
 from tests.test_tool_ports import PROFILES, assets, profile
@@ -315,11 +318,14 @@ class RenderTests(unittest.TestCase):
     def test_the_page_is_neutral_licensed_and_offline_for_both_profiles(self):
         for name in PROFILES:
             files = rendered(name)
+            with self.subTest(profile=name):
+                diags = Diagnostics()
+                check_outputs([text_file("page/" + file, content, "copy-filters") for file, content in files.items()], diags)
+                self.assertFalse(diags.has_errors, diags.items)
             for file, content in files.items():
                 with self.subTest(profile=name, file=file):
                     self.assertIn("SPDX-License-Identifier: GPL-3.0-only", content[:400])
                     self.assertNotRegex(content, r"(?i)rgdt|rockwell|\brg-|erik\s*frits")
-                    self.assertNotRegex(content, r"https?://(?!" + name + r"-(assets|tool)\.test|www\.w3\.org)")
                     self.assertNotRegex(content, r"\{\{|—")             # filled in, and no em dashes
             self.assertNotRegex(files["tool.js"] + files["template-tree.js"], r"\b(confirm|alert)\(|innerHTML")
             self.assertNotRegex(files["tool.html"], r"<style|<script>| style=| on\w+=")
@@ -413,6 +419,23 @@ assert.deepEqual(Object.keys(chosen()), [String(ID["Finish Plan"])]);
 assert.equal(asked().source_id, ID["Demolition Plan"]);
 assert.ok(stop(ID["Demolition Plan"], "check").getAttribute("aria-disabled") === "true");
 assert.ok(block(ID["Demolition Plan"]).textContent.includes("copying from this one"));
+''')
+
+    def test_the_tree_uses_the_noun_python_sends(self):
+        self.run_page(r'''
+await flush();
+await reply("init_data", Object.assign({}, F.init, {noun: {one: "gizmo", many: "gizmos"}}));
+await wait(0); await reply("plan", F.plans.empty);
+assert.ok(block(ID["Working Plan"]).textContent.includes("doesn't control gizmos; its views keep their own"));
+''')
+
+    def test_the_tree_only_says_nothing_matches_when_a_search_found_nothing(self):
+        self.run_page(r'''
+await flush();
+assert.ok(!$("tree").textContent.includes("No templates match."), "the model is still being read");
+await open();
+type($("tree").querySelector('input[type="search"]'), "nothing has this name");
+assert.ok($("tree").textContent.includes("No templates match."));
 ''')
 
     def test_a_template_that_cannot_be_ticked_says_why_and_stays_reachable(self):

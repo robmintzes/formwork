@@ -161,7 +161,8 @@
   //   action.reset();           // the choices changed: back to the verb, no countdown
   function primaryAction(button, options) {
     options = options || {};
-    var badge = document.querySelector(".tool-header .usage[data-usage], .ws-header .usage[data-usage]");
+    var badge = document.querySelector(".tool-header .usage[data-usage]") ||
+      document.querySelector(".ws-header .usage[data-usage]");
     var usage = badge && badge.getAttribute("data-usage");
     if (!USAGE[usage] || (options.usage && options.usage !== usage)) {
       throw new Error("Primary action usage does not match the header");
