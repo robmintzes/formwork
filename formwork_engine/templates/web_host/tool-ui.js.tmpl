@@ -99,7 +99,7 @@
 
   // <button data-countdown="30" data-countdown-text="Close ({s})">Close</button>
   // Calls onExpire at zero (default: close the tool). Any interaction stops it and
-  // restores the label.
+  // restores the label. Returns a function that stops it.
   function startCountdown(button, onExpire) {
     var seconds = parseInt(button.getAttribute("data-countdown"), 10);
     if (isNaN(seconds) || seconds < 0) {
@@ -109,13 +109,20 @@
     var template = button.getAttribute("data-countdown-text") || "Close ({s})";
     var base = button.textContent;
     var timer = null;
+    // Both listeners go together: one left behind would put the old label back on a
+    // later key or press, over whatever the button says by then.
+    function forget() {
+      ["keydown", "pointerdown"].forEach(function (name) { document.removeEventListener(name, stop); });
+    }
     function stop() {
       clearTimeout(timer);
+      forget();
       button.textContent = base;
     }
     function tick() {
       button.textContent = template.replace("{s}", seconds);
       if (seconds-- <= 0) {
+        forget();
         var close = onExpire || (window.{{ ns }} && window.{{ ns }}.close);
         if (close) close();
         return;
@@ -124,9 +131,10 @@
     }
     button.addEventListener("click", function () { clearTimeout(timer); });
     ["keydown", "pointerdown"].forEach(function (name) {
-      document.addEventListener(name, stop, { once: true });
+      document.addEventListener(name, stop);
     });
     tick();
+    return stop;
   }
 
   var USAGE = {
@@ -150,15 +158,17 @@
   // stays open; any other tool turns into a "Done" button that counts down.
   //   var action = ui.primaryAction(button, { verb: "Run audit", object: "audit" });
   //   action.markRun(result);   // result.status === "success"
+  //   action.reset();           // the choices changed: back to the verb, no countdown
   function primaryAction(button, options) {
     options = options || {};
-    var badge = document.querySelector(".tool-header .usage[data-usage]");
+    var badge = document.querySelector(".tool-header .usage[data-usage]") ||
+      document.querySelector(".ws-header .usage[data-usage]");
     var usage = badge && badge.getAttribute("data-usage");
     if (!USAGE[usage] || (options.usage && options.usage !== usage)) {
       throw new Error("Primary action usage does not match the header");
     }
     button.textContent = options.verb;
-    var ran = false;
+    var ran = false, stop = null;
     return {
       markRun: function (result) {
         if (!result || result.status !== "success") return;
@@ -172,8 +182,17 @@
           if (!button.getAttribute("data-countdown")) {
             button.setAttribute("data-countdown", String(options.countdown || 5));
           }
-          startCountdown(button, options.onExpire);
+          stop = startCountdown(button, options.onExpire);
         }
+      },
+      reset: function () {
+        if (stop) stop();
+        stop = null;
+        ran = false;
+        button.classList.remove("btn--success");
+        button.classList.add("btn--primary");
+        button.removeAttribute("data-countdown");
+        button.textContent = options.verb;
       },
       hasRun: function () { return ran; }
     };

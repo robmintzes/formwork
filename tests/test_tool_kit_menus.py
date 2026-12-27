@@ -29,6 +29,12 @@ function tick(ms) {
 function matches(el, selector) {
   return selector.split(",").some(part => {
     part = part.trim();
+    const steps = part.split(/\s+(?![^\[]*\])/);
+    if (steps.length > 1) {
+      if (!matches(el, steps.pop())) return false;
+      for (let n = el.parentNode; n; n = n.parentNode) if (matches(n, steps.join(" "))) return true;
+      return false;
+    }
     if (part === ":focus-visible") return el === document.activeElement && keyboard;
     const m = part.match(/^([a-z]*)((?:\.[\w-]+)*)((?:\[[^\]]+\])*)$/);
     if (!m) throw new Error("stand-in selector: " + part);
@@ -731,6 +737,49 @@ tabTo(save); assert.ok(open());
 assert.equal(card().style.pointerEvents, "none");                           // the press lands on what is under it
 dispatch(add(make("div")), "pointerdown"); assert.ok(!open());
 over(move); tick(300); assert.equal(card().style.pointerEvents, "");
+''')
+
+
+class PrimaryActionTests(NodeCase):
+    # A workspace page's header is .ws-header: its usage badge has to set the grammar too.
+    PRIMARY = r'''
+const badge = make("span", "usage", {"data-usage": "one-time"});
+add(make("header", "ws-header", {}, badge));
+const button = add(make("button", "btn btn--primary", {}));
+let expired = 0;
+const primary = ui.primaryAction(button, {verb: "Copy", onExpire: () => expired++});
+const seconds = n => { for (let i = 0; i < n; i++) tick(1000); };   // one countdown timer per second
+'''
+
+    def test_a_workspace_headers_badge_sets_the_grammar(self):
+        self.run_node(kit() + self.PRIMARY + r'''
+assert.equal(button.textContent, "Copy");
+primary.markRun({status: "success"});
+assert.equal(button.textContent, "Close (5)");
+seconds(6); assert.equal(expired, 1);
+''')
+
+    def test_reset_takes_back_done_and_no_later_key_brings_it_again(self):
+        self.run_node(kit() + self.PRIMARY + r'''
+primary.markRun({status: "success"});
+dispatch(document.body, "pointerdown");                       // cancels the countdown: Done
+assert.equal(button.textContent, "Done");
+primary.reset();
+assert.equal(button.textContent, "Copy");
+assert.ok(button.classList.contains("btn--primary") && !button.classList.contains("btn--success"));
+button.textContent = "Copy 2 filters";
+press("a", {}, document.body);                                 // the other once-only listener is gone
+assert.equal(button.textContent, "Copy 2 filters");
+seconds(20); assert.equal(expired, 0);
+primary.markRun({status: "success"});                          // and a second run counts down again
+assert.equal(button.textContent, "Close (5)");
+''')
+
+    def test_reset_stops_a_countdown_that_is_still_running(self):
+        self.run_node(kit() + self.PRIMARY + r'''
+primary.markRun({status: "success"});
+primary.reset();
+seconds(20); assert.equal(expired, 0); assert.equal(button.textContent, "Copy");
 ''')
 
 
