@@ -28,7 +28,8 @@ LOG_DIR = os.path.join(
 )
 LOG_FILE = os.path.join(LOG_DIR, "web.log")
 MAX_LOG_SIZE = 5 * 1024 * 1024
-MAX_LINE = 800
+MAX_LINE = 20000          # a page's whole payload can be megabytes
+MAX_CONSOLE_LINE = 800
 CONSOLE_ENV = "{{ console_env }}"
 
 
@@ -75,18 +76,20 @@ def _append_persistent_log(formatted_line):
         pass
 
 
+def _shorten(line, limit):
+    return line if len(line) <= limit else line[:limit - 20] + "... [truncated]"
+
+
 def log(msg, *args):
     """Append a diagnostic line to the log file; print it when the console is on."""
     try:
         line = msg.format(*args) if args else msg
     except Exception:
         line = "{0} ({1})".format(msg, args)
-    # A 100 KB JSON blob in a message must not flood the output panel.
-    if len(line) > MAX_LINE:
-        line = line[:MAX_LINE - 20] + "... [truncated]"
+    line = _shorten(line, MAX_LINE)
     if console_enabled():
         try:
-            print("{0} {1}] {2}".format(PREFIX, time.strftime("%H:%M:%S"), line))
+            print("{0} {1}] {2}".format(PREFIX, time.strftime("%H:%M:%S"), _shorten(line, MAX_CONSOLE_LINE)))
         except Exception:
             pass
     _append_persistent_log(line)

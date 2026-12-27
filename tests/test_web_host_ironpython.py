@@ -102,21 +102,23 @@ os.environ["BIMXBERT_WEBVIEW2_DIR"] = case["revit"]
 clr.AddReferenceToFileAndPath(case["ipywpf"])
 result = {}
 
-def preload(isolated, folder):
-    if isolated:
+def preload(kind, folder, names):
+    if kind == "from":
+        load = System.Reflection.Assembly.LoadFrom
+    elif kind == "file":  # what clr.AddReferenceToFileAndPath does
+        load = System.Reflection.Assembly.LoadFile
+    else:
         clr.AddReference("System.Runtime.Loader")
         from System.Runtime.Loader import AssemblyLoadContext
-        context = AssemblyLoadContext("pyRevit.WebView2", False)
+        context = AssemblyLoadContext("pyRevit.WebView2", False) if kind == "isolated" else AssemblyLoadContext.Default
         load = context.LoadFromAssemblyPath
-    else:
-        load = System.Reflection.Assembly.LoadFrom
-    for name in case["assemblies"]:
+    for name in names:
         load(os.path.join(folder, name))
 
 def body():
     try:
-        for isolated, folder in case["preload"]:
-            preload(isolated, folder)
+        for step in case["preload"]:
+            preload(*step)
         import pyrevit
         pyrevit.HOST_APP.version = case["year"]
         from pyrevit import forms
@@ -139,8 +141,8 @@ def body():
                 self.exercise_escape()
                 return True
 
-            def _on_first_navigation(self, sender, args):
-                super(Tool, self)._on_first_navigation(sender, args)
+            def _on_navigation_completed(self, sender, args):
+                super(Tool, self)._on_navigation_completed(sender, args)
                 self.navigation_finished = True
                 self.exercise_escape()
 
@@ -160,7 +162,14 @@ def body():
                 result["seen"] = seen
                 return True
 
-        window = Tool()
+        try:
+            window = Tool()
+        except host.WebView2HostError as error:
+            result["refused"] = str(error)
+            # A control that could not bind would end the process from its finalizer.
+            System.GC.Collect()
+            System.GC.WaitForPendingFinalizers()
+            return
         control = window.WebView.GetType().Assembly
         result.update(control=str(control.GetName().Version),
                       control_from=control.Location, core=window._core_version)
@@ -327,6 +336,16 @@ class IronPythonWebHostTests(unittest.TestCase):
         return data, details
 
     def _web_host(self, runtime: str, year: int, *order: str) -> None:
+        result, details, pyrevit_bin = self._host_run(runtime, year, *order)
+        self.assertEqual(result.get("control"), result.get("core"), details)
+        if "isolated" in order:
+            self.assertTrue(result.get("control_from"), details)
+            control = Path(result["control_from"]).resolve()
+            self.assertFalse(control.is_relative_to(pyrevit_bin.parent), details)
+
+    def _host_run(self, runtime: str, year: int, *order: str | tuple, refused: bool = False) -> tuple[dict, str, Path]:
+        """Open the tool after the given preloads. A step is "revit", "pyrevit" or "isolated"
+        for a whole pair, or (how, whose, file names) for part of one."""
         engine = self._engine(runtime)
         revit = _revit_dir(year)
         if revit is None:
@@ -339,32 +358,40 @@ class IronPythonWebHostTests(unittest.TestCase):
         pyrevit_webview = pyrevit_bin / runtime
         if runtime == ironpython.NETCORE and (pyrevit_webview / "isolated").is_dir():
             pyrevit_webview /= "isolated"
-        folders = {"revit": revit, "pyrevit": pyrevit_webview, "isolated": pyrevit_webview}
+        def step(item: str | tuple) -> tuple:
+            if isinstance(item, str):
+                item = ("isolated" if item == "isolated" else "from", "pyrevit" if item == "isolated" else item, WEBVIEW_ASSEMBLIES)
+            how, whose, names = item
+            folder = {"revit": revit, "pyrevit": pyrevit_webview}.get(whose) or _revit_dir(whose)
+            if folder is None:
+                self.skipTest(f"Revit {whose} not found")
+            return how, str(folder), names
+
         appdata = self.base / self._testMethodName
         appdata.mkdir()
         log = appdata / "bimxbert" / "logs" / "web.log"
         case = {
             "year": year, "revit": str(revit),
-            "preload": [(kind == "isolated", str(folders[kind])) for kind in order],
-            "assemblies": WEBVIEW_ASSEMBLIES,
+            "preload": [step(item) for item in order],
             "lib": str(self.lib), "stub": str(self.stub), "html": str(self.html),
             "appdata": str(appdata), "ipywpf": str(engine / "pyRevitLabs.IronPython.Wpf.dll"),
         }
         result, details = self._run(runtime, WEB_HOST_SCRIPT, case, log)
         self.assertNotIn("error", result, details)
+        if refused:
+            self.assertIn("refused", result, details)
+            return result, details, pyrevit_bin
+        self.assertNotIn("refused", result, details)
         self.assertIs(result.get("ready"), True, details)
         self.assertGreater(result.get("fonts") or 0, 0, details)
         self.assertEqual(result.get("note"), "Collapsed", details)
         self.assertTrue(result.get("control"), details)
-        self.assertEqual(result.get("control"), result.get("core"), details)
         self.assertEqual(result.get("handled"), [True, True], details)
         self.assertEqual(result.get("seen"), ["escape", "escape", "close"], details)
         self.assertEqual(result.get("alerts"), [], details)
         self.assertIs(result.get("disposed"), True, details)
-        if "isolated" in order:
-            self.assertTrue(result.get("control_from"), details)
-            control = Path(result["control_from"]).resolve()
-            self.assertFalse(control.is_relative_to(pyrevit_bin.parent), details)
+        self.assertNotIn("Cannot access a disposed object", details)
+        return result, details, pyrevit_bin
 
     def test_2024_no_preloads(self) -> None:
         self._web_host(ironpython.NETFX, 2024)
@@ -389,6 +416,28 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_2027_revit_preloaded(self) -> None:
         self._web_host(ironpython.NETCORE, 2027, "revit")
+
+    # Another add-in may have loaded only half of a pair before the tool opens.
+    CORE, WPF = WEBVIEW_ASSEMBLIES[:1], WEBVIEW_ASSEMBLIES[1:]
+
+    def test_2024_someone_elses_core_alone(self) -> None:
+        self._web_host(ironpython.NETFX, 2024, ("from", "pyrevit", self.CORE))
+
+    def test_2024_someone_elses_control_alone(self) -> None:
+        self._web_host(ironpython.NETFX, 2024, ("file", "pyrevit", self.WPF))
+
+    def test_2025_newer_core_alone(self) -> None:
+        # One version per load context: Revit's older control has to run on the newer Core.
+        result, details, _ = self._host_run(ironpython.NETCORE, 2025, ("from", "pyrevit", self.CORE))
+        self.assertLess(result["control"], result["core"], details)
+        self.assertIn("WV2 WARNING", details)
+
+    def test_2025_control_alone(self) -> None:
+        self._web_host(ironpython.NETCORE, 2025, ("default", "pyrevit", self.WPF))
+
+    def test_2026_older_core_alone_is_refused_without_ending_the_process(self) -> None:
+        result, details, _ = self._host_run(ironpython.NETCORE, 2026, ("from", 2025, self.CORE), refused=True)
+        self.assertIn("another add-in has loaded a WebView2 version", result["refused"], details)
 
     def _compile_generated_modules(self, runtime: str) -> None:
         self._engine(runtime)

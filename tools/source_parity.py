@@ -165,6 +165,7 @@ def compare(repo: Path, ref: str, manifest: dict) -> dict:
     entries = []
     totals = dict.fromkeys(STATUS_LABELS, 0)
     tracked = {file["source"] for entry in manifest["entries"] for file in entry["files"]}
+    reported: set[str] = set()
     for entry in manifest["entries"]:
         pin = _resolve_commit(repo, entry["commit"], f"pinned commit for {entry['id']}")
         files = []
@@ -172,9 +173,11 @@ def compare(repo: Path, ref: str, manifest: dict) -> dict:
             own = file.get("commit")
             file_pin = _resolve_commit(repo, own, f"pinned commit for {file['source']}") if own else pin
             files.append(_compare_file(repo, file_pin, ref_commit, file))
+        added: set[str] = set()
         for folder in entry.get("folders", []):
-            added = _files_under(repo, ref_commit, folder) - _files_under(repo, pin, folder) - tracked
-            files.extend({"source": source, "targets": [], "status": "new"} for source in sorted(added))
+            added |= _files_under(repo, ref_commit, folder) - _files_under(repo, pin, folder) - tracked - reported
+        reported |= added  # entries may watch overlapping folders
+        files.extend({"source": source, "targets": [], "status": "new"} for source in sorted(added))
         for file in files:
             totals[file["status"]] += 1
         entries.append({**entry, "files": files})

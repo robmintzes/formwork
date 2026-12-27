@@ -155,6 +155,9 @@ class SourceParityTests(unittest.TestCase):
         code, out, _ = self.run_cli("--check", "--ref", self.with_growth, manifest=path)
         self.assertEqual(code, 1)
         self.assertIn(f"{self.grown}: new", out)
+        entry["folders"] = ["folder & files", "folder & files"]  # overlapping folders count a file once
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertIn("1 new", self.run_cli("--ref", self.with_growth, manifest=path)[1])
         self.assertNotIn(self.changed, out)  # there at the pin, so not new
         # Tracking the file is what clears it.
         entry["files"].append({"source": self.grown, "targets": ["docs/product/RELEASE_RECORD.md"]})
