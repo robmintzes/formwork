@@ -3,7 +3,8 @@
 Branches, each stacked on the one before: `robmintzes/source-parity` (foundation, PR #11),
 `robmintzes/workspace-kit-array` (shared kit and Array Along Path, PR #12),
 `robmintzes/gpl-tools` (a license per tool, and Reload, PR #14),
-`robmintzes/pattern-studio` (Pattern Studio, and the kit it needs, PR #15).
+`robmintzes/pattern-studio` (Pattern Studio, and the kit it needs, PR #15),
+`robmintzes/copy-filters` (Copy Filters).
 
 ## Goal
 
@@ -41,9 +42,13 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    Demo first, then Array Along Path, Pattern Studio and Reload. Each tool's list is at the end of its
    guide (`docs/toolbar/tools/` there). Nothing generated here has run in Revit yet.
 2. The Array Along Path bugs that the source tool shares are reported there as issue #874.
-3. The licensed tools: Reload and Pattern Studio are built and reviewed. Next are Copy Filters, InPlace to
-   Loadable and Renumber Along Path, then Legend Labels and 3D by Workset once they are cleared.
+3. The licensed tools: Reload, Pattern Studio and Copy Filters are built. Next are InPlace to Loadable and
+   Renumber Along Path, then Legend Labels and 3D by Workset once they are cleared.
 4. Then Spline to Arcs, Segment Slicer, Grid Bubbles, Crop Adjust, and the review-table tools.
+
+5. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
+   decided; whether to make it MIT is Rob's to say. Its template inventory, planner and runner would suit other
+   view-template tools, which is when the question starts to matter.
 
 ## Incremental Edit Log
 

@@ -118,10 +118,10 @@ def handler(profile_name: str, tool: ToolPort) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:  # noqa: N802 - the base class names it
             text = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8")
-            if tool.surface not in HOSTS or not hosts:
-                self.send_error(404)
-                return
-            with one_at_a_time:
+            with one_at_a_time:         # a reload swaps the host, so look inside
+                if not hosts:
+                    self.send_error(404)
+                    return
                 messages = hosts[0].step() if self.path.endswith("/step") else hosts[0].message(text)
             self.reply(json.dumps(messages).encode("utf-8"), "application/json")
 

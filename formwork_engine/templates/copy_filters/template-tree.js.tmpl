@@ -200,8 +200,16 @@
       return "";
     }
 
+    // The name belongs to its row's checkbox, when it has one: a click on it ticks.
+    function buildName(text, boxId, id) {
+      var name = h(boxId ? "label" : "span", { cls: "cf-row__name", id: id, "for": boxId, title: text });
+      highlight(name, text, state.q.toLowerCase());
+      return cell("cf-cell cf-cell--name", [name]);
+    }
+
     function buildHeader(t) {
-      var open = isOpen(t), nameId = uid + "-name" + t.key, why = whyNot(t), whyId = uid + "-why" + t.key;
+      var open = isOpen(t), nameId = uid + "-name" + t.key, boxId = uid + "-box" + t.key;
+      var why = whyNot(t), whyId = uid + "-why" + t.key;
       var row = h("div", {
         cls: "cf-row cf-row--template" + (t.ticked ? " is-selected" : "") + (why ? " is-unavailable" : ""),
         role: "row", "aria-level": "1", "aria-expanded": t.views.length ? String(open) : null, "data-cf-row": true
@@ -209,13 +217,11 @@
       row.appendChild(t.views.length ? cell("cf-cell", [h("button", { cls: "cf-chevron", type: "button",
         "aria-expanded": String(open), "aria-label": (open ? "Collapse " : "Expand ") + t.name,
         "data-cf": "chevron", "data-cf-key": "chev" })]) : cell("cf-cell cf-chevron-gap"));
-      var label = check({ type: "checkbox", "aria-label": t.name, "data-cf": "check", "data-cf-key": "check",
+      var label = check({ type: "checkbox", id: boxId, "aria-label": t.name, "data-cf": "check", "data-cf-key": "check",
         "aria-describedby": why ? whyId : null }, t.ticked);
       lock(label.querySelector("input"), !isTickable(t));
       row.appendChild(cell("cf-cell", [label]));
-      var name = h("span", { cls: "cf-row__name", id: nameId, title: t.name });
-      highlight(name, t.name, state.q.toLowerCase());
-      row.appendChild(cell("cf-cell cf-cell--name", [name]));
+      row.appendChild(buildName(t.name, boxId, nameId));
       var aside = why ? h("span", { cls: "cf-meta", id: whyId, text: why })
         : !t.views.length ? h("span", { cls: "cf-meta", text: "no views" })
           : t.ticked ? buildSwitch(t, nameId)
@@ -225,14 +231,14 @@
     }
 
     function buildViewRow(t, view, index) {
-      var query = state.q.toLowerCase();
-      var matched = !!(query && t.hit && t.hit.views.indexOf(index) >= 0);
+      var matched = !!(state.q && t.hit && t.hit.views.indexOf(index) >= 0), boxId = null;
       var picked = t.ticked && t.scope === "some" && !!t.picked[view.key];
       var row = h("div", { cls: "cf-row cf-row--view" + (picked ? " is-selected" : "") + (matched ? " is-match" : ""),
         role: "row", "aria-level": "2", "data-cf-row": true });
       if (t.ticked && isTickable(t)) {
         var fixed = t.scope === "all";      // every view comes along with the template, and the mark says so
-        var label = check({ type: "checkbox", "aria-label": view.name, "data-cf": fixed ? "given" : "view",
+        boxId = uid + "-box" + t.key + "-" + view.key;
+        var label = check({ type: "checkbox", id: boxId, "aria-label": view.name, "data-cf": fixed ? "given" : "view",
           "data-vid": view.key, "data-cf-key": "v-" + view.key,
           "aria-describedby": fixed ? uid + "-hint" + t.key : null }, fixed || picked);
         lock(label.querySelector("input"), fixed);
@@ -240,9 +246,7 @@
       } else {
         row.setAttribute("data-cf-key", "row-" + view.key);     // looking is by keyboard too
       }
-      var name = h("span", { cls: "cf-row__name", title: view.name });
-      highlight(name, view.name, query);
-      row.appendChild(cell("cf-cell cf-cell--name", [name]));
+      row.appendChild(buildName(view.name, boxId));
       row.appendChild(cell("cf-cell cf-cell--aside", [
         view.dependents ? h("span", { cls: "cf-meta", text: "+ " + plural(view.dependents, "dependent", "dependents") }) : null,
         h("span", { cls: "cf-sheet", text: view.sheet === null ? "not on a sheet" : view.sheet })

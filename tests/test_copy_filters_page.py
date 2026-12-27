@@ -438,6 +438,19 @@ type($("tree").querySelector('input[type="search"]'), "nothing has this name");
 assert.ok($("tree").textContent.includes("No templates match."));
 ''')
 
+    def test_a_name_is_the_label_of_its_checkbox(self):
+        self.run_page(r'''
+await open(); await pick();
+const id = ID["Furniture Plan"], view = F.views["Level 2 - Furniture"];
+const labels = () => Array.from(block(id).querySelectorAll(".cf-row__name")).map(name => name.getAttribute("for"));
+assert.equal(labels()[0], stop(id, "check").id);
+tap(stop(id, "chev"));
+assert.equal(labels()[1], null, "a view has a checkbox only under Only some, or a mark under All");
+tap(stop(id, "check")); tap(stop(id, "scope-some"));
+assert.ok(labels().includes(stop(id, "v-" + view).id));
+assert.equal(new Set(labels()).size, labels().length);
+''')
+
     def test_a_template_that_cannot_be_ticked_says_why_and_stays_reachable(self):
         self.run_page(r'''
 await open(); await pick();

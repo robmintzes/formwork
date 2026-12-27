@@ -85,6 +85,8 @@
 .cf-cell--name { flex: 1 1 150px; }
 .cf-cell--aside { flex: 0 1 auto; justify-content: flex-end; flex-wrap: wrap; gap: 2px 10px; margin-left: auto; }
 .cf-row__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-mono); line-height: 1.6; }
+label.cf-row__name { cursor: pointer; }
+.cf-row.is-unavailable label.cf-row__name { cursor: not-allowed; }
 .cf-row--template .cf-row__name { font-weight: {{ font_weight_label }}; }
 .cf-row.is-unavailable .cf-row__name { color: var(--muted); }
 .cf-row.is-match .cf-row__name { font-weight: {{ font_weight_label }}; }

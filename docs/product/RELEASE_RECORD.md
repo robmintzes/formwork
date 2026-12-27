@@ -439,13 +439,19 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - `rgdt-template-tree.js`: `4a5c1ce981899dda0c9d374ae7581afd6c232cf88a59b7fd27673f1df72f2b79`
 - **Kept:** the inventory, planner, runner, filter section and run report, file for file; the page's behavior and words;
   writing while the window is open, one template per transaction and per Undo step, with Stop between them.
-- **Changed:** a template that is out of date with the central model is refused with a reason (it was rolled back
-  without one). Commit always answers for good. A run is refused while another document is active or the project is
-  closed. A window that cannot step from template to template reports an error; the source then ran without a Stop.
+- **Changed:** a run needs the source's looks and filter order, and the views that use each template, to be as the
+  preview showed them; the source compared the plan alone. A template that is out of date with the central model is
+  refused with a reason (it was rolled back without one). Commit always answers for good. A run is refused, or stops,
+  while another document is active or the project is closed. Escape during a run is a Stop at once. A window that cannot
+  step from template to template reports an error; the source then ran without a Stop.
+- **Page:** the shared kit and the firm's tokens. A template's or view's name ticks its checkbox. The Activity drawer
+  covers the work area, so focus cannot go behind it. Arrow keys move and Enter or Space chooses, everywhere.
 - **Left out:** nothing a user sees. The source's in-run fallback without a dispatcher served its hosted tests only.
 - **Verification:** `tests/test_copy_filters_plan.py`, `tests/test_copy_filters_run.py`, `tests/test_copy_filters_page.py`,
   and a real window in `tests/test_web_host_ironpython.py`. Source and port gave the same answers on 20,000 generated
   cases. The source passed its own checks in Revit 2024 and 2026. **The port has not been run in Revit.**
+- **Code review:** GPT-6.3 Astra and Gemini 4 Neon, separately, on the Python side (12 findings, 8 different ones; six
+  accepted, one in part, one rejected: borrowing every template from the central model before writing it).
 
 ## Not imported (remaining material)
 
