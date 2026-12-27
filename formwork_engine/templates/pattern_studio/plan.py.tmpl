@@ -1,0 +1,311 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Pattern Studio: checks on what the page submits, and what they say (generated, managed file).
+
+The page is trusted to draw, not to write: every value is checked here, when it is submitted
+and again before anything is written. No Revit; Python 2 and 3.
+"""
+from __future__ import absolute_import, division
+import math
+import re
+
+__author__ = {{ author_literal }}
+INCH_TO_INTERNAL = 1.0 / 12.0
+MM_TO_INTERNAL = 1.0 / 304.8
+MAX_INPUT_LINES = 1200
+MIN_LENGTH = 1.0e-6
+# The engine's largest repeat cell, in feet (a test compares these with the engine).
+MAX_CELL = {"model": 100.0, "drafting": 10.0}
+MIN_CELL = {"model": 0.5 * INCH_TO_INTERNAL, "drafting": 0.002 * INCH_TO_INTERNAL}
+
+
+def finite(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return False
+    return not (math.isnan(value) or math.isinf(value))
+
+
+def plural(count, one, many):
+    """'1 line sits' / '3 lines sit': a count and the words that agree with it."""
+    return "{} {}".format(count, one if count == 1 else many)
+
+
+# Curves reach Revit as short straight segments (a circle is 32), so warnings
+# count the shapes someone drew, with the segments in parentheses.
+CURVED_SHAPES = ("circle", "arc", "spline")
+
+
+def _shape_of(line, index):
+    """The drawn shape a payload segment came from (its own id if unknown)."""
+    for key in ("shapeId", "shape_id", "id"):
+        if line.get(key) not in (None, ""):
+            return str(line.get(key))
+    return "segment-{}".format(index)
+
+
+def outside_warning(shapes, segments, whole):
+    """Shapes (wholly or partly) outside the repeat cell, in plain words.
+
+    shapes and segments count what lies outside; whole means every one of
+    those shapes is entirely outside.
+    """
+    if whole and segments == shapes:
+        return "{} completely outside the repeat cell, so {} from the pattern.".format(
+            plural(shapes, "line lies", "lines lie"),
+            "it disappears" if shapes == 1 else "they disappear")
+    if whole:
+        return "{} ({}) {} completely outside the repeat cell, so {} from the pattern.".format(
+            plural(shapes, "shape", "shapes"), plural(segments, "short segment", "short segments"),
+            "lies" if shapes == 1 else "lie", "it disappears" if shapes == 1 else "they disappear")
+    return ("Parts of {} ({}) lie outside the repeat cell, so those parts disappear "
+            "from the pattern.").format(
+        plural(shapes, "shape", "shapes"), plural(segments, "short segment", "short segments"))
+
+
+def rotation_warning(shapes, segments, degrees, curved):
+    """What Revit's pattern engine will tilt, and what that does, in plain words."""
+    if segments == shapes and not curved:
+        return ("Revit will tilt {} by up to {:.2f} degrees so the pattern can repeat, so {} "
+                "won't sit exactly where you drew {}.").format(
+            plural(shapes, "line", "lines"), degrees,
+            "it" if shapes == 1 else "they", "it" if shapes == 1 else "them")
+    tail = ("Curves come out slightly faceted, with tiny gaps at the joints." if curved else
+            "Those lines won't sit exactly where you drew them, and corners may not quite meet.")
+    return "Revit will tilt parts of {} ({}) by up to {:.2f} degrees so the pattern can repeat. {}".format(
+        plural(shapes, "shape", "shapes"), plural(segments, "short segment", "short segments"),
+        degrees, tail)
+
+
+def dropped_warning(shapes, segments):
+    """What the pattern engine cannot repeat at all, in plain words."""
+    if segments == shapes:
+        return "Revit's pattern engine can't repeat {}, so {} be missing from the pattern.".format(
+            plural(shapes, "line", "lines"), "it will" if shapes == 1 else "they will")
+    return "Revit's pattern engine can't repeat parts of {} ({}), so they will be missing from the pattern.".format(
+        plural(shapes, "shape", "shapes"), plural(segments, "short segment", "short segments"))
+
+
+def _clip_segment_to_cell(start, end, width, height):
+    """Clip a line segment to the repeat cell using Liang-Barsky bounds."""
+    ax, ay = start
+    bx, by = end
+    dx = bx - ax
+    dy = by - ay
+    p_values = (-dx, dx, -dy, dy)
+    q_values = (ax, width - ax, ay, height - ay)
+    lower = 0.0
+    upper = 1.0
+    for p_value, q_value in zip(p_values, q_values):
+        if abs(p_value) <= 1.0e-12:
+            if q_value < 0.0:
+                return None
+            continue
+        ratio = q_value / p_value
+        if p_value < 0.0:
+            lower = max(lower, ratio)
+        else:
+            upper = min(upper, ratio)
+        if lower > upper:
+            return None
+    clipped = (
+        (ax + lower * dx, ay + lower * dy),
+        (ax + upper * dx, ay + upper * dy),
+    )
+    if math.hypot(clipped[1][0] - clipped[0][0],
+                  clipped[1][1] - clipped[0][1]) <= max(
+                      width, height, 1.0) * 1.0e-9:
+        return None
+    trimmed = lower > 1.0e-9 or upper < 1.0 - 1.0e-9
+    return clipped, trimmed
+
+
+def compile_lines(payload):
+    """Clip the payload's lines to its cell in internal feet.
+
+    Returns (line_tuples, trimmed_count, ignored_count, width, height).
+    """
+    unit = payload.get("unit")
+    factor = INCH_TO_INTERNAL if unit == "in" else MM_TO_INTERNAL
+    cell = payload["cell"]
+    width = float(cell["width"]) * factor
+    height = float(cell["height"]) * factor
+    line_tuples = []
+    trimmed_count = 0
+    ignored_count = 0
+    for line in payload["lines"]:
+        start = (float(line["a"]["x"]) * factor, float(line["a"]["y"]) * factor)
+        end = (float(line["b"]["x"]) * factor, float(line["b"]["y"]) * factor)
+        clipped = _clip_segment_to_cell(start, end, width, height)
+        if clipped is None:
+            ignored_count += 1
+            continue
+        clipped_line, was_trimmed = clipped
+        line_tuples.append(clipped_line)
+        if was_trimmed:
+            trimmed_count += 1
+    return line_tuples, trimmed_count, ignored_count, width, height
+
+
+def _compiled_line_shapes(payload):
+    """The shape of each line compile_lines keeps, in the same order."""
+    unit = payload.get("unit")
+    factor = INCH_TO_INTERNAL if unit == "in" else MM_TO_INTERNAL
+    width = float(payload["cell"]["width"]) * factor
+    height = float(payload["cell"]["height"]) * factor
+    shapes = []
+    for index, line in enumerate(payload["lines"]):
+        start = (float(line["a"]["x"]) * factor, float(line["a"]["y"]) * factor)
+        end = (float(line["b"]["x"]) * factor, float(line["b"]["y"]) * factor)
+        if _clip_segment_to_cell(start, end, width, height) is not None:
+            shapes.append(_shape_of(line, index))
+    return shapes
+
+
+def is_raw_grid_conversion(payload):
+    """True for a Drafting pattern converted straight from its grids.
+
+    The page sends no lines then: the scaled grids are the whole pattern,
+    and the cell is only a nominal size (the widest line spacing) for the
+    pattern domain. Nothing else may send empty lines.
+    """
+    return bool(payload.get("raw_grid_conversion")
+                and payload.get("original_grids")
+                and not payload.get("lines"))
+
+
+def _raw_grid_errors(grids):
+    """Why a raw-grid conversion's grids can't be written, as sentences."""
+    if not isinstance(grids, list) or not grids:
+        return ["The pattern has no line grids to convert."]
+    if len(grids) > MAX_INPUT_LINES:
+        return ["The pattern has more than {} line grids.".format(MAX_INPUT_LINES)]
+    errors = []
+    for index, grid in enumerate(grids):
+        try:
+            values = [grid["angle"], grid["origin"]["u"], grid["origin"]["v"],
+                      grid["shift"], grid["offset"]]
+            values.extend(grid.get("dashes") or [])
+            values.extend(grid.get("segments") or [])
+            if not all(finite(value) for value in values):
+                raise ValueError("non-finite value")
+        except Exception:
+            errors.append("Line grid {} is malformed.".format(index + 1))
+            continue
+        if abs(float(grid["offset"])) <= MIN_LENGTH:
+            errors.append("Line grid {} has no spacing between its lines.".format(index + 1))
+    return errors
+
+
+def safe_file_name(name):
+    """A default file name: no characters Windows refuses (Parquet 6")."""
+    return re.sub(r'[\\/:*?"<>|]', "", name or "").strip() or "Pattern"
+
+
+def matching_note(is_model):
+    return "A matching {} pattern already exists and will be updated.".format(
+        "model" if is_model else "drafting")
+
+
+def pattern_name(payload):
+    return (payload.get("name") or "").strip()
+
+
+def check_payload(payload):
+    """(errors, warnings) for one submitted pattern, as sentences. Nothing is written while there are errors."""
+    payload = payload if isinstance(payload, dict) else {}
+    errors, warnings = [], []
+    lines = payload.get("lines") or []
+    cell = payload.get("cell") or {}
+    width, height = cell.get("width"), cell.get("height")
+    unit, target = payload.get("unit"), payload.get("target", "model")
+    raw_grids = is_raw_grid_conversion(payload)
+
+    if not pattern_name(payload):
+        errors.append("Enter a pattern name.")
+    if raw_grids and payload.get("create_guide_view"):
+        errors.append("A pattern converted from its line grids has no drawing for a guide view; "
+                      "turn Guide view off.")
+    if unit not in ("in", "mm"):
+        errors.append("Choose inches or millimeters.")
+    if target not in ("model", "drafting"):
+        errors.append("Choose a model or drafting pattern.")
+    if payload.get("create_guide_view") and not payload.get("create_region_type"):
+        errors.append("The 3 x 3 guide view requires a filled region type.")
+    if not finite(width) or float(width) <= 0:
+        errors.append("Repeat width must be greater than zero.")
+    if not finite(height) or float(height) <= 0:
+        errors.append("Repeat height must be greater than zero.")
+    if raw_grids:
+        # No drawing and no real cell: the grids are the pattern, so they are what gets checked.
+        errors.extend(_raw_grid_errors(payload.get("original_grids")))
+        return errors, warnings
+    if payload.get("original_grids"):
+        errors.extend(_raw_grid_errors(payload["original_grids"]))
+    if not lines:
+        errors.append("Draw at least one line.")
+    if len(lines) > MAX_INPUT_LINES:
+        errors.append("Reduce the drawing to {} lines or fewer.".format(MAX_INPUT_LINES))
+    if errors:
+        return errors, warnings
+
+    width, height = float(width), float(height)
+    factor = INCH_TO_INTERNAL if unit == "in" else MM_TO_INTERNAL
+    if min(width, height) * factor < MIN_CELL[target]:
+        errors.append("The repeat cell is too small for a {} pattern.".format(target))
+    if max(width, height) * factor > MAX_CELL[target]:
+        errors.append("The repeat cell is too large for a {} pattern.".format(target))
+    if errors:
+        return errors, warnings
+
+    kept = ignored = 0
+    totals, outside = {}, {}
+    for index, line in enumerate(lines):
+        try:
+            start = (line["a"]["x"], line["a"]["y"])
+            end = (line["b"]["x"], line["b"]["y"])
+        except (KeyError, TypeError):
+            start = end = (None, None)
+        if not all(finite(value) for value in start + end):
+            errors.append("Line {} is malformed.".format(index + 1))
+            continue
+        start, end = (float(start[0]), float(start[1])), (float(end[0]), float(end[1]))
+        if math.hypot(end[0] - start[0], end[1] - start[1]) <= MIN_LENGTH:
+            errors.append("Line {} has zero length.".format(index + 1))
+            continue
+        shape = _shape_of(line, index)
+        totals[shape] = totals.get(shape, 0) + 1
+        if _clip_segment_to_cell(start, end, width, height) is None:
+            ignored += 1
+            outside[shape] = outside.get(shape, 0) + 1
+        else:
+            kept += 1
+    if not kept and not errors:
+        errors.append("No line geometry crosses the repeat cell.")
+    if ignored:
+        warnings.append(outside_warning(len(outside), ignored, all(outside[s] == totals[s] for s in outside)))
+    seams = payload.get("seam_issue_count") or 0
+    if finite(seams) and int(seams) > 0:
+        warnings.append(
+            "{} the edge of the repeat cell with no matching line on the opposite edge, "
+            "so the pattern will show a break there every time it repeats.".format(
+                plural(int(seams), "line end touches", "line ends touch")))
+    return errors, warnings
+
+
+def engine_warnings(payload, corrections, dropped):
+    """What the engine's dry run found: lines it will turn, and lines it cannot repeat."""
+    shapes, kinds = _compiled_line_shapes(payload), payload.get("shape_kinds") or {}
+
+    def drawn(indexes):
+        return set(shapes[i] if i is not None and i < len(shapes) else "line-{}".format(i) for i in indexes)
+
+    out = []
+    if corrections:
+        turned = drawn(index for index, _ in corrections)
+        out.append(rotation_warning(len(turned), len(corrections), math.degrees(max(turn for _, turn in corrections)),
+                                    any(kinds.get(shape) in CURVED_SHAPES for shape in turned)))
+    if dropped:
+        out.append(dropped_warning(len(drawn(dropped)), len(dropped)))
+    return out

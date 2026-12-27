@@ -113,7 +113,7 @@ the source. Written into `formwork_engine/adapters/ui_kit.py`,
     `from __future__ import absolute_import`; the `ModuleNotFoundError` guard in
     the package `__init__` was removed (Python 3 only name); the package imports
     nothing that needs WPF.
-  - The result dialog honours its countdown only for the `one-time` usage; the
+  - The result dialog honors its countdown only for the `one-time` usage; the
     selector gained `tool_name`, `eyebrow` and `usage` arguments in place of
     hard-coded Match Extents text and uses one list model for single and multi
     selection; every dynamic caption goes through label-case helpers.

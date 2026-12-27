@@ -839,7 +839,7 @@ origin, `script.py` included, so it must hold nothing secret.
 marked `@expose` and not starting with an underscore are callable.
 `ToolSession.run_chunked` returns the shared result shape (`status`, `summary`, `counts`,
 `log`, `items`) and emits `progress` events. WebView2 events are not reentrant, so a
-cancel cannot arrive while one handler runs: `cancel` is honoured only by a tool that
+cancel cannot arrive while one handler runs: `cancel` is honored only by a tool that
 returns to the message loop between chunks (the module says so). A tool that changes the
 model keeps one short transaction per chunk, with rollback, and never holds one across
 input; the demo has none.

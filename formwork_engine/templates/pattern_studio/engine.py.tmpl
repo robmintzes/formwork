@@ -433,6 +433,8 @@ class _PatternDomain(object):
 _ANGLE_CORRECTIONS = []
 # The index, in the pat_lines given, of the line each correction belongs to,
 # so the tool can say which shapes the rotation touches.
+# Lines the engine could not repeat and left out, by index.
+_DROPPED_LINES = []
 _ANGLE_CORRECTION_LINES = []
 _CURRENT_LINE = [None]
 
@@ -440,6 +442,7 @@ _CURRENT_LINE = [None]
 def reset_angle_corrections():
     del _ANGLE_CORRECTIONS[:]
     del _ANGLE_CORRECTION_LINES[:]
+    del _DROPPED_LINES[:]
 
 
 def get_angle_corrections():
@@ -785,6 +788,7 @@ def _create_fill_pattern(revit_pat, create_filledregion=False):
     except Exception as create_pat_err:
         log('Error creating pattern element. | {}', create_pat_err)
         raise
+        raise
 
 
 def _make_rvt_pattern(pat_name, pat_lines, domain, fillgrids=None,
@@ -816,6 +820,7 @@ def _make_rvt_pattern(pat_name, pat_lines, domain, fillgrids=None,
         try:
             revit_pat.append_line(pat_line)
         except Exception as pat_line_err:
+            _DROPPED_LINES.append(line_index)
             log('Error adding line: {} | {}', line_coords, pat_line_err)
 
     if fillgrids:
@@ -845,6 +850,17 @@ def make_pattern(pat_name, pat_lines, domain, fillgrids=None,
             host_orientation=host_orientation
             )
     return _create_fill_pattern(revit_pat, create_filledregion)
+
+
+def dry_run(pat_lines, domain, model_pattern=True):
+    # What make_pattern would do to these lines, without a transaction or a change:
+    # ([(line index, turn in radians), ...], [index of each line it would leave out, ...]).
+    reset_angle_corrections()
+    _make_rvt_pattern('dry-run', pat_lines, domain, model_pattern=model_pattern)
+    corrections = list(zip(_ANGLE_CORRECTION_LINES, _ANGLE_CORRECTIONS))
+    dropped = list(_DROPPED_LINES)
+    reset_angle_corrections()
+    return corrections, dropped
 
 
 def dry_run_angle_corrections(pat_lines, domain, model_pattern=True,

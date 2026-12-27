@@ -280,7 +280,7 @@ class PatternStudioTests(unittest.TestCase):
         firm = re.compile(r"Rockwell|\bRG\b|rgdt|rg_compat|rgpattern", re.IGNORECASE)
         for name in MODULES:
             with self.subTest(name=name):
-                raw = (TEMPLATES / (name + ".py.tmpl")).read_bytes().decode("ascii")
+                raw = (TEMPLATES / (name + ".py.tmpl")).read_text(encoding="ascii")
                 self.assertTrue(raw.startswith("# -*- coding: utf-8 -*-\n# SPDX-License-Identifier: GPL-3.0-only\n"))
                 if name == "pattern_file":
                     # Legacy identifiers are confined to one named constant.
