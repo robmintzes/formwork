@@ -10,7 +10,7 @@
 .cf .ws-title { white-space: nowrap; }
 .cf .ws-status { text-wrap: balance; }
 .cf .ws-tool { white-space: nowrap; }
-.cf .ws-tool:disabled { background: transparent; }
+.cf .ws-tool:disabled { opacity: 1; background: transparent; color: color-mix(in srgb, {{ color_text_secondary }} 80%, {{ color_text_primary }}); }
 .cf-activity { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; }
 .cf-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .cf .ws-body { display: grid; grid-template-columns: var(--ws-rail) 9px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; }

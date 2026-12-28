@@ -439,8 +439,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - `rgdt-template-tree.js`: `4a5c1ce981899dda0c9d374ae7581afd6c232cf88a59b7fd27673f1df72f2b79`
 - **Kept:** the inventory, planner, runner, filter section and run report, file for file; the page's behavior and words;
   writing while the window is open, one template per transaction and per Undo step, with Stop between them.
-- **Changed:** a run needs the source's looks and filter order, and the views that use each template, to be as the
-  preview showed them; the source compared the plan alone. A template that is out of date with the central model is
+- **Changed:** a run needs the source's filters (names, order and every setting of their look), and the views that use
+  each template, to be as the page showed them; the source compared the plan alone. A template that is out of date with the central model is
   refused with a reason (it was rolled back without one). Commit always answers for good. A run is refused, or stops,
   while another document is active or the project is closed. Escape during a run is a Stop at once. A window that cannot
   step from template to template reports an error; the source then ran without a Stop.
@@ -450,8 +450,13 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Verification:** `tests/test_copy_filters_plan.py`, `tests/test_copy_filters_run.py`, `tests/test_copy_filters_page.py`,
   and a real window in `tests/test_web_host_ironpython.py`. Source and port gave the same answers on 20,000 generated
   cases. The source passed its own checks in Revit 2024 and 2026. **The port has not been run in Revit.**
-- **Code review:** GPT-6.3 Astra and Gemini 4 Neon, separately, on the Python side (12 findings, 8 different ones; six
-  accepted, one in part, one rejected: borrowing every template from the central model before writing it).
+- **Code review:** round one by GPT-6.3 Astra and Gemini 4 Neon, separately, on the Python side (12 findings, 8
+  different ones; six accepted, one in part, one rejected: borrowing every template from the central model before
+  writing it). Round two by Astra (six findings, five accepted, one in part).
+- **Interface review:** both rounds by Claude Fable 5.2 (nine findings, then five; all fixed). The fixes from both second
+  rounds have tests but no third review.
+- **Shared kit:** a scroll cancels a countdown to close, which is also announced; a divider with nowhere to go is hidden;
+  the primary's countdown can be reset. The browser preview can run a tool's real Python over a stand-in for Revit.
 
 ## Not imported (remaining material)
 

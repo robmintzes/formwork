@@ -42,7 +42,7 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    Demo first, then Array Along Path, Pattern Studio and Reload. Each tool's list is at the end of its
    guide (`docs/toolbar/tools/` there). Nothing generated here has run in Revit yet.
 2. The Array Along Path bugs that the source tool shares are reported there as issue #874.
-3. The licensed tools: Reload, Pattern Studio and Copy Filters are built. Next are InPlace to Loadable and
+3. The licensed tools: Reload, Pattern Studio and Copy Filters are built and reviewed. Next are InPlace to Loadable and
    Renumber Along Path, then Legend Labels and 3D by Workset once they are cleared.
 4. Then Spline to Arcs, Segment Slicer, Grid Bubbles, Crop Adjust, and the review-table tools.
 
@@ -60,3 +60,6 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
   Sonnet 5.6 builders; the Revit side, the look and the joining by Opus. Code reviewed by GPT-6.3 Astra, Gemini 4
   Neon and Claude Fable 5.2 (in Astra's place for round two, at its usage limit); interface by Fable, fixes by Sonnet
   and Opus. Both reviews had their two rounds.
+- 2026-12-27: Copy Filters. The Python side, the stand-in Revit and the joining by Opus; the page and the planner tests by
+  Claude Sonnet 5.6. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2 (both
+  rounds), fixes by Sonnet and Opus.

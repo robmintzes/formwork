@@ -247,10 +247,11 @@ class CopyFiltersWindow(WebToolWindow):
     # -- what the page calls ------------------------------------------------------
     @expose
     def init_data(self):
-        """{"sources", "groups", "noun"}: read when the window opens, and again after each run."""
+        """{"sources", "groups", "noun"}: read when the window opens, and again after each run. {"running": True}
+        for a page that was loaded again during a run: it waits for copy_finished."""
         if self._run is not None:
             self._started_over, self._drawer_open = True, False
-            raise RuntimeError(RUN_ACTIVE)
+            return {"running": True}
         snapshot = self._read_inventory()
         self._last_plan = None
         return {"sources": page_sources(snapshot["sources"]), "groups": page_groups(snapshot["templates"]),

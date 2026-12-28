@@ -439,6 +439,25 @@ layout.clientWidth = 0; resize();
 assert.equal(handle.style.visibility, "", "a layout that is not drawn yet says nothing");
 ''')
 
+    def test_a_divider_comes_back_when_the_other_pane_makes_room(self):
+        self.run_node(kit() + r'''
+const css = {}, layout = {clientWidth: 1200, style: {setProperty: (k, v) => { css[k] = v; }}};
+window.localStorage = null;
+const wide = name => parseFloat(css[name]) || 0;
+const wire = (name, other, edge, initial) => {
+  const handle = add(make("div")); handle.offsetWidth = 9; handle.setPointerCapture = () => {};
+  ui.wireResizablePane(handle, {layout, pane: {getBoundingClientRect: () => ({width: wide(name)})}, property: name, storageKey: name,
+    edge, initial, min: 260, max: 520, get mainMin() { return 440 + wide(other); }});
+  return handle;
+};
+const left = wire("--a", "--b", "start", 260), right = wire("--b", "--a", "end", 260);
+press("End", {}, right); assert.equal(wide("--b"), 491);
+assert.equal(left.style.visibility, "hidden"); assert.equal(left.getAttribute("aria-valuemax"), "260");
+press("Home", {}, right); assert.equal(wide("--b"), 260);
+assert.equal(left.style.visibility, "", "there is room again"); assert.equal(left.getAttribute("aria-valuemax"), "491");
+assert.equal(wide("--a"), 260, "and its pane has not moved by itself");
+''')
+
     def test_a_found_setting_is_shown_focused_and_marked_for_a_while(self):
         self.run_node(kit() + r'''
 const field = add(make("input"));
@@ -816,10 +835,10 @@ assert.equal(document.querySelectorAll("[aria-live]").length, 1, "the countdown'
 assert.deepEqual(said(), []);
 ui.announce("Copied.");
 primary.markRun({status: "success"});
-assert.deepEqual(said(), ["Closes in 5 seconds. Any key keeps it open.", "Copied."]);
+assert.deepEqual(said(), ["Closes in 5 seconds. Press Tab to keep it open.", "Copied."]);
 seconds(3);
 assert.equal(button.textContent, "Close (2)");
-assert.deepEqual(said(), ["Closes in 5 seconds. Any key keeps it open.", "Copied."], "not once a second");
+assert.deepEqual(said(), ["Closes in 5 seconds. Press Tab to keep it open.", "Copied."], "not once a second");
 primary.reset();
 assert.deepEqual(said(), ["Copied."]);
 ''')

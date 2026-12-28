@@ -308,7 +308,7 @@ class StopTests(ToolCase):
         self.begin()
         self.assertEqual(self.events("copy_progress"), [{"done": 1, "total": 3, "label": "Copying filters 1 / 3", "status": "success",
                                                         "template_id": self.template("Building Section").Id.Value}])
-        for method in ("init_data", "plan", "execute"):
+        for method in ("plan", "execute"):
             with self.assertRaisesRegex(AssertionError, "still copying"):
                 self.call(method)
         self.call("cancel")
@@ -354,8 +354,7 @@ class StopTests(ToolCase):
 
     def test_a_page_that_started_over_during_a_run_is_not_the_only_one_told(self):
         self.begin()
-        with self.assertRaisesRegex(AssertionError, "still copying"):
-            self.call("init_data")                                    # WebView2 failed, and the host loaded the page again
+        self.assertEqual(self.call("init_data"), {"running": True})   # WebView2 failed, and the host loaded the page again
         self.assertEqual(self.drain()["status"], "success")
         self.assertIn("Copied 2 filters to 3 templates.", self.alerts[0])
         self.start(Demolition_Plan="all")

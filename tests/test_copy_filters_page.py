@@ -337,6 +337,10 @@ class RenderTests(unittest.TestCase):
                      "ws-actions", 'class="ws-search', "/bridge.js", "/tool-ui.js"):
             self.assertIn(part, page)
 
+    def test_what_is_locked_is_not_faded(self):
+        css = rendered()["tool.css"]
+        self.assertRegex(css, r"\.cf \.ws-tool:disabled \{[^}]*opacity: 1;")
+
     def test_text_is_never_under_12px(self):
         css = rendered()["tool.css"]
         self.assertNotRegex(css, r"#[0-9a-fA-F]{3,8}\b|rgba?\(")          # colors come from the tokens
@@ -402,9 +406,10 @@ const name = F.plans.copy.names[id].value;
 assert.equal(stop(id, "name").value, name);
 type(stop(id, "name"), "Mine");
 await wait(150);
-await reply("plan", Object.assign({}, F.plans.copy, {names: {[id]: {value: name, error: "Give the copy a name.", default: false}}}));
+await reply("plan", Object.assign({}, F.plans.copy, {ready: false, status: {lead: "Fix the name for the copy.", rest: ""}, names: {[id]: {value: name, error: "Give the copy a name.", default: false}}}));
 assert.equal(stop(id, "name").value, "Mine");
 assert.ok(block(id).textContent.includes("Give the copy a name."));
+assert.equal(spoken[spoken.length - 1], "Give the copy a name.", "the reason, and not only that there is one");
 assert.equal(stop(id, "name").getAttribute("aria-invalid"), "true");
 ''')
 
@@ -688,8 +693,9 @@ assert.equal(status(), "It changed."); assert.ok(!locked(run()));
     def test_a_page_loaded_during_a_run_starts_when_the_run_has_ended(self):
         self.run_page(r'''
 await flush();
-await answer(last("init_data"), null, "Copy Filters is still copying.");
-assert.ok(status().includes("still copying"));
+await reply("init_data", {running: true});
+assert.equal(status(), "Copy Filters is still copying. This page starts when it has finished. Close stops it.");
+assert.equal($("tool-state").textContent, "Copying…"); assert.ok(locked(run()));
 await emit("copy_finished", {status: "success", summary: "Copied.", counts: {success: 1}, log: [], items: []});
 await reply("init_data", F.init);
 await wait(0); await reply("plan", F.plans.empty);
@@ -807,7 +813,7 @@ assert.ok(status().includes("Reading the model"), "it is shown");
 assert.ok(spoken.includes(summary));
 assert.ok(!spoken.some(words => words.includes("Reading the model")));
 const heard = document.querySelectorAll("[aria-live]").map(region => region.textContent);
-assert.deepEqual(heard.sort(), [summary, "Closes in 5 seconds. Any key keeps it open."].sort());
+assert.deepEqual(heard.sort(), [summary, "Closes in 5 seconds. Press Tab to keep it open."].sort());
 ''')
 
     def test_the_names_a_screen_reader_hears(self):

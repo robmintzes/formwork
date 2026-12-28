@@ -309,7 +309,7 @@
   function outcomeWord(result) { return OUTCOME_WORDS[result && result.status] || OUTCOME_WORDS.failed; }
   function copyingWord() { return (state.stopping ? "Stopping" : "Copying") + ELLIPSIS; }
   function paintHeader() {
-    $("tool-state").textContent = state.running ? copyingWord() : state.outcome ? outcomeWord(state.outcome.result)
+    $("tool-state").textContent = state.running || state.waiting ? copyingWord() : state.outcome ? outcomeWord(state.outcome.result)
       : "Ready " + MIDDLE_DOT + " " + (state.changed ? plural(state.changed, "template", "templates") + " changed so far"
         : "nothing changed yet");
   }
@@ -364,9 +364,10 @@
       if (seq !== state.planSeq) return;
       state.pending = false;
       state.plan = plan;
-      state.tree.setNames(plan.names || {});
-      state.tree.setNotes(plan.notes || {});
       paintAll();
+      // Last: what is wrong with a name is said after, and so instead of, the footer's "Fix the name for the copy."
+      state.tree.setNotes(plan.notes || {});
+      state.tree.setNames(plan.names || {});
     }).catch(function (error) {
       if (seq !== state.planSeq) return;
       console.error("Copy Filters: plan failed", error);
@@ -565,7 +566,7 @@
   }
   function onFinished(result) {
     if (!state.running) {
-      if (state.loadError) start();                   // this page was loaded during the run, and had to wait for it
+      if (state.waiting) start();                     // this page was loaded during the run, and had to wait for it
       return;
     }
     result = result || {};
@@ -830,9 +831,15 @@
     start();
   }
   function start() {
-    state.loadError = "";
+    state.waiting = false;
     state.notice = null;
     call("init_data").then(function (data) {
+      if (data.running) {
+        state.waiting = true;
+        state.notice = { lead: "Copy Filters is still copying.", rest: "This page starts when it has finished. Close stops it." };
+        paintAll();
+        return;
+      }
       applyInit(data);
       schedulePlan(true);
     }).catch(function (error) {

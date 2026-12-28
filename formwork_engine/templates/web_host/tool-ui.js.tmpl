@@ -148,7 +148,7 @@
     KEEPS_OPEN.forEach(function (name) {
       document.addEventListener(name, stop);
     });
-    countdownRegion().textContent = "Closes in " + seconds + (seconds === 1 ? " second" : " seconds") + ". Any key keeps it open.";
+    countdownRegion().textContent = "Closes in " + seconds + (seconds === 1 ? " second" : " seconds") + ". Press Tab to keep it open.";
     tick();
     return stop;
   }
@@ -220,6 +220,7 @@
   //   ui.wireResizablePane(handle, {layout, pane, property: "--ws-rail", storageKey,
   //                                 initial: 340, min: 280, max: 520, mainMin: 370});
   // edge: "end" is for a pane to the right of its handle.
+  var dividers = [];      // what each divider says of the room it has; another one moving can change it
   function wireResizablePane(handle, options) {
     var layout = options.layout, pane = options.pane;
     var initial = options.initial || 320, minimum = options.min || 260, maximum = options.max || 560;
@@ -232,15 +233,18 @@
     function limit() {
       return Math.max(minimum, Math.min(maximum, layout.clientWidth - (options.mainMin || 320) - handle.offsetWidth));
     }
+    function describe() {
+      handle.setAttribute("aria-valuemax", String(Math.round(limit())));
+      // A window with room for one width only: the handle goes, out of the tab order too.
+      // Hidden and not removed, so a grid keeps its column.
+      handle.style.visibility = layout.clientWidth > 0 && limit() <= minimum ? "hidden" : "";
+    }
     function apply() {
       var width = Math.max(minimum, Math.min(limit(), preferred));
       layout.style.setProperty(options.property, width + "px");
       handle.setAttribute("aria-valuemin", String(minimum));
-      handle.setAttribute("aria-valuemax", String(Math.round(limit())));
       handle.setAttribute("aria-valuenow", String(Math.round(width)));
-      // A window with room for one width only: the handle goes, out of the tab order too.
-      // Hidden and not removed, so a grid keeps its column.
-      handle.style.visibility = layout.clientWidth > 0 && limit() <= minimum ? "hidden" : "";
+      dividers.forEach(function (tell) { tell(); });
       return width;
     }
     function save() {
@@ -277,6 +281,7 @@
       set(to);
     });
     window.addEventListener("resize", apply);
+    dividers.push(describe);
     apply();
     return { set: set, reset: function () { set(initial); } };
   }
