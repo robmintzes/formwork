@@ -330,14 +330,16 @@ def _row_action(reasons):
 
 
 def reconcile(planned, settings, record, alive_ids, remove_orphans, moved=False, displaced_ids=(), retyped_ids=(),
-              stale_ids=()):
+              stale_ids=(), typed_ids=None):
     """What happens to each material's row: add, keep, update, move, remove, or orphan (kept, though not selected).
 
     A row is found again by its material's id in the record, and its swatch and label count only while their ids are in
     alive_ids. With remove_orphans off, an orphan keeps a place after the planned rows. displaced_ids are elements that
     stand away from where the record puts them, so that their row goes back into line; retyped_ids are swatches whose
     type is no longer their material's filled-region type; stale_ids are materials whose filled-region type no longer
-    looks like them. An orphan is not brought up to date with its material. Returns a list of dicts and changes nothing.
+    looks like them. An orphan is not brought up to date with its material. typed_ids are the materials that have a
+    filled-region type, when that is known: an orphan with neither a swatch nor a type can't be drawn, so it goes.
+    Returns a list of dicts and changes nothing.
     """
     alive, displaced, retyped, stale = _ids(alive_ids), _ids(displaced_ids), _ids(retyped_ids), _ids(stale_ids)
 
@@ -396,7 +398,7 @@ def reconcile(planned, settings, record, alive_ids, remove_orphans, moved=False,
             continue
         action = {"material_id": material_id, "label": clean_label(row.get("label")),
                   "box_id": living(row.get("box_id")), "label_id": living(row.get("label_id"))}
-        if remove_orphans:
+        if remove_orphans or (action["box_id"] is None and typed_ids is not None and material_id not in typed_ids):
             action.update({"action": "remove", "row": None, "reasons": []})
         else:
             reasons = list(legend_reasons)
@@ -406,6 +408,8 @@ def reconcile(planned, settings, record, alive_ids, remove_orphans, moved=False,
                 reasons.append("missing_box")
             elif action["box_id"] in retyped:
                 reasons.append("type")
+            if action["label"] and action["label_id"] is None:
+                reasons.append("missing_label")
             action.update({"action": "orphan", "row": slot, "reasons": reasons})
             slot += 1
         actions.append(action)
@@ -522,7 +526,7 @@ def _valid_values(record):
         return False
     if anchor and not (isinstance(anchor, list) and len(anchor) == 3 and all(_is_number(value) for value in anchor)):
         return False
-    return (_texts_or_none([record.get("prefix")] + [row.get("label") for row in rows])
+    return (_texts_or_none([record.get("prefix")] + [row.get(key) for row in rows for key in ("label", "material_uid")])
             and _numbers_or_none([record.get(key) for key in ("scale", "line_style_id", "line_weight", "text_type_id",
                                                              "base_type_id")])
             and _numbers_or_none([row.get(key) for row in rows for key in ("box_id", "label_id")]))

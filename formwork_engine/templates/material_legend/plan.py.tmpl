@@ -64,6 +64,8 @@ DEFAULT_LINE_STYLE_NAME = "Thin Lines"
 NO_LEGEND_TO_COPY = ("Revit can only make a legend by copying one, and this project has none. "
                      "Make one in Revit (View > Legends > Legend), then choose New legend again.")
 
+GONE = "A material that is no longer in the project"
+
 PILLS = {
     "add": ("New", "ok"),
     "update": ("Changed", "info"),
@@ -157,14 +159,15 @@ def _line_style_name(snapshot, style_id):
 def default_base_id(snapshot):
     """What a new filled-region type is copied from: the first type without masking, by name.
 
-    When the project has only the tool's own types left, one of those is copied: everything that shows is set
+    When there is none, one of the tool's own types is copied, or one with masking: everything that shows is set
     afterwards.
     """
-    candidates = sorted((item for item in snapshot.get("base_types") or [] if not item.get("masking")), key=_named)
-    if not candidates:
-        candidates = sorted(({"id": value[0], "name": value[1]}
-                             for value in (snapshot.get("stamped_types") or {}).values()), key=_named)
-    return _int(candidates[0]["id"]) if candidates else None
+    bases = snapshot.get("base_types") or []
+    own = [{"id": value[0], "name": value[1]} for value in (snapshot.get("stamped_types") or {}).values()]
+    for candidates in ([item for item in bases if not item.get("masking")], own, bases):
+        if candidates:
+            return _int(sorted(candidates, key=_named)[0]["id"])
+    return None
 
 
 def first_label(snapshot, material_id):
@@ -308,7 +311,7 @@ def _rows_in(snapshot, state):
 
 def _drawn_again(action):
     """Whether the run draws a kept, unselected row again: its swatch or label is gone, or has to change."""
-    return action["action"] == "orphan" and bool(action["reasons"] or (action["label"] and action["label_id"] is None))
+    return action["action"] == "orphan" and bool(action["reasons"])
 
 
 def _unsaid(actions, types):
@@ -428,15 +431,15 @@ def build_plan(snapshot, state):
         if look and not _looks_like(look, _by_id(snapshot.get("materials"), row["material_id"]), line_weight):
             stale.add(row["material_id"])
 
+    stamped = dict((int(key), (value[0], value[1])) for key, value in (snapshot.get("stamped_types") or {}).items())
     actions = []
     if target is not None:
         actions = rules.reconcile(rows_in, settings, record, view.get("alive_ids"),
                                   bool(state.get("remove_orphans", True)),
                                   moved=bool(picked) and has_legend,
                                   displaced_ids=view.get("displaced_ids"), retyped_ids=view.get("retyped_ids"),
-                                  stale_ids=stale)
+                                  stale_ids=stale, typed_ids=set(stamped))
 
-    stamped = dict((int(key), (value[0], value[1])) for key, value in (snapshot.get("stamped_types") or {}).items())
     by_name = dict((key, (value[0], value[1])) for key, value in (snapshot.get("type_names") or {}).items())
     types = {"materials": {}, "renames": [], "creates": []}
     if rows_in and prefix_ok and not duplicates:
@@ -467,7 +470,7 @@ def build_plan(snapshot, state):
     new_types = updated_types = 0
     for entry in ordered:
         material_id = entry["material_id"]
-        material = _by_id(snapshot.get("materials"), material_id) or {"name": u"{}".format(material_id)}
+        material = _by_id(snapshot.get("materials"), material_id) or {"name": GONE}
         type_entry = types["materials"].get(material_id) or {}
         notes = list(warnings.get(material_id, []))
         if type_entry.get("note"):
@@ -586,8 +589,17 @@ def _target_changes(shown, now):
     return [_finding(u"", what) for what in found]
 
 
-def _redraws(plan, material_id):
-    return any(action["material_id"] == material_id and _drawn_again(action) for action in plan.get("actions") or [])
+REASON_CHANGES = (
+    ("label", "Its label was edited in Revit."),
+    ("missing_label", "Its label was deleted in Revit."),
+    ("missing_box", "Its swatch was deleted in Revit."),
+    ("type", "Its swatch has another type now."),
+    ("position", "It was moved in Revit."),
+)
+
+
+def _reasons(plan, material_id):
+    return set(reason for action in plan.get("actions") or [] if action["material_id"] == material_id for reason in action["reasons"])
 
 
 def _shapes(plan, swatch):
@@ -623,9 +635,15 @@ def _row_change(shown, before, now, after):
         return "Its pattern or color has changed."
     if after["pill"] != before["pill"]:
         return "Its filled-region type would be updated now."
-    if _redraws(now, material_id) and not _redraws(shown, material_id):
-        return "It would be drawn again now."
-    return None
+    # What was done to it in Revit since. A reason that is gone is no surprise: the row comes out as it was shown.
+    fresh = _reasons(now, material_id) - _reasons(shown, material_id)
+    for reason, what in REASON_CHANGES:
+        if reason in fresh:
+            return what
+    if fresh:
+        return "It has changed since."
+    news = [note for note in after["notes"] if note not in before["notes"]]
+    return u" ".join(news) or None
 
 
 def surprises(shown, now):
@@ -644,8 +662,7 @@ def surprises(shown, now):
         material_id = row["material_id"]
         what = _row_change(shown, before.get(material_id), now, after.get(material_id))
         if what:
-            name = row["name"] if row["name"] != u"{}".format(material_id) else u""
-            found.append(_finding(row["label"] or name, what))
+            found.append(_finding(row["label"] or row["name"], what))
     return found + [_finding(u"", error["message"]) for error in new_errors]
 
 

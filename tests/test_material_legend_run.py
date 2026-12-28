@@ -126,6 +126,47 @@ class ReadTests(ToolCase):
         self.assertRaisesRegex(ValueError, "closed", self.window.init_data)
 
 
+    def test_a_material_without_a_pattern_or_a_color(self):
+        oak = named(self.doc, OAK)
+        oak.look((None, None), (named(self.doc, "Sand"), None))
+        self.changed()
+        snapshot = self.window._project()
+        self.assertEqual((snapshot["materials"][oak.Id.Value]["fg"], snapshot["materials"][oak.Id.Value]["bg"]["color"]), ({"pattern_id": None, "color": ""}, ""))
+        view = self.draw(OAK)
+        self.assertEqual(self.types()["Legend_WD-1 White oak, rift cut"].BackgroundPatternColor.numbers, (0, 0, 0), "a color that Revit doesn't give stays as it was")
+        self.assertEqual(self.actions(self.preview()), [("WD-1 White oak, rift cut", "Unchanged")])
+        self.assertEqual(len(self.swatches(view)), 1)
+
+    def test_which_materials_are_in_use(self):
+        kind = named(self.doc, "Partition")
+        with mock.patch.object(kind, "GetCompoundStructure", mock.Mock(wraps=kind.GetCompoundStructure), create=True) as asked:
+            revit.Wall(self.doc, kind)
+            revit.Placed(self.doc, revit.ElementType(self.doc, "In-place ceiling"), "OST_Ceilings")
+            self.changed()
+            self.assertEqual(len([each for each in self.window.init_data()["materials"] if each["in_use"]]), 8)
+            self.assertEqual(asked.call_count, 1, "every type is read once")
+
+    def test_where_it_can_be_started_from(self):
+        for name, scopes in (("Section 1", 1), ("Finish Legend", 1), ("Door types", 0), ("Finish notes", 0), ("Working plans", 0)):
+            self.doc.ActiveView = named(self.doc, name)
+            self.assertEqual(len(self.script.MaterialLegendWindow(self.doc, self.ui).init_data()["scopes"]), scopes, name)
+        window = self.script.MaterialLegendWindow(self.doc, self.ui)
+        window.started_from = named(self.doc, "Section 1")
+        window.started_from.IsValidObject = False
+        self.assertEqual(window.init_data()["scopes"], [], "it has been deleted since")
+
+    def test_templates_are_no_views_to_draw_in(self):
+        revit.View(self.doc, "Legend template", "Legend", template=True)
+        self.changed()
+        self.assertNotIn("Legend template", [view["name"] for view in self.window.init_data()["views"]])
+
+    def test_a_project_whose_types_all_mask(self):
+        self.types()["Diagonal Up"].__dict__["_IsMasking"] = True
+        self.changed()
+        self.draw(OAK)
+        self.assertFalse(self.types()["Legend_WD-1 White oak, rift cut"].IsMasking)
+
+
 class NewViewTests(ToolCase):
     def test_a_new_drafting_view(self):
         view = self.draw()
@@ -146,15 +187,19 @@ class NewViewTests(ToolCase):
         self.assertEqual(self.types()["Diagonal Up"].written, [], "the type that new ones are copied from stays as it is")
 
     def test_a_new_legend_is_an_emptied_copy(self):
+        def grouped(doc, view):
+            group, note = revit.Group(doc, "Group"), revit.TextNote(doc, view.Id, XYZ(), "In a group", doc.default_text.Id)
+            group.OwnerViewId, note.GroupId, group.attached = view.Id, group.Id, [note]
         self.doc.copies_bring = [
-            lambda doc, view: setattr(revit.TextNote(doc, view.Id, XYZ(), "Copied", doc.default_text.Id), "GroupId", revit.NONE),
+            lambda doc, view: setattr(revit.TextNote(doc, view.Id, XYZ(), "Copied", doc.default_text.Id), "Pinned", True),
             lambda doc, view: setattr(revit.Element(doc, "Component", "OST_LegendComponents"), "OwnerViewId", view.Id),
-            lambda doc, view: setattr(revit.Element(doc, "Sketch plane"), "OwnerViewId", view.Id)]
+            lambda doc, view: setattr(revit.Element(doc, "Sketch plane"), "OwnerViewId", view.Id), grouped]
         view = self.draw(state={"target": "new_legend"})
         self.assertEqual((view.Name, view.ViewType), ("Finish Legend", "Legend"))
         self.assertNotIn("Copied", self.labels(view))
         left = [each._name for each in self.doc.all() if getattr(each, "OwnerViewId", None) == view.Id and isinstance(each, revit.Element)]
-        self.assertNotIn("Component", left)
+        self.assertFalse({"Component", "Group"} & set(left))
+        self.assertNotIn("In a group", self.labels(view))
         self.assertIn("Sketch plane", left, "only what is drawn goes")
 
     def test_a_view_that_keeps_its_scale_gets_a_legend_of_the_same_size_on_the_sheet(self):
@@ -343,6 +388,105 @@ class UpdateTests(ToolCase):
         self.assertIn("My paint", self.types())
         self.assertEqual(self.types()["My paint"].written, paint.written)
 
+    def test_a_view_that_was_copied_with_its_legend_has_none(self):
+        copy = revit.View(self.doc, "Finish notes copy", "DraftingView", 12)
+        copy.stored = dict(self.view.stored)
+        copies = []
+        for each in self.in_view(self.view, (revit.FilledRegion, revit.TextNote)):
+            made = revit.FilledRegion(self.doc, each.kind, copy.Id, each.loops) if isinstance(each, revit.FilledRegion) else revit.TextNote(
+                self.doc, copy.Id, each.Coord, each._text, each.kind)
+            made.stored = dict(each.stored)
+            copies.append(made.Id)
+        self.changed()
+        self.assertEqual([view["has_legend"] for view in self.window.init_data()["views"]], [False, True, False])
+        self.draw(PAINT, state={"target": copy.Id.Value, "anchor": [0.0, 0.0, 0.0]})
+        self.assertTrue(all(self.doc.GetElement(key) for key in copies), "they are nobody's, so they stay")
+
+    def test_a_type_that_was_copied_is_not_taken_for_the_first(self):
+        paint = self.types()["Legend_PT-1 Eggshell, warm white"]
+        self.doc.IsModifiable = True
+        mine = paint.Duplicate("My paint")
+        self.doc.IsModifiable = False
+        for each in self.in_view(self.view, revit.FilledRegion):
+            each.kind = mine.Id if each.kind == paint.Id else each.kind
+        self.doc.elements.pop(paint.Id.Value)
+        self.changed()
+        self.window.apply(self.preview(PAINT, STONE, OAK)["revision"])
+        self.assertEqual(mine._name, "My paint")
+        self.assertIn("Legend_PT-1 Eggshell, warm white", self.types())
+
+    def test_materials_whose_ids_have_changed(self):
+        """Two that were new have changed places when the project was synchronized."""
+        stone, felt = named(self.doc, STONE), named(self.doc, FELT)
+        one, two = stone.Id, felt.Id
+        stone.Id, felt.Id = two, one
+        self.doc.elements[two.Value], self.doc.elements[one.Value] = stone, felt
+        self.changed()
+        self.state["rows"] = self.window.target_defaults(self.view.Id.Value)["rows"]
+        self.assertEqual(self.state["rows"][1], {"material_id": two.Value, "label": "ST-1 Honed limestone"})
+        self.assertEqual({pill for _, pill in self.actions(self.preview())}, {"Unchanged"})
+
+    def test_a_label_edited_after_the_preview(self):
+        """The row changes anyway, so only what is known of it tells that something else would be lost."""
+        model = self.preview(state={"sizes": dict(self.state["sizes"], box_w="1 1/2")})
+        note = [each for each in self.in_view(self.view, revit.TextNote) if each.Text.startswith("ST-1")][0]
+        note._text = "ST-1 Limestone, sealed"
+        self.assertEqual(self.window.apply(model["revision"])["changed"], [{"name": "ST-1 Honed limestone", "what": "Its label was edited in Revit."}])
+        self.assertEqual(note._text, "ST-1 Limestone, sealed")
+
+    def test_another_legend_that_changes_after_the_preview(self):
+        self.draw(PAINT, state={"target": "new", "new_name": "Paints"})
+        model = self.preview(PAINT, STONE, PT1="PT-1 Milk", state={"target": self.view.Id.Value})
+        other = [each for each in self.doc.all() if isinstance(each, revit.TextNote) and each.OwnerViewId != self.view.Id][0]
+        other._text = "PT-1 Cream"
+        [found] = self.window.apply(model["revision"])["changed"]
+        self.assertIn("PT-1 Cream", found["what"])
+
+    def test_a_kept_row_whose_material_is_gone(self):
+        self.doc.elements.pop(self.id_of(STONE))
+        self.changed()
+        self.state = dict(self.state, rows=self.rows(PAINT, OAK), remove_orphans=False)
+        model = self.preview()
+        self.assertEqual(self.actions(model)[-1], ("ST-1 Honed limestone", "Kept, not selected"))
+        self.assertEqual(self.window.apply(model["revision"])["done"]["status"], "success")
+        self.assertFalse(self.preview()["primary"]["enabled"], "and that is all there is to do")
+        self.draw(PAINT, OAK, state={"sizes": dict(self.state["sizes"], box_w="1 1/2")})
+        self.assertEqual([region.loops[0][1][0].X for region in self.swatches(self.view)], [4.5] * 3, "it takes the new size, too")
+        self.assertEqual(self.labels(self.view)[-1], "ST-1 Honed limestone")
+
+    def test_a_kept_row_that_cannot_be_drawn_says_that_it_goes(self):
+        for region in self.swatches(self.view)[1:2]:
+            self.doc.elements.pop(region.Id.Value)
+        self.doc.elements.pop(self.types()["Legend_ST-1 Honed limestone"].Id.Value)
+        self.changed()
+        model = self.preview(PAINT, OAK, state={"remove_orphans": False})
+        self.assertEqual(self.actions(model)[-1], ("ST-1 Honed limestone", "Will be removed"))
+        self.window.apply(model["revision"])
+        self.assertEqual(len(self.labels(self.view)), 2)
+
+    def test_a_kept_row_whose_label_was_deleted(self):
+        [note] = [each for each in self.in_view(self.view, revit.TextNote) if each.Text.startswith("WD-1")]
+        middle = note.Coord.Y
+        self.doc.elements.pop(note.Id.Value)
+        self.changed()
+        self.draw(PAINT, STONE, state={"remove_orphans": False})
+        [note] = [each for each in self.in_view(self.view, revit.TextNote) if each.Text.startswith("WD-1")]
+        self.assertAlmostEqual(note.Coord.Y, middle, msg="in the middle of its swatch again")
+
+    def test_a_label_with_two_spaces(self):
+        self.draw(PAINT, STONE, OAK, PT1="PT-1  Milk")
+        self.assertEqual({pill for _, pill in self.actions(self.preview())}, {"Unchanged"})
+
+    def test_what_the_run_says(self):
+        named(self.doc, OAK).look((None, (0, 0, 0)))
+        self.changed()
+        self.assertEqual(self.apply(state={"mode": "types"})["done"]["summary"], "1 filled-region type brought up to date")
+        for each in self.in_view(self.view, (revit.FilledRegion, revit.TextNote)):
+            each.move(XYZ(5, 5))
+        self.changed()
+        self.assertEqual(self.apply(state={"mode": "draw"})["done"]["summary"], "Finish notes: its new place is saved")
+        self.assertEqual(self.apply(INK, PAINT, STONE, OAK)["done"]["summary"], "Finish notes: 1 row added, 3 rows moved")
+
     def test_the_legend_of_another_view_shares_the_types(self):
         view = self.draw(PAINT, state={"target": "new", "new_name": "Paints"})
         self.assertEqual(view.Name, "Paints")
@@ -386,6 +530,11 @@ class RefusalTests(ToolCase):
         view = self.draw(PAINT, OAK, state={"anchor": [0.0, 0.0, 0.0]})
         self.doc.IsWorkshared, self.doc.borrowed = True, [self.types()["Legend_WD-1 White oak, rift cut"].Id]
         self.assertIn("Someone else is editing the filled-region type Legend_WD-1", self.nothing_happened(lambda: self.apply(PAINT, OAK, WD1="Oak")))
+        self.assertEqual(self.apply(PAINT, OAK, INK)["done"]["status"], "success", "that type doesn't change")
+        self.doc.borrowed, self.doc.newer = [], [self.swatches(view)[1].Id]
+        self.changed()
+        self.assertEqual(self.preview(PAINT)["errors"][0]["message"], "Finish notes was changed in the central model. Reload Latest, then come back.")
+        self.doc.newer = []
         self.doc.borrowed = [self.swatches(view)[0].Id]
         self.changed()
         model = self.preview(PAINT, INK)

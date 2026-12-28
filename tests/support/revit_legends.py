@@ -19,18 +19,33 @@ except ImportError:         # on IronPython, with this folder on the path
     import revit_curves
 
 plain, ElementId, XYZ, NONE = revit_curves.plain, revit_curves.ElementId, revit_curves.XYZ, revit_curves.NONE
-Refusal, BadArgument, Color = revit_curves.InvalidOperationException, revit_curves.ArgumentException, revit_curves.revit_views.Color
+Refusal, BadArgument = revit_curves.InvalidOperationException, revit_curves.ArgumentException
 PROHIBITED = u"\\:{}[]|;<>?`~"
 
 
+class Color(object):
+    """Without its three numbers it isn't valid, and has none to give."""
+
+    def __init__(self, *numbers):
+        self.numbers, self.IsValid = numbers, bool(numbers)
+
+    def _number(index):
+        def read(self):
+            if not self.IsValid:
+                raise Refusal("The color is not valid.")
+            return self.numbers[index]
+        return property(read)
+    Red, Green, Blue = _number(0), _number(1), _number(2)
+
+
 class Document(revit_curves.Document):
-    """``notes_come_out`` changes the text of every new note, and ``swatches_shift`` the place of every new region, as nobody
+    """``newer`` are the ids of what somebody has changed in the central model since. ``notes_come_out`` changes the text of every new note, and ``swatches_shift`` the place of every new region, as nobody
     expects of Revit. ``copies_bring`` is what a copied legend view has in it. ``keeps_scale`` is a view template's."""
 
     def __init__(self, title, unit="feetFractionalInches"):
         revit_curves.Document.__init__(self, title, unit=unit)
         self.notes_come_out, self.swatches_shift, self.copies_bring, self.keeps_scale, self.schemas = None, None, (), False, {}
-        self.default_text = None
+        self.default_text, self.newer = None, []
 
     def GetElement(self, key):
         if isinstance(key, ElementId):
@@ -45,6 +60,13 @@ class Document(revit_curves.Document):
         for note in [element for element in self.all() if isinstance(element, TextNote)]:
             note.measured = True
 
+    def Delete(self, which):
+        for key in [which] if isinstance(which, ElementId) else which:
+            element = self.elements[key.Value]
+            if element.Pinned or element.GroupId != NONE:
+                raise BadArgument("ElementId cannot be deleted.")
+        return revit_curves.Document.Delete(self, which)
+
     def must_be_open(self):
         if not self.IsModifiable:
             raise Refusal("Modifying is forbidden because the document has no open transaction.")
@@ -58,7 +80,7 @@ class Element(revit_curves.Element):
         Element.unique += 1
         self.UniqueId = "{0:08x}-{1:08x}".format(Element.unique, self.Id.Value)
         self.stored, self.values, self.OwnerViewId, self.GroupId, self.IsValidObject = {}, {}, NONE, NONE, True
-        self.Category = None if category is None else doc.category(category)
+        self.Category, self.Pinned = None if category is None else doc.category(category), False
 
     def GetEntity(self, schema):
         return Entity(schema, self.stored.get(schema.guid))
@@ -268,6 +290,18 @@ class CurveElement(Element):
 
 
 class Dimension(Element):
+    pass
+
+
+class Group(Element):
+    pass
+
+
+class ImageInstance(Element):
+    pass
+
+
+class ImportInstance(Element):
     pass
 
 
@@ -488,7 +522,7 @@ def modules(doc, alerts=None):
     found = revit_curves.modules(doc, alerts)
     db = found["Autodesk.Revit.DB"]
     for kind in (FillPatternElement, Material, FilledRegionType, TextNoteType, ViewFamilyType, HostObjAttributes, CurveLoop, CurveElement, Dimension,
-                 FamilyInstance, FilledRegion, TextNote, View, ViewSheet, Wall, Floor, RoofBase):
+                 FamilyInstance, Group, ImageInstance, ImportInstance, FilledRegion, TextNote, View, ViewSheet, Wall, Floor, RoofBase):
         setattr(db, kind.__name__, kind)
     db.FilteredElementCollector, db.TextNoteOptions = Collector, text_options
     db.ElementOwnerViewFilter = lambda view: lambda element: getattr(element, "OwnerViewId", NONE) == view
@@ -500,6 +534,8 @@ def modules(doc, alerts=None):
     db.DisplayUnit = plain(METRIC="METRIC", IMPERIAL="IMPERIAL")
     db.Line = plain(CreateBound=staticmethod(revit_curves.Line))
     db.Element = plain(Name=plain(GetValue=staticmethod(lambda element: element._name)))
+    db.WorksharingUtils.GetModelUpdatesStatus = staticmethod(lambda doc, key: "UpdatedInCentral" if key in doc.newer else "CurrentWithCentral")
+    db.ModelUpdatesStatus = plain(UpdatedInCentral="UpdatedInCentral", DeletedInCentral="DeletedInCentral")
     storage = types.ModuleType("Autodesk.Revit.DB.ExtensibleStorage")
     storage.Schema, storage.SchemaBuilder, storage.Entity, storage.AccessLevel = Schema, SchemaBuilder, Entity, plain(Public="Public")
     found["Autodesk.Revit.DB.ExtensibleStorage"] = storage

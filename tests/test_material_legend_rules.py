@@ -752,7 +752,7 @@ class PlanTests(unittest.TestCase):
         del legend["materials"][2]
         for orphans_go, action in ((True, "remove"), (False, "orphan")):
             out = plan.build_plan(legend, state((1, "A"), (2, "B"), target=10, remove_orphans=orphans_go))
-            self.assertEqual((actions(out)[2][0], out["rows"][1]["name"], out["rows"][1]["label"]), (action, "2", "B"))
+            self.assertEqual((actions(out)[2][0], out["rows"][1]["name"], out["rows"][1]["label"]), (action, "A material that is no longer in the project", "B"))
 
     def test_no_rows(self):
         out = plan.build_plan(snapshot(), dict(state(), rows=[]))

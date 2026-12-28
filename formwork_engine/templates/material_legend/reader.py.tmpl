@@ -78,11 +78,8 @@ def shapes(doc, numbers):
     """{str(pattern's id): its shape, or {"error": why it can't be drawn}}"""
     found = {}
     for number in sorted(numbers):
-        element = doc.GetElement(eid(number))
-        if element is None:
-            continue
         try:
-            found[str(number)] = shape_of(element)
+            found[str(number)] = shape_of(doc.GetElement(eid(number)))
         except Exception as error:              # its color can still be shown
             log(u"Material Legend: a pattern can't be read: {}", error)
             found[str(number)] = {"error": "Revit did not give this pattern."}
@@ -187,7 +184,7 @@ def _line_styles(doc):
 
 
 def project(doc, active):
-    """The snapshot of plan.py. What it says of a view with a legend is only the record: see ``look_at``."""
+    """The snapshot of plan.py. Views without a legend may have more to say: see ``look_at``."""
     metric = doc.DisplayUnitSystem == DB.DisplayUnit.METRIC
     stamped, names, bases, looks, last = {}, {}, [], {}, {}
     for region_type in of_class(doc, DB.FilledRegionType):
@@ -213,10 +210,13 @@ def project(doc, active):
                                        "record_text": mark[2] if mark and mark[0] == "legend" else "", "alive_ids": [], "displaced_ids": [],
                                        "retyped_ids": [], "notes": {}, "moved_by": None, "why_not": ""}
     kind = text_type(doc)
-    return {"materials": materials, "views": views, "active_view_id": eid_int(active.Id) if active is not None and eid_int(active.Id) in views else None,
+    found = {"materials": materials, "views": views, "active_view_id": eid_int(active.Id) if active is not None and eid_int(active.Id) in views else None,
             "base_types": bases, "stamped_types": stamped, "type_names": names, "type_looks": looks, "text_style": type_name(kind) if kind else "",
             "new_view_scale": 50 if metric else 48, "metric": metric, "patterns": shapes(doc, patterns - set([None])), "line_styles": _line_styles(doc),
             "legend_source_id": _legend_to_copy(everything), "view_names": [view.Name for view in everything]}
+    for number in [number for number in views if views[number]["record_text"]]:
+        look_at(doc, found, number)             # the preview says where else a material is, and with which label
+    return found
 
 
 # -- a legend that is there --------------------------------------------------------------------
@@ -234,7 +234,17 @@ def corner_of(region, axes):
 
 
 def said_by(note):
-    return u" ".join(note.Text.split())
+    return rules.one_line(note.Text)
+
+
+def _by_material(doc, record):
+    """The record with the ids that its materials have now. The id of a new material can change when a workshared project is
+    synchronized, and then belong to another one. A material that is gone gets an id that nothing has."""
+    rows = []
+    for index, row in enumerate(record["rows"]):
+        found = doc.GetElement(row["material_uid"]) if row.get("material_uid") else None
+        rows.append(dict(row, material_id=eid_int(found.Id) if isinstance(found, DB.Material) else -2 - index))
+    return dict(record, rows=rows)
 
 
 def drawn_in(doc, view):
@@ -253,12 +263,18 @@ def _known(doc, view, record):
     found = drawn_in(doc, view)
 
     def element_of(row, role, key):
-        material = row["material_id"]
-        there = found.get((role, material if doc.GetElement(eid(material)) is not None else None), [])
+        gone = row["material_id"] < 0
+        there = found.get((role, None if gone else row["material_id"]), [])
         same = [element for element in there if eid_int(element.Id) == row.get(key)]
         # Without its material, only the id tells which one it was.
-        return same[0] if same else there[0] if there and doc.GetElement(eid(material)) is not None else None
+        return same[0] if same else there[0] if there and not gone else None
     return [(row, element_of(row, "swatch", "box_id"), element_of(row, "label", "label_id")) for row in record["rows"]]
+
+
+def _newer_in_central(doc, element):
+    """Whether Revit would ask to reload before this can be changed, as far as this copy of the project knows."""
+    return doc.IsWorkshared and DB.WorksharingUtils.GetModelUpdatesStatus(doc, element.Id) in (
+        DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral)
 
 
 def look_at(doc, snapshot, number):
@@ -267,10 +283,13 @@ def look_at(doc, snapshot, number):
     if facts is None or not isinstance(view, DB.View):
         return
     record = rules.load_record(facts["record_text"])
+    record = _by_material(doc, record) if record else None
     known = _known(doc, view, record) if record else []
     elements = [element for _, swatch, label in known for element in (swatch, label) if element is not None]
     if any(edited_by_another(doc, element) for element in [view] + elements):
         facts["why_not"] = u"Someone else is editing {}.".format(view.Name)
+    elif any(_newer_in_central(doc, element) for element in [view] + elements):
+        facts["why_not"] = u"{} was changed in the central model. Reload Latest, then come back.".format(view.Name)
     elif any(eid_int(element.GroupId) > 0 for element in elements):
         facts["why_not"] = u"The legend in {} is in a group. Ungroup it first.".format(view.Name)
     if not record:
@@ -279,8 +298,9 @@ def look_at(doc, snapshot, number):
         row["box_id"], row["label_id"] = [None if element is None else eid_int(element.Id) for element in (swatch, label)]
     facts["record_text"], facts["alive_ids"] = rules.dump_record(record), [eid_int(element.Id) for element in elements]
     facts["notes"] = dict((eid_int(label.Id), said_by(label)) for _, _, label in known if label is not None)
-    facts["retyped_ids"] = [eid_int(swatch.Id) for row, swatch, _ in known
-                            if swatch is not None and snapshot["stamped_types"].get(row["material_id"], [None])[0] != eid_int(swatch.GetTypeId())]
+    own = snapshot["stamped_types"]
+    facts["retyped_ids"] = [eid_int(swatch.Id) for row, swatch, _ in known if swatch is not None and row["material_id"] in own
+                            and own[row["material_id"]][0] != eid_int(swatch.GetTypeId())]
     facts["displaced_ids"], facts["moved_by"] = _moved(view, record, known)
 
 
