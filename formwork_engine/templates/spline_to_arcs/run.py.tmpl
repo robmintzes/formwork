@@ -11,7 +11,7 @@ from __future__ import absolute_import, division, print_function
 from pyrevit import DB
 from System.Collections.Generic import List
 
-from {{ package }}.changes import Refused, in_one_step, in_transaction
+from {{ package }}.changes import Refused, Unsure, in_one_step, in_transaction
 from {{ package }}.compat import eid_int
 from {{ package }}.line_elements import Replacement, in_words, kind_of
 from {{ package }}.log import log
@@ -64,6 +64,8 @@ def run(doc, plan_):
         done = _convert(doc, plan_)
     except build.Problems as reason:
         return failed(reason.sentences)
+    except Unsure as reason:
+        return failed([u"{}".format(reason)], "The change may be partly there")
     except Refused as reason:
         log(u"Spline to Arcs: refused: {}", reason)
         return failed([u"{}".format(reason)])

@@ -511,7 +511,7 @@ def _request_float(raw, key):
         raise ValueError("%s is not a number" % key)
     try:
         number = float(value)
-    except (TypeError, ValueError, OverflowError):
+    except Exception:           # IronPython has more kinds for this than Python
         raise ValueError("%s is not a number" % key)
     if number != number or number in (float("inf"), float("-inf")):
         raise ValueError("%s is not a finite number" % key)
