@@ -45,8 +45,12 @@ class ToolCase(unittest.TestCase):
     def submit(self, element=None, template="Casework", name="A desk", **choice):
         window = self.open(element)
         index = [item["name"] for item in window.templates].index(template)
-        self.assertEqual(window.execute(template=index, name=name, folder=str(self.folder), **choice), {"accepted": True})
+        self.assertEqual(self.send(window, template=index, name=name, **choice), {"accepted": True})
         return window
+
+    def send(self, window, **choice):
+        """What the page sends for the original it shows."""
+        return window.execute(**dict({"source": window.facts["id"], "template": 0, "name": "A", "folder": str(self.folder)}, **choice))
 
     def convert(self, element=None, **choice):
         result = self.script.convert(self.doc, self.submit(element, **choice))
@@ -161,14 +165,19 @@ class ReadingTests(ToolCase):
         outlet = revit.FamilyInstance(self.doc, self.original("Lobby Bench").Symbol, XYZ())
         part = revit.FamilyInstance(self.doc, self.original("Lobby Bench").Symbol, XYZ())
         outlet.Host = element
-        element.dependents = [outlet, part]
+        element.dependents, element.parts = [outlet], element.parts + [part]
         self.assertEqual(self.open(element).facts["goes_with"], [{"name": "Furniture", "count": 1}])
+
+    def test_what_is_not_in_a_view_and_not_part_of_it_is_listed_too(self):
+        element = self.original()
+        element.dependents = [revit.Constraint(self.doc)]
+        self.assertEqual(self.open(element).facts["goes_with"], [{"name": "Constraints", "count": 1}])
 
     def test_nothing_to_copy_is_a_problem(self):
         window = self.open(self.original("Empty"))
         self.assertRegex(window.facts["problem"], "no solids or lines")
         with self.assertRaisesRegex(ValueError, "no solids or lines"):
-            window.execute(template=0, name="A", folder=str(self.folder))
+            self.send(window)
 
     def test_a_design_option_that_is_not_the_active_one_is_a_problem(self):
         option = revit.DesignOption(self.doc, "Curved desk")
@@ -191,7 +200,7 @@ class ReadingTests(ToolCase):
         window = self.open(element)
         self.assertRegex(window.facts["delete_problem"], "in a group")
         with self.assertRaisesRegex(ValueError, "in a group"):
-            window.execute(template=0, name="A", folder=str(self.folder), delete=True)
+            self.send(window, delete=True)
 
 
 class WindowTests(ToolCase):
@@ -201,9 +210,9 @@ class WindowTests(ToolCase):
         data = window.init_data()
         self.assertEqual((data["name"], data["folder"], data["templates"][data["template"]]),
                          ("24017_Reception Desk", str(self.folder), {"name": "Casework", "group": "English-Imperial", "suits": True}))
-        self.assertEqual(window.execute(template=data["template"], name=data["name"], folder=data["folder"]), {"accepted": True})
+        self.assertEqual(self.send(window, template=data["template"], name=data["name"], folder=data["folder"]), {"accepted": True})
         with self.assertRaisesRegex(ValueError, "already been started"):
-            window.execute(template=0, name="B", folder=str(self.folder))
+            self.send(window, name="B")
 
     def test_another_original_brings_its_own_suggestions(self):
         bench = self.original("Lobby Bench")
@@ -227,6 +236,20 @@ class WindowTests(ToolCase):
         with self.assertRaisesRegex(ValueError, "Another project is active"):
             window.change_source()
         self.assertIs(window.element, element)
+
+    def test_another_original_is_taken_whole_or_not_at_all(self):
+        window = self.open(picks=[self.original("Lobby Bench")] * 2)
+        desk = window.element
+        with mock.patch.object(self.reader, "category_names", side_effect=RuntimeError("no category")):
+            with self.assertRaises(RuntimeError):
+                window.change_source()
+        self.assertEqual((window.element, window.facts["name"]), (desk, "Reception Desk"))
+        shown = window.facts["id"]
+        window.change_source()
+        with self.assertRaisesRegex(ValueError, "lost track"):          # a page that never heard about it
+            self.send(window, source=shown)
+        with self.assertRaisesRegex(ValueError, "lost track"):
+            self.send(window, source=None)
 
     def test_browse_adds_a_template_once(self):
         window = self.open()
@@ -253,17 +276,17 @@ class WindowTests(ToolCase):
         self.assertFalse(window.check("Desk", "")["exists"])
 
     def test_nothing_is_kept_that_could_not_run(self):
-        window, here = self.open(), str(self.folder)
+        window = self.open()
         (self.folder / "Desk.rfa").write_bytes(b"old")
         for words, choice in (("Choose a family template", {"template": None}), ("Choose a family template", {"template": True}),
                               ("Choose a family template", {"template": 99}), ("Choose a family template", {"template": -1}),
                               ("already has a family", {"name": "Lobby Bench"}), ("Choose a folder", {"folder": ""}),
                               ("already a file", {"name": "Desk"}), ("already a file", {"name": "Desk", "replace": "yes"})):
             with self.subTest(choice), self.assertRaisesRegex(ValueError, words):
-                window.execute(**dict({"template": 0, "name": "A", "folder": here}, **choice))
+                self.send(window, **choice)
         os.remove(window.templates[0]["path"])
         with self.assertRaisesRegex(ValueError, "no longer there"):
-            window.execute(template=0, name="A", folder=here)
+            self.send(window)
         self.assertIsNone(window.pending)
 
 
@@ -283,13 +306,15 @@ class RunTests(ToolCase):
         self.assertEqual((made.parameters[-1].Definition.Name, made.parameters[-1].is_instance), ("Material", True))
         self.assertEqual([shared for _, shared in made.links], [made.parameters[-1]] * 4)
         self.assertIn(self.original(), self.doc.all())
-        self.assertEqual((self.doc.events, self.doc.modal, made.modal), (["start InPlace to Loadable", "commit InPlace to Loadable"], [True], [True]))
+        self.assertEqual(self.doc.events, ["start InPlace to Loadable", "commit InPlace to Loadable", "one step: InPlace to Loadable"])
+        self.assertEqual((self.doc.modal, made.modal), ([True], [True]))
+        self.assertEqual((placed.LevelId, "Level: Level 1" in result["log"]), (self.doc.levels[0].Id, True))
         self.assertEqual(list(self.temporary.iterdir()), [])
 
     def test_delete_takes_the_original_and_what_goes_with_it_and_says_so(self):
         element = self.original()
         element.Pinned = True
-        gone = [element] + element.dependents
+        gone = [element] + element.dependents + element.parts
         result = self.convert(element, delete=True)
         self.assertEqual((result["status"], result["summary"]), ("success", "Placed 'A desk' where the original was"))
         self.assertFalse(set(map(id, gone)) & set(map(id, self.doc.all())))
@@ -300,6 +325,19 @@ class RunTests(ToolCase):
         self.doc.shift = XYZ(0, 0, 3.5)
         self.assertEqual(self.convert()["status"], "success")
         self.assertEqual((self.placed().point.X, round(self.placed().point.Z, 9)), (10, 0))
+
+    def test_it_goes_on_the_originals_level_or_the_closest_one_below(self):
+        def level(name, **values):
+            self.convert(self.add(Solid(XYZ(0, 0, 13), XYZ(1, 1, 14)), **values), name=name)
+            self.assertEqual(round(self.placed().point.Z, 9), 13)
+            return self.doc.GetElement(self.placed().LevelId).Name
+        self.assertEqual(level("A"), "Level 2")
+        self.assertEqual(level("B", LevelId=self.doc.levels[0].Id), "Level 1")
+        self.convert(self.add(Solid(XYZ(0, 0, -9), XYZ(1, 1, -8))), name="C")               # below them all
+        self.assertEqual(self.placed().LevelId, self.doc.levels[0].Id)
+        for each in self.doc.levels:
+            del self.doc.elements[each.Id.Value]
+        self.refused("no level to place", name="D")
 
     def test_a_family_that_will_not_go_there_changes_nothing(self):
         self.doc.shift = XYZ(1, 0, 0)
@@ -319,7 +357,10 @@ class RunTests(ToolCase):
         app.refuses = "The solid is not valid."
         self.refused("could not copy solid 1 of 4: The solid is not valid.", delete=True)
         self.assertEqual(self.doc.events, [])                                   # the project was never written to
-        app.refuses, app.fails_to_save = None, "No room."
+        app.refuses, app.holds = None, 1
+        self.refused("did not close the new family", delete=True)
+        self.assertEqual(self.doc.events, [])
+        app.fails_to_save = "No room."
         self.refused("Revit stopped the conversion: No room.")
         app.fails_to_save, app.placement = None, "OneLevelBasedHosted"
         self.refused("needs a host")
@@ -332,16 +373,21 @@ class RunTests(ToolCase):
     def test_a_family_that_arrived_under_the_same_name_is_left_alone(self):
         self.submit()
         arrived = revit.Family(self.doc, "A Desk", self.doc.category("Casework"))
-        result = self.script.run.convert(self.doc, self.window.element, self.window.geometry, self.window.pending)
+        desk = self.window.element
+        result = self.script.run.convert(self.doc, desk, self.reader.read_geometry(self.doc, desk), self.window.pending)
         self.assertEqual((result["status"], result["log"]), ("failed", ["Revit did not load the new family."]))
         self.assertEqual([e for e in self.doc.all() if isinstance(e, revit.Family) and e.Name.lower() == "a desk"], [arrived])
 
-    def test_a_new_family_that_revit_removes_is_not_called_a_success(self):
-        self.doc.removed_at_commit = True
-        result = self.convert(delete=True)
-        self.assertEqual((result["status"], result["path"], list(self.folder.iterdir())), ("failed", None, []))
-        self.assertEqual((result["summary"], result["log"]), ("Revit removed the new family while saving the change",
-                                                              ["The original was deleted. Undo puts the project back as it was."]))
+    def test_what_revit_does_as_it_commits_is_checked_and_taken_back(self):
+        def remove(newest):
+            del self.doc.elements[newest.Id.Value]
+
+        def move(newest):
+            newest.point = newest.point + XYZ(1, 0, 0)
+        for change, reason in ((remove, "removed the new family again"), (move, "could not be put where the original is")):
+            self.doc.at_commit = change
+            self.refused(reason, delete=True)
+            self.assertEqual(self.doc.events[-1], "taken back: InPlace to Loadable")
 
     def test_lines_alone_make_a_family_and_a_full_circle_is_one(self):
         result = self.convert(self.add(Line(XYZ(1, 1, 1), XYZ(4, 1, 1)), Line(XYZ(4, 1, 1), XYZ(4, 1, 9)), Arc(XYZ(2, 2, 1), 0.5), Arc(XYZ(2, 2, 1), 1, sweep=2)))
@@ -354,12 +400,34 @@ class RunTests(ToolCase):
         element = self.add(Solid(XYZ(), XYZ(1, 1, 1)), Line(XYZ(), XYZ(2, 0, 0)), bent)
         result = self.convert(element, delete=True)
         self.assertEqual(result["status"], "partial")
-        self.assertRegex(result["log"][0], "^1 line could not be copied. .* The original was kept for that reason.$")
+        self.assertRegex(result["log"][0], "^1 line could not be copied. ")
+        self.assertEqual(result["log"][1], "The original was kept for that reason.")
         self.assertIn("Copied: 1 solid and 1 line", result["log"])
         self.assertIn(element, self.doc.all())
         # The same for lines alone: what was copied is what has to match.
         self.assertEqual(self.convert(self.add(Line(XYZ(), XYZ(2, 0, 0)), bent), name="B")["status"], "partial")
         self.refused("could not copy any of the lines", self.add(bent), name="C")
+
+    def test_a_line_that_goes_missing_quietly_keeps_the_original(self):
+        self.doc.Application.refuses_lines = True               # NewModelCurve may answer with nothing
+        result = self.convert(delete=True)
+        self.assertEqual((result["status"], result["log"][:2]), ("partial", [
+            "2 lines could not be copied. A family takes lines that lie in one plane and aren't tiny.", "The original was kept for that reason."]))
+        self.assertIn("Copied: 4 solids", result["log"])
+        self.doc.Application.refuses_lines = False
+        save = revit.FamilyDocument.SaveAs
+
+        def without_the_last(made, path, options):
+            made.forms.pop()
+            save(made, path, options)
+        with mock.patch.object(revit.FamilyDocument, "SaveAs", without_the_last):
+            self.refused("without all of the original's lines", delete=True, name="B")
+
+    def test_a_solid_without_the_material_setting_is_reported(self):
+        self.doc.Application.links_materials = False
+        result = self.convert(delete=True)
+        self.assertEqual((result["status"], result["log"][0]), ("partial", "4 solids can't be recolored with the family's Material setting."))
+        self.assertTrue(result["summary"].endswith("was"))
 
     def test_a_file_is_replaced_only_after_the_run_has_worked(self):
         file = self.folder / "A desk.rfa"
@@ -368,7 +436,22 @@ class RunTests(ToolCase):
         self.refused("No.", replace=True)
         self.doc.Application.refuses = None
         self.assertEqual(self.convert(replace=True)["status"], "success")
-        self.assertEqual(file.read_bytes(), b"family")
+        self.assertEqual((file.read_bytes(), list(self.folder.iterdir())), (b"family", [file]))
+
+    def test_a_copy_that_breaks_off_does_not_cost_the_file_that_was_there(self):
+        file, api = self.folder / "A desk.rfa", self.script.run.File
+        file.write_bytes(b"old")
+
+        def broken(source, target, overwrite):
+            Path(target).write_bytes(b"fam")
+            raise IOError("The network name is no longer available")
+        for name, call in (("Copy", broken), ("Replace", mock.Mock(side_effect=IOError("Access is denied")))):
+            with mock.patch.object(api, name, call):
+                result = self.convert(name="A desk", replace=True)
+            self.assertEqual((result["status"], file.read_bytes(), list(self.folder.iterdir())), ("partial", b"old", [file]))
+            family = [e for e in self.doc.all() if isinstance(e, revit.Family) and e.Name == "A desk"][0]
+            for each in (self.placed(), family.symbol, family):
+                del self.doc.elements[each.Id.Value]
 
     def test_a_file_that_appeared_meanwhile_stops_the_run(self):
         window = self.submit()
@@ -419,7 +502,27 @@ class RunTests(ToolCase):
         self.assertEqual((placed.CreatedPhaseId, placed.DemolishedPhaseId, placed.WorksetId.IntegerValue), (existing.Id, later.Id, 7))
         doc.closed_worksets = (7,)
         result = self.convert(name="B")
-        self.assertEqual((result["status"], result["log"][0]), ("partial", "Check its workset: Revit did not take the original's."))
+        self.assertEqual((result["status"], result["log"][0]), ("partial", "Revit did not put the new family on the original's workset."))
+        # Not where the original was, so the original is still needed.
+        result = self.convert(name="C", delete=True)
+        self.assertEqual((result["log"][1], element in doc.all()), ("The original was kept for that reason.", True))
+        doc.closed_worksets = ()
+        with mock.patch.object(revit.FamilyInstance, "DemolishedPhaseId", revit.NONE, create=True), \
+                mock.patch.object(revit.FamilyInstance, "__setattr__", lambda e, k, v: None if k == "DemolishedPhaseId" else object.__setattr__(e, k, v)):
+            result = self.convert(name="D", delete=True)
+        self.assertEqual((result["log"][:2], element in doc.all()), (
+            ["Revit did not give the new family the original's phases.", "The original was kept for that reason."], True))
+
+    def test_what_the_window_did_not_list_is_not_deleted(self):
+        element = self.original()
+        self.doc.hidden = [revit.Constraint(self.doc)]
+        result = self.convert(element, delete=True)
+        self.assertEqual((result["status"], result["log"][:2]), ("partial", [
+            "Deleting the original would also delete Casework Tags (1), Constraints (1) and Dimensions (2), which the window did not list.",
+            "The original was kept for that reason."]))
+        self.assertIn(element, self.doc.all())
+        self.assertIn(self.doc.hidden[0], self.doc.all())
+        self.assertNotIn("delete Reception Desk", self.doc.events)
 
     def test_a_template_with_a_material_setting_keeps_it(self):
         self.doc.Application.parameters = ["Material"]
@@ -432,12 +535,9 @@ class RunTests(ToolCase):
     def test_a_project_that_changed_is_not_converted(self):
         element = self.original()
 
-        def moved():            # all of it, so it still has the size and the parts the window showed
-            by = revit.Transform.CreateTranslation(XYZ(0, 0, 1))
-            element.shapes = [shape.CreateTransformed(by) if isinstance(shape, revit.Curve) else shape.moved(by.Origin)
-                              for shape in element.shapes if not isinstance(shape, revit.Mesh)]
-        element.shapes = [shape for shape in element.shapes if not isinstance(shape, revit.Mesh)]
-        for change in (moved, lambda: element.dependents.pop(), lambda: revit.Family(self.doc, "A desk", self.doc.category("Casework")),
+        def edited():           # Revit says so for every change, and nothing else has to notice
+            self.window.project_changed(None, revit.plain(GetDocument=staticmethod(lambda: self.doc)))
+        for change in (edited, lambda: element.dependents.pop(), lambda: revit.Family(self.doc, "A desk", self.doc.category("Casework")),
                        lambda: setattr(self.script.revit, "doc", revit.Document("Other")), lambda: setattr(element, "IsValidObject", False)):
             window = self.submit(element, name="A desk")
             change()
@@ -450,7 +550,7 @@ class RunTests(ToolCase):
 
 
 class CommandTests(ToolCase):
-    def start(self, selected=(), picks=(), ask=False):
+    def start(self, selected=(), picks=(), ask=False, meanwhile=None):
         """Run the button. The window's page is a user who presses the button at once. Returns the files opened."""
         opened = []
         self.script.revit.uidoc = selection(picks, selected)
@@ -458,7 +558,9 @@ class CommandTests(ToolCase):
 
         def press(window):
             data = window.init_data()
-            window.execute(template=data["template"], name=data["name"], folder=str(self.folder))
+            if meanwhile:
+                meanwhile(window)
+            self.send(window, source=window.facts["id"], template=data["template"], name=data["name"])
         with mock.patch.object(self.script.InPlaceToLoadableWindow, "show", press, create=True), \
                 mock.patch.object(self.script, "show_result", side_effect=lambda result: self.results.append(result) or ask):
             self.results = []
@@ -472,6 +574,19 @@ class CommandTests(ToolCase):
         for selected in ([], [desk, bench], [self.doc.view]):
             self.start(selected=selected, picks=[desk])
             self.assertIn("Reception Desk", self.results[0]["path"])
+
+    def test_a_change_to_the_project_while_the_window_is_open_stops_the_run(self):
+        changed = self.doc.Application.DocumentChanged
+        self.start(selected=[self.original()], meanwhile=lambda window: changed.fire(self.doc))
+        self.assertEqual((self.alerts, self.results), ([self.script.CHANGED], []))
+        self.start(selected=[self.original()], meanwhile=lambda window: changed.fire(revit.Document("Other")))
+        self.assertEqual((len(self.alerts), len(self.results), changed.handlers), (1, 1, []))
+
+        def change_then_pick(window):           # the original is read again, after the change
+            changed.fire(self.doc)
+            window.change_source()
+        self.start(selected=[self.original()], picks=[self.original("Lobby Bench")], meanwhile=change_then_pick)
+        self.assertEqual((len(self.alerts), len(self.results)), (1, 1))
 
     def test_edit_family_opens_the_file_that_was_saved(self):
         self.assertEqual(self.start(selected=[self.original()], ask=True), [str(self.folder / "24017_Reception Desk.rfa")])

@@ -6,8 +6,9 @@ is not evidence about Revit. Where Autodesk's documentation says what a call doe
 does the same: a form's subcategory is the family category or one of its own subcategories, a
 subcategory name is used once, a model curve lies in its sketch plane, an unbound curve can't be
 evaluated by a normalized parameter, a new element gets the active view's phase and the active
-workset, deleting an element deletes what depends on it. A rolled-back transaction restores the
-document. Everything else is a choice. Solids are boxes.
+workset, deleting an element deletes what depends on it. A rolled-back transaction, or group of
+them, restores the document. Everything else is a choice: solids are boxes, and a family placed on a
+level lands that level's height too high, so that the tool has to notice.
 
 Runs on CPython 3 and IronPython 2.7: ASCII source, no f-strings, no annotations.
 """
@@ -269,6 +270,28 @@ class DesignOption(Element):
     pass
 
 
+class Level(Element):
+    def __init__(self, doc, name, height):
+        Element.__init__(self, doc, name)
+        self.ProjectElevation = height
+
+
+class Constraint(Element):
+    """Belongs to no view, and to the element all the same."""
+
+    def __init__(self, doc):
+        Element.__init__(self, doc, "Constraint")
+        self.Category, self.OwnerViewId = doc.category("Constraints"), NONE
+
+
+class GenericForm(Element):
+    """A part of an in-place family, as Revit lists it among what depends on the family."""
+
+    def __init__(self, doc, category):
+        Element.__init__(self, doc, "Extrusion")
+        self.Category, self.OwnerViewId = category, NONE
+
+
 class Phase(Element):
     pass
 
@@ -305,10 +328,13 @@ class FamilyInstance(Element):
         Element.__init__(self, doc, symbol._name)
         self.Symbol, self.Category, self.point, self.shapes = symbol, symbol.Family.FamilyCategory, point, list(shapes)
         self.Pinned, self.Host, self.IsValidObject = False, None, True
-        self.OwnerViewId, self.GroupId, self.DesignOption = NONE, NONE, doc.active_option
+        self.OwnerViewId, self.GroupId, self.DesignOption, self.LevelId = NONE, NONE, doc.active_option, NONE
         self.CreatedPhaseId, self.DemolishedPhaseId = doc.view_phase.Id, NONE
         self.WorksetId = plain(IntegerValue=doc.active_workset)
-        self.dependents = []
+        self.dependents, self.parts = [], []
+
+    def GetSubComponentIds(self):
+        return [part.Id for part in self.parts]
 
     def get_Geometry(self, options):
         if options.DetailLevel != "Fine":
@@ -320,7 +346,7 @@ class FamilyInstance(Element):
                                                   for shape in self.Symbol.Family.shapes])])
 
     def GetDependentElements(self, wanted):
-        return [self.Id] + [element.Id for element in self.dependents]
+        return [self.Id] + [element.Id for element in self.dependents + self.parts]
 
     def HasPhases(self):
         return True
@@ -337,8 +363,9 @@ class FamilyInstance(Element):
 # -- documents ---------------------------------------------------------------------------------
 
 class Document(revit_views.Document):
-    """``shift`` moves whatever is placed, as a template or a level might; ``grows`` changes its volume;
-    ``removed_at_commit`` empties the new instance out, as Revit's failure handling can."""
+    """``shift`` moves whatever is placed, as a template might. ``at_commit`` is called with the newest family instance
+    when a transaction is kept, for what Revit's failure handling can do. ``hidden`` goes when an element is deleted
+    although nothing says that it depends on it."""
 
     IsFamilyDocument = False
 
@@ -347,7 +374,8 @@ class Document(revit_views.Document):
         self.PathName, self.categories = path, {}
         self.view, self.view_phase = Element(self, "Level 1"), Phase(self, "New Construction")
         self.active_option, self.active_workset, self.closed_worksets = None, 0, ()
-        self.shift, self.removed_at_commit = XYZ.Zero, False
+        self.shift, self.at_commit, self.hidden = XYZ.Zero, None, []
+        self.levels = [Level(self, "Level 1", 0.0), Level(self, "Level 2", 12.0)]
         self.ProjectInformation = plain(Number="")
         self.Application = Application()
         self.Create = plain(NewFamilyInstance=self._new_instance)
@@ -379,18 +407,22 @@ class Document(revit_views.Document):
         reference.Value = Family(self, name, self.category(category), shapes)
         return True
 
-    def _new_instance(self, point, symbol, structural):
+    def _new_instance(self, point, symbol, level, structural):
         if not symbol.IsActive:
             raise ValueError("The symbol is not active.")
-        return FamilyInstance(self, symbol, point + self.shift)
+        made = FamilyInstance(self, symbol, point + self.shift + XYZ(0, 0, level.ProjectElevation))
+        made.LevelId = level.Id
+        return made
 
     def Delete(self, element_id):
         element = self.elements[element_id.Value]
         if getattr(element, "Pinned", False):
             raise ValueError("ElementId cannot be deleted.")
-        for gone in [element] + list(getattr(element, "dependents", ())):
-            del self.elements[gone.Id.Value]
+        gone = [element] + element.dependents + element.parts + self.hidden
+        for each in gone:
+            del self.elements[each.Id.Value]
         self.events.append("delete " + element._name)
+        return [each.Id for each in gone]
 
     def in_place(self, name, category, shapes, **values):
         """Add an in-place family with these shapes. ``values`` set its properties."""
@@ -404,22 +436,90 @@ class Document(revit_views.Document):
 class Transaction(revit_views.Transaction):
     def Commit(self):
         status = revit_views.Transaction.Commit(self)
-        if getattr(self.doc, "removed_at_commit", False):
-            newest = [e for e in self.doc.all() if isinstance(e, FamilyInstance) and e.point is not None][-1]
-            del self.doc.elements[newest.Id.Value]
+        if getattr(self.doc, "at_commit", None):
+            self.doc.at_commit([e for e in self.doc.all() if isinstance(e, FamilyInstance) and e.point is not None][-1])
         return status
 
     def GetFailureHandlingOptions(self):
         return plain(SetForcedModalHandling=staticmethod(self.doc.modal.append), SetClearAfterRollback=staticmethod(lambda value: None))
 
 
+class SubTransaction(object):
+    def __init__(self, doc):
+        self.doc = doc
+
+    def Start(self):
+        self.saved, self.events = self.doc.snapshot(), len(self.doc.events)
+        return "Started"
+
+    def RollBack(self):
+        self.doc.restore(self.saved)
+        del self.doc.events[self.events:]
+        return "RolledBack"
+
+    def Dispose(self):
+        pass
+
+
+class TransactionGroup(object):
+    def __init__(self, doc, name):
+        self.doc, self.name, self.started, self.ended = doc, name, False, False
+
+    def Start(self):
+        if self.doc.IsModifiable:
+            raise RuntimeError("Transaction group cannot be started during an active transaction.")
+        self.saved, self.started = self.doc.snapshot(), True
+        return "Started"
+
+    def Assimilate(self):
+        self.ended = True
+        self.doc.events.append("one step: " + self.name)
+        return "Committed"
+
+    def RollBack(self):
+        self.doc.restore(self.saved)
+        self.ended = True
+        self.doc.events.append("taken back: " + self.name)
+        return "RolledBack"
+
+    def HasStarted(self):
+        return self.started
+
+    def HasEnded(self):
+        return self.ended
+
+    def Dispose(self):
+        pass
+
+
+class Event(object):
+    """A .NET event: ``+=`` and ``-=`` from a tool, ``fire`` from a test."""
+
+    def __init__(self):
+        self.handlers = []
+
+    def __iadd__(self, handler):
+        self.handlers.append(handler)
+        return self
+
+    def __isub__(self, handler):
+        self.handlers.remove(handler)
+        return self
+
+    def fire(self, doc):
+        for handler in list(self.handlers):
+            handler(self, plain(GetDocument=staticmethod(lambda: doc)))
+
+
 class Application(object):
     """``placement`` is what the next template makes; ``refuses`` a message for the next solid; ``extra`` a shape
-    the template brings along; ``fails_to_save`` a message for SaveAs."""
+    the template brings along; ``fails_to_save`` a message for SaveAs; ``refuses_lines`` makes NewModelCurve answer with
+    nothing, which it may; ``holds`` is how many times closing a family is refused."""
 
     def __init__(self):
         self.FamilyTemplatePath, self.saved, self.opened = "", {}, []
         self.placement, self.refuses, self.extra, self.fails_to_save, self.parameters = "OneLevelBased", None, None, None, ["Default Elevation"]
+        self.refuses_lines, self.holds, self.links_materials, self.DocumentChanged = False, 0, True, Event()
 
     def NewFamilyDocument(self, template):
         made = FamilyDocument(self, template)
@@ -440,7 +540,7 @@ class FamilyDocument(revit_views.Document):
         self.forms, self.links = [app.extra] if app.extra else [], []
         self.parameters = [plain(Definition=plain(Name=name)) for name in app.parameters]
         self.FamilyManager = plain(Parameters=self.parameters, AddParameter=staticmethod(self._add_parameter),
-                                   CanElementParameterBeAssociated=staticmethod(lambda parameter: True),
+                                   CanElementParameterBeAssociated=staticmethod(lambda parameter: app.links_materials),
                                    AssociateElementParameterToFamilyParameter=staticmethod(lambda own, shared: self.links.append((own, shared))))
         self.Settings = plain(Categories=plain(NewSubcategory=staticmethod(self._new_subcategory)))
         self.FamilyCreate = plain(NewModelCurve=staticmethod(self._new_curve))
@@ -470,6 +570,8 @@ class FamilyDocument(revit_views.Document):
         points = curve.Tessellate() if curve.IsBound else [curve.Evaluate(curve.Period * step / 16.0, False) for step in range(17)]
         if any(abs((point - plane.origin).DotProduct(plane.normal)) > 1e-6 for point in points):
             raise ValueError("curve is not in the plane")
+        if self.app.refuses_lines:
+            return None
         self.forms.append(curve)
         return curve
 
@@ -485,6 +587,9 @@ class FamilyDocument(revit_views.Document):
         self.path = path
 
     def Close(self, save):
+        if self.app.holds:
+            self.app.holds -= 1
+            return False
         self.is_open = False
         return True
 
@@ -532,8 +637,12 @@ def _feet_and_inches(units, spec, value, for_editing):
 
 def revit_db():
     db = revit_views.revit_db()
-    for kind in (XYZ, Transform, Solid, Mesh, PolyLine, Curve, Line, GeometryInstance, Family, FamilySymbol, FamilyInstance, Transaction):
+    for kind in (XYZ, Transform, Solid, Mesh, PolyLine, Curve, Line, GeometryInstance, Family, FamilySymbol, FamilyInstance, Level,
+                 GenericForm, Transaction, SubTransaction, TransactionGroup):
         setattr(db, kind.__name__, kind)
+    db.ElementType = FamilySymbol
+    for name in ("Sketch", "SketchPlane", "CurveElement", "ReferencePlane"):
+        setattr(db, name, type(name, (Element,), {}))
     db.Options = type("Options", (object,), {"DetailLevel": None})
     db.SaveAsOptions = type("SaveAsOptions", (object,), {"OverwriteExistingFile": False})
     db.IFamilyLoadOptions = object
@@ -545,7 +654,7 @@ def revit_db():
     db.SolidUtils = plain(CreateTransformed=staticmethod(lambda solid, transform: solid.moved(transform.Origin)))
     db.FreeFormElement = plain(Create=staticmethod(_free_form))
     db.Plane = plain(CreateByNormalAndOrigin=staticmethod(lambda normal, origin: plain(normal=normal, origin=origin)))
-    db.SketchPlane = plain(Create=staticmethod(lambda doc, plane: plain(plane=plane)))
+    db.SketchPlane.Create = staticmethod(lambda doc, plane: plain(plane=plane))
     db.ElementTransformUtils = plain(MoveElement=staticmethod(_move))
     db.DesignOption = plain(GetActiveDesignOptionId=staticmethod(lambda doc: doc.active_option.Id if doc.active_option else NONE))
     db.UnitFormatUtils = plain(Format=staticmethod(_feet_and_inches))
@@ -556,6 +665,13 @@ def _copy_file(source, target, overwrite):
     if os.path.exists(target) and not overwrite:
         raise IOError("The file '{0}' already exists.".format(target))
     shutil.copyfile(source, target)
+
+
+def _replace_file(source, target, backup):
+    if not os.path.isfile(target):
+        raise IOError("Could not find file '{0}'.".format(target))
+    os.remove(target)
+    os.rename(source, target)
 
 
 class Reference(object):
@@ -579,7 +695,7 @@ def modules(doc, alerts=None):
     selection.ISelectionFilter, selection.ObjectType = object, plain(Element="Element")
     clr, system, system_io = (types.ModuleType(name) for name in ("clr", "System", "System.IO"))
     clr.Reference = Reference()
-    system_io.File = plain(Copy=staticmethod(_copy_file))
+    system_io.File = plain(Copy=staticmethod(_copy_file), Move=staticmethod(os.rename), Replace=staticmethod(_replace_file))
     system.Environment = plain(SpecialFolder=plain(MyDocuments="documents"),
                                GetFolderPath=staticmethod(lambda which: os.path.expanduser("~")))
     system.IO = system_io
@@ -607,6 +723,7 @@ def project(path=""):
         Mesh(XYZ(12, 21, 3.125), XYZ(12.5, 21.5, 3.5)),
     ])
     desk.dependents = [Annotation(doc, "Dimensions"), Annotation(doc, "Dimensions"), Annotation(doc, "Casework Tags")]
+    desk.parts = [GenericForm(doc, casework), GenericForm(doc, top)]
     doc.in_place("Lobby Bench", "Furniture", [Solid(XYZ(0, 0, 0), XYZ(6, 1.5, 1.5), materials=[oak])])
     doc.in_place("Soffit Lines", "Walls", [Line(XYZ(0, 0, 9), XYZ(12, 0, 9)), Line(XYZ(12, 0, 9), XYZ(12, 4, 9))])
     doc.in_place("Empty", "Generic Models", [])

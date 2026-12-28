@@ -16,6 +16,8 @@ import {{ ns }}_inplace_choices as choices
 
 __author__ = {{ author_literal }}
 
+# What an in-place family is made of, when it isn't drawn in a view.
+OWN_PARTS = (DB.Family, DB.ElementType, DB.GenericForm, DB.Sketch, DB.SketchPlane, DB.CurveElement, DB.ReferencePlane)
 NOTHING_TO_COPY = "This in-place family has no solids or lines to copy."
 OTHER_OPTION = ("The in-place family is in {}, and {} is active. The new family would go there instead. "
                 "Make {} active in Revit, then run the tool again.")
@@ -131,19 +133,23 @@ def delete_problem(doc, element):
     return None
 
 
-def goes_with(doc, element):
-    """[{"name", "count"}] by category: the tags, dimensions and other annotations on the element, and what it
-    hosts. Revit deletes these with it."""
+def companions(doc, element_id, keys):
+    """[{"name", "count"}] by category, of the elements in ``keys`` that are not the in-place family itself:
+    its tags and dimensions, what it hosts, constraints, and anything else that isn't one of its own parts."""
+    parts = set(eid_int(key) for key in doc.GetElement(element_id).GetSubComponentIds())
     counts = {}
-    for key in element.GetDependentElements(None):
+    for key in keys:
         other = doc.GetElement(key)
-        if other is None or other.Id == element.Id or other.Category is None:
+        if other is None or other.Id == element_id or other.Category is None:
             continue
         in_a_view = other.OwnerViewId != DB.ElementId.InvalidElementId
-        host = getattr(other, "Host", None) if isinstance(other, DB.FamilyInstance) else None
-        if in_a_view or (host is not None and host.Id == element.Id):
+        if in_a_view or not (isinstance(other, OWN_PARTS) or eid_int(key) in parts):
             counts[other.Category.Name] = counts.get(other.Category.Name, 0) + 1
     return [{"name": name, "count": counts[name]} for name in sorted(counts)]
+
+
+def companion_text(rows):
+    return choices.join_words(u"{} ({})".format(row["name"], row["count"]) for row in rows)
 
 
 def length_text(doc, feet):
@@ -185,14 +191,7 @@ def describe(doc, element, geometry):
         "subcategories": sorted(set(name for _, name in geometry.solids if name)),
         "left_behind": left_behind(doc, geometry),
         "delete_problem": delete_problem(doc, element),
-        "goes_with": goes_with(doc, element),
+        "goes_with": companions(doc, element.Id, element.GetDependentElements(None)),
         "problem": problem or option_problem(doc, element),
     }
 
-
-def place_and_shape(geometry):
-    """Numbers that change when the element is moved or edited, to compare the model before the run with
-    what the window was opened on."""
-    corner = geometry.corner
-    return ([] if corner is None else [round(value, 5) for value in (corner.X, corner.Y, corner.Z)],
-            [round(solid.Volume, 5) for solid, _ in geometry.solids], [round(curve.ApproximateLength, 5) for curve in geometry.curves])

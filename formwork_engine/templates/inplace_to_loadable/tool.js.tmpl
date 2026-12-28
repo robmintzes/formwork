@@ -360,7 +360,7 @@
       $("btn-run").focus();
       askCheck(0);                              // the folder may not be as it was
     }
-    call("execute", { template: state.template, name: $("name").value, folder: $("folder").value,
+    call("execute", { source: state.source.id, template: state.template, name: $("name").value, folder: $("folder").value,
       "delete": state.remove, replace: replace }).then(function (reply) {
       if (!reply || !reply.accepted) { refused("Revit didn't take these choices."); return; }
       bridge.close().then(null, function (error) {

@@ -763,8 +763,9 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual((result["gone"], result["generic"], result["open"]), (True, 1, [False] * 3), details)
         self.assertIn("There is already a file at", result["again"], details)
         self.assertEqual(result["refused"], "Revit could not copy solid 1 of 1: Not a valid solid.", details)
-        self.assertEqual(result["events"], ["start InPlace to Loadable", "commit InPlace to Loadable", "start InPlace to Loadable",
-                                            "delete Reception Desk", "commit InPlace to Loadable"], details)
+        self.assertEqual(result["events"], ["start InPlace to Loadable", "commit InPlace to Loadable", "one step: InPlace to Loadable",
+                                            "start InPlace to Loadable", "delete Reception Desk", "commit InPlace to Loadable",
+                                            "one step: InPlace to Loadable"], details)
 
     def test_inplace_to_loadable_on_netfx(self) -> None:
         self._inplace_run(ironpython.NETFX)

@@ -65,16 +65,24 @@ class InPlaceToLoadableWindow(WebToolWindow):
         self.doc, self.uidoc = doc, uidoc
         self.templates = choices.list_templates(doc.Application.FamilyTemplatePath, os.environ.get("PROGRAMDATA"), HOST_APP.version)
         self.pending = None         # the checked choice, for the run after this window has closed
-        self._show_element(element)
+        self.changed = False        # the project has changed since the original was read
+        self._show(*self._read(element))
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1080, 760
         self.MinWidth, self.MinHeight = 390, 560
 
-    def _show_element(self, element):
-        self.element = element
-        self.geometry = reader.read_geometry(self.doc, element)
-        self.facts = reader.describe(self.doc, element, self.geometry)
-        self.categories = reader.category_names(element)
+    def _read(self, element):
+        return element, reader.describe(self.doc, element, reader.read_geometry(self.doc, element)), reader.category_names(element)
+
+    def _show(self, element, facts, categories):
+        """Take what ``_read`` found, all at once: a reading that fails leaves the window on the original it had."""
+        self.element, self.facts, self.categories = element, facts, categories
+        self.changed = False
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged, while the window is open."""
+        if args.GetDocument().Equals(self.doc):
+            self.changed = True
 
     # -- what the page calls ------------------------------------------------------------
     @expose
@@ -91,15 +99,15 @@ class InPlaceToLoadableWindow(WebToolWindow):
         folder     where to save the file
         """
         documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
-        return dict(self._choices(), folder=choices.default_folder(self.doc.PathName, documents))
+        return dict(self._choices(self.facts, self.categories), folder=choices.default_folder(self.doc.PathName, documents))
 
-    def _choices(self):
+    def _choices(self, facts, categories):
         return {
-            "source": self.facts,
-            "name": choices.suggest_name(self.doc.ProjectInformation.Number, self.facts["name"], reader.family_names(self.doc)),
-            "templates": [{"name": item["name"], "group": item["group"], "suits": choices.suits(item["name"], self.categories)}
+            "source": facts,
+            "name": choices.suggest_name(self.doc.ProjectInformation.Number, facts["name"], reader.family_names(self.doc)),
+            "templates": [{"name": item["name"], "group": item["group"], "suits": choices.suits(item["name"], categories)}
                           for item in self.templates],
-            "template": choices.suggest_template(self.templates, self.categories),
+            "template": choices.suggest_template(self.templates, categories),
         }
 
     @expose
@@ -119,8 +127,10 @@ class InPlaceToLoadableWindow(WebToolWindow):
             element = pick(self.doc, self.uidoc)
         if element is None:
             return {"canceled": True}
-        self._show_element(element)
-        return self._choices()
+        found = self._read(element)
+        reply = self._choices(*found[1:])
+        self._show(*found)
+        return reply
 
     @expose
     def browse_template(self):
@@ -133,7 +143,7 @@ class InPlaceToLoadableWindow(WebToolWindow):
         if os.path.normcase(path) not in known:
             self.templates.append(choices.template_at(path))
             known.append(os.path.normcase(path))
-        return {"templates": self._choices()["templates"], "template": known.index(os.path.normcase(path))}
+        return {"templates": self._choices(self.facts, self.categories)["templates"], "template": known.index(os.path.normcase(path))}
 
     @expose
     def browse_folder(self):
@@ -159,11 +169,14 @@ class InPlaceToLoadableWindow(WebToolWindow):
         }
 
     @expose
-    def execute(self, template=None, name="", folder="", delete=False, replace=False):
+    def execute(self, source=None, template=None, name="", folder="", delete=False, replace=False):
         """Check the choice and keep it; it runs once this window has closed. Raises with the reason when it can't run.
-        ``replace`` says the user agreed to replace a file that is there already."""
+        ``source`` is the "id" of the original the page shows. ``replace`` says the user agreed to replace a file that is
+        there already."""
         if self.pending is not None:
             raise ValueError("This conversion has already been started.")
+        if source != self.facts["id"]:
+            raise ValueError("This window lost track of the original. Close it and run the tool again.")
         if isinstance(template, bool) or not isinstance(template, int) or not 0 <= template < len(self.templates):
             raise ValueError("Choose a family template.")
         path = self.templates[template]["path"]
@@ -189,13 +202,14 @@ def starting_element(doc, uidoc):
 
 def convert(doc, window):
     """Run the choice, if the project is still what the window showed. Returns the result, or None after saying why not."""
-    element, name = window.element, window.pending["name"]
-    if not is_active(doc) or doc.IsReadOnly or doc.IsModifiable or not element.IsValidObject:
+    element = window.element
+    if window.changed or not is_active(doc) or doc.IsReadOnly or doc.IsModifiable or not element.IsValidObject:
         forms.alert(CHANGED, title=TITLE)
         return None
     geometry = reader.read_geometry(doc, element)
-    if (reader.describe(doc, element, geometry) != window.facts or choices.name_problem(name, reader.family_names(doc))
-            or reader.place_and_shape(geometry) != reader.place_and_shape(window.geometry)):
+    # Who has the original can change without a change to the project.
+    if (reader.describe(doc, element, geometry) != window.facts
+            or choices.name_problem(window.pending["name"], reader.family_names(doc))):
         forms.alert(CHANGED, title=TITLE)
         return None
     return run.convert(doc, element, geometry, window.pending)
@@ -230,7 +244,12 @@ def main():
         return
     try:
         window = InPlaceToLoadableWindow(doc, uidoc, element)
-        window.show()
+        watch = window.project_changed
+        doc.Application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            doc.Application.DocumentChanged -= watch
     except WebView2HostError as error:
         forms.alert(str(error), title=TITLE)
         return

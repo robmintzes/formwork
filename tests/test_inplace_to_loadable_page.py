@@ -61,7 +61,7 @@ def fixtures():
         bench = call("change_source")
         checks["bench"] = check(bench["name"])
         checks["bench_mine"] = check("My desk")
-        refused = answer("execute", template=bench["template"], name=bench["name"], folder=folder, delete=False, replace=False)
+        refused = answer("execute", source=bench["source"]["id"], template=bench["template"], name=bench["name"], folder=folder, delete=False, replace=False)
         assert not refused["ok"], refused
         soffit = call("change_source")
         checks["soffit"] = check(soffit["name"])
@@ -70,10 +70,10 @@ def fixtures():
         browsed = call("browse_template")
         browsed_folder = call("browse_folder")
         call("change_source")                       # round to the desk: convert it, then put it in a group
-        accepted = call("execute", template=init["template"], name=init["name"], folder=folder, delete=False, replace=False)
+        accepted = call("execute", source=init["source"]["id"], template=init["template"], name=init["name"], folder=folder, delete=False, replace=False)
         desk = host.window.element
         desk.GroupId = type(desk.Id)(5)
-        host.window._show_element(desk)
+        host.window._show(*host.window._read(desk))
         grouped = call("init_data")
     finally:
         host.close()
@@ -524,7 +524,7 @@ await open();
 tap(run()); await flush();
 assert.equal(dialog(), null, "no file to replace, so no question");
 assert.deepEqual(last("execute").kwargs,
-  {template: F.init.template, name: F.init.name, folder: F.init.folder, delete: false, replace: false});
+  {source: F.init.source.id, template: F.init.template, name: F.init.name, folder: F.init.folder, delete: false, replace: false});
 assert.ok($("wb").inert); assert.ok(locked(run()) && locked($("btn-close")));
 assert.equal(status(), "Closing this window. Revit makes the family next.");
 assert.equal($("tool-state").textContent, "Starting…");
@@ -547,7 +547,7 @@ assert.equal(dialog(), null); assert.equal(sent("execute").length, 0);
 assert.ok(!locked(run())); assert.equal(document.activeElement, run());
 tap(run()); await flush(); tap(button("Replace")); await flush();
 assert.deepEqual(last("execute").kwargs,
-  {template: F.bench.template, name: F.bench.name, folder: F.init.folder, delete: true, replace: true});
+  {source: F.bench.source.id, template: F.bench.template, name: F.bench.name, folder: F.init.folder, delete: true, replace: true});
 ''')
 
     def test_an_error_from_execute_unlocks_the_page_and_shows_the_reason(self):
