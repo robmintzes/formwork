@@ -102,7 +102,11 @@
   .rn-table th, .rn-table td { padding: 6px 5px; }
   .rn-table th.rn-col-order { width: 56px; }
   .rn-table th.rn-col-now, .rn-table th.rn-col-new { width: 21%; }
-  .rn-table:has(#room-head:not([hidden])) th:is(.rn-col-now, .rn-col-new) { width: 16%; }
+  .rn-table:has(#room-head:not([hidden])) th.rn-col-now { width: 18%; }
+  .rn-table:has(#room-head:not([hidden])) th.rn-col-new { width: 14%; }
   .rn-table th.rn-col-room { width: 27%; }
   .rn-table .rn-nested th.rn-col-name { padding-left: 14px; }
 }
+/* The smallest window at 200%: the buttons scroll with the page, and the list in its box. */
+@media (max-width: 760px) and (max-height: 320px) { .rn .ws-actions { position: static; } }
+@media (max-width: 240px) { .rn-table { min-width: 320px; } }

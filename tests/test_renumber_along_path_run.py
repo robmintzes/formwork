@@ -302,7 +302,7 @@ class ArrangeTests(SheetCase):
         self.assertEqual((shown["viewport_count"], shown["shelf_count"], shown["shelf_word"]), (6, 2, "rows"))
         model = self.show(arrange=True, include_untouched=False, inset=0)
         # Three stay where they are and lie inside the footprint of the three that move.
-        self.assertRegex(model["layout"]["error"], "^This layout would cover .*(Lobby|Reading).*\\. Move the other viewports too, pick another area or")
+        self.assertRegex(model["layout"]["error"], "^This layout would cover .*(Lobby|Reading).*\\. Also move the viewports that aren't on the path, pick another area or")
         self.assertFalse(model["apply_enabled"])
 
     def test_a_picked_area_and_corner(self):
@@ -415,6 +415,15 @@ class RunTests(SheetCase):
                 viewport.center, viewport.number.value = centers[name], before[name]
         self.doc.at_commit = undo
         self.assertEqual(self.run_it(waypoint_rule="crossings", arrange=True, inset=0)["summary"], "Revit kept none of the changes")
+        self.start(self.polyline)
+
+        def undo_all_but_one():
+            undo()
+            self.viewports["Lobby - North"].center = inches(100, 100)
+        self.doc.at_commit = undo_all_but_one
+        result = self.run_it(waypoint_rule="crossings", arrange=True, inset=0)
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("Undo takes all of it back in one step.", result["log"])
 
     def test_a_viewport_that_ended_up_elsewhere_is_reported(self):
         self.start(self.polyline)
@@ -446,9 +455,11 @@ class RunTests(SheetCase):
         self.assertEqual(self.run_it(waypoint_rule="crossings")["log"][0], "Lobby - North now overlaps Lobby - East.", "without a layout too")
 
     def test_an_overlap_there_was_already_is_not_blamed_on_the_run(self):
-        self.viewports["Lobby - North"].center = self.viewports["Lobby - East"].center
-        self.start(self.spline)
-        self.assertEqual(self.run_it(start=50)["status"], "success")
+        north = self.viewports["Lobby - North"]
+        outline = north.GetLabelOutline()
+        north.GetLabelOutline = lambda: revit.Outline(outline.MinimumPoint, outline.MaximumPoint + inches(9, 0))      # over its neighbor's
+        self.start(self.polyline)
+        self.assertEqual(self.run_it(waypoint_rule="crossings", start=50)["status"], "success")
 
     def test_a_number_that_locked_while_the_window_was_open_stops_the_run(self):
         self.start(self.polyline)
@@ -832,9 +843,9 @@ class RoomDoorTests(PlanCase):
             self.doors[mark].Parameters.append(Parameter("Hardware", ""))
         self.start(self.curves, [self.corridor])
         self.assertTrue(self.show(pull_in_doors=True, room_convention="from", categories=chosen)["apply_enabled"])
-        model = self.refused("^Not all of these Doors have Hardware to write to any more. Choose another parameter.$",
+        model = self.refused("^Hardware is no longer on all of these Doors. Choose another parameter.$",
                              pull_in_doors=True, room_convention="to", categories=chosen)
-        self.assertIsNone(model["categories"][1]["parameter"])
+        self.assertEqual((model["categories"][1]["parameter"], model["numbering_field"]), (None, "parameter"))
         self.assertEqual(self.run_it(pull_in_doors=True, room_convention="to")["status"], "success")
 
     def test_a_category_that_is_left_as_it_is_can_have_anything_in_its_other_fields(self):

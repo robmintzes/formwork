@@ -31,7 +31,8 @@
     settings: null,       // the settings on screen, sent whole
     seq: 0,               // goes up with every change
     shown: 0,             // the change the model on screen answers
-    timer: null, sayTimer: null, said: "",
+    timer: null, sayTimer: null, said: "", warned: "",
+    sent: -1,             // the change that was last asked about
     busy: "loading",      // then null, "picking", "running" or "stuck"
     failure: "",          // why Python raised, until the next change
     broken: "",           // nothing more can be done in this window
@@ -161,6 +162,7 @@
     var seq = state.seq;
     clearTimeout(state.timer);
     state.timer = null;
+    state.sent = seq;
     if (!state.slow) state.slow = setTimeout(function () { state.slow = true; paintFooter(); }, SLOW_MS);
     call("preview", { state: copy(state.settings) }).then(function (model) {
       if (seq !== state.seq) return;
@@ -170,7 +172,9 @@
       show(model, true);
       if (state.early) {
         clearTimeout(state.sayTimer);
-        ui.announce(AGAIN_NOTE);
+        state.early = !!model.apply_enabled && !wrong();
+        say(state.early ? AGAIN_NOTE : summary());
+        paintFooter();
       } else saySoon();
     }, function (error) {
       if (seq !== state.seq) return;
@@ -179,19 +183,26 @@
       report("preview failed: " + state.failure, error.stack);
       paintList();
       paintFooter();
-      ui.announce(state.failure);
+      say(state.failure);
     });
+  }
+  // Whatever is said in between, the next summary is worth saying again.
+  function say(text) {
+    state.said = "";
+    ui.announce(text);
   }
   function answered() {
     if (state.slow !== true) clearTimeout(state.slow);
     state.slow = null;
   }
-  // The model in words: what is wrong or missing, or what to check and what the button does.
+  // The model in words: what is wrong or missing, or what to check, once, and what the button does.
   function summary() {
     var model = state.model, notice = model.notice;
-    if (wrong() || waitingForArea()) return model.numbering_error || model.layout.error;
-    return (notice && notice.kind === "warn" ? "Check: " + notice.message + " " : "") +
-      (model.apply_enabled ? buttonLabel() + "." : SAME_NOTE);
+    var warning = notice && notice.kind === "warn" ? "Check: " + notice.message + " " : "";
+    if (wrong() || nextStep()) return wrong() || nextStep();
+    if (warning === state.warned) warning = "";
+    else state.warned = warning;
+    return warning + (model.apply_enabled ? whatHappens() : SAME_NOTE);
   }
   // The result of a change, once, after the user has stopped.
   function saySoon() {
@@ -204,19 +215,23 @@
   }
 
   /* ---- what a model says ---- */
-  // An area that is still to be picked is a next step and not a mistake.
-  function waitingForArea() {
+  // A parameter or an area that is still to be chosen is a next step and not a mistake.
+  function nextStep() {
     var model = state.model;
-    return !!model && !model.numbering_error && model.layout.field === "bounds";
+    if (!model) return "";
+    if (!model.numbering_error) return model.layout.field === "bounds" ? model.layout.error : "";
+    var lost = model.categories.some(function (category) { return !!category.parameter_problem; });
+    return model.numbering_field === "parameter" && !lost ? model.numbering_error : "";
   }
+  function waitingForArea() { return !!nextStep() && !state.model.numbering_error; }
   function wrong() {
     var model = state.model;
-    return model && !waitingForArea() ? model.numbering_error || model.layout.error || "" : "";
+    return model && !nextStep() ? model.numbering_error || model.layout.error || "" : "";
   }
   // Takes an answer and paints it. move: the drawing may show viewports traveling.
   function show(model, move) {
     state.model = model;
-    if (model.layout.preview || !(wrong() || waitingForArea())) state.preview = model.layout.preview;   // else the last one stays
+    if (model.layout.preview || !(wrong() || nextStep())) state.preview = model.layout.preview;   // else the last one stays
     paintAll(move);
   }
   // A model whose settings are Python's: the first one, and a pick.
@@ -265,6 +280,10 @@
 
     var target = el("select", "");
     block.appendChild(field(id + "-parameter", "Write to", target));
+    var lost = el("p", "ws-problem");
+    lost.id = id + "-lost";
+    lost.hidden = true;
+    block.appendChild(lost);
     target.addEventListener("change", function () { categoryChange(name, "parameter", target.value); });
     var rest = el("div", "rn-category__rest");
     var source = null;
@@ -291,7 +310,7 @@
     prefix.addEventListener("input", function () { categoryChange(name, "prefix", prefix.value, TYPING_MS); });
     format.addEventListener("change", function () { categoryChange(name, "padding", Number(format.value)); });
     block.parts = { target: target, source: source, rest: rest, counter: counter, start: start, prefix: prefix, format: format,
-      problem: wrongStart };
+      problem: wrongStart, lost: lost };
     return block;
   }
   // The blocks are kept while the categories are the same, so that typing is never interrupted.
@@ -313,6 +332,7 @@
         groups.push({ label: group.label, items: group.names.map(function (name) { return [name, name]; }) });
       });
       options(parts.target, groups, parameter);
+      fieldProblem(parts.target, parts.lost, parameter ? "" : category.parameter_problem || "");
       var source = chosenOf(category, "source", category.source);
       if (parts.source) parts.source.value = source;
       parts.rest.hidden = parameter === "";
@@ -320,7 +340,7 @@
       var start = chosenOf(category, "start", category.start);
       put(parts.start, start);
       put(parts.prefix, chosenOf(category, "prefix", category.prefix));
-      startProblem(parts.start, parts.problem, parts.rest.hidden || parts.counter.hidden ? "" : category.start_problem || "");
+      fieldProblem(parts.start, parts.problem, parts.rest.hidden || parts.counter.hidden ? "" : category.start_problem || "");
       options(parts.format, formats(category.format_options), chosenOf(category, "padding", category.padding));
     });
   }
@@ -387,16 +407,16 @@
     $("inset-label").textContent = "Edge inset (" + unit + ")";
     put($("gap"), settings.gap);
     put($("inset"), settings.inset);
-    var others = state.model.meta.other_count, preview = state.model.layout.preview;
+    var others = state.model.meta.other_count;
     $("others").checked = settings.include_untouched;
     $("others-field").hidden = !others;
     $("others-label").textContent = others === 1 ? "Also move the viewport that isn't on the path"
       : "Also move the " + others + " viewports that aren't on the path";
-    $("usual-corner").hidden = settings.corner !== "picked" || !preview || preview.start_is_auto;
+    $("usual-corner").hidden = settings.corner !== "picked";
     $("area-note").hidden = settings.bounds !== "picked";
-    $("area-note").textContent = (waitingForArea() ? state.model.layout.error + " " : "") + "The title block isn't checked. Pick an area inside it.";
+    $("area-note").textContent = (waitingForArea() ? state.model.layout.error + " " : "") + "The title block isn't checked, so keep the area inside it.";
   }
-  function startProblem(input, note, reason) {
+  function fieldProblem(input, note, reason) {
     note.textContent = reason;
     note.hidden = !reason;
     flag(input, reason ? note.id : "");
@@ -408,8 +428,8 @@
     var numbers = model.numbering_error || "", layout = settings.arrange ? model.layout.error || "" : "";
     var rule = model.numbering_field === "waypoint_rule", start = model.numbering_field === "start";
     problem("order-problem", rule ? numbers : "", [$("rule")]);
-    startProblem($("start"), $("start-problem"), start && onSheet() ? numbers : "");
-    problem("numbers-problem", rule || start ? "" : numbers);
+    fieldProblem($("start"), $("start-problem"), start && onSheet() ? numbers : "");
+    problem("numbers-problem", rule || start || model.numbering_field === "parameter" ? "" : numbers);
 
     var badGap = !!layout && model.layout.field === "gap", badInset = !!layout && model.layout.field === "inset";
     problem("size-problem", badGap || badInset ? layout : "");
@@ -571,7 +591,7 @@
     var old = !state.model.layout.preview;
     $("diagram").setAttribute("data-stale", old ? "true" : "false");
     diagram.show($("layout-svg"), state.preview, unit, move && was);
-    $("diagram-caption").textContent = (old ? "The last layout that worked: " : "") + diagram.caption(state.preview, unit);
+    $("diagram-caption").textContent = (old ? waitingForArea() ? "The layout before: " : "The last layout that worked: " : "") + diagram.caption(state.preview, unit);
     $("diagram-key").textContent = diagram.key(state.preview);
   }
   function paintAll(move) {
@@ -591,7 +611,9 @@
       arranged: model.state.arrange && preview ? preview.viewport_count : 0,
       deleted: model.state.delete_paths ? model.paths.deletable : 0 };
   }
-  function theLines(count) { return count === 1 ? "the line" : "the " + count + " lines"; }
+  function theLines(count) {
+    return count > 1 ? "the " + count + " lines" : state.model.paths.total === 1 ? "the line" : "1 line";
+  }
   function buttonLabel() {
     if (!state.model || !state.model.apply_enabled) return "Renumber";
     var does = doing();
@@ -599,14 +621,19 @@
     if (does.count) return "Renumber " + does.numbers;
     return does.arranged ? "Arrange " + several(does.arranged, "viewport") : "Delete " + theLines(does.deleted);
   }
-  // The same in a sentence, with the lines it deletes and what to look at first.
+  // The same in a sentence, with the lines it deletes.
   function whatHappens() {
-    var does = doing(), parts = [], notice = state.model.notice;
+    var does = doing(), parts = [];
     if (does.count) parts.push("Renumbers " + does.numbers);
     if (does.arranged) parts.push((parts.length ? "moves " : "Moves ") + (does.count ? does.arranged : several(does.arranged, "viewport")));
     if (does.deleted) parts.push((parts.length ? "deletes " : "Deletes ") + theLines(does.deleted));
-    var last = parts.pop();
-    return (parts.length ? parts.join(", ") + " and " : "") + last + "." + UNDO_NOTE + (notice && notice.kind === "warn" ? CHECK_NOTE : "");
+    var last = parts.pop(), before = parts.join(", ");
+    return (before ? before + (before.indexOf(" and ") >= 0 ? ", and " : " and ") : "") + last + ".";
+  }
+  // In the footer, with how to go back and what to look at first.
+  function wholeStory() {
+    var notice = state.model.notice;
+    return whatHappens() + UNDO_NOTE + (notice && notice.kind === "warn" ? CHECK_NOTE : "");
   }
   // The note's sentence and whether it is a fault. null leaves what is there, so typing doesn't make it flicker.
   function footerNote() {
@@ -615,9 +642,9 @@
     if (state.failure) return [state.failure, true];
     if (state.shown !== state.seq) return null;
     if (wrong()) return [wrong(), true];
-    if (waitingForArea()) return [state.model.layout.error, false];
+    if (nextStep()) return [nextStep(), false];
     if (!state.model.apply_enabled) return [SAME_NOTE, false];
-    return [state.early ? AGAIN_NOTE : whatHappens(), false];
+    return [state.early ? AGAIN_NOTE : wholeStory(), false];
   }
   function paintFooter() {
     var note = footerNote(), status = $("status"), run = $("btn-run");
@@ -664,13 +691,14 @@
     call(method, { state: copy(state.settings) }).then(function (model) {
       adopt(model);
       back();
-      ui.announce(summary());
+      var corner = method === "pick_start_corner" && model.layout.preview;
+      say((corner ? "Starts " + corner.start_corner_name.toLowerCase() + ". " : "") + summary());
     }, function (error) {
       state.failure = reasonOf(error);
       if (!waiting) state.shown = state.seq;
       back();
       paintList();
-      ui.announce(state.failure);
+      say(state.failure);
       if (waiting) send();
     });
   }
@@ -691,7 +719,7 @@
       setBusy(null);
       run.focus();
       paintList();
-      ui.announce(state.failure);
+      say(state.failure);
     });
   }
   function press() {
@@ -699,12 +727,14 @@
     // What runs is what the user has seen: a change not yet checked is checked first, and not run.
     if (state.shown !== state.seq) {
       state.early = true;
-      state.failure = "";
-      send();
+      if (state.sent !== state.seq || state.failure) {
+        state.failure = "";
+        send();
+      }
       return;
     }
     if (!state.model.apply_enabled) {
-      ui.announce($("status").textContent);
+      say($("status").textContent);
       return;
     }
     execute();

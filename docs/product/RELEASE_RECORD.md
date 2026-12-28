@@ -547,6 +547,11 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   the source's; `tests/test_renumber_along_path_run.py` and `tests/test_renumber_along_path_page.py` on a stand-in for
   Revit; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run
   in Revit.**
+- **Code review:** round one by GPT-6.3 Astra and Gemini 4 Neon, separately (29 findings, 22 different ones; 19 accepted, three
+  in part or decided otherwise). Round two by Astra (11 findings, nine accepted, two in part).
+- **Interface review:** both rounds by Claude Fable 5.2 (14 findings, then 11; one of them, on a way of loading the kit that no
+  tool uses, not taken). The fixes from both second rounds have tests but no third review.
+- **Shared kit:** the region that screen readers listen to is there from the start; the primary button fits a window at 200%.
 
 ## Not imported (remaining material)
 

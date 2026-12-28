@@ -278,7 +278,7 @@ class Review(object):
             staying = set(reader.label_of(self.doc, viewport) for viewport in self.viewports if eid_int(viewport.Id) not in set(record["id"] for record in moving))
             could_move = not settings["include_untouched"] and staying.intersection(hit)
             raise ValueError(u"This layout would cover {}. {} another area or change the spacing.".format(
-                u"; ".join(hit[:3]), "Move the other viewports too, pick" if could_move else "Pick"))
+                u"; ".join(hit[:3]), "Also move the viewports that aren't on the path, pick" if could_move else "Pick"))
         moves = [{"element": record["element"], "id": record["id"], "label": record["label"], "was": item["center"], "x": place["center_x"], "y": place["center_y"], "z": item["z"]}
                  for record, place, item in zip(moving, packed["placements"], items)]
         word = "row" if packed["horizontal"] else "column"
@@ -373,12 +373,11 @@ class Review(object):
             choice["padding"] = max(0, min(MOST_DIGITS, choice["padding"]))
             if category != self.doors:
                 choice["source"] = "sequential"
-        gone = model["gone"] = []
         for category, members in sorted(groups, key=lambda group: bool(came_along) and group[0] == self.doors):     # what was picked, first
             choice, typed = chosen[category], (settings["categories"].get(category) or {}).get("start")
-            problem, wanted = None, (settings["categories"].get(category) or {}).get("parameter")
+            problem, gone, wanted = None, None, (settings["categories"].get(category) or {}).get("parameter")
             if wanted and not choice["parameter"]:
-                gone.append(u"Not all of these {} have {} to write to any more. Choose another parameter.".format(category, wanted))
+                gone = u"{} is no longer on all of these {}. Choose another parameter.".format(wanted, category)
             if typed is not None and choice["parameter"] and choice["source"] == "sequential":
                 try:
                     whole_number(typed, "start", START)
@@ -387,7 +386,7 @@ class Review(object):
             model["categories"].append(dict(
                 choice, name=category, count=len(members), can_derive=category == self.doors, skipped=not choice["parameter"],
                 option_groups=categories.grouped_parameter_options(names[category], own[category]),
-                format_options=categories.format_options(choice["start"], choice["prefix"]), start_problem=problem))
+                format_options=categories.format_options(choice["start"], choice["prefix"]), start_problem=problem, parameter_problem=gone))
         model["room_derived"] = {"convention": settings["room_convention"], "phase": self.phase_name, "skipped": [],
                                  "available": len(self._doors_of_picked_rooms(settings["room_convention"])), "pulled_in": len(came_along)}
         # A category that is left as it is still shows the numbers it has.
@@ -396,15 +395,15 @@ class Review(object):
 
     def _element_values(self, records, chosen, settings, came_along, model):
         """(groups to write, the numbers in them that doors outside this run have already)."""
-        gone = model.pop("gone")
-        problems = gone + [entry["start_problem"] for entry in model["categories"] if entry["start_problem"]]
-        if problems:
-            raise Wrong("parameter" if gone else "start", problems[0])
+        for field in ("parameter", "start"):
+            problems = [entry[field + "_problem"] for entry in model["categories"] if entry[field + "_problem"]]
+            if problems:
+                raise Wrong(field, problems[0])
         if not any(entry["option_groups"] for entry in model["categories"]):
             raise ValueError("These elements share no text parameter that can be written to.")
         written, _ = categories.plan_category_values(categories.group_records_by_category(records), chosen)
         if not written:
-            raise ValueError("Choose a parameter to write the numbers to.")
+            raise Wrong("parameter", "Choose a parameter to write the numbers to.")
         model["room_derived"]["skipped"] = self._number_from_rooms(written, chosen, settings["room_convention"], came_along)
         return written, self._doubles(written)
 

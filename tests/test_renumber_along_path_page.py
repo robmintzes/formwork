@@ -73,6 +73,7 @@ def fixtures():
         "plan": _opening("plan", (
             ("pulled", "preview", {"pull_in_doors": True}),
             ("two", "preview", {"pull_in_doors": True, "categories": {"Rooms": {"start": "101"}, "Doors": {"parameter": "Comments"}}}),
+            ("deleting", "preview", {"pull_in_doors": True, "delete_paths": True}),
             ("doors_left", "preview", {"pull_in_doors": True, "categories": {"Doors": {"parameter": ""}}}),
             ("bad_start", "preview", {"pull_in_doors": True, "categories": {"Rooms": {"start": "x"}}}),
             ("last", "preview", {}),
@@ -295,7 +296,7 @@ assert.equal(label(), "Renumber 4 viewports"); assert.ok(!locked(run()));
 assert.equal(run().getAttribute("aria-describedby"), "status");
 assert.equal(status(), "Renumbers 4 viewports. One Undo takes it all back.");
 assert.equal(sent("preview").length, 0);
-assert.deepEqual(spoken, ["6 viewports along 1 path. Renumber 4 viewports."]);
+assert.deepEqual(spoken, ["6 viewports along 1 path. Renumbers 4 viewports."]);
 ''')
 
     def test_a_sheet_with_a_spline(self):
@@ -520,11 +521,11 @@ assert.equal($("layout-problem").textContent, S.bad_gap.layout.error);
 assert.ok(!shown("size-problem")); assert.equal($("gap").getAttribute("aria-invalid"), null);
 type($("gap"), "0.5"); await wait(150); await reply("preview", S.arranged);
 tap($("bounds-picked")); await reply("preview", S.no_area);
-assert.equal($("area-note").textContent, "Pick the area in Revit to see the layout. The title block isn't checked. Pick an area inside it.");
+assert.equal($("area-note").textContent, "Pick the area in Revit to see the layout. The title block isn't checked, so keep the area inside it.");
 assert.equal(status(), "Pick the area in Revit to see the layout.");
 assert.ok(!$("status").classList.contains("problem") && !shown("stale") && !shown("layout-problem"), "a next step, not a mistake");
 assert.ok(locked(run()));
-assert.ok($("diagram-caption").textContent.startsWith("The last layout that worked: Where they are now, "));
+assert.ok($("diagram-caption").textContent.startsWith("The layout before: Where they are now, "));
 ''')
 
     def test_a_path_rule_that_reaches_nothing_says_so_at_the_rule(self):
@@ -535,6 +536,39 @@ const why = "The path doesn't single out any viewport.";
 await reply("preview", Object.assign(clone(S.init), {numbering_error: why, numbering_field: "waypoint_rule", apply_enabled: false}));
 assert.ok($("rule-points").checked, "what was chosen stays");
 assert.equal($("order-problem").textContent, why); assert.ok(!shown("numbers-problem"));
+''')
+
+    def test_a_press_before_a_mistake_is_answered_with_the_mistake(self):
+        self.run_page(r'''
+await open();
+type($("start"), "x"); tap(run()); await flush();
+await reply("preview", S.bad_start);
+assert.equal(status(), "Start at a whole number, zero or more.");
+assert.equal(spoken[spoken.length - 1], "Start at a whole number, zero or more.");
+assert.ok(locked(run()) && !$("status").classList.contains("rn-attention"));
+''')
+
+    def test_a_parameter_to_choose_is_a_next_step_and_a_lost_one_a_mistake(self):
+        self.run_page(r'''
+const bare = clone(P.init), words = "Choose a parameter to write the numbers to.";
+Object.assign(bare, {numbering_error: words, numbering_field: "parameter", apply_enabled: false});
+Object.assign(bare.categories[0], {parameter: null, skipped: true});
+bare.rows.forEach(row => { row.proposed = null; });
+await open(bare);
+assert.equal(status(), words);
+assert.ok(!$("status").classList.contains("problem") && !shown("stale") && !shown("numbers-problem"));
+assert.equal(optionsOf(part("Rooms", "target"))[0], "Choose a parameter");
+assert.ok(part("Rooms", "rest").hidden && locked(run()));
+choose(part("Rooms", "target"), "Number"); await reply("preview", P.init);
+assert.ok(!optionsOf(part("Rooms", "target")).includes("Choose a parameter"));
+const lost = clone(P.pulled), gone = "Hardware is no longer on all of these Doors. Choose another parameter.";
+Object.assign(lost, {numbering_error: gone, numbering_field: "parameter", apply_enabled: false});
+Object.assign(lost.categories[1], {parameter: null, parameter_problem: gone});
+tap($("pull")); await reply("preview", lost);
+assert.equal(part("Doors", "lost").textContent, gone);
+assert.equal(part("Doors", "target").getAttribute("aria-invalid"), "true");
+assert.equal(part("Doors", "target").getAttribute("aria-describedby"), part("Doors", "lost").id);
+assert.ok(shown("stale") && $("status").classList.contains("problem") && !shown("numbers-problem") && part("Rooms", "lost").hidden);
 ''')
 
     def test_every_number_is_right_already(self):
@@ -638,12 +672,13 @@ assert.equal(sent("execute").length, 0);
 assert.equal(sent("preview").length, 1, "without waiting out the pause");
 assert.deepEqual(settings(), S.from_five.state);
 tap(run()); await flush(); assert.equal(sent("execute").length, 0, "not until the answer is on screen");
-const asked = sent("preview");
-await answer(asked[0], clone(S.from_five)); await answer(asked[1], clone(S.from_five));
+assert.equal(sent("preview").length, 1, "the change is on its way already");
+await reply("preview", S.from_five);
 assert.equal(status(), "The list has changed. Check it, then press the button again.");
+assert.equal(spoken.filter(words => words.startsWith("The list has changed")).length, 1);
 tap(run()); await flush();
 assert.deepEqual(last("execute").kwargs, {revision: S.from_five.revision});
-await wait(500); assert.equal(sent("preview").length, 2, "the pause was called off");
+await wait(500); assert.equal(sent("preview").length, 1, "the pause was called off");
 ''')
 
     def test_every_form_of_the_button(self):
@@ -668,6 +703,8 @@ assert.equal(status(), "Renumbers 4 viewports, moves 6 and deletes the 3 lines. 
 assert.equal(label(), "Renumber 4 and arrange 6");
 tap($("arrange")); await reply("preview", Object.assign(clone(S.init), {changes: 0, state: S.deleting.state, layout: S.init.layout}));
 assert.equal(label(), "Delete the 3 lines"); assert.equal(status(), "Deletes the 3 lines. One Undo takes it all back.");
+tap($("reverse")); await reply("preview", Object.assign(clone(S.init), {changes: 0, state: S.deleting.state, paths: {total: 3, deletable: 1, kept: ["pinned", "pinned"]}}));
+assert.equal(label(), "Delete 1 line");
 ''')
 
     def test_a_warning_is_said_and_shown_where_it_applies(self):
@@ -678,7 +715,9 @@ assert.equal($("notice-lead").textContent, "Check:"); assert.equal($("notice-tex
 assert.deepEqual($("list").querySelectorAll(".rn-tag").map(tag => tag.parentNode.parentNode.children[1].textContent), ["12"], "the row it is about");
 assert.equal(status(), "Renumbers 5 rooms and 8 doors. One Undo takes it all back. Check the note above the list first.");
 await wait(700);
-assert.equal(spoken[spoken.length - 1], "Check: " + why + " Renumber 5 rooms and 8 doors.");
+assert.equal(spoken[spoken.length - 1], "Check: " + why + " Renumbers 5 rooms and 8 doors.");
+tap($("delete")); await reply("preview", P.deleting); await wait(700);
+assert.equal(spoken[spoken.length - 1], "Renumbers 5 rooms and 8 doors, and deletes the line.", "the warning was said already");
 ''')
 
     def test_a_slow_answer_is_waited_for_in_words(self):
@@ -754,6 +793,7 @@ await arranged();
 assert.ok(!shown("usual-corner"));
 tap($("pick-corner")); await flush(); await reply("pick_start_corner", S.cornered);
 assert.ok(shown("usual-corner"));
+assert.ok(spoken[spoken.length - 1].startsWith("Starts " + S.cornered.layout.preview.start_corner_name.toLowerCase() + ". "));
 tap($("usual-corner"));
 assert.equal(settings().corner, "auto"); assert.equal(document.activeElement, $("pick-corner"));
 await settle("preview", S.arranged); assert.ok(!shown("usual-corner"));
