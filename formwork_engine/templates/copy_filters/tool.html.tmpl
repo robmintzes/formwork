@@ -63,7 +63,7 @@
           <h2 class="cf-head" id="preview-title">What will happen</h2>
           <span class="cf-preview__state" id="preview-state">No changes made yet</span>
         </div>
-        <div class="cf-preview__body" id="preview-body" tabindex="0" role="region" aria-label="Planned changes"></div>
+        <div class="cf-preview__body" id="preview-body" tabindex="0" role="region" aria-labelledby="preview-title"></div>
       </aside>
     </div>
   </section>
@@ -72,10 +72,10 @@
   <p class="ws-actions__note" id="status"><strong class="cf-lead">Pick a source to start.</strong></p>
   <button class="btn btn--secondary" id="btn-close" type="button">Close</button>
   <button class="btn btn--secondary" id="btn-start-over" type="button">Start over</button>
-  <button class="btn btn--primary ws-primary" id="btn-run" type="button" aria-disabled="true">Copy</button>
+  <button class="btn btn--primary ws-primary" id="btn-run" type="button" aria-disabled="true" aria-describedby="status">Copy</button>
 </footer>
 <div class="ws-dialog-shade cf-shade" id="drawer-shade" hidden>
-  <div class="cf-drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+  <div class="cf-drawer" id="drawer" role="dialog" aria-labelledby="drawer-title">
     <div class="cf-drawer__head">
       <h2 class="cf-head" id="drawer-title">Activity</h2>
       <button class="ws-tool" id="btn-activity-close" type="button" aria-label="Close Activity">×</button>

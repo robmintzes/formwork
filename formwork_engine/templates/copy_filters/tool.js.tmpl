@@ -15,6 +15,7 @@
   var VERB = "Copy";
   var READING = "Reading the model" + ELLIPSIS;
   var STOPPING_TEXT = "Stopping after the current template.";
+  var UNDO_NOTE = "Each template is its own Undo step in Revit.";       // the planner's, said once
   var OUTCOME_WORDS = { success: "Done", partial: "Partly done", canceled: "Stopped", failed: "Nothing changed",
     advisory: "Nothing changed" };
   var GROUPS = [
@@ -39,6 +40,7 @@
     planTimer: null, planSeq: 0, filtersSeq: 0,
     pending: false,         // a change is waiting on its plan
     running: false, stopping: false,
+    started: false,         // Python has answered that the copy is under way
     reloading: false,       // the model is being read again after a run
     progress: {},           // template ID -> "success" | "failed" while a copy runs
     ranPlan: null,
@@ -49,7 +51,8 @@
     footerHeld: false,
     runs: [],               // Activity, newest first
     drawer: null,           // the kit's dialog while Activity is open
-    said: { lead: "Pick a source to start.", rest: "" }
+    said: { lead: "Pick a source to start.", rest: "" },
+    undoSaid: false
   };
 
   function el(tag, className, text) {
@@ -284,7 +287,8 @@
   }
 
   /* ---- the plan: asked for shortly after the last change ---- */
-  // The footer's sentence, said to a screen reader once: not again for "Reading the model" after it.
+  // The footer's sentence. A screen reader hears only what changed: the lead alone when the rest stands, the Undo
+  // note once per window, and never "Reading the model", which is no part of how a run went.
   function setStatus(lead, rest) {
     var status = $("status");
     status.textContent = "";
@@ -293,8 +297,13 @@
       status.appendChild(document.createTextNode(" "));
       status.appendChild(el("span", "", rest));
     }
-    if (lead !== state.said.lead) ui.announce(rest ? lead + " " + rest : lead);
-    else if (rest && rest !== state.said.rest && rest !== READING) ui.announce(rest);
+    var more = rest && rest !== state.said.rest && rest !== READING ? rest : "";
+    if (more === UNDO_NOTE) {
+      if (state.undoSaid) more = "";
+      state.undoSaid = true;
+    }
+    var words = lead === state.said.lead ? more : more ? lead + " " + more : lead;
+    if (words) ui.announce(words);
     state.said = { lead: lead, rest: rest || "" };
   }
   function outcomeWord(result) { return OUTCOME_WORDS[result && result.status] || OUTCOME_WORDS.failed; }
@@ -319,6 +328,7 @@
   function setBusy() {
     var busy = state.running || state.reloading;
     $("rail").inert = busy;
+    document.body.toggleAttribute("data-copying", state.running);        // what tool.css keeps readable
     lock($("btn-start-over"), busy);
     if (state.tree && state.treeLocked !== busy) {
       state.treeLocked = busy;
@@ -376,7 +386,7 @@
       if (item.status === "failed") return { key: "failed", label: "Failed", message: item.message };
       return { key: "skipped", label: "Skipped" };                // its reason is already the card's line
     }
-    if (!state.running || op.kind === "skip") return null;
+    if (!state.running || !state.started || op.kind === "skip") return null;
     var seen = state.progress[op.template_id];
     if (seen === "success") return { key: "done", label: "Done" };
     if (seen === "failed") return { key: "failed", label: "Failed" };
@@ -482,6 +492,7 @@
     if (!plan || !plan.ready || state.running || state.pending || state.reloading) return;
     state.running = true;
     state.stopping = false;
+    state.started = false;
     state.progress = {};
     state.ranPlan = plan;
     state.outcome = null;
@@ -493,7 +504,7 @@
     call("execute", { source_id: state.sourceId, item_ids: checkedIds(), selection: state.selection,
       fingerprint: plan.fingerprint }).then(function (reply) {
       // "started": the outcome arrives as events. Anything else is a refusal: nothing was written.
-      if (reply && reply.status === "started") return;
+      if (reply && reply.status === "started") { state.started = true; paintAll(); return; }
       refuseRun(reply || {});
     }).catch(function (error) {
       console.error("Copy Filters: execute failed", error);
@@ -547,6 +558,7 @@
   }
   function onProgress(data) {
     if (!state.running || !data) return;
+    state.started = true;
     state.progress[data.template_id] = data.status;
     if (data.label && !state.stopping) state.notice = { lead: data.label, rest: "" };
     paintAll();
@@ -567,12 +579,10 @@
     state.changed += (result.counts && result.counts.success) || 0;
     addActivity(result);
     state.notice = { lead: result.summary || "Done.", rest: "" };
-    if (result.status === "success") {
-      state.done = true;
-      state.primary.markRun(result);
-    }
-    readAgain(false);
-    if (result.status !== "success") revealResult();
+    state.done = result.status === "success";
+    readAgain(false);                                 // says how it went, so the countdown is heard after that
+    if (state.done) state.primary.markRun(result);
+    else revealResult();
   }
   // What has to be acted on is brought into the pane: the first failure, else not run, else skipped.
   function revealResult() {
@@ -617,7 +627,10 @@
   /* ---- Activity ---- */
   function timeText() { return new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }
   function addActivity(result) {
-    state.runs.unshift({ title: result.summary || "Copy finished", time: timeText(), lines: result.log || [] });
+    var title = result.summary || "Copy finished", lines = result.log || [];
+    // A refusal's one line is its summary again, behind "Not run: ".
+    if (lines.length === 1 && lines[0].replace(/^Not run: /, "") === title) lines = [];
+    state.runs.unshift({ title: title, time: timeText(), lines: lines });
     renderActivity();
     if (!state.drawer) setDot(true);
   }
@@ -631,11 +644,13 @@
       head.appendChild(el("strong", "", run.title));
       head.appendChild(el("span", "cf-meta", run.time));
       section.appendChild(head);
-      var lines = el("ul", "cf-act__lines");
-      run.lines.forEach(function (line) {
-        lines.appendChild(el("li", /^Failed:/.test(line) ? "is-failed" : /^(Skipped|Not run):/.test(line) ? "is-warned" : "", line));
-      });
-      section.appendChild(lines);
+      if (run.lines.length) {
+        var lines = el("ul", "cf-act__lines");
+        run.lines.forEach(function (line) {
+          lines.appendChild(el("li", /^Failed:/.test(line) ? "is-failed" : /^(Skipped|Not run):/.test(line) ? "is-warned" : "", line));
+        });
+        section.appendChild(lines);
+      }
       box.appendChild(section);
     });
   }
@@ -651,7 +666,13 @@
     shade.style.top = top + "px";
     shade.style.bottom = bottom + "px";
   }
+  // While the drawer is open Python leaves Escape to the page, during a copy too.
+  function tellDrawer(open) {
+    if (!hosted) return;
+    call("drawer", { is_open: open }).catch(function (error) { console.error("Copy Filters: drawer failed", error); });
+  }
   function openDrawer() {
+    tellDrawer(true);
     $("drawer-shade").hidden = false;
     placeDrawer();
     setDot(false);
@@ -667,6 +688,7 @@
     var held = $("drawer-shade").contains(document.activeElement);
     state.drawer.close();
     state.drawer = null;
+    tellDrawer(false);
     $("drawer-shade").hidden = true;
     $("btn-activity").setAttribute("aria-expanded", "false");
     if (held) $("btn-activity").focus();

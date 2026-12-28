@@ -198,7 +198,7 @@ const document = {readyState: "complete", querySelectorAll: () => [], querySelec
 const window = {addEventListener() {}, document}; const navigator = {};
 ''' + assets("bimxbert")["tool-ui.js"] + r'''
 const on = {}, attrs = {}, css = {};
-const handle = {offsetWidth: 9, addEventListener: (n, f) => { on[n] = f; }, setAttribute: (k, v) => { attrs[k] = v; }, focus() {},
+const handle = {offsetWidth: 9, style: {}, addEventListener: (n, f) => { on[n] = f; }, setAttribute: (k, v) => { attrs[k] = v; }, focus() {},
   classList: {add() {}, remove() {}}, setPointerCapture() {}};
 const layout = {clientWidth: 1200, style: {setProperty: (k, v) => { css[k] = v; }}};
 const wire = () => window.bimxbertui.wireResizablePane(handle, {layout, pane: {getBoundingClientRect: () => ({width: parseFloat(css["--ws-rail"])})},

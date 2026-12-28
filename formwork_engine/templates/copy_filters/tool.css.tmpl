@@ -7,8 +7,7 @@
 .cf.ws { height: 100%; overflow: hidden; }
 .cf .ws-header { gap: 16px; padding: 10px 20px; }
 .cf-name { min-width: 0; }
-.cf .ws-title { font-size: 32px; white-space: nowrap; }
-.cf .ws-wordmark { width: 116px; height: 44px; }
+.cf .ws-title { white-space: nowrap; }
 .cf .ws-status { text-wrap: balance; }
 .cf .ws-tool { white-space: nowrap; }
 .cf .ws-tool:disabled { background: transparent; }
@@ -26,44 +25,55 @@
 .cf-clear { flex: 0 0 auto; padding: 0 6px; font-size: 18px; line-height: 1; }
 .cf input[type="search"]::-webkit-search-cancel-button { display: none; }
 
-/* Left rail: step 1 takes the spare height, and the rail scrolls once when both lists are at their floors. */
+/* Left rail: step 1 takes the spare height, both lists give it back, and the rail scrolls only when both are
+   at their floors. */
 .cf .ws-rail__scroll.cf-rail { display: flex; flex-direction: column; padding: 16px; }
 .cf-rail .ws-step { display: flex; flex-direction: column; margin: 0; padding: 0; }
 .cf-rail .ws-step h2 { margin: 0; }
 .cf-rail .ws-note { margin: 4px 0 8px; overflow-wrap: break-word; }
 .cf-from { flex: 1 0 auto; }
 .cf-rail .cf-from { margin-bottom: 14px; padding-bottom: 14px; }
-.cf-filters { flex: 0 0 auto; }
+/* Last in the rail: past its list's floor the step runs on and the rail scrolls. The tail keeps a gap under it
+   then, and takes no room otherwise. */
+.cf-filters { flex: 0 1 auto; min-height: 0; }
+.cf-filters::after { content: ""; flex: 0 0 12px; margin-bottom: -12px; }
 .cf-rail .ws-step:last-child { border: 0; }
 .cf-step-row { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
 .cf-links { display: flex; gap: 2px; }
 .cf-box { min-height: 0; overflow-y: auto; border: {{ stroke_hairline }} solid var(--line); background: var(--card); --muted: {{ color_text_secondary }}; }
 .cf-sources { flex: 1 1 0; min-height: 172px; margin-top: 8px; scroll-padding-top: 28px; }
-.cf-filter-list { max-height: clamp(150px, 30vh, 280px); }
+/* A short list keeps its own height; from four filters on it scrolls, down to about 150px. */
+.cf-filter-list { flex: 0 0 auto; max-height: clamp(150px, 30vh, 280px); }
+.cf-filter-list:has(> :nth-child(4)) { flex-shrink: 1; min-height: 150px; }
 
-/* Step 1: one line a row; the whole name is the tooltip. */
+/* Step 1: a source's name takes two lines; the chosen row and the one the keyboard is on show all of it. (Not on
+   :focus: a press would move the rows under the pointer before its click.) Search results for views that use a
+   template are never cut. The whole name is also the tooltip. */
 .cf-option { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 3px 8px; font-size: var(--fs-mono); cursor: pointer; }
 .cf-option:hover, .cf-option[aria-selected="true"] { background: var(--accent-soft); }
 .cf-option[aria-selected="true"] { box-shadow: inset 3px 0 0 var(--accent); }
 .cf .cf-option:focus-visible { outline-offset: -2px; }
 .cf-disc { flex: 0 0 14px; width: 14px; height: 14px; box-sizing: border-box; border: {{ stroke_control }} solid var(--line-strong); border-radius: 50%; background: var(--card); }
 .cf-option[aria-selected="true"] .cf-disc { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--card); }
-.cf-option__name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-option__name, .cf-option__uses { min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
+.cf-option__name { flex: 1 1 auto; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.cf-option:is([aria-selected="true"], :focus-visible) .cf-option__name { -webkit-line-clamp: none; }
 .cf-option .cf-meta { flex: 0 0 auto; }
-.cf-option--uses { color: var(--muted); }
-.cf-option--uses .cf-option__name { flex: 1 1 0; min-width: 40px; }
-.cf-option__uses { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-option--uses { flex-wrap: wrap; row-gap: 0; color: var(--muted); }
+.cf-option--uses .cf-option__name { flex: 0 1 auto; -webkit-line-clamp: none; }
+.cf-option__uses { flex: 0 1 auto; }
 
 /* Step 2: the name, and under it the look in words with its swatch. */
 .cf .ws-check.cf-filter { align-items: flex-start; margin: 0; padding: 5px 8px; font-size: var(--fs-mono); }
 .cf-filter:hover { background: var(--accent-soft); }
 .cf-filter .ws-check__box { margin-top: 1px; }
 .cf-filter__words { flex: 1 1 auto; min-width: 0; }
-.cf-filter__name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.5; }
+.cf-filter__name { display: block; overflow-wrap: anywhere; line-height: 1.5; }
 .cf-filter__look { display: flex; align-items: baseline; gap: 6px; font-size: var(--fs-label); line-height: 1.4; color: var(--muted); }
 .cf-swatch { flex: 0 0 18px; width: 18px; height: 10px; box-sizing: border-box; border: {{ stroke_hairline }} solid var(--line-strong); background-color: var(--card); }
 .cf-swatch--halftone { background-image: repeating-linear-gradient(45deg, var(--line-strong) 0 1px, transparent 1px 4px); }
-.cf .ws-rail[inert] .cf-rail { opacity: .6; }
+/* Locked during a copy: only the discs and boxes dim, never the words. */
+.cf .ws-rail[inert] :is(.cf-disc, .ws-check__box) { opacity: .5; }
 
 /* The review side: the tree, and What will happen beside it, or under it when there is not room. */
 .cf-review { display: flex; min-width: 0; min-height: 0; container-type: size; container-name: cf-review; }
@@ -83,8 +93,9 @@
 .cf .cf-row[tabindex]:focus-visible { outline-offset: -2px; }
 .cf-cell { display: flex; align-items: center; min-width: 0; }
 .cf-cell--name { flex: 1 1 150px; }
+.cf-row--template .cf-cell--name { flex-basis: 280px; }
 .cf-cell--aside { flex: 0 1 auto; justify-content: flex-end; flex-wrap: wrap; gap: 2px 10px; margin-left: auto; }
-.cf-row__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-mono); line-height: 1.6; }
+.cf-row__name { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-mono); line-height: 1.6; }
 label.cf-row__name { cursor: pointer; }
 .cf-row.is-unavailable label.cf-row__name { cursor: not-allowed; }
 .cf-row--template .cf-row__name { font-weight: {{ font_weight_label }}; }
@@ -109,7 +120,8 @@ label.cf-row__name { cursor: pointer; }
 .cf .cf-segment label { min-width: 76px; }
 .cf .cf-segment label span { padding: 3px 8px; font-size: var(--fs-label); white-space: nowrap; }
 .cf .cf-segment input[aria-disabled="true"] { cursor: not-allowed; }
-.cf .cf-segment:has(input[aria-disabled="true"]) { opacity: .6; }
+.cf .cf-segment:has(input[aria-disabled="true"]) { border-color: var(--line); }
+.cf .cf-segment:has(input[aria-disabled="true"]) .ws-segment__indicator { background: var(--muted); }
 
 /* Under Only some: what will happen, the name for the copy, and the view type. */
 .cf-guide__cell { flex: 1 1 0; min-width: 0; margin-bottom: 6px; padding: 2px 0 6px 10px; border-left: 2px solid var(--accent); font-size: var(--fs-mono); line-height: 1.5; }
@@ -117,7 +129,7 @@ label.cf-row__name { cursor: pointer; }
 .cf-guide__already { margin-top: 4px; color: var(--muted); overflow-wrap: break-word; }
 .cf .cf-copy { margin-top: 10px; }
 .cf .cf-copy input { box-sizing: border-box; width: min(440px, 100%); }
-.cf .cf-copy input[aria-disabled="true"] { opacity: .5; }
+.cf .cf-copy input[aria-disabled="true"] { border-color: var(--line); background: var(--sunken); }
 .cf .cf-viewtype { margin-top: 10px; font-size: var(--fs-mono); }
 .cf-flip { margin: 0 0 8px 60px; padding-left: 10px; border-left: 2px solid var(--accent); font-size: var(--fs-mono); line-height: 1.5; }
 
@@ -136,7 +148,7 @@ label.cf-row__name { cursor: pointer; }
 .cf-group > .cf-quiet { padding: 0; }
 .cf-card { margin: 0 0 8px; padding: 8px 12px; border: {{ stroke_hairline }} solid var(--line); background: var(--card); font-size: var(--fs-mono); line-height: 1.5; overflow-wrap: break-word; scroll-margin-top: 30px; }
 .cf-card__title { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: var(--fs-mono); font-weight: {{ font_weight_label }}; }
-.cf-card__name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-card__name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .cf .cf-rename { flex: 0 0 auto; padding: 2px 6px; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .cf-card__line { margin: 4px 0 0; color: var(--muted); }
 .cf-card__result { margin: 4px 0 6px; padding-bottom: 6px; border-bottom: {{ stroke_hairline }} solid var(--line); }
@@ -144,20 +156,27 @@ label.cf-row__name { cursor: pointer; }
 .cf-card__result--done .cf-card__verdict { color: {{ color_status_success_fg }}; }
 .cf-card__result--failed { color: {{ color_status_danger_fg }}; }
 
-/* Under the tree: a narrow review side with height to share. */
+/* Under the tree: a narrow review side with height to share. The two share it evenly, and the group heads of
+   the plan scroll away with their cards, so there is room to read one. */
 @container cf-review (max-width: 779px) and (min-height: 420px) {
   .cf-split { flex-direction: column; }
-  .cf-tree-col { min-height: 230px; padding-right: 8px; }
-  .cf-preview { flex: 0 1 40%; min-height: 150px; border-top: 1px solid var(--line-strong); }
+  .cf-tree-col { padding-right: 8px; }
+  .cf-preview { flex: 1 1 0; border-top: 1px solid var(--line-strong); }
   .cf-preview-divider { display: none; }
+  .cf-group__head { position: static; }
+  .cf-preview__body { scroll-padding-top: 0; }
+  .cf-card { scroll-margin-top: 0; }
 }
-/* Too narrow for two columns and too short to share comfortably: still under, with lower floors. */
+/* Too narrow for two columns and too short to share comfortably: still under, with tighter spacing. */
 @container cf-review (max-width: 559px) and (max-height: 419px) {
   .cf-split { flex-direction: column; }
-  .cf-tree-col { min-height: 190px; padding-top: 8px; }
+  .cf-tree-col { padding-top: 8px; }
   .cf-tree { margin-top: 4px; }
-  .cf-preview { flex: 0 1 34%; min-height: 110px; padding-top: 6px; border-top: 1px solid var(--line-strong); }
+  .cf-preview { flex: 1 1 0; padding-top: 6px; border-top: 1px solid var(--line-strong); }
   .cf-preview-divider { display: none; }
+  .cf-group__head { position: static; }
+  .cf-preview__body { scroll-padding-top: 0; }
+  .cf-card { scroll-margin-top: 0; }
 }
 
 /* Footer: the status sentence, then the buttons with the primary last. */
@@ -166,7 +185,9 @@ label.cf-row__name { cursor: pointer; }
 .cf-lead { color: var(--ink); font-weight: {{ font_weight_label }}; }
 .cf .ws-actions .btn { white-space: nowrap; }
 .cf .ws-primary { justify-content: center; }
-.cf .btn[aria-disabled="true"] { opacity: .45; cursor: default; }
+/* Locked, not faded. While a copy runs the primary keeps its own look: its label says what is being copied. */
+.cf .btn[aria-disabled="true"] { opacity: 1; cursor: default; }
+.cf .btn--secondary[aria-disabled="true"], .cf:not([data-copying]) .btn--primary[aria-disabled="true"] { border-color: var(--line); background: var(--sunken); color: color-mix(in srgb, {{ color_text_secondary }} 80%, {{ color_text_primary }}); }
 .cf .btn--primary[aria-disabled="true"]:hover::before { inset: -6px; }
 
 /* Activity: a drawer between the header and the footer, which stay in reach. */
@@ -217,10 +238,17 @@ label.cf-row__name { cursor: pointer; }
 @media (forced-colors: active) {
   .cf .ws-check input[aria-disabled="true"] + .ws-check__box { border-color: GrayText; opacity: 1; }
   .cf .ws-check input[aria-disabled="true"]:checked + .ws-check__box { background: GrayText; }
+  .cf .cf-segment:has(input[aria-disabled="true"]) { border-color: GrayText; }
+  .cf .cf-segment:has(input[aria-disabled="true"]) .ws-segment__indicator { background: Highlight; }
   .cf-disc { forced-color-adjust: none; border-color: CanvasText; background: Canvas; }
   .cf-option[aria-selected="true"] .cf-disc { border-color: Highlight; background: Highlight; box-shadow: inset 0 0 0 3px Canvas; }
   .cf-option[aria-selected="true"], .cf-row.is-selected { outline: 2px solid Highlight; outline-offset: -2px; }
   .cf-swatch { forced-color-adjust: none; border-color: CanvasText; }
   .cf-dot, .cf-act__lines li::before { forced-color-adjust: none; background: CanvasText; }
   .cf .badge { border-color: CanvasText; }
+  .cf .ws-rail[inert] :is(.cf-disc, .ws-check__box) { border-color: GrayText; opacity: 1; }
+  .cf .ws-rail[inert] .cf-option[aria-selected="true"] .cf-disc, .cf .ws-rail[inert] .ws-check input:checked + .ws-check__box { border-color: GrayText; background: GrayText; }
+  .cf .ws-actions .btn[aria-disabled="true"] { border-color: GrayText; background: Canvas; color: GrayText; }
+  .cf[data-copying] .ws-actions .btn[aria-disabled="true"] { color: CanvasText; }
+  .cf[data-copying] .ws-actions .btn--primary[aria-disabled="true"] { border-color: Highlight; background: Highlight; color: HighlightText; }
 }
