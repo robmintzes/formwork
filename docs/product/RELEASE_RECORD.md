@@ -759,6 +759,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 - **Code review:** round one by Claude Fable 5.2 and Gemini 4 Neon, separately (13 findings, 11 different ones; nine accepted, two in
   part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit.
+- **Interface review:** both rounds by Claude Fable 5.2 (12 findings, then nine, all accepted). The fixes from the second round have
+  tests but no third review.
 
 ## Not imported (remaining material)
 
