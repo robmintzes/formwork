@@ -679,9 +679,41 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   whole of its Python but the window on pyRevit's IronPython on both .NET runtimes. The source passed its own checks in Revit
   2024, 2026 and 2027. **The port has not been run in Revit.**
 
+## R19 - Bulk Crop Adjust (2026-12-28)
+
+- **Authorization:** Rob, 2026-12-27; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R19). SHA-256:
+  - `script.py`: `e1eb08fd4f352577f481cf4abad740ceddc9427c92892eb9336aba5f8ecf71b9`
+  - `crop_model.py`: `481488c70db91805bb996bcaae0ce1e606b33c92e3ef3cd28813511e03207d40`
+  - `crop_adjust_ui.html`: `81e08bc9ed3b222b2b489128eeff9f94e69bc8a9d9a68b88f6095a218018d2f5`
+- **Kept:** the three changes (expand, shrink, set size), distances on the sheet or in the model and read by Revit, linked or
+  single sides, the annotation crop, coming off a scope box, outlines that aren't rectangles, the reasons for every view that
+  stays, grids and levels behind the crop, the numbers in words, reading back what was written, the last settings, and the
+  window staying open.
+- **Changed, because it could do something else than it showed:**
+  - Only the preview that is on screen can run, and nothing is written when a crop has changed since. The source planned
+    again when the button was pressed, and wrote whatever came out.
+  - A crop reads back only after Revit has regenerated, and it is compared as a whole, in the project's coordinates. The
+    source could report a crop that had turned with its scope box as done.
+  - Whether Revit can move an outline that isn't a rectangle is known before the run. The source found out during it.
+  - An outline that would lose or turn a side is refused. The source went by its area alone.
+  - A view that Revit takes back at commit doesn't take the others along: each has a transaction of its own, in one step to
+    undo. The source had one transaction, and didn't look at how it ended.
+  - A view that someone else is editing is left alone, and says so.
+- **Changed, because it was wrong:** a size or an offset that a view has already is no change. The source counted it as one.
+- **Different:** views are picked in the window, by name, sheet or selection, where the source picked viewports on the sheet, or
+  views from a separate list, before its window opened.
+- **Left out:** the example values for opening the page in a browser. The preview server runs the tool's Python.
+- **Shared kit:** `words.py` and `remembered.py` in the web host. Grid Bubbles uses the first, too.
+- **Verification:** the decisions side by side with the source's on 60,000 cases; `tests/test_crop_adjust_run.py` on a stand-in for
+  Revit; `tests/test_crop_adjust_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes.
+  The source was used in Revit on elevations on a sheet; its own list of checks has no recorded results. **The port has not
+  been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R18, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R19, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

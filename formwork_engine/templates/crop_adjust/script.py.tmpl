@@ -1,0 +1,216 @@
+# -*- coding: utf-8 -*-
+"""Bulk Crop Adjust: expand, shrink or resize the crops of many views.
+
+Generated, managed file. The window stays open: the page asks for a plan, draws it, and has it carried out, as often as the
+user likes. Each run is one step to undo.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+from pyrevit import forms, revit
+from {{ package }} import remembered
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.changes import refused
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+import {{ ns }}_crop_plan as plans
+import {{ ns }}_crop_reader as reader
+import {{ ns }}_crop_writer as writer
+
+__author__ = {{ author_literal }}
+__title__ = "Bulk Crop Adjust"
+TITLE = "Bulk Crop Adjust"
+STORE = "crop-adjust"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class CropAdjustWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes an open list first
+
+    def __init__(self, doc, uidoc):
+        self.doc, self.uidoc = doc, uidoc
+        self.selected = [doc.GetElement(key) for key in uidoc.Selection.GetElementIds()]
+        self.forget()
+        self.revision = 0           # which model the page got last
+        self.plan = None            # what that model showed
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1240, 800
+        self.MinWidth, self.MinHeight = 390, 560
+
+    def forget(self):
+        """What was read of the project is old."""
+        self.views, self.outlines, self.behind, self.sheets, self.words = {}, {}, None, None, None
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
+        if self.doc.IsValidObject and args.GetDocument().Equals(self.doc):
+            self.forget()
+
+    def _away(self):
+        """Why the window can't work with its project now, or None."""
+        if not self.doc.IsValidObject:
+            return "The project this window was opened from is closed. Close this window, too."
+        if revit.doc is None or not revit.doc.Equals(self.doc):
+            return u"Another project is active in Revit. Go back to {} to go on.".format(self.doc.Title)
+        if self.doc.IsReadOnly or self.doc.IsModifiable:
+            return "Revit is busy with this project. Finish what you are doing there, then try again."
+        return None
+
+    def _at_home(self):
+        away = self._away()
+        if away:
+            raise ValueError(away)
+
+    def _sheets(self):
+        if self.sheets is None:
+            self.sheets = reader.sheets_of(self.doc)
+        return self.sheets
+
+    def _view(self, view):
+        """What is known about a view, or None when it is gone."""
+        if view not in self.views:
+            element = self.doc.GetElement(eid(view))
+            if element is None:
+                return None
+            self.views[view] = reader.read(self.doc, element, self._sheets())
+        return self.views[view]
+
+    def _reshaped(self, facts, by):
+        """The outline that Revit makes of a crop that isn't a rectangle; plan.decide asks for it."""
+        key = facts["view"], round(by, 9)
+        if key not in self.outlines:
+            self.outlines[key] = reader.reshaped(self.doc.GetElement(eid(facts["view"])), facts, by)
+        return self.outlines[key]
+
+    def _plan(self, views, request, left_out):
+        if self.words is None:
+            self.words = reader.Words(self.doc)
+        return plans.Plan(views, request, left_out, self._reshaped, self.words)
+
+    @expose
+    def init_data(self):
+        """What the page starts with:
+
+        views       [{"id", "name", "kind", "sheet": number or ""}] of every view whose crop is on, for the list to pick from
+        start       {"views": [id], "from": "selection", "sheet", "view" or "none"}: what the window opens on, and "ignored": how
+                    many selected elements were no views
+        active      the active view, like those in "views", or None when it is a sheet or its crop is off
+        sheet       {"name", "views": [id]} of the sheet that is active or that the active view is on, or None
+        more        [view], like those in "views", that are in "start" or "sheet" but can't be picked, such as a legend
+        settings    what was used last, as ``preview`` takes it
+        metric      whether examples should be in millimeters"""
+        self._at_home()
+        self.forget()
+        listed, active = [reader.for_page(view, self._sheets()) for view in reader.views_with_crops(self.doc)], self.doc.ActiveView
+        known = dict((view["id"], view) for view in listed)
+        here = None if active is None else known.get(eid_int(active.Id))
+        sheet = reader.sheet_of(self.doc, active)
+        chosen, others = reader.views_in(self.doc, [element for element in self.selected if element is not None and element.IsValidObject])
+        if chosen:
+            start = {"views": chosen, "from": "selection"}
+        elif sheet is not None and here is None and sheet["views"]:
+            start = {"views": sheet["views"], "from": "sheet"}
+        else:
+            start = {"views": [here["id"]] if here else [], "from": "view" if here else "none"}
+        more = [self.doc.GetElement(eid(view)) for view in start["views"] + (sheet["views"] if sheet else []) if view not in known]
+        return {"views": listed, "start": dict(start, ignored=others if chosen else 0), "active": here, "sheet": sheet,
+                "more": [reader.for_page(view, self._sheets()) for index, view in enumerate(more) if view is not None and view not in more[:index]],
+                "settings": dict(plans.settings_from(remembered.read(STORE)), detach=False), "metric": reader.Words(self.doc).metric}
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Bulk Crop Adjust client error: {}", message or "(no message)")
+        if stack:
+            log("Bulk Crop Adjust client stack: {}", stack)
+        return {"logged": True}
+
+    @expose
+    def preview(self, views=None, shown=None, settings=None, left_out=None):
+        """What ``settings`` would do to these ``views``, a list of ids, but for those in ``left_out``, with the one to draw in
+        ``shown``. plan.py's settings_from says what the settings are. The model:
+
+        revision    the number to send to ``apply``
+        can_run     whether anything would change
+        asks        whether a distance was typed that does anything
+        errors      {"sides.top", "size.width", "offsets.left" and so on: sentence}. With any of them, nothing is asked
+        measured    a sentence about where the distances are measured
+        views       [{"id", "name", "kind", "sheet", "scale", "state": "changes", "ready", "locked" by its scope box or "stays",
+                    "why": why it is locked or stays, "left_out", "notes": [sentence], "scope_box", "now": [width, height] in
+                    words or None, "after": the same, when it changes}], by sheet and name
+        counts      {"changes", "left_out", "ready", "locked", "stays"}
+        gone        [id] of the views that aren't there any more
+        cards       [{"name", "value", "note"}]: the numbers of the view in ``shown``, in words
+        drawing     that view, or None when it has no crop: {"view", "name", "now": [[x, y]] of the crop, "after": the same or
+                    None, "annotation" and "annotation_after": the annotation crop, or None, "moves": [{"side": or "all" for a
+                    crop that isn't a rectangle, "by": how far out, "text"}], "offsets": the same for the annotation crop, "note",
+                    "behind": [{"kind": "grid" or "level", "name", "lines": [[[x, y]]]}]}
+
+        The drawing is in feet in the crop's own directions, y up."""
+        self._at_home()
+        self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
+        wanted = []
+        for view in [int(view) for view in views or []]:
+            if view not in wanted:
+                wanted.append(view)
+        found = [(view, self._view(view)) for view in wanted]
+        if self.words is None:
+            self.words = reader.Words(self.doc)
+        self.settings = plans.settings_from(settings)
+        request, errors = plans.request_from(self.settings, self.words.read)
+        plan = self._plan([facts for _, facts in found if facts is not None], request, [int(view) for view in left_out or []])
+        if self.behind is None:
+            self.behind = reader.behind(self.doc)
+        self.plan = plan
+        return dict(plan.for_page(None if shown is None else int(shown), self.behind), revision=self.revision, errors=errors,
+                    gone=[view for view, facts in found if facts is None])
+
+    @expose
+    def apply(self, revision=None):
+        """Carry out what the model with this revision showed. {"done": what writer.run returns} or, when the project has changed
+        so that something else would happen, {"changed": [{"view", "what"}]} with nothing written. Ask for a new ``preview``
+        after either, without the distances, so that the same change isn't made twice. Raises unless it was the last model."""
+        self._at_home()
+        if self.plan is None or revision != self.revision or not self.plan.changing():
+            raise ValueError("The preview has changed. Look at it again, then press the button.")
+        shown, self.plan = self.plan, None
+        self.forget()
+        views = [self._view(facts["view"]) for facts in shown.changing()]
+        if None in views:
+            return {"changed": [{"view": facts["name"], "what": "It is no longer in the project."}
+                                for facts, now in zip(shown.changing(), views) if now is None]}
+        now = self._plan(views, shown.request, [])
+        found = plans.surprises(shown, now)
+        if found:
+            return {"changed": found}
+        log("Bulk Crop Adjust: {} views: {}", len(views), shown.request)
+        try:
+            done = writer.run(self.doc, now)
+        finally:
+            self.forget()
+        remembered.write(STORE, self.settings)
+        refused(self.uidoc.RefreshActiveView)           # Revit doesn't repaint by itself while this window is open
+        return {"done": done}
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. The views of a family have no crops to change here.", title=TITLE)
+        return
+    try:
+        window = CropAdjustWindow(doc, uidoc)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

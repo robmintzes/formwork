@@ -1,0 +1,46 @@
+# -*- coding: utf-8 -*-
+r"""What a tool remembers of its settings, for this user on this computer (generated, managed file).
+
+One small JSON file for each tool, in %LOCALAPPDATA%\{{ ns }}. It is a convenience: a file that is damaged, too large or from
+a newer version reads as nothing, and one that can't be written is only logged. The tool checks what comes back.
+"""
+from __future__ import absolute_import, print_function
+import io
+import json
+import os
+
+from .log import log
+
+FOLDER = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "{{ ns }}")
+LONGEST = 64 * 1024
+
+
+def _path(tool):
+    return os.path.join(FOLDER, tool + ".json")
+
+
+def read(tool, version=1):
+    """The settings that ``write`` kept, or {}."""
+    path = _path(tool)
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > LONGEST:
+            return {}
+        with io.open(path, "r", encoding="utf-8") as stream:
+            kept = json.loads(stream.read())
+        return kept["settings"] if kept["version"] <= version and isinstance(kept["settings"], dict) else {}
+    except Exception as error:
+        log(u"remembered: {} can't be read: {}", path, error)
+        return {}
+
+
+def write(tool, settings, version=1):
+    path = _path(tool)
+    try:
+        if not os.path.isdir(FOLDER):
+            os.makedirs(FOLDER)
+        # Not ensure_ascii: pyRevit's IronPython 2.7 fails on a name like a German wall type's.
+        text = u"" + json.dumps({"version": version, "settings": settings}, sort_keys=True, ensure_ascii=False)
+        with io.open(path, "w", encoding="utf-8") as stream:
+            stream.write(text)
+    except Exception as error:
+        log(u"remembered: {} can't be written: {}", path, error)

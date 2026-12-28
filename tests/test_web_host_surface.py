@@ -196,7 +196,7 @@ class PythonModuleTests(WebHostCase):
                 check_outputs(rendered.files, checked)
                 self.assertEqual([d for d in checked.items if d.severity == "error"], [])
                 python = [f for f in rendered.files if f.adapter == "web-host" and f.path.endswith(".py")]
-                self.assertEqual(len(python), 11)
+                self.assertEqual(len(python), 13)
                 for item in python:
                     text = item.content.decode("utf-8")
                     self.assertTrue(text.isascii(), item.path)

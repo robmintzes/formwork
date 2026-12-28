@@ -1,0 +1,110 @@
+# -*- coding: utf-8 -*-
+"""Bulk Crop Adjust: the run. The only place that changes the project.
+
+Every view gets a transaction of its own, so that one that Revit refuses costs the others nothing, and the run is one step to
+undo. A view keeps its change only when it reads back as it was drawn.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+
+from {{ package }}.changes import Refused, Unsure, one_by_one, refused
+from {{ package }}.compat import eid
+from {{ package }}.log import log
+from {{ package }}.words import counted
+import {{ ns }}_crop_plan as plans
+import {{ ns }}_crop_reader as reader
+
+__author__ = {{ author_literal }}
+
+UNDO = "Bulk Crop Adjust"
+
+
+class ViewChange(object):
+    def __init__(self, doc, plan, facts):
+        self.doc, self.plan, self.facts, self.view = doc, plan, facts, doc.GetElement(eid(facts["view"]))
+        self.decision = plan.decisions[facts["view"]]
+
+    def run(self):
+        """Do it, and return this. Raises Refused."""
+        _, reason = refused(self._change)
+        if reason is not None:
+            raise Refused(u"Revit would not change it ({}).".format(reason.rstrip(".")))
+        return self
+
+    def _change(self):
+        decision, view = self.decision, self.view
+        if decision["detach"]:
+            self._detach()
+        manager = view.GetCropRegionShapeManager()
+        if decision["by"] is not None:
+            manager.SetCropShape(reader.offset_loop(view, decision["by"]))
+        elif decision["box"]:
+            left, bottom, right, top = decision["box"]
+            box = view.CropBox
+            box.Min, box.Max = DB.XYZ(left, bottom, box.Min.Z), DB.XYZ(right, top, box.Max.Z)
+            view.CropBox = box
+        if decision["offsets"]:
+            (manager.TopAnnotationCropOffset, manager.BottomAnnotationCropOffset, manager.LeftAnnotationCropOffset,
+             manager.RightAnnotationCropOffset) = decision["offsets"]
+        self.doc.Regenerate()
+        self._check()
+
+    def _detach(self):
+        parameter = self.view.get_Parameter(DB.BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP)
+        if parameter is None or parameter.IsReadOnly or not parameter.Set(DB.ElementId.InvalidElementId):
+            raise Refused(u"Revit would not take it off scope box {}.".format(self.facts["scope_box"]))
+        self.doc.Regenerate()
+
+    def _check(self):
+        now, wanted = reader.read(self.doc, self.view, {}), self.plan.outcome(self.facts)
+        if now["why_not"]:
+            raise Refused(now["why_not"])
+        if now["scope_box"] and self.decision["detach"]:
+            raise Refused(u"It is still on scope box {}.".format(now["scope_box"]))
+        # Without an outline, only Revit knows what the shape should be.
+        if not (self.facts["shaped"] and not self.facts["outline"]):
+            corners = [plans.in_project(point, now["frame"]) for point in now["outline"] or plans.corners(now["box"])]
+            if not plans.same_corners(wanted[0], corners):
+                raise Refused("Its crop did not come out as it was drawn.")
+        if self.decision["offsets"] and (now["offsets"] is None or max(abs(a - b) for a, b in zip(wanted[1], now["offsets"])) > 1e-6):
+            raise Refused("Its annotation crop did not come out as it was drawn.")
+
+    def in_words(self):
+        """[sentence]: what was done."""
+        said, words, decision, before = [], self.plan.words, self.decision, self.facts["box"]
+        if decision["box"]:
+            after = decision["box"]
+            said.append("{} x {}, was {} x {}".format(words.length(after[2] - after[0]), words.length(after[3] - after[1]),
+                                                      words.length(before[2] - before[0]), words.length(before[3] - before[1])))
+        if decision["detach"]:
+            said.append(u"off scope box {}".format(self.facts["scope_box"]))
+        if decision["offsets"]:
+            said.append("annotation crop changed")
+        return said
+
+
+def run(doc, plan):
+    """Carry out a plan.Plan whose views were read just now. Returns {"status": "success", "partial" or "failed", "summary",
+    "views": [{"id", "name", "said": [what was done], "reason": why it stays, or ""}], "warnings"}."""
+    warnings = []
+    try:
+        changes = [ViewChange(doc, plan, facts) for facts in plan.changing()]
+        done = one_by_one(doc, UNDO, [change.run for change in changes], warnings)
+    except Unsure as reason:
+        return _failed("The change may be partly there", reason)
+    except Refused as reason:
+        return _failed("Nothing was changed", reason)
+    except Exception as error:
+        log(u"Bulk Crop Adjust: failed: {}", error)
+        return _failed("Nothing was changed", u"Revit stopped the change: {}".format(error))
+    views = [{"id": change.facts["view"], "name": change.facts["name"], "said": [] if reason else change.in_words(), "reason": reason or ""}
+             for change, (_, reason) in zip(changes, done)]
+    worked = len([view for view in views if not view["reason"]])
+    return {"status": "failed" if not worked else "success" if worked == len(views) else "partial",
+            "summary": "Changed the crop of {}".format(counted(worked, "view")) if worked else "Nothing was changed",
+            "views": views, "warnings": [u"Revit warns: {}".format(text) for text in warnings]}
+
+
+def _failed(summary, reason):
+    return {"status": "failed", "summary": summary, "views": [], "warnings": [u"{}".format(reason)]}

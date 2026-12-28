@@ -104,6 +104,15 @@ the generated firm's **Annotation** panel. It requires `web-host`, `ui-kit` and 
 the views the user picks, and moves the 2D ends of grids to a common line in each of them, in a single undoable step.
 Medium risk, because it changes many views at once; live Revit verification is required before production use.
 
+## Generated tool registration: Bulk Crop Adjust
+
+The opt-in `crop-adjust` surface registers `crop-adjust` (Bulk Crop Adjust, PushButton, views, Medium risk, sandbox) in the
+generated firm's **Views** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/crop_adjust/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Views.panel/CropAdjust.pushbutton`. It expands, shrinks or resizes the crops of
+the views the user picks, and their annotation crops, in a single undoable step. Medium risk, because it changes many views at
+once; live Revit verification is required before production use.
+
 ## Generated tool registration: Pattern Studio
 
 The opt-in `pattern-studio` surface registers `pattern-studio` (Pattern Studio, PushButton,

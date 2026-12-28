@@ -11,6 +11,7 @@ from pyrevit import DB
 from {{ package }}.changes import edited_by_another, refused
 from {{ package }}.compat import eid_int
 from {{ package }}.log import log
+from {{ package }}.words import natural
 import {{ ns }}_bubbles_rules as rules
 
 __author__ = {{ author_literal }}
@@ -168,20 +169,6 @@ def scan(doc, view, grids):
     rows.sort(key=lambda row: natural(row["name"]))
     return {"view": eid_int(view.Id), "name": view.Name, "scale": int(ask(lambda: view.Scale, 0) or 0), "grids": rows, "wings": wings,
             "frame": [[way.X, way.Y, way.Z] for way in (frame.origin, frame.right, frame.up)], "crop": crop_of(view, frame)}
-
-
-def natural(name):
-    """A name's sorting key, so that 2 comes before 10."""
-    parts, digits = [], ""
-    for letter in name.lower() + "\0":
-        if letter in "0123456789":
-            digits += letter
-            continue
-        if digits:
-            parts.append((0, int(digits), ""))
-            digits = ""
-        parts.append((1, 0, letter))
-    return parts
 
 
 # -- the crop ----------------------------------------------------------------------------------

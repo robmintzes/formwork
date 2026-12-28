@@ -1,0 +1,222 @@
+# -*- coding: utf-8 -*-
+"""Bulk Crop Adjust: reading views and their crops. Nothing here writes.
+
+``read`` gives what plan.py wants to know about one view. ``offset_loop`` is the outline that Revit makes of a crop that isn't a
+rectangle; the preview draws the one that a run sets.
+"""
+from __future__ import absolute_import, division, print_function
+import clr
+
+from pyrevit import DB
+from System import Double
+
+from {{ package }}.changes import Refused, edited_by_another, refused
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_crop_plan as plans
+
+__author__ = {{ author_literal }}
+
+KINDS = {"FloorPlan": "Floor plan", "CeilingPlan": "Ceiling plan", "EngineeringPlan": "Structural plan", "AreaPlan": "Area plan",
+         "Section": "Section", "Elevation": "Elevation", "Detail": "Detail view"}
+OTHERS = {"DraftingView": ("Drafting view", "A drafting view has no crop."), "Legend": ("Legend", "A legend has no crop."),
+          "ThreeD": ("3D view", "The crop of a 3D view can't be changed here."), "Walkthrough": ("Walkthrough", "The crop of a walkthrough can't be changed here."),
+          "Rendering": ("Rendering", "A rendering has no crop.")}
+
+
+# -- lengths -----------------------------------------------------------------------------------
+
+class Words(object):
+    """Lengths and scales the way the project writes them."""
+
+    def __init__(self, doc):
+        self.units, self.metric = doc.GetUnits(), doc.DisplayUnitSystem == DB.DisplayUnit.METRIC
+
+    def length(self, feet):
+        return DB.UnitFormatUtils.Format(self.units, DB.SpecTypeId.Length, feet, False)
+
+    def sheet(self, feet):
+        return plans.sheet_length(feet, self.metric)
+
+    def scale(self, scale):
+        return plans.scale_name(scale, self.metric)
+
+    def read(self, text):
+        """Feet, or None when Revit can't read it as a length."""
+        value = clr.Reference[Double]()
+        return float(value.Value) if DB.UnitFormatUtils.TryParse(self.units, DB.SpecTypeId.Length, text, value) else None
+
+
+# -- which views -------------------------------------------------------------------------------
+
+def sheets_of(doc):
+    """{view's id: the number of the sheet it is on}."""
+    found = {}
+    for port in DB.FilteredElementCollector(doc).OfClass(DB.Viewport):
+        sheet = doc.GetElement(port.SheetId)
+        if sheet is not None:
+            found.setdefault(eid_int(port.ViewId), sheet.SheetNumber)
+    return found
+
+
+def kind_of(view):
+    kind = "{}".format(view.ViewType)
+    return KINDS.get(kind) or OTHERS.get(kind, (kind, ""))[0]
+
+
+def for_page(view, sheets):
+    return {"id": eid_int(view.Id), "name": view.Name, "kind": kind_of(view), "sheet": sheets.get(eid_int(view.Id), "")}
+
+
+def views_with_crops(doc):
+    """The views whose crop is on, by name."""
+    found = [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View)
+             if not view.IsTemplate and "{}".format(view.ViewType) in KINDS and refused(lambda: view.CropBoxActive)[0]]
+    return sorted(found, key=lambda view: view.Name.lower())
+
+
+def views_on(doc, sheet):
+    ports = [doc.GetElement(key) for key in sheet.GetAllViewports()]
+    return [eid_int(port.ViewId) for port in ports if port is not None]
+
+
+def sheet_of(doc, active):
+    """{"name", "views": [id]} of the active sheet, or the one the active view is on, or None."""
+    sheet = active if isinstance(active, DB.ViewSheet) else None
+    if sheet is None and active is not None:
+        on = [port.SheetId for port in DB.FilteredElementCollector(doc).OfClass(DB.Viewport) if port.ViewId == active.Id]
+        sheet = doc.GetElement(on[0]) if on else None
+    return None if sheet is None else {"name": u"{} - {}".format(sheet.SheetNumber, sheet.Name), "views": views_on(doc, sheet)}
+
+
+def views_in(doc, elements):
+    """([id] of the views that some views, viewports and sheets stand for, how many elements were something else)."""
+    found, others = [], 0
+    for element in elements:
+        if isinstance(element, DB.ViewSheet):
+            found += views_on(doc, element)
+        elif isinstance(element, DB.Viewport):
+            found.append(eid_int(element.ViewId))
+        elif isinstance(element, DB.View) and not element.IsTemplate:
+            found.append(eid_int(element.Id))
+        else:
+            others += 1
+    return [view for index, view in enumerate(found) if view not in found[:index]], others
+
+
+# -- one view ----------------------------------------------------------------------------------
+
+def _plain(point):
+    return [point.X, point.Y, point.Z]
+
+
+def _corners(loop):
+    return [_plain(curve.GetEndPoint(0)) for curve in loop]
+
+
+def _in_crop(points, frame, box):
+    """A function that puts the points of a crop's outline in the crop's own coordinates, or None.
+
+    Autodesk's documentation gives two answers for the coordinates that an outline comes in, so its extents decide: they have
+    to be the crop box's."""
+    for place in (lambda point: plans.in_frame(point, frame), lambda point: [point[0], point[1]]):
+        if max(abs(a - b) for a, b in zip(plans.extents([place(point) for point in points]), box)) <= 0.01:
+            return place
+    return None
+
+
+def _element_named(doc, parameter):
+    element = None if parameter is None else doc.GetElement(parameter.AsElementId())
+    return "" if element is None else element.Name
+
+
+def read(doc, view, sheets):
+    """What is known about a view, as plan.py describes it."""
+    kind = "{}".format(view.ViewType)
+    found = {"view": eid_int(view.Id), "name": view.Name, "kind": kind_of(view), "sheet": sheets.get(eid_int(view.Id), ""), "scale": 0,
+             "why_not": "", "frame": None, "box": None, "shaped": False, "outline": None, "scope_box": "", "offsets": None, "why_no_offsets": "",
+             "primary": "", "dependents": 0, "looks_down": True}
+
+    def crop():
+        if kind not in KINDS:
+            return OTHERS.get(kind, ("", "A view like this has no crop that can be changed here."))[1]
+        found["scale"], found["looks_down"] = int(view.Scale), abs(view.ViewDirection.Z) > 0.9
+        found["dependents"] = len(list(view.GetDependentViewIds()))
+        primary = doc.GetElement(view.GetPrimaryViewId())
+        found["primary"] = "" if primary is None else primary.Name
+        if found["scale"] < 1:
+            return "It has no scale."
+        if not view.CropBoxActive:
+            return "Its crop is off. Turn on Crop View, then come back."
+        manager, box = view.GetCropRegionShapeManager(), view.CropBox
+        if manager is None or box is None:
+            return "Revit did not give its crop."
+        found["frame"] = [_plain(way) for way in (box.Transform.Origin, box.Transform.BasisX, box.Transform.BasisY)]
+        found["box"] = [box.Min.X, box.Min.Y, box.Max.X, box.Max.Y]
+        if manager.Split:
+            return "Its crop is split into parts, which can't be moved together."
+        found["shaped"] = bool(manager.ShapeSet)
+        if found["shaped"]:
+            loops = list(manager.GetCropShape())
+            if len(loops) != 1:
+                return "Its crop has more than one outline."
+            place = _in_crop(_corners(loops[0]), found["frame"], found["box"])
+            found["outline"] = [place(point) for point in _corners(loops[0])] if place else None
+        found["scope_box"] = _element_named(doc, view.get_Parameter(DB.BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP))
+        active = view.get_Parameter(DB.BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)
+        if not manager.CanHaveAnnotationCrop:
+            found["why_no_offsets"] = "It can't have an annotation crop."
+        elif active is None or active.AsInteger() != 1:
+            found["why_no_offsets"] = "Its annotation crop is off, so that stays as it is."
+        else:
+            found["offsets"] = [manager.TopAnnotationCropOffset, manager.BottomAnnotationCropOffset, manager.LeftAnnotationCropOffset,
+                                manager.RightAnnotationCropOffset]
+        return "Someone else is editing it." if edited_by_another(doc, view) else ""
+    why_not, reason = refused(crop)
+    found["why_not"] = why_not if reason is None else u"Revit did not give its crop ({}).".format(reason.rstrip("."))
+    return found
+
+
+def offset_loop(view, by):
+    """The outline of a crop that isn't a rectangle, moved out by some feet on every side, or in when it's less than zero, as a
+    CurveLoop. Raises Refused."""
+    manager = view.GetCropRegionShapeManager()
+    before = list(manager.GetCropShape())[0]
+    normal, area = plans.around(_corners(before))
+    if normal is not None:
+        for way in (by, -by):       # Autodesk says that the first one goes out, and the area shows whether it did
+            loop, _ = refused(lambda: DB.CurveLoop.CreateViaOffset(before, way, DB.XYZ(*normal)))
+            if loop is None or (plans.around(_corners(loop))[1] > area) != (by > 0):
+                continue
+            if plans.same_sides(_corners(before), _corners(loop)) and manager.IsCropRegionShapeValid(loop):
+                return loop
+    raise Refused("Revit can't move the outline of its crop that far.")
+
+
+def reshaped(view, facts, by):
+    """(offset_loop's outline in the crop's own coordinates, or None when nobody knows where it is, None), or (None, why not)."""
+    def made():
+        try:
+            return offset_loop(view, by), None
+        except Refused as reason:
+            return None, u"{}".format(reason)
+    answer, reason = refused(made)
+    loop, why = answer if reason is None else (None, u"Revit can't move the outline of its crop ({}).".format(reason.rstrip(".")))
+    if why or not facts["outline"]:
+        return None, why
+    place = _in_crop(_corners(list(view.GetCropRegionShapeManager().GetCropShape())[0]), facts["frame"], facts["box"])
+    return [place(point) for point in _corners(loop)], None
+
+
+# -- what is behind the crops ------------------------------------------------------------------
+
+def behind(doc):
+    """{"grids": [{"name", "points"}], "levels": [{"name", "height"}]} of the whole project, to know a crop by."""
+    def read_them():
+        return {"grids": [{"name": grid.Name, "points": [_plain(point) for point in grid.Curve.Tessellate()]}
+                          for grid in DB.FilteredElementCollector(doc).OfClass(DB.Grid)],
+                "levels": [{"name": level.Name, "height": level.ProjectElevation} for level in DB.FilteredElementCollector(doc).OfClass(DB.Level)]}
+    found, reason = refused(read_them)
+    if reason is not None:
+        log(u"Bulk Crop Adjust: no grids or levels behind the crops: {}", reason)
+    return found or {"grids": [], "levels": []}
