@@ -133,7 +133,8 @@ class CropAdjustWindow(WebToolWindow):
     def init_data(self):
         """What the page starts with:
 
-        views       [{"id": number_of, "name", "kind", "sheet": number or ""}] of every view whose crop is on, for the list to pick from
+        views       [{"id": what number_of says, "name", "kind", "sheet": number or ""}] of every view whose crop is on, for the
+                    list to pick from
         start       {"views": [id], "from": "selection", "sheet", "view" or "none"}: what the window opens on, and "ignored": how
                     many selected elements were no views
         active      the active view, like those in "views", or None when it isn't one of them
@@ -205,7 +206,7 @@ class CropAdjustWindow(WebToolWindow):
                     crop that isn't a rectangle, "by": how far out, "text"}], "offsets": the same for the annotation crop, "note",
                     "behind": [{"kind": "grid" or "level", "name", "lines": [[[x, y]]]}]}
 
-        The drawing is in feet in the crop's own directions, y up."""
+        The drawing is in feet, y up, in the crop's own directions, or in those of the sheet when the view is turned on it."""
         self._at_home()
         self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
         wanted = []

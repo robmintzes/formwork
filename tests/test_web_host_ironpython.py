@@ -451,7 +451,7 @@ result = {"text": dumps({"names": [grid["name"] for grid in page["grids"]], "cou
 """
 
 # Bulk Crop Adjust's whole Python but the window, on the stand-in Revit: division, lengths read through a .NET reference, a crop
-# that isn't a rectangle, and what is remembered.
+# that isn't a rectangle, a view that is turned on its sheet, and what is remembered.
 CROPS_SCRIPT = r"""import sys
 
 sys.path[:0] = [case["lib"], case["support"], case["tool"]]
@@ -467,10 +467,13 @@ from bimxbert_web import remembered
 from bimxbert_web.bridge import dumps
 
 remembered.FOLDER = case["folder"]
+[port for port in doc.all() if isinstance(port, revit_crops.Viewport) and port.Name == "Section 1"][0].Rotation = "Clockwise"
+doc.IsWorkshared = True
 words, sheets = reader.Words(doc), reader.sheets_of(doc)
 views = [view for view in doc.all() if isinstance(view, revit_crops.View) and view.Name in ("Level 1", "Level 2", "Wing - Enlarged", "Section 1", "Key")]
 views[0].Name = u"M\u00f6bel"
 facts = [reader.read(doc, view, sheets.get(view.UniqueId, reader.OFF_SHEETS)) for view in views]
+held = [reader.held(doc, view) for view in reader.views_in(doc, views + views)[0]]
 settings = plans.settings_from({"sides": {"top": "1/2\""}, "annotation": True, "offsets": {"top": "1/4\""}, "detach": True})
 request, errors = plans.request_from(settings, words.read)
 plan = plans.Plan(facts, request, [], lambda facts, by: reader.reshaped([view for view in views if view.Id.Value == facts["view"]][0], facts, by), words)
@@ -479,7 +482,8 @@ done = writer.run(doc, plan)
 remembered.write("crop-adjust", dict(settings, name=u"M\u00f6bel"))
 result = {"text": dumps({"rows": [[row["name"], row["state"], row["after"]] for row in page["views"]], "measured": page["measured"], "errors": errors, "page": len(dumps(page)) > 1000,
                          "summary": done["summary"], "said": done["views"][1]["said"], "bad": words.read("wide"), "again": remembered.read("crop-adjust")["name"],
-                         "surprises": len(plans.surprises(plan, plan)), "events": doc.events[-1]}).encode("unicode_escape")}
+                         "surprises": len(plans.surprises(plan, plan)), "same": plans.same_run(plan, plan), "held": held, "small": words.length(0.005 / 12),
+                         "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
 # The shared transactions, with real .NET errors in the place of Revit's: what a user reads is one sentence.
@@ -1010,10 +1014,11 @@ class IronPythonWebHostTests(unittest.TestCase):
             result, details = self._run(runtime, CROPS_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool), "folder": folder})
         found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
         self.assertEqual(found["rows"], [["Key", "stays", None], ["Level 2", "changes", ["104'-0\"", "84'-0\""]], ["M\u00f6bel", "changes", ["108'-0\"", "88'-0\""]],
-                                         ["Section 1", "changes", ["98'-0\"", "54'-0\""]], ["Wing - Enlarged", "changes", ["44'-0\"", "34'-0\""]]], details)
+                                         ["Section 1", "changes", ["54'-0\"", "98'-0\""]], ["Wing - Enlarged", "changes", ["44'-0\"", "34'-0\""]]], details)
         self.assertEqual(found["measured"], "1/2\" on the sheet is 4'-0\" at 1/8\" = 1'-0\" and 2'-0\" at 1/4\" = 1'-0\".", details)
         self.assertEqual((found["summary"], found["said"]), ("Changed 4 views", ["104'-0\" × 84'-0\", was 100'-0\" × 80'-0\"", "off scope box Core", "annotation crop changed"]), details)
         self.assertEqual((found["errors"], found["bad"], found["again"], found["page"], found["surprises"], found["events"]), ({}, None, "M\u00f6bel", True, 0, "one step: Bulk Crop Adjust"), details)
+        self.assertEqual((found["same"], found["held"], found["small"]), (True, [""] * 5, '0.005"'), details)
 
     def test_crop_adjust_on_netfx(self) -> None:
         self._crops_run(ironpython.NETFX)

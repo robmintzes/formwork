@@ -68,6 +68,12 @@ def show_instead(host, name, other):
     host.window.forget()
 
 
+def turn(host, name, way):
+    """A view's viewport, on its sheet."""
+    next(port for port in host.doc.all() if isinstance(port, revit_crops.Viewport) and port.Name == name).Rotation = way
+    host.window.forget()
+
+
 def away(host, yes):
     revit = sys.modules["crop_script"].revit
     if yes:
@@ -83,7 +89,7 @@ def set_crop_on(host, name):
 
 
 CONTROLS = {"set_crop_on": set_crop_on, "set_crop": set_crop, "delete_view": delete_view, "activate": activate, "select": select, "away": away,
-            "show_instead": show_instead}
+            "show_instead": show_instead, "turn": turn}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -761,6 +767,21 @@ model = reply.result; await answer(message, reply.result);
 assert.deepEqual(names(), ["Level 2 - Ceiling (+1 more)", "Level 2"], "three on one line: two ends, and the third joins");
 const joined = svg().querySelector("g.ca-name");
 assert.equal(joined.querySelector("title").textContent, "Level 2 - Ceiling, Level 2 - Steel");
+''', "section")
+
+    def test_a_view_that_is_turned_on_its_sheet_is_drawn_that_way(self):
+        self.run_page(r'''
+await flush();
+await control("turn", "Section 1", "Clockwise");
+await open();
+await act($("sides-link"));
+await enter("sides-top", "1/2\"");
+nearAll(corners("ca-now"), model.drawing.now); nearAll(corners("ca-after"), model.drawing.after);
+const box = corners("ca-now"), wide = Math.abs(box[1][0] - box[0][0]), high = Math.abs(box[2][1] - box[1][1]);
+assert.ok(high > wide * 1.5, "94 by 50 feet, standing");
+assert.deepEqual(dims().map(d => d[0]), ["top"]);
+pointsOf(drawn("ca-behind--level")).forEach(([a, b]) => assert.ok(Math.abs(a[0] - b[0]) < 0.1 && Math.abs(a[1] - b[1]) > 10, "levels are upright"));
+assert.match(listRow("Section 1").textContent, /It is turned clockwise on its sheet\. Its sides, its width and its height are those on the sheet\./);
 ''', "section")
 
     def test_a_move_too_small_to_see_is_drawn_larger_and_said(self):

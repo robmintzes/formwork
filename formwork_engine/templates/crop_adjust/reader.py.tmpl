@@ -58,13 +58,14 @@ OFF_SHEETS = {"sheet": "", "on": None, "turned": ""}
 
 
 def sheets_of(doc):
-    """{view's unique id: {"sheet": number, "on", "turned"}} of the views on sheets, as plan.py describes them. OFF_SHEETS is for the others."""
+    """{view's unique id: {"sheet", "on", "turned"}} of the views on sheets, as plan.py describes them. The others have OFF_SHEETS."""
     found = {}
     for port in DB.FilteredElementCollector(doc).OfClass(DB.Viewport):
         sheet, view = doc.GetElement(port.SheetId), doc.GetElement(port.ViewId)
         if sheet is not None and view is not None:
             turned = "{}".format(port.Rotation).lower()
-            found.setdefault(view.UniqueId, {"sheet": sheet.SheetNumber, "on": [sheet.UniqueId, port.UniqueId], "turned": "" if turned == "none" else turned})
+            found.setdefault(view.UniqueId, {"sheet": sheet.SheetNumber, "on": [sheet.UniqueId, port.UniqueId],
+                                             "turned": "" if turned == "none" else turned})
     return found
 
 
@@ -152,8 +153,8 @@ def _asked(view, question):
 
 
 def held(doc, view):
-    """Why nobody but someone else can change a view, as far as this copy of the project knows, or "". Nothing says so when that
-    changes, so it is asked every time, and not during a transaction, when Revit has no dependable answer."""
+    """Why a view has to stay because of somebody else, as far as this copy of the project knows, or "". Revit doesn't tell when
+    that changes, so it is asked every time, but not during a transaction, when there is no dependable answer."""
     def others():
         if edited_by_another(doc, view):
             return "Someone else is editing it."
