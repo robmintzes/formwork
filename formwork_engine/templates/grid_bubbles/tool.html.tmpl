@@ -93,7 +93,7 @@
   </aside>
   <div class="ws-divider" id="pane-divider" role="separator" aria-orientation="vertical" aria-label="Resize settings; arrow keys adjust, Enter resets" aria-controls="control-rail" tabindex="0"><span></span></div>
   <section class="ws-preview gb-preview" id="preview-pane" aria-label="Preview of the grids">
-    <div class="gb-head">
+    <div class="gb-head" id="layers-above">
       <div class="gb-which">
         <button class="ws-tool gb-step" id="btn-prev-view" type="button" aria-label="Draw the previous view" hidden>‹</button>
         <select id="view-shown" aria-label="View drawn" hidden></select>
@@ -105,7 +105,7 @@
         <button class="ws-tool gb-boxed" id="btn-all-off" type="button">All off</button>
         <button class="ws-tool gb-boxed" id="btn-all-none" type="button">No change</button>
       </div>
-      <div class="gb-layers" role="group" aria-label="Show in the drawing">
+      <div class="gb-layers" id="layers" role="group" aria-label="Show in the drawing">
         <label class="ws-check gb-small-check"><input type="checkbox" id="layer-bubbles" checked><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Bubbles</span></label>
         <label class="ws-check gb-small-check"><input type="checkbox" id="layer-moves" checked><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Moves</span></label>
         <label class="ws-check gb-small-check"><input type="checkbox" id="layer-crop" checked><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Crop</span></label>
@@ -124,12 +124,14 @@
       </div>
     </div>
     <p class="sr-only" id="drawing-text"></p>
+    <div id="layers-below"></div>
     <p class="ws-note" id="crop-note" hidden></p>
     <ul class="gb-key" aria-label="What the marks mean">
       <li><svg class="gb-key__mark" viewBox="0 0 18 18" aria-hidden="true"><circle class="gb-key-ring" cx="9" cy="9" r="6.5"></circle></svg>Bubble on</li>
       <li><svg class="gb-key__mark" viewBox="0 0 18 18" aria-hidden="true"><path class="gb-key-cap" d="M9 2V16M3 9H15"></path></svg>Off</li>
       <li><svg class="gb-key__mark" viewBox="0 0 18 18" aria-hidden="true"><circle class="gb-key-flip" cx="9" cy="9" r="7.5"></circle><circle class="gb-key-flip" cx="9" cy="9" r="4"></circle></svg>Turns on</li>
       <li><svg class="gb-key__mark" viewBox="0 0 18 18" aria-hidden="true"><circle class="gb-key-gone" cx="9" cy="9" r="7"></circle><path class="gb-key-cut" d="M4 9H14"></path></svg>Turns off</li>
+      <li><svg class="gb-key__mark" viewBox="0 0 18 18" aria-hidden="true"><circle class="gb-key-moved" cx="9" cy="9" r="6.5"></circle></svg>Moves</li>
       <li><svg class="gb-key__mark" viewBox="0 0 18 18" aria-hidden="true"><circle class="gb-key-ghost" cx="9" cy="9" r="6.5"></circle></svg>Where it was</li>
       <li><svg class="gb-key__mark" viewBox="0 0 18 18" aria-hidden="true"><path class="gb-key-stay" d="M9 2L16 9L9 16L2 9Z"></path><path class="gb-key-stay" d="M9 6V10M9 11.6V12.6"></path></svg>Stays, for a reason</li>
     </ul>

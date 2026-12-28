@@ -1162,6 +1162,11 @@ assert.ok(document.body.getAttribute("data-state") === "partial");
 await serve();
 assert.match(note(), /^Done, but Revit refused \d+ changes\./);
 assert.equal(state(), "Partly changed");
+assert.match($("line-list").textContent, /Revit refused 1 head/, "the rail says what the drawing shows");
+tap(run()); await serve("apply"); await serve();
+assert.match(note(), /^Nothing was changed: Revit refused \d+ changes\. The report lists them\. Pressing again asks Revit for the same \d+\.$/);
+await act($("btn-all-none"));
+assert.equal($("result-title").textContent, "Last run: nothing changed", "the report isn't about what is set up now");
 ''', "refuses")
 
     def test_a_changed_project_is_not_an_error(self):
@@ -1179,7 +1184,41 @@ await serve();
 assert.match(note(), /^Nothing was written, because the project changed\./);
 assert.equal(state(), "Project changed");
 assert.ok(!locked(run()));
+await wait(1500);
+assert.match(spoken[spoken.length - 1], /^New preview: .*Will turn/, "a plan that nobody has heard");
 ''')
+
+    def test_views_that_stay_are_named_and_the_list_says_what_happens_in_each(self):
+        self.run_page(r'''
+await open();
+await act($("btn-all-off"));
+tap(run()); await serve("apply"); await serve();
+await act($("scope-sheet"));
+assert.equal(label(), "Change 1 view");
+assert.match(note(), /^Will turn \d+ bubbles off in 1 of the 2 views\. Level 1 stays as it is\. /);
+const named = $("view-shown").children.map(option => option.textContent);
+assert.equal(named[0], "Level 1 · no change"); assert.match(named[1], /^Level 2 · \d+ bubbles$/);
+await act($("btn-all-none"));
+assert.deepEqual($("view-shown").children.map(option => option.textContent), ["Level 1", "Level 2"], "nothing is asked");
+''')
+
+    def test_the_brackets_work_from_anywhere_but_a_text_field(self):
+        self.run_page(r'''
+await open();
+await act($("btn-all-off"));
+const before = spoken.length;
+assert.ok(key(run(), "]").defaultPrevented);
+assert.equal(document.activeElement, board()); assert.ok(spoken.length > before); assert.match(spoken[spoken.length - 1], /^Grid /);
+assert.ok(!key(run(), "]", {ctrlKey: true}).defaultPrevented);
+assert.ok(!key($("grid-filter"), "[").defaultPrevented);
+assert.equal($("layers").parentNode.id, "layers-above");
+''')
+
+    def test_a_short_window_has_the_drawing_before_the_rest(self):
+        self.run_page(r'''
+await open();
+assert.deepEqual($("layers-below").children.map(each => each.id), ["wing-list", "layers"]);
+''', before='window.matchMedia = query => ({matches: query === "(max-height: 560px)", addEventListener() {}});')
 
     def test_a_run_that_fails_says_so_and_asks_again(self):
         self.run_page(r'''
