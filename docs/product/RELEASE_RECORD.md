@@ -496,9 +496,40 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   window the action row no longer covers the field that has the keyboard; the side pane gets its width back when a narrow
   window is widened at once.
 
+## R15 - Renumber Along Path (2026-12-28)
+
+- **License:** GPL-3.0-only, for this tool's folder alone ([ADR 0011](../decisions/0011-tools-under-gpl.md)).
+- **Authorization:** Rob, 2026-12-27.
+- **Original:** pyChilizer's "Renumber by Spline" and "Renumber Viewports", copyright (c) Deyan Nenov,
+  <https://github.com/ArchilizerLtd/pyChilizer> (GPL-3.0). Rob Mintzes rewrote them as one tool from July to October 2026.
+  Projecting elements onto a drawn curve to order them is still pyChilizer's idea.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R15). SHA-256:
+  - `script.py`: `f971f40793e8ddfd34bc5647729ab1d2323fa89590602aef262e00b3c0f73bfd`
+  - `renumber_core.py`: `a2ef55b951f6868a497263bda66d5700ed5ddb2cc5ea31d9f37c6de2c93a8818`
+  - `renumber_review.html`: `03dd3dcc8714582576b7b92cac4b4e07ec517393e1c64838ebddb77c41ad2786`
+  - `rn-motion.js`: `3d0314fa89e6dc300af1b14694fa90bce074a3dec4b5203fb6cf626d3ddd18ef`
+  - `rn-motion.css`: `f30b4b7ce41b12d8248a3c698c9f73ca4b879f281776f56698ad7ba7491eecb6`
+- **Kept:** the picks and their order, both ways a path chooses viewports, polylines, numbers another viewport has being
+  skipped, one numbering for each category, doors that take their room's number, the viewport layout, deleting the path,
+  and one Undo step.
+- **Changed, because it could lose work or write the wrong thing:**
+  - Nothing is written if the project changed while the window was open, or if someone else is editing one of the elements.
+  - A line that is pinned, in a group, or that carries a dimension or tag is not deleted. The source kept only pinned ones.
+  - A number that is right already is not written again, and the result lists what the project holds after the change, not
+    what was asked for.
+  - A category's own start that is no whole number is refused. The source quietly used 1.
+- **Changed, for other firms:** rooms, doors, and the Number and Mark parameters are found in any of Revit's languages; a
+  metric project gets its gap and inset in millimeters, starting at 12.
+- **Left out:** the WPF window the source kept for computers without WebView2. The web kit explains how to install it.
+- **Verification:** `tests/test_renumber_numbering.py` and `tests/test_renumber_paths.py` for the rules, side by side with
+  the source's; `tests/test_renumber_along_path_run.py` and `tests/test_renumber_along_path_page.py` on a stand-in for
+  Revit; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run
+  in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R14, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R15, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.
