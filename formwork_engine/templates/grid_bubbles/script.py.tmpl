@@ -35,6 +35,7 @@ class GridBubblesWindow(WebToolWindow):
         self.forget()
         self.revision = 0           # which model the page got last
         self.plan = None            # what that model showed
+        self.before, self.work = None, 0            # what the last plan there was would do, and its number
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1240, 800
         self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
@@ -103,6 +104,7 @@ class GridBubblesWindow(WebToolWindow):
 
         The model:
         revision    the number to send to ``apply``
+        work        a number that is another one when a run would do something else than after the last model
         can_run     whether anything would change
         settings    as they were understood. A wing's name can change with the views, and its settings go with the wing
         wings       [{"angle", "upper", "lower": their bands, "grids": how many, "names": [name], "curved": whether all of them are
@@ -130,8 +132,11 @@ class GridBubblesWindow(WebToolWindow):
                 wanted.append(view)
         scans = [(view, self._scan(view)) for view in wanted]
         plan = plans.Plan([scan for _, scan in scans if scan is not None], plans.settings_from(settings))
+        before, self.before = self.before, plan.run()
+        if before != self.before:
+            self.work += 1
         self.plan = plan
-        return dict(plan.for_page(None if shown is None else int(shown)), revision=self.revision, gone=[view for view, scan in scans if scan is None])
+        return dict(plan.for_page(None if shown is None else int(shown)), revision=self.revision, work=self.work, gone=[view for view, scan in scans if scan is None])
 
     @expose
     def apply(self, revision=None):
