@@ -17,6 +17,7 @@ import {{ ns }}_crop_reader as reader
 __author__ = {{ author_literal }}
 
 UNDO = "Bulk Crop Adjust"
+BACK = {"": "", "clockwise": "counterclockwise", "counterclockwise": "clockwise"}
 
 
 class ViewChange(object):
@@ -47,7 +48,7 @@ class ViewChange(object):
             view.CropBox = box
         if decision["offsets"]:
             (manager.TopAnnotationCropOffset, manager.BottomAnnotationCropOffset, manager.LeftAnnotationCropOffset,
-             manager.RightAnnotationCropOffset) = decision["offsets"]
+             manager.RightAnnotationCropOffset) = plans.turned_offsets(decision["offsets"], BACK[self.facts["turned"]])
         self.doc.Regenerate()
         self._check()
 
@@ -56,7 +57,7 @@ class ViewChange(object):
         if parameter is None or parameter.IsReadOnly or not parameter.Set(DB.ElementId.InvalidElementId):
             raise Refused(u"Revit would not take it off scope box {}.".format(self.facts["scope_box"]))
         self.doc.Regenerate()
-        if not plans.same_way(reader.frame_of(self.view.CropBox), self.facts["frame"]):
+        if not plans.same_way(plans.turned_frame(reader.frame_of(self.view.CropBox), self.facts["turned"]), self.facts["frame"]):
             raise Refused(u"The view would turn when it comes off scope box {}.".format(self.facts["scope_box"]))
 
     def _check(self):

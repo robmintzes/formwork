@@ -309,6 +309,63 @@ class ViewTests(ToolCase):
         with mock.patch.object(revit.CurveLoop, "CreateViaOffset", staticmethod(lambda loop, distance, normal: offset(loop, -distance, normal))):
             self.assertEqual(self.preview("Wing - Enlarged", sides='1/2"')["views"][0]["after"], ["44'-0\"", "34'-0\""])
 
+    def turn(self, name, way):
+        """A view's viewport, turned on its sheet."""
+        next(port for port in self.doc.all() if isinstance(port, revit.Viewport) and port.ViewId == self.views[name].Id).Rotation = way
+        self.window.forget()
+
+    def test_a_view_that_is_turned_on_its_sheet(self):
+        """Turned clockwise, its top is at the right of the sheet, and its left side at the top."""
+        view = self.views["Level 1"]            # (-10, -10, 90, 70)
+        view.offsets = (1 * INCH, 2 * INCH, 3 * INCH, 4 * INCH)
+        for way, box, offsets in (("Clockwise", (-14, -10, 90, 70), (3, 4, 2, 1)), ("Counterclockwise", (-10, -10, 94, 70), (4, 3, 1, 2))):
+            self.turn("Level 1", way)
+            model = self.preview(linked=False, sides={"top": "4'"}, measured="model")
+            self.assertEqual((model["views"][0]["now"], model["views"][0]["after"]), (["80'-0\"", "100'-0\""], ["80'-0\"", "104'-0\""]), way)
+            self.assertEqual([(move["side"], move["by"]) for move in model["drawing"]["moves"]], [("top", 4)])
+            left, bottom, right, top = self.script.plans.extents(model["drawing"]["now"])
+            self.assertEqual((right - left, top - bottom, self.script.plans.extents(model["drawing"]["after"])), (80, 100, [left, bottom, right, top + 4]))
+            self.assertEqual(self.script.plans.extents(model["drawing"]["annotation"]), [left - offsets[2] * 8, bottom - offsets[1] * 8, right + offsets[3] * 8, top + offsets[0] * 8])
+            self.assertIn("It is turned {} on its sheet. Its sides, its width and its height are those on the sheet.".format(way.lower()), model["views"][0]["notes"])
+            self.assertEqual(self.window.apply(model["revision"])["done"]["views"][0]["said"], ["80'-0\" × 104'-0\", was 80'-0\" × 100'-0\""])
+            self.assertEqual((view.box, view.offsets), (box, (1 * INCH, 2 * INCH, 3 * INCH, 4 * INCH)))
+            view.box = (-10, -10, 90, 70)
+        self.turn("Level 1", "None")
+        self.assertEqual(self.preview()["views"][0]["notes"], ["Its dependent view keeps its own crop."])
+
+    def test_the_size_and_the_annotation_crop_of_a_turned_view(self):
+        view = self.views["Level 1"]
+        self.turn("Level 1", "Clockwise")
+        self.apply(mode="size", measured="model", size={"width": "60'"}, annotation=True, annotation_linked=False, offsets={"top": '1/2"', "right": '1/4"'})
+        self.assertEqual((view.box, view.offsets), ((-10, 0, 90, 60), (INCH / 4, INCH, INCH / 2, INCH)), "its width on the sheet is its height")
+
+    def test_a_turned_outline_section_and_scope_box(self):
+        self.turn("Wing - Enlarged", "Clockwise")
+        for outline_in in ("project", "view"):
+            wing = self.views["Wing - Enlarged"]
+            wing.outline_in, before = outline_in, wing.shape
+            model = self.preview("Wing - Enlarged", sides="2'", measured="model")
+            now = {(round(x, 6) + 0.0, round(y, 6) + 0.0) for x, y in model["drawing"]["now"]}
+            self.assertEqual(now, {(y, -x) for x, y in before}, outline_in)
+            self.assertEqual(self.window.apply(model["revision"])["done"]["status"], "success")
+            self.assertEqual({(round(x, 6) + 0.0, round(y, 6) + 0.0) for x, y in wing.shape}, {(-2, -2), (42, -2), (42, 16), (24, 16), (24, 32), (-2, 32)})
+            wing.shape, wing.box = before, (0, 0, 40, 30)
+            self.window.forget()
+        for way, place in (("Clockwise", 14), ("Counterclockwise", -14)):
+            self.turn("Section 1", way)
+            level = next(line for line in self.preview("Section 1")["drawing"]["behind"] if line["name"] == "Level 2")
+            self.assertEqual([x for x, _ in level["lines"][0]], [place, place], "a level is upright on the sheet")
+        self.assertEqual(self.apply("Section 1", linked=False, sides={"left": "2'"}, measured="model")["done"]["status"], "success")
+        self.assertEqual(self.views["Section 1"].box, (-6, -4, 88, 48))
+        self.turn("Level 2", "Clockwise")
+        self.assertEqual(self.apply("Level 2", linked=False, sides={"top": "2'"}, measured="model", detach=True)["done"]["status"], "success")
+        self.assertEqual(self.views["Level 2"].box, (-12, -10, 90, 70))
+
+    def test_a_viewport_that_was_turned_since(self):
+        model = self.preview(linked=False, sides={"top": "1'"})
+        self.turn("Level 1", "Clockwise")
+        self.assertEqual(self.window.apply(model["revision"])["changed"], [{"view": "Level 1", "what": "Its place on a sheet is not what it was."}])
+
     def test_the_annotation_crop(self):
         model = self.preview(annotation=True, offsets='1/2"')
         self.assertEqual((model["views"][0]["state"], model["views"][0]["after"], model["drawing"]["after"]), ("changes", None, None))

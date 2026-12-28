@@ -54,16 +54,17 @@ class Words(object):
 
 # -- which views -------------------------------------------------------------------------------
 
-OFF_SHEETS = {"sheet": "", "on": None}
+OFF_SHEETS = {"sheet": "", "on": None, "turned": ""}
 
 
 def sheets_of(doc):
-    """{view's unique id: {"sheet": number, "on"}} of the views on sheets, as plan.py describes them. OFF_SHEETS is for the others."""
+    """{view's unique id: {"sheet": number, "on", "turned"}} of the views on sheets, as plan.py describes them. OFF_SHEETS is for the others."""
     found = {}
     for port in DB.FilteredElementCollector(doc).OfClass(DB.Viewport):
         sheet, view = doc.GetElement(port.SheetId), doc.GetElement(port.ViewId)
         if sheet is not None and view is not None:
-            found.setdefault(view.UniqueId, {"sheet": sheet.SheetNumber, "on": [sheet.UniqueId, port.UniqueId]})
+            turned = "{}".format(port.Rotation).lower()
+            found.setdefault(view.UniqueId, {"sheet": sheet.SheetNumber, "on": [sheet.UniqueId, port.UniqueId], "turned": "" if turned == "none" else turned})
     return found
 
 
@@ -130,13 +131,13 @@ def corners_of(loop):
     return [_plain(curve.GetEndPoint(0)) for curve in loop]
 
 
-def _in_crop(points, frame, box):
-    """A function that puts the points of a crop's outline in the crop's own coordinates, or None.
+def _in_crop(points, facts):
+    """A function that puts the points of a crop's outline in the frame that is known of the crop, or None.
 
     Autodesk's documentation gives two answers for the coordinates that an outline comes in, so its extents decide: they have
     to be the crop box's."""
-    for place in (lambda point: plans.in_frame(point, frame), lambda point: [point[0], point[1]]):
-        if max(abs(a - b) for a, b in zip(plans.extents([place(point) for point in points]), box)) <= 0.01:
+    for place in (lambda point: plans.in_frame(point, facts["frame"]), lambda point: plans.turned_point(point[:2], facts["turned"])):
+        if max(abs(a - b) for a, b in zip(plans.extents([place(point) for point in points]), facts["box"])) <= 0.01:
             return place
     return None
 
@@ -171,7 +172,7 @@ def read(doc, view, placed):
     """What is known about a view, as plan.py describes it, but for what others do with it. ``placed`` is its entry in sheets_of."""
     kind = "{}".format(view.ViewType)
     found = {"view": eid_int(view.Id), "unique": view.UniqueId, "name": view.Name, "kind": kind_of(view), "sheet": placed["sheet"], "on": placed["on"],
-             "scale": 0, "why_not": "", "frame": None, "box": None, "depth": None, "shaped": False, "corners": None, "outline": None,
+             "turned": placed["turned"], "scale": 0, "why_not": "", "frame": None, "box": None, "depth": None, "shaped": False, "corners": None, "outline": None,
              "scope_box": "", "scope_id": "", "fixed": False,
              "offsets": None, "why_no_offsets": "", "primary": "", "dependents": 0, "looks_down": True, "plan": isinstance(view, DB.ViewPlan)}
 
@@ -191,8 +192,8 @@ def read(doc, view, placed):
         manager, box = view.GetCropRegionShapeManager(), view.CropBox
         if manager is None or box is None:
             return "Revit did not give its crop."
-        found["frame"] = frame_of(box)
-        found["box"], found["depth"] = [box.Min.X, box.Min.Y, box.Max.X, box.Max.Y], [box.Min.Z, box.Max.Z]
+        found["frame"], found["depth"] = plans.turned_frame(frame_of(box), found["turned"]), [box.Min.Z, box.Max.Z]
+        found["box"] = plans.extents([plans.turned_point(point, found["turned"]) for point in ([box.Min.X, box.Min.Y], [box.Max.X, box.Max.Y])])
         if manager.Split:
             return "Its crop is split into parts, which can't be moved together."
         found["shaped"] = bool(manager.ShapeSet)
@@ -203,7 +204,7 @@ def read(doc, view, placed):
             if not all(isinstance(curve, DB.Line) for curve in loops[0]):
                 return "Its crop has a curved side, which can't be moved here."
             found["corners"] = corners_of(loops[0])
-            place = _in_crop(found["corners"], found["frame"], found["box"])
+            place = _in_crop(found["corners"], found)
             found["outline"] = [place(point) for point in found["corners"]] if place else None
         on = view.get_Parameter(DB.BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP)
         scope_box = None if on is None else doc.GetElement(on.AsElementId())
@@ -216,8 +217,8 @@ def read(doc, view, placed):
         elif active is None or active.AsInteger() != 1:
             found["why_no_offsets"] = "Its annotation crop is off, so that stays as it is."
         else:
-            found["offsets"] = [manager.TopAnnotationCropOffset, manager.BottomAnnotationCropOffset, manager.LeftAnnotationCropOffset,
-                                manager.RightAnnotationCropOffset]
+            found["offsets"] = plans.turned_offsets([manager.TopAnnotationCropOffset, manager.BottomAnnotationCropOffset,
+                                                     manager.LeftAnnotationCropOffset, manager.RightAnnotationCropOffset], found["turned"])
         return ""
     why_not, reason = _asked(view, crop)
     found["why_not"] = why_not if reason is None else u"Revit did not give its crop ({}).".format(reason.rstrip("."))
@@ -239,7 +240,7 @@ def offset_loop(view, by):
 
 
 def reshaped(view, facts, by):
-    """(offset_loop's outline in the crop's own coordinates, None), or (None, why not)."""
+    """(offset_loop's outline in the frame that is known of the crop, None), or (None, why not)."""
     def made():
         try:
             return offset_loop(view, by), None
@@ -249,7 +250,7 @@ def reshaped(view, facts, by):
     loop, why = answer if reason is None else (None, u"Revit can't move the outline of its crop ({}).".format(reason.rstrip(".")))
     if why:
         return None, why
-    place = _in_crop(facts["corners"], facts["frame"], facts["box"])
+    place = _in_crop(facts["corners"], facts)
     return [place(point) for point in corners_of(loop)], None
 
 

@@ -5,10 +5,14 @@
 and a view's scale makes it one in the model: 1/2" at 1/8" = 1'-0" is 4 feet. Revit keeps a crop in the model, and the
 offsets of its annotation crop on the sheet.
 
+A viewport can be turned by a quarter on its sheet. Then everything here is as it is on the sheet: the frame, and so the box, the
+outline and the depth's place, and the order of the offsets. Only the reader and the writer know how Revit has it.
+
 What is known about a view, from reader.py:
 
     {"view": what the page calls it, "unique": its unique id, "name", "kind", "scale",
-     "sheet": number or "", and "on": the unique ids of its sheet and its viewport, or None,
+     "sheet": number or "", "on": the unique ids of its sheet and its viewport, or None, and "turned": "clockwise",
+              "counterclockwise" or "",
      "why_not": why its crop can't change at all, in a sentence, or "",
      "frame": [origin, right, up] of the crop in the project, each [x, y, z],
      "box": [left, bottom, right, top] in that frame, and "depth": how far it goes back and forth,
@@ -107,6 +111,25 @@ def in_frame(point, frame):
 def in_project(point, frame):
     origin, right, up = frame
     return [origin[axis] + point[0] * right[axis] + point[1] * up[axis] for axis in (0, 1, 2)]
+
+
+def turned_point(point, turned):
+    """[x, y] in a crop's own directions, in those of the sheet. Clockwise, the top of the view is at the right."""
+    x, y = point
+    return [y, -x] if turned == "clockwise" else [-y, x] if turned else [x, y]
+
+
+def turned_frame(frame, turned):
+    origin, right, up = frame
+    if not turned:
+        return frame
+    return [origin, up, [-way for way in right]] if turned == "clockwise" else [origin, [-way for way in up], right]
+
+
+def turned_offsets(offsets, turned):
+    """[top, bottom, left, right] of a view, by the sides they have on the sheet."""
+    top, bottom, left, right = offsets
+    return [left, right, bottom, top] if turned == "clockwise" else [right, left, top, bottom] if turned else [top, bottom, left, right]
 
 
 def same_way(one, other):
@@ -359,6 +382,8 @@ def decide(facts, request, reshape, metric=False):
 
     ``reshape(facts, by)`` is (the outline that Revit makes, None), or (None, why it can't be made)."""
     found = {"state": "stays", "why": facts["why_not"], "box": None, "by": None, "outline": None, "offsets": None, "detach": False, "notes": []}
+    if facts["turned"]:
+        found["notes"].append("It is turned {} on its sheet. Its sides, its width and its height are those on the sheet.".format(facts["turned"]))
     if facts["primary"]:
         found["notes"].append(u"A dependent view of {}.".format(facts["primary"]))
     if facts["dependents"]:
@@ -481,10 +506,12 @@ class Plan(object):
                 if lines:
                     found.append({"kind": "grid", "name": grid["name"], "lines": lines})
             return found
+        up = 1 if abs(frame[2][2]) >= abs(frame[1][2]) else 0           # levels are upright in a section that is turned on its sheet
         for level in behind["levels"]:
-            height = in_frame([frame[0][0], frame[0][1], level["height"]], frame)[1]
-            if box[1] <= height <= box[3]:
-                found.append({"kind": "level", "name": level["name"], "lines": [[[box[0], height], [box[2], height]]]})
+            height = in_frame([frame[0][0], frame[0][1], level["height"]], frame)[up]
+            if box[up] <= height <= box[up + 2]:
+                found.append({"kind": "level", "name": level["name"],
+                              "lines": [[[box[0], height], [box[2], height]] if up else [[height, box[1]], [height, box[3]]]]})
         return found
 
     # -- the numbers, in words -----------------------------------------------------------------
@@ -567,7 +594,7 @@ def _alike(one, other):
 
 def _planned_from(facts):
     """[(its name, value)] of all that a view's change comes from."""
-    return [("Its place on a sheet", facts["on"]), ("Its scope box", facts["scope_id"]), ("Its scale", facts["scale"]),
+    return [("Its place on a sheet", [facts["on"], facts["turned"]]), ("Its scope box", facts["scope_id"]), ("Its scale", facts["scale"]),
             ("Its crop", [facts["frame"], facts["box"], facts["corners"]]), ("Its annotation crop", facts["offsets"]),
             ("How far it sees", None if facts["plan"] else depth_in_project(facts["frame"], facts["depth"]))]
 
