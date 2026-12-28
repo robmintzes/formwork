@@ -10,6 +10,10 @@
   var SVG = $("drawing").namespaceURI;
   var UNITS = 1000;                       // drawing units in an inch of paper, so that no text is a fraction of a unit
   var SAY_MS = 500, NONE = "\u0000none";
+  var HOLD_MS = 1000;                     // how long the button waits after Stop has turned into something else by itself
+  // The element of the sample drawing, by its glyph. Rooms, spaces and areas share one, and are named after their category.
+  var SAMPLES = { door: "door", window: "window", furniture: "piece of furniture", casework: "piece of casework", light: "light fixture",
+    plumbing: "plumbing fixture", wall: "wall", ceiling: "ceiling", generic: "element" };
   var BROKEN = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
   var BROKEN_MIDWAY = "The page stopped working while Revit was making tags. Look at the project; Undo in Revit takes back one view at a time. " +
     "Then close this window and run the tool again.";
@@ -22,7 +26,7 @@
 
   var S = {
     data: null, latest: null, pending: 0, looking: 0, busy: "", stopping: false, closeAfter: false, closeWanted: false, asking: false,
-    failure: "", retry: null, problem: null, presetProblem: "", notices: [], held: null, early: false, away: false, broken: "",
+    failure: "", retry: null, problem: null, sent: null, holding: false, holdTimer: null, presetProblem: "", notices: [], held: null, early: false, away: false, broken: "",
     progress: null, quarter: 0, open: null, current: null, picker: null, report: false, chip: "all", reportKey: "", mode: "place",
     room: "rectangle", finds: 0, offsetHost: null, offsetShown: "", typeKey: "", arrowing: false, foundTimer: null, copy: "",
     preview: { seq: 0, key: null, host: null, reply: null }, fitted: true, framing: false
@@ -82,6 +86,19 @@
   function focusOn(node) { if (node && !node.hidden && !node.disabled) node.focus(); }
   function afterPaint(run) { window.requestAnimationFrame(function () { window.requestAnimationFrame(run); }); }
   function say(words) { ui.announce(words); }
+  function narrow() { return window.matchMedia("(max-width: 760px)").matches; }
+  // In the one column of a narrow window, what has been opened is further down the page.
+  function reveal(heading) {
+    if (!narrow()) return false;
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: "start" });
+    return true;
+  }
+  // The kit's segmented control: how many there are, and which one the indicator is under.
+  function segment(box, names, chosen) {
+    box.style.setProperty("--n", String(names.length));
+    box.style.setProperty("--i", String(Math.max(0, names.indexOf(chosen))));
+  }
 
   /* ================================================================
      Errors
@@ -176,13 +193,18 @@
     if (S.held !== null) {
       var held = S.held;
       S.held = null;
-      if (S.data.primary.enabled && !S.problem && S.data.primary.label === held) run();
-      else {
-        S.early = true;
-        paintFoot();
-        say($("action-note").textContent);
-      }
+      if (mayRun(held)) begin();
+      else countsChanged();
     }
+  }
+  // Whether the button still says what the user pressed.
+  function mayRun(label) {
+    return !S.broken && !S.busy && !S.problem && !!S.data.found && S.data.found.current && S.data.primary.enabled && S.data.primary.label === label;
+  }
+  function countsChanged() {
+    S.early = true;
+    paintFoot();
+    say($("action-note").textContent);
   }
 
   /* ================================================================
@@ -216,15 +238,28 @@
       focusOn($("btn-find"));
     } });
   }
-  function foundWords(found) {
-    var words = found.views ? count(found.views, "view") + "." : "No view could be read.";
-    if (found.others) words += " " + count(found.others, "other view") + " can't be tagged here.";
-    return words;
-  }
   function linkWords(link) {
+    var unread = link.unread ? " couldn't be read in " + count(link.unread, "view") + ", so nothing in it gets tags there." : "";
+    if (unread && !link.to_tag && !link.by_view) return link.name + unread;
     var words = link.name + ": " + link.to_tag + " to tag.";
     if (link.by_view) words += " In " + count(link.by_view, "view") + " it is shown by its own view, which brings its own tags.";
+    if (unread) words += " It" + unread;
     return words;
+  }
+  // Views in a list that opens. It opens by itself when it is short, and then stays as the user has it.
+  function paintViews(id, words, views) {
+    var box = $(id), list = $(id + "-list"), key = JSON.stringify(views);
+    show(box, views.length > 0);
+    text($(id + "-count"), words);
+    if (box.getAttribute("data-views") === key) return;
+    box.setAttribute("data-views", key);
+    clear(list);
+    views.forEach(function (view) {
+      var item = make("li", "", "", list);
+      make("span", "", view.name, item);
+      if (view.sheet !== undefined) make("span", "at-views__sub", view.sheet ? " Sheet " + view.sheet : " Not on a sheet", item);
+    });
+    box.open = views.length <= 3;
   }
   function paintWhere() {
     var s = S.data, what = s.scope.what;
@@ -234,6 +269,11 @@
     text($("scope-sheet-name"), s.sheet ? s.sheet.name : "Open a sheet in Revit to choose this.");
     text($("scope-views-count"), s.scope.views.length ? count(s.scope.views.length, "view") : "None chosen yet");
     text($("scope-sheets-count"), s.scope.sheets.length ? count(s.scope.sheets.length, "sheet") : "None chosen yet");
+    // The line under a choice is said for the one that is chosen, or that can't be.
+    show($("scope-view-name"), what === "view");
+    show($("scope-sheet-name"), what === "sheet" || !s.sheet);
+    show($("scope-views-count"), what === "views");
+    show($("scope-sheets-count"), what === "sheets");
     text($("view-why"), s.active.why);
     show($("view-why"), !!s.active.why);
     var picking = what === "views" || what === "sheets";
@@ -245,19 +285,19 @@
     show($("links-why"), !!s.links_why);
     lock($("btn-find"), findLocked());
     var found = s.found, stale = !!found && !found.current && !S.busy;
-    var words = findLocked() && !S.busy ? "Choose " + what + " first." :
-      stale ? "What to look at has changed. Press Find elements again." : "";
+    // A view that can't be tagged says so under its choice, and finding again wouldn't help.
+    var words = findLocked() && !S.busy ? s.primary.why :
+      stale && !(what === "view" && s.active.why) ? "What to look at has changed. Press Find elements again." : "";
     text($("stale"), words);
     show($("stale"), !!words);
     toggleClass($("step-what"), "at-old", stale);
     toggleClass($("found"), "at-old", stale);
     show($("found"), !!found && S.busy !== "find");
     if (!found) return;
-    text($("found-words"), foundWords(found));
-    clear($("found-names"));
-    var few = found.views > 0 && found.views <= 3;
-    if (few) found.names.forEach(function (name) { make("li", "", name, $("found-names")); });
-    show($("found-names"), few);
+    show($("found-words"), !found.views.length);
+    paintViews("found-views", count(found.views.length, "view"), found.views);
+    paintViews("found-others", count(found.others.length, "other view") + " can't be tagged here",
+      found.others.map(function (name) { return { name: name }; }));
     clear($("found-links"));
     found.links.forEach(function (link) { make("li", "", linkWords(link), $("found-links")); });
     show($("found-links"), found.links.length > 0);
@@ -283,9 +323,15 @@
     if (c.tagged) parts.push(c.tagged + (c.tagged === 1 ? " has a tag already" : " have a tag already"));
     if (c.outside) parts.push(c.outside + " outside the crop");
     if (c.hidden) parts.push(c.hidden + " in " + count(c.off, "view that doesn't show its tags", "views that don't show their tags"));
-    var words = parts.length ? sentence(parts.join(", ")) : "";
-    if (c.linked) words += (words ? " " : "") + c.linked + (c.linked === 1 ? " is in a linked model." : " are in linked models.");
-    return words;
+    if (c.under) parts.push(c.under + (c.under === 1 ? " only shows" : " only show") + " as an underlay");
+    return parts.length ? sentence(parts.join(", ")) : "";
+  }
+  function toTag(c) {
+    var words = c.to_tag + " to tag";
+    if (!c.linked) return words;
+    if (c.to_tag === 1) return words + ", in a linked model";
+    if (c.linked === c.to_tag) return words + ", all in linked models";
+    return words + ", " + c.linked + " of them in " + (c.linked === 1 ? "a linked model" : "linked models");
   }
   function wanted(c) { return c.missing ? "Wanted " + c.missing + ", which this project doesn't have." : ""; }
   function checked(c) { return c.on && !!c.type; }
@@ -322,7 +368,9 @@
       disable(made.box, !c.type);
       made.box.setAttribute("aria-label", "Check " + c.label);
       text(made.name, c.label);
-      text(made.number, c.to_tag + " to tag");
+      text(made.number, toTag(c));
+      // The box beside it is not a stop of its own, so the button says it, too.
+      attribute(made.open, "aria-label", c.label + ", " + toTag(c) + (!c.type ? ", can't be checked" : checked(c) ? ", checked" : ", not checked"));
       var note = left(c);
       text(made.note, note);
       show(made.note, !!note);
@@ -330,7 +378,7 @@
       text(made.why, why);
       show(made.why, !!why);
       made.open.tabIndex = c.host === S.current ? 0 : -1;
-      made.open.setAttribute("aria-pressed", String(c.host === S.open));
+      attribute(made.open, "aria-current", c.host === S.open ? "true" : "");
       attribute(made.item, "data-open", c.host === S.open ? "true" : "");
     });
     arrange($("cats"), rowNodes().map(function (made) { return made.item; }));
@@ -367,6 +415,7 @@
     var host = catHost(event.target);
     if (host === null || event.target.closest("input, label")) return;
     openRow(host, !!event.target.closest("button"));
+    reveal($("rule-title"));
   }
   function catKey(event) {
     var host = catHost(event.target);
@@ -444,22 +493,29 @@
       paint();
       return;
     }
-    var host = c.host, label = c.label;
+    var host = c.host;
+    // Enter has sent it, and leaving the field says it once more. What was refused is not asked again.
+    function same(other) { return !!other && other.host === host && other.value === typed; }
+    if (same(S.sent) || same(S.problem)) return;
     S.offsetShown = typed;            // sent: the answer may write over it
     S.problem = null;
+    S.sent = { host: host, value: typed };
     setRule(host, { offset: typed }, {
+      then: function () { S.sent = null; },
       fail: function (reason) {
+        S.sent = null;
         if (S.open === host && !S.picker && !S.report) {
           S.problem = { host: host, reason: reason, value: typed };
           say(reason);
           afterPaint(function () { $("offset-problem").scrollIntoView({ block: "nearest" }); });
         } else {
-          S.failure = "The offset of " + label + " wasn't changed. " + reason;
+          S.failure = stillOffset(category(host) || c) + " " + reason;
           say(S.failure);
         }
       }
     });
   }
+  function stillOffset(c) { return "The offset of " + c.label + " is still " + c.offset + "."; }
   function paintPosition(c) {
     POSITIONS.forEach(function (name) {
       var on = name === c.position;
@@ -498,9 +554,11 @@
     show($("leader-why"), !!c.leader_why);
     $("rule-turned").checked = c.turned;
     show($("room-shapes"), c.glyph === "room" && S.mode === "place");
-    ROOMS.forEach(function (name) { $("room-" + name).setAttribute("aria-pressed", String(name === S.room)); });
-    $("mode-place").setAttribute("aria-pressed", String(S.mode === "place"));
-    $("mode-tag").setAttribute("aria-pressed", String(S.mode === "tag"));
+    ROOMS.forEach(function (name) { $("room-" + name).checked = name === S.room; });
+    segment($("room-shapes"), ROOMS, S.room);
+    $("mode-place").checked = S.mode === "place";
+    $("mode-tag").checked = S.mode === "tag";
+    segment($("drawing-mode"), ["place", "tag"], S.mode);
     wantPreview(c);
   }
 
@@ -555,13 +613,20 @@
     var missed = reply && reply.missed.length ? "Not drawn: " + listed(reply.missed) + "." : "";
     text($("missed"), missed);
     show($("missed"), !!missed);
-    text($("drawing-words"), !reply || !reply.tag ? "" : reply.state !== "ready" ? "At " + reply.scale + "." :
-      S.mode === "tag" ? "The tag alone, with the sample text of its family." : "Sample text of the family, at " + reply.scale + ".");
+    text($("drawing-words"), drawingWords(reply, c));
     var words = c.label + ": " + (c.type ? c.type.join(" : ") : "no tag type") + ", " + NAMES[c.position].toLowerCase() +
       (c.position === "C" ? "" : ", " + c.offset + " from the element") + (c.leader ? ", with a leader" : ", without a leader") +
       (c.turned ? ", reading from the bottom up." : ".");
     text($("drawing-text"), words);
     paintSheet(reply);
+  }
+  function drawingWords(reply, c) {
+    if (!reply || !reply.tag) return "";
+    if (reply.state !== "ready") return "A stand-in, not the tag's size.";
+    if (S.mode === "tag") return "The tag alone, with the sample text of its family.";
+    var sample = SAMPLES[c.glyph] || c.label.toLowerCase().replace(/s$/, "");
+    return "A sample " + sample + " at " + reply.scale + (reply.view ? ", the scale of " + reply.view + "," : "") +
+      " with the family's sample text." + (reply.scene.to ? " Dashed: the offset." : "");
   }
   function at(point) { return (point[0] * UNITS).toFixed(1) + "," + (-point[1] * UNITS).toFixed(1); }
   function lines(text_) { return String(text_).split(/\r\n|\r|\n|\v/); }
@@ -641,25 +706,35 @@
     frame();
     moved();
   }
+  // A leader runs where the offset is measured, so with one the measure is drawn beside it, as a dimension is.
+  function drawMeasure(scene, aside, parent) {
+    var ends = [scene.from, scene.to];
+    if (scene.leader) {
+      var x = scene.to[0] - scene.from[0], y = scene.to[1] - scene.from[1], length = Math.sqrt(x * x + y * y) || 1;
+      ends = ends.map(function (point) { return [point[0] - y / length * aside, point[1] + x / length * aside]; });
+      [scene.from, scene.to].forEach(function (point, index) {
+        draw("polyline", { points: at(point) + " " + at(ends[index]), "class": "at-svg-witness" }, parent);
+      });
+    }
+    draw("polyline", { points: ends.map(at).join(" "), "class": "at-svg-offset" }, parent);
+    ends.forEach(function (point) {
+      draw("circle", { cx: (point[0] * UNITS).toFixed(1), cy: (-point[1] * UNITS).toFixed(1), r: "12", "class": "at-svg-end" }, parent);
+    });
+  }
   function paintSheet(reply) {
     var svg = $("drawing");
     clear(svg);
     drawn = null;
     if (!reply || !reply.tag) return;
     var sheet = draw("g", { "class": "at-svg-sheet" }, svg), scene = reply.scene, head = S.mode === "tag" ? [0, 0] : scene.head;
+    drawn = bounds(reply);
     if (S.mode !== "tag") {
       scene.element.forEach(function (line) { draw("polyline", { points: line.map(at).join(" "), "class": "at-svg-element" }, sheet); });
-      if (scene.to) {
-        draw("polyline", { points: at(scene.from) + " " + at(scene.to), "class": "at-svg-offset" }, sheet);
-        [scene.from, scene.to].forEach(function (point) {
-          draw("circle", { cx: (point[0] * UNITS).toFixed(1), cy: (-point[1] * UNITS).toFixed(1), r: "12", "class": "at-svg-end" }, sheet);
-        });
-      }
+      if (scene.to) drawMeasure(scene, Math.max(drawn[2] - drawn[0], drawn[3] - drawn[1]) * 0.03, sheet);
       if (scene.leader) draw("polyline", { points: scene.leader.map(at).join(" "), "class": "at-svg-leader" }, sheet);
     }
     var tag = draw("g", { "class": "at-svg-at", transform: "translate(" + at(head).replace(",", " ") + ")" }, sheet);
     drawTag(reply.tag, tag);
-    drawn = bounds(reply);
     if (S.fitted) {
       frame();
       S.framing = false;
@@ -694,16 +769,19 @@
     show($("value-field"), kind === "views");
     clear($("picks"));
     picks = [];
+    text($("picks-keys"), "Up and Down move between " + kind + ". Space checks one.");
+    show($("picks-keys"), false);
     text($("pick-count"), "");
     text($("pick-said"), kind === "views" ? "Reading the views…" : "Reading the sheets…");
     show($("pick-said"), true);
     paint();
-    if (focus) focusOn($("picker-title"));
+    if (focus && !reveal($("picker-title"))) focusOn($("picker-title"));
     call("views_to_pick", undefined, { then: function (list) {
       if (S.picker !== p) return;
       p.list = list;
       buildPicks(p);
-      if (focus) focusOn($("pick-search"));
+      // In a narrow window the page is only now long enough to bring the heading to the top.
+      if (focus && !reveal($("picker-title"))) focusOn($("pick-search"));
     }, fail: function (reason) {
       if (S.picker !== p) return;
       text($("pick-said"), reason);
@@ -777,6 +855,7 @@
     var none = !picks.length ? "There are no " + thing + "s in this project." : !shown.length ? "No " + thing + " matches." : "";
     text($("pick-said"), none);
     show($("pick-said"), !!none);
+    show($("picks-keys"), shown.length > 0);
     paintPicked();
     if (announce) {
       clearTimeout(S.foundTimer);
@@ -863,7 +942,7 @@
   function usePreset() {
     var name = $("preset-list").value;
     if (!name || S.busy) return;
-    call("use_preset", { name: name }, { then: function () { if (!S.notices.length) say("Preset " + name + " is in use."); } });
+    call("use_preset", { name: name });
   }
   function deletePreset() {
     var name = $("preset-list").value;
@@ -946,6 +1025,8 @@
       }
       return;
     }
+    // Stop turns into the next thing to press by itself, and a press that was meant for Stop must not do that.
+    if (!S.stopping) hold();
     endBusy();
     S.finds += 1;
     harvest(state);
@@ -962,12 +1043,31 @@
       focusOn(state.result ? $("report-title") : $("btn-run"));
     } else {
       var first = categories()[0];
-      if (state.found) say("Found in " + count(state.found.views, "view") + ": " + count(categories().length, "category", "categories") + ".");
+      if (state.found) say("Found in " + count(state.found.views.length, "view") + ": " + count(categories().length, "category", "categories") + ".");
       if (first) focusOn(rows[S.open].open);
       else focusOn($("btn-find"));
     }
     if (state.error) say(state.error);
     settle();
+  }
+  function hold() {
+    S.holding = true;
+    clearTimeout(S.holdTimer);
+    S.holdTimer = setTimeout(function () {
+      S.holding = false;
+      paintFoot();
+    }, HOLD_MS);
+  }
+  function manyViews() { return / views$/.test(S.data.primary.label); }
+  // Undo in Revit takes back one view at a time, so a run over more than one asks first.
+  function begin() {
+    var label = S.data.primary.label;
+    if (!manyViews()) { run(); return; }
+    ask({ title: label + "?", body: "Undo in Revit takes back one view at a time. Take back takes them all while this window is open.",
+      confirm: "Tag", cancel: "Not yet" }, function () {
+      if (mayRun(label)) run();
+      else countsChanged();
+    });
   }
   function run() {
     S.report = false;
@@ -985,12 +1085,13 @@
     if (!S.busy || S.stopping) return;
     S.stopping = true;
     paintFoot();
-    say("Stopping after this view.");
+    say("Stopping.");
     bridge.call("stop").catch(function (error) { report("stop failed: " + reasonOf(error), error && error.stack); });
   }
   function press() {
     if (S.broken) return;
     if (S.busy) { stopRun(); return; }
+    if (S.holding) return;
     if (S.retry) {
       var retry = S.retry;
       S.retry = null;
@@ -1012,7 +1113,7 @@
       return;
     }
     if (!S.data.primary.enabled || !S.data.found.current) { say($("action-note").textContent); return; }
-    run();
+    begin();
   }
 
   /* ================================================================
@@ -1026,15 +1127,23 @@
     if (view.status === "left") found.push("left");
     return found;
   }
+  // [[words, whether they are about a problem]]
   function viewLines(view) {
-    var found = view.status === "unsure" ? [] : [view.made ? count(view.made, "tag") : "No tags"];
-    if (view.status === "left") found.push("Left alone: " + view.why);
-    else if (view.why) found.push(view.why);
-    view.refused.forEach(function (each) { found.push(each.label + ", " + each.number + " refused: " + each.reason); });
-    if (view.overlaps) found.push(count(view.overlaps, "tag lies", "tags lie") + " on others.");
-    view.warnings.forEach(function (words) { found.push("Revit warned: " + words); });
-    view.notes.forEach(function (words) { found.push(words); });
+    var found = view.status === "unsure" ? [] : [[view.made ? count(view.made, "tag") : "No tags"]];
+    if (view.status === "left") found.push(["Left alone: " + view.why, true]);
+    else if (view.why) found.push([view.why, view.status !== "done"]);
+    view.refused.forEach(function (each) { found.push([each.label + ": " + each.number + " got no tag. " + sentence(each.reason), true]); });
+    if (view.overlaps) found.push([count(view.overlaps, "tag lies", "tags lie") + " on others.", true]);
+    view.warnings.forEach(function (words) { found.push(["Revit warned: " + words]); });
+    view.notes.forEach(function (words) { found.push([words]); });
     return found;
+  }
+  // ``what`` is what show_view selects, or "" to only open the view.
+  function viewButton(bar, view, what, words, name) {
+    var made = button("ws-tool at-link", words, bar);
+    made.setAttribute("aria-label", name);
+    made.setAttribute("data-view", String(view.view));
+    made.setAttribute("data-what", what);
   }
   function paintReport() {
     var result = S.data.result, key = JSON.stringify([result, S.data.made]);
@@ -1044,35 +1153,40 @@
     var present = KINDS.filter(function (kind) { return result.views.some(function (view) { return kindsOf(view).indexOf(kind[0]) >= 0; }); });
     var chips = present.length > 1 && result.views.length > 1;
     if (!chips || (S.chip !== "all" && !present.some(function (kind) { return kind[0] === S.chip; }))) S.chip = "all";
+    var kinds = [["all", "All"]].concat(present);
     if (S.reportKey !== key) {
       S.reportKey = key;
       clear($("chips"));
-      if (chips) [["all", "All"]].concat(present).forEach(function (kind) {
-        var number = result.views.filter(function (view) { return kind[0] === "all" || kindsOf(view).indexOf(kind[0]) >= 0; }).length;
-        var chip = button("ws-tool at-pressable", kind[1] + " (" + number + ")", $("chips"));
-        chip.setAttribute("data-kind", kind[0]);
-      });
+      if (chips) {
+        make("span", "ws-segment__indicator", "", $("chips")).setAttribute("aria-hidden", "true");
+        kinds.forEach(function (kind) {
+          var number = result.views.filter(function (view) { return kind[0] === "all" || kindsOf(view).indexOf(kind[0]) >= 0; }).length;
+          var label = make("label", "", "", $("chips"));
+          var radio = make("input", "", "", label);
+          radio.type = "radio";
+          radio.name = "at-chip";
+          radio.value = kind[0];
+          radio.setAttribute("value", kind[0]);
+          make("span", "", kind[1] + " (" + number + ")", label);
+        });
+      }
       clear($("results"));
       result.views.forEach(function (view) {
         var item = make("li", "at-result", "", $("results"));
         item.setAttribute("data-view", String(view.view));
         item.setAttribute("data-kinds", kindsOf(view).join(" "));
         make("h3", "at-result__name", view.name, item);
-        viewLines(view).forEach(function (line) { make("p", "at-result__line", line, item); });
+        viewLines(view).forEach(function (line) { make("p", line[1] ? "at-result__line at-problem" : "at-result__line", line[0], item); });
         var bar = make("div", "at-bar", "", item);
-        var open = button("ws-tool at-link", "Open the view", bar);
-        open.setAttribute("aria-label", "Open the view " + view.name);
-        open.setAttribute("data-view", String(view.view));
-        if (view.made && S.data.made) {
-          var tags = button("ws-tool at-link", "Show the tags", bar);
-          tags.setAttribute("aria-label", "Show the tags of " + view.name);
-          tags.setAttribute("data-view", String(view.view));
-          tags.setAttribute("data-tags", "true");
-        }
+        viewButton(bar, view, "", "Open the view", "Open the view " + view.name);
+        if (view.made && S.data.made) viewButton(bar, view, "tags", "Show the tags", "Show the tags of " + view.name);
+        if (view.without) viewButton(bar, view, "without", "Show what got no tag", "Show what got no tag in " + view.name);
+        if (view.overlaps && S.data.made) viewButton(bar, view, "overlaps", "Show tags that lie on others", "Show tags that lie on others in " + view.name);
       });
     }
     show($("chips"), chips);
-    $("chips").querySelectorAll("button").forEach(function (chip) { chip.setAttribute("aria-pressed", String(chip.getAttribute("data-kind") === S.chip)); });
+    $("chips").querySelectorAll("input").forEach(function (radio) { radio.checked = radio.value === S.chip; });
+    segment($("chips"), kinds.map(function (kind) { return kind[0]; }), S.chip);
     $("results").querySelectorAll(".at-result").forEach(function (item) {
       show(item, S.chip === "all" || item.getAttribute("data-kinds").split(" ").indexOf(S.chip) >= 0);
     });
@@ -1086,7 +1200,7 @@
     if (S.data.error) found.push(S.data.error);
     result.views.forEach(function (view) {
       found.push("", view.name);
-      viewLines(view).forEach(function (line) { found.push(line); });
+      viewLines(view).forEach(function (line) { found.push(line[0]); });
     });
     return found.join("\n");
   }
@@ -1106,19 +1220,17 @@
       } });
     });
   }
-  function reportClick(event) {
-    var chip = event.target.closest("button");
-    if (!chip) return;
-    if (chip.getAttribute("data-kind")) {
-      S.chip = chip.getAttribute("data-kind");
-      paint();
-      return;
-    }
-    var view = chip.getAttribute("data-view");
-    if (view === null) return;
-    var tags = chip.getAttribute("data-tags") === "true";
+  function showView(event) {
+    var pressed = event.target.closest("button");
+    if (!pressed) return;
+    var view = pressed.getAttribute("data-view"), what = pressed.getAttribute("data-what");
     var found = S.data.result.views.filter(function (each) { return String(each.view) === view; })[0];
-    call("show_view", { view: found.view, tags: tags }, { then: function () { say(found.name + " is open in Revit."); } });
+    call("show_view", { view: found.view, what: what }, { then: function (state) {
+      var words = found.name + " is open in Revit";
+      if (!what) say(words + ".");
+      else if (!state.selected) say(words + ", nothing is left to select.");
+      else say(words + ", with " + count(state.selected, what === "without" ? "element" : "tag") + " selected.");
+    } });
   }
 
   /* ================================================================
@@ -1144,33 +1256,32 @@
   }
   // What the button will do, in sentences.
   function willDo() {
+    if (S.data.goes_on) return "Goes on with the views that are left. Take back covers both parts.";
     var s = S.data, on = categories().filter(function (c) { return checked(c) && c.to_tag; }).map(function (c) { return c.label; });
     var words = listed(on) + " get tags.";
     // Only the tags of the last run can be taken back, so after one that is what has to be said.
     if (s.made) words += " Take back will then cover only the new tags.";
-    else words += s.found.views > 1 ? " Undo in Revit takes back one view at a time; Take back takes them all." :
+    else words += manyViews() ? " Undo in Revit takes back one view at a time; Take back takes them all." :
       " Undo in Revit takes them back, or Take back while this window is open.";
     var result = s.result;
-    if (result && result.status === "stopped") words = "Pressing again goes on with the views that are left. " + words;
-    else if (result && result.views.some(function (view) { return view.refused.length || view.status !== "done"; })) words = "Pressing again also tries what Revit refused or left alone. " + words;
+    if (result && result.views.some(function (view) { return view.refused.length || view.status !== "done"; })) words = "Pressing again also tries what Revit refused or left alone. " + words;
     return words;
   }
   function noteWords() {
     var s = S.data;
     if (S.busy) {
-      var words = S.stopping ? "Stopping after this view…" : progressWords(S.progress);
+      var words = S.stopping ? "Stopping…" : progressWords(S.progress);
       return { words: words + (S.closeAfter ? " The window closes then." : ""), problem: false };
     }
     if (S.failure) return { words: S.failure, problem: true };
     if (!s) return { words: "Reading the project…", problem: false };
-    if (S.problem) return { words: "The offset of " + (category(S.problem.host) || {}).label + " still needs a change. " + S.problem.reason, problem: true };
+    if (S.problem && category(S.problem.host)) return { words: stillOffset(category(S.problem.host)) + " " + S.problem.reason, problem: true };
     if (S.presetProblem) return { words: "The preset wasn't saved. " + S.presetProblem, problem: true };
     if (S.held !== null) return { words: UPDATING, problem: false };
     var lead = S.notices.length ? S.notices.join(" ") + " " : "";
     if (s.error) return { words: lead + s.error, problem: true };
     if (S.early) lead += "Check the counts, then press the button again. ";
-    var body = !s.found ? s.primary.why : !s.found.current ? "What to look at has changed. Find the elements again." :
-      s.primary.enabled ? willDo() : s.primary.why;
+    var body = s.primary.enabled ? willDo() : s.primary.why;
     if (s.found && s.found.broken.length) body += " " + count(s.found.broken.length, "view") + " couldn't be read.";
     return { words: lead + body, problem: false };
   }
@@ -1187,7 +1298,7 @@
     }
     var label = S.busy ? "Stop" : S.retry ? "Try again" : s ? s.primary.label : "Tag elements";
     text($("run-label"), label);
-    var locked = S.busy ? S.stopping : !S.retry && (!s || !s.primary.enabled || !s.found || !s.found.current || !!S.problem);
+    var locked = S.busy ? S.stopping : !S.retry && (S.holding || !s || !s.primary.enabled || !s.found || !s.found.current || !!S.problem);
     lock($("btn-run"), locked);
     var state = S.busy === "find" ? "Finding elements" : S.busy === "tag" ? "Tagging" : note.problem ? "Problem" : !s ? "Reading the project…" :
       s.result ? { success: "Done", partial: "Done, but not all of it", failed: "Nothing was tagged", stopped: "Stopped", unsure: "Look at the project" }[s.result.status] : "Ready";
@@ -1248,7 +1359,8 @@
     if (S.broken) return;
     if (ui.closeMenus()) return;
     var active = document.activeElement;
-    if (S.busy) close();
+    if (S.busy === "find") stopRun();        // only the find: the window stays
+    else if (S.busy) close();
     else if (S.picker) {
       if (active === $("pick-search") && active.value) {
         active.value = S.picker.query = "";
@@ -1314,9 +1426,9 @@
     on("rule-offset", "keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); commitOffset(); } });
     on("rule-leader", "change", function () { setRule(S.open, { leader: $("rule-leader").checked }); });
     on("rule-turned", "change", function () { setRule(S.open, { turned: $("rule-turned").checked }); });
-    on("mode-place", "click", function () { setMode("place"); });
-    on("mode-tag", "click", function () { setMode("tag"); });
-    ROOMS.forEach(function (name) { on("room-" + name, "click", function () { setRoom(name); }); });
+    on("mode-place", "change", function () { setMode("place"); });
+    on("mode-tag", "change", function () { setMode("tag"); });
+    ROOMS.forEach(function (name) { on("room-" + name, "change", function () { setRoom(name); }); });
     on("btn-fit", "click", function () { navigation.fit(); });
     on("btn-retry", "click", function () {
       var c = category(S.open);
@@ -1347,8 +1459,11 @@
     on("picks", "change", pickChange);
     on("picks", "keydown", pickKey);
     on("btn-done", "click", function () { closePicker(true); });
-    on("chips", "click", reportClick);
-    on("results", "click", reportClick);
+    on("chips", "change", function (event) {
+      S.chip = event.target.value;
+      paint();
+    });
+    on("results", "click", showView);
     on("btn-copy", "click", function () {
       ui.copyText(reportText()).then(function (ok) {
         ui.flashLabel($("btn-copy"), ok ? "Copied" : "Copy failed");

@@ -45,8 +45,15 @@
           <p class="at-stale" id="stale" hidden></p>
         </div>
         <div class="at-found" id="found" hidden>
-          <p class="at-found__line" id="found-words"></p>
-          <ul class="at-found__list" id="found-names" hidden></ul>
+          <p class="at-found__line" id="found-words" hidden>No view could be read.</p>
+          <details class="at-views" id="found-views" hidden>
+            <summary><span id="found-views-count"></span><span class="ws-chevron" aria-hidden="true">+</span></summary>
+            <ul class="at-views__list" id="found-views-list"></ul>
+          </details>
+          <details class="at-views" id="found-others" hidden>
+            <summary><span id="found-others-count"></span><span class="ws-chevron" aria-hidden="true">+</span></summary>
+            <ul class="at-views__list" id="found-others-list"></ul>
+          </details>
           <ul class="at-found__list" id="found-links" aria-label="Linked models" hidden></ul>
           <div class="at-broken" id="found-broken" tabindex="-1" hidden></div>
           <p class="at-found__line" id="found-unread" hidden></p>
@@ -81,7 +88,7 @@
             <button class="ws-tool at-link" id="btn-preset-delete" type="button">Delete preset</button>
           </div>
           <div class="ws-field">
-            <label for="preset-name">Save these rules as</label>
+            <label for="preset-name">Save these rules and checks as</label>
             <input class="at-input" id="preset-name" type="text" maxlength="60" autocomplete="off" spellcheck="false">
           </div>
           <p class="ws-problem" id="preset-problem" hidden></p>
@@ -127,14 +134,16 @@
         </div>
       </div>
       <div class="at-tools">
-        <div class="at-toggle" id="drawing-mode" role="group" aria-label="What to draw">
-          <button class="ws-tool at-pressable" id="mode-place" type="button" aria-pressed="true">In place</button>
-          <button class="ws-tool at-pressable" id="mode-tag" type="button" aria-pressed="false">The tag alone</button>
+        <div class="ws-segment at-segment" id="drawing-mode" role="radiogroup" aria-label="What to draw">
+          <span class="ws-segment__indicator" aria-hidden="true"></span>
+          <label><input type="radio" name="at-mode" id="mode-place" value="place" checked><span>In place</span></label>
+          <label><input type="radio" name="at-mode" id="mode-tag" value="tag"><span>The tag alone</span></label>
         </div>
-        <div class="at-toggle" id="room-shapes" role="group" aria-label="Shape of the room" hidden>
-          <button class="ws-tool at-pressable" id="room-rectangle" type="button" aria-pressed="true">Rectangle</button>
-          <button class="ws-tool at-pressable" id="room-l" type="button" aria-pressed="false">L-shaped</button>
-          <button class="ws-tool at-pressable" id="room-u" type="button" aria-pressed="false">U-shaped</button>
+        <div class="ws-segment at-segment" id="room-shapes" role="radiogroup" aria-label="Shape of the room" hidden>
+          <span class="ws-segment__indicator" aria-hidden="true"></span>
+          <label><input type="radio" name="at-room" id="room-rectangle" value="rectangle" checked><span>Rectangle</span></label>
+          <label><input type="radio" name="at-room" id="room-l" value="l"><span>L-shaped</span></label>
+          <label><input type="radio" name="at-room" id="room-u" value="u"><span>U-shaped</span></label>
         </div>
         <button class="ws-tool at-link" id="btn-fit" type="button">Fit</button>
       </div>
@@ -165,13 +174,14 @@
         <button class="btn btn--secondary at-done" id="btn-done" type="button">Done</button>
       </div>
       <p class="ws-note" id="pick-said" hidden></p>
-      <ul class="at-picks" id="picks" aria-labelledby="picker-title"></ul>
+      <p class="at-keys" id="picks-keys" hidden></p>
+      <ul class="at-picks" id="picks" aria-labelledby="picker-title" aria-describedby="picks-keys"></ul>
     </div>
 
     <div class="at-report" id="report" hidden>
       <h2 class="at-title" id="report-title" tabindex="-1"></h2>
       <p class="ws-problem" id="report-error" hidden></p>
-      <div class="at-toggle" id="chips" role="group" aria-label="Show these views" hidden></div>
+      <div class="ws-segment at-segment at-chips" id="chips" role="radiogroup" aria-label="Show these views" hidden></div>
       <ul class="at-results" id="results"></ul>
       <div class="at-report__actions">
         <button class="ws-tool at-link" id="btn-copy" type="button">Copy report</button>
