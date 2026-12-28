@@ -522,16 +522,16 @@ await act($("measured-model"));
 assert.equal(settings().measured, "model");
 assert.equal($("measured-words").textContent, "The same distance in every view, whatever its scale.");
 await enter("sides-top", "2'");
-assert.equal(words(), "Expands 1 crop by 2' in the model.");
+assert.equal(words(), "Expands 1 crop by 2'-0\" in the model.");
 await act($("mode-shrink"));
-assert.equal(settings().mode, "shrink"); assert.equal(words(), "Shrinks 1 crop by 2' in the model.");
+assert.equal(settings().mode, "shrink"); assert.equal(words(), "Shrinks 1 crop by 2'-0\" in the model.");
 await act($("mode-size"));
 assert.ok(!shown("sides-group") && shown("size-group"));
 assert.equal(words(), "Type a width or a height to see what changes.");
 await enter("size-width", "50'");
-assert.equal(words(), "Resizes 1 crop to 50' wide in the model.");
+assert.equal(words(), "Resizes 1 crop to 50'-0\" wide in the model.");
 await enter("size-height", "40'");
-assert.equal(words(), "Resizes 1 crop to 50' wide and 40' high in the model.");
+assert.equal(words(), "Resizes 1 crop to 50'-0\" wide and 40'-0\" high in the model.");
 assert.equal($("cards").children[0].textContent, "CropNew sizeIts middle stays where it is.");
 ''')
 
@@ -545,10 +545,10 @@ assert.equal(settings().annotation, true); assert.ok(shown("offsets-group"));
 assert.equal($("offsets-label").textContent, "Add to its distance from the crop");
 await enter("offsets-top", "1/8\"");
 assert.equal($("offsets-left").value, "1/8\""); assert.ok($("offsets-left").readOnly);
-assert.equal(words(), "Changes the annotation crop of 1 view."); assert.equal(label(), "Change 1 annotation crop");
+assert.equal(words(), "Changes 1 annotation crop."); assert.equal(label(), "Change 1 annotation crop");
 assert.equal(dims().filter(d => d[2]).length, 4);
 await enter("sides-top", "1/2\"");
-assert.equal(words(), "Expands 1 crop by 1/2\" on the sheet. Changes annotation crops, too.");
+assert.equal(words(), "Expands 1 crop by 1/2\" on the sheet. Changes 1 annotation crop, too.");
 assert.equal(label(), "Change 1 crop");
 await act($("offsets-link")); assert.equal(settings().annotation_linked, false);
 await act($("mode-shrink"));
@@ -617,7 +617,7 @@ assert.equal(note().match(/One Undo/g).length, 1);
         self.run_page(self.SETUP + r'''
 await act($("chk-annotation"));
 await enter("offsets-top", "1/8\"");
-assert.equal(words(), "Expands 1 crop by 1/2\" on the sheet. Changes annotation crops, too. 1 view on a scope box keeps its crop. 1 view stays as it is.");
+assert.equal(words(), "Expands 1 crop by 1/2\" on the sheet. Changes 2 annotation crops, too. 1 view on a scope box keeps its crop. 1 view stays as it is.");
 await act($("chk-annotation"));
 tap(tick_("Level 1")); await serve();
 assert.match(words(), /^Every view/);
@@ -792,9 +792,9 @@ type($("sides-top"), "2'"); await wait(250);
 const second = sent("preview").filter(m => !m.answered)[1];
 const fresh = await python(second);
 await answer(second, fresh.result);
-assert.equal(words(), "Expands 1 crop by 2' on the sheet.");
+assert.equal(words(), "Expands 1 crop by 2'-0\" on the sheet.");
 await answer(first, old.result);
-assert.equal(words(), "Expands 1 crop by 2' on the sheet.");
+assert.equal(words(), "Expands 1 crop by 2'-0\" on the sheet.");
 ''')
 
     def test_a_slow_preview_says_so_in_both_places(self):

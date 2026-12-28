@@ -399,9 +399,11 @@ class Plan(object):
             rows.append({"id": facts["view"], "name": facts["name"], "kind": facts["kind"], "sheet": facts["sheet"],
                          "scale": self.words.scale(facts["scale"]) if facts["scale"] else "", "state": decision["state"], "why": decision["why"],
                          "left_out": left, "notes": decision["notes"], "scope_box": facts["scope_box"], "now": self._size(facts["box"]),
-                         "after": self._size(decision["box"])})
+                         "after": self._size(decision["box"]), "offsets": decision["offsets"] is not None})
         known = [facts for facts in self.views if facts["view"] == shown]
-        return {"can_run": counts["changes"] > 0, "asks": self.request["asks"], "counts": counts, "views": rows, "measured": self.measured(),
+        written = self.words.sheet if self.request["measured"] == "sheet" else self.words.length
+        asked = dict((group, dict((name, written(value)) for name, value in self.request[group].items())) for group in ("crop", "offsets"))
+        return {"can_run": counts["changes"] > 0, "asks": self.request["asks"], "asked": asked, "counts": counts, "views": rows, "measured": self.measured(),
                 "cards": self.cards(known[0]) if known else [], "drawing": self.drawing(known[0], behind) if known and known[0]["box"] else None}
 
     def _size(self, box):

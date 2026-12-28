@@ -142,16 +142,11 @@
      What was typed
      ================================================================ */
   function linked(group) { return !!LINKS[group] && S.settings[LINKS[group]]; }
-  // The distances that go to Python: with one for all four sides, the top's.
-  function typed(group) {
-    var values = S.settings[group];
-    return GROUPS[group].filter(function (name) { return !linked(group) || name === "top"; })
-      .map(function (name) { return { name: name, text: values[name].trim() }; });
-  }
-  // A zero moves nothing, but sets a distance when a size is set.
-  function isZero(words) { return /^[\s0.,]*(mm|cm|m|'|")?\s*$/.test(words); }
+  // [{name, text}] of the distances that Python goes by, as the project writes them.
   function asked(group) {
-    return typed(group).filter(function (each) { return each.text && !isZero(each.text); });
+    var found = S.model.asked[group];
+    return ["top", "bottom", "left", "right", "width", "height"].filter(function (name) { return found[name]; })
+      .map(function (name) { return { name: name, text: found[name] }; });
   }
   function errorFields() { return S.model ? Object.keys(S.model.errors) : []; }
   function visibleErrors() { return errorFields().filter(function (field) { return !S.typing[field]; }); }
@@ -162,39 +157,24 @@
   function changing() { return rows().filter(function (row) { return row.state === "changes" && !row.left_out; }); }
   function space() { return S.settings.measured === "sheet" ? " on the sheet" : " in the model"; }
   function distanceWords() {
+    var given = asked("crop");
     if (S.settings.mode === "size") {
-      var width = S.settings.size.width.trim(), height = S.settings.size.height.trim(), parts = [];
-      if (width) parts.push(width + " wide");
-      if (height) parts.push(height + " high");
-      return " to " + parts.join(" and ") + space();
+      return " to " + given.map(function (each) { return each.text + (each.name === "width" ? " wide" : " high"); }).join(" and ") + space();
     }
-    var given = asked("sides");
-    if (linked("sides")) return " by " + given.map(function (each) { return each.text; }).join("") + space();
     var same = given.length === 4 && given.every(function (each) { return each.text === given[0].text; });
     if (same) return " by " + given[0].text + space();
     return ": " + join(given.map(function (each) { return each.name + " " + each.text; })) + space();
   }
   // What a press would do, what is lost first.
-  function runWords(list, counts) {
-    var parts = [];
+  function runWords(list) {
+    var parts = [], crops = list.filter(function (row) { return row.after; }).length;
     var detaching = list.filter(function (row) { return row.scope_box && row.after; }).length;
-    var crops = list.filter(function (row) { return row.after; }).length, only = list.length - crops;
-    var sides = S.settings.mode === "size" ? typed("size").some(function (e) { return e.text; }) : asked("sides").length > 0;
-    var offsets = S.settings.annotation && (S.settings.mode === "size" ? typed("offsets").some(function (e) { return e.text; }) : asked("offsets").length > 0);
+    var offsets = list.filter(function (row) { return row.offsets; }).length;
     if (detaching) parts.push("Takes " + count(detaching, "view") + " off " + (detaching === 1 ? "its" : "their") + " scope box.");
-    if (crops && sides) {
-      var verb = { expand: "Expands", shrink: "Shrinks", size: "Resizes" }[S.settings.mode];
-      parts.push(verb + " " + count(crops, "crop") + distanceWords() + ".");
-    }
+    if (crops) parts.push({ expand: "Expands", shrink: "Shrinks", size: "Resizes" }[S.settings.mode] + " " + count(crops, "crop") + distanceWords() + ".");
+    if (offsets) parts.push("Changes " + count(offsets, "annotation crop") + (crops ? ", too." : "."));
     // Views whose scope box keeps their crop, while their annotation crop changes.
-    var held = sides ? list.filter(function (row) { return row.scope_box && !row.after; }).length : 0;
-    if (offsets) {
-      if (!crops) parts.push("Changes the annotation crop of " + count(only, "view") + ".");
-      else {
-        parts.push("Changes annotation crops, too.");
-        if (only > held) parts.push(count(only - held, "view gets", "views get") + " only a new annotation crop.");
-      }
-    }
+    var held = asked("crop").length ? list.filter(function (row) { return row.scope_box && !row.after; }).length : 0;
     if (held) parts.push(count(held, "view") + " on a scope box " + (held === 1 ? "keeps its crop." : "keep their crops."));
     return parts.join(" ");
   }

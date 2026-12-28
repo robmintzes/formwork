@@ -134,11 +134,13 @@ class CropAdjustWindow(WebToolWindow):
         revision    the number to send to ``apply``
         can_run     whether anything would change
         asks        whether a distance was typed that does anything
+        asked       {"crop": {side, "width" or "height": the distance in the project's words}, "offsets": {side: the same}}
         errors      {"sides.top", "size.width", "offsets.left" and so on: sentence}. With any of them, nothing is asked
         measured    a sentence about where the distances are measured
         views       [{"id", "name", "kind", "sheet", "scale", "state": "changes", "ready", "locked" by its scope box or "stays",
                     "why": why it is locked or stays, "left_out", "notes": [sentence], "scope_box", "now": [width, height] in
-                    words or None, "after": the same, when it changes}], by sheet and name
+                    words or None, "after": the same, when it changes, "offsets": whether its annotation crop changes}], by sheet and
+                    name
         counts      {"changes", "left_out", "ready", "locked", "stays"}
         gone        [id] of the views that aren't there any more
         cards       [{"name", "value", "note"}]: the numbers of the view in ``shown``, in words

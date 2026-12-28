@@ -109,6 +109,10 @@ class RequestTests(ToolCase):
         self.assertEqual([(row["name"], row["now"], row["after"]) for row in model["views"]], [
             ("Level 1", ["100'-0\"", "80'-0\""], ["108'-0\"", "88'-0\""]), ("Section 1", ["94'-0\"", "50'-0\""], ["98'-0\"", "54'-0\""])])
         self.assertEqual(model["measured"], "1/2\" on the sheet is 4'-0\" at 1/8\" = 1'-0\" and 2'-0\" at 1/4\" = 1'-0\".")
+        self.assertEqual((model["asked"]["crop"], model["asked"]["offsets"]), (dict.fromkeys(("top", "bottom", "left", "right"), '1/2"'), {}))
+        model = self.preview("Level 1", "Level 1 - East half", mode="shrink", measured="model", linked=False, sides={"top": "2", "left": "0"}, annotation=True, offsets="4'")
+        self.assertEqual(model["asked"], {"crop": {"top": "2'-0\""}, "offsets": dict.fromkeys(("top", "bottom", "left", "right"), "4'-0\"")})
+        self.assertEqual({row["name"]: row["offsets"] for row in model["views"]}, {"Level 1": True, "Level 1 - East half": False})
         model = self.preview("Level 1", "Section 1", sides="2'", measured="model")
         self.assertEqual([row["after"] for row in model["views"]], [["104'-0\"", "84'-0\""], ["98'-0\"", "54'-0\""]])
         self.assertEqual(model["measured"], "The same distance in every view, whatever its scale.")
