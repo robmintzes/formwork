@@ -21,6 +21,7 @@ INCHES = 12.0                   # in a foot
 MAX_SEGMENTS = 512
 MAX_DEPTH = 14
 MAX_REPAIRS = 24                # splits made only to soften a joint
+MOST_TRIES = 12                 # at finding a shortest piece that works
 DEVIATION_SAMPLES = 17          # along each piece
 CHECKS = 256                    # along the whole spline, or more when it has many control points
 CHECKS_FOR_A_POINT = 8          # and as many between two knots
@@ -228,7 +229,8 @@ class Fitter(object):
             segments = segments[:at] + halves + segments[at + 1:]
         return segments
 
-    def fit(self):
+    def _run(self):
+        self.halvings = 0
         segments = self._pieces(0.0, 1.0)
         if self.settings["enforce_tangency"]:
             segments = self._soften(segments)
@@ -236,7 +238,29 @@ class Fitter(object):
             left.joint_angle = angle_between(left, right)
             if self.settings["enforce_tangency"] and left.joint_angle > self.settings["max_angle_deg"]:
                 left.too_sharp = right.too_sharp = True
-        return Fit(segments, self.settings, self.source_length, self.unit)
+        return segments
+
+    def _shorter(self, segments):
+        """The page's action for a shortest piece that brings the whole fit within its limits, or None. What would help one
+        piece alone can leave the others outside."""
+        asked, shortest, action = self.settings["min_length_in"], self.shortest, None
+        try:
+            for _ in range(MOST_TRIES):
+                bad = [segment.source_length for segment in segments if segment.invalid]
+                if not bad:
+                    return action
+                action = profile.suggest_min_length_action(min(bad), action["value"] if action else asked, self.unit)
+                if action is None:
+                    return None
+                self.shortest = action["value"] / INCHES
+                segments = self._run()
+            return None
+        finally:
+            self.shortest = shortest
+
+    def fit(self):
+        segments = self._run()
+        return Fit(segments, self.settings, self.source_length, self.unit, self._shorter(segments))
 
 
 def angle_between(left, right):
@@ -250,8 +274,8 @@ def angle_between(left, right):
 class Fit(object):
     """``valid`` says whether it can replace the spline, ``message`` why not, and ``diagnosis`` what to do about it."""
 
-    def __init__(self, segments, settings, source_length, unit):
-        self.segments, self.settings, self.source_length, self.unit = segments, settings, source_length, unit
+    def __init__(self, segments, settings, source_length, unit, shorter=None):
+        self.segments, self.settings, self.source_length, self.unit, self.shorter = segments, settings, source_length, unit, shorter
         self.valid, self.message, self.diagnosis = True, "Ready to replace the spline.", None
         if len(segments) > MAX_SEGMENTS:
             self.valid, self.message = False, "This fit needs more than {} pieces.".format(MAX_SEGMENTS)
@@ -260,14 +284,18 @@ class Fit(object):
             self.valid, self.message = False, self.diagnosis["summary"]
 
     def _shorter(self, segment):
-        return profile.suggest_min_length_action(segment.source_length, self.settings["min_length_in"], self.unit)
+        return self.shorter or profile.suggest_min_length_action(segment.source_length, self.settings["min_length_in"], self.unit)
+
+    def _looser(self):
+        """A limit that every piece is within, or None."""
+        measured = [segment.deviation_inches() for segment in self.segments]
+        return None if None in measured else profile.suggest_tolerance_action(max(measured), self.settings["tolerance_in"], self.unit)
 
     def _too_far(self, index, segment):
         limit, measured = self.settings["tolerance_in"], segment.deviation_inches()
         title, detail = profile.deviation_issue_copy(
             index + 1, measured, limit, segment.source_length, self.settings["min_length_in"], segment.stopped_by, MAX_SEGMENTS, self.unit)
-        looser = None if measured is None else profile.suggest_tolerance_action(measured, limit, self.unit)
-        shorter = self._shorter(segment)
+        looser, shorter = self._looser(), self._shorter(segment)
         actions = [shorter, looser] if segment.stopped_by == "min_length" else [looser, shorter]
         return {"kind": "deviation", "segment_index": index, "title": title, "detail": detail, "measured": measured, "limit": limit,
                 "severity": 1000.0 if measured is None else measured / limit, "actions": [action for action in actions if action]}
@@ -276,7 +304,7 @@ class Fit(object):
         limit = self.settings["max_angle_deg"]
         title, detail = profile.tangency_issue_copy(index + 1, left.joint_angle, limit)
         actions = [self._shorter(left if left.source_length <= right.source_length else right),
-                   profile.suggest_angle_action(left.joint_angle, limit)]
+                   profile.suggest_angle_action(max(segment.joint_angle for segment in self.segments), limit)]
         return {"kind": "tangency", "segment_index": index, "title": title, "detail": detail, "measured": left.joint_angle, "limit": limit,
                 "severity": left.joint_angle / max(limit, 0.1), "actions": [action for action in actions if action]}
 

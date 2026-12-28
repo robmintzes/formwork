@@ -18,9 +18,9 @@ MODULES = ("dimensions", "preferences", "profile", "walls")
 
 prefs = load("preferences")
 
-WALLS = {"type_name": "Interior - 6in", "location_line": 2, "exterior": "right", "base_offset_ft": -0.5,
+WALLS = {"type_name": "Interior - 6in", "location_line": 2, "base_offset_ft": -0.5,
          "top_mode": "level", "height_ft": 12.0, "top_level_name": "Level 2", "top_offset_ft": 1.25,
-         "join": False, "delete_arcs": True}
+         "join": False}
 FULL = {"tolerance_in": 0.25, "min_length_in": 12.0, "enforce_tangency": False, "max_angle_deg": 7.0,
         "layers": {"legend": False, "analysis": True, "source": True, "joints": False, "comb": True,
                    "strip": False, "walls": True},
@@ -48,15 +48,15 @@ class NormalizeTests(unittest.TestCase):
             {"enforce_tangency": "yes"}, {"layers": ["source"]}, {"layers": {"joints": 1, "bogus": True}},
             {"walls": ["Interior - 6in"]}, {"walls": {"type_name": ""}}, {"walls": {"type_name": "x" * 257}},
             {"walls": {"top_level_name": 7}}, {"walls": {"location_line": 6}}, {"walls": {"location_line": 2.5}},
-            {"walls": {"location_line": True}}, {"walls": {"exterior": "up"}}, {"walls": {"top_mode": "sideways"}},
+            {"walls": {"location_line": True}}, {"walls": {"exterior": "right"}}, {"walls": {"top_mode": "sideways"}},
             {"walls": {"height_ft": 0}}, {"walls": {"base_offset_ft": 101}}, {"walls": {"top_offset_ft": "1"}},
-            {"walls": {"join": "yes"}}, {"walls": {"delete_arcs": None}})
+            {"walls": {"join": "yes"}}, {"walls": {"delete_arcs": True}})
         for raw in cases:
             with self.subTest(raw=raw):
                 self.assertEqual(prefs.normalize_preferences(raw), {})
 
     def test_a_run_is_never_switched_on_from_memory(self):
-        raw = {"walls": dict(WALLS, enabled=True, base_level_name="Level 1", base_level_id=311),
+        raw = {"walls": dict(WALLS, enabled=True, exterior="right", delete_arcs=True, base_level_name="Level 1", base_level_id=311),
                "dimensions": {"place_dimensions": True}}
         self.assertEqual(prefs.normalize_preferences(raw), {"walls": WALLS})
 
@@ -200,7 +200,7 @@ class IronPythonTests(unittest.TestCase):
                                               u"Revit warning: " + wide])
                 self.assertEqual(ran["text"], [
                     "Wall 1: trimmed to 0 mm on its centerline where it meets its neighbors.", "12'-4 1/2\"",
-                    "0.313 in", "Use 14 deg max kink"])
+                    "0.313 in", "Allow 14° at a joint"])
                 self.assertEqual(ran["planned"], ["interior", 100.0, 1, 9.75])
 
 

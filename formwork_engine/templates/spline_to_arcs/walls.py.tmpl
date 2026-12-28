@@ -479,7 +479,7 @@ def problem_text(problem, units_key, short_ft):
         return "Wall %d: the arc's radius is %s, but the wall reaches %s toward its center." % (
             index, fmt(problem["radius_ft"]), fmt(problem["reach_ft"]))
     if code == "cannot_meet":
-        return "Joint %d: the arcs bend %.1f deg, too sharp for these walls to meet." % (
+        return u"Joint %d: the arcs turn %.1f\u00b0, too sharp for these walls to meet." % (
             index, problem["kink_deg"])
     if code == "too_short":
         return "Wall %d: trimmed to %s on its centerline where it meets its neighbors." % (
@@ -599,7 +599,7 @@ def walls_log_lines(request, type_name, width_ft, level_names, plan, units_key, 
     lines = [
         u"Wall type: %s, %s wide." % (type_name, fmt(width_ft)),
         "Location line: %s, on the arcs." % LOCATION_LINE_NAMES[loc],
-        "Exterior: %s of the line, looking along the chain from its start."
+        "Exterior: %s of the line, looking along the arcs from the start."
         % ("right" if request.get("exterior") == "right" else "left"),
         u"Base: %s, offset %s." % (level_names.get("base"), fmt(request.get("base_offset_ft", 0.0))),
     ]

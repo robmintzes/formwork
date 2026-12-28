@@ -117,6 +117,14 @@ class FitTests(ToolCase):
         with self.assertRaisesRegex(ValueError, "preview has changed"):
             self.window.execute(model["revision"])
 
+    def test_the_shorter_piece_that_is_offered_works_for_all_of_them(self):
+        limits = {"tolerance_in": 0.05, "min_length_in": 120}
+        for more in ({}, {"enforce_tangency": False}):
+            model = self.window.preview(fit=dict(limits, **more))
+            action = [action for action in model["diagnosis"]["issues"][0]["actions"] if action["setting"] == "min_length_in"][0]
+            self.assertTrue(self.window.preview(fit=dict(limits, min_length_in=action["value"], **more))["valid"], action)
+        self.assertEqual(self.window.fit.settings["min_length_in"], action["value"])
+
     def test_a_joint_that_stays_too_sharp_is_named(self):
         model = self.window.preview(fit={"tolerance_in": 6, "min_length_in": 100, "max_angle_deg": 1})
         issues = {issue["kind"] for issue in model["diagnosis"]["issues"]}
@@ -436,6 +444,7 @@ class WallTests(ToolCase):
     def test_a_wall_stands_on_every_arc_where_the_preview_shows_it(self):
         choice = self.walls(location_line=2)
         drawn = self.window.preview(walls=choice)["walls"]
+        self.assertFalse(drawn["arcs_go"])
         result = self.run_it(walls=choice)
         walls = self.of(Wall)
         self.assertEqual((result["summary"], result["select"]), ("The spline is now 8 arcs and 8 walls", [wall.Id for wall in walls]))
@@ -454,8 +463,10 @@ class WallTests(ToolCase):
             self.assertEqual({wall.flipped for wall in self.of(Wall)}, {flipped})
 
     def test_the_arcs_can_go_and_the_walls_stay(self):
+        self.assertTrue(self.window.preview(walls=self.walls(delete_arcs=True))["walls"]["arcs_go"])
         result = self.run_it(walls=self.walls(delete_arcs=True))
         self.assertEqual((result["summary"], self.of(DetailCurve)), ("The spline is now 8 walls", []))
+        self.assertIn("Fitted: 8 arcs.", result["log"])
         self.assertIn("Arcs: deleted after the walls were built and checked.", result["log"])
 
     def test_up_to_a_level_and_without_joins(self):
@@ -468,12 +479,14 @@ class WallTests(ToolCase):
 
     def test_what_cannot_be_built_is_said_and_drawn(self):
         thick = revit.WallType(self.doc, "Thick", 12.0)
+        fields = [None, "height_ft", None, "type_id", "base_level_id", "top_level_id"]
         for choice, words, broken in ((dict(type_id=thick.Id.Value), "Wall 2: the arc's radius is", True), (dict(height_ft=0), "height must be more than 0", False),
                                       (dict(type_id=None), "could not be read", False), (dict(type_id=self.doc.ActiveView.Id.Value), "no longer in the project", False),
                                       (dict(base_level_id=thick.Id.Value), "base level is no longer", False),
                                       (dict(top_mode="level", top_level_id=self.walls()["base_level_id"]), "must be above the base", False)):
             model = self.window.preview(walls=self.walls(**choice))
             self.assertRegex(" ".join(model["walls"]["problems"]), words)
+            self.assertEqual(model["walls"]["field"], fields.pop(0), choice)
             self.assertEqual((model["can_run"], bool(model["walls"]["broken"])), (False, broken), choice)
 
     def test_a_wall_that_lands_elsewhere_undoes_everything(self):
@@ -673,7 +686,7 @@ class DimensionTests(ToolCase):
         self.use(*revit.project(), dimensions=False)
         offered = self.window.init_data()["dimensions"]
         self.assertFalse(offered["available"])
-        self.assertIn("from 2025 on", offered["reason"])
+        self.assertIn("Revit 2025 or later", offered["reason"])
         result = self.run_it(dimensions=dict(offered["defaults"], place_dimensions=True))
         self.assertEqual(result["status"], "success")
         self.assertFalse(any("Dimensions" in line for line in result["log"]))
