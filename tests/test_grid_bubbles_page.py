@@ -174,7 +174,7 @@ const key = (el, name, more) => { moveFocus(el); keyboard = true;
   return dispatch(el, "keydown", Object.assign({key: name, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false}, more)); };
 function windowEvent(type, props) {
   const event = Object.assign({type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
-    stopPropagation() {}, stopImmediatePropagation() {}}, props);
+    stopPropagation() {}, stopImmediatePropagation() { this.stopped = true; }}, props);
   window.dispatchEvent(event);
   return event;
 }
@@ -1255,6 +1255,7 @@ await open();
 await act($("btn-all-off"));
 windowEvent("blur"); windowEvent("focus"); tap(run());
 nothingWaits("apply");
+assert.equal(note(), "Looking at the project again. If nothing has changed there, Revit makes the change.");
 await serve("preview");
 assert.equal(sent("apply").length, 1, "nothing had changed, so one press is enough");
 await serve("apply"); await serve();
@@ -1263,6 +1264,17 @@ windowEvent("blur"); await control("move_grid", 1, 60); windowEvent("focus"); ta
 await serve("preview");
 assert.equal(sent("apply").length, 1, "something else would happen now, so it has to be looked at");
 assert.match(note(), /^Check the preview, then press again\./);
+''')
+
+    def test_a_note_of_the_browser_about_sizes_is_no_error(self):
+        """It comes when a small window is maximized."""
+        self.run_page(r'''
+await open();
+const before = state();
+windowEvent("error", {message: "ResizeObserver loop completed with undelivered notifications."});
+assert.equal(state(), before); assert.ok(!$("main-body").inert);
+windowEvent("error", {message: "boom", error: new Error("boom")});
+assert.equal(state(), "Stopped");
 ''')
 
     def test_a_page_that_breaks_during_the_run(self):

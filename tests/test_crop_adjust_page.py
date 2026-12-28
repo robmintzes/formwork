@@ -189,7 +189,7 @@ const key = (el, name, more) => { moveFocus(el); keyboard = true;
   return dispatch(el, "keydown", Object.assign({key: name, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false}, more)); };
 function windowEvent(type, props) {
   const event = Object.assign({type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
-    stopPropagation() {}, stopImmediatePropagation() {}}, props);
+    stopPropagation() {}, stopImmediatePropagation() { this.stopped = true; }}, props);
   window.dispatchEvent(event);
   return event;
 }
@@ -359,7 +359,7 @@ assert.ok(locked(run())); assert.equal(label(), "Change crops");
 assert.match(spoken[spoken.length - 1], /^Preview ready\. 1 view: the active one, Level 1\. Type a distance/);
 assert.equal(spoken.filter(w => w.startsWith("Preview ready")).length, 1);
 assert.ok(drawn("ca-now") && drawn("ca-ann") && !drawn("ca-after"));
-assert.ok(shown("key-ann") && !shown("key-after") && shown("key-behind") && !shown("key-scale"));
+assert.ok(shown("key-ann") && !shown("key-after") && shown("key-behind") && $("key-scale").classList.contains("ca-unseen"));
 assert.equal($("key-behind-words").textContent, "Grid");
 assert.equal($("cards").children[0].textContent, "This viewStays as it isType a distance to see what moves.");
 assert.equal($("views-count").textContent, "1 view: 1 can change.");
@@ -378,7 +378,7 @@ await serve();
 assert.equal(scope(), "selected"); assert.ok(shown("scope-selected-label"));
 assert.equal($("scope-words").textContent, "6 views: the ones you selected.");
 assert.equal($("scope-ignored").textContent, "1 other selected element isn't a view and is left aside.");
-assert.deepEqual($("scope-names").children.map(c => c.textContent), ["Level 1", "Level 2", "Key", "Wing - Enlarged", "Section 1", "Notes"]);
+assert.deepEqual($("scope-names").children.map(c => c.textContent), ["Level 1", "Level 2 · locked by its scope box", "Key · stays as it is", "Wing - Enlarged", "Section 1", "Notes · stays as it is"]);
 assert.equal($("view-shown").children.length, 6);
 assert.equal($("views-count").textContent, "6 views: 3 can change, 1 locked by a scope box, 2 stay as they are.");
 assert.equal(note(), "Type a distance to see what moves. 2 views can't change. 1 view is locked by a scope box. Show why.");
@@ -393,7 +393,7 @@ window.ToolMotion.toggle();
 await serve("init_data"); await serve();
 assert.equal(scope(), "sheet"); assert.ok($("scope-active").disabled);
 assert.equal($("scope-words").textContent, "3 views on A-101 - Floor plans:");
-assert.deepEqual($("scope-names").children.map(c => c.textContent), ["Level 1", "Level 2", "Key"]);
+assert.deepEqual($("scope-names").children.map(c => c.textContent), ["Level 1", "Level 2 · locked by its scope box", "Key · stays as it is"]);
 ''')
         self.run_page(r'''
 await open();
@@ -414,7 +414,7 @@ assert.equal($("cards").children.length, 0);
         self.assertNotIn("::placeholder", rendered()["tool.css"])
         self.run_page(r'''
 await open();
-assert.equal($("type-words").textContent, "Type it as in Revit: 1/2\", 4' 6\" or 25 mm. 1 alone is 1 mm.");
+assert.equal($("type-words").textContent, "Type it as in Revit: 25 mm, 2.5 m or 1/2\". 1 alone is 1 mm.");
 assert.match($("annotation-words").textContent, /keeps its distance/);
 ''', "metric")
         self.run_page(r'''
@@ -721,7 +721,7 @@ assert.deepEqual(dims().filter(x => !x[2]).map(x => x.slice(0, 2)), d.moves.map(
 assert.deepEqual(dims().filter(x => x[2]).map(x => x.slice(0, 2)), d.offsets.map(m => [m.side, m.text]));
 assert.deepEqual(names().slice().sort(), ["1", "2", "3", "4", "5", "A", "B", "R", "Ä"].sort());
 assert.equal(svg().querySelectorAll("path.ca-behind--grid").length >= 9, true);
-assert.ok(shown("key-after") && shown("key-band") && shown("key-ann-after") && !shown("key-scale"));
+assert.ok(shown("key-after") && shown("key-band") && shown("key-ann-after") && $("key-scale").classList.contains("ca-unseen"));
 assert.match($("drawing-text").textContent, /^Level 1: crop 100'-0" × 80'-0" becomes 108'-0" × 88'-0"\. top \+4'-0"/);
 ''')
 
@@ -764,10 +764,10 @@ const s = scaleOf(), now = corners("ca-now"), after = corners("ca-after");
 assert.ok(Math.abs(model.drawing.moves[0].by) * s < 3, "too small to see");
 // Wide enough that the hatch shows between the two outlines, which cover 2.4 pixels of it.
 [[1, 0], [1, 1], [0, 0]].forEach(([axis, corner]) => assert.ok(Math.abs(Math.abs(after[corner][axis] - now[corner][axis]) - 7) < 0.05, "7 pixels"));
-assert.ok(shown("key-scale"));
+assert.ok(!$("key-scale").classList.contains("ca-unseen"));
 assert.match($("key-scale").textContent, /^Not to scale/);
 await enter("sides-top", "1\"");
-assert.ok(!shown("key-scale"));
+assert.ok($("key-scale").classList.contains("ca-unseen"));
 nearAll(corners("ca-after"), model.drawing.after);
 ''', "section")
 
@@ -1332,6 +1332,7 @@ await open();
 await enter("sides-top", "1/2\"");
 windowEvent("blur"); windowEvent("focus"); tap(run());
 nothingWaits("apply");
+assert.equal(words(), "Looking at the project again. If nothing has changed there, Revit makes the change.");
 await serve("preview");
 assert.equal(sent("apply").length, 1, "nothing had changed, so one press is enough");
 await serve("apply"); await serve();
@@ -1344,13 +1345,39 @@ type($("sides-top"), "2\""); tap(run()); await serve();
 assert.equal(sent("apply").length, 1, "what was just typed has not been seen yet");
 ''')
 
+    def test_a_note_of_the_browser_about_sizes_is_no_error(self):
+        """It comes when a small window is maximized."""
+        self.run_page(r'''
+await open();
+const before = state();
+windowEvent("error", {message: "ResizeObserver loop completed with undelivered notifications."});
+assert.equal(state(), before); assert.ok(!$("main-body").inert);
+windowEvent("error", {message: "boom", error: new Error("boom")});
+assert.equal(state(), "Stopped");
+''')
+
     def test_a_page_that_breaks_during_the_run(self):
         self.run_page(r'''
 await open();
 await enter("sides-top", "1/2\"");
 tap(run());
+assert.ok($("near-words").textContent.length > 0);
 windowEvent("error", {message: "boom", error: new Error("boom")});
+assert.equal($("action-note").textContent.trim(), words(), "nothing of the old sentence stays"); assert.equal($("near-words").textContent, "");
 assert.equal(words(), "The page stopped working while Revit was making the change. Look at the project; one Undo takes the change back. Then close this window and run the tool again.");
+''')
+
+    def test_what_went_wrong_is_still_said_after_a_look_at_revit(self):
+        self.run_page(r'''
+await open();
+await enter("sides-top", "1/2\"");
+assert.equal($("near-words").textContent, words(), "beside what is typed, for a window too low to show the foot");
+tap(run()); await answer(waiting("apply"), null, "Revit said no."); await serve();
+assert.equal(words(), "Nothing was changed: Revit said no.");
+windowEvent("blur"); windowEvent("focus"); await serve();
+assert.equal(words(), "Nothing was changed: Revit said no.");
+await enter("sides-top", "1\"");
+assert.doesNotMatch(words(), /Revit said no/);
 ''')
 
     def test_a_view_that_is_gone_is_said_and_dropped(self):

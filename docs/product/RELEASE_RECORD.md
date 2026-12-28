@@ -720,13 +720,18 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Different:** views are picked in the window, by name, sheet or selection, where the source picked viewports on the sheet, or
   views from a separate list, before its window opened.
 - **Left out:** the example values for opening the page in a browser. The preview server runs the tool's Python.
-- **Shared kit:** `words.py` and `remembered.py` in the web host. Grid Bubbles uses the first, too.
+- **Shared kit:** `words.py` and `remembered.py` in the web host. Grid Bubbles uses the first, too. `tool-ui.js` keeps a note of the
+  browser about sizes, which comes as an error when a small window is maximized, from stopping a tool's page.
+- **Also in Grid Bubbles:** a press right after coming back from Revit counts when nothing has changed there; a page that breaks
+  during a run says to look at the project; the report of the last run goes when the next one starts.
 - **Verification:** the decisions side by side with the source's on 60,000 cases; `tests/test_crop_adjust_run.py` on a stand-in for
   Revit; `tests/test_crop_adjust_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes.
   The source was used in Revit on elevations on a sheet; its own list of checks has no recorded results. **The port has not
   been run in Revit.**
 - **Code review:** round one by Gemini 4 Neon and Claude Fable 5.2, separately (12 findings, nine different ones; eight accepted,
   one in part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit.
+- **Interface review:** both rounds by Claude Fable 5.2 (12 findings, all accepted, then six and two suggestions, all accepted). The
+  fixes from the second round have tests but no third review.
 
 ## R20 - Copy Scope Boxes (2026-12-28)
 

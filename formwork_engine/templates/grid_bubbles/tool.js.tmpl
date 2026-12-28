@@ -9,6 +9,7 @@
 
   var SLOW_MS = 400, SAY_MS = 500, LATER_MS = 200;
   var BROKEN = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
+  var LOOKING = "Looking at the project again. If nothing has changed there, Revit makes the change.";
   var BROKEN_MIDWAY = "The page stopped working while Revit was making the change. Look at the project; one Undo takes the change back. " +
     "Then close this window and run the tool again.";
   var EDGES = ["top", "bottom", "left", "right"];
@@ -685,7 +686,7 @@
     }
     if (!S.data) return ["Reading the grids…", false];
     if (S.refused) return [S.refused, true];
-    if (S.answered !== S.seq) return S.early ? ["The preview is updating. Check it, then press the button again.", false] : null;
+    if (S.answered !== S.seq) return S.early ? [S.onScreen ? LOOKING : "The preview is updating. Check it, then press the button again.", false] : null;
     var can = !!(S.model && S.model.can_run), check = S.early && can ? "Check the preview, then press again. " : "";
     // After a run the foot says only how it went. A project that had changed has a new plan to read, too.
     if (S.done && !S.follow && !check) return [S.done + (S.again && can ? " " + S.again : ""), false];
@@ -909,7 +910,8 @@
   function apply() {
     S.applying = true;
     S.early = S.follow = false;
-    S.refused = S.done = S.again = S.after = S.gone = "";
+    S.refused = S.done = S.again = S.after = S.gone = S.last = S.report = "";
+    show("result", false);                  // it is about the run before
     S.stuck = null;
     drawing.stop();
     $("main-body").inert = true;
@@ -1086,7 +1088,9 @@
     if (S.broken || S.applying || !S.data || drawing.dragging()) return;
     // The user was away, so the same is asked again. A press meanwhile is meant for what is on screen: see take().
     var shown = S.answered === S.seq && S.model && !S.failure ? asText(S.model) : null;
+    var refused = S.refused;
     moveOn();
+    S.refused = refused;            // still so, until something is set up differently
     S.onScreen = shown;
     send();
     paint();

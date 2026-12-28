@@ -9,9 +9,11 @@
 
   var SLOW_MS = 400, SAY_MS = 500, TYPE_MS = 250, PAUSE_MS = 900;
   var BROKEN = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
+  var LOOKING = "Looking at the project again. If nothing has changed there, Revit makes the change.";
   var BROKEN_MIDWAY = "The page stopped working while Revit was making the change. Look at the project; one Undo takes the change back. " +
     "Then close this window and run the tool again.";
   var SIDES = ["top", "bottom", "left", "right"];
+  var STAYS = { stays: " \u00b7 stays as it is", locked: " \u00b7 locked by its scope box" };
   var GROUPS = { sides: SIDES, size: ["width", "height"], offsets: SIDES };
   var LINKS = { sides: "linked", offsets: "annotation_linked" };
   var SCOPES = ["selected", "active", "sheet", "picked"];
@@ -88,7 +90,8 @@
     if (drawing) drawing.stop();
     $("main-body").inert = true;
     text("note-words", message);
-    text("note-after", "");
+    ["note-after", "note-far", "note-tail", "near-words"].forEach(function (id) { text(id, ""); });
+    show("note-far", false);
     show("btn-why", false);
     $("action-note").classList.add("problem");
     text("tool-state", "Stopped");
@@ -282,7 +285,10 @@
     var names = S.scope === "sheet" || S.scope === "selected" ? views : [];
     show("scope-names", names.length > 0);
     clear($("scope-names"));
-    names.forEach(function (id) { make("li", "", nameOf(id), $("scope-names")); });
+    names.forEach(function (id) {
+      var row = S.answered === S.seq && S.model ? S.model.views.filter(function (view) { return view.id === id; })[0] : null;
+      make("li", "", nameOf(id) + (row ? STAYS[row.state] || "" : ""), $("scope-names"));
+    });
     show("picker", S.scope === "picked");
     if (S.scope === "picked") paintPicker();
   }
@@ -357,7 +363,7 @@
     var far = (S.model && S.model.far) || "";
     show("far-words", !!far);
     text("far-words", far);
-    text("type-words", "Type it as in Revit: 1/2\", 4' 6\" or 25 mm." + (S.data.one ? " 1 alone is " + S.data.one + "." : ""));
+    text("type-words", "Type it as in Revit: " + (S.data.metric ? "25 mm, 2.5 m or 1/2\"." : "1/2\", 4' 6\" or 25 mm.") + (S.data.one ? " 1 alone is " + S.data.one + "." : ""));
     Object.keys(GROUPS).forEach(function (group) {
       GROUPS[group].forEach(function (name) {
         var input = $(group + "-" + name), mirrored = linked(group) && name !== "top";
@@ -642,7 +648,7 @@
     if (!S.data) return { words: "Reading the views…" };
     if (S.refused) return { words: S.refused, problem: true };
     if (S.answered !== S.seq) {
-      if (S.early) return { words: "The preview is updating. Check it, then press the button again." };
+      if (S.early) return { words: S.onScreen ? LOOKING : "The preview is updating. Check it, then press the button again." };
       return S.slow ? { words: "Updating the preview…" } : null;
     }
     var check = S.early && S.model && S.model.can_run;
@@ -682,6 +688,7 @@
       text("note-far", note.far || "");
       text("note-tail", note.tail ? " " + note.tail : "");
       toggleClass($("action-note"), "problem", !!note.problem);
+      text("near-words", S.model && S.model.asks ? note.words + (note.far ? " " + note.far : "") : "");
     }
     text("apply-label", S.failure ? "Try again" : buttonLabel());
     if (S.applying) lock(button, true);
@@ -902,7 +909,8 @@
   function apply() {
     S.applying = true;
     S.early = S.follow = false;
-    S.refused = S.done = S.after = S.gone = "";
+    S.refused = S.done = S.after = S.gone = S.report = "";
+    show("result", false);                  // it is about the run before
     drawing.stop();
     $("main-body").inert = true;
     ui.setState("submitting");
@@ -1074,7 +1082,9 @@
     if (S.broken || S.applying || !S.data) return;
     // The user was away, so the same is asked again. A press meanwhile is meant for what is on screen: see take().
     var shown = S.answered === S.seq && S.model && !S.failure ? asText(S.model) : null;
+    var refused = S.refused;
     moveOn();
+    S.refused = refused;            // still so, until something is set up differently
     S.onScreen = shown;
     send();
     paint();
@@ -1204,7 +1214,8 @@
     storageKey: "{{ ns }}.cropAdjust.rail", initial: 340, min: 300, max: 500, mainMin: 520 });
   drawing = window.CropDrawing($("canvas-wrap"), {
     step: step,
-    scale: function (exaggerated) { show("key-scale", exaggerated); }
+    // Its place stays, so that the drawing isn't given another size while it is drawn.
+    scale: function (exaggerated) { toggleClass($("key-scale"), "ca-unseen", !exaggerated); }
   });
   drawing.resize();
   wire();
