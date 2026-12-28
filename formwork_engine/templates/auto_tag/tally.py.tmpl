@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """Auto Tag: what has a tag already, what is found in the views, and what a run has done, counted. Nothing here knows Revit.
 
-An element is (the link it is in, or 0, its id). reader.py makes a record of each view: {"view", "name", "kind", "scale", "turned": whether it runs
-along other axes than the model, "items": [{"host", "element", "box", "exact": whether the box is no larger than the element, "inside"}] that had no tag then, "counts": {host: {"tagged",
-"outside", "hidden", "under"}} of the others, "links": [{"id", "name", "way": "host", "custom", "by view" or "unread"}]}.
+An element is (the link it is in, or 0, its id). reader.py makes a record of each view: {"view", "unique": its unique id, "name", "kind", "scale",
+"turned": whether it runs along other axes than the model, "items": [{"host", "element", "box", "exact": whether the box is no larger than the element,
+"inside"}] that had no tag then, "counts": {host: {"tagged", "outside", "hidden", "under"}} of the others, "links": [{"id", "name", "way": "host", "custom",
+"by view" or "unread"}]}.
 """
 from __future__ import absolute_import, print_function
 
@@ -17,20 +18,17 @@ COUNTS = ("tagged", "outside", "hidden", "under")
 
 class Tagged(object):
     """Which elements have a tag, and in which views. A dependent view has its tags in its primary view, so they count as one. ``unread`` is
-    {view: {tag category: how many tags in it Revit can't tell about}}."""
+    {view: {tag category: how many tags in it Revit can't tell about}}, and ``in_links`` the same of the linked models that a view shows."""
 
     def __init__(self):
-        self.primaries, self.found, self.unread = {}, {}, {}
+        self.primaries, self.found, self.unread, self.in_links = {}, {}, {}, {}
 
     def renew(self, view, primary, elements, unread):
         """What the tags of a view are on by now: [(tag category, element)]."""
         self.primaries[view], self.found[primary], self.unread[primary] = primary, set(elements), unread
 
-    def more_unread(self, view, unread):
-        """Those of a linked model that the view shows."""
-        there = self.unread[self.shared(view)]
-        for category, number in unread.items():
-            there[category] = there.get(category, 0) + number
+    def all_unread(self):
+        return sum([sum(each.values()) for each in list(self.unread.values()) + list(self.in_links.values())])
 
     def add(self, view, category, element):
         self.found[self.shared(view)].add((category, element))
@@ -44,8 +42,7 @@ class Tagged(object):
         return (category, element) in found or (categories.ANY_CATEGORY, element) in found
 
     def unread_in(self, view, category):
-        unread = self.unread.get(self.shared(view), {})
-        return unread.get(category, 0) + unread.get(categories.ANY_CATEGORY, 0)
+        return sum([each.get(name, 0) for each in (self.unread.get(self.shared(view), {}), self.in_links.get(view, {})) for name in (category, categories.ANY_CATEGORY)])
 
 
 def new_counts():
@@ -105,22 +102,33 @@ def by_link(records, tags):
 # -- a run ---------------------------------------------------------------------------------------
 
 def result_of(record):
-    """What a run says of a view. "warnings" are Revit's, and "notes" the tool's own. "status" is "done", "left" when it was left alone, "failed" when nothing in it was kept, or "unsure" when Revit didn't
-    confirm that, and why."""
-    return {"view": record["view"], "name": record["name"], "status": "done", "why": "", "made": 0, "refused": [], "overlaps": 0, "warnings": [],
-            "notes": [], "tags": [], "on_others": [], "without": []}
+    """What a run says of a view. "status" is "done", "left" when it was left alone, "failed" when nothing in it was kept, or "unsure" when Revit
+    didn't confirm that, and "why". "refused" are the elements that got no tag, [(host, element, the reason)], "warnings" are Revit's, and "notes" the
+    tool's own. "tags" and "on_others", those that lie on others, are [(unique id, owner view's unique id)]."""
+    return {"view": record["view"], "unique": record["unique"], "name": record["name"], "status": "done", "why": "", "made": 0, "refused": [], "overlaps": 0,
+            "warnings": [], "notes": [], "tags": [], "on_others": []}
 
 
 def refuse(result, item, reason):
-    """Count an element that didn't get a tag, together with others of the category that have the same reason."""
-    label, (link, element) = categories.BY_HOST[item["host"]]["label"], item["element"]
-    if not link:                    # Revit can't select one in a linked model
-        result["without"].append(element)
-    for each in result["refused"]:
-        if (each["label"], each["reason"]) == (label, reason):
-            each["number"] += 1
-            return
-    result["refused"].append({"label": label, "reason": reason, "number": 1})
+    result["refused"].append((item["host"], item["element"], reason))
+
+
+def grouped(refused):
+    """[{"label", "reason", "number"}]: elements of a category that got no tag for the same reason are said together."""
+    found = []
+    for host, _, reason in refused:
+        label = categories.BY_HOST[host]["label"]
+        there = [each for each in found if (each["label"], each["reason"]) == (label, reason)]
+        if there:
+            there[0]["number"] += 1
+        else:
+            found.append({"label": label, "reason": reason, "number": 1})
+    return found
+
+
+def to_select(refused):
+    """The ids of those that Revit can select, which it can't in a linked model."""
+    return [number for _, (link, number), _ in refused if not link]
 
 
 def fail(result, reason):
@@ -133,18 +141,19 @@ def said_once(words):
     return [each if words.count(each) == 1 else u"{} ({} times)".format(each, words.count(each)) for index, each in enumerate(words) if each not in words[:index]]
 
 
-def joined(earlier, later):
-    """The results of a run that was stopped and of the one that went on with it, as one."""
+def joined(earlier, later, tags):
+    """The results of a run that was stopped and of the one that went on with it, as one. ``tags`` knows what has got a tag since."""
     found = list(earlier)
     for now in later:
         there = [index for index, each in enumerate(found) if each["view"] == now["view"]]
         if not there:
             found.append(now)
             continue
-        before = found[there[0]]
-        found[there[0]] = dict(now, made=before["made"] + now["made"], tags=before["tags"] + now["tags"], on_others=before["on_others"] + now["on_others"],
-                               overlaps=before["overlaps"] + now["overlaps"], warnings=before["warnings"] + now["warnings"],
-                               notes=before["notes"] + [each for each in now["notes"] if each not in before["notes"]])
+        before, again = found[there[0]], [(host, element) for host, element, _ in now["refused"]]
+        refused = [each for each in before["refused"] if each[:2] not in again and not tags.has(now["view"], categories.BY_HOST[each[0]]["tag"], each[1])]
+        notes = before["notes"] + ([u"Before that: {}".format(before["why"])] if before["status"] == "unsure" else [])
+        found[there[0]] = dict(now, refused=refused + now["refused"], notes=notes + [each for each in now["notes"] if each not in notes], **dict(
+            [(key, before[key] + now[key]) for key in ("made", "tags", "on_others", "overlaps", "warnings")]))
     return found
 
 
@@ -161,7 +170,7 @@ def report(results, stopped, views):
     status = "unsure" if unsure else "stopped" if stopped else "success" if not trouble else "partial" if made else "failed"
     summary = "{} in {}.".format(counted(made, "tag"), counted(with_some, "view")) if made else "No tags were made."
     more = [counted(number, *words) for number, words in (
-        (sum([each["number"] for result in results for each in result["refused"]]), ("element got none", "elements got none")),
+        (sum([len(each["refused"]) for each in results]), ("element got none", "elements got none")),
         (len([each for each in results if each["status"] == "failed"]), ("view failed", "views failed")),
         (len([each for each in results if each["status"] == "left"]), ("view was left alone", "views were left alone")),
         (sum([each["overlaps"] for each in results]), ("tag lies on another", "tags lie on others"))) if number]
@@ -171,5 +180,5 @@ def report(results, stopped, views):
         summary += " Stopped after {} of {}.".format(len(results), counted(views, "view"))
     if unsure:
         summary = u"Revit did not confirm what is left in {}. {}".format(unsure[0], summary if made else "").strip()
-    return {"status": status, "summary": summary, "made": made, "views": [dict([(key, each[key]) for key in ("view", "name", "status", "why", "made", "refused",
-            "overlaps", "warnings", "notes")], without=len(each["without"])) for each in results]}
+    return {"status": status, "summary": summary, "made": made, "views": [dict([(key, each[key]) for key in ("view", "name", "status", "why", "made", "overlaps",
+            "warnings", "notes")], refused=grouped(each["refused"]), without=len(to_select(each["refused"]))) for each in results]}

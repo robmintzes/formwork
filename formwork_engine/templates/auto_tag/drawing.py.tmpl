@@ -14,6 +14,7 @@ import {{ ns }}_tags_placement as placement
 __author__ = {{ author_literal }}
 
 LETTER = 0.6                # how wide a letter is, for its size. A family doesn't say how wide its text is.
+MOST_LINES = 4              # more than its sample has, and one
 UNLIKE = 0.05               # how much of a tag, in inches on paper, may be missing in the drawing of its family
 H = {"Left": (0.0, 1.0), "Center": (-0.5, 0.5), "Right": (-1.0, 0.0)}
 V = {"Top": (-1.0, 0.0), "Middle": (-0.5, 0.5), "Bottom": (0.0, 1.0)}
@@ -78,7 +79,8 @@ class Turned(object):
     """What a tag covers in a view that is turned.
 
     Revit gives a box along the axes of the model, and around something that is turned that is too large. The family's drawing has the right shape,
-    but only a sample of each text. So each text is taken to be as long as it can be in that box: never too short, and hardly ever too long."""
+    but only a sample of each text. So each text is taken to be as long as it can be in that box, and to have as many lines: never too small, and
+    hardly ever too large."""
 
     def __init__(self, found, frame):
         self.texts, self.way, points = found["texts"], [side[:2] for side in frame[1:]], _points(found)
@@ -88,10 +90,11 @@ class Turned(object):
     def _in_model(self, points):
         return [[point[0] * self.way[0][axis] + point[1] * self.way[1][axis] for axis in (0, 1)] for point in points]
 
-    def _longest(self, text, measured):
-        """How long it can be. A line is higher than its letters, and nobody knows which of both Revit measures: by the letters it is longer."""
+    def _longest(self, text, line, measured):
+        """How long it can be, with lines of this height. A line is higher than its letters, and nobody knows which of both Revit measures: by
+        the letters it is longer."""
         at, along, up = self._in_model([text["at"], text["along"], text["up"]])
-        spare = max(0.0, text["height"] / len(_lines_of(text)) - text["size"]) / 2 if text["size"] else 0.0
+        spare = max(0.0, line - text["size"]) / 2 if text["size"] else 0.0
         low, high = [side * text["height"] for side in V[text["v"]]]
         found = [text["width"]]
         for across in H[text["h"]]:
@@ -102,16 +105,37 @@ class Turned(object):
                         found.append((measured[axis + 2 if way > 0 else axis] - at[axis] - side * up[axis]) / way)
         return min(found)
 
-    def box(self, measured):
-        """What it covers when Revit gives it this box, both around its head and in inches on paper. None when they don't go together."""
-        lengths = [(text, self._longest(text, measured)) for text in self.texts]
-        # A text that isn't in the box at all has nothing to say in the project.
-        corners = [corner for text, length in lengths if length > 0 for corner in _corners(_frame_box(text, length))]
+    def _corners_of(self, text, more, measured):
+        """Of a text with so many more lines than its sample. [] when it can't be in the box: it is empty in the project, or has fewer lines."""
+        lines = len(_lines_of(text))
+        line = text["height"] / lines
+        tall = dict(text, height=line * (lines + more))
+        length = self._longest(tall, line, measured)
+        # A text that goes on in another line has one that is longer than half of its frame.
+        return _corners(_frame_box(tall, length)) if length > (text["width"] / 2 if more else 0) else []
+
+    def _box_of(self, corners, measured):
+        """What it covers with texts at these corners, or None when it would have another box in Revit. A bit can be missing: then it is so much larger."""
         if not self.fixed[0] + corners:
             return None
         found, there = placement.extents(self.fixed[0] + corners), placement.extents(self.fixed[1] + self._in_model(corners))
         missing = max(0.0, there[0] - measured[0], there[1] - measured[1], measured[2] - there[2], measured[3] - there[3])
         return (found[0] - missing, found[1] - missing, found[2] + missing, found[3] + missing) if missing < UNLIKE else None
+
+    def box(self, measured):
+        """What it covers when Revit gives it this box, both around its head and in inches on paper. None when they don't go together. Each text can
+        have gone on in more lines, and all that fits counts: near 45 degrees nobody can tell a longer text from a higher one."""
+        ways = [[]]
+        for text in self.texts:
+            each = [self._corners_of(text, 0, measured)]
+            for more in range(1, MOST_LINES):
+                each.append(self._corners_of(text, more, measured))
+                if not each[-1]:
+                    each.pop()
+                    break
+            ways = [way + corners for way in ways for corners in each]
+        found = [each for each in [self._box_of(way, measured) for way in ways] if each]
+        return placement.extents([corner for each in found for corner in _corners(each)]) if found else None
 
 
 def stand_in(words):

@@ -25,7 +25,7 @@ last is there again the next time.
 - **In a view and its dependent views** an element gets one tag, because they share their tags.
 - **What the crop leaves out** gets none, and neither does anything in a view that doesn't show the tags of its category. When the annotation
   crop would hide a tag, it isn't made, and the report counts it.
-- **The underlay** gets none. When a view has one, what lies outside of its view range is only counted.
+- **The underlay** gets none. When a view has one, what lies outside of its view range is only counted, also in a plan region.
 - **Rooms, spaces and areas** that aren't enclosed, or are there twice, get none.
 - **A category without a loaded tag** can't be checked. Load a tag family in Revit, then press **Find elements** again.
 - **Curtain walls are walls**, and parts of a family that are shared have a tag of their own. Check a small plan first if you aren't sure what
@@ -37,11 +37,13 @@ last is there again the next time.
   element to the near side of the tag.
 - **To the right or the left**, the middle of the tag is level with the middle of the element. The middle is where the family has its origin.
 - **The element** is the box around all of it, also of parts that don't show in the plan, such as a clearance. A tag beside something that
-  is turned can be further away than you expect. When the crop cuts an element off, only what is left of it counts.
-- **A room, a space or an area** gets its tag in the middle. When the middle isn't in the room, as in an L, it goes where the room has its own
-  point, at the crossing of its two lines. Outside the room, a tag always has a leader, because Revit warns about every one without. The leader ends in the room, not at its edge.
+  is turned can be further away than you expect. When the crop cuts an element off, only what is left of it counts, and the
+  largest part when the crop is split.
+- **A room, a space or an area** gets its tag in the middle. When the middle isn't in the room, as in an L, it goes where the room has its own point,
+  at the crossing of its two lines, and where the crop hides that, to another place in the room. Outside the room, a tag always has a leader, because
+  Revit warns about every one without. The leader ends in the room, not at its edge.
 - **In a plan that is turned**, Revit only gives the box around a tag along the axes of the model. The tool works out the tag from its family, so
-  the offset can be a little larger there. When it can't, the report says so.
+  the offset can be up to 1/4" larger there, most of all near 45 degrees. When it can't, the report says so.
 - **A tag family that turns with its element** isn't drawn turned in the preview. Check a few of its tags in Revit first.
 - **Tags aren't moved out of each other's way.** The report counts those that lie on others.
 
@@ -61,11 +63,11 @@ This needs Revit 2024 or newer. Older ones don't tell what a view shows of a lin
   weights and hatches can look a little different in Revit.
 - **The project can change while the window is open.** Each view is read again right before it is tagged, so tags go to where things are by then.
   When there are other views on the sheets by then, or a tag type is gone, nothing is made until you have looked at it.
-- **Take back** deletes the tags of the last run, also those that somebody has moved since, and nothing else. A run that you stopped and went on with
+- **Take back** deletes the tags of the last run, also those that somebody has moved or pinned since, and nothing else. A run that you stopped and went on with
   is one run. It is there until you close the window or start the next one.
   **Undo** in Revit takes back one view at a time.
 - **When Revit reports an error for a view**, all of that view is as it was, and the others go on. The report says what Revit said. Warnings don't
-  stop anything, and are in the report, too.
+  stop anything, and are in the report, too. When Revit doesn't even confirm that a view is as it was, the run ends there: look at that view.
 - **Workshared projects:** a view that somebody else is editing is left alone, and so are its dependent views.
 - **Design options:** while you are editing one, the tool makes no tags, because they would become a part of it.
 

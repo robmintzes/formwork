@@ -270,12 +270,12 @@ def _heights_of(doc, view):
     return (height(planes.CutPlane), height(planes.ViewDepthPlane)) if kind_of(view) == "CeilingPlan" else (height(planes.ViewDepthPlane), height(planes.TopClipPlane))
 
 
-def _is_under(row, element, heights, lift):
+def _is_under(row, element, heights, lift, looks_down):
     """Whether an element is not in the heights that a plan shows itself. ``lift`` is how much higher its model is in this one."""
     box, (low, high) = element.get_BoundingBox(None), heights
     if row["creator"] == "area":                # flat, and only in the plans of its own level
         return False
-    slack = -BELOW if row["host"] == "OST_Floors" else NEAR
+    slack = -BELOW if row["host"] == "OST_Floors" and looks_down else NEAR
     return low is not None and box.Max.Z + lift < low + slack or high is not None and box.Min.Z + lift > high - NEAR
 
 
@@ -299,7 +299,7 @@ def _corners(box, place=None):
 
 def _own_points(element):
     """Points (x, y, z) of its model that are close around an element, also when it is turned: the corners of the box that its family has, or
-    the edges of what Revit builds itself."""
+    the edges of what Revit builds itself. [] when some of it can't be told."""
     if isinstance(element, DB.SpatialElement):
         return [point + (0.0,) for outline in _outlines(element) for point in outline]
     found = []
@@ -309,6 +309,10 @@ def _own_points(element):
             found += _corners(box, each.Transform) if box is not None else []
         elif isinstance(each, DB.Solid):
             found += [plain(point) for edge in each.Edges for point in edge.Tessellate()]
+        elif isinstance(each, DB.Mesh):
+            found += [plain(point) for point in each.Vertices]
+        else:
+            return []
     return found
 
 
@@ -348,8 +352,8 @@ def _outlines(area):
     return found
 
 
-def _point_inside(row, element, box, height, frame, link):
-    """None when the middle of a room, space or area is in it, else the point that Revit has for it."""
+def _point_inside(row, element, box, height, frame, link, crop):
+    """None when the middle of a room, space or area is in it, else the point that Revit has for it. When the crop hides that, another one."""
     middle = placement.in_model(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), frame)
     if link is not None:
         middle = plain(link.GetTotalTransform().Inverse.OfPoint(DB.XYZ(*middle)))
@@ -357,19 +361,25 @@ def _point_inside(row, element, box, height, frame, link):
         inside = placement.is_inside(middle[:2], _outlines(element))
     else:
         inside = getattr(element, "IsPointInRoom" if row["creator"] == "room" else "IsPointInSpace")(DB.XYZ(middle[0], middle[1], height))
-    point = getattr(element.Location, "Point", None)
-    if inside or point is None:
+    def there(point):
+        return placement.in_plane(plain(link.GetTotalTransform().OfPoint(point) if link is not None else point), frame)
+    if inside:
         return None
-    return placement.in_plane(plain(link.GetTotalTransform().OfPoint(point) if link is not None else point), frame)
+    point = getattr(element.Location, "Point", None)
+    own = there(point) if point is not None else None
+    if crop is None or own is not None and placement.is_inside(own, crop):
+        return own
+    return placement.spot_in(box, [[there(DB.XYZ(x, y, 0)) for x, y in outline] for outline in _outlines(element)], crop) or own
 
 
 class _View(object):
     """A view while it is read."""
 
-    def __init__(self, doc, view, tags, links_read):
-        self.doc, self.view, self.tags, self.links_read = doc, view, tags, links_read
+    def __init__(self, doc, view, tags):
+        self.doc, self.view, self.tags = doc, view, tags
         self.key, self.kind, self.frame = eid_int(view.Id), kind_of(view), frame_of(view)
         renew(doc, view, tags)
+        self.unread = tags.in_links[self.key] = {}
         self.crop, self.heights = crop_of(view, self.frame), _heights_of(doc, view)
         self.rows = [row for row in rows() if self.kind in row["kinds"]]
         none = view.AreAnnotationCategoriesHidden
@@ -397,7 +407,7 @@ class _View(object):
             key = (HERE if link is None else eid_int(link.Id), eid_int(element.Id))
             if self.crop is not None and not placement.meets(box, self.crop):       # the collector finds them all the same
                 counts["outside"] += 1
-            elif self.heights is not None and _is_under(row, element, self.heights, transform[0][2] if transform else 0.0):
+            elif self.heights is not None and _is_under(row, element, self.heights, transform[0][2] if transform else 0.0, self.kind != "CeilingPlan"):
                 counts["under"] += 1
             elif self.tags.has(self.key, row["tag"], key) or any((tag, key[1]) in its_tags for tag in (row["tag"], categories.ANY_CATEGORY)):
                 counts["tagged"] += 1
@@ -405,7 +415,7 @@ class _View(object):
                 counts["hidden"] += 1
             else:
                 box = placement.seen_part(box, self.crop) if self.crop is not None else box
-                inside = _point_inside(row, element, box, height, self.frame, link) if categories.is_spatial(row) else None
+                inside = _point_inside(row, element, box, height, self.frame, link, self.crop) if categories.is_spatial(row) else None
                 self.items.append({"host": host, "element": key, "box": box, "exact": exact, "inside": inside})
 
     def take_link(self, link):
@@ -425,25 +435,22 @@ class _View(object):
             return
         its_tags = ()
         if own is not None:
-            key = (eid_int(link.GetTypeId()), eid_int(own))
-            if key not in self.links_read:
-                self.links_read[key] = _tags_of_link(model, own)
-            its_tags, unread = self.links_read[key]
-            self.tags.more_unread(self.key, unread)
+            its_tags, unread = _tags_of_link(model, own)            # each time, because somebody can have reloaded the link
+            for category, number in unread.items():
+                self.unread[category] = self.unread.get(category, 0) + number
         which = [each for each in self.rows if each["creator"] in ("element", "room")]      # Revit can't tag a linked space or area
         if which:
             self.take(_of(DB.FilteredElementCollector(self.doc, self.view.Id, link.Id), [each["host"] for each in which]), which, link, its_tags)
 
 
-def read_view(doc, view, tags, with_links=False, links_read=None):
-    """A record of a view, as tally.py has it, and ``tags`` gets to know what has a tag in it now. ``links_read`` keeps the tags of linked models
-    from one view to the next."""
-    made = _View(doc, view, tags, {} if links_read is None else links_read)
+def read_view(doc, view, tags, with_links=False):
+    """A record of a view, as tally.py has it, and ``tags`` gets to know what has a tag in it now."""
+    made = _View(doc, view, tags)
     made.take(_of(DB.FilteredElementCollector(doc, view.Id), [row["host"] for row in made.rows]), made.rows)
     if with_links:
         for link in list(DB.FilteredElementCollector(doc, view.Id).OfClass(DB.RevitLinkInstance)):
             made.take_link(link)
-    return {"view": made.key, "name": view.Name, "kind": made.kind, "scale": view.Scale, "turned": placement.is_turned(made.frame[1]),
+    return {"view": made.key, "unique": view.UniqueId, "name": view.Name, "kind": made.kind, "scale": view.Scale, "turned": placement.is_turned(made.frame[1]),
             "items": made.items, "counts": made.counts, "links": made.links}
 
 

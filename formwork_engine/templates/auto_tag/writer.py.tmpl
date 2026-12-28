@@ -139,14 +139,20 @@ def _notes(tags, view, hosts, loose, crop_is_known, unseen, others_are_known):
     if not others_are_known:
         found.append("In this turned view, nobody can tell whether new tags lie on older ones.")
     if not crop_is_known:
-        found.append("This view has an annotation crop, but Revit couldn't tell where. It can hide some of the new tags.")
+        found.append("The annotation crop of this view can hide some of the new tags. Revit couldn't tell which.")
     return found
+
+
+def _with_owners(doc, tags):
+    """[(tag's unique id, its view's)]. An id can become another one when the project is synchronized, and a unique id can't."""
+    owners = dict([(eid_int(key), doc.GetElement(key).UniqueId) for key in [tag.OwnerViewId for tag in tags]])
+    return [(tag.UniqueId, owners[eid_int(tag.OwnerViewId)]) for tag in tags]
 
 
 def tag_view(doc, view, record, chosen, types, tags, shapes):
     """Tag what ``record`` has of a view, which was made right before with the same ``tags``. ``chosen`` is {host: rule}, ``types`` {host: the id of its tag
     type}, ``tags`` a tally.Tagged, which gets the new ones, and ``shapes`` {host: what its tag type draws}, for a view that is turned. Returns a result as
-    tally.py has it. Raises Unsure when Revit didn't confirm that a view is as it was."""
+    tally.py has it. It is "unsure" when Revit didn't confirm that the view is as it was, with the tags that are there all the same."""
     result = tally.result_of(record)
     owner = reader.held(doc, view)
     if owner:
@@ -156,7 +162,9 @@ def tag_view(doc, view, record, chosen, types, tags, shapes):
     kinds = dict([(host, doc.GetElement(eid(types[host]))) for host in set([item["host"] for item in work])])
     frame, scale, (crop, crop_is_known) = reader.frame_of(view), view.Scale, reader.annotation_crop_of(view, reader.frame_of(view))
     drawn = dict([(host, drawings.Turned(shape, frame)) for host, shape in shapes.items()])
-    kept, unseen, others, loose = [], [], [], set()
+    kept, unseen, others, loose, tried = [], [], [], set(), []
+
+    doubtful = []
 
     def drop(tag, item, reason):
         """It would lie on its element, or nobody would see it."""
@@ -175,6 +183,7 @@ def tag_view(doc, view, record, chosen, types, tags, shapes):
                 tally.refuse(result, item, reason)
             else:
                 made.append((tag, item))
+                tried.append(tag.UniqueId)
         doc.Regenerate()
         there = []
         for tag, item in made:
@@ -189,12 +198,18 @@ def tag_view(doc, view, record, chosen, types, tags, shapes):
                     loose.add(item["host"])
         doc.Regenerate()
         for tag, item, box, head in there:          # Revit can have an idea of its own
-            if _is_at(tag, frame, head):
-                kept.append((tag, item, box))
-                if tag.get_BoundingBox(view) is None:
-                    unseen.append(tag)
-            else:
+            whole = reader.box_of(tag, frame, None, view)[0]                # with its leader
+            is_in = crop is None or whole is None or placement.is_within(whole, crop)
+            if not _is_at(tag, frame, head):
                 drop(tag, item, ELSEWHERE)
+            elif not is_in and not record["turned"]:
+                drop(tag, item, HIDDEN)
+            else:
+                kept.append((tag, item, box))
+                if whole is None:
+                    unseen.append(tag)
+                elif not is_in and tag.HasLeader:                           # in a turned view that box is too large to tell
+                    doubtful.append(tag)
         if not kept:
             raise _Nothing()
         new = [(eid_int(tag.Id), box) for tag, _, box in kept]
@@ -202,9 +217,7 @@ def tag_view(doc, view, record, chosen, types, tags, shapes):
         # Revit's box of an older tag is too large in a turned view, and it would lie on tags beside it.
         pairs = placement.overlaps(new, others if not record["turned"] else [], scale)
         on_others = set([key for pair in pairs for key in pair])
-        # An id can become another one when the project is synchronized, and a unique id can't.
-        owners = dict([(eid_int(key), doc.GetElement(key).UniqueId) for key in [tag.OwnerViewId for tag, _, _ in kept]])
-        result["tags"] = [(tag.UniqueId, owners[eid_int(tag.OwnerViewId)]) for tag, _, _ in kept]
+        result["tags"] = _with_owners(doc, [tag for tag, _, _ in kept])
         result["on_others"] = [mine for mine, (key, _) in zip(result["tags"], new) if key in on_others]
         result["overlaps"] = len(result["on_others"])
     try:
@@ -212,14 +225,17 @@ def tag_view(doc, view, record, chosen, types, tags, shapes):
             in_transaction(doc, u"Auto Tag: {}".format(view.Name), tag_all, result["warnings"])
     except _Nothing:
         return result
-    except Unsure:
-        raise
+    except Unsure as error:
+        there = [tag for tag in [doc.GetElement(unique) for unique in tried] if tag is not None]
+        tally.fail(result, _reason(error))
+        result.update(status="unsure", made=len(there), tags=_with_owners(doc, there))
+        return result
     except Exception as error:
         log(u"Auto Tag: {} is as it was: {}", record["name"], error)
         tally.fail(result, _reason(error))
         return result
     with_some = set([item["host"] for _, item, _ in kept])
-    result["notes"] += _notes(tags, record["view"], [row["host"] for row in categories.ROWS if row["host"] in with_some], loose & with_some, crop_is_known, len(unseen),
+    result["notes"] += _notes(tags, record["view"], [row["host"] for row in categories.ROWS if row["host"] in with_some], loose & with_some, crop_is_known and not doubtful, len(unseen),
                               not (record["turned"] and others))
     result["warnings"] = tally.said_once(result["warnings"])
     for _, item, _ in kept:
@@ -245,12 +261,25 @@ def take_back(doc, made):
     tags, warnings = tags_of(doc, made), []
     wanted = [tag.Id for tag in tags]
     # What Revit keeps for itself, as a part of a tag, has no category.
-    others = [key for tag in tags for key in tag.GetDependentElements(None) if key not in wanted and getattr(doc.GetElement(key), "Category", None) is not None]
+    parts = [key for tag in tags for key in tag.GetDependentElements(None) if getattr(doc.GetElement(key), "Category", None) is None]
+    strange = []
 
     def delete():
-        gone = doc.Delete(List[DB.ElementId](wanted))
-        if [key for key in others if key in gone]:
-            raise Refused("Revit would delete something else along with these tags, so all of them are still there. Select them with Show the tags, and look at them in Revit.")
-    if wanted:
-        in_transaction(doc, "Auto Tag: take back", delete, warnings)
+        strange.extend([key for key in doc.Delete(List[DB.ElementId](wanted)) if key not in wanted and key not in parts])
+        if strange:
+            raise Refused("Revit would delete something else.")
+    try:
+        if wanted:
+            in_transaction(doc, "Auto Tag: take back", delete, warnings)
+    except Refused:
+        if strange:
+            raise Refused(u"Revit would delete something else along with these tags, so all of them are still there: {}.".format(
+                u", ".join([_words_of(doc, key) for key in strange[:3]]) + (u" and {} more".format(len(strange) - 3) if len(strange) > 3 else "")))
+        raise
     return len(wanted), warnings
+
+
+def _words_of(doc, key):
+    element = doc.GetElement(key)
+    category = getattr(element, "Category", None)
+    return u"{} (id {})".format(category.Name if category is not None else "an element", eid_int(key))

@@ -159,8 +159,8 @@ class _Bindings(object):
 
 class Thing(Element):
     """``box`` is (left, bottom, right, top) in its own coordinates, or None for something without a shape, and ``way`` how it stands in its
-    model. ``extra`` is a point of it that its geometry doesn't tell about, and ``base`` how high it starts."""
-    base = 0.0
+    model. ``extra`` is a point of it that its geometry doesn't tell about, ``more`` what else is in its geometry, and ``base`` how high it starts."""
+    base, more = 0.0, ()
 
     def __init__(self, doc, category, name, box, height=3.0, way=None):
         Element.__init__(self, doc, name, category)
@@ -179,8 +179,13 @@ class Thing(Element):
         """Revit builds walls itself, and what is of a family has the shape of the family, turned and moved."""
         corners = self.corners()
         if self.Category.BuiltInCategory in ("OST_Walls", "OST_Floors", "OST_Ceilings"):
-            return [Solid([Line(corners[index - 1], corner) for index, corner in enumerate(corners)])]
-        return [GeometryInstance(self.box, self.height, self.way)]
+            return [Solid([Line(corners[index - 1], corner) for index, corner in enumerate(corners)])] + list(self.more)
+        return [GeometryInstance(self.box, self.height, self.way)] + list(self.more)
+
+
+class Mesh(object):
+    def __init__(self, vertices):
+        self.Vertices = vertices
 
 
 class Solid(object):
@@ -664,7 +669,7 @@ def modules(doc, alerts=None, links=True, columns=True):
     found = revit_marks.modules(doc, alerts)
     db = found["Autodesk.Revit.DB"]
     for kind in (ViewPlan, ViewSheet, RevitLinkInstance, IndependentTag, SpatialElementTag, LinkElementId, Reference, CurveElement, TextElement, FilledRegion, Sketch,
-                 AnnotationSymbol, InstanceBinding, Line, Solid, GeometryInstance):
+                 AnnotationSymbol, InstanceBinding, Line, Solid, Mesh, GeometryInstance):
         setattr(db, kind.__name__, kind)
     db.SpatialElement, db.Level = Room, revit_curves.Level
     db.PlanViewRange, db.PlanViewPlane = plain(Current=Id(-1010), LevelAbove=Id(-1011), LevelBelow=Id(-1012), Unlimited=Id(-1013)), revit_numbers.Names()

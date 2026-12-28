@@ -14,7 +14,6 @@ from pyrevit import DB, forms, revit
 from {{ package }} import remembered
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.bridge import expose
-from {{ package }}.changes import Unsure
 from {{ package }}.compat import eid, eid_int
 from {{ package }}.log import log
 import {{ ns }}_tags_control as control
@@ -67,7 +66,8 @@ class Outside(object):
                 "sheet": {"id": eid_int(sheet.Id), "name": u"{} {}".format(sheet.SheetNumber, sheet.Name)} if sheet is not None else None}
 
     def views(self, scope):
-        """([{"id", "name", "sheet": the number of its sheet, or ""}] of the views to look at, [the names of others, which can't be tagged])"""
+        """([{"id", "unique": its unique id, "name", "sheet": the number of its sheet, or ""}] of the views to look at, [the names of others, which can't
+        be tagged])"""
         self.check()
         what = scope["what"]
         if what == control.VIEW:
@@ -83,7 +83,7 @@ class Outside(object):
             if view is not None and not (eid_int(view.Id) in seen or seen.add(eid_int(view.Id))):
                 there.append(view)
         sheet_of = reader.sheets_of(self.doc)
-        return ([{"id": eid_int(view.Id), "name": view.Name, "sheet": sheet_of.get(eid_int(view.Id), "")} for view in there if reader.kind_of(view) is not None],
+        return ([{"id": eid_int(view.Id), "unique": view.UniqueId, "name": view.Name, "sheet": sheet_of.get(eid_int(view.Id), "")} for view in there if reader.kind_of(view) is not None],
                 [view.Name for view in there if reader.kind_of(view) is None])
 
     def types(self):
@@ -91,22 +91,19 @@ class Outside(object):
         return reader.tag_types(self.doc)
 
     def renew(self, tags, views):
-        for view in [self.doc.GetElement(eid(key)) for key in views]:
+        for view in [self.doc.GetElement(unique) for unique in views]:
             if view is not None:
                 reader.renew(self.doc, view, tags)
 
-    def read(self, key, tags, with_links, links_read):
+    def read(self, unique, tags, with_links):
         """A record of a view, or None when the view is gone."""
         self.check()
-        view = self.doc.GetElement(eid(key))
-        return reader.read_view(self.doc, view, tags, with_links, links_read) if view is not None else None
+        view = self.doc.GetElement(unique)
+        return reader.read_view(self.doc, view, tags, with_links) if view is not None else None
 
     def tag(self, record, chosen, types, tags, shapes):
         self.may_tag()
-        try:
-            return writer.tag_view(self.doc, self.doc.GetElement(eid(record["view"])), record, chosen, types, tags, shapes)
-        except Unsure as reason:
-            raise control.Doubt(u"{}".format(reason))
+        return writer.tag_view(self.doc, self.doc.GetElement(record["unique"]), record, chosen, types, tags, shapes)
 
     def take_back(self, made):
         self.check()
@@ -119,10 +116,10 @@ class Outside(object):
         self.check()
         return family.read(self.doc, self.doc.GetElement(eid(kind)).Family)
 
-    def show(self, key, tags=(), elements=()):
+    def show(self, unique, tags=(), elements=()):
         """Open a view, and select these in it: tags of a run, or elements by their ids."""
         self.check()
-        view = self.doc.GetElement(eid(key))
+        view = self.doc.GetElement(unique)
         if view is None:
             raise ValueError("This view is no longer there.")
         self.uidoc.ActiveView = view
@@ -300,7 +297,7 @@ class AutoTagWindow(WebToolWindow):
         """Open a view in Revit, and select something of the last run in it: its "tags", those that lie on others ("overlaps"), or the elements that
         got none ("without"). Returns the state, with "selected": how many are there."""
         self.control.idle()
-        selected = self.outside.show(view, *self.control.of_view(view, what))
+        selected = self.outside.show(*self.control.of_view(view, what))
         return dict(self.control.look_again(), selected=selected)
 
     @expose

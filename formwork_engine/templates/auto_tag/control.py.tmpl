@@ -32,10 +32,6 @@ class Stop(Refusal):
     """Why nothing more can be done: the project is gone, for example."""
 
 
-class Doubt(Stop):
-    """Revit didn't confirm that a view is as it was."""
-
-
 def sentence(error):
     lines = u"{}".format(error).strip().splitlines()
     words = lines[0] if lines else type(error).__name__
@@ -118,7 +114,7 @@ class Control(object):
         if self.stopping:
             return
         self.types, self.tags, self.families = self.outside.types(), tally.Tagged(), {}
-        records, broken, links_read = [], [], {}
+        records, broken = [], []
         self.is_old = False
         for index, view in enumerate(views):
             name = view["name"]
@@ -127,7 +123,7 @@ class Control(object):
             if self.stopping:
                 return
             try:
-                record = self.outside.read(view["id"], self.tags, scope["linked"], links_read)
+                record = self.outside.read(view["unique"], self.tags, scope["linked"])
             except Stop:
                 raise
             except Exception as error:          # one view is no reason to find nothing
@@ -145,15 +141,18 @@ class Control(object):
         self.counts = tally.by_category(self.found["records"], self.tags) if self.found else {}
 
     def _still_so(self):
-        """Whether a press does what the page shows. A tag type that is gone is a reason to raise, and what was found is of no use when there are
-        other views by now."""
+        """Whether a press does what the page shows. Raises when other categories would get tags, because a tag type is gone or there again. What was
+        found is of no use when there are other views by now."""
         self.outside.may_tag()
         on = [host for host in self.counts if self._is_on(host)]
         self.types = self.outside.types()
         lost = [categories.BY_HOST[host]["label"] for host in on if not self._is_on(host)]
+        back = [categories.BY_HOST[host]["label"] for host in self.counts if self._is_on(host) and host not in on]
         if lost:
             raise Refusal(u"The tag type of {} is not in the project anymore. Choose another one.".format(", ".join(lost)))
-        if self._primary()[1] and sorted([view["id"] for view in self.outside.views(self.found["scope"])[0]]) != sorted([view["id"] for view in self.found["views"]]):
+        if back:
+            raise Refusal(u"The tag type of {} is in the project again, so it would get tags, too. Look at the list, then press again.".format(", ".join(back)))
+        if self._primary()[1] and sorted([view["unique"] for view in self.outside.views(self.found["scope"])[0]]) != sorted([view["unique"] for view in self.found["views"]]):
             self.found["spent"] = True
 
     def _shapes(self, chosen):
@@ -173,12 +172,12 @@ class Control(object):
             raise Refusal(why)
         self.keep()
         (chosen, types), shapes = self._chosen(), {}
-        records, results, links_read = self.found["records"], [], {}
+        records, results = self.found["records"], []
         # A run that goes on with one that was stopped is a part of it, also for Take back.
         earlier, was_old = self.results if self._goes_on() else [], self.is_old
         if not earlier:
             self.made = {}
-        self.result, self.is_old, self.found["after_run"] = None, False, False
+        self.result, self.is_old, self.found["after_run"] = None, False, bool(earlier)
         yield {"what": "tag", "done": 0, "total": len(records), "name": ""}
         try:
             if self.stopping:
@@ -190,25 +189,23 @@ class Control(object):
                     yield {"what": "tag", "done": index, "total": len(records), "name": record["name"]}
                 if self.stopping:
                     break
-                try:
-                    results.append(self._tag_view(index, chosen, types, shapes, links_read))
-                except Doubt as reason:
-                    results.append(dict(tally.result_of(record), status="unsure", why=sentence(reason)))
-                    raise
+                results.append(self._tag_view(index, chosen, types, shapes))
+                if results[-1]["status"] == "unsure":
+                    raise Stop(results[-1]["why"])
         finally:                    # what is done is done, and said, also when the rest can't be
             self.is_old = self.is_old or was_old and len(results) < len(records)
             self._count()
-            self.results = tally.joined(earlier, results)
+            self.results = tally.joined(earlier, results, self.tags)
             self.result = tally.report(self.results, len(self.results) < len(records), len(records))
 
     def _goes_on(self):
         return bool(self.result) and self.result["status"] in ("stopped", "unsure")
 
-    def _tag_view(self, index, chosen, types, shapes, links_read):
+    def _tag_view(self, index, chosen, types, shapes):
         """Read a view again and tag it, because it can have changed since it was found: then its tags would go to where things were."""
         before, record = self.found["records"][index], None
         try:
-            record = self.outside.read(before["view"], self.tags, self.found["scope"]["linked"], links_read)
+            record = self.outside.read(before["unique"], self.tags, self.found["scope"]["linked"])
             if record is None:
                 self.found["records"][index] = dict(before, items=[], counts={}, links=[])
                 return dict(tally.result_of(before), status="left", why="It is no longer there.")
@@ -221,7 +218,7 @@ class Control(object):
             return dict(tally.result_of(before), status="failed", why=sentence(error))
         self.made[record["view"]] = self.made.get(record["view"], []) + result["tags"]
         log(u"Auto Tag: {}: {}, {} made, {} on others {} {}", record["name"], result["status"], result["made"], result["overlaps"], result["why"],
-            u" ".join([u"{} {}: {}".format(each["number"], each["label"], each["reason"]) for each in result["refused"]] + result["warnings"] + result["notes"]))
+            u" ".join([u"{} {}: {}".format(each["number"], each["label"], each["reason"]) for each in tally.grouped(result["refused"])] + result["warnings"] + result["notes"]))
         return result
 
     # -- the rules
@@ -338,16 +335,16 @@ class Control(object):
         if self.found:
             if self.found["after_run"]:             # they had their tags then, so nothing is known of them
                 self.found["spent"] = True
-            self.outside.renew(self.tags, [record["view"] for record in self.found["records"]])
+            self.outside.renew(self.tags, [record["unique"] for record in self.found["records"]])
         self._count()
         return self.state()
 
     def of_view(self, view, what):
-        """([tags], [ids of elements]) of the last run in a view, as Outside.show takes them."""
+        """(its unique id, [tags], [ids of elements]) of the last run in a view, as Outside.show takes them."""
         found = [each for each in self.results if each["view"] == view]
-        if not found or not what:
-            return [], []
-        return found[0][{"tags": "tags", "overlaps": "on_others"}[what]] if what != "without" else [], found[0]["without"] if what == "without" else []
+        if not found:
+            raise Refusal("There is no such view.")
+        return (found[0]["unique"], {"tags": found[0]["tags"], "overlaps": found[0]["on_others"]}.get(what, []), tally.to_select(found[0]["refused"]) if what == "without" else [])
 
     def close(self):
         self.stopping = True
@@ -449,10 +446,9 @@ class Control(object):
         found, (label, enabled, why) = None, self._primary()
         if self.found:
             records = self.found["records"]
-            unread = sum([sum(each.values()) for each in self.tags.unread.values()])
             sheet_of = dict([(view["id"], view["sheet"]) for view in self.found["views"]])
             found = {"views": [{"name": record["name"], "sheet": sheet_of[record["view"]]} for record in records], "others": self.found["others"], "broken": self.found["broken"],
-                     "links": tally.by_link(records, self.tags), "unread": unread, "current": self._is_current(), "old": self.is_old}
+                     "links": tally.by_link(records, self.tags), "unread": self.tags.all_unread(), "current": self._is_current(), "old": self.is_old}
         return {"revision": self.revision, "title": self.project["title"], "metric": self.project["metric"], "busy": self.busy, "error": self.error, "notices": notices,
                 "scope": self.scope, "active": self.project["active"], "sheet": self.project["sheet"], "links_why": "" if self.project["links"] else NO_LINKS, "found": found,
                 "categories": [self._category(row["host"]) for row in categories.ROWS if row["host"] in self.counts], "primary": {"label": label, "enabled": enabled, "why": why},

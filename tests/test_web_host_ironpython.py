@@ -499,12 +499,12 @@ class Outside(object):
     def project(self):
         view = doc.ActiveView
         return {"title": doc.Title, "metric": reader.is_metric(doc), "links": reader.can_read_links(), "active": {"id": eid_int(view.Id), "name": view.Name, "why": ""}, "sheet": None}
-    def views(self, scope): return [{"id": eid_int(view.Id), "name": view.Name, "sheet": reader.sheets_of(doc)[eid_int(view.Id)]} for view in reader.views_on(doc, reader.all_sheets(doc))], []
+    def views(self, scope): return [{"id": eid_int(view.Id), "unique": view.UniqueId, "name": view.Name, "sheet": reader.sheets_of(doc)[eid_int(view.Id)]} for view in reader.views_on(doc, reader.all_sheets(doc))], []
     def may_tag(self): pass
     def types(self): return reader.tag_types(doc)
-    def renew(self, tags, views): [reader.renew(doc, doc.GetElement(eid(key)), tags) for key in views]
-    def read(self, key, tags, with_links, links_read): return reader.read_view(doc, doc.GetElement(eid(key)), tags, with_links, links_read)
-    def tag(self, record, chosen, types, tags, shapes): return writer.tag_view(doc, doc.GetElement(eid(record["view"])), record, chosen, types, tags, shapes)
+    def renew(self, tags, views): [reader.renew(doc, doc.GetElement(key), tags) for key in views]
+    def read(self, key, tags, with_links): return reader.read_view(doc, doc.GetElement(key), tags, with_links)
+    def tag(self, record, chosen, types, tags, shapes): return writer.tag_view(doc, doc.GetElement(record["unique"]), record, chosen, types, tags, shapes)
     def take_back(self, made): return writer.take_back(doc, made)[0]
     def family(self, kind): return family.read(doc, doc.GetElement(eid(kind)).Family)
     def remembered(self): return remembered.read("auto-tag")
@@ -1723,7 +1723,8 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual(found["preview"], ["ready", "Tür", 5, [-0.3, -0.125, 0.3, 0.125], "1/4\" = 1'-0\"", True], details)
         self.assertEqual((found["result"], found["left"]), (["success", "6 tags in 2 views.", ""], [0, 0, 0]), details)
         self.assertEqual((found["stopped"], found["preset"]), ("5 tags in 1 view. Stopped after 1 of 2 views.", ["Preset Möbel groß is in use: Rooms, Furniture and Walls are checked, linked models included."]), details)
-        self.assertEqual((found["gap"], found["notes"]), ([0.1875, 0.1875, True, 0.125], [[], []]), details)
+        # The plan is turned, and the text could have a second line by the size of the tag's box.
+        self.assertEqual((found["gap"], found["notes"]), ([0.1875, 0.2875, True, 0.125], [[], []]), details)
         self.assertEqual(found["took"], [["6 tags are taken back."], 0], details)
         self.assertEqual((found["pick"]["by"], found["pick"]["views"][0]["by"]["Plangröße"]), (["View type", "Plangröße"], "groß"), details)
         self.assertEqual((found["again"][0], dict(found["again"][1])["type"], dict(found["again"][1])["position"]), (["Möbel groß"], ["Möbelschild", "Groß"], "NE"), details)

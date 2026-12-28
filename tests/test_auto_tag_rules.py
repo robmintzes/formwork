@@ -54,9 +54,32 @@ class PlacementTests(RuleCase):
 
     def test_all_of_a_box_inside(self):
         turned = [(0, 0), (8, 6), (5, 10), (-3, 4)]
-        for box, there in (((1, 3, 2, 4), True), ((1, 3, 6, 4), False), ((0, 0, 1, 1), False), ((-5, -5, 20, 20), False)):
+        for box, there in (((1, 3, 2, 4), True), ((1, 3, 6, 4), False), ((0, 0, 1, 1), False), ((-5, -5, 20, 20), False), ((1.5, 1.505, 2, 3), False), ((1.5, 1.52, 2, 3), True)):
             with self.subTest(box=box):
                 self.assertEqual(self.placement.is_within(box, turned), there)
+
+    def test_what_a_crop_leaves(self):
+        seen = self.placement.seen_part
+        wall, notch = (0, 5, 100, 6), [(0, 0), (40, 0), (40, 3), (10, 3), (10, 9), (0, 9)]
+        self.assertEqual(seen(wall, [[(-5, 0), (30, 0), (30, 9), (-5, 9)]]), (0, 5, 30, 6))
+        self.assertEqual(seen(wall, [notch]), (0, 5, 10, 6), "and not as far as the crop goes elsewhere")
+        legs = [(0, 0), (99, 0), (99, 9), (70, 9), (70, 3), (20, 3), (20, 9), (0, 9)]
+        self.assertEqual(seen(wall, [legs]), (70, 5, 99, 6), "the longer of the two pieces in the legs of a U, and not what is between them")
+        turned = [(y, x) for x, y in legs]
+        self.assertEqual(seen((5, 0, 6, 100), [turned]), (5, 70, 6, 99))
+        self.assertEqual(seen((5, 9, 8, 12), [[(0, 0), (20, 0), (20, 9), (0, 9)]]), (5, 9, 8, 9), "one that only touches it")
+        self.assertEqual(seen(wall, [[(0, 0), (20, 0), (20, 9), (0, 9)], [(60, 0), (90, 0), (90, 9), (60, 9)]]), (60, 5, 90, 6), "the largest part of a split crop")
+        self.assertEqual(seen((2, 2, 3, 3), [legs]), (2, 2, 3, 3))
+        self.assertEqual(seen((200, 2, 201, 3), [legs]), (200, 2, 201, 3), "nothing to cut")
+
+    def test_a_spot_that_is_seen(self):
+        room = [[(0, 0), (40, 0), (40, 12), (12, 12), (12, 34), (0, 34)]]
+        crop = [[(15, -5), (40, -5), (40, 50), (15, 50)]]
+        u, v = self.placement.spot_in((15, 0, 40, 34), room, crop)
+        self.assertTrue(20 < u < 35 and 4 < v < 8, "well inside of what is seen of an L")
+        self.assertIsNone(self.placement.spot_in((15, 13, 40, 34), room, crop))
+        square, frame = [[(0, 0), (20, 0), (20, 20), (0, 20)]], [[(0, 0), (20, 0), (20, 20), (14, 20), (14, 4), (4, 4), (4, 20), (0, 20)]]
+        self.assertTrue(self.placement.is_inside(self.placement.spot_in((0, 0, 20, 20), square, frame), frame))
 
     def test_overlaps_are_all_found_once(self):
         chance = random.Random(3)
@@ -121,6 +144,27 @@ class DrawingTests(RuleCase):
         self.assertEqual(self.drawing.drawing()["box"], None)
         self.assertEqual(inner["lines"], [[(0, 0), (1, 0)]], "the first one is as it was")
 
+    def test_what_texts_of_several_lines_cover_in_a_turned_view(self):
+        """Near 45 degrees nobody can tell a longer text from a higher one, so it is taken for both."""
+        chance, extents = random.Random(9), self.placement.extents
+        far = {}
+        for _ in range(1500):
+            degrees, width, points = chance.uniform(0, 360), chance.choice((0.6, 2.0)), []
+            c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+            for at in (0.1, 0.3):
+                number = chance.choice((1, 1, 2, 3))
+                half = chance.uniform(0.02, width / 2) if number == 1 else chance.uniform(width / 4, width / 2)
+                points += [(x, at + y) for x in (-half, half) for y in (-0.075 * number, 0.075 * number)]
+            sample = self.drawing.drawing([], [], [self.text("101", at=[0, at], width=width) for at in (0.1, 0.3)])
+            measured, real = extents([(u * c - v * s, u * s + v * c) for u, v in points]), extents(points)
+            found = self.drawing.Turned(sample, ((0, 0, 0), (c, s, 0), (-s, c, 0))).box(measured)
+            over = [real[0] - found[0], real[1] - found[1], found[2] - real[2], found[3] - real[3]]
+            self.assertGreater(min(over), -1e-6)
+            off = abs(degrees % 90 - 45) > 35
+            far[off] = max(far.get(off, 0), max(over))
+        self.assertLess(far[False], 0.28)
+        self.assertLess(far[True], 0.18)
+
     def test_what_a_tag_covers_in_a_turned_view(self):
         """Revit's box is along the axes of the model. The texts of the project are longer or shorter than the samples."""
         chance, sin, cos, extents = random.Random(5), math.sin, math.cos, self.placement.extents
@@ -146,7 +190,7 @@ class DrawingTests(RuleCase):
                 over = [box_of_it[0] - found[0], box_of_it[1] - found[1], found[2] - box_of_it[2], found[3] - box_of_it[3]]
                 self.assertGreater(min(over), -1e-9, (name, "a tag that is taken for smaller than it is would lie on its element"))
                 most = max(most, max(over))
-            self.assertLess(most, 0.16 if lines else 0.07, name)
+            self.assertLess(most, 0.31, name)
         # A family that draws something else than what Revit shows, and one that draws a bit less.
         there = self.drawing.Turned(self.drawing.drawing([box]), frame)
         self.assertIsNone(there.box([-1, -1, 1, 1]))
@@ -158,7 +202,7 @@ class DrawingTests(RuleCase):
         half = [[(-0.15, -0.1), (0.15, -0.1), (0.15, 0.1), (-0.15, 0.1)]]
         frame = (0, 0, 0), (cos(0.5), sin(0.5), 0), (-sin(0.5), cos(0.5), 0)
         around = extents([(u * cos(0.5) - v * sin(0.5), u * sin(0.5) + v * cos(0.5)) for u, v in half[0]])
-        for width, right in ((0.2, 0.15), (2.0, 0.177)):
+        for width, right in ((0.2, 0.15), (0.6, 0.177)):
             self.assertEqual(round(self.drawing.Turned(self.drawing.drawing(half, [], [self.text("1", width=width)]), frame).box(around)[2], 3), right)
         self.assertIsNone(self.drawing.Turned(self.drawing.drawing([], [], [self.text("1", at=[0, 2])]), frame).box(around))
 
@@ -180,28 +224,33 @@ class DrawingTests(RuleCase):
 class CountTests(RuleCase):
     def test_two_parts_of_a_run(self):
         def view(number, **more):
-            return {**self.tally.result_of({"view": number, "name": str(number)}), **more}
-        earlier = [view(1, made=2, tags=["a", "b"], notes=["N"], warnings=["W"], overlaps=1, on_others=["a"], refused=[{"number": 1}], without=[5]), view(2, status="unsure", why="?")]
-        later = [view(1, notes=["N", "M"]), view(2, made=1, tags=["c"]), view(3)]
-        one, two, three = self.tally.joined(earlier, later)
-        self.assertEqual((one["made"], one["tags"], one["notes"], one["warnings"], one["overlaps"], one["on_others"], one["refused"], one["without"]), (2, ["a", "b"], ["N", "M"], ["W"], 1, ["a"], [], []))
-        self.assertEqual((two["status"], two["why"], two["tags"], three["view"]), ("done", "", ["c"], 3))
-        self.assertEqual([each["view"] for each in self.tally.joined(earlier, later[:1])], [1, 2])
+            return {**self.tally.result_of({"view": number, "unique": str(number), "name": str(number)}), **more}
+        still, again, by_now, other = [("OST_Doors", (0, number), "No.") for number in (5, 6, 7, 8)]
+        earlier = [view(1, made=2, tags=["a", "b"], notes=["N"], warnings=["W"], overlaps=1, on_others=["a"], refused=[still, again, by_now]), view(2, status="unsure", why="Nobody knows.", made=3, tags=["x", "y", "z"])]
+        later = [view(1, notes=["N", "M"], refused=[again[:2] + ("Never.",), other]), view(2, made=1, tags=["c"]), view(3)]
+        tags = self.tally.Tagged()
+        tags.renew(1, 1, [("OST_DoorTags", (0, 7))], {})
+        one, two, three = self.tally.joined(earlier, later, tags)
+        self.assertEqual((one["made"], one["tags"], one["notes"], one["warnings"], one["overlaps"], one["on_others"]), (2, ["a", "b"], ["N", "M"], ["W"], 1, ["a"]))
+        self.assertEqual(one["refused"], [still, again[:2] + ("Never.",), other], "one that has a tag by now is no problem anymore")
+        self.assertEqual((two["status"], two["why"], two["notes"], two["made"], two["tags"], three["view"]), ("done", "", ["Before that: Nobody knows."], 4, ["x", "y", "z", "c"], 3))
+        self.assertEqual([each["view"] for each in self.tally.joined(earlier, later[:1], tags)], [1, 2])
     def test_a_tag_counts_in_every_view_that_shares_it(self):
         tags = self.tally.Tagged()
         tags.renew(1, 1, [(self.categories.ANY_CATEGORY, (0, 8))], {})
         tags.renew(2, 1, [(self.categories.ANY_CATEGORY, (0, 8))], {"OST_DoorTags": 2, self.categories.ANY_CATEGORY: 1})
-        tags.more_unread(2, {"OST_DoorTags": 1})
+        tags.in_links[2] = {"OST_DoorTags": 1}
         tags.renew(4, 4, [], {})
         tags.add(2, "OST_DoorTags", (0, 7))
         self.assertEqual([tags.has(view, "OST_DoorTags", (0, 7)) for view in (1, 2, 4, 9)], [True, True, False, False])
         self.assertEqual([tags.has(2, "OST_RoomTags", key) for key in ((0, 7), (0, 8), (5, 8))], [False, True, False])
-        self.assertEqual([tags.unread_in(view, "OST_DoorTags") for view in (1, 2, 4, 9)] + [tags.unread_in(1, "OST_RoomTags")], [4, 4, 0, 0, 1])
+        self.assertEqual([tags.unread_in(view, "OST_DoorTags") for view in (1, 2, 4, 9)] + [tags.unread_in(1, "OST_RoomTags")], [3, 4, 0, 0, 1], "a link is of the view that shows it")
+        self.assertEqual(tags.all_unread(), 4)
 
     def test_a_report(self):
         def view(name, status="done", made=0, **more):
-            return {**self.tally.result_of({"view": 1, "name": name}), "status": status, "made": made, **more}
-        refused = {"refused": [{"label": "Doors", "reason": "No.", "number": 2}], "without": [7, 8]}
+            return {**self.tally.result_of({"view": 1, "unique": "1", "name": name}), "status": status, "made": made, **more}
+        refused = {"refused": [("OST_Doors", (0, 7), "No."), ("OST_Doors", (5, 7), "No.")]}
         for views, stopped, status, summary in (
                 ([view("A", made=3), view("B")], False, "success", "3 tags in 1 view."), ([view("A", made=1), view("B", made=1)], False, "success", "2 tags in 2 views."),
                 ([view("A", made=3), view("B", "failed")], False, "partial", "3 tags in 1 view. 1 view failed."), ([view("A", made=3, **refused)], False, "partial", "3 tags in 1 view. 2 elements got none."),
@@ -214,14 +263,13 @@ class CountTests(RuleCase):
                 report = self.tally.report(views, stopped, 5)
                 self.assertEqual((report["status"], report["summary"], len(report["views"])), (status, summary, len(views)))
                 self.assertFalse(any("tags" in each or "on_others" in each for each in report["views"]), "the page has no use for their ids")
-                self.assertEqual([each["without"] for each in report["views"]], [len(each["without"]) for each in views])
+                self.assertEqual([(each["without"], each["refused"]) for each in report["views"] if each["refused"]],
+                                 [(1, [{"label": "Doors", "reason": "No.", "number": 2}]) for each in views if each["refused"]], "Revit can't select the one in a link")
 
     def test_the_same_reason_is_said_once(self):
-        result = self.tally.result_of({"view": 1, "name": "A"})
-        for host, link, reason in (("OST_Doors", 0, "No."), ("OST_Doors", 5, "No."), ("OST_Doors", 0, "Never."), ("OST_Rooms", 0, "No.")):
-            self.tally.refuse(result, {"host": host, "element": (link, 7)}, reason)
-        self.assertEqual(result["without"], [7, 7, 7], "not the one in a linked model")
-        self.assertEqual([(each["label"], each["reason"], each["number"]) for each in result["refused"]], [("Doors", "No.", 2), ("Doors", "Never.", 1), ("Rooms", "No.", 1)])
+        refused = [(host, (link, 7), reason) for host, link, reason in (("OST_Doors", 0, "No."), ("OST_Doors", 5, "No."), ("OST_Doors", 0, "Never."), ("OST_Rooms", 0, "No."))]
+        self.assertEqual(self.tally.to_select(refused), [7, 7, 7], "not the one in a linked model")
+        self.assertEqual([(each["label"], each["reason"], each["number"]) for each in self.tally.grouped(refused)], [("Doors", "No.", 2), ("Doors", "Never.", 1), ("Rooms", "No.", 1)])
 
 
 if __name__ == "__main__":

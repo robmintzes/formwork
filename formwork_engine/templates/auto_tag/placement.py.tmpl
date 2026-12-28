@@ -12,6 +12,7 @@ __author__ = {{ author_literal }}
 POSITIONS = {"NW": (-1, 1), "N": (0, 1), "NE": (1, 1), "W": (-1, 0), "C": (0, 0), "E": (1, 0), "SW": (-1, -1), "S": (0, -1), "SE": (1, -1)}
 MOST_OFFSET = 2.0 / 12
 TOUCHING = 1.0 / 64 / 12            # on paper: tags that share less than this don't lie on each other
+HAIR = 0.01                         # feet in the model
 MM = 304.8
 DECIMAL = re.compile(r"^(\d+\.?\d*|\.\d+)$")
 FRACTION = re.compile(r"^(?:(\d+) )?(\d+)/(\d+)$")
@@ -128,10 +129,67 @@ def meets(box, outlines):
     return False
 
 
+def _cut(outline, box):
+    """What an outline encloses in a box, side by side of the box."""
+    for axis, side, way in ((0, box[0], 1), (0, box[2], -1), (1, box[1], 1), (1, box[3], -1)):
+        kept = []
+        for index, point in enumerate(outline):
+            before = outline[index - 1]
+            if (way * (point[axis] - side) >= 0) != (way * (before[axis] - side) >= 0):
+                part = (side - before[axis]) / (point[axis] - before[axis])
+                kept.append([before[each] + part * (point[each] - before[each]) for each in (0, 1)])
+            if way * (point[axis] - side) >= 0:
+                kept.append(point)
+        outline = kept
+    return outline
+
+
+def _in_one(part, outline):
+    """The longest stretch of a box that runs inside an outline: a wall can cross both legs of a U."""
+    along = 0 if part[2] - part[0] >= part[3] - part[1] else 1
+    level, ends = (part[1 - along] + part[3 - along]) / 2, [part[along], part[along + 2]]
+    for index, one in enumerate(outline):
+        other = outline[index - 1]
+        if (one[1 - along] > level) != (other[1 - along] > level):
+            ends.append(one[along] + (level - one[1 - along]) / (other[1 - along] - one[1 - along]) * (other[along] - one[along]))
+    ends = sorted([end for end in ends if part[along] <= end <= part[along + 2]])
+
+    def between(start, end):
+        middle = (start + end) / 2
+        return is_inside((middle, level) if along == 0 else (level, middle), [outline])
+    inside = [(end - start, start, end) for start, end in zip(ends, ends[1:]) if between(start, end)]
+    if not inside:
+        return part
+    _, start, end = max(inside)
+    return (start, part[1], end, part[3]) if along == 0 else (part[0], start, part[2], end)
+
+
 def seen_part(box, outlines):
-    """The part of an element's box that a crop leaves. A tag in the middle of a wall can be far outside of the view otherwise."""
-    around = extents([point for outline in outlines if meets(box, [outline]) for point in outline])
-    return max(box[0], around[0]), max(box[1], around[1]), min(box[2], around[2]), min(box[3], around[3])
+    """The part of an element's box that a crop leaves, or the largest one of a crop in parts. A tag in the middle of a wall can be far outside
+    of the view otherwise."""
+    parts = [_in_one(extents(piece), outline) for piece, outline in [(_cut(outline, box), outline) for outline in outlines] if piece]
+    return max(parts, key=lambda part: (part[2] - part[0] + 1) * (part[3] - part[1] + 1)) if parts else box
+
+
+def spot_in(box, room, crop):
+    """A point of a box that is in a room and in the crop, as far from the lines of both as it goes, or None. For a room whose middle and whose own
+    point aren't seen."""
+    lines = [(one, outline[index - 1]) for outline in room + crop for index, one in enumerate(outline)]
+    best = None
+    for column in range(1, 16):
+        for row in range(1, 16):
+            point = box[0] + (box[2] - box[0]) * column / 16, box[1] + (box[3] - box[1]) * row / 16
+            if is_inside(point, room) and is_inside(point, crop):
+                free = min([_away(point, one, other) for one, other in lines])
+                best = max(best, (free, point)) if best else (free, point)
+    return best[1] if best else None
+
+
+def _away(point, one, other):
+    """How far a point is from the line between two others."""
+    x, y = other[0] - one[0], other[1] - one[1]
+    part = max(0.0, min(1.0, ((point[0] - one[0]) * x + (point[1] - one[1]) * y) / (x * x + y * y or 1.0)))
+    return ((one[0] + part * x - point[0]) ** 2 + (one[1] + part * y - point[1]) ** 2) ** 0.5
 
 
 def _around(box):
@@ -140,8 +198,8 @@ def _around(box):
 
 
 def is_within(box, rectangle):
-    """Whether all of a box is inside a rectangle, which can be turned."""
-    return all(is_inside(corner, [rectangle]) for corner in _around(box))
+    """Whether all of a box is inside a rectangle, which can be turned, and doesn't touch it."""
+    return all(is_inside(corner, [rectangle]) for corner in _around((box[0] - HAIR, box[1] - HAIR, box[2] + HAIR, box[3] + HAIR)))
 
 
 # -- tags on tags --------------------------------------------------------------------------------
