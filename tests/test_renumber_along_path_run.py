@@ -488,6 +488,7 @@ class RunTests(SheetCase):
         third.attached = [revit.SketchPlane(self.doc, "Plane"), Thing(self.doc, "Bare", None)]
         self.start(self.polyline)
         self.assertEqual(self.show()["paths"], {"total": 3, "deletable": 1, "kept": ["not a plain detail or model line", "used by something else"]})
+        self.assertIn("Lines deleted: 1", self.run_it(waypoint_rule="crossings", delete_paths=True)["log"], "its own sketch plane goes along")
 
     def test_a_line_that_would_take_something_along_stops_the_run(self):
         region = Thing(self.doc, "Filled region", "OST_DetailComponents")
