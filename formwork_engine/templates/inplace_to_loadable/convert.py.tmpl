@@ -20,6 +20,7 @@ import tempfile
 
 import clr
 from System.IO import File
+from Autodesk.Revit.Exceptions import OperationCanceledException
 from pyrevit import DB
 
 from {{ package }}.compat import eid_int
@@ -32,7 +33,8 @@ __author__ = {{ author_literal }}
 UNDO = "InPlace to Loadable"
 MATERIAL = "Material"
 SHIFT = 0.005             # feet, 1/16 inch: Revit's own centers of curved solids differ by less than this
-SAME_VOLUME = 0.001       # of the whole: Revit measures curved solids by approximation
+SAME_SIZE = 0.001         # of a volume or a length: Revit measures curved solids by approximation
+INCOMPLETE = "Not every solid and line of the original was found again in the new family. Compare them."
 LINES = "A family takes lines that lie in one plane and aren't tiny."
 
 
@@ -82,9 +84,9 @@ def in_transaction(doc, name, work):
 
 # -- the family --------------------------------------------------------------------------------
 
-def build_family(app, template, geometry, path):
+def build_family(app, template, geometry, path, notes):
     """Make the family and save it at ``path``. Returns {"category", "copied": the Geometry that is in it,
-    "problems": what to tell the user}."""
+    "problems": what to tell the user}. ``notes`` gets a sentence when the family could not be closed again."""
     family_doc = app.NewFamilyDocument(template)
     if family_doc is None:
         raise Refused("Revit could not make a family from this template.")
@@ -106,17 +108,17 @@ def build_family(app, template, geometry, path):
             raise Refused("Revit did not close the new family, so nothing was changed. Another add-in may be holding it open.")
         return made
     finally:
-        if not closed:
-            close_quietly(family_doc)
+        if not closed and not close_quietly(family_doc) and not close_quietly(family_doc):
+            notes.append("Revit still has the unfinished family open, without a window. It closes when you close Revit.")
 
 
 def close_quietly(family_doc):
-    """Close a family that could not be made. A refusal goes to the log: it must not hide the reason."""
+    """Close a family that could not be made. True when it is closed: a failure must not hide the reason."""
     try:
-        if not family_doc.Close(False):
-            log("InPlace to Loadable: the new family document stayed open")
+        return bool(family_doc.Close(False))
     except Exception as error:
         log("InPlace to Loadable: the new family document stayed open: {}", error)
+        return False
 
 
 def copy_geometry(family_doc, geometry):
@@ -130,6 +132,8 @@ def copy_geometry(family_doc, geometry):
         for index, (solid, subcategory) in enumerate(geometry.solids):
             try:
                 form = DB.FreeFormElement.Create(family_doc, DB.SolidUtils.CreateTransformed(solid, to_origin))
+            except OperationCanceledException:
+                raise
             except Exception as error:
                 raise Refused("Revit could not copy solid {} of {}: {}".format(index + 1, len(geometry.solids), error))
             if subcategory:
@@ -146,6 +150,9 @@ def copy_geometry(family_doc, geometry):
                 raise ValueError("Revit made no line")
             step.Commit()
             copied.curves.append(curve)
+        except OperationCanceledException:
+            step.RollBack()
+            raise
         except Exception as error:
             log("InPlace to Loadable: a line was left out: {}", error)
             step.RollBack()
@@ -218,54 +225,95 @@ def load_family(doc, path):
     return symbols[0]
 
 
-class Measure(object):
-    """How much there is of a geometry and where it is, as numbers that outlast the elements they came from:
-    the solids' volume and center, and the lines' length and center."""
+class Piece(object):
+    """One solid or line as numbers, which outlast the element it came from: how much of it there is, and where."""
 
-    def __init__(self, geometry):
-        self.volume, self.solid_center = _total([(solid.Volume, solid.ComputeCentroid()) for solid, _ in geometry.solids])
-        pieces = []
-        for curve in geometry.curves:
-            points = list(curve.Tessellate()) if curve.IsBound else [curve.Evaluate(curve.Period * step / 16.0, False) for step in range(17)]
-            pieces += [(start.DistanceTo(end), (start + end) * 0.5) for start, end in zip(points, points[1:])]
-        self.length, self.line_center = _total(pieces)
+    def __init__(self, solid, size, center):
+        self.solid, self.size, self.center = solid, size, center
+
+    def like(self, other):
+        return self.solid == other.solid and abs(self.size - other.size) <= max(SAME_SIZE * self.size, 1e-6)
 
 
-def _total(parts):
-    total, center = sum(amount for amount, _ in parts), DB.XYZ.Zero
-    for amount, middle in parts:
-        center = center + middle * (amount / total)
-    return total, center
+def pieces_of(geometry):
+    pieces = [Piece(True, solid.Volume, solid.ComputeCentroid()) for solid, _ in geometry.solids]
+    for curve in geometry.curves:
+        points = list(curve.Tessellate()) if curve.IsBound else [curve.Evaluate(curve.Period * step / 16.0, False) for step in range(17)]
+        pieces.append(whole(False, [Piece(False, start.DistanceTo(end), (start + end) * 0.5) for start, end in zip(points, points[1:])]))
+    return pieces
 
 
-def distance_off(doc, instance, wanted):
-    """How far the new family is from where the original is, as a vector. Raises when it doesn't show what was copied."""
-    found = Measure(reader.read_geometry(doc, instance))
-    spare = max(SAME_VOLUME * wanted.volume, 1e-6)
-    if abs(found.volume - wanted.volume) > spare:
+def whole(solid, parts):
+    size, center = sum(part.size for part in parts), DB.XYZ.Zero
+    for part in parts:
+        center = center + part.center * (part.size / size)
+    return Piece(solid, size, center)
+
+
+def way_between(wanted, found):
+    """The one move that puts every wanted piece on a found piece of its own, the shortest if there are more. None
+    when there is none. What a template brings along has nothing to match and changes nothing."""
+    first = max(wanted, key=lambda piece: (piece.solid, piece.size))
+    ways = [first.center - piece.center for piece in found if first.like(piece)]
+    for way in sorted(ways, key=lambda way: way.GetLength()):
+        left = list(found)
+        for piece in wanted:
+            match = [other for other in left if piece.like(other) and (other.center + way).DistanceTo(piece.center) <= SHIFT]
+            if not match:
+                break
+            left.remove(match[0])
+        else:
+            return way
+    return None
+
+
+def off_by(doc, instance, wanted):
+    """(how far the new family is from where the original is, as a vector; whether every piece was found again).
+    Raises when it shows something else."""
+    if instance is None:
+        raise Refused("Revit removed the new family again, so nothing was changed.")
+    found = pieces_of(reader.read_geometry(doc, instance))
+    solids, shown = [piece for piece in wanted if piece.solid], [piece for piece in found if piece.solid]
+    volume, shown_volume = sum(piece.size for piece in solids), sum(piece.size for piece in shown)
+    if abs(shown_volume - volume) > max(SAME_SIZE * volume, 1e-6):
         raise Refused("The new family came out {} than the original, so nothing was changed. The template may add a shape of "
-                      "its own; try another.".format("larger" if found.volume > wanted.volume else "smaller"))
-    # A template may bring lines of its own, such as a light source, so only missing ones are a fault.
-    if found.length < wanted.length * (1 - SAME_VOLUME) - 1e-6:
+                      "its own; try another.".format("larger" if shown_volume > volume else "smaller"))
+    way = way_between(wanted, found)
+    if way is not None:
+        return way, True
+    if not solids:
         raise Refused("The new family came out without all of the original's lines, so nothing was changed.")
-    return wanted.solid_center - found.solid_center if wanted.volume else wanted.line_center - found.line_center
+    return whole(True, solids).center - whole(True, shown).center, False
 
 
 def put_in_place(doc, instance, wanted):
     """Move the new family to where the original is: its template or its level may have put it elsewhere."""
     doc.Regenerate()
-    off = distance_off(doc, instance, wanted)
-    if off.GetLength() > SHIFT:
-        DB.ElementTransformUtils.MoveElement(doc, instance.Id, off)
+    way, _ = off_by(doc, instance, wanted)
+    if way.GetLength() > SHIFT:
+        DB.ElementTransformUtils.MoveElement(doc, instance.Id, way)
         doc.Regenerate()
-        check_place(doc, instance, wanted)
 
 
-def check_place(doc, instance, wanted):
-    if instance is None:
-        raise Refused("Revit removed the new family again, so nothing was changed.")
-    if distance_off(doc, instance, wanted).GetLength() > SHIFT:
+def shortcomings(doc, instance, wanted, expected):
+    """What the new family lacks, in words. Raises when it isn't where the original is. ``expected`` is the original's
+    ``belongings``."""
+    way, complete = off_by(doc, instance, wanted)
+    if way.GetLength() > SHIFT:
         raise Refused("The new family could not be put where the original is, so nothing was changed.")
+    got = belongings(doc, instance)
+    problems = [] if complete else [INCOMPLETE]
+    if got["phases"] is not None and expected["phases"] not in (None, got["phases"]):
+        problems.append("Revit did not give the new family the original's phases.")
+    if got["workset"] != expected["workset"]:
+        problems.append("Revit did not put the new family on the original's workset.")
+    return problems
+
+
+def belongings(doc, element):
+    """The element's phases and workset, as numbers."""
+    return {"phases": (eid_int(element.CreatedPhaseId), eid_int(element.DemolishedPhaseId)) if element.HasPhases() else None,
+            "workset": element.WorksetId.IntegerValue if doc.IsWorkshared else None}
 
 
 def level_for(doc, source, height):
@@ -280,71 +328,89 @@ def level_for(doc, source, height):
 
 
 def match_original(doc, source, instance):
-    """Ask for the original's phases and workset. Revit would use the active view's phase and the active workset."""
+    """Ask for the original's phases and workset. Revit would use the active view's phase and the active workset.
+    ``shortcomings`` says what came of it."""
     try:
         if source.HasPhases() and instance.HasPhases():
             if instance.CreatedPhaseId != source.CreatedPhaseId:
                 instance.CreatedPhaseId = source.CreatedPhaseId
             if instance.DemolishedPhaseId != source.DemolishedPhaseId:
                 instance.DemolishedPhaseId = source.DemolishedPhaseId
+    except OperationCanceledException:
+        raise
     except Exception as error:
         log("InPlace to Loadable: the phases could not be set: {}", error)
     try:
-        if doc.IsWorkshared and instance.WorksetId != source.WorksetId:
+        if doc.IsWorkshared and instance.WorksetId.IntegerValue != source.WorksetId.IntegerValue:
             instance.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM).Set(source.WorksetId.IntegerValue)
+    except OperationCanceledException:
+        raise
     except Exception as error:
         log("InPlace to Loadable: the workset could not be set: {}", error)
 
 
-def unlike_original(doc, source, instance):
-    """What the new family did not get from the original, in words. Asked after the model has regenerated."""
-    problems = []
-    if source.HasPhases() and instance.HasPhases() and (
-            instance.CreatedPhaseId != source.CreatedPhaseId or instance.DemolishedPhaseId != source.DemolishedPhaseId):
-        problems.append("Revit did not give the new family the original's phases.")
-    if doc.IsWorkshared and instance.WorksetId.IntegerValue != source.WorksetId.IntegerValue:
-        problems.append("Revit did not put the new family on the original's workset.")
-    return problems
+def delete_original(doc, source_id):
+    """Returns what went, as ids: the original and everything Revit deletes along with it."""
+    source = doc.GetElement(source_id)
+    if source.Pinned:
+        source.Pinned = False
+    return list(doc.Delete(source_id))
 
 
-def would_go_too(doc, source):
-    """What Revit deletes along with the original, found by deleting it and taking that back."""
+def reason_to_keep(doc, source_id, goes_with):
+    """Why the original can't go, in a sentence, or None: found by deleting it and taking that back. It may only
+    take along what the window listed."""
     trial = DB.SubTransaction(doc)
     trial.Start()
     try:
-        keys = list(doc.Delete(source.Id))
+        keys = delete_original(doc, source_id)
+    except OperationCanceledException:
+        raise
+    except Exception as error:
+        return u"Revit could not delete the original: {}".format(error)
     finally:
         trial.RollBack()
         trial.Dispose()
-    return keys
+    companions = reader.companions(doc, source_id, keys)
+    if companions == goes_with:
+        return None
+    return u"Deleting the original would also delete {}, which is not what the window listed.".format(
+        reader.companion_text(companions) or "nothing else")
 
 
-def place(doc, source_id, geometry, wanted, path, delete, goes_with):
-    """Inside the transaction: ``geometry`` is what the family at ``path`` has in it, and ``wanted`` its measure.
-    Returns {"instance_id", "level", "problems"}. The original is deleted only when there are no problems, and
-    only with what the window listed (``goes_with``)."""
+def place(doc, source_id, copied, wanted, path, delete, goes_with):
+    """Inside the transaction: ``copied`` is what the family at ``path`` has in it, and ``wanted`` its pieces. Returns
+    {"instance_id", "level", "deleted", "kept_because"}."""
     source = doc.GetElement(source_id)
     symbol = load_family(doc, path)
     if not symbol.IsActive:
         symbol.Activate()
         doc.Regenerate()
-    level = level_for(doc, source, geometry.corner.Z)
-    instance = doc.Create.NewFamilyInstance(geometry.corner, symbol, level, DB.Structure.StructuralType.NonStructural)
+    level = level_for(doc, source, copied.corner.Z)
+    instance = doc.Create.NewFamilyInstance(copied.corner, symbol, level, DB.Structure.StructuralType.NonStructural)
     if instance is None:
         raise Refused("Revit did not place the new family.")
     match_original(doc, source, instance)
     put_in_place(doc, instance, wanted)
-    problems = unlike_original(doc, source, instance)
-    if delete and not problems:
-        if source.Pinned:
-            source.Pinned = False
-        companions = reader.companions(doc, source_id, would_go_too(doc, source))
-        if companions == goes_with:
-            doc.Delete(source_id)
-        else:
-            problems.append(u"Deleting the original would also delete {}, which the window did not list.".format(
-                reader.companion_text(companions) or "less"))
-    return {"instance_id": instance.Id, "level": level.Name, "problems": problems}
+    lacks = shortcomings(doc, instance, wanted, belongings(doc, source))
+    kept_because = reason_to_keep(doc, source_id, goes_with) if delete and not lacks else None
+    deleted = delete and not lacks and not kept_because
+    if deleted:
+        delete_original(doc, source_id)
+    return {"instance_id": instance.Id, "level": level.Name, "deleted": deleted, "kept_because": kept_because}
+
+
+def check_kept(doc, source_id, placed, wanted, expected):
+    """After Revit has saved the change, which is when its own failure handling can still move or remove things.
+    Returns what the new family lacks. Raises when the original's fate isn't the one that was decided, or when it
+    went for a family that lacks something."""
+    lacks = shortcomings(doc, doc.GetElement(placed["instance_id"]), wanted, expected)
+    if (doc.GetElement(source_id) is None) != placed["deleted"]:
+        raise Refused("Revit {} the original as it saved the change, so nothing was changed.".format(
+            "kept" if placed["deleted"] else "removed"))
+    if placed["deleted"] and lacks:
+        raise Refused("Revit changed the new family as it saved it, so nothing was changed. " + lacks[0])
+    return lacks
 
 
 # -- the whole run -----------------------------------------------------------------------------
@@ -399,9 +465,9 @@ def save_file(built, folder, name, replace):
     return built, reason
 
 
-def failed(reason):
+def failed(reason, notes=()):
     return {"status": "failed", "summary": "Nothing was changed", "counts": {"ok": 0, "warn": 0, "fail": 1}, "items": [],
-            "log": [reason], "path": None}
+            "log": [reason] + list(notes), "path": None}
 
 
 def convert(doc, source, geometry, choice):
@@ -413,30 +479,30 @@ def convert(doc, source, geometry, choice):
     problem = facts["problem"] or (facts["delete_problem"] if delete else None) or file_problem(folder, name, choice["replace"])
     if problem:
         return failed(problem)
-    workspace = tempfile.mkdtemp(prefix="{{ ns }}-family-")
+    workspace, notes = tempfile.mkdtemp(prefix="{{ ns }}-family-"), []
     try:
         built = choices.file_path(workspace, name)      # the file's name becomes the family's
         try:
-            family = build_family(doc.Application, choice["template"], geometry, built)
+            family = build_family(doc.Application, choice["template"], geometry, built, notes)
             # Lines that Revit refuses are known only now, after the user chose to delete the original.
             left_out = len(geometry.curves) - len(family["copied"].curves)
-            source_id, wanted = source.Id, Measure(family["copied"])
+            source_id, wanted, expected = source.Id, pieces_of(family["copied"]), belongings(doc, source)
 
             def in_the_project():
                 placed = in_transaction(doc, UNDO, lambda: place(
                     doc, source_id, family["copied"], wanted, built, delete and not left_out, facts["goes_with"]))
-                # Revit's own failure handling can still move or remove things as it commits.
-                check_place(doc, doc.GetElement(placed["instance_id"]), wanted)
-                return placed
+                return dict(placed, lacks=check_kept(doc, source_id, placed, wanted, expected))
             placed = as_one_step(doc, UNDO, in_the_project)
         except Refused as reason:
             log("InPlace to Loadable: refused: {}", reason)
-            return failed(u"{}".format(reason))
+            return failed(u"{}".format(reason), notes)
+        except OperationCanceledException:
+            return failed("The conversion was canceled in Revit.", notes)
         except Exception as error:
             log("InPlace to Loadable: failed: {}", error)
-            return failed(u"Revit stopped the conversion: {}".format(error))
+            return failed(u"Revit stopped the conversion: {}".format(error), notes)
         path, not_saved = save_file(built, folder, name, choice["replace"])
-        return report(facts, choice, family, placed, left_out, doc.GetElement(source_id) is None, path, not_saved)
+        return report(facts, choice, family, placed, left_out, path, not_saved)
     finally:
         try:
             os.rmdir(workspace)         # only an empty folder goes
@@ -444,12 +510,14 @@ def convert(doc, source, geometry, choice):
             log("InPlace to Loadable: {} stays: {}", workspace, error)
 
 
-def report(facts, choice, family, placed, left_out, deleted, path, not_saved):
-    warnings = list(placed["problems"])
+def report(facts, choice, family, placed, left_out, path, not_saved):
+    warnings, deleted = list(placed["lacks"]), placed["deleted"]
     if left_out:
         warnings.append("{} could not be copied. {}".format(choices.counted(left_out, "line"), LINES))
+    if placed["kept_because"]:
+        warnings.append(placed["kept_because"])
     if choice["delete"] and not deleted:
-        warnings.append("The original was kept for that reason." if warnings else "Revit kept the original.")
+        warnings.append("The original was kept for that reason.")
     warnings += family["problems"]
     if not_saved:
         warnings += [u"The file could not be saved in {}: {}".format(choice["folder"], not_saved), u"It is here for now: {}".format(path)]
@@ -459,7 +527,8 @@ def report(facts, choice, family, placed, left_out, deleted, path, not_saved):
     lines.append(u"Level: {}".format(placed["level"]))
     if not_saved is None:
         lines.append(u"File: {}".format(path))
-    lines.append(u"Copied: {}".format(choices.join_words(family["copied"].kept())))
+    if INCOMPLETE not in warnings:
+        lines.append(u"Copied: {}".format(choices.join_words(family["copied"].kept())))
     for row in facts["left_behind"]:
         lines.append(u"Not copied: {}{}".format(row["what"], u" ({})".format(u"; ".join(row["names"])) if row["names"] else ""))
     if deleted:

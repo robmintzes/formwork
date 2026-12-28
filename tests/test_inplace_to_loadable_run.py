@@ -187,8 +187,8 @@ class ReadingTests(ToolCase):
 
     def test_what_is_not_in_a_view_and_not_part_of_it_is_listed_too(self):
         element = self.original()
-        element.dependents = [revit.Constraint(self.doc)]
-        self.assertEqual(self.open(element).facts["goes_with"], [{"name": "Constraints", "count": 1}])
+        element.dependents = [revit.Constraint(self.doc), revit.CurveElement(self.doc)]
+        self.assertEqual(self.open(element).facts["goes_with"], [{"name": "Constraints", "count": 1}, {"name": "Lines", "count": 1}])
 
     def test_nothing_to_copy_is_a_problem(self):
         window = self.open(self.original("Empty"))
@@ -332,7 +332,7 @@ class RunTests(ToolCase):
     def test_delete_takes_the_original_and_what_goes_with_it_and_says_so(self):
         element = self.original()
         element.Pinned = True
-        gone = [element] + element.dependents + element.parts
+        gone = [element] + element.own + element.dependents
         result = self.convert(element, delete=True)
         self.assertEqual((result["status"], result["summary"]), ("success", "Placed 'A desk' where the original was"))
         self.assertFalse(set(map(id, gone)) & set(map(id, self.doc.all())))
@@ -375,8 +375,10 @@ class RunTests(ToolCase):
         app.refuses = "The solid is not valid."
         self.refused("could not copy solid 1 of 4: The solid is not valid.", delete=True)
         self.assertEqual(self.doc.events, [])                                   # the project was never written to
-        app.refuses, app.holds = None, 1
-        self.refused("did not close the new family", delete=True)
+        app.holds = 1                                                            # an add-in refuses once
+        self.assertEqual(len(self.refused("could not copy solid 1 of 4")["log"]), 1)
+        app.refuses, app.holds = None, 2
+        self.assertEqual(len(self.refused("did not close the new family", delete=True)["log"]), 1)
         self.assertEqual(self.doc.events, [])
         app.fails_to_save = "No room."
         self.refused("Revit stopped the conversion: No room.")
@@ -387,6 +389,15 @@ class RunTests(ToolCase):
         self.refused("did not keep the change", delete=True)
         with mock.patch.object(app, "NewFamilyDocument", return_value=None):
             self.refused("could not make a family from this template")
+
+    def test_a_family_that_stays_open_is_mentioned(self):
+        app = self.doc.Application
+        app.refuses, app.holds = "The solid is not valid.", 9
+        window = self.submit()
+        log = self.script.convert(self.doc, window)["log"]
+        self.assertRegex(log[0], "could not copy solid")
+        self.assertRegex(log[1], "still has the unfinished family open")
+        self.assertTrue(self.family_document().is_open)
 
     def test_a_family_that_arrived_under_the_same_name_is_left_alone(self):
         self.submit()
@@ -406,6 +417,76 @@ class RunTests(ToolCase):
             self.doc.at_commit = change
             self.refused(reason, delete=True)
             self.assertEqual(self.doc.events[-1], "taken back: InPlace to Loadable")
+
+    def test_the_originals_fate_is_the_one_that_was_decided(self):
+        element, doc = self.original(), self.doc
+
+        def lose(newest):
+            for each in [element] + element.own + element.dependents:
+                doc.elements.pop(each.Id.Value, None)
+
+        def other_workset(newest):
+            newest.WorksetId = revit.plain(IntegerValue=8)
+        doc.IsWorkshared, element.WorksetId = True, revit.plain(IntegerValue=7)
+        doc.at_commit = lose
+        self.refused("Revit removed the original as it saved the change")
+        doc.at_commit = other_workset
+        self.refused("changed the new family as it saved it.* the original's workset", delete=True)
+        result = self.convert()                             # with Keep, there is nothing to lose
+        self.assertEqual((result["status"], result["log"][0]), ("partial", "Revit did not put the new family on the original's workset."))
+
+    def test_every_piece_is_accounted_for_and_not_only_their_sum(self):
+        large, small = Solid(XYZ(), XYZ(10, 10, 10)), Solid(XYZ(4, 4, 4), XYZ(4.5, 4.5, 4.5))
+        element, save = self.add(large, small), revit.FamilyDocument.SaveAs
+
+        def without_the_small_one(made, path, options):
+            made.forms.pop()
+            save(made, path, options)
+        with mock.patch.object(revit.FamilyDocument, "SaveAs", without_the_small_one):
+            result = self.convert(element, delete=True)     # an eight-thousandth of the volume, and in the middle
+        self.assertEqual((result["status"], result["log"][:2]), ("partial", [
+            "Not every solid and line of the original was found again in the new family. Compare them.", "The original was kept for that reason."]))
+        self.assertIn(element, self.doc.all())
+
+        def loses_it_later(newest):
+            newest.Symbol.Family.shapes.pop()
+        self.doc.at_commit = loses_it_later
+        self.refused("changed the new family as it saved it", element, delete=True, name="B")
+
+    def test_a_templates_own_line_does_not_move_the_copy(self):
+        soffit = self.original("Soffit Lines")
+        self.doc.Application.extra = Line(XYZ(0, 0, 0), XYZ(4, 0, 0))
+        self.assertEqual(self.convert(soffit, delete=True, template="Generic Model")["status"], "success")
+        self.assertEqual([round(getattr(self.placed().point, axis), 9) for axis in "XYZ"], [0, 0, 9])
+
+    def test_pieces_that_look_alike_are_told_apart_by_where_they_are(self):
+        legs = [Solid(XYZ(x, y, 0), XYZ(x + 0.25, y + 0.25, 3)) for x in (0, 4, 9) for y in (0, 2)]
+        self.doc.shift = XYZ(4, 0, 0)                       # one leg lands on another's place
+        self.assertEqual(self.convert(self.add(*legs), delete=True)["status"], "success")
+        self.assertEqual((round(self.placed().point.X, 9), round(self.placed().point.Y, 9)), (0, 0))
+
+    def test_a_cancel_in_revit_ends_the_run(self):
+        from Autodesk.Revit.Exceptions import OperationCanceledException
+        db = self.script.run.DB
+
+        def cancel(*args):
+            raise OperationCanceledException()
+        self.doc.IsWorkshared, self.original().WorksetId = True, revit.plain(IntegerValue=7)
+        for owner, name in ((db.FreeFormElement, "Create"), (db.SketchPlane, "Create"), (revit.FamilyInstance, "get_Parameter"),
+                            (self.doc, "Delete"), (self.doc, "LoadFamily")):
+            with self.subTest(name), mock.patch.object(owner, name, cancel):
+                self.refused("canceled in Revit", delete=True)
+
+    def test_a_refused_delete_keeps_the_original_as_it_was(self):
+        element = self.original()
+        element.Pinned = True
+        self.doc.hidden = [revit.Constraint(self.doc)]
+        self.assertEqual(self.convert(element, delete=True)["status"], "partial")
+        self.assertTrue(element.Pinned)
+        with mock.patch.object(self.doc, "Delete", side_effect=ValueError("ElementId cannot be deleted.")):
+            result = self.convert(element, delete=True, name="B")
+        self.assertEqual((result["status"], result["log"][0]), ("partial", "Revit could not delete the original: ElementId cannot be deleted."))
+        self.assertTrue(element.Pinned and element in self.doc.all())
 
     def test_a_run_that_is_taken_back_shows_none_of_revits_messages(self):
         self.doc.Application.extra = Solid(XYZ(), XYZ(1, 1, 1))
@@ -448,7 +529,10 @@ class RunTests(ToolCase):
             made.forms.pop()
             save(made, path, options)
         with mock.patch.object(revit.FamilyDocument, "SaveAs", without_the_last):
-            self.refused("without all of the original's lines", delete=True, name="B")
+            result = self.convert(delete=True, name="B")
+            self.assertRegex(" ".join(result["log"][:2]), "Not every solid and line .* The original was kept")
+            self.assertFalse([line for line in result["log"] if line.startswith("Copied")], "no claim about what is in it")
+            self.refused("without all of the original's lines", self.original("Soffit Lines"), delete=True, name="C")
 
     def test_a_solid_without_the_material_setting_is_reported(self):
         self.doc.Application.links_materials = False
@@ -550,7 +634,7 @@ class RunTests(ToolCase):
         self.doc.hidden = [revit.Constraint(self.doc)]
         result = self.convert(element, delete=True)
         self.assertEqual((result["status"], result["log"][:2]), ("partial", [
-            "Deleting the original would also delete Casework Tags (1), Constraints (1) and Dimensions (2), which the window did not list.",
+            "Deleting the original would also delete Casework Tags (1), Constraints (1) and Dimensions (2), which is not what the window listed.",
             "The original was kept for that reason."]))
         self.assertIn(element, self.doc.all())
         self.assertIn(self.doc.hidden[0], self.doc.all())

@@ -352,7 +352,7 @@ sys.path[:0] = [case["lib"], case["support"], case["tool"]]
 import revit_families
 doc = revit_families.project()
 found = revit_families.modules(doc)
-for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "pyrevit"):
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
     sys.modules[name] = found[name]
 import bimxbert_inplace_choices as choices
 import bimxbert_inplace_convert as convert

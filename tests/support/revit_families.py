@@ -284,12 +284,18 @@ class Constraint(Element):
         self.Category, self.OwnerViewId = doc.category("Constraints"), NONE
 
 
-class GenericForm(Element):
-    """A part of an in-place family, as Revit lists it among what depends on the family."""
+class CurveElement(Element):
+    """A model line of the project's own, drawn on a face."""
 
-    def __init__(self, doc, category):
-        Element.__init__(self, doc, "Extrusion")
-        self.Category, self.OwnerViewId = category, NONE
+    def __init__(self, doc):
+        Element.__init__(self, doc, "Model Lines")
+        self.Category, self.OwnerViewId = doc.category("Lines"), NONE
+
+
+class Bookkeeping(Element):
+    """One of the two elements without a name or category that Revit lists for every in-place family."""
+
+    Category, OwnerViewId = None, NONE
 
 
 class Phase(Element):
@@ -305,7 +311,7 @@ class Annotation(Element):
 class Family(Element):
     def __init__(self, doc, name, category, shapes=(), in_place=False):
         Element.__init__(self, doc, name)
-        self.FamilyCategory, self.shapes, self.IsInPlace = category, list(shapes), in_place
+        self.FamilyCategory, self.shapes, self.IsInPlace, self.Category = category, list(shapes), in_place, None
         self.symbol = FamilySymbol(doc, name, self)
 
     def GetFamilySymbolIds(self):
@@ -315,7 +321,7 @@ class Family(Element):
 class FamilySymbol(Element):
     def __init__(self, doc, name, family):
         Element.__init__(self, doc, name)
-        self.Family, self.IsActive = family, family.IsInPlace
+        self.Family, self.IsActive, self.Category = family, family.IsInPlace, family.FamilyCategory
 
     def Activate(self):
         self.IsActive = True
@@ -331,7 +337,9 @@ class FamilyInstance(Element):
         self.OwnerViewId, self.GroupId, self.DesignOption, self.LevelId = NONE, NONE, doc.active_option, NONE
         self.CreatedPhaseId, self.DemolishedPhaseId = doc.view_phase.Id, NONE
         self.WorksetId = plain(IntegerValue=doc.active_workset)
-        self.dependents, self.parts = [], []
+        self.dependents, self.parts = [], []        # nested components, for an in-place family
+        family = symbol.Family
+        self.own = [family, Bookkeeping(doc, ""), symbol, Bookkeeping(doc, "")] if family.IsInPlace else []
 
     def GetSubComponentIds(self):
         return [part.Id for part in self.parts]
@@ -346,7 +354,7 @@ class FamilyInstance(Element):
                                                   for shape in self.Symbol.Family.shapes])])
 
     def GetDependentElements(self, wanted):
-        return [self.Id] + [element.Id for element in self.dependents + self.parts]
+        return [element.Id for element in self.own + [self] + self.parts + self.dependents]
 
     def HasPhases(self):
         return True
@@ -419,7 +427,7 @@ class Document(revit_views.Document):
         element = self.elements[element_id.Value]
         if getattr(element, "Pinned", False):
             raise ValueError("ElementId cannot be deleted.")
-        gone = [element] + element.dependents + element.parts + self.hidden
+        gone = [element] + element.own + element.dependents + element.parts + self.hidden
         for each in gone:
             del self.elements[each.Id.Value]
         self.events.append("delete " + element._name)
@@ -647,11 +655,9 @@ def _feet_and_inches(units, spec, value, for_editing):
 def revit_db():
     db = revit_views.revit_db()
     for kind in (XYZ, Transform, Solid, Mesh, PolyLine, Curve, Line, Arc, GeometryInstance, Family, FamilySymbol, FamilyInstance, Level,
-                 GenericForm, Transaction, SubTransaction, TransactionGroup):
+                 Transaction, SubTransaction, TransactionGroup):
         setattr(db, kind.__name__, kind)
-    db.ElementType, db.Ellipse = FamilySymbol, type("Ellipse", (Curve,), {})
-    for name in ("Sketch", "SketchPlane", "CurveElement", "ReferencePlane"):
-        setattr(db, name, type(name, (Element,), {}))
+    db.Ellipse = type("Ellipse", (Curve,), {})
     db.Options = type("Options", (object,), {"DetailLevel": None})
     db.SaveAsOptions = type("SaveAsOptions", (object,), {"OverwriteExistingFile": False})
     db.IFamilyLoadOptions = object
@@ -663,7 +669,7 @@ def revit_db():
     db.SolidUtils = plain(CreateTransformed=staticmethod(lambda solid, transform: solid.moved(transform.Origin)))
     db.FreeFormElement = plain(Create=staticmethod(_free_form))
     db.Plane = plain(CreateByNormalAndOrigin=staticmethod(lambda normal, origin: plain(normal=normal, origin=origin)))
-    db.SketchPlane.Create = staticmethod(_sketch_plane)
+    db.SketchPlane = plain(Create=staticmethod(_sketch_plane))
     db.ElementTransformUtils = plain(MoveElement=staticmethod(_move))
     db.DesignOption = plain(GetActiveDesignOptionId=staticmethod(lambda doc: doc.active_option.Id if doc.active_option else NONE))
     db.UnitFormatUtils = plain(Format=staticmethod(_feet_and_inches))
@@ -726,7 +732,6 @@ def project(path=""):
         Mesh(XYZ(12, 21, 3.125), XYZ(12.5, 21.5, 3.5)),
     ])
     desk.dependents = [Annotation(doc, "Dimensions"), Annotation(doc, "Dimensions"), Annotation(doc, "Casework Tags")]
-    desk.parts = [GenericForm(doc, casework), GenericForm(doc, top)]
     doc.in_place("Lobby Bench", "Furniture", [Solid(XYZ(0, 0, 0), XYZ(6, 1.5, 1.5), materials=[oak])])
     doc.in_place("Soffit Lines", "Walls", [Line(XYZ(0, 0, 9), XYZ(12, 0, 9)), Line(XYZ(12, 0, 9), XYZ(12, 4, 9))])
     doc.in_place("Empty", "Generic Models", [])

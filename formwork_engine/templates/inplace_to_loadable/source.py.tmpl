@@ -16,8 +16,6 @@ import {{ ns }}_inplace_choices as choices
 
 __author__ = {{ author_literal }}
 
-# What an in-place family is made of, when it isn't drawn in a view.
-OWN_PARTS = (DB.Family, DB.ElementType, DB.GenericForm, DB.Sketch, DB.SketchPlane, DB.CurveElement, DB.ReferencePlane)
 NOTHING_TO_COPY = "This in-place family has no solids or lines to copy."
 OTHER_OPTION = ("The in-place family is in {}, and {} is active. The new family would go there instead. "
                 "Make {} active in Revit, then run the tool again.")
@@ -138,16 +136,19 @@ def delete_problem(doc, element):
 
 
 def companions(doc, element_id, keys):
-    """[{"name", "count"}] by category, of the elements in ``keys`` that are not the in-place family itself:
-    its tags and dimensions, what it hosts, constraints, and anything else that isn't one of its own parts."""
-    parts = set(eid_int(key) for key in doc.GetElement(element_id).GetSubComponentIds())
+    """[{"name", "count"}] by category, of the elements in ``keys`` that are not the in-place family itself: its tags
+    and dimensions, what it hosts, lines drawn on it, constraints.
+
+    Measured in Revit in September 2026, on in-place families of several kinds: what depends on one is itself, its
+    family, its type, and two elements with no category. Its forms, sketches and reference planes are never listed, so
+    everything else that has a category belongs to the project."""
+    instance = doc.GetElement(element_id)
+    itself = set(eid_int(key) for key in (element_id, instance.Symbol.Id, instance.Symbol.Family.Id))
+    itself.update(eid_int(key) for key in instance.GetSubComponentIds())
     counts = {}
     for key in keys:
         other = doc.GetElement(key)
-        if other is None or other.Id == element_id or other.Category is None:
-            continue
-        in_a_view = other.OwnerViewId != DB.ElementId.InvalidElementId
-        if in_a_view or not (isinstance(other, OWN_PARTS) or eid_int(key) in parts):
+        if other is not None and other.Category is not None and eid_int(key) not in itself:
             counts[other.Category.Name] = counts.get(other.Category.Name, 0) + 1
     return [{"name": name, "count": counts[name]} for name in sorted(counts)]
 
