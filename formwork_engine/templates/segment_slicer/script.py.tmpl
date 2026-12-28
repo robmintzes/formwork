@@ -128,6 +128,8 @@ class SegmentSlicerWindow(WebToolWindow):
     def pick_again(self):
         """Hide the window, let the user pick both sets again, and come back. {"picked": False} when they back out, and then
         the last model still counts. After {"picked": True}, ask for a new ``preview``."""
+        if self.pending is not None:
+            raise ValueError("This run has already been started.")
         with self.step_aside():
             try:
                 picked = pick(self.doc, self.uidoc, use_selected=False)

@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Segment Slicer: the run. The only place that changes the project, in one transaction that keeps all of it or nothing."""
+"""Segment Slicer: the run. The only place that changes the project, all of it or nothing.
+
+The lines are looked at once more after Revit has committed them, because updaters run then too. A group around the
+transaction takes it back when one of them has changed.
+"""
 from __future__ import absolute_import, print_function
 
-from {{ package }}.changes import Refused, in_transaction
+from {{ package }}.changes import Refused, in_one_step, in_transaction
 from {{ package }}.compat import eid_int
 from {{ package }}.log import log
 
@@ -23,9 +27,17 @@ def run(doc, review):
         for target, kept in review.changes:
             for segment in kept:
                 made.append((target.id, target.replacement.draw(segment)))
+            if target.replacement.unlinked:
+                raise Refused(u"{0} of curve {1} is driven by the family parameter {2}, and Revit would not let it drive the new lines.".format(
+                    target.replacement.unlinked[0][0], target.id, target.replacement.unlinked[0][1]))
             target.replacement.delete_source(strict=True)
-    try:
+
+    def and_look():
         in_transaction(doc, UNDO, slice_them, warnings)
+        for target, _ in review.changes:
+            target.replacement.check()
+    try:
+        in_one_step(doc, UNDO, and_look)
     except Refused as reason:
         log(u"Segment Slicer: refused: {}", reason)
         return failed(u"{}".format(reason))

@@ -76,15 +76,16 @@ class Curve(object):
     def Intersect(self, other, how):
         """Until 2025 ``how`` is a box for the points, and from 2026 on it says how much to work out."""
         points, stretches = meeting(self, other)
-        same = bool(stretches) and max(abs(self.Length - other.Length), abs(self.Length - stretches[0][0].DistanceTo(stretches[0][1]))) < 1e-9
+        same = bool(stretches) and abs(self.Length - other.Length) < 1e-9 and [raw for raw, _ in stretches[0]] == [
+            self.GetEndParameter(0), self.GetEndParameter(1)]
         relation = "Equal" if same else "Overlap" if points else "Subset" if stretches else "Disjoint"
         if hasattr(how, "Value"):
-            how.Value = [plain(XYZPoint=point) for _, point in points] or None if not same else None
+            how.Value = [plain(XYZPoint=point, UVPoint=UV(raw, other.Project(point).Parameter)) for raw, point in points] or None if not same else None
             return relation
-        found = [plain(Type="Intersection", FirstParameter=raw, Point=point) for raw, point in points]
+        found = [plain(Type="Intersection", FirstParameter=raw, SecondParameter=other.Project(point).Parameter, Point=point) for raw, point in points]
         for start, end in stretches:
-            found += [plain(Type="IntervalStart", FirstParameter=self.Project(start).Parameter, Point=start),
-                      plain(Type="IntervalEnd", FirstParameter=self.Project(end).Parameter, Point=end)]
+            found += [plain(Type=kind, FirstParameter=raw, SecondParameter=other.Project(point).Parameter, Point=point)
+                      for kind, (raw, point) in (("IntervalStart", start), ("IntervalEnd", end))]
         return plain(Result=relation, GetOverlaps=staticmethod(lambda: found))
 
     def GetEndPoint(self, end):
@@ -287,7 +288,7 @@ class HermiteSpline(NurbSpline):
 # -- where two curves meet ---------------------------------------------------------------------
 
 def meeting(first, second):
-    """([(parameter on the first, point)], [(start, end) of a stretch where they run along each other])."""
+    """([(parameter on the first, point)], [(start, end)] of stretches where they run along each other, the same way)."""
     if isinstance(first, Line) and isinstance(second, Line):
         way, other = (first.end - first.start).Normalize(), (second.end - second.start).Normalize()
         if way.CrossProduct(other).GetLength() < 1e-9:
@@ -309,8 +310,8 @@ def meeting(first, second):
 def _stretch(curve, start, end):
     if end - start < -1e-9:
         return [], []
-    at = curve.Evaluate(start, False), curve.Evaluate(end, False)
-    return ([(start, at[0])], []) if at[0].DistanceTo(at[1]) < 1e-9 else ([], [at])
+    ends = (start, curve.Evaluate(start, False)), (end, curve.Evaluate(end, False))
+    return ([ends[0]], []) if end - start < 1e-9 else ([], [ends])
 
 
 def _crossings(first, second, pieces=48):
@@ -365,7 +366,10 @@ class CurveElement(Element):
         for parameter in self.settings.values():
             parameter.AsInteger = lambda parameter=parameter: parameter.value
         self.Subcategory, self.IsDrawnInForeground, self.ReferenceType, self.visibility = None, False, "NotAReference", "as drawn"
-        self.CurveElementType = type(self).__name__
+        self.CurveElementType, self.SupportsTangentLocks, self.tangent_locks = type(self).__name__, True, (False, False)
+
+    def HasTangentLocks(self, end):
+        return self.tangent_locks[end]
 
     def GetDependentElements(self, wanted):
         return [self.Id] + [element.Id for element in self.attached]

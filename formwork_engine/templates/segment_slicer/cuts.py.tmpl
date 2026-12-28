@@ -25,23 +25,22 @@ def places(curve, cutters):
 
 
 def _apart(curve, found):
-    """The same places in order, without the curve's own ends and without any two at one point."""
-    closed = curve.IsClosed
-    if closed and not curve.IsCyclic:
-        raise Refused("It is a closed spline. Split it once by hand first.")
-    if closed:
-        found, taken = [parameter % curve.Period for parameter in found], []
-    else:
-        low, high = curve.GetEndParameter(0), curve.GetEndParameter(1)
-        if curve.IsCyclic:          # an arc can start before zero, or end after a full turn
-            found = [low + (parameter - low) % curve.Period for parameter in found]
-        found, taken = [parameter for parameter in found if low < parameter < high], [curve.GetEndPoint(0), curve.GetEndPoint(1)]
+    """The same places in order, each once, without the curve's own ends."""
     kept = []
-    for parameter in sorted(found):
-        point = curve.Evaluate(parameter, False)
-        if all(point.DistanceTo(other) > geometry.TOLERANCE for other in taken):
+    if not curve.IsClosed:
+        low, high = curve.GetEndParameter(0), curve.GetEndParameter(1)
+        for parameter in sorted(found):
+            if (low < parameter < high and not curves.one_place(curve, kept[-1] if kept else low, parameter)
+                    and not curves.one_place(curve, parameter, high)):
+                kept.append(parameter)
+        return kept
+    if not curve.IsCyclic:
+        raise Refused("It is a closed spline. Split it once by hand first.")
+    for parameter in sorted(parameter % curve.Period for parameter in found):
+        if not kept or not curves.one_place(curve, kept[-1], parameter):
             kept.append(parameter)
-            taken.append(point)
+    if len(kept) > 1 and curves.one_place(curve, kept[-1], kept[0] + curve.Period):
+        kept.pop()                  # just before a full turn, and just after it
     return kept
 
 
@@ -58,8 +57,8 @@ def segments(curve, at, shortest):
     found = []
     for start, end in zip(bounds, bounds[1:]):
         segment = curve.Clone()
-        segment.MakeBound(start, end)
-        if segment.Length <= shortest:
+        _, reason = refused(lambda: segment.MakeBound(start, end))
+        if reason is not None or segment.Length <= shortest:
             raise Refused("One of its segments would be too short for Revit.")
         found.append(segment)
     return found

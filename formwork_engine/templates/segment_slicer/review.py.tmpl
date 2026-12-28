@@ -50,17 +50,24 @@ class Target(object):
     def __init__(self, selection, element, cutters):
         self.id, self.why, self.cuts, self.replacement = eid_int(element.Id), None, [], None
         curve = element.GeometryCurve
-        self.segments = [curve]
         try:
-            self.why = curves.why_unchanged(selection.doc, element)
-            if self.why is None:
-                at = cuts.places(curve, cutters)
-                self.segments = cuts.segments(curve, at, selection.doc.Application.ShortCurveTolerance)
-                self.cuts = [selection.frame.point(curve.Evaluate(parameter, False)) for parameter in at]
-                self.replacement = Replacement(selection.doc, element, "curve {}".format(self.id))
-        except Refused as reason:
-            self.why, self.segments, self.cuts = u"{}".format(reason), [curve], []
+            _, reason = refused(lambda: self._cut(selection, element, curve, cutters))
+            if reason is not None:
+                raise Refused(u"Revit could not cut it ({}).".format(reason))
+        except Refused as why:
+            self.why, self.segments, self.cuts = u"{}".format(why), [curve], []
         self.drawn = [curves.flat(segment, selection.frame) for segment in self.segments]
+
+    def _cut(self, selection, element, curve, cutters):
+        why = curves.why_unchanged(selection.doc, element)
+        if why is None and not selection.frame.shows(curve):
+            why = "It stands upright on the plane of the cutting curves, so this window can't show its segments."
+        if why is not None:
+            raise Refused(why)
+        at = cuts.places(curve, cutters)
+        self.segments = cuts.segments(curve, at, selection.doc.Application.ShortCurveTolerance)
+        self.cuts = [selection.frame.point(curve.Evaluate(parameter, False)) for parameter in at]
+        self.replacement = Replacement(selection.doc, element, "curve {}".format(self.id))
 
 
 class Slices(object):
