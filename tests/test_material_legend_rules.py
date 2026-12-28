@@ -466,6 +466,9 @@ class SentenceTests(unittest.TestCase):
         for args, head in (((3, 2), "Makes 3 filled-region types and updates 2."), ((1, 0), "Makes 1 filled-region type."),
                            ((0, 1), "Updates 1 filled-region type."), ((0, 0), "No filled-region type changes.")):
             self.assertEqual(rules.types_only_disclosure(*args), head + " Draws nothing.")
+        # A row that stays although its material is unchecked can need its label again, too.
+        rows = [{"action": action, "label": "PT-1", "label_id": None} for action in ("add", "orphan", "remove", "keep")]
+        self.assertEqual(rules.plan_summary(rows, {})["new_notes"], 2)
 
     def test_the_other_sentences(self):
         self.assertEqual(rules.next_step("new", True),
