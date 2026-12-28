@@ -367,7 +367,7 @@ class RunTests(ToolCase):
         cases = [(lambda: setattr(oak, "_name", "Oak"), OAK, "called Oak"), (lambda: setattr(oak, "values", {"ALL_MODEL_TYPE_MARK": "W-1"}), OAK, "is W-1 now"),
                  (lambda: setattr(named(self.doc, "Oak, white"), "values", {"ALL_MODEL_MARK": "WD-09"}), OAK, "WD-09, not WD-01"),
                  (lambda: setattr(named(self.doc, "Oak, white"), "values", {"ALL_MODEL_MARK": ""}), OAK, "no Type Mark for it"),
-                 (lambda: setattr(oak, "locked", True), OAK, "nobody change"), (lambda: self.doc.elements.pop(oak.Id.Value), OAK, "no longer in the project"),
+                 (lambda: setattr(oak, "locked", True), OAK, "read-only"), (lambda: self.doc.elements.pop(oak.Id.Value), OAK, "no longer in the project"),
                  (lambda: setattr(named(self.doc, SLAB), "_name", "CPT-01 Carpet tile"), CARPET, "already"),
                  (lambda: setattr(carpet, "layers", carpet.layers[1:]), CARPET, "no Type Mark for it")]
         for change, name, said in cases:

@@ -207,6 +207,8 @@ class AnalysisTests(unittest.TestCase):
         ])
         # Two sentences come twice: the top showing under a membrane, and the warning for two finishes with one mark.
         self.assertEqual(len(set(sentences)), len(sentences) - 2)
+        self.check([("named over an underlayment", record("floors", layer("Finish1", name=OAK), layer("Finish2", "UL-01")), "decision", None, []),
+                    ("ceiling named", record("ceilings", layer("Finish2", "GB-9"), layer("Finish1", name=OAK)), "decision", None, [])])
         self.assertEqual([row("floors", plain())["kind"], row("ceilings", plain())["kind"],
                           row("ceilings", compound=False)["kind"]],
                          ["Compound floor", "Compound ceiling", "Basic ceiling"])
@@ -249,6 +251,8 @@ class AnalysisTests(unittest.TestCase):
             ("alike", glazing(source("panel", "GL-01"), source("mullion", "GL-01")), "auto", 0, []),
             ("glass unmarked", glazing(source("panel"), source("mullion")), "nomark", None, []),
             ("panels differ", glazing(source("panel", "GL-01"), source("panel", "GL-02")), "decision", None, []),
+            ("a panel without one", glazing(source("panel", "GL-01"), source("panel")), "decision", None, []),
+            ("a panel by category", glazing(source("panel", "GL-01"), dict(source("panel"), material_id=None, material_name="<By Category>")), "auto", 0, []),
             ("mullions only", glazing(source("panel"), source("mullion", "MT-02")), "decision", None, []),
             ("parts differ", glazing(source("panel", "GL-01"), source("mullion", "MT-02")), "decision", None, []),
             ("one mark", generic(source("type_param", "WD-06"), source("geometry", "WD-06")), "auto", 0, []),
@@ -260,7 +264,7 @@ class AnalysisTests(unittest.TestCase):
             ("instance only", generic(source("type_param"), source("instance_param", "MT-01")), "nomark", None,
              ["instance"]),
         ])
-        self.assertEqual(len(set(sentences)), len(sentences) - 1)     # both clean panel cases
+        self.assertEqual(len(set(sentences)), len(sentences) - 2)     # the three clean panel cases
         self.assertEqual(rules.analyze([glazing()])[0]["kind"], "Sloped glazing")
         bench = rules.analyze([generic(family_name="Bench", type_name="Long", in_place=True)])[0]
         self.assertEqual((bench["kind"], bench["display_name"], bench["rename_allowed"]),
@@ -396,6 +400,14 @@ SUGGESTIONS = [
     ("FL - A12 SF-73101", "A12", "A12", ""),
     ("FL - SF-73101 / WD-01", "", "WD-02", ""),
     ("CLG - ABC-ACOUSTIC-101 Panel", "", "ABC-ACOUSTIC-102", "CLG - ABC-ACOUSTIC-102 Panel"),
+    ("FL - UL-D916 2HR", "", "CN-01", ""),
+    ("FL - WD-01 on UL-D916", "", "WD-02", "FL - WD-02 on UL-D916"),
+    ("FL - UL-D916", "UL-D916", "CN-01", "FL - CN-01"),
+    ('FL - 3" Slab', "3", "CN-01", ""),
+    ('FL - 3/4" Oak', "4", "WD-01", ""),
+    ("FL - 1.5 mm Vinyl", "5", "VN-01", ""),
+    ("Floor 3 Oak", "3", "4", "Floor 4 Oak"),
+    ("Oak 3", "3", "4", "Oak 4"),
 ]
 
 

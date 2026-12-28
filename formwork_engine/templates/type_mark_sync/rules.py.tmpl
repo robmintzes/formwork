@@ -249,9 +249,9 @@ def _analyze_one_sided(record, kind, from_top):
     """Floors are read from the top layer down, ceilings from the bottom (room) layer up.
 
     The layer that shows governs whenever it has a mark, whatever its function: an exposed slab on Structure is the
-    finish. Without one, the next finish layer with a mark is proposed. A person decides between finish layers with
-    different marks, and about a named material without a mark over layers that are not finishes, so that a slab's
-    mark never lands on a wood floor.
+    finish. When it has a material without a mark, a person decides, so that the mark of a slab or an underlayment
+    never lands on a wood floor. When it has no material at all, the next finish layer with a mark is proposed, or the
+    only mark that there is.
     """
     layers = record["layers"]
     candidates = [layer_candidate(layer) for layer in layers]
@@ -276,27 +276,27 @@ def _analyze_one_sided(record, kind, from_top):
                                 "Mark." % side)
         return _nomark(row, "The %s layer's material has no Material Mark, and no other layer with thickness has "
                             "one." % side)
+    if not _is_by_category(exposed):
+        return _decide(row, "The %s layer is %s, which has no Material Mark, and the marks of the other layers may not "
+                            "match what shows. Give that material a Mark in Revit, pick a layer, type a Type Mark, or "
+                            "skip this type." % (side, _assigned_name(exposed)))
     finishes = [c for c in coded if c["function"] in FINISH_FUNCTIONS]
     if finishes and len(distinct_marks(finishes)) == 1:
         chosen = finishes[0]
         chosen["face"] = face
         row["warnings"].append({
             "kind": "exposed",
-            "text": "The %s layer has no Material Mark, so the mark comes from the next finish layer (%s)." % (
+            "text": "The %s layer is <By Category>, so the mark comes from the next finish layer (%s)." % (
                 side, chosen["label"]),
         })
         if len(finishes) == 1:
-            return _auto(row, chosen, "The %s layer has no Material Mark. %s is the only finish layer that has "
-                                      "one." % (side, chosen["label"]))
-        return _auto(row, chosen, "The %s layer has no Material Mark. The finish layers that have one all have the "
-                                  "same one." % side)
+            return _auto(row, chosen, "The %s layer is <By Category>, and %s is the only finish layer that has a "
+                                      "Material Mark." % (side, chosen["label"]))
+        return _auto(row, chosen, "The %s layer is <By Category>, and the finish layers that have a Material Mark all "
+                                  "have the same one." % side)
     if finishes:
-        return _decide(row, "The %s layer has no Material Mark, and the finish layers have different ones. Pick the "
-                            "layer that sets the Type Mark." % side)
-    if not _is_by_category(exposed):
-        return _decide(row, "The %s layer is %s, which has no Material Mark. Only layers that are not finishes have "
-                            "one, and their marks may not match what shows. Pick a layer, type a Type Mark, or skip "
-                            "this type." % (side, _assigned_name(exposed)))
+        return _decide(row, "The %s layer is <By Category>, and the finish layers have different Material Marks. Pick "
+                            "the layer that sets the Type Mark." % side)
     if len(distinct_marks(coded)) == 1:
         chosen = coded[0]
         if len(coded) == 1:
@@ -377,6 +377,10 @@ def _analyze_glazing(record):
     mullions = [c for c in candidates if c["role"] == "mullion"]
     panel_marks = distinct_marks(panels)
     mullion_marks = distinct_marks(mullions)
+    bare = [c for c in panels if not c["material_mark"] and not _is_by_category(c)]
+    if panel_marks and bare:
+        return _decide(row, "Some panels are %s, which has no Material Mark. Pick the material that sets the Type Mark, "
+                            "type a Type Mark, or skip this type." % _assigned_name(bare[0]))
     if len(panel_marks) == 1 and (not mullion_marks or mullion_marks == panel_marks):
         chosen = [c for c in panels if c["material_mark"] == panel_marks[0]][0]
         return _auto(row, chosen, "The panels that have a Material Mark all have the same one, and no mullion has a "
@@ -542,6 +546,10 @@ def validate_mark(mark):
 # A code: groups of capital letters and hyphens, then a last group with a digit (WD-01, ACT-101, WD-01A) or made of
 # X and Y, which stand for a number not given yet (SP-XX). That last rule keeps words like LOW-IRON out.
 CODE_TOKEN = re.compile("^[A-Z]+(?:-[A-Z]+)*-[A-Z0-9]+$")
+# These look like one, and rate or test an assembly: UL-D916, STC-50.
+RATINGS = ("ASTM", "CAC", "FM", "IIC", "NRC", "STC", "UL", "ULC")
+# A number next to one of these is a dimension: 3", 3/4, 1.5.
+MEASURES = u"\"'/.,\u2019\u201d\u2032\u2033"
 
 # Unicode White_Space, spelled out so that the page and both Pythons agree on every character: Python's own
 # whitespace adds U+001C to U+001F, and JavaScript's adds U+FEFF and leaves out U+0085.
@@ -585,7 +593,9 @@ def _token_runs(name):
 def _is_code(token):
     if not CODE_TOKEN.match(token):
         return False
-    last = token.split("-")[-1]
+    first, last = token.split("-")[0], token.split("-")[-1]
+    if first in RATINGS:
+        return False
     return any([ch.isdigit() for ch in last]) or all([ch in "XY" for ch in last])
 
 
@@ -610,6 +620,12 @@ def token_spans(name, token):
     return out
 
 
+def _is_measure(name, start, end):
+    if not name[start:end].isdigit():
+        return False
+    return name[end:end + 1] in list(MEASURES) or start > 0 and name[start - 1] in MEASURES
+
+
 def suggest_type_name(name, current_mark, proposed_mark):
     """The type name with its old code replaced by the proposed Type Mark, or "" when there is no clear replacement.
 
@@ -623,7 +639,7 @@ def suggest_type_name(name, current_mark, proposed_mark):
         return ""
     span = None
     if current and current != proposed:
-        spans = token_spans(name, current)
+        spans = [span for span in token_spans(name, current) if not _is_measure(name, *span)]
         if len(spans) > 1:
             return ""
         if spans:
