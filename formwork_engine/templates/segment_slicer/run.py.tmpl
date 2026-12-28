@@ -76,6 +76,6 @@ def report(review, made, warnings):
         said.append(u"{}: {}".format(count(len(ids), "curve stays as it is", "curves stay as they are"), why) + named)
     said.append("One Undo takes it all back.")
     items = [{"id": eid_int(line.Id), "label": "Segment of ID {}".format(key), "status": "ok"} for key, line in made]
-    left = len(review.unchanged)
+    left = len([1 for target, _ in review.unchanged if target.why])        # nothing is wrong with one that nothing crosses
     return {"status": "partial" if notes or left else "success", "summary": summary,
             "counts": {"ok": len(review.changes), "warn": len(notes) + len(warnings) + left, "fail": 0}, "items": items, "log": said}

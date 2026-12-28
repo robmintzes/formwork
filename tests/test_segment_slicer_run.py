@@ -204,10 +204,15 @@ class SliceTests(ToolCase):
             {"reason": "Pinned. Unpin first.", "uncut": False, "ids": [rows[1].Id.Value, rows[2].Id.Value]},
             {"reason": "Not crossed by a cutting curve.", "uncut": True, "ids": [rows[3].Id.Value]}])
         result = self.run_it()
-        self.assertEqual((result["status"], result["summary"], result["counts"]), ("partial", "Sliced 1 curve and drew 2 new segments", {"ok": 1, "warn": 3, "fail": 0}))
+        self.assertEqual((result["status"], result["summary"], result["counts"]), ("partial", "Sliced 1 curve and drew 2 new segments", {"ok": 1, "warn": 2, "fail": 0}))
         self.assertIn("2 curves stay as they are: Pinned. Unpin first. (IDs {}, {})".format(rows[1].Id.Value, rows[2].Id.Value), result["log"])
         self.assertIn("1 curve stays as it is: Not crossed by a cutting curve. (ID {})".format(rows[3].Id.Value), result["log"])
         self.assertEqual([item["label"] for item in result["items"]], ["Segment of ID {}".format(rows[0].Id.Value)] * 2)
+
+    def test_curves_that_nothing_crosses_are_no_trouble(self):
+        self.open([self.drawing.line(0, 0, 10, 0), self.drawing.line(0, 9, 10, 9)], [self.drawing.line(5, -1, 5, 1)])
+        self.window.preview()
+        self.assertEqual(self.run_it()["status"], "success")
 
     def test_a_curve_in_both_sets_only_cuts(self):
         across, down = self.drawing.line(-5, 0, 5, 0), self.drawing.line(0, -5, 0, 5)
