@@ -62,16 +62,16 @@ class _Nothing(Refused):
 
 class Verdict(DB.IFailuresPreprocessor):
     """Takes a transaction back when Revit reports an error, where its dialog would offer to delete part of the work instead.
-    Warnings are kept for the result and taken off the dialog, and so are the ``expected`` ones, but not kept."""
+    Warnings are kept for the result and taken off the dialog, but for those that are ``expected``: they are only taken off."""
 
-    def __init__(self, expected=()):
-        self.warnings, self.errors, self.expected = [], [], [each.Guid for each in expected]
+    def __init__(self, expected=None):
+        self.warnings, self.errors, self.expected = [], [], expected
 
     def PreprocessFailures(self, accessor):
         for message in list(accessor.GetFailureMessages()):
             text = message.GetDescriptionText()
             if message.GetSeverity() == DB.FailureSeverity.Warning:
-                if not self.expected or message.GetFailureDefinitionId().Guid not in self.expected:
+                if self.expected is None or not self.expected(message):
                     self.warnings.append(text)
                 accessor.DeleteWarning(message)
             else:
@@ -79,9 +79,9 @@ class Verdict(DB.IFailuresPreprocessor):
         return DB.FailureProcessingResult.ProceedWithRollBack if self.errors else DB.FailureProcessingResult.Continue
 
 
-def in_transaction(doc, name, work, warnings, expected=()):
-    """What ``work`` returns, once Revit has committed it. Anything else raises, with nothing kept. ``expected`` are Revit's
-    definitions of the warnings that the tool tells the user about itself."""
+def in_transaction(doc, name, work, warnings, expected=None):
+    """What ``work`` returns, once Revit has committed it. Anything else raises, with nothing kept. ``expected(message)`` says of a
+    warning whether the tool tells the user about it itself."""
     transaction, verdict = DB.Transaction(doc, name), Verdict(expected)
     try:
         if transaction.Start() != STARTED:

@@ -71,15 +71,15 @@ class TypeMarkSyncWindow(WebToolWindow):
     def _project(self, generic):
         if self.project is None or generic and not self.project["generic"]:
             self.project, self.sent = reader.project(self.doc, generic), False
-            view = self.view if self.view is not None and self.view.IsValidObject else None
-            self.in_view, self.view_note = reader.in_view(self.doc, view) if view is not None else (set(), "No view is open.")
         return self.project
 
     def _plan(self):
         return plans.Plan(self._project(bool(self.state.get("generic"))), self.state, self.letters, reader.is_valid_name)
 
     def _types(self):
-        self.sent = True
+        """What the page gets of the types. Set ``sent`` once nothing can go wrong any more."""
+        view = self.view if self.view is not None and self.view.IsValidObject else None
+        self.in_view, self.view_note = reader.in_view(self.doc, view) if view is not None else (set(), "No view is open.")
         return plans.types_for_page(self.project, self.in_view, self.selection, lambda feet: reader.in_words(self.doc, feet))
 
     @expose
@@ -100,8 +100,9 @@ class TypeMarkSyncWindow(WebToolWindow):
         self._at_home()
         self.project, self.plan, self.view = None, None, self.doc.ActiveView
         self.selection, selected_generic = reader.selected(self.doc, self.uidoc)
-        project = self._project(bool(generic) or selected_generic)
-        return {"title": self.doc.Title, "types": self._types(), "generic": project["generic"],
+        generic = self._project(bool(generic) or selected_generic)["generic"]
+        types, self.sent = self._types(), True
+        return {"title": self.doc.Title, "types": types, "generic": generic,
                 "categories": [{"key": key, "label": rules.CATEGORY_LABELS[key]} for key in rules.CATEGORIES],
                 "statuses": [{"key": key, "label": rules.STATUS_LABELS[key]} for key in rules.STATUSES],
                 "view": {"name": reader.name_of(self.view) if self.view is not None else "", "note": self.view_note},
@@ -138,10 +139,12 @@ class TypeMarkSyncWindow(WebToolWindow):
         self._at_home()
         self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
         self.state = dict(state or {})
-        self.plan = self._plan()
-        names = dict((change["type_id"], change["display"]) for change in self.plan.changes.values())
-        return dict(self.plan.for_page(), revision=self.revision, types=None if self.sent else self._types(),
-                    taken=sorted([names[number] for number in reader.taken(self.doc, names)]), undo=not reader.to_borrow(self.doc, names))
+        plan = self._plan()
+        names = dict((change["type_id"], change["display"]) for change in plan.changes.values())
+        model = dict(plan.for_page(), revision=self.revision, types=None if self.sent else self._types(),
+                     taken=sorted([names[number] for number in reader.taken(self.doc, names)]), undo=not reader.to_borrow(self.doc, names))
+        self.plan, self.sent = plan, True
+        return model
 
     @expose
     def apply(self, revision=None):
@@ -172,7 +175,7 @@ class TypeMarkSyncWindow(WebToolWindow):
         """Select the elements of a type in Revit: all of them, or those in the "view" or the "selection" that the list was made for.
         {"selected": how many}"""
         self._at_home()
-        if self.project is None:
+        if self.project is None or not self.sent:
             raise ValueError("The project has changed. Try again.")
         elements = [element for row in self.project["rows"] if row["key"] == key for element in row["placed"]
                     if where == "whole" or element in (self.in_view if where == "view" else self.selection)]
@@ -186,13 +189,13 @@ class TypeMarkSyncWindow(WebToolWindow):
         self._at_home()
         if self.plan is None or revision != self.revision:
             raise ValueError("The list has changed. Look at it again, then export it.")
+        path = forms.save_file(file_ext="xlsx", default_name=u"{} - {}.xlsx".format(TITLE, file_name(self.doc.Title)), title="Save the list for Excel")
+        if not path:
+            return None
         import datetime
         import {{ ns }}_typemark_export as export       # not before it is needed: xlsxwriter is pyRevit's, and the tool works without it
         rows = self.plan.sheet(keys or [])
         made = export.workbook(rows, [(u"Project", self.doc.Title)] + [tuple(fact) for fact in facts or []], TITLE, __author__, datetime.datetime.now())
-        path = forms.save_file(file_ext="xlsx", default_name=u"{} - {}".format(TITLE, file_name(self.doc.Title)), title="Save the list for Excel")
-        if not path:
-            return None
         try:
             with open(path, "wb") as stream:
                 stream.write(made)

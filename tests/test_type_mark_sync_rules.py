@@ -257,6 +257,8 @@ class AnalysisTests(unittest.TestCase):
             ("parts differ", glazing(source("panel", "GL-01"), source("mullion", "MT-02")), "decision", None, []),
             ("one mark", generic(source("type_param", "WD-06"), source("geometry", "WD-06")), "auto", 0, []),
             ("two marks", generic(source("type_param", "WD-06"), source("geometry", "MT-02")), "decision", None, []),
+            ("another on its instances", generic(source("type_param", "MT-02"), source("instance_param", "WD-01")), "decision", None, []),
+            ("the same on its instances", generic(source("type_param", "WD-01"), source("instance_param", "WD-01")), "auto", 0, []),
             ("no material", generic(), "nomark", None, []),
             ("no mark", generic(source("type_param")), "nomark", None, []),
             ("varies", generic(source("type_param", "WD-06"), instance_varies=["Finish"]), "nomark", None,
@@ -264,7 +266,7 @@ class AnalysisTests(unittest.TestCase):
             ("instance only", generic(source("type_param"), source("instance_param", "MT-01")), "nomark", None,
              ["instance"]),
         ])
-        self.assertEqual(len(set(sentences)), len(sentences) - 2)     # the three clean panel cases
+        self.assertEqual(len(set(sentences)), len(sentences) - 3)     # the three clean panel cases, and two with one mark
         self.assertEqual(rules.analyze([glazing()])[0]["kind"], "Sloped glazing")
         bench = rules.analyze([generic(family_name="Bench", type_name="Long", in_place=True)])[0]
         self.assertEqual((bench["kind"], bench["display_name"], bench["rename_allowed"]),
@@ -272,6 +274,20 @@ class AnalysisTests(unittest.TestCase):
         self.assertTrue(row("generic")["rename_allowed"])
         self.assertTrue(rules.analyze([generic(instance_varies=["Finish"])])[0]["blocked"])
         self.assertFalse(row("generic")["blocked"])
+
+    def test_what_a_decision_is_between(self):
+        """A mark in the type that comes from one of these says that somebody has decided."""
+        for made, choices in (
+                (record("roofs", layer("Finish1", "RF-01"), slab(), layer("Finish2", "SF-02")), [0, 2]),
+                (record("floors", plain(), layer("Finish1", "A-1"), layer("Finish2", "B-2"), slab()), [1, 2]),
+                (record("floors", plain(), layer("Substrate", "PL-01"), slab()), [1, 2]),
+                (record("floors", layer("Finish1", name=OAK), layer("Finish2", "UL-01"), slab()), []),
+                (record("roofs", compound=False, sources=[source("panel", "GL-01"), source("panel")]), []),
+                (record("roofs", compound=False, sources=[source("panel", "GL-01"), source("mullion", "MT-02")]), [0, 1]),
+                (record("generic", sources=[source("type_param", "A-1"), source("geometry", "B-2"), source("instance_param", "C-3")]), [0, 1]),
+                (record("roofs", layer("Finish1", "RF-01"), layer("Finish2", "SF-02"), scan_incomplete=["a floor"]), [])):
+            found = rules.analyze([made])[0]
+            self.assertEqual((found["base"], found["choices"]), ("decision", [found["candidates"][index]["key"] for index in choices]))
 
     def test_nothing_is_proposed_from_an_incomplete_scan(self):
         notes = ["the type of 1 placed floor could not be read"]
@@ -322,7 +338,8 @@ class StateTests(unittest.TestCase):
         blocked = row("generic", sources=[source("type_param", "WD-06")], instance_varies=["Finish"])
         self.assertEqual(rules.row_status(blocked, typed="GM-1"), "nomark")
         bench = row("generic", sources=[source("type_param", "WD-06"), source("instance_param", "MT-01")])
-        self.assertEqual(states(bench, bench["candidates"][1]["key"]), ("WD-06", "missing"))
+        self.assertEqual(states(bench, bench["candidates"][1]["key"]), ("", "decision"))      # what one instance has can't be picked
+        self.assertEqual(states(bench, bench["candidates"][0]["key"]), ("WD-06", "missing"))
         self.assertEqual([s for s in rules.STATUSES if rules.is_checkable(s)], ["missing", "mismatch"])
         self.assertEqual([rules.STATUS_LABELS[s] for s in rules.STATUSES],
                          ["Missing", "Mismatch", "Needs a decision", "No mark", "In sync"])
@@ -433,7 +450,7 @@ class NameTests(unittest.TestCase):
         queued = {"fl - tz-02": [11], "fl - wd-03": [10]}
 
         def problem(name):
-            return rules.type_name_problem(name, own, names, list("{}[]|;<>?`:~"), queued)
+            return rules.type_name_problem(name, own, rules.names_by_key(names), list("{}[]|;<>?`:~"), queued)
 
         for name in ("FL - WD-02 Oak", "!FL - WD-02 Oak", "FL - wd-01 Oak", "FL - WD-03", "x" * 255):
             self.assertEqual(problem(name), "", name)
@@ -445,7 +462,7 @@ class NameTests(unittest.TestCase):
         self.assertEqual(len(set(found)), 5)
         self.assertTrue(all(text.endswith(".") for text in found), found)
         # Two types may already share a name: the other one still counts.
-        self.assertTrue(rules.type_name_problem("fl - wd-01 oak", own, {**names, 14: "FL - WD-01 Oak"}, [], {}))
+        self.assertTrue(rules.type_name_problem("fl - wd-01 oak", own, rules.names_by_key({**names, 14: "FL - WD-01 Oak"}), [], {}))
 
     def test_a_new_name_is_trimmed_and_compared_without_case(self):
         own = {"type_name": "FL - WD-01"}

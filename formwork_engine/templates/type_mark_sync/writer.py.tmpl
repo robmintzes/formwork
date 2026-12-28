@@ -37,26 +37,36 @@ class _Patience(DB.ICentralLockedCallback):
 
 
 def _check_out(doc, numbers):
-    """{type's id: why it can't be changed now}, of the types that this user can't have."""
+    """({type's id: why it can't be changed now}, whether anything was borrowed)"""
     if not reader.is_shared(doc):
-        return {}
+        return {}, False
     options, wanted = DB.TransactWithCentralOptions(), HashSet[DB.ElementId]()
-    options.SetLockCallback(_Patience())
-    for number in numbers:
-        wanted.Add(eid(number))
     try:
+        options.SetLockCallback(_Patience())
+        for number in numbers:
+            wanted.Add(eid(number))
+        missing = reader.to_borrow(doc, numbers)            # asked first, because the check-out changes the answer
         got = set([eid_int(key) for key in DB.WorksharingUtils.CheckoutElements(doc, wanted, options)])
+        reasons = [(number, _in_the_way(doc, number, got)) for number in numbers]
+        return dict([(number, reason) for number, reason in reasons if reason]), bool(got.intersection(missing))
     except Exception as error:
         log(u"Type Mark Sync: the types could not be borrowed: {}", error)
-        return dict((number, "The central model did not answer, or someone is synchronizing. Try again in a minute.") for number in numbers)
-    blocked = {}
-    for number in numbers:
-        if number not in got:
-            owner = DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, eid(number)).Owner
-            blocked[number] = u"{} is editing this type.".format(owner or "Someone else")
-        elif DB.WorksharingUtils.GetModelUpdatesStatus(doc, eid(number)) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
-            blocked[number] = "Someone has changed this type in the central model. Reload the latest, then try again."
-    return blocked
+        return dict((number, "The central model did not answer, or someone is synchronizing. Try again in a minute.") for number in numbers), True
+    finally:
+        options.Dispose()
+
+
+def _in_the_way(doc, number, got):
+    """Why a type can't be changed after the check-out, or ""."""
+    if number not in got:
+        return u"{} is editing this type.".format(DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, eid(number)).Owner or "Someone else")
+    if DB.WorksharingUtils.GetModelUpdatesStatus(doc, eid(number)) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+        return "Someone has changed this type in the central model. Reload the latest, then try again."
+    return ""
+
+
+class _Nothing(Refused):
+    """Not one change came about. ``TypeRun.problems`` has the reasons."""
 
 
 class TypeRun(object):
@@ -76,7 +86,7 @@ class TypeRun(object):
             else:
                 self._try("name", change, self.names, self._name)
         if not self.marks and not self.names:
-            raise Refused("Revit took none of the changes.")
+            raise _Nothing()
 
     def _try(self, what, change, kept, write):
         try:
@@ -118,10 +128,19 @@ class TypeRun(object):
         if there != change["new" if what == "mark" else "new_name"]:
             raise Refused(u"Revit made it {}.".format(there or "empty"))
 
+    def is_expected(self, message):
+        """Revit's warning that types share a Type Mark. The report says it by mark, and once."""
+        return message.GetFailureDefinitionId().Guid == DB.BuiltInFailures.GeneralFailures.DuplicateValue.Guid and any([
+            eid_int(key) in self.marks for key in message.GetFailingElementIds()])
+
     def look_again(self):
         """Revit has committed. Another add-in that hears of changes can have had its own idea of a mark or a name by then."""
         for what, kept, old in (("mark", self.marks, "old"), ("name", self.names, "old_name")):
             for change in [change for change in self.changes if change["type_id"] in kept]:
+                if self._type(change) is None:
+                    self.problems.append((change, what, "The type is no longer in the project. Something else in Revit deleted it at the same time."))
+                    del kept[change["type_id"]]
+                    continue
                 there = self._there(what, change)
                 if there != kept[change["type_id"]]:
                     self.problems.append((change, what, u"It is {} now. Something else in Revit changed it at the same time.".format(there or "empty")))
@@ -141,23 +160,24 @@ def run(doc, plan):
     undo        whether Revit can take it back. After borrowing a type from the central model it often can't."""
     changes = [plan.changes[key] for key in plan.order if key in plan.changes]
     numbers, warnings = [change["type_id"] for change in changes], []
-    borrowed = reader.to_borrow(doc, numbers)           # asked before the check-out, which changes the answer
-    blocked = _check_out(doc, numbers)
+    blocked, borrowed = _check_out(doc, numbers)
     work = TypeRun(doc, [change for change in changes if change["type_id"] not in blocked])
     work.problems += [(change, "type", blocked[change["type_id"]]) for change in changes if change["type_id"] in blocked]
     try:
         if not work.changes:
-            raise Refused("")
-        in_transaction(doc, UNDO, work.work, warnings, [DB.BuiltInFailures.GeneralFailures.DuplicateValue])
+            raise _Nothing()
+        in_transaction(doc, UNDO, work.work, warnings, work.is_expected)
     except Unsure as reason:
         return _failed(work, "The change may be partly there", u"{}".format(reason))
+    except _Nothing:
+        return _failed(work, "Nothing was changed", "")
     except Refused as reason:
-        return _failed(work, "Nothing was changed", u"{}".format(reason) if not work.problems else "")
+        return _failed(work, "Nothing was changed", u"{}".format(reason))
     except Exception as error:
         log(u"Type Mark Sync: failed: {}", error)
         return _failed(work, "Nothing was changed", u"Revit stopped the change: {}".format(error))
     work.look_again()
-    return _report(work, warnings, not [number for number in borrowed if number not in blocked])
+    return _report(work, warnings, not borrowed)
 
 
 def _problems(work):

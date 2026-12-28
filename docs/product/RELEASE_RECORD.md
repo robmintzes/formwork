@@ -824,10 +824,11 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - Only the list that is on screen can run, and nothing is written when a type, a mark, a material or a name has changed since. The
     source skipped such types and wrote the others.
   - When the layer that shows has a material without a mark, the user decides. The source took the mark of the next finish layer: an
-    underlayment's for the oak on top of it. The same goes for a glazed roof in which some of the panels have a material without a mark.
+    underlayment's for the oak on top of it. The same goes for a glazed roof in which some of the panels have a material without a
+    mark, or are walls, and for a Generic Model with one mark on the type and another on its elements.
   - A dimension or a rating in a name is no code. The source could turn `3" Slab` into `CN-01" Slab`, and `UL-D916` into `CN-01`.
-- **Changed, because it asked again:** a type that has the mark of one of its layers counts as decided. In the source, a roof with
-  two faces that show needed a decision every time the tool was opened.
+- **Changed, because it asked again:** a type that has one of the marks that a decision is between counts as decided. In the
+  source, a roof with two faces that show needed a decision every time the tool was opened.
 - **Changed, because it could take long:** Generic Models are only read when the user asks for them or has selected one, because
   every element's own parameters have to be looked at. When someone is synchronizing, the tool waits 20 seconds for the central
   model, and then says so. Revit by itself waits without an end.

@@ -35,7 +35,10 @@ class Document(revit_legends.Document):
         revit_legends.Document.__init__(self, title, unit=unit)
         self.others, self.mine, self.central, self.locked_for, self.borrowed_now = {}, set(), None, 0, []
         self.mark_comes_out = self.name_comes_out = self.refuses_marks = None
-        self.unique_names, self.IsReadOnly = False, False
+        self.unique_names, self.IsReadOnly, self.IsModelInCloud, self.central_path = False, False, False, "//server/library.rvt"
+
+    def GetWorksharingCentralModelPath(self):
+        return plain(Empty=not self.central_path)
 
 
 class Material(Element):
@@ -206,6 +209,15 @@ class Collector(revit_legends.Collector):
         return [element.Id for element in self.elements]
 
 
+class About(type(u"")):
+    """What Revit says, with the elements that it is about."""
+
+    def __new__(cls, text, keys):
+        made = type(u"").__new__(cls, text)
+        made.keys = keys
+        return made
+
+
 class Transaction(revit_curves.Transaction):
     """Revit warns of every mark that types of a category share once one of them was written."""
 
@@ -215,7 +227,8 @@ class Transaction(revit_curves.Transaction):
         marks = [(each.Category.BuiltInCategory, each.values["ALL_MODEL_TYPE_MARK"]) for each in kinds]
         touched = set([mark for each, mark in zip(kinds, marks) if mark[1] and mark[1] != before.get(each.Id.Value) and marks.count(mark) > 1])
         more, self.doc.failures = self.doc.failures, self.doc.failures + [
-            (self.name, ("Warning", "Elements have duplicate \"Type Mark\" values.")) for _ in touched]
+            (self.name, ("Warning", About("Elements have duplicate \"Type Mark\" values.", [
+                each.Id for each, mark in zip(kinds, marks) if mark == shared]))) for shared in touched]
         try:
             return revit_curves.Transaction.Commit(self)
         finally:
@@ -227,12 +240,16 @@ def _definition(message):
 
 
 revit_curves.Message.GetFailureDefinitionId = _definition
+revit_curves.Message.GetFailingElementIds = lambda message: getattr(message.text, "keys", [])
 
 
 # -- the central model -------------------------------------------------------------------------
 
 class Options(object):
-    patience = None
+    patience, disposed = None, 0
+
+    def Dispose(self):
+        Options.disposed += 1
 
     def SetLockCallback(self, callback):
         self.patience = callback
@@ -339,6 +356,7 @@ def project(workshared=False):
         RoofType(doc, "Zinc over oak soffit", [("Finish1", 0.05, zinc), ("Structure", 9.5, None), ("Finish2", 0.75, oak)]),      # two faces that show
         RoofType(doc, "Skylight", None, parts={"AUTO_PANEL": panel, "AUTO_MULLION_INTERIOR_GRID1": mullion})]
     counter, bench, planter = Family(doc, "Reception counter"), Family(doc, "Bench"), Family(doc, "Planter", in_place=True)
+    ramp = FamilySymbol(doc, Family(doc, "Ramp", in_place=True), "Ramp", category="OST_Floors")
     generic = [
         FamilySymbol(doc, counter, "ST-01 Stone top", parameters=[Parameter("Top", stone), Parameter("Base"), Parameter("Length", spec=Spec("length"), storage="Double")]),
         FamilySymbol(doc, counter, "Two materials", parameters=[Parameter("Top", stone), Parameter("Base", walnut)]),
@@ -350,7 +368,8 @@ def project(workshared=False):
     second = [Placed(doc, kind) for kind in floors[1:7] + ceilings] + [
         Placed(doc, roofs[0]), Placed(doc, roofs[1], grids=[grid([Placed(doc, panel)], [Placed(doc, mullion)])]),
         FamilyInstance(doc, generic[1], shape=[stone, walnut]), FamilyInstance(doc, generic[2], parameters=[Parameter("Seat", oak, number=seat)]),
-        FamilyInstance(doc, generic[2], parameters=[Parameter("Seat", walnut, number=seat)]), FamilyInstance(doc, generic[3], shape=[bronze])]
+        FamilyInstance(doc, generic[2], parameters=[Parameter("Seat", walnut, number=seat)]), FamilyInstance(doc, generic[3], shape=[bronze]),
+        FamilyInstance(doc, ramp, shape=[concrete])]
     doc.ActiveView = View(doc, "Level 1", shows=first)
     doc.other_view = View(doc, "Level 2", shows=second)
     doc.sheet = ViewSheet(doc, "A-101", "Plans", [doc.ActiveView])

@@ -169,6 +169,8 @@ def _row(record, kind, candidates):
         "painted_capped": record["painted_capped"],
         "candidates": candidates,
         "auto_source": None,
+        # The candidates that a decision is between. When the type has the mark of one of them, somebody has decided.
+        "choices": [],
         "base": BASE_NOMARK,
         "blocked": False,
         "reason": "",
@@ -198,9 +200,11 @@ def _auto(row, cand, reason):
     return row
 
 
-def _decide(row, reason):
+def _decide(row, reason, choices=()):
+    """Without choices, no mark in the type can settle it: what shows has no mark, or not all of it could be read."""
     row["base"] = BASE_DECISION
     row["reason"] = reason
+    row["choices"] = [c["key"] for c in choices if c["selectable"]]
     return row
 
 
@@ -230,6 +234,7 @@ def _hold_if_incomplete(row, record, instance_checks=False):
             "; ".join(notes[:3]),
             "Check the model." if row["blocked"] else "Check the model, then set the Type Mark yourself."),
     })
+    row["choices"] = []
     if row["base"] == BASE_AUTO:
         row["auto_source"] = None
         _decide(row, "The scan was incomplete, so no mark is proposed. %s" % row["reason"])
@@ -296,7 +301,7 @@ def _analyze_one_sided(record, kind, from_top):
                                   "have the same one." % side)
     if finishes:
         return _decide(row, "The %s layer is <By Category>, and the finish layers have different Material Marks. Pick "
-                            "the layer that sets the Type Mark." % side)
+                            "the layer that sets the Type Mark." % side, finishes)
     if len(distinct_marks(coded)) == 1:
         chosen = coded[0]
         if len(coded) == 1:
@@ -314,7 +319,7 @@ def _analyze_one_sided(record, kind, from_top):
         row["warnings"].append({"kind": "exposed", "text": warning})
         return _auto(row, chosen, reason)
     return _decide(row, "The %s layer is <By Category>, and the layers that are not finishes have different Material "
-                        "Marks. Pick the layer that sets the Type Mark, or skip this type." % side)
+                        "Marks. Pick the layer that sets the Type Mark, or skip this type." % side, coded)
 
 
 def _analyze_roof(record):
@@ -334,7 +339,7 @@ def _analyze_roof(record):
     bottom_mark = bottom["material_mark"] if bottom is not top else ""
     if top_mark and bottom_mark and top_mark != bottom_mark:
         return _decide(row, "The top face has %s and the soffit has %s. Pick the face that sets the Type Mark." % (
-            top_mark, bottom_mark))
+            top_mark, bottom_mark), [top, bottom])
     if top_mark:
         if bottom_mark:
             return _auto(row, top, "The top face and the soffit have the same Material Mark.")
@@ -365,7 +370,7 @@ def _analyze_roof(record):
         return _decide(row, "An outer face is %s, which has no Material Mark. Only layers inside the roof have one. "
                             "Pick a layer, type a Type Mark, or skip this type." % _assigned_name(assigned[0]))
     return _decide(row, "The top face and the soffit have no Material Mark, and the layers between them have "
-                        "different ones. Pick the layer that sets the Type Mark, or skip this type.")
+                        "different ones. Pick the layer that sets the Type Mark, or skip this type.", coded)
 
 
 def _analyze_glazing(record):
@@ -389,12 +394,12 @@ def _analyze_glazing(record):
         return _nomark(row, "No curtain panel or mullion material has a Material Mark.")
     if len(panel_marks) > 1:
         return _decide(row, "The panels have different Material Marks. Pick the material that sets the Type Mark, "
-                            "type a Type Mark, or skip this type.")
+                            "type a Type Mark, or skip this type.", panels)
     if not panel_marks:
         return _decide(row, "No panel material has a Material Mark, only mullion materials do. Pick a mullion "
-                            "material if it should set the Type Mark, type a Type Mark, or skip this type.")
+                            "material if it should set the Type Mark, type a Type Mark, or skip this type.", mullions)
     return _decide(row, "The panels and mullions have different Material Marks. Pick the material that sets the Type "
-                        "Mark, type a Type Mark, or skip this type.")
+                        "Mark, type a Type Mark, or skip this type.", candidates)
 
 
 def _analyze_generic(record):
@@ -422,13 +427,17 @@ def _analyze_generic(record):
         })
         return _nomark(row, "Only a material set on each instance has a Material Mark, so this type cannot get a "
                             "Type Mark here.")
+    if len(marks) == 1 and distinct_marks(instance) not in ([], marks):
+        return _decide(row, "This type has a material with the Material Mark %s, and its instances have one with %s. Pick "
+                            "the type's, type a Type Mark, or skip this type." % (
+                                marks[0], ", ".join(distinct_marks(instance))), main)
     if len(marks) == 1:
         chosen = [c for c in main if c["material_mark"] == marks[0]][0]
         return _auto(row, chosen, "This type's materials have one Material Mark (from %s)." % (
             chosen["label"] or "geometry"))
     if len(marks) > 1:
         return _decide(row, "This type's materials have different Material Marks. Pick the one that sets the Type "
-                            "Mark.")
+                            "Mark.", main)
     if not candidates:
         return _nomark(row, "No material was found on this type, in its parameters or its geometry.")
     return _nomark(row, "None of this type's materials has a Material Mark.")
@@ -665,6 +674,14 @@ def name_key(value):
     return text(value).lower()
 
 
+def names_by_key(names):
+    """{name_key: [(type id, name)]} of {type id: name}: see type_name_problem."""
+    found = {}
+    for tid in sorted(names):
+        found.setdefault(name_key(names[tid]), []).append((tid, names[tid].strip()))
+    return found
+
+
 def planned_type_name(row, new_name):
     """The new name of the row's type, or "" when new_name is blank or the name it has."""
     value = trim_name(new_name)
@@ -673,11 +690,11 @@ def planned_type_name(row, new_name):
     return value
 
 
-def type_name_problem(new_name, row, names, prohibited, queued):
+def type_name_problem(new_name, row, taken, prohibited, queued):
     """"" when the row's type can be renamed to new_name, else why it can't.
 
-    names: {type id: name} of every type in the row's rename scope. prohibited: the characters this Revit refuses in
-    a name. queued: {name_key: [type ids]} of the other renames of this run in that scope. A name that changes nothing
+    taken: names_by_key of every type in the row's rename scope. prohibited: the characters this Revit refuses in a
+    name. queued: {name_key: [type ids]} of the other renames of this run in that scope. A name that changes nothing
     is no problem here; planned_type_name leaves it out.
     """
     value = trim_name(new_name)
@@ -694,9 +711,9 @@ def type_name_problem(new_name, row, names, prohibited, queued):
     if bad:
         return "Revit does not allow %s in a type name." % " ".join(bad)
     key = name_key(value)
-    for tid in sorted(names):
-        if tid != row["type_id"] and name_key(names[tid]) == key:
-            return "Another type already uses the name \"%s\"." % names[tid].strip()
+    for tid, name in taken.get(key, []):
+        if tid != row["type_id"]:
+            return "Another type already uses the name \"%s\"." % name
     if [tid for tid in queued.get(key, []) if tid != row["type_id"]]:
         return "Another type is being renamed to this name too."
     return ""

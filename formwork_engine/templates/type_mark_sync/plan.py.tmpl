@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Type Mark Sync: what a run would do to the project, without Revit.
 
-``project`` is what reader.py makes of the project: {"rows": of rules.py, "names": {scope: {type's id: its name}}, "generic"}.
+``project`` is what reader.py makes of the project: {"rows": of rules.py, "names": {scope: names_by_key of rules.py}, "generic"}.
 
 ``state`` is what the user has set on the page. A type goes by ``key``, its id as text:
 
@@ -33,7 +33,6 @@ class Plan(object):
         self.types = dict((row["key"], row) for row in project["rows"])
         self.order = [row["key"] for row in project["rows"]]
         wanted = set(state.get("checked") or [])
-        self.gone = sorted(wanted.difference(self.types))
         self.rows = dict((key, self._becomes(self.types[key])) for key in self.order)
         self._check_names([key for key in self.order if key in wanted])
         self.changes = dict((key, self._change(key)) for key in self.order if key in wanted and any(self.rows[key]["writes"].values()))
@@ -46,8 +45,7 @@ class Plan(object):
         pick, typed = self.picks.get(key), rules.text(self.marks.get(key))
         status, source = rules.row_status(row, pick, typed), rules.effective_source(row, pick)
         if status == rules.DECISION:
-            # Somebody has decided already when the type has the mark of one of its materials.
-            settled = [each for each in row["candidates"] if each["selectable"] and each["material_mark"] == row["current_mark"]]
+            settled = [each for each in row["candidates"] if each["key"] in row["choices"] and each["material_mark"] == row["current_mark"]]
             if settled:
                 status, source = rules.INSYNC, settled[0]
         mark = row["current_mark"] if status == rules.INSYNC else rules.effective_mark(row, pick, typed) if rules.is_checkable(status) else ""
@@ -57,7 +55,8 @@ class Plan(object):
         suggested, name = "", ""
         if self.renames and row["rename_allowed"]:
             # A code in a name says what the Type Mark says, so it only changes to a mark that the type gets, or has.
-            suggested = rules.planned_type_name(row, rules.suggest_type_name(row["type_name"], row["current_mark"], mark)) if mark and not problem else ""
+            if mark and not problem:
+                suggested = rules.planned_type_name(row, rules.suggest_type_name(row["type_name"], row["current_mark"], mark))
             name = suggested if self.names.get(key) is None else rules.planned_type_name(row, self.names[key])
         return {"status": status, "mark": mark, "source": source["key"] if source and not typed else None, "typed": bool(typed) and not row["blocked"],
                 "suggested": suggested, "name": name, "mark_problem": problem, "name_problem": "",
@@ -108,12 +107,15 @@ class Plan(object):
                 continue
             row, now = self.types[key], self.rows[key]
             source = [each for each in row["candidates"] if each["key"] == now["source"]]
-            notes = [row["reason"]] + [warning["text"] for warning in row["warnings"]] + [now["mark_problem"], now["name_problem"]]
+            notes = []
+            for note in [row["reason"]] + [warning["text"] for warning in row["warnings"]] + [now["mark_problem"], now["name_problem"]]:
+                if note and note not in notes:
+                    notes.append(note)
             found.append({"category": row["category_label"], "kind": row["kind"], "name": row["display_name"], "new_name": now["name"], "placed": len(row["placed"]),
                           "checked": key in checked, "material": source[0]["material_name"] if source else "",
                           "material_mark": source[0]["material_mark"] if source else "", "mark": row["current_mark"],
                           "new_mark": now["mark"] if rules.is_checkable(now["status"]) else "", "status": rules.STATUS_LABELS[now["status"]],
-                          "notes": "\n".join([note for note in notes if note])})
+                          "notes": "\n".join(notes)})
         return found
 
 
@@ -141,13 +143,17 @@ def surprises(shown, now):
 
     def say(name, what):
         found.append({"name": name, "what": what})
-    for key in shown.order:
+    # One that was gone can be back: Undo in Revit does that.
+    for key in shown.order + [key for key in now.order if key not in shown.types]:
         before, after = shown.changes.get(key), now.changes.get(key)
         if before is None and after is None:
             continue
         name = (before or after)["display"]
         if key not in now.types:
             say(name, "It is no longer in the project.")
+            continue
+        if key not in shown.types:
+            say(name, "It wasn't in the project before.")
             continue
         row, fresh = now.types[key], now.rows[key]
         if row["type_name"] != shown.types[key]["type_name"]:

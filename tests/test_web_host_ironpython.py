@@ -1158,7 +1158,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual((found["name"], found["code"], "MÖ-07 Füße" in words, "Möbel<" in words), ("Füße neu", "WD-01 Ähnlich", True, True), details)
         done, page = found["done"], {each["name"]: each for each in found["page"]}
         self.assertEqual((done["status"], [each["reason"] for each in done["problems"]], done["undo"]), ("partial", ["René is editing this type."], False), details)
-        self.assertEqual((len(done["written"]), found["borrowed"]), (found["model"]["counts"]["types"] - 1, len(done["written"])), details)
+        self.assertEqual((len(done["written"]), found["borrowed"]), (found["model"]["counts"]["types"] - 1, found["model"]["counts"]["types"]), details)
         self.assertEqual((found["left"], page["Limestone 3/4\""]["parts"][0]["thick"], page["WD-01 Oak on sleepers"]["in_view"]), (["Raised floor"], "0.75\"", 2), details)
 
     def test_type_mark_sync_on_netfx(self) -> None:

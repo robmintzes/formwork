@@ -117,21 +117,20 @@ def _is_material(parameter):
     return parameter.StorageType == DB.StorageType.ElementId and DB.SpecTypeId.Reference.Material.Equals(parameter.Definition.GetDataType())
 
 
-def material_parameters(element, materials, role, notes, prefix=u"", key=u""):
+def material_parameters(element, materials, role, notes, prefix=u"", key=u"", origin=""):
     """A source for each material parameter. Names are not unique in Revit, and the id of a family's parameter can be invalid, so a
     parameter goes by both."""
-    found, seen = [], set()
+    found, seen = [], {}
     for parameter in notes.read("a list of parameters", lambda: list(element.Parameters)):
-        if not notes.read("a parameter", lambda: _is_material(parameter), False):
+        read = notes.read("a parameter", lambda: _is_material(parameter) and (parameter.Definition.Name, eid_int(parameter.Id), parameter.AsElementId()))
+        if not read:
             continue
-        name = parameter.Definition.Name
-        same = u"{}|{}".format(eid_int(parameter.Id), name)
-        if same in seen:
+        name, same = read[0], u"{}|{}".format(read[1], read[0])
+        seen[same] = seen.get(same, 0) + 1
+        if seen[same] > 1:
             notes.add(u"two material parameters called {} could not be told apart".format(name))
-            continue
-        seen.add(same)
-        found.append(dict(materials.get(parameter.AsElementId()), key=u"{}{}:{}".format(key, role, same), role=role, label=prefix + name, origin="",
-                          name=name, same=same))
+            same = u"{}#{}".format(same, seen[same])
+        found.append(dict(materials.get(read[2]), key=u"{}{}:{}".format(key, role, same), role=role, label=prefix + name, origin=origin, name=name, same=same))
     return found
 
 
@@ -143,8 +142,8 @@ def _layers(structure, materials):
             for index, layer in enumerate(structure.GetLayers())]
 
 
-def _painted(elements, notes):
-    looked_at = elements[:MOST_PAINTED]
+def _painted(elements):
+    looked_at, notes = elements[:MOST_PAINTED], Notes()             # that go nowhere: paint is no reason to hold a mark back
     return (len([element for element in looked_at if notes.read("the paint of an element", lambda: list(element.GetMaterialIds(True)))]),
             len(elements) > len(looked_at))
 
@@ -153,17 +152,27 @@ class Glazing(object):
     """Of what a sloped glazing type is made: its own panels and mullions, and those that someone has put in a roof instead."""
 
     def __init__(self, doc, materials, notes):
-        self.doc, self.materials, self.notes, self.sources, self.seen = doc, materials, notes, [], set()
+        self.doc, self.materials, self.notes, self.sources = doc, materials, notes, []
+        self.seen, self.found = {}, set()           # {type's id: whether it has a material parameter}, and materials that are in already
 
-    def add(self, role, key, label, origin):
-        """The materials of a panel's or a mullion's type."""
-        if not is_id(key) or (role, eid_int(key)) in self.seen:
+    def add(self, role, key, label, origin, element=None):
+        """The materials of a panel's or a mullion's type, or when the type has none to set, of the ``element`` in the roof."""
+        part = self.doc.GetElement(key) if is_id(key) else None
+        if part is None:
+            if element is not None:
+                self.notes.add("the type of a {} could not be read".format(role))
             return
-        self.seen.add((role, eid_int(key)))
-        part = self.doc.GetElement(key)
-        if part is not None:
-            self.sources += [dict(source, origin=origin) for source in material_parameters(
-                part, self.materials, role, self.notes, u"{}, {}: ".format(label, name_of(part)), u"{}:{}:".format(origin, eid_int(key)))]
+        number, label = eid_int(key), u"{}, {}: ".format(label, name_of(part))
+        if number not in self.seen:
+            own = material_parameters(part, self.materials, role, self.notes, label, u"{}:{}:".format(origin, number), origin)
+            self.seen[number] = bool(own)
+            self.sources += own
+        if not self.seen[number] and element is not None:           # a wall as a panel, or a family with its material inside
+            for each in self.notes.read("the materials of a " + role, lambda: list(element.GetMaterialIds(False))):
+                same = u"{}:{}:{}".format(role, number, eid_int(each))
+                if same not in self.found:
+                    self.found.add(same)
+                    self.sources.append(dict(self.materials.get(each), key=same, role=role, label=label + "its geometry", origin=origin))
 
     def of(self, roof_type, roofs):
         for role, label, parameters in GLAZING:
@@ -181,7 +190,9 @@ class Glazing(object):
                     self.notes.add("there are more than {} panels and mullions".format(MOST_PARTS))
                     return self.sources
                 for role, key in parts:
-                    self.add(role, self.notes.read("a " + role, lambda: self.doc.GetElement(key).GetTypeId(), None), role.capitalize() + " in a roof", "placed")
+                    element, kind = self.notes.read("a " + role, lambda: (self.doc.GetElement(key), self.doc.GetElement(key).GetTypeId()), (None, None))
+                    if element is not None:
+                        self.add(role, kind, role.capitalize() + " in a roof", "placed", element)
         return self.sources
 
 
@@ -202,7 +213,7 @@ def _generic(symbol, elements, materials, notes):
     for element in elements[:MOST_SHAPES]:
         for key in notes.read("the materials of an element", lambda: list(element.GetMaterialIds(False))):
             material = materials.get(key)
-            if material["material_id"] not in covered:
+            if material["material_id"] not in covered and material["material_id"] is not None:
                 covered.add(material["material_id"])
                 sources.append(dict(material, key="geometry:{}".format(material["material_id"]), role="geometry", label="Its geometry", origin=""))
     if len(elements) > MOST_SHAPES:
@@ -218,25 +229,28 @@ def scope_of(element_type):
     return [category for category in ALWAYS if isinstance(element_type, KINDS[category])][0]
 
 
-def record(doc, category, element_type, elements, materials):
+def record(doc, category, element_type, elements, materials, unread):
+    """What rules.py needs to know of a type. One that Revit can't read in full stays in the list, without a proposal."""
     parameter = element_type.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_MARK)
-    notes = Notes()
-    painted, capped = _painted(elements, notes)
+    painted, capped = _painted(elements)
     made = {"type_id": eid_int(element_type.Id), "category": category, "family_name": element_type.FamilyName or u"", "type_name": name_of(element_type),
             "type_mark": rules.text(parameter.AsString()) if parameter is not None else u"", "type_mark_read_only": parameter is None or bool(parameter.IsReadOnly),
             "rename_scope": scope_of(element_type), "placed_ids": [eid_int(element.Id) for element in elements], "painted_count": painted,
-            "painted_capped": capped, "compound": False, "layers": [], "sources": [], "in_place": False, "instance_varies": [], "scan_incomplete": []}
-    if category == "generic":
-        made["in_place"] = bool(element_type.Family.IsInPlace)
-        made["sources"], made["instance_varies"] = _generic(element_type, elements, materials, notes)
-    else:
+            "painted_capped": capped, "compound": False, "layers": [], "sources": [], "in_place": False, "instance_varies": []}
+    evidence, whole = Notes(), Notes()
+
+    def look():
+        if category == "generic":
+            made["in_place"] = bool(element_type.Family.IsInPlace)
+            made["sources"], made["instance_varies"] = _generic(element_type, elements, materials, evidence)
+            return
         structure = element_type.GetCompoundStructure()
         if structure is not None:
             made["compound"], made["layers"] = True, _layers(structure, materials)
         elif category == "roofs":
-            made["sources"] = Glazing(doc, materials, notes).of(element_type, elements)
-    made["evidence_incomplete"] = notes.said
-    return made
+            made["sources"] = Glazing(doc, materials, evidence).of(element_type, elements)
+    whole.read("its materials", look)
+    return dict(made, evidence_incomplete=evidence.said, scan_incomplete=unread + whole.said)
 
 
 # -- the project -------------------------------------------------------------------------------
@@ -252,13 +266,13 @@ def _by_type(doc, category):
 
 
 def names(doc, families=()):
-    """{scope: {type's id: its name}}: see ``scope_of``. Of every floor type, a foundation slab's too, and so on."""
+    """{scope: names_by_key of rules.py}: see ``scope_of``. Of every floor type, a foundation slab's too, and so on."""
     found = {}
     for category in ALWAYS:
         found[category] = dict((eid_int(each.Id), name_of(each)) for each in DB.FilteredElementCollector(doc).OfClass(KINDS[category]))
     for family in families:
         found["family:{}".format(eid_int(family.Id))] = dict((eid_int(key), name_of(doc.GetElement(key))) for key in family.GetFamilySymbolIds())
-    return found
+    return dict((scope, rules.names_by_key(found[scope])) for scope in found)
 
 
 def project(doc, generic):
@@ -270,8 +284,7 @@ def project(doc, generic):
         for element_type in DB.FilteredElementCollector(doc).OfCategory(BUILT_IN[category]).WhereElementIsElementType():
             if not isinstance(element_type, KINDS[category]):
                 continue                # a floor that was modeled in place, which has a family of its own
-            made = record(doc, category, element_type, elements.get(eid_int(element_type.Id), []), materials)
-            records.append(dict(made, scan_incomplete=unread))
+            records.append(record(doc, category, element_type, elements.get(eid_int(element_type.Id), []), materials, unread))
             if category == "generic":
                 families[eid_int(element_type.Family.Id)] = element_type.Family
     return {"rows": rules.analyze(records), "names": names(doc, families.values()), "generic": generic}
@@ -295,7 +308,7 @@ def selected(doc, uidoc):
     generic = DB.Category.GetCategory(doc, BUILT_IN["generic"]).Id
     elements = [doc.GetElement(key) for key in keys]
     return set([eid_int(key) for key in keys]), any([
-        isinstance(element, DB.FamilyInstance) and element.Category is not None and element.Category.Id == generic for element in elements])
+        element is not None and element.Category is not None and element.Category.Id == generic for element in elements])
 
 
 # -- names and owners --------------------------------------------------------------------------
@@ -310,19 +323,24 @@ def refused_letters():
 
 
 def is_shared(doc):
-    """Whether there is a central model to ask. A detached copy has none."""
-    return doc.IsWorkshared and not doc.IsDetached
+    """Whether there is a central model to ask. A detached copy has none, and neither has a project whose worksets are new, until it
+    is saved."""
+    if not doc.IsWorkshared or doc.IsDetached:
+        return False
+    central = doc.GetWorksharingCentralModelPath()
+    return doc.IsModelInCloud or central is not None and not central.Empty
 
 
-def _having(doc, numbers, wanted):
-    return [number for number in numbers if DB.WorksharingUtils.GetCheckoutStatus(doc, eid(number)) == wanted] if is_shared(doc) else []
+def _status(doc, number):
+    """Who has a type, as far as this copy of the project has heard from the central model."""
+    return DB.WorksharingUtils.GetCheckoutStatus(doc, eid(number))
 
 
 def taken(doc, numbers):
-    """Which of these types someone else had when this copy of the project last heard from the central model."""
-    return _having(doc, numbers, DB.CheckoutStatus.OwnedByOtherUser)
+    """Which of these types someone else has."""
+    return [number for number in numbers if _status(doc, number) == DB.CheckoutStatus.OwnedByOtherUser] if is_shared(doc) else []
 
 
 def to_borrow(doc, numbers):
-    """Which of these types a run would borrow. When it does, Revit may forget everything there was to undo."""
-    return _having(doc, numbers, DB.CheckoutStatus.NotOwned)
+    """Which of these types a run has to borrow first. When it does, Revit may forget everything there was to undo."""
+    return [number for number in numbers if _status(doc, number) != DB.CheckoutStatus.OwnedByCurrentUser] if is_shared(doc) else []
