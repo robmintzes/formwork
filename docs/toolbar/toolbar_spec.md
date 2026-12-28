@@ -122,6 +122,16 @@ the generated firm's **Views** panel. It requires `web-host`, `ui-kit` and `pyre
 the project, in a single undoable step. Low risk, because it only adds elements; live Revit verification is required before
 production use.
 
+## Generated tool registration: Material Legend
+
+The opt-in `material-legend` surface registers `material-legend` (Material Legend, PushButton, materials, Medium risk, sandbox)
+in the generated firm's **Materials** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/material_legend/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Materials.panel/MaterialLegend.pushbutton`. It draws a legend of materials in a
+drafting or legend view, with a filled-region type for each material, and updates it in place, in a single undoable step. It
+changes and deletes only what it made. Medium risk, because its types are shared by every legend that shows the same material;
+live Revit verification is required before production use.
+
 ## Generated tool registration: Pattern Studio
 
 The opt-in `pattern-studio` surface registers `pattern-studio` (Pattern Studio, PushButton,
