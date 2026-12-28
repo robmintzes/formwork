@@ -141,7 +141,10 @@ class RequestTests(ToolCase):
     def test_a_distance_in_the_building_that_is_measured_on_the_sheet(self):
         self.assertEqual(self.preview(sides="2")["far"], "2'-0\" on the sheet is 192'-0\" in the model at 1/8\" = 1'-0\". For a distance in the building, choose In the model.")
         self.assertRegex(self.preview(mode="size", size={"width": "40'"})["far"], "^40'-0\" on the sheet is 3840'-0\" in the model")
-        for settings in (dict(sides="2", measured="model"), dict(sides='2"'), dict(sides="2", mode="shrink"), {}, dict(annotation=True, offsets="2")):
+        for settings in (dict(sides='4"'), dict(mode="size", size={"width": "49\""})):
+            self.assertRegex(self.preview(**settings)["far"], "on the sheet is", settings)
+        for settings in (dict(sides="2", measured="model"), dict(sides='3 7/8"'), dict(sides="2", mode="shrink"), {}, dict(annotation=True, offsets="2"),
+                         dict(mode="size", size={"width": "48\"", "height": "36\""})):
             self.assertEqual(self.preview(**settings)["far"], "", settings)
 
     def test_a_crop_that_would_be_nothing(self):

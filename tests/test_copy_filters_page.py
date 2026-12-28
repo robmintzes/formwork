@@ -184,7 +184,7 @@ Object.defineProperty(El.prototype, "parentElement", {get() { return this.parent
 document.createTextNode = value => { const node = new El("#text"); node.text = String(value); return node; };
 document.createElementNS = (space, tag) => new El(tag);
 window.dispatchEvent = event => {
-  window.on.filter(l => l.name === event.type).slice().forEach(l => l.fn(event));
+  window.on.filter(l => l.name === event.type).slice().forEach(l => { if (!event.stopped) l.fn(event); });
   return !event.defaultPrevented;
 };
 

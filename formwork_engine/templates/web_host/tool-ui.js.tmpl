@@ -14,6 +14,15 @@
 (function () {
   "use strict";
 
+  // A page whose size has changed can bring the browser to say that it measures something once more in the next frame. Nothing is
+  // wrong, but it comes as an error, and a tool's page stops on those. This script is loaded first, so it hears it first.
+  window.addEventListener("error", function (event) {
+    if (/^ResizeObserver loop/.test(event.message || "")) {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+    }
+  }, true);
+
   var STATES = ["idle", "waiting", "partial", "failure", "canceled", "done", "ready", "submitting"];
   var live = null, timed = null;      // what the page says, and what a countdown says, so neither replaces the other
 

@@ -38,6 +38,10 @@
 .ca-distances .ws-note { margin-top: 6px; }
 
 /* A warning, beside what it is about. It locks nothing. */
+.ca-unseen { visibility: hidden; }
+/* What will happen, beside what is typed, where the drawing and the foot are out of sight. */
+.ca-near { display: none; margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid var(--accent); font-size: var(--fs-mono); line-height: 1.45; }
+.ca-near:empty { display: none; }
 .ca-warn { margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid {{ color_status_warning_fg }}; background: {{ color_status_warning_bg }}; color: var(--ink); font-size: var(--fs-mono); line-height: 1.45; }
 
 /* Every name on one line. Four scopes go in two rows of two for it. */
@@ -46,7 +50,7 @@
 .ca .ca-four .ws-segment__indicator { bottom: auto; width: calc((100% - 6px) / 2); height: calc((100% - 6px) / 2); transform: translate(calc(100% * var(--col)), calc(100% * var(--row))); }
 
 /* What the last press did. It stays until it is closed. */
-.ca-result { margin-bottom: 22px; padding: 12px 14px; border: {{ stroke_hairline }} solid var(--accent); background: var(--card); font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+.ca-result { margin-bottom: 22px; padding: 12px 14px; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
 .ca-result h2 { margin: 0 0 6px; padding: 0; border: 0; font: {{ font_weight_display }} {{ font_size_title }}/1.15 var(--display); color: var(--ink); }
 .ca-result__summary { margin: 0 0 8px; }
 .ca-result__list { max-height: 240px; margin: 0; padding: 0; overflow: auto; list-style: none; }
@@ -195,4 +199,5 @@
   html:has(body.ca) { scroll-padding-bottom: 0; }
   .ca .ws-actions { position: static; }
   .ca .ca-screen > .ws-canvas { height: 240px; }
+  .ca-near:not(:empty) { display: block; }
 }

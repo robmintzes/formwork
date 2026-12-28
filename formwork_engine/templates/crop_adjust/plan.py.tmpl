@@ -34,7 +34,8 @@ SAME_PLACE = 0.001              # feet
 SMALLEST = 0.01                 # feet: a crop that small is a mistake
 LEAST_OFFSET = 1.0 / 96         # feet on the sheet: Revit keeps an annotation crop 1/8" away
 FARTHEST = 100000.0             # feet: Revit has no room for more
-FAR = 3                         # times its size: a crop that grows more was measured in the wrong place
+# On the sheet, in feet: nobody moves a side by 4 inches (100 mm) there, or sets a crop to more than 48 inches.
+FAR_SIDE, FAR_SIZE = 100 / 304.8, 4.0
 LONGEST_TEXT = 40
 SCALES = {384: "1/32", 192: "1/16", 128: "3/32", 96: "1/8", 64: "3/16", 48: "1/4", 32: "3/8", 24: "1/2", 16: "3/4", 12: "1", 8: "1 1/2", 4: "3"}
 
@@ -221,7 +222,7 @@ def settings_from(sent):
             "offsets": _texts(sent.get("offsets"), SIDES), "detach": sent.get("detach") is True}
 
 
-def request_from(settings, read_length):
+def request_from(settings, read_length, metric=False):
     """(request, errors). ``read_length`` makes feet of a text, or None. The request has the distances that were typed, in feet:
     {"mode", "measured", "detach", "crop": {side, "width" or "height": feet}, "offsets": {side: feet}, "asks": whether that is
     anything at all}. With a mistake in it, it asks for nothing. The errors are {"sides.top": sentence}, by field."""
@@ -234,7 +235,7 @@ def request_from(settings, read_length):
                 continue
             value = read_length(text)
             if value is None:
-                errors[group + "." + name] = u"\"{}\" is not a length. Try 4' 6\", 1/2\" or 25 mm.".format(text)
+                errors[group + "." + name] = u"\"{}\" is not a length. Try {}.".format(text, "25 mm, 2.5 m or 1/2\"" if metric else "4' 6\", 1/2\" or 25 mm")
             elif value < 0:
                 errors[group + "." + name] = "Enter zero or more." if mode == "size" else "Enter zero or more. {} moves the sides the other way.".format(
                     "Shrink" if mode == "expand" else "Expand")
@@ -514,12 +515,11 @@ class Plan(object):
 
     def far(self):
         """A sentence for somebody who typed a distance in the building and has it measured on the sheet, or ""."""
-        if self.request["measured"] != "sheet":
+        typed = max(self.request["crop"].values()) if self.request["crop"] else 0.0
+        if self.request["measured"] != "sheet" or (typed <= FAR_SIZE if self.request["mode"] == "size" else typed < FAR_SIDE):
             return ""
         for facts in self.changing():
-            now, after = facts["box"], self.decisions[facts["view"]]["box"]
-            if after and any(after[axis + 2] - after[axis] > FAR * (now[axis + 2] - now[axis]) for axis in (0, 1)):
-                typed = max(self.request["crop"].values())
+            if self.decisions[facts["view"]]["box"]:
                 return "{} on the sheet is {} in the model at {}. For a distance in the building, choose In the model.".format(
                     self.words.sheet(typed), self.words.length(typed * facts["scale"]), self.words.scale(facts["scale"]))
         return ""
