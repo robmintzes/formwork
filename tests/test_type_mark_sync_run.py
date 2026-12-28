@@ -491,12 +491,15 @@ class RunTests(ToolCase):
         self.assertEqual(self.mark(oak), "")
 
     def test_a_preview_that_fails(self):
-        """The page has got nothing, so it gets the new types the next time."""
+        """The page has got nothing, so it gets the new types the next time, and the plan before it can't run any more."""
+        self.preview(CARPET)
         self.changed()
         with mock.patch.object(self.script.reader, "taken", side_effect=RuntimeError("Out of memory.")), self.assertRaises(RuntimeError):
             self.preview(OAK)
         with self.assertRaisesRegex(ValueError, "preview has changed"):
             self.window.apply(self.window.revision)
+        with self.assertRaisesRegex(ValueError, "project has changed"):
+            self.window.select(self.key(OAK))
         self.assertEqual(len(self.preview(OAK)["types"]), 13)
 
     def test_the_project_is_read_once_for_a_preview(self):
