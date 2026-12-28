@@ -168,7 +168,7 @@ def clip(points, box):
         if enter >= leave:
             continue
         start, end = [[a[axis] + at * way[axis] for axis in (0, 1)] for at in (enter, leave)]
-        if parts and enter == 0.0 and parts[-1][-1] == start:
+        if parts and parts[-1][-1] == start:
             parts[-1].append(end)
         else:
             parts.append([start, end])
@@ -213,7 +213,7 @@ def request_from(settings, read_length):
             if not text or (linked and name != "top"):
                 continue
             value = read_length(text)
-            if value is None or value - value != 0:
+            if value is None:
                 errors[group + "." + name] = u"\"{}\" is not a length. Try 4' 6\", 1/2\" or 25 mm.".format(text)
             elif value < 0:
                 errors[group + "." + name] = "Enter zero or more." if mode == "size" else "Enter zero or more. {} moves the sides the other way.".format(
