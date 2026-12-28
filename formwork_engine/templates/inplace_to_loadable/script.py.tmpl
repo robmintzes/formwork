@@ -59,6 +59,7 @@ def is_active(doc):
 class InPlaceToLoadableWindow(WebToolWindow):
     html_file = os.path.join(HERE, "tool.html")
     title = TITLE
+    guard_close = True      # Escape answers an open question first
 
     def __init__(self, doc, uidoc, element):
         self.doc, self.uidoc = doc, uidoc
