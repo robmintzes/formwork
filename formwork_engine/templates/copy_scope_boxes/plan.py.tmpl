@@ -3,11 +3,12 @@
 
 ``project`` is what reader.py reads of the project and its links:
 
-    {"names": [name] of its own scope boxes, "workshared", "worksets": [{"id", "name", "open", "owner": who else has it, or ""}],
+    {"names": [name] of its own scope boxes, "workshared", "worksets": [{"id", "unique", "name", "open", "owner": who else has it, or ""}],
      "active": id of the active one,
      "used": [id] of the worksets its scope boxes are on, one for each box,
-     "links": [{"id", "name", "turned": the way it lies in the project, as six numbers, "boxes": [{"id", "name", "workset", "size": text,
-                "reach": [x, y, z] of its size, "middle": [x, y, z] in the project}]}],
+     "links": [{"id", "unique", "file": what tells its file from another one, "name", "turned": the way it lies in the project, as
+                six numbers, "boxes": [{"id", "unique", "name", "workset", "size": text, and what
+                reader.place_of says of it in the project}]}],
      "unloaded": [name of a link that isn't loaded]}
 """
 from __future__ import absolute_import, division, print_function
@@ -74,7 +75,7 @@ def first_workset(project, last):
 
 
 def _workset(project, asked, is_valid, is_free):
-    """{"id" or None for a new one, "name", "note", "problem"} of the workset that was asked for, or None without worksets."""
+    """{"id" and "unique", or None for a new one, "name", "note", "problem"} of the workset that was asked for, or None without worksets."""
     if not project["workshared"]:
         return None
     asked = asked if isinstance(asked, dict) else {}
@@ -83,14 +84,14 @@ def _workset(project, asked, is_valid, is_free):
         same = [workset for workset in project["worksets"] if same_name(workset["name"]) == same_name(name)]
         problem = wrong_with(name, is_valid) or ("This workset is there already. Choose it from the list." if same else
                                                  "" if is_free(name) else "Revit has a workset of its own with this name.")
-        return {"id": None, "name": name, "note": "", "problem": problem}
+        return {"id": None, "unique": None, "name": name, "note": "", "problem": problem}
     for workset in project["worksets"]:
         if workset["id"] == asked.get("id"):
             note = "" if workset["open"] else "This workset is closed. You won't see the copies until you open it."
             if workset["owner"]:
                 note = u"{} has this workset, so Revit may refuse the copies. {}".format(workset["owner"], note).strip()
-            return {"id": workset["id"], "name": workset["name"], "problem": "", "note": note}
-    return {"id": None, "name": "", "note": "", "problem": "Choose a workset."}
+            return {"id": workset["id"], "unique": workset["unique"], "name": workset["name"], "problem": "", "note": note}
+    return {"id": None, "unique": None, "name": "", "note": "", "problem": "Choose a workset."}
 
 
 # -- the plan ----------------------------------------------------------------------------------
@@ -126,10 +127,10 @@ class Plan(object):
         return bool(self.rows) and not any(row["problem"] for row in self.rows) and not (self.workset and self.workset["problem"])
 
     def for_page(self):
-        """The model that the window's ``preview`` describes, but for its revision."""
+        """The model that the window's ``preview`` describes, but for what the window knows itself."""
         wrong = len([row for row in self.rows if row["problem"]])
         return {"can_run": self.can_run(), "affixes": {"prefix": _refused_letters(self.prefix), "suffix": _refused_letters(self.suffix)},
-                "gone": self.gone, "workset": self.workset,
+                "gone": self.gone, "workset": self.workset and dict((name, self.workset[name]) for name in ("id", "name", "note", "problem")),
                 "counts": {"chosen": len(self.rows), "wrong": wrong},
                 "rows": [{"key": row["key"], "link": row["link"]["name"], "from": row["box"]["name"], "name": row["name"], "own": row["own"], "problem": row["problem"]}
                          for row in self.rows]}
@@ -146,34 +147,60 @@ def text_of_affix(value):
     return value if isinstance(value, TEXT) else u""
 
 
-def _far(one, other):
+def far(one, other):
     return max(abs(a - b) for a, b in zip(one, other))
+
+
+def same_corners(one, other, within):
+    """Whether two boxes have the same corners, in whatever order Revit gives them."""
+    return len(one) == len(other) and all(any(far(a, b) <= within for b in there) for here, there in ((one, other), (other, one)) for a in here)
+
+
+def _same_place(one, other):
+    if one["corners"] and other["corners"]:
+        return same_corners(one["corners"], other["corners"], SAME_PLACE)
+    return far(one["middle"], other["middle"]) <= SAME_PLACE and far(one["reach"], other["reach"]) <= SAME_PLACE
+
+
+def _changed(row, now):
+    """What a row of a fresh plan does otherwise than the same row before, in a sentence, or ""."""
+    if (now["link"]["unique"], now["link"]["file"]) != (row["link"]["unique"], row["link"]["file"]):
+        return u"{} is another link or another file now.".format(row["link"]["name"])
+    if now["box"]["unique"] != row["box"]["unique"]:
+        return "Another scope box has taken its place."
+    if now["problem"] != row["problem"]:
+        return now["problem"]
+    if now["box"]["name"] != row["box"]["name"]:            # also when the copy has a name of its own
+        return u"It is called {} now.".format(now["box"]["name"])
+    if not _same_place(now["box"], row["box"]) or far(now["link"]["turned"], row["link"]["turned"]) > 1e-6:
+        return "It has moved or turned, or it has another size."
+    return ""
 
 
 def surprises(shown, now):
     """[{"box": name, "what"}]: where a fresh plan does something else than the one on screen."""
     found, later = [], dict((row["key"], row) for row in now.rows)
     for row in shown.rows:
-        other, name = later.get(row["key"]), row["box"]["name"]
-        if other is None:
-            found.append({"box": name, "what": u"It is no longer in {}, or the link isn't loaded.".format(row["link"]["name"])})
-        elif other["problem"]:
-            found.append({"box": name, "what": other["problem"]})
-        elif other["name"] != row["name"]:
-            found.append({"box": name, "what": u"It is called {} now.".format(other["box"]["name"])})
-        elif (_far(other["box"]["middle"], row["box"]["middle"]) > SAME_PLACE or _far(other["box"]["reach"], row["box"]["reach"]) > SAME_PLACE
-              or _far(other["link"]["turned"], row["link"]["turned"]) > 1e-6):
-            found.append({"box": name, "what": "It has moved or turned, or it has another size."})
+        other = later.get(row["key"])
+        what = u"It is no longer in {}, or the link isn't loaded.".format(row["link"]["name"]) if other is None else _changed(row, other)
+        if what:
+            found.append({"box": row["box"]["name"], "what": what})
     before, after = shown.workset, now.workset
     if before is None and after is not None:
         found.append({"box": "", "what": "The project has worksets now. Choose one for the copies."})
-    elif before is not None and (after is None or (after["name"], after["note"], after["problem"]) != (before["name"], before["note"], before["problem"])):
+    elif before is not None and (after is None or any(after[name] != before[name] for name in ("unique", "name", "note", "problem"))):
         found.append({"box": "", "what": u"The workset {} is not what it was. {}".format(before["name"], (after["problem"] or after["note"]) if after else "").strip()})
     return found
 
 
+def same(before, now):
+    """Whether two plans do the same."""
+    rows, others = [[(row["key"], row["name"], row["problem"]) for row in plan.rows] for plan in (before, now)]
+    return rows == others and not surprises(before, now)
+
+
 def names_of_links(links):
-    """[a name for each of [(title, the instance's own name)]]. The same link can be placed more than once."""
+    """[a name for each of [(title, the instance's own name)]], no two the same. The same link can be placed more than once."""
     names = []
     for index, (title, own) in enumerate(links):
         same = [at for at, (other, _) in enumerate(links) if other == title]
@@ -183,7 +210,17 @@ def names_of_links(links):
             names.append(u"{} ({})".format(title, own))
         else:
             names.append(u"{} ({} of {})".format(title, same.index(index) + 1, len(same)))
-    return names
+    # A file can be called what another link was given as a name here.
+    lowered = [same_name(name) for name in names]
+    used, apart = set(lowered), []
+    for name in names:
+        label, number = name, 0
+        while lowered.count(same_name(name)) > 1 and same_name(label) in used:
+            number += 1
+            label = u"{} ({})".format(name, number)
+        used.add(same_name(label))
+        apart.append(label)
+    return apart
 
 
 def in_order(boxes):

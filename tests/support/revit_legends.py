@@ -46,6 +46,8 @@ class Document(revit_curves.Document):
         revit_curves.Document.__init__(self, title, unit=unit)
         self.notes_come_out, self.swatches_shift, self.copies_bring, self.keeps_scale, self.schemas = None, None, (), False, {}
         self.default_text, self.newer, self.IsDetached = None, [], False
+        for style in self.styles:
+            style.UniqueId = "style-{0}".format(style.Id.Value)
 
     def GetElement(self, key):
         if isinstance(key, ElementId):
@@ -81,6 +83,10 @@ class Element(revit_curves.Element):
         self.UniqueId = "{0:08x}-{1:08x}".format(Element.unique, self.Id.Value)
         self.stored, self.values, self.OwnerViewId, self.GroupId, self.IsValidObject = {}, {}, NONE, NONE, True
         self.Category, self.Pinned = None if category is None else doc.category(category), False
+
+    def GetDependentElements(self, wanted):
+        """What Revit deletes along with it: ``attached``."""
+        return [self.Id] + [element.Id for element in getattr(self, "attached", ())]
 
     def GetEntity(self, schema):
         return Entity(schema, self.stored.get(schema.guid))
@@ -312,7 +318,7 @@ class FamilyInstance(Element):
 class FilledRegion(Element):
     def __init__(self, doc, kind, view, loops):
         Element.__init__(self, doc, "Filled region")
-        self.kind, self.OwnerViewId, self.loops, self.border = kind, view, loops, None
+        self.kind, self.OwnerViewId, self.loops, self.border, self.bulges = kind, view, loops, None, False
 
     @staticmethod
     def Create(doc, kind, view, loops):
@@ -336,7 +342,11 @@ class FilledRegion(Element):
         self.border = key
 
     def GetBoundaries(self):
-        return [[revit_curves.Line(start, end) for start, end in loop] for loop in self.loops]
+        """``bulges`` when somebody has made an arc of its first side."""
+        found = [[revit_curves.Line(start, end) for start, end in loop] for loop in self.loops]
+        if self.bulges:
+            found[0][0].Length *= 1.2
+        return found
 
     def GetTypeId(self):
         return self.kind
@@ -353,6 +363,7 @@ class TextNote(Element):
     def __init__(self, doc, view, point, text, kind):
         Element.__init__(self, doc, "Text note")
         self.OwnerViewId, self._coord, self._text, self.kind, self.measured, self.HorizontalAlignment = view, point, text, kind, False, "Left"
+        self.VerticalAlignment = "Top"
 
     @staticmethod
     def Create(doc, view, point, text, options):
@@ -529,7 +540,7 @@ def modules(doc, alerts=None):
     db.ViewDrafting = plain(Create=staticmethod(_drafting_view))
     db.ViewFamily, db.ViewDuplicateOption = plain(Drafting="Drafting"), plain(Duplicate="Duplicate")
     db.FillPatternTarget = plain(Drafting="Drafting", Model="Model")
-    db.HorizontalTextAlignment, db.VerticalTextAlignment = plain(Left="Left"), plain(Top="Top")
+    db.HorizontalTextAlignment, db.VerticalTextAlignment = plain(Left="Left", Right="Right"), plain(Top="Top", Middle="Middle")
     db.ElementTransformUtils = plain(MoveElement=staticmethod(move_element))
     db.DisplayUnit = plain(METRIC="METRIC", IMPERIAL="IMPERIAL")
     db.Line = plain(CreateBound=staticmethod(revit_curves.Line))

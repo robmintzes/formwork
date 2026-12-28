@@ -25,15 +25,18 @@ Revit's own legend components can't show how floors, walls and ceilings look, so
 - **A new legend view is a copy.** Revit lets no tool make a legend view from nothing, so this one copies the first that your
   project has and empties the copy. Without one, make one in Revit first: View > Legends > Legend.
 - **Each material has one filled-region type,** called `Legend_` and the label. You can change the beginning of the name. All
-  legends share these types: when you change a label here, the preview says which other legends it is in.
+  legends share these types: when you change a label here, the preview says which other legends it is in, and when a type changes
+  its look, where else it is.
 - **Labels** start with what the last legend said, or with the Mark and Description of the material, or its name. A label that you
-  edit in Revit stays the way you wrote it.
+  edit in Revit stays the way you wrote it, also while the window is open.
 - **To move a legend,** select all of it in Revit, labels too, and drag it. The next run follows it there. Anything that was dragged
   by itself goes back in line.
-- **Another size** draws the swatches again. Revit deletes a dimension along with the swatch that it is on, and the report says so.
+- **Another size** draws the swatches again. Revit deletes a dimension along with the swatch that it is on, and the preview says
+  which. Another space between the rows or before the labels only moves what is there.
+- **A swatch that you reshape in Revit** is drawn again at its size, and a label that you align otherwise goes back beside it.
 - **A row whose material you uncheck** is removed from the legend, or stays, as you choose. The types are never deleted.
 - **Your own work is left alone.** The tool marks what it draws, and changes and deletes nothing else. A copy that you make of a
-  swatch or a type is yours.
+  swatch or a type is yours. A copied swatch still has the type of the first one, though, so it changes its look along with it.
 - **Materials in use** are those in the layers of walls, floors, roofs and ceilings. Paint, families and linked models don't count.
 - **If the project changed** in a way that would do something else than you saw, nothing is written, and the window says what is
   different.
@@ -46,11 +49,13 @@ sandbox until the live check below.
 
 `{{ ns }}_legend_rules.py` and `_plan.py` decide what becomes of every row, without Revit. `_reader.py` reads the project,
 `_stamps.py` marks what the tool has made, in Extensible Storage, and `_writer.py` is the only one that changes the project: one
-transaction, kept only when every swatch, label and type reads back as it was planned.
+transaction, kept only when every swatch, label and type reads back as it was planned, before Revit commits it and after.
 
-**Live check before production:** a new drafting view and a new legend view, also in a project where the legend that is copied has text
-and components in it; a legend placed in a view that is there; drafting and model patterns, a solid background and a material
+**Live check before production:** a new drafting view and a new legend view, also in a project where the legend that is copied has
+text and components in it; a legend placed in a view that is there; drafting and model patterns, a solid background and a material
 without a pattern, each against the preview; labels in the middle of their swatches; a row more, one less and another order; a
 label edited in Revit; the whole legend dragged, and one row; a material with another color; another size; two legends with the
-same material; a legend in a group; a type and a view that another user has checked out; a workshared project after both users
-have synchronized; a metric project; Undo after each; light and dark icons.
+same material; a copied swatch whose material changes; a dimension on a swatch, with another size and with another space; a label
+aligned to the right; a new drafting view in a project whose view type has a template with a scale; a legend in a group; a type
+and a view that another user has checked out; a workshared project after both users have synchronized; a metric project; Undo
+after each; light and dark icons.

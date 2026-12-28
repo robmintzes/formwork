@@ -6,13 +6,17 @@ plan. With one function between them, the preview can't promise what the run doe
 
 Snapshot, from the reader:
     metric: whether the project's lengths are metric
-    materials: {id: {id, name, mark, description, in_use, fg, bg, last_label}}, where fg and bg are
-        {pattern_id (int or None), color "r,g,b" or ""}
-    views: {id: {id, name, kind ("drafting" or "legend"), scale, record_text,
+    shortest: the shortest line that Revit draws, in feet
+    materials: {id: {id, uid, name, mark, description, in_use, fg, bg, last_label}}, where fg and bg are
+        {pattern_id (int or None), color "r,g,b" or ""}, and last_label is what a legend last called it
+    views: {id: {id, uid, name, kind ("drafting" or "legend"), scale, record_text,
                  why_not: a sentence why this view can't be changed now, or "",
                  alive_ids: the recorded elements that are still in the view,
                  displaced_ids: those that stand away from their place,
                  retyped_ids: swatches whose type is no longer their material's filled-region type,
+                 reshaped_ids: swatches whose outline isn't the record's,
+                 dimensions: {swatch's id: [the ids of the dimensions on it]}, which Revit deletes along with it,
+                 looks: {swatch's id: how its type looks, as in type_looks},
                  notes: {element id of a label: its text now},
                  moved_by: [x, y, z] when the whole legend was dragged, else None}}
     active_view_id
@@ -20,10 +24,12 @@ Snapshot, from the reader:
     stamped_types: {material id: [type id, name]}
     type_looks: {material id: {fg, bg (as in materials), masking, line_weight}} of the stamped types
     type_names: {name: [type id, the material id it is stamped for, or None]}
+    uses: {id of a stamped type: [[a filled region's id, its view's id, its view's name]]}
     text_style: the name of the labels' text type
     new_view_scale
+    kept_scales: {"new" or "new_legend": the scale that a view template gives such a view, when that is known}
     patterns: {str(pattern id): shape or {"error": text}}
-    line_styles: [{id, name}], the styles that a swatch's border can have
+    line_styles: [{id, uid, name}], the styles that a swatch's border can have
     legend_source_id: a legend view to copy for a new one, or None
     view_names: every view's name, since a new view's name must be free
 
@@ -48,7 +54,8 @@ Plan:
     rows: the preview, [{material_id, name, label, row, action, pill {text, tone}, struck, duplicate, type_name,
           why [sentences], notes [sentences, those of why first], swatch {bg {pattern, color}, fg, no_pattern}}]
     patterns, scale, disclosure, status {lead, rest}, primary {label, enabled}, counts
-    for the run: actions, types, layout, settings, warnings, border_name, text_style
+    for the run: actions, types, layout, settings, warnings, border_name, text_style, dimensions (how many go with the
+        swatches that they are on)
 """
 from __future__ import absolute_import, division, print_function
 
@@ -90,8 +97,11 @@ WHY = (
     ("order", "It has a new place in the order."),
     ("anchor", "It goes to the place that you picked."),
     ("end", "It goes to the end."),
-    ("position", "It was moved in Revit, and goes back in line."),
+    ("position", "It was moved or aligned in Revit, and goes back in line."),
     ("sizes", "New size, so it is drawn again."),
+    ("reshaped", "Its swatch has another outline in Revit, and is drawn again."),
+    ("pitch", "New space between rows, so it moves."),
+    ("gap", "New space before the label, so that moves."),
     ("scale", "New view scale, so it is drawn again."),
     ("line_style_id", "New border."),
     ("line_weight", "New line weight for the hatch."),
@@ -134,8 +144,9 @@ def _named(item):
     return natural(item.get("name") or u""), item.get("id")
 
 
-def _new_view_scale(snapshot):
-    return _int(snapshot.get("new_view_scale")) or (50 if snapshot.get("metric") else 48)
+def _new_view_scale(snapshot, kind="new"):
+    kept = _int((snapshot.get("kept_scales") or {}).get(kind))
+    return kept or _int(snapshot.get("new_view_scale")) or (50 if snapshot.get("metric") else 48)
 
 
 def _record_of(view):
@@ -205,7 +216,7 @@ def _target(snapshot, state):
     """The chosen view, or the one to make, with what is known about the legend in it. None when it is gone."""
     raw = state.get("target")
     if raw in (None, "") or raw in NEW_TARGETS:
-        return {"kind": raw or "new", "view_id": None, "name": NEW_VIEW_NAME, "scale": _new_view_scale(snapshot),
+        return {"kind": raw or "new", "view_id": None, "name": NEW_VIEW_NAME, "scale": _new_view_scale(snapshot, raw or "new"),
                 "record": None, "status": "none", "view": {}}
     view = _by_id(snapshot.get("views"), _int(raw))
     if view is None:
@@ -372,6 +383,20 @@ def _unsaid(actions, types):
     return parts
 
 
+def _kept_look(view, snapshot, action):
+    """How the swatch of a row that is kept without being chosen looks: its type isn't brought up to date. None when it has
+    neither a type of the tool's nor a swatch."""
+    own = _by_id(snapshot.get("type_looks"), action["material_id"])
+    return own or (_by_id(view.get("looks"), action["box_id"]) if action["box_id"] is not None else None)
+
+
+def _too_short(sizes, scale, shortest, errors):
+    """Revit draws no line that is shorter than it can tell from a point."""
+    for key, label in SIZE_FIELDS[:2]:
+        if rules.paper_to_model(sizes[key], scale) <= (shortest or 0.0):
+            errors.append({"field": key, "message": u"{}: Revit can't draw a line that short at 1:{}. Enter a larger size.".format(label, scale)})
+
+
 def build_plan(snapshot, state):
     """Everything that the preview shows and the run does, for one state of the page."""
     errors = []
@@ -440,6 +465,8 @@ def build_plan(snapshot, state):
                 "This view's legend was written by a newer Material Legend, so it can't be updated here."
                 if target["status"] == "newer" else
                 "This view's Material Legend record can't be read, so it won't be changed.")})
+        if sizes is not None:
+            _too_short(sizes, target["scale"], snapshot.get("shortest"), errors)
 
     picked = state.get("anchor")
     anchor = None
@@ -483,7 +510,10 @@ def build_plan(snapshot, state):
                                   bool(state.get("remove_orphans", True)),
                                   moved=bool(picked) and has_legend,
                                   displaced_ids=view.get("displaced_ids"), retyped_ids=view.get("retyped_ids"),
-                                  stale_ids=set(differs), typed_ids=set(stamped))
+                                  stale_ids=set(differs), typed_ids=set(stamped), reshaped_ids=view.get("reshaped_ids"))
+        said = dict((row["material_id"], row.get("label") or u"") for row in (record or {}).get("rows") or [])
+        for action in actions:
+            action["said"] = said.get(action["material_id"]) if action["label_id"] is not None else None
         if not rows_in:
             # Nothing can run without a material, so nothing happens to what is there.
             actions = [dict(action, action="keep", reasons=[]) for action in actions]
@@ -493,15 +523,19 @@ def build_plan(snapshot, state):
     if rows_in and prefix_ok and not duplicates:
         types = rules.resolve_types(rows_in, stamped, by_name, prefix)
 
+    # Where the types of these materials are in use, by the filled regions that have them and not by what a record says: two
+    # users can have made a type each for one material.
+    uses = dict((mid, _by_id(snapshot.get("uses"), type_id) or []) for mid, (type_id, _) in stamped.items())
     others = []
     for other_view in sorted((snapshot.get("views") or {}).values(), key=_named):
-        if target is not None and _int(other_view["id"]) == target["view_id"]:
+        number = _int(other_view["id"])
+        if target is not None and number == target["view_id"]:
             continue
         other = _record_of(other_view)
         if other:
-            others.append({"view_name": other_view.get("name") or u"", "line_weight": other.get("line_weight"),
-                           "rows": other.get("rows") or []})
-    warnings = rules.shared_material_warnings(rows_in, line_weight, others)
+            others.append({"view_name": other_view.get("name") or u"", "rows": [
+                row for row in other.get("rows") or [] if any(use[1] == number for use in uses.get(row["material_id"]) or [])]})
+    warnings = rules.shared_material_warnings(rows_in, others)
 
     layout = None
     if sizes is not None and target is not None:
@@ -514,7 +548,7 @@ def build_plan(snapshot, state):
     else:
         ordered = sorted((action for action in actions if action["row"] is not None), key=lambda a: a["row"]) + \
             [action for action in actions if action["row"] is None]
-    preview = []
+    preview, going = [], set()
     new_types = updated_types = 0
     for entry in ordered:
         material_id = entry["material_id"]
@@ -523,9 +557,18 @@ def build_plan(snapshot, state):
         why = [] if type_entry.get("create") and mode == "types" else _why(
             entry, differs.get(material_id, set()), material_id in stamped, bool(type_entry.get("rename")))
         notes = why + warnings.get(material_id, [])
+        if material_id in differs:
+            elsewhere = [use[2] for use in uses.get(material_id) or [] if use[0] != entry.get("box_id")]
+            if elsewhere:
+                notes.append(rules.also_changes(elsewhere))
+        if entry.get("box_id") is not None and (entry["action"] == "remove" or rules.REDRAWN & set(entry["reasons"])):
+            on_it = _by_id(view.get("dimensions"), entry["box_id"]) or []
+            going.update(on_it)
+            if on_it:
+                notes.append("%s on its swatch %s, too." % (counted(len(on_it), "dimension"), "goes" if len(on_it) == 1 else "go"))
         if type_entry.get("note"):
             notes.append(type_entry["note"])
-        swatch = _swatch(material)
+        swatch = _swatch(entry["action"] == "orphan" and _kept_look(view, snapshot, entry) or material)
         if swatch["no_pattern"]:
             notes.append("No surface pattern.")
         if mode != "types":
@@ -602,7 +645,7 @@ def build_plan(snapshot, state):
         "primary": {"label": primary, "enabled": enabled},
         "counts": tally, "actions": actions, "types": types, "layout": layout,
         "settings": settings, "warnings": dict((str(key), value) for key, value in warnings.items()),
-        "border_name": border_name, "text_style": text_style,
+        "border_name": border_name, "text_style": text_style, "dimensions": len(going),
     }
 
 
@@ -639,20 +682,28 @@ def _target_changes(shown, now):
         found.append("The view holds a legend now." if after["has_legend"] else "The view no longer holds a legend.")
     elif _elsewhere(shown.get("anchor"), now.get("anchor")):
         found.append("The legend is in another place now.")
+    if shown["sizes"] and now["sizes"] and rules.size_changes(shown["sizes"], now["sizes"]):
+        found.append("The project has other units now, so the sizes mean something else.")
+    if now["border_name"] != shown["border_name"]:
+        found.append(u"The line style of the border is named %s now." % now["border_name"])
     return [_finding(u"", what) for what in found]
 
 
 REASON_CHANGES = (
-    ("label", "Its label was edited in Revit."),
     ("missing_label", "Its label was deleted in Revit."),
     ("missing_box", "Its swatch was deleted in Revit."),
     ("type", "Its swatch has another type now."),
-    ("position", "It was moved in Revit."),
+    ("position", "It was moved or aligned in Revit."),
+    ("reshaped", "Its swatch has another outline in Revit now."),
 )
 
 
+def _action(plan, material_id):
+    return ([action for action in plan.get("actions") or [] if action["material_id"] == material_id] or [{}])[0]
+
+
 def _reasons(plan, material_id):
-    return set(reason for action in plan.get("actions") or [] if action["material_id"] == material_id for reason in action["reasons"])
+    return set(_action(plan, material_id).get("reasons") or [])
 
 
 def _shapes(plan, swatch):
@@ -666,6 +717,10 @@ def _row_change(shown, before, now, after):
         return "It would no longer be in the legend."
     if before is None:
         return "It would be removed now." if after["action"] == "remove" else "It would be added now."
+    # Whatever happens to the row: a text that somebody wrote since would be lost without having been seen.
+    said, says = [_action(plan, after["material_id"]).get("said") for plan in (shown, now)]
+    if None not in (said, says) and says != said:
+        return u"Its label in Revit says %s now." % says if says else "Its label in Revit is empty now."
     if after["action"] != before["action"]:
         # A row that changes says what about it, in the words of the preview.
         if after["action"] == "update" and after["why"]:
@@ -738,7 +793,7 @@ def record_for(plan, written_rows):
 
 def views_payload(snapshot):
     """The views that the page lists, sorted by name."""
-    return [{"id": view["id"], "name": view["name"], "kind": view["kind"],
+    return [{"id": view["id"], "uid": view.get("uid"), "name": view["name"], "kind": view["kind"],
              "has_legend": rules.record_status(view.get("record_text")) == "ok"}
             for view in sorted((snapshot.get("views") or {}).values(), key=_named)]
 
@@ -793,7 +848,7 @@ def init_payload(snapshot, project="", scope=None):
     materials = sorted((snapshot.get("materials") or {}).values(), key=_named)
     option = scope_option(scope)
     return {
-        "materials": [{"id": material["id"], "name": material["name"], "in_use": bool(material.get("in_use")),
+        "materials": [{"id": material["id"], "uid": material.get("uid"), "name": material["name"], "in_use": bool(material.get("in_use")),
                        "first_label": first_label(snapshot, material["id"])} for material in materials],
         "scopes": [option] if option else [],
         "no_scope_hint": "" if option else NO_SCOPE_HINT,
