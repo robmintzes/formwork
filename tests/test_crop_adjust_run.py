@@ -281,6 +281,9 @@ class ViewTests(ToolCase):
         section = self.preview("Section 1")["drawing"]["behind"]
         self.assertEqual([(line["kind"], line["name"], line["lines"][0][0][1]) for line in section], [
             ("level", "Level 1", 0), ("level", "Level 2 - Ceiling", 13.5), ("level", "Level 2", 14), ("level", "Level 3", 28), ("level", "Roof", 41)])
+        self.views["Section 1"].box = (-6, -4, 88, 10)
+        self.window.forget()
+        self.assertEqual([line["name"] for line in self.preview("Section 1")["drawing"]["behind"]], ["Level 1", "Level 2 - Ceiling", "Level 2"], "as far as the drawing goes")
         turned = self.preview("Wing - Enlarged")["drawing"]["behind"]
         (x0, y0), (x1, y1) = next(line for line in turned if line["name"] == "4")["lines"][0]
         self.assertAlmostEqual(math.degrees(math.atan2(y1 - y0, x1 - x0)), 60)

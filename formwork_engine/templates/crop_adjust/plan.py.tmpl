@@ -518,12 +518,12 @@ def _comes_out_the_same(shown, now, before, facts):
 
 
 def surprises(shown, now):
-    """[{"view": name, "what"}]: where a fresh plan does something else than the one on screen."""
+    """[{"view": name, "what"}]: where a fresh plan for the same views does something else than the one on screen."""
     found, later = [], dict((facts["view"], facts) for facts in now.changing())
     for facts in shown.changing():
-        other = later.pop(facts["view"], None)
+        other = later.get(facts["view"])
         if other is None:
             found.append({"view": facts["name"], "what": u"It would no longer change. {}".format(now.decisions[facts["view"]]["why"])})
         elif not _comes_out_the_same(shown, now, facts, other):
             found.append({"view": facts["name"], "what": "Its crop is not what it was, so it would come out differently."})
-    return found + [{"view": facts["name"], "what": "It would change now, too."} for facts in now.views if facts["view"] in later]
+    return found
