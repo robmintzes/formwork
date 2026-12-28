@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+# [TB-{{ tab_id }}-inplace] {{ tab_display }} family tools
+
+## [TB-{{ tab_id }}-elements] Elements Panel
+
+```yaml
+tools:
+  - id: inplace-to-loadable
+    display_name: InPlace to Loadable
+    type: PushButton
+    category: families
+    risk: High
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Save an in-place family's solids and lines as a loadable family and place it where the original is. Deletes the original only when asked. One undoable step.
+    source_path: {{ button_path }}
+```

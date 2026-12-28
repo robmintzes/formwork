@@ -996,6 +996,7 @@ const SURFACES = [
   ['ui-kit', 'Tool UI kit', 'Branded WPF dialogs for pyRevit tools (chooser, selector, result) with a read-only demo button. Requires the pyRevit sample.'],
   ['web-host', 'Web tool host', 'WebView2 host for pyRevit tools whose interface is HTML, using the WebView2 files that ship with Revit, plus a read-only report-console demo button. Requires the pyRevit sample.'],
   ['array-along-path', 'Array Along Path', 'Places copies of a family or group along lines or walls, with a live preview. Requires the web tool host and the tool UI kit.'],
+  ['inplace-to-loadable', 'InPlace to Loadable', 'Turns an in-place family into a loadable one, in the same place. Adapted from pyChilizer, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['copy-filters', 'Copy Filters', 'Copies view filters, with their look, onto view templates. After EF-Tools, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['pattern-studio', 'Pattern Studio', 'Draws, checks and creates Revit fill patterns. Uses the pattern engine from pyRevit, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['reload-pyrevit', 'Reload', 'Reloads pyRevit so changed tools appear. Adapted from pyRevit, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the pyRevit sample.'],

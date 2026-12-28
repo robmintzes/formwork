@@ -1,0 +1,353 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""InPlace to Loadable: the run. The only file here that writes.
+
+``convert`` works in this order, so a run that fails leaves the project and the user's files as
+they were:
+
+    1. build the family in a new document and save it in a temporary folder;
+    2. in one transaction on the project, load it, place it, check that it sits exactly where the
+       original does, and delete the original when that was asked for;
+    3. copy the file to the folder the user chose.
+
+Adapted from pyChilizer's InPlace to Loadable by Daria Ivanciucova.
+"""
+from __future__ import absolute_import, print_function
+import os
+import shutil
+import tempfile
+
+import clr
+from System.IO import File
+from pyrevit import DB
+
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_inplace_choices as choices
+import {{ ns }}_inplace_source as reader
+
+__author__ = {{ author_literal }}
+
+UNDO = "InPlace to Loadable"
+MATERIAL = "Material"
+SHIFT = 0.005             # feet, 1/16 inch: Revit's own centers of curved solids differ by less than this
+SAME_VOLUME = 0.001       # of the whole: Revit measures curved solids by approximation
+
+
+class Refused(Exception):
+    """A reason, in a sentence, why nothing was converted."""
+
+
+# -- transactions ------------------------------------------------------------------------------
+
+def in_transaction(doc, name, work):
+    """Run ``work`` in one transaction and return its result. Raises, with nothing kept, unless Revit commits it."""
+    transaction = DB.Transaction(doc, name)
+    try:
+        if transaction.Start() != DB.TransactionStatus.Started:
+            raise Refused("Revit could not start the change.")
+        result = work()
+        options = transaction.GetFailureHandlingOptions()
+        options.SetForcedModalHandling(True)    # Commit then answers for good, and never "pending"
+        options.SetClearAfterRollback(True)
+        transaction.SetFailureHandlingOptions(options)
+        status = transaction.Commit()
+        if status != DB.TransactionStatus.Committed:
+            raise Refused("Revit did not keep the change.")
+        return result
+    finally:
+        if transaction.HasStarted() and not transaction.HasEnded():
+            transaction.RollBack()
+        transaction.Dispose()
+
+
+# -- the family --------------------------------------------------------------------------------
+
+def build_family(app, template, geometry, path):
+    """Make the family and save it at ``path``. Returns {"category", "left_out": number of lines Revit refused}."""
+    family_doc = app.NewFamilyDocument(template)
+    if family_doc is None:
+        raise Refused("Revit could not make a family from this template.")
+    try:
+        if not family_doc.IsFamilyDocument:
+            raise Refused("This template doesn't make a family.")
+        owner = family_doc.OwnerFamily
+        if owner.FamilyPlacementType != DB.FamilyPlacementType.OneLevelBased:
+            raise Refused("This template makes a family that needs a host, a line, two levels or a view, so it can't "
+                          "take the original's place. Choose another, such as Generic Model.")
+        left_out = in_transaction(family_doc, "Copy the geometry", lambda: copy_geometry(family_doc, geometry))
+        category = owner.FamilyCategory.Name
+        options = DB.SaveAsOptions()
+        options.OverwriteExistingFile = True
+        family_doc.SaveAs(path, options)
+        return {"category": category, "left_out": left_out}
+    finally:
+        try:
+            family_doc.Close(False)
+        except Exception as error:      # it must not hide why the family could not be made
+            log("InPlace to Loadable: the new family document stayed open: {}", error)
+
+
+def copy_geometry(family_doc, geometry):
+    """Copy the solids and lines around the family's origin. Returns how many lines Revit refused."""
+    to_origin = DB.Transform.CreateTranslation(geometry.corner.Negate())
+    if geometry.solids:
+        material = material_parameter(family_doc)
+        for index, (solid, subcategory) in enumerate(geometry.solids):
+            try:
+                form = DB.FreeFormElement.Create(family_doc, DB.SolidUtils.CreateTransformed(solid, to_origin))
+            except Exception as error:
+                raise Refused("Revit could not copy solid {} of {}: {}".format(index + 1, len(geometry.solids), error))
+            if subcategory:
+                form.Subcategory = subcategory_named(family_doc, subcategory)
+            link_material(family_doc, form, material)
+    left_out = 0
+    for curve in geometry.curves:
+        try:
+            moved = curve.CreateTransformed(to_origin)
+            family_doc.FamilyCreate.NewModelCurve(moved, DB.SketchPlane.Create(family_doc, plane_of(moved)))
+        except Exception as error:
+            log("InPlace to Loadable: a line was left out: {}", error)   # not in one plane, or too short
+            left_out += 1
+    if not geometry.solids and left_out == len(geometry.curves):
+        raise Refused("Revit could not copy any of the lines. A family's lines must each lie in one plane.")
+    family_doc.Regenerate()
+    return left_out
+
+
+def subcategory_named(family_doc, name):
+    """The family category's subcategory with this name; the first solid that needs it makes it."""
+    parent = family_doc.OwnerFamily.FamilyCategory
+    for existing in parent.SubCategories:
+        if existing.Name.lower() == name.lower():
+            return existing
+    return family_doc.Settings.Categories.NewSubcategory(parent, name)
+
+
+def material_parameter(family_doc):
+    """The instance parameter every solid takes its material from. Some templates already have a "Material"."""
+    manager = family_doc.FamilyManager
+    taken = [parameter.Definition.Name for parameter in manager.Parameters]
+    return manager.AddParameter(choices.free_name(MATERIAL, taken), DB.GroupTypeId.Materials,
+                                DB.SpecTypeId.Reference.Material, True)
+
+
+def link_material(family_doc, form, parameter):
+    own = form.get_Parameter(DB.BuiltInParameter.MATERIAL_ID_PARAM)
+    if own is not None and family_doc.FamilyManager.CanElementParameterBeAssociated(own):
+        family_doc.FamilyManager.AssociateElementParameterToFamilyParameter(own, parameter)
+
+
+def plane_of(curve):
+    """A plane the curve lies in, if it lies in one: across its bend, or any plane along a straight line."""
+    bound = curve.IsBound
+    frames = [curve.ComputeDerivatives(at, bound) for at in ((0.0, 0.5, 1.0) if bound else (0.0,))]
+    bends = [frame.BasisZ for frame in frames if not frame.BasisZ.IsZeroLength()]
+    if bends and not isinstance(curve, DB.Line):
+        normal = bends[0]
+    else:
+        along = frames[0].BasisX.Normalize()
+        normal = along.CrossProduct(DB.XYZ.BasisZ if abs(along.Z) < 0.99 else DB.XYZ.BasisX)
+    return DB.Plane.CreateByNormalAndOrigin(normal.Normalize(), frames[0].Origin)
+
+
+# -- the project -------------------------------------------------------------------------------
+
+class NewFamilyOnly(DB.IFamilyLoadOptions):
+    """The name was free when the run started, so a family Revit finds under it is someone's: leave it alone."""
+
+    def OnFamilyFound(self, familyInUse, overwriteParameterValues):
+        return False
+
+    def OnSharedFamilyFound(self, sharedFamily, familyInUse, source, overwriteParameterValues):
+        return False
+
+
+def load_family(doc, path):
+    family = clr.Reference[DB.Family]()
+    if not doc.LoadFamily(path, NewFamilyOnly(), family) or family.Value is None:
+        raise Refused("Revit did not load the new family.")
+    symbols = [doc.GetElement(key) for key in family.Value.GetFamilySymbolIds()]
+    if not symbols:
+        raise Refused("The new family has no type to place.")
+    return symbols[0]
+
+
+def measure(solids, curves):
+    """(amount, center): the volume and center of the solids, or of the lines when there are no solids."""
+    parts = [(solid.Volume, solid.ComputeCentroid()) for solid in solids]
+    if not parts:
+        for curve in curves:
+            points = list(curve.Tessellate()) if curve.IsBound else [curve.Evaluate(curve.Period * step / 16.0, False) for step in range(17)]
+            parts += [(start.DistanceTo(end), (start + end) * 0.5) for start, end in zip(points, points[1:])]
+    total = sum(amount for amount, _ in parts)
+    center = DB.XYZ.Zero
+    for amount, middle in parts:
+        center = center + middle * (amount / total)
+    return total, center
+
+
+def put_in_place(doc, instance, geometry):
+    """Raise unless the new family has the original's shape in the original's place. One that is only shifted,
+    because its template or level moved it, is moved back first."""
+    wanted, center = measure([solid for solid, _ in geometry.solids], geometry.curves)
+    for attempt in range(2):
+        doc.Regenerate()
+        found = reader.read_geometry(doc, instance)
+        if bool(found.solids) != bool(geometry.solids) or not (found.solids or found.curves):
+            raise Refused("The new family came out without the original's shape, so nothing was changed.")
+        amount, middle = measure([solid for solid, _ in found.solids], found.curves)
+        if abs(amount - wanted) > max(SAME_VOLUME * wanted, 1e-6):
+            raise Refused("The new family came out {} than the original, so nothing was changed. The template may add a "
+                          "shape of its own; try another.".format("larger" if amount > wanted else "smaller"))
+        shift = center - middle
+        if shift.GetLength() <= SHIFT:
+            return
+        if not attempt:
+            DB.ElementTransformUtils.MoveElement(doc, instance.Id, shift)
+    raise Refused("The new family could not be put where the original is, so nothing was changed.")
+
+
+def match_original(doc, source, instance):
+    """Give the new family the original's phases and workset. Revit would use the active view's phase and the
+    active workset. Returns what it could not set, in words."""
+    problems = []
+    if source.HasPhases() and instance.HasPhases():
+        try:
+            if instance.CreatedPhaseId != source.CreatedPhaseId:
+                instance.CreatedPhaseId = source.CreatedPhaseId
+            if instance.DemolishedPhaseId != source.DemolishedPhaseId:
+                instance.DemolishedPhaseId = source.DemolishedPhaseId
+        except Exception as error:
+            log("InPlace to Loadable: the phases could not be set: {}", error)
+            problems.append("Check its phases: Revit did not take the original's.")
+    if doc.IsWorkshared and instance.WorksetId != source.WorksetId:
+        try:
+            workset = instance.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM)
+            if not workset.Set(source.WorksetId.IntegerValue):
+                raise ValueError("refused")
+        except Exception as error:
+            log("InPlace to Loadable: the workset could not be set: {}", error)
+            problems.append("Check its workset: Revit did not take the original's.")
+    return problems
+
+
+def place(doc, source, geometry, path, delete):
+    """Inside the transaction. Returns {"instance_id", "problems"}."""
+    symbol = load_family(doc, path)
+    if not symbol.IsActive:
+        symbol.Activate()
+        doc.Regenerate()
+    instance = doc.Create.NewFamilyInstance(geometry.corner, symbol, DB.Structure.StructuralType.NonStructural)
+    if instance is None:
+        raise Refused("Revit did not place the new family.")
+    problems = match_original(doc, source, instance)
+    put_in_place(doc, instance, geometry)
+    if delete:
+        if source.Pinned:
+            source.Pinned = False
+        doc.Delete(source.Id)
+    return {"instance_id": instance.Id, "problems": problems}
+
+
+# -- the whole run -----------------------------------------------------------------------------
+
+def file_problem(folder, name, replace):
+    """Why the family file can't be saved, or None, asked before anything is built. A folder that isn't there
+    yet is judged by the closest one above it."""
+    path = choices.file_path(folder, name)
+    if os.path.exists(path):
+        if not replace:
+            return u"There is already a file at {}.".format(path)
+        try:
+            open(path, "r+b").close()
+        except Exception as error:
+            log("InPlace to Loadable: {} can't be replaced: {}", path, error)
+            return u"{} can't be replaced. It is open somewhere, or read-only.".format(path)
+    try:
+        handle, path = tempfile.mkstemp(prefix="~", suffix=".tmp", dir=choices.nearest_folder(folder))
+        os.close(handle)
+        os.remove(path)
+    except Exception as error:
+        log("InPlace to Loadable: {} can't be written to: {}", folder, error)
+        return u"You can't save files in {}.".format(folder)
+    return None
+
+
+def save_file(built, folder, name, replace):
+    """Copy the family file to the user's folder. Returns (path, None), or (None, reason) and the file stays where it is."""
+    path = choices.file_path(folder, name)
+    try:
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        File.Copy(built, path, replace)
+    except Exception as error:
+        log("InPlace to Loadable: the family file could not be saved: {}", error)
+        return None, u"{}".format(error)
+    return path, None
+
+
+def failed(reason, detail=()):
+    return {"status": "failed", "summary": "Nothing was changed", "counts": {"ok": 0, "warn": 0, "fail": 1}, "items": [],
+            "log": [reason] + list(detail), "path": None}
+
+
+def convert(doc, source, geometry, choice):
+    """Convert ``source``. ``choice`` is {"template": path, "name", "folder", "delete", "replace"}, already checked.
+
+    Returns a result for the result dialog, plus "path": the saved family file, or None."""
+    facts = reader.describe(doc, source, geometry)
+    name, folder, delete = choice["name"], choice["folder"], choice["delete"]
+    problem = facts["problem"] or (facts["delete_problem"] if delete else None) or file_problem(folder, name, choice["replace"])
+    if problem:
+        return failed(problem)
+    workspace = tempfile.mkdtemp(prefix="{{ ns }}-family-")
+    keep_workspace = False
+    try:
+        built = choices.file_path(workspace, name)      # the file's name becomes the family's
+        try:
+            family = build_family(doc.Application, choice["template"], geometry, built)
+            # Lines that Revit refuses are known only now, after the user chose to delete the original.
+            deletes = delete and not family["left_out"]
+            placed = in_transaction(doc, UNDO, lambda: place(doc, source, geometry, built, deletes))
+        except Refused as reason:
+            log("InPlace to Loadable: refused: {}", reason)
+            return failed(u"{}".format(reason))
+        except Exception as error:
+            log("InPlace to Loadable: failed: {}", error)
+            return failed(u"Revit stopped the conversion: {}".format(error))
+        if doc.GetElement(placed["instance_id"]) is None:
+            return failed("Revit removed the new family while saving the change. Undo brings back what else changed.")
+        path, not_saved = save_file(built, folder, name, choice["replace"])
+        keep_workspace = path is None
+        return report(facts, choice, family, placed["problems"], deletes, path, not_saved, built)
+    finally:
+        if not keep_workspace:
+            shutil.rmtree(workspace, ignore_errors=True)
+
+
+def report(facts, choice, family, problems, deleted, path, not_saved, built):
+    warnings = list(problems)
+    if family["left_out"]:
+        warnings.append("{} could not be copied: a family's lines must each lie in one plane.{}".format(
+            choices.counted(family["left_out"], "line"), " The original was kept for that reason." if choice["delete"] else ""))
+    if not_saved:
+        warnings += [u"The file could not be saved in {}: {}".format(choice["folder"], not_saved), u"It is here for now: {}".format(built)]
+    lines = [u"Family: {}".format(choice["name"]), u"Category: {}".format(family["category"])]
+    if family["category"] != facts["category"]:
+        lines[-1] += u" (the original is {})".format(facts["category"])
+    if path:
+        lines.append(u"File: {}".format(path))
+    lines.append(u"Copied: {}".format(choices.join_words(facts["kept"])))
+    for row in facts["left_behind"]:
+        lines.append(u"Not copied: {}{}".format(row["what"], u" ({})".format(u"; ".join(row["names"])) if row["names"] else ""))
+    if deleted:
+        also = [u"{} ({})".format(row["name"], row["count"]) for row in facts["goes_with"]]
+        lines.append("The original was deleted." + (u" With it: {}.".format(choices.join_words(also)) if also else ""))
+    else:
+        lines.append("The original is still there, in the same place.")
+    lines.append("Undo takes the new family out of the project{}. The file stays.".format(
+        " and brings the original back" if deleted else ""))
+    return {"status": "partial" if warnings else "success",
+            "summary": u"Placed '{}' where the original {}".format(choice["name"], "was" if deleted else "is"),
+            "counts": {"ok": 1, "warn": len(warnings), "fail": 0}, "items": [], "log": warnings + lines, "path": path}

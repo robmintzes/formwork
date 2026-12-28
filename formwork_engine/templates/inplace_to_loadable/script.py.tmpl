@@ -1,0 +1,249 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""InPlace to Loadable: turn an in-place family into a loadable one, in the same place.
+
+Generated, managed file. The window shows what will be copied and what won't, and keeps the
+choices; nothing is written until it has closed. ``{{ ns }}_inplace_convert.py`` does the run.
+Adapted from pyChilizer's InPlace to Loadable by Daria Ivanciucova; NOTICE.txt beside this
+file has the credits.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+from System import Environment
+from pyrevit import HOST_APP, forms, revit
+from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.log import log
+from {{ ui_package }}.selection_guide import SelectionGuide
+import {{ ns }}_inplace_choices as choices
+import {{ ns }}_inplace_convert as run
+import {{ ns }}_inplace_source as reader
+
+__author__ = {{ author_literal }}
+__title__ = "InPlace to Loadable"
+TITLE = "InPlace to Loadable"
+HERE = os.path.dirname(os.path.abspath(__file__))
+PICK_NOWHERE = "Revit can't pick elements in this view. Open a plan, section, elevation or 3D view and try again."
+CHANGED = "The project changed while the window was open, so nothing was converted. Run the tool again to see it as it is now."
+
+
+class InPlaceFilter(ISelectionFilter):
+    def AllowElement(self, element):
+        return reader.is_in_place(element)
+
+    def AllowReference(self, reference, point):
+        return False
+
+
+def pick(doc, uidoc):
+    """The in-place family the user picks, or None after Escape. Raises ValueError when Revit can't pick here."""
+    try:
+        with SelectionGuide(TITLE, steps=1, uidoc=uidoc) as guide:
+            guide.step(1, "Select the in-place family to convert")
+            reference = uidoc.Selection.PickObject(ObjectType.Element, InPlaceFilter(), "Select an in-place family")
+            return doc.GetElement(reference.ElementId)
+    except OperationCanceledException:
+        return None
+    except InvalidOperationException as error:
+        log("InPlace to Loadable: picking failed: {}", error)
+        raise ValueError(PICK_NOWHERE)
+
+
+def is_active(doc):
+    return doc.IsValidObject and revit.doc is not None and revit.doc.Equals(doc)
+
+
+class InPlaceToLoadableWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+
+    def __init__(self, doc, uidoc, element):
+        self.doc, self.uidoc = doc, uidoc
+        self.templates = choices.list_templates(doc.Application.FamilyTemplatePath, os.environ.get("PROGRAMDATA"), HOST_APP.version)
+        self.pending = None         # the checked choice, for the run after this window has closed
+        self._show_element(element)
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1080, 760
+        self.MinWidth, self.MinHeight = 390, 560
+
+    def _show_element(self, element):
+        self.element = element
+        self.geometry = reader.read_geometry(self.doc, element)
+        self.facts = reader.describe(self.doc, element, self.geometry)
+        self.categories = reader.category_names(element)
+
+    # -- what the page calls ------------------------------------------------------------
+    @expose
+    def init_data(self):
+        """{"source", "name", "templates", "template", "folder"}.
+
+        source     reader.describe: "name", "category", "id", "size" [text x 3], "kept" [text], "subcategories" [name],
+                   "left_behind" [{"what", "names" [text], "why"}], "goes_with" [{"name", "count"}],
+                   "delete_problem" and "problem" (a sentence, or None)
+        name       a name for the family that is free in the project
+        templates  [{"name", "group", "suits"}] in the order to show them; "suits" when it is the source's category.
+                   A template is named by its place in this list
+        template   the one to start with, or None
+        folder     where to save the file
+        """
+        documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        return dict(self._choices(), folder=choices.default_folder(self.doc.PathName, documents))
+
+    def _choices(self):
+        return {
+            "source": self.facts,
+            "name": choices.suggest_name(self.doc.ProjectInformation.Number, self.facts["name"], reader.family_names(self.doc)),
+            "templates": [{"name": item["name"], "group": item["group"], "suits": choices.suits(item["name"], self.categories)}
+                          for item in self.templates],
+            "template": choices.suggest_template(self.templates, self.categories),
+        }
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("InPlace to Loadable client error: {}", message or "(no message)")
+        if stack:
+            log("InPlace to Loadable client stack: {}", stack)
+        return {"logged": True}
+
+    @expose
+    def change_source(self):
+        """Pick another in-place family in Revit. The same as init_data without "folder", or {"canceled": True}.
+        Raises with a sentence when Revit can't pick now."""
+        if not is_active(self.doc):
+            raise ValueError("Another project is active in Revit. Go back to the one this window was opened from.")
+        with self.step_aside():
+            element = pick(self.doc, self.uidoc)
+        if element is None:
+            return {"canceled": True}
+        self._show_element(element)
+        return self._choices()
+
+    @expose
+    def browse_template(self):
+        """{"templates", "template"} with the file the user picked, or {"canceled": True}."""
+        folder = os.path.dirname(self.templates[0]["path"]) if self.templates else ""
+        path = forms.pick_file(file_ext="rft", init_dir=folder)
+        if not path:
+            return {"canceled": True}
+        known = [os.path.normcase(item["path"]) for item in self.templates]
+        if os.path.normcase(path) not in known:
+            self.templates.append(choices.template_at(path))
+            known.append(os.path.normcase(path))
+        return {"templates": self._choices()["templates"], "template": known.index(os.path.normcase(path))}
+
+    @expose
+    def browse_folder(self):
+        """{"folder"}, or {"canceled": True}."""
+        path = forms.pick_folder(title="Folder for the new family")
+        return {"folder": path} if path else {"canceled": True}
+
+    @expose
+    def check(self, name="", folder=""):
+        """What is wrong with the name or the folder, as the user types.
+
+        {"name_problem", "folder_problem": a sentence or None, "free_name": a name that would do when this one is
+        taken, else None, "exists": the file is there already, "new_folder": the folder will be made}."""
+        taken = reader.family_names(self.doc)
+        name_problem = choices.name_problem(name, taken)
+        folder_problem = choices.folder_problem(folder, name)
+        free = choices.free_name(name, taken)
+        return {
+            "name_problem": name_problem, "folder_problem": folder_problem,
+            "free_name": free if free != name and choices.name_problem(free, taken) is None else None,
+            "exists": not name_problem and not folder_problem and os.path.exists(choices.file_path(folder, name)),
+            "new_folder": not folder_problem and not os.path.isdir(folder),
+        }
+
+    @expose
+    def execute(self, template=None, name="", folder="", delete=False, replace=False):
+        """Check the choice and keep it; it runs once this window has closed. Raises with the reason when it can't run.
+        ``replace`` says the user agreed to replace a file that is there already."""
+        if self.pending is not None:
+            raise ValueError("This conversion has already been started.")
+        if isinstance(template, bool) or not isinstance(template, int) or not 0 <= template < len(self.templates):
+            raise ValueError("Choose a family template.")
+        path = self.templates[template]["path"]
+        problem = (self.facts["problem"] or choices.name_problem(name, reader.family_names(self.doc))
+                   or choices.folder_problem(folder, name) or (self.facts["delete_problem"] if delete is True else None))
+        if problem:
+            raise ValueError(problem)
+        if not os.path.isfile(path):
+            raise ValueError("The template {} is no longer there. Choose another.".format(self.templates[template]["name"]))
+        if os.path.exists(choices.file_path(folder, name)) and replace is not True:
+            raise ValueError("There is already a file with this name in the folder.")
+        self.pending = {"template": path, "name": name, "folder": folder, "delete": delete is True, "replace": replace is True}
+        return {"accepted": True}
+
+
+def starting_element(doc, uidoc):
+    """The one selected in-place family, else the one the user picks."""
+    selected = [doc.GetElement(key) for key in uidoc.Selection.GetElementIds()]
+    if len(selected) == 1 and reader.is_in_place(selected[0]):
+        return selected[0]
+    return pick(doc, uidoc)
+
+
+def convert(doc, window):
+    """Run the choice, if the project is still what the window showed. Returns the result, or None after saying why not."""
+    element, name = window.element, window.pending["name"]
+    if not is_active(doc) or doc.IsReadOnly or doc.IsModifiable or not element.IsValidObject:
+        forms.alert(CHANGED, title=TITLE)
+        return None
+    geometry = reader.read_geometry(doc, element)
+    if (reader.describe(doc, element, geometry) != window.facts or choices.name_problem(name, reader.family_names(doc))
+            or reader.place_and_shape(geometry) != reader.place_and_shape(window.geometry)):
+        forms.alert(CHANGED, title=TITLE)
+        return None
+    return run.convert(doc, element, geometry, window.pending)
+
+
+def show_result(result):
+    """Show the result; True when the user asked to edit the new family."""
+    try:
+        from {{ ui_package }}.result_dialog import ResultDialog
+    except ImportError:
+        forms.alert(result["summary"] + "\n\n" + "\n".join(result["log"]), title=TITLE)
+        return False
+    dialog = ResultDialog.show_result(result, TITLE, eyebrow="Elements / Families", usage="one-time",
+                                      action_label="Edit family" if result["path"] else None)
+    return dialog.action_requested
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None:
+        print("InPlace to Loadable requires an open project.")
+        return
+    if doc.IsFamilyDocument or doc.IsReadOnly or doc.IsModifiable:
+        forms.alert("Open an editable project with no active transaction.", title=TITLE)
+        return
+    try:
+        element = starting_element(doc, uidoc)
+    except ValueError as error:
+        forms.alert(str(error), title=TITLE)
+        return
+    if element is None:
+        return
+    try:
+        window = InPlaceToLoadableWindow(doc, uidoc, element)
+        window.show()
+    except WebView2HostError as error:
+        forms.alert(str(error), title=TITLE)
+        return
+    if window.pending is None:
+        return
+    result = convert(doc, window)
+    if result is None or not show_result(result):
+        return
+    try:
+        HOST_APP.uiapp.OpenAndActivateDocument(result["path"])
+    except Exception as error:
+        log("InPlace to Loadable: the family could not be opened: {}", error)
+        forms.alert(u"The family was created, but Revit could not open it:\n{}".format(error), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

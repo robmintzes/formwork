@@ -1,0 +1,193 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""InPlace to Loadable: reading the in-place family. Nothing here writes to a model.
+
+``read_geometry`` collects what a family can be made of, and counts what it can't.
+``describe`` says it in words, for the window and for the check just before the run.
+Adapted from pyChilizer's InPlace to Loadable by Daria Ivanciucova.
+"""
+from __future__ import absolute_import, print_function
+import re
+
+from pyrevit import DB
+
+from {{ package }}.compat import eid_int
+import {{ ns }}_inplace_choices as choices
+
+__author__ = {{ author_literal }}
+
+NOTHING_TO_COPY = "This in-place family has no solids or lines to copy."
+OTHER_OPTION = ("The in-place family is in {}, and {} is active. The new family would go there instead. "
+                "Make {} active in Revit, then run the tool again.")
+
+
+class Geometry(object):
+    """``solids`` is [(solid, subcategory name or None)] and ``curves`` a list, both in the project's
+    coordinates. ``corner`` is where the family's own origin goes: the low corner of the bounding box."""
+
+    def __init__(self):
+        self.solids, self.curves = [], []
+        self.meshes, self.surfaces = 0, 0
+        self.corner, self.size = None, None
+
+    def kept(self):
+        return [choices.counted(len(found), word) for found, word in ((self.solids, "solid"), (self.curves, "line")) if found]
+
+
+def is_in_place(element):
+    return isinstance(element, DB.FamilyInstance) and element.Symbol.Family.IsInPlace
+
+
+# -- geometry --------------------------------------------------------------------------------------
+
+def read_geometry(doc, element):
+    """What a view at Fine detail shows of the element."""
+    options = DB.Options()
+    options.DetailLevel = DB.ViewDetailLevel.Fine
+    found = Geometry()
+    geometry = element.get_Geometry(options)
+    if geometry is None:
+        return found
+    _collect(doc, geometry, found)
+    box = geometry.GetBoundingBox()
+    if box is not None:
+        low, high = box.Transform.OfPoint(box.Min), box.Transform.OfPoint(box.Max)
+        found.corner = DB.XYZ(min(low.X, high.X), min(low.Y, high.Y), min(low.Z, high.Z))
+        found.size = tuple(abs(getattr(high, axis) - getattr(low, axis)) for axis in "XYZ")
+    return found
+
+
+def _collect(doc, items, found):
+    for item in items:
+        if isinstance(item, DB.GeometryInstance):
+            _collect(doc, item.GetInstanceGeometry(), found)
+        elif isinstance(item, DB.Solid):
+            if item.Volume > 0:
+                found.solids.append((item, subcategory_of(doc, item)))
+            elif item.Faces.Size:
+                found.surfaces += 1
+        elif isinstance(item, DB.Curve):
+            found.curves.append(item)
+        elif isinstance(item, DB.Mesh):
+            found.meshes += 1
+
+
+def subcategory_of(doc, item):
+    """The subcategory a shape is drawn in, by name. None when it has only the family's own category: its
+    style then belongs to a category with no parent."""
+    style = doc.GetElement(item.GraphicsStyleId)
+    category = None if style is None else style.GraphicsStyleCategory
+    return category.Name if category is not None and category.Parent is not None else None
+
+
+def material_names(doc, geometry):
+    names = set()
+    for solid, _ in geometry.solids:
+        for face in solid.Faces:
+            material = doc.GetElement(face.MaterialElementId)
+            if material is not None:
+                names.add(material.Name)
+    return sorted(names, key=lambda name: name.lower())
+
+
+# -- the project -----------------------------------------------------------------------------------
+
+def family_names(doc):
+    """Every family in the project, in-place ones included, whatever its category."""
+    return [family.Name for family in DB.FilteredElementCollector(doc).OfClass(DB.Family)]
+
+
+def category_names(element):
+    """The category's name as Revit shows it, and in English for a template from the English folders."""
+    built_in = str(element.Category.BuiltInCategory)     # such as OST_SpecialtyEquipment
+    english = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", built_in[len("OST_"):]) if built_in.startswith("OST_") else ""
+    return [element.Category.Name, english]
+
+
+def option_problem(doc, element):
+    """Why a new element would not land in the original's design option, or None."""
+    def named(option):
+        return "the main model" if option is None else u"the design option '{}'".format(option.Name)
+    active = doc.GetElement(DB.DesignOption.GetActiveDesignOptionId(doc))
+    own = element.DesignOption
+    if (None if own is None else eid_int(own.Id)) == (None if active is None else eid_int(active.Id)):
+        return None
+    return OTHER_OPTION.format(named(own), named(active), named(own))
+
+
+def delete_problem(doc, element):
+    """Why the original can't be deleted from here, or None."""
+    if element.GroupId != DB.ElementId.InvalidElementId:
+        return "It is in a group. Delete it with Edit Group in Revit."
+    if doc.IsWorkshared:
+        if DB.WorksharingUtils.GetCheckoutStatus(doc, element.Id) == DB.CheckoutStatus.OwnedByOtherUser:
+            owner = DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, element.Id).Owner
+            return u"{} is editing it.".format(owner or "Someone else")
+        if DB.WorksharingUtils.GetModelUpdatesStatus(doc, element.Id) in (
+                DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+            return "It changed in the central model. Use Reload Latest first."
+    return None
+
+
+def goes_with(doc, element):
+    """[{"name", "count"}] by category: the tags, dimensions and other annotations on the element, and what it
+    hosts. Revit deletes these with it."""
+    counts = {}
+    for key in element.GetDependentElements(None):
+        other = doc.GetElement(key)
+        if other is None or other.Id == element.Id or other.Category is None:
+            continue
+        in_a_view = other.OwnerViewId != DB.ElementId.InvalidElementId
+        host = getattr(other, "Host", None) if isinstance(other, DB.FamilyInstance) else None
+        if in_a_view or (host is not None and host.Id == element.Id):
+            counts[other.Category.Name] = counts.get(other.Category.Name, 0) + 1
+    return [{"name": name, "count": counts[name]} for name in sorted(counts)]
+
+
+def length_text(doc, feet):
+    return DB.UnitFormatUtils.Format(doc.GetUnits(), DB.SpecTypeId.Length, feet, False)
+
+
+# -- in words --------------------------------------------------------------------------------------
+
+def left_behind(doc, geometry):
+    """[{"what", "names", "why"}] that this element has and the new family won't."""
+    rows = []
+    materials = material_names(doc, geometry)
+    if materials:
+        rows.append({"what": choices.counted(len(materials), "material"), "names": materials,
+                     "why": "The new family has one Material setting for all of its solids, and it starts as By Category."})
+    if geometry.meshes:
+        rows.append({"what": choices.counted(geometry.meshes, "mesh", "meshes"), "names": [],
+                     "why": "A family can't be built from a mesh."})
+    if geometry.surfaces:
+        rows.append({"what": choices.counted(geometry.surfaces, "open surface"), "names": [],
+                     "why": "Only closed solids are copied."})
+    return rows
+
+
+def describe(doc, element, geometry):
+    """The element for the page, as plain values. ``problem`` stops the run and says why."""
+    problem = None if geometry.solids or geometry.curves else NOTHING_TO_COPY
+    if geometry.corner is None:
+        problem = NOTHING_TO_COPY
+    return {
+        "id": int(eid_int(element.Id)),
+        "name": element.Symbol.Family.Name,
+        "category": element.Category.Name,
+        "size": [length_text(doc, side) for side in geometry.size] if geometry.size else [],
+        "kept": geometry.kept(),
+        "subcategories": sorted(set(name for _, name in geometry.solids if name)),
+        "left_behind": left_behind(doc, geometry),
+        "delete_problem": delete_problem(doc, element),
+        "goes_with": goes_with(doc, element),
+        "problem": problem or option_problem(doc, element),
+    }
+
+
+def place_and_shape(geometry):
+    """Numbers that change when the element is moved or edited, to compare the model before the run with
+    what the window was opened on."""
+    corner = geometry.corner
+    return ([] if corner is None else [round(value, 5) for value in (corner.X, corner.Y, corner.Z)],
+            [round(solid.Volume, 5) for solid, _ in geometry.solids], [round(curve.ApproximateLength, 5) for curve in geometry.curves])
