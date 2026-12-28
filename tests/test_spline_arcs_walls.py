@@ -267,7 +267,7 @@ class ProblemTests(unittest.TestCase):
             ({"code": "too_short", "index": 1, "length_ft": 0.0}, "mm",
              "Wall 2: trimmed to 0 mm on its centerline where it meets its neighbors."),
             ({"code": "invalid_segment", "index": 4}, "ft", "Segment 5 did not fit, so no wall can be built on it."),
-            ({"code": "height"}, "ft", "The unconnected height must be more than 0 and at most 30000 ft."),
+            ({"code": "height"}, "ft", "The unconnected height must be more than 0 and at most 30000'-0\"."),
             ({"code": "top_below_base"}, "ft",
              "The top level plus its offset must be above the base level plus its offset."),
             ({"code": "face_off_arc", "index": 0, "distance_ft": 1 / 96, "location_line": 2}, "ft",
@@ -350,7 +350,7 @@ class LogTests(unittest.TestCase):
             "Joins: the walls join at the joints.",
             "Arcs: kept.",
             "Shortest wall, on its centerline: %s." % fp.format_length(result["shortest_ft"], "ft"),
-            "Measured on the wall centerline, where Array Along Path measures:",
+            "Measured along the walls' centerlines:",
             stations,
             "Revit warning: Walls overlap."])
 
@@ -365,7 +365,7 @@ class LogTests(unittest.TestCase):
             "Top: up to OG, offset 305 mm.",
             "Joins: off; the walls do not join at their ends.",
             "Arcs: deleted after the walls were built and checked.",
-            "Measured on the wall centerline, where Array Along Path measures:",
+            "Measured along the walls' centerlines:",
             "No joints: the fit is one segment."])
 
 

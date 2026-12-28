@@ -487,7 +487,7 @@ def problem_text(problem, units_key, short_ft):
     if code == "invalid_segment":
         return "Segment %d did not fit, so no wall can be built on it." % index
     if code == "height":
-        return "The unconnected height must be more than 0 and at most 30000 ft."
+        return u"The unconnected height must be more than 0 and at most %s." % fmt(MAX_HEIGHT_FT)
     if code == "top_below_base":
         return "The top level plus its offset must be above the base level plus its offset."
     if code == "face_off_arc":
@@ -618,7 +618,7 @@ def walls_log_lines(request, type_name, width_ft, level_names, plan, units_key, 
         lines.append("Arcs: kept.")
     if plan.get("shortest_ft") is not None:
         lines.append("Shortest wall, on its centerline: %s." % fmt(plan["shortest_ft"]))
-    lines.append("Measured on the wall centerline, where Array Along Path measures:")
+    lines.append("Measured along the walls' centerlines:")
     lines.append(profile.joint_stations_line([j["station_ft"] for j in plan.get("joints", [])],
                                              units_key))
     for text in warnings or []:
