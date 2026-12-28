@@ -326,7 +326,7 @@ class BoundaryTests(ToolCase):
         self.assertEqual((model["counts"]["gone"], model["counts"]["cuts"], model["counts"]["unchanged"]), (1, 0, 1))
         result = self.run_it(mode="inside")
         self.assertEqual(result["summary"], "Deleted 1 segment inside the boundary")
-        self.assertIn("Curves deleted whole: 1.", result["log"])
+        self.assertIn("Curves deleted completely: 1.", result["log"])
         self.assertFalse(inside in self.lines() or outside not in self.lines())
 
     def test_a_curve_that_has_to_stay_stays_on_either_side(self):
@@ -358,16 +358,26 @@ class BoundaryTests(ToolCase):
         closing = self.drawing.draw(NurbSpline(XYZ(0, 10), XYZ(-1, 7), XYZ(-1, 3), XYZ(0, 0)))
         bow = [self.drawing.line(*ends) for ends in ((0, 0, 10, 10), (10, 10, 10, 0), (10, 0, 0, 10), (0, 10, 0, 0))]
         twice = [self.drawing.arc(0, 0, 5, 0, 200), self.drawing.arc(0, 0, 5, 0, 200)]
-        for targets, cutters, words in (([target], box[:3], "need cutting curves that close one loop. These have a gap or a branch"), ([target], box + self.drawing.box(20, 0, 30, 10), "more than one boundary"),
+        for targets, cutters, words in (([target], box[:3], "meet end to end in one closed loop"), ([target], box + self.drawing.box(20, 0, 30, 10), "more than one boundary"),
                                         ([target], box[:3] + [closing], "One of the cutting curves is a spline"), ([spline], box, "is a spline. Deleting a side works only with lines, arcs and ellipses"),
                                         ([target], bow, "cross each other"), ([target], twice, "run along each other"),
-                                        ([target, self.drawing.line(2, 10, 8, 10)], box, "too close to the boundary")):
+                                        ([target, self.drawing.line(2, 10, 8, 10)], box, "runs along the boundary, or too close to it")):
             model = self.open(targets, cutters).preview({"mode": "outside"})
             self.assertRegex(model["boundary"]["reason"], words)
             self.assertEqual((model["settings"]["mode"], model["counts"]["deleted"], self.window.review.mode), ("all", 0, "all"))
         with mock.patch.object(revit.Line, "Intersect", side_effect=revit.InvalidOperationException("No solution.")):
             self.assertRegex(self.open([target], box).preview()["boundary"]["reason"], r"could not check .*\(No solution\.\)")
 
+
+    def test_the_curves_that_keep_a_side_from_being_deleted_are_named(self):
+        rows = [self.drawing.line(-5, 5, 15, 5), self.drawing.line(2, 10, 8, 10), self.drawing.line(2, 0, 8, 0)]
+        box = self.drawing.box(0, 0, 10, 10)
+        boundary = self.open(rows, box).preview({"mode": "inside"})["boundary"]
+        ids = [row.Id.Value for row in rows]
+        self.assertEqual((boundary["ids"], boundary["reason"]), (ids[1:], "Curves {} and {} run along the boundary, or too close to it to tell which side they are on. "
+                         "Move them, or use Pick again and leave them out.".format(*ids[1:])))
+        self.assertEqual(self.open(rows[:1], box).preview({"mode": "inside"})["boundary"]["ids"], [])
+        self.assertEqual(self.open(rows, box[:3]).preview({"mode": "inside"})["boundary"]["ids"], [], "the cutting curves are the reason")
 
     def test_a_boundary_that_crosses_itself_close_to_a_corner(self):
         start = -math.degrees(math.acos(0.999))
@@ -382,7 +392,7 @@ class BoundaryTests(ToolCase):
         sides = [self.drawing.line(*ends) for ends in (
             (999, -10, 1010, -10), (1010, -10, 1010, 10), (1010, 10, 999, 10), (999, 10, 999, 0.00055), (999, 0.00035, 999, -10))]
         model = self.open([flat], sides).preview({"mode": "outside"})
-        self.assertRegex(model["boundary"]["reason"], "too close to the boundary")
+        self.assertRegex(model["boundary"]["reason"], "too close to it to tell")
         self.assertEqual(model["counts"]["deleted"], 0)
 
     def test_a_crossing_between_two_corners_is_a_crossing(self):
@@ -420,7 +430,7 @@ class ChainTests(ToolCase):
         self.assertEqual([curve["id"] for curve in model["left_out"]["targets"]], [after.Id.Value])
         self.assertEqual({curve["id"] for curve in model["left_out"]["cutters"]}, {side.Id.Value for side in box[1:]})
         self.assertEqual(model["connected"], {"targets": {"found": 1, "stopped": 0}, "cutters": {"found": 3, "stopped": 0}})
-        self.assertIn("a gap or a branch", model["boundary"]["reason"])
+        self.assertIn("a gap, a branch", model["boundary"]["reason"])
         model = self.window.preview({"mode": "outside", "add_targets": True, "add_cutters": True})
         self.assertEqual((model["left_out"], model["counts"]["targets"], model["counts"]["deleted"]), ({"targets": [], "cutters": []}, 2, 3))
         self.assertEqual([curve["connected"] for curve in model["cutters"]], [False, True, True, True])

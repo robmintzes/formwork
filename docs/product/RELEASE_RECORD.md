@@ -650,6 +650,10 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   function; `tests/test_segment_slicer_run.py` on a stand-in for Revit, once as Revit 2026 and 2027 and once as earlier ones;
   `tests/test_segment_slicer_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes.
   **The port has not been run in Revit.**
+- **Code review:** round one by GPT-6.3 Astra and Gemini 4 Neon, separately (22 findings, 17 different ones; 14 accepted, one in
+  part). Round two by Astra (six findings, five accepted, one in part).
+- **Interface review:** both rounds by Claude Fable 5.2 (ten findings, then four, all accepted). The fixes from both second rounds
+  have tests but no third review.
 
 ## Not imported (remaining material)
 

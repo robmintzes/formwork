@@ -18,6 +18,8 @@ __author__ = {{ author_literal }}
 ROLES = "targets", "cutters"            # the curves to slice, and those that cut them
 MODES = "all", "inside", "outside"      # which segments to delete: none, or those on one side of the boundary
 NO_CUT = "Not crossed by a cutting curve."
+TOO_CLOSE = ("Curve {} runs along the boundary, or too close to it to tell which side it is on. Move it, or use Pick again and leave it out.",
+             "Curves {} run along the boundary, or too close to it to tell which side they are on. Move them, or use Pick again and leave them out.")
 
 
 def settings_from(sent):
@@ -74,7 +76,8 @@ class Target(object):
 
 class Slices(object):
     """These curves cut by these others. ``sides`` has "inside" or "outside" for every segment of a target that can be
-    replaced, when the cutting curves are one closed boundary, and ``no_boundary`` says why they are not."""
+    replaced, when the cutting curves are one closed boundary, and ``no_boundary`` says why they are not. When that is
+    because of curves to slice, ``culprits`` are their ids."""
 
     def __init__(self, selection, targets, cutters):
         cutting = set(eid_int(element.Id) for element in cutters)
@@ -83,7 +86,7 @@ class Slices(object):
         self.cutters_drawn = [curves.flat(element.GeometryCurve, selection.frame) for element in cutters]
         others = [element for element in targets if eid_int(element.Id) not in cutting]
         self.targets = [Target(selection, element, [cutter.GeometryCurve for cutter in cutters]) for element in others]
-        self.boundary, self.sides = [], {}
+        self.boundary, self.sides, self.culprits = [], {}, []
         self.no_boundary = self._read_boundary()
 
     def _read_boundary(self):
@@ -93,7 +96,7 @@ class Slices(object):
                 return "A boundary can be made of lines, arcs and ellipses. One of the cutting curves is a spline."
             if max(curve["off"] for curve in drawn) > curves.ON_PLANE:
                 return "The cutting curves are not all on one plane, so they have no inside."
-            boundary = geometry.order_boundary(drawn)
+            boundary, unclear = geometry.order_boundary(drawn), []
             crossing, reason = refused(lambda: curves.crossing_problem(self.cutters, drawn))
             if reason is not None:
                 return u"Revit could not check that the cutting curves are one simple boundary ({}).".format(reason)
@@ -102,11 +105,18 @@ class Slices(object):
             for target in self.targets:
                 if target.why is not None:
                     continue
+                self.culprits = [target.id]
                 if any(curve["type"] == "polyline" for curve in target.drawn):
                     return "Curve {} is a spline. Deleting a side works only with lines, arcs and ellipses.".format(target.id)
                 if max(curve["off"] for curve in target.drawn) > curves.ON_PLANE:
                     return "Curve {} is not on the plane of the cutting curves, so it is neither inside nor outside.".format(target.id)
-                self.sides[target.id] = [geometry.classify_piece(curve, boundary) for curve in target.drawn]
+                try:
+                    self.sides[target.id] = [geometry.classify_piece(curve, boundary) for curve in target.drawn]
+                except ValueError:
+                    unclear.append(target.id)
+            self.culprits = unclear
+            if unclear:
+                return TOO_CLOSE[len(unclear) > 1].format(" and ".join(([", ".join(str(key) for key in unclear[:-1])] if len(unclear) > 1 else []) + [str(unclear[-1])]))
         except ValueError as error:         # geometry.py's sentences
             return u"{}".format(error)
         self.boundary = boundary
@@ -168,7 +178,7 @@ class Review(object):
                               for element in selection.connected[role] if eid_int(element.Id) not in used]
         return {
             "can_run": bool(self.changes), "settings": self.settings,
-            "boundary": {"valid": not slices.no_boundary, "reason": slices.no_boundary, "curves": [_for_page(curve) for curve in slices.boundary]},
+            "boundary": {"valid": not slices.no_boundary, "reason": slices.no_boundary, "ids": slices.culprits, "curves": [_for_page(curve) for curve in slices.boundary]},
             "cutters": [dict(_for_page(curve), id=eid_int(element.Id), connected=eid_int(element.Id) not in picked["cutters"])
                         for element, curve in zip(slices.cutters, slices.cutters_drawn)],
             "segments": [dict(_for_page(curve), id=target.id, state=state, connected=target.id not in picked["targets"])

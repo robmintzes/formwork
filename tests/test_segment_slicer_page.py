@@ -401,7 +401,7 @@ class RenderTests(unittest.TestCase):
         self.assertIn(".ss-deleting .ss-same:not(.ss-hot, .ss-selected, .ss-joined) .ss-line { stroke-width: 2.5; }", css)
         self.assertLess(css.index(".ss-deleting .ss-same"), css.index(".ss-dense .ss-item"), "a big selection stays fine")
         self.assertIn(".ss-legend__item.ss-absent { order: 1; visibility: hidden; }", css)
-        self.assertIn(".ss-stale > svg { opacity:", css)
+        self.assertIn(".ss-stale > svg, .ws-stats.ss-stale { opacity:", css)
 
     def test_a_wide_short_window_keeps_the_canvas_and_shows_that_it_scrolls(self):
         css = rendered()["tool.css"]
@@ -498,7 +498,7 @@ assert.deepEqual(legend(), ["New segment", "Cutting curve", "Cut", "Stays as it 
 await open(F.open.models);
 assert.ok($("mode-inside").disabled && $("mode-outside").disabled && mode() === "all");
 assert.ok(shown("boundary-note"));
-assert.equal($("boundary-reason").textContent, "Delete inside and Delete outside need cutting curves that close one loop. These have a gap or a branch.");
+assert.equal($("boundary-reason").textContent, "Delete inside and Delete outside need cutting curves that meet end to end in one closed loop. These have a gap, a branch, or curves that cross instead of ending at a corner.");
 assert.ok(shown("close-hint"));
 assert.equal($("close-words").textContent, "1 connected cutting curve is not added yet. It may close the boundary.");
 assert.equal($("lbl-add-cutters").textContent, "Add 1 connected cutting curve");
@@ -889,6 +889,8 @@ assert.ok(note().endsWith("3 curves stay as they are."), note());
 assert.equal($("btn-why").textContent, "Show why");
 assert.equal(run().getAttribute("aria-describedby"), "note-words", "the button's description ends with the sentence");
 tap($("btn-why"));
+assert.ok($("left").classList.contains("ws-reveal") && $("canvas-wrap").classList.contains("ss-show-same"), "also when the list was in view");
+await wait(1600); assert.ok(!$("left").classList.contains("ws-reveal") && !$("canvas-wrap").classList.contains("ss-show-same"));
 assert.deepEqual($("left").scrolled, {block: "nearest"});
 assert.equal(document.activeElement, $("title-left"));
 assert.equal($("title-left").textContent, "Curves that stay as they are");
@@ -915,8 +917,8 @@ assert.ok(!shown("btn-why"), "the sentence has said why");
     def test_cutting_curves_that_have_a_gap_say_what_to_do(self):
         self.run_page(r'''
 await open(F.gap.models);
-assert.equal($("boundary-reason").textContent, "Delete inside and Delete outside need cutting curves that close one loop. " +
-  "These have a gap or a branch. To delete a side, use Pick again and pick a closed loop.");
+assert.equal($("boundary-reason").textContent, "Delete inside and Delete outside need cutting curves that meet end to end in one closed loop. " +
+  "These have a gap, a branch, or curves that cross instead of ending at a corner. To delete a side, use Pick again and pick a closed loop.");
 assert.ok(!shown("close-hint"));
 const other = clone(F.gap.models["all|00"]);
 other.boundary.reason = "The cutting curves are not all on one plane, so they have no inside.";

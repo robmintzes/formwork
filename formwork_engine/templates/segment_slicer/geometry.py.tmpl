@@ -155,7 +155,8 @@ def order_boundary(curves, tolerance=TOLERANCE):
     if any(a == b for a, b in edges):
         raise ValueError('A cutting curve is too short, or both of its ends are at one point.')
     if any(len(adjacent) != 2 for adjacent in adjacency.values()):
-        raise ValueError('Delete inside and Delete outside need cutting curves that close one loop. These have a gap or a branch.')
+        raise ValueError('Delete inside and Delete outside need cutting curves that meet end to end in one closed loop. '
+                         'These have a gap, a branch, or curves that cross instead of ending at a corner.')
     # Two curves at every vertex, so a walk can only stop back where it began.
     ordered, used, current = [], set(), edges[0][0]
     while len(used) < len(curves):

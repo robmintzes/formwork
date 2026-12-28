@@ -70,7 +70,7 @@ def report(review, made, warnings):
     said += ["Cuts: {}.".format(review.cut_count), "New segments: {}.".format(len(made))]
     gone = review.counts()["gone"]
     if gone:
-        said.append("Curves deleted whole: {}.".format(gone))
+        said.append("Curves deleted completely: {}.".format(gone))
     for why, ids in review.reasons():
         named = " ({} {})".format("ID" if len(ids) == 1 else "IDs", ", ".join(str(key) for key in ids)) if len(ids) <= 20 else ""
         said.append(u"{}: {}".format(count(len(ids), "curve stays as it is", "curves stay as they are"), why) + named)

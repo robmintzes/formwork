@@ -188,6 +188,7 @@
       model.segments.forEach(function (curve) {
         var part = parts[curve.id] = (parts[curve.id] || 0) + 1;
         var look = curve.state === "delete" ? "ss-delete" : curve.state === "same" ? "ss-same" : "ss-keep";
+        if (model.boundary.ids.indexOf(curve.id) >= 0) look += " ss-culprit";
         var item = add("segment", curve, look);
         item.part = part;
         item.of = totals[curve.id];
@@ -390,7 +391,7 @@
       else if (item.kind === "left") lines.push("Connected curve, not added", "Stays as it is");
       else if (item.state === "same") lines.push("Curve to slice", "Stays as it is: " + reasonFor(item.id));
       else {
-        lines.push("Segment " + item.part + " of " + item.of);
+        lines.push(item.of === 1 ? "The whole curve" : "Segment " + item.part + " of " + item.of);
         lines.push(item.state === "delete" ? "Will be deleted" : "Kept as a new segment");
       }
       if (item.joined) lines.push("Added as connected");
@@ -635,7 +636,8 @@
     var m = S.model;
     if (!m.counts.targets) return "Nothing would change: every curve to slice is also a cutting curve, and those only cut. Use Pick again.";
     if (!listed()) {
-      return "Nothing would change: no cutting curve crosses a curve to slice. Use Pick again to choose other curves.";
+      return "Nothing would change: no cutting curve crosses a curve to slice. " +
+        (m.boundary.valid && m.settings.mode === "all" ? "Choose Delete inside or Delete outside, or use Pick again." : "Use Pick again to choose other curves.");
     }
     return "Nothing would change. The list “Curves that stay as they are” says why.";
   }
@@ -904,6 +906,7 @@
       show("btn-why", !!note[3]);
     }
     toggleClass($("canvas-wrap"), "ss-stale", S.slow && !S.executing);
+    toggleClass($("stats"), "ss-stale", S.slow && !S.executing);
     text("apply-label", S.failure && !S.executing ? "Try again" : buttonLabel());
     if (S.executing || S.picking) lock(button, true);
     else if (S.failure) lock(button, false);        // pressing asks again, and runs nothing
@@ -922,6 +925,14 @@
   function showWhy() {
     $("left").scrollIntoView({ block: "nearest" });
     $("title-left").focus({ preventScroll: true });
+    // The list may have been in view already: show where it is, and which curves it is about.
+    $("left").classList.add("ws-reveal");
+    $("canvas-wrap").classList.add("ss-show-same");
+    clearTimeout(S.revealTimer);
+    S.revealTimer = setTimeout(function () {
+      $("left").classList.remove("ws-reveal");
+      $("canvas-wrap").classList.remove("ss-show-same");
+    }, 1500);
   }
   function press() {
     if (S.broken || S.executing || S.picking) return;

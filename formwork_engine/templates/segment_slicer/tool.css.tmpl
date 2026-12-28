@@ -44,6 +44,9 @@
 .ss-same .ss-line { stroke: var(--muted); stroke-width: 1.5; }
 /* Beside the hatch and the dashes of what goes, what stays takes more weight. */
 .ss-deleting .ss-same:not(.ss-hot, .ss-selected, .ss-joined) .ss-line { stroke-width: 2.5; }
+/* The ones that "Show why" is about, and the one that keeps a side from being deleted: a cutting curve can lie on it. */
+.ss-show-same .ss-same:not(.ss-joined) .ss-line { stroke: var(--ink); stroke-width: 5; }
+.ss-culprit .ss-line { stroke: var(--muted); stroke-width: 9; }
 .ss-out .ss-line { stroke: var(--muted); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 0 7; }
 .ss-joined .ss-line { stroke-width: 6; }
 .ss-hot .ss-line { stroke-width: 6; }
@@ -64,7 +67,7 @@
 .ss-hatch { fill: none; stroke: {{ color_status_danger_fg }}; stroke-width: 1; opacity: .35; }
 
 /* The preview is slow to come: what is drawn is the old one. */
-.ss-stale > svg { opacity: .45; }
+.ss-stale > svg, .ws-stats.ss-stale { opacity: .45; }
 
 /* What is on screen, in a row of its own above the drawing. An entry that does not apply goes to the
    end, where its room keeps the row's height without a hole between the others. */
@@ -94,7 +97,8 @@
   .ss-keep .ss-line { stroke: CanvasText; }
   .ss-cutter .ss-line { stroke: Highlight; }
   .ss-delete .ss-line, .ss-cut, .ss-hatch { stroke: CanvasText; }
-  .ss-same .ss-line, .ss-out .ss-line { stroke: GrayText; }
+  .ss-same .ss-line, .ss-out .ss-line, .ss-culprit .ss-line { stroke: GrayText; }
+  .ss-show-same .ss-same:not(.ss-joined) .ss-line { stroke: Highlight; }
   .ss-core, .ss-cut-core { stroke: Canvas; }
   .ss-mark { stroke: Highlight; }
   .ss-shade { fill: Canvas; }
