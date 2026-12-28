@@ -149,6 +149,8 @@ class SplineToArcsWindow(WebToolWindow):
                         page draws it and -1 when it is on the right, "shortest_ft", "problems": [sentence]}
         can_run         whether ``execute`` can take it
         """
+        if self.pending is not None:
+            raise ValueError("This run has already been started.")
         self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
         settings = fitter.settings_from(fit)
         if self.fit is None or self.fit.settings != settings:
@@ -232,8 +234,10 @@ def main():
         forms.alert(CHANGED, title=TITLE)
         return
     result = runner.run(doc, window.pending)
-    if result["select"]:
-        uidoc.Selection.SetElementIds(List[DB.ElementId](result["select"]))      # ready for the next tool, such as Array Along Path
+    if result["select"]:                # ready for the next tool, such as Array Along Path
+        _, reason = lines.refused(lambda: uidoc.Selection.SetElementIds(List[DB.ElementId](result["select"])))
+        if reason is not None:
+            log("Spline to Arcs: the new elements are not selected: {}", reason)
     show_result(result)
 
 

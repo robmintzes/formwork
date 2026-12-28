@@ -568,7 +568,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - `spline_to_arcs_ui.html`: `6a9132b8758914fd9ab633166977b7cbe315bb31194fdbb7d048dc32ee24d5e5`
   - `sta-motion.js`: `8a46bbd7f9c94873d22f21d940e8082d5134a1aafc93b5ac7f09e374ec202f36`
   - `sta-motion.css`: `d6e11eda14bb3da90877dc5fbcb671a7936b8a71a8040380021dbd7403e62581`
-- **Kept:** the fit, value for value (halving, Revit's own deviation at 17 points, softened joints, lines where the spline is
+- **Kept:** the fit (halving, Revit's own deviation at 17 points along each piece, softened joints, lines where the spline is
   straight), what a fit outside its limits suggests, walls by location line and side with every wall measured against its
   arc, dimensions on arcs or on a wall's face, families, and the remembered settings.
 - **Changed, because it could lose work or make the wrong thing:**
@@ -579,6 +579,15 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - A Revit error at commit takes the arcs back as well. The source did that only when there were walls, and otherwise left it
     to Revit's own dialog.
   - Nothing is converted if the project changed while the window was open. The source compared the spline alone.
+  - The deviation is also measured at 256 or more places along the whole spline. A sharp bend between a piece's 17 passed
+    unseen in the source.
+  - A piece is halved by length where halving it by the spline's parameter would leave a half under the shortest length.
+  - Walls are measured against their arcs once more after Revit has joined them, and taken back when one has moved.
+  - A wall that the view cuts is dimensioned on its whole edge, or not at all.
+  - A radius that stands for its neighbors too is marked TYP. The source only counted them.
+- **Changed, because it stopped the tool:** a wall type whose layers change with its height is left out, where one of them kept
+  the source's window from opening; symbolic lines are only given a setting that they don't have yet, because Revit refuses
+  some of them; settings are kept when a wall type's name has letters outside ASCII.
 - **Simpler:** the page draws the walls that Python planned; the source had a second copy of that math in the page.
 - **Left out:** nothing a user sees.
 - **Verification:** `tests/test_spline_arcs_profile.py`, `tests/test_spline_arcs_walls.py` and

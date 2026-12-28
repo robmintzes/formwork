@@ -43,12 +43,14 @@ def name_of(element):
 # -- what the project has ----------------------------------------------------------------------
 
 def _location_offsets(wall_type):
-    """How far each location line is from the wall's center, toward the exterior, or None for a type without layers."""
+    """How far each location line is from the wall's center, toward the exterior. None for a type without layers, or with
+    layers that change on the way up, for which Revit gives no such lines."""
     structure = wall_type.GetCompoundStructure()
-    if structure is None:
+    if structure is None or not structure.IsVerticallyHomogeneous():
         return None
-    offsets = dict((value, structure.GetOffsetForLocationLine(line)) for value, line in enumerate(LOCATION_LINES))
-    return walls.location_offsets(offsets, wall_type.Width)
+    offsets, reason = lines.refused(lambda: dict(
+        (value, structure.GetOffsetForLocationLine(line)) for value, line in enumerate(LOCATION_LINES)))
+    return None if reason is not None else walls.location_offsets(offsets, wall_type.Width)
 
 
 def wall_types(doc):
@@ -58,7 +60,7 @@ def wall_types(doc):
         if wall_type.Kind == DB.WallKind.Basic:
             offsets = _location_offsets(wall_type)
             if offsets is None:
-                log(u"Spline to Arcs: the wall type {} has no layers and is left out", name_of(wall_type))
+                log(u"Spline to Arcs: the wall type {} has no layers to go by and is left out", name_of(wall_type))
             else:
                 found.append({"id": eid_int(wall_type.Id), "name": name_of(wall_type), "width_ft": wall_type.Width, "location_ft": offsets})
     return sorted(found, key=lambda entry: entry["name"].lower())
@@ -120,7 +122,7 @@ def for_page(doc, source, plane, unit):
 def _plan(doc, fit, wall_type, location_line, side):
     offsets = _location_offsets(wall_type)
     if offsets is None:
-        raise Problems(["The chosen wall type has no layers to place a location line on."])
+        raise Problems(["The chosen wall type has no layers to place a location line on, or they change with its height."])
     rows = fit.rows(lambda point: (point.X, point.Y))
     return offsets[location_line], walls.plan_walls(rows, wall_type.Width, offsets[location_line], side, doc.Application.ShortCurveTolerance)
 
@@ -233,12 +235,18 @@ def build(doc, job):
             DB.WallUtils.DisallowWallJoinAtEnd(wall, 0)
             DB.WallUtils.DisallowWallJoinAtEnd(wall, 1)
     doc.Regenerate()
-    for index, (wall, _) in enumerate(built):
-        problem = _misplaced(wall, job["arcs"][index], job)
+    made = [wall for wall, _ in built]
+    check_places(doc, job, made)
+    return made
+
+
+def check_places(doc, job, made):
+    """Raise when a wall is not where the preview shows it."""
+    for index, wall in enumerate(made):
+        problem = _misplaced(wall, job["arcs"][index], job) if wall.IsValidObject else {"code": "faces_unreadable"}
         if problem is not None:
             problem = dict(problem, index=index, location_line=job["location_line"])
             raise lines.Refused(walls.problem_text(problem, job["unit"], doc.Application.ShortCurveTolerance))
-    return [wall for wall, _ in built]
 
 
 def _exterior_is_wrong(wall, curve, side):

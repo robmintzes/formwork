@@ -70,15 +70,16 @@ def problem_with(doc, element):
 
 def attached_to(doc, element):
     """What Revit deletes along with the spline. ``ids`` is all of it. ``text`` has the dimensions, locks and alignments
-    that somebody put there and would miss, in words, and ``others`` whatever else has a category. Revit's own hidden
+    that somebody put there and would miss, in words, and ``others`` everything else, by name. Revit's own hidden
     dimensions, which it makes again by itself, are only in ``ids``."""
     ids, counts, others = set(), {"dimension": 0, "lock or alignment": 0}, {}
     for key in element.GetDependentElements(None):
-        other = None if key == element.Id else doc.GetElement(key)
         ids.add(eid_int(key))
-        if other is None or other.Category is None or isinstance(other, DB.SketchPlane):
+        if key == element.Id:
             continue
-        built_in = other.Category.BuiltInCategory
+        other = doc.GetElement(key)
+        category = None if other is None else other.Category
+        built_in = None if category is None else category.BuiltInCategory
         if built_in == DB.BuiltInCategory.OST_WeakDims:
             continue
         if built_in == DB.BuiltInCategory.OST_Constraints:
@@ -86,15 +87,19 @@ def attached_to(doc, element):
         elif isinstance(other, DB.Dimension):
             counts["dimension"] += 1
         else:
-            others[other.Category.Name] = others.get(other.Category.Name, 0) + 1
+            name = "Unnamed" if other is None else type(other).__name__ if category is None else category.Name
+            others[name] = others.get(name, 0) + 1
     plurals = {"dimension": "dimensions", "lock or alignment": "locks or alignments"}
     said = ["{} {}".format(count, name if count == 1 else plurals[name]) for name, count in sorted(counts.items()) if count]
     return {"ids": ids, "text": " and ".join(said), "others": u", ".join(u"{} ({})".format(name, others[name]) for name in sorted(others))}
 
 
 def losses(doc, element):
-    """The page's sentence about what goes with the spline, or ""."""
-    attached = attached_to(doc, element)
+    """What goes with the spline, in words, or ""."""
+    return in_words(attached_to(doc, element))
+
+
+def in_words(attached):
     return u", ".join(part for part in (attached["text"], attached["others"]) if part)
 
 
@@ -147,8 +152,10 @@ class Replacement(object):
         if line is None:
             raise Refused("Revit did not draw one of the new lines.")
         if self.kind == "symbolic":         # before its style, which goes by the kind of reference
-            line.IsDrawnInForeground = self.foreground
-            line.ReferenceType = self.reference_type
+            if line.IsDrawnInForeground != self.foreground:         # Revit refuses to set some of these, even to what they are
+                line.IsDrawnInForeground = self.foreground
+            if line.ReferenceType != self.reference_type:
+                line.ReferenceType = self.reference_type
         if self.style is not None:
             line.LineStyle = self.style
         if self.in_family:
@@ -178,16 +185,18 @@ class Replacement(object):
                     self.notes.append(note)
 
     def delete_source(self):
-        """Delete the spline. In a family, where geometry can hang on a line, refuse to take anything unknown along."""
+        """Delete the spline. In a family, where geometry can hang on a line, refuse to take along what the window didn't
+        name. In a project, say so afterward: Revit has said before what goes, and one Undo brings it back."""
         gone = set(eid_int(key) for key in self.doc.Delete(self.source_id))
         if eid_int(self.source_id) not in gone:
             raise Refused("Revit did not delete the spline.")
         extra = gone - self.attached["ids"] - set([eid_int(self.source_id)])
         if extra:
             log("Spline to Arcs: {} other elements go with the spline: {}", len(extra), sorted(extra)[:20])
+            more = "another element" if len(extra) == 1 else "{} other elements".format(len(extra))
             if self.in_family:
-                raise Refused("Revit would delete {} along with the spline.".format(
-                    "another element" if len(extra) == 1 else "{} other elements".format(len(extra))))
+                raise Refused("Revit would delete {} along with the spline.".format(more))
+            self.notes.append("Revit deleted {} along with the spline that the window didn't name.".format(more))
 
 
 def _set(line, built_in, value, what):

@@ -9,11 +9,22 @@ import unittest
 from unittest import mock
 
 from tests.support import revit_curves as revit
-from tests.support.revit_curves import Arc, DetailCurve, Dimension, Line, ModelCurve, NurbSpline, Parameter, SketchPlane, Thing, Wall, XYZ
+from tests.support.revit_curves import Arc, CylindricalFace, DetailCurve, Edge, Dimension, Line, ModelCurve, NurbSpline, Parameter, SketchPlane, Solid, Thing, Wall, XYZ
 from tests.support.spline_to_arcs import loaded
 from tests.test_tool_ports import profile
 
 PROFILE = profile("bimxbert")
+
+
+class Bumped(NurbSpline):
+    """Straight, but for a bump between two of the 17 places where a piece as long as all of it is measured."""
+
+    def Evaluate(self, raw, normalized):
+        return NurbSpline.Evaluate(self, raw, normalized) + XYZ(0, 2 * max(0.0, 1 - abs(raw / 3.0 - 1 / 32) / 0.02))
+
+
+def refuse(*args):
+    raise revit.InvalidOperationException("Not now.")
 
 
 class ToolCase(unittest.TestCase):
@@ -40,8 +51,8 @@ class ToolCase(unittest.TestCase):
         return dict(self.window.init_data()["dimensions"]["defaults"], **dict({"place_dimensions": True}, **choice))
 
     def run_it(self, **choice):
-        model = self.window.preview(**choice)
         self.window.pending = None      # a new window, to the user
+        model = self.window.preview(**choice)
         self.assertEqual(self.window.execute(model["revision"]), {"accepted": True}, model["walls"])
         return self.script.runner.run(self.doc, self.window.pending)
 
@@ -104,6 +115,35 @@ class FitTests(ToolCase):
         self.assertIn("tangency", issues)
         self.assertTrue(any(segment["invalid_tangency"] for segment in model["segments"]))
 
+    def test_a_bend_between_the_places_measured_is_not_missed(self):
+        self.use(self.doc, DetailCurve(self.doc, Bumped(XYZ(), XYZ(10), XYZ(20), XYZ(30)), view=self.doc.ActiveView))
+        model = self.window.preview(fit={"enforce_tangency": False, "min_length_in": 1})
+        self.assertGreater(model["metrics"]["segment_count"], 3)
+        self.assertTrue(all(segment["invalid"] or segment["deviation_in"] <= 0.5 for segment in model["segments"]))
+        coarse = self.window.preview(fit={"enforce_tangency": False, "min_length_in": 120})
+        worst = max(coarse["segments"], key=lambda segment: segment["deviation_in"])
+        self.assertAlmostEqual(worst["max_deviation_point"][0], 30 / 32, places=1)
+        self.assertAlmostEqual(max(abs(place["deviation_in"]) for place in worst["profile"]), worst["deviation_in"], places=6)
+
+    def test_no_piece_is_shorter_than_asked_where_the_spline_runs_unevenly(self):
+        uneven = NurbSpline(XYZ(), XYZ(0.1, 0.4), XYZ(0.2, 0.1), XYZ(0.4, 0.6), XYZ(20, 9), XYZ(24, -6))
+        self.use(self.doc, DetailCurve(self.doc, uneven, view=self.doc.ActiveView))
+        model = self.window.preview(fit={"tolerance_in": 0.05, "min_length_in": 12})
+        self.assertGreater(model["metrics"]["segment_count"], 4)
+        self.assertGreater(model["metrics"]["shortest_segment_ft"], 0.99)
+
+    def test_a_distance_that_revit_cannot_measure_is_too_far(self):
+        with mock.patch.object(Arc, "Distance", refuse):
+            model = self.window.preview(fit={"min_length_in": 48})
+        self.assertFalse(model["valid"])
+        self.assertEqual({(segment["deviation_in"], segment["invalid_deviation"]) for segment in model["segments"]}, {(None, True)})
+        slopes = NurbSpline.ComputeDerivatives
+
+        def but_not_at_the_start(curve, parameter, normalized):
+            return refuse() if parameter < 0.1 else slopes(curve, parameter, normalized)
+        with mock.patch.object(NurbSpline, "ComputeDerivatives", but_not_at_the_start):
+            self.assertEqual(len(self.window.init_data()["source"]["bends"]["inflections"]), 1)
+
     def test_settings_stay_within_their_limits(self):
         settings = self.window.preview(fit={"tolerance_in": 99, "min_length_in": -4, "max_angle_deg": "x", "enforce_tangency": None})["settings"]
         self.assertEqual(settings, {"tolerance_in": 6.0, "min_length_in": 1.0, "max_angle_deg": 10.0, "enforce_tangency": True})
@@ -151,8 +191,17 @@ class LineTests(ToolCase):
     def test_what_goes_with_the_spline_is_said_before_and_after(self):
         self.source.attached = [Dimension(self.doc), Thing(self.doc, "Lock", "OST_Constraints"), Thing(self.doc, "Lock", "OST_Constraints"),
                                 Thing(self.doc, "Tag", "OST_DetailComponentTags"), Thing(self.doc, "Hidden", "OST_WeakDims"), Thing(self.doc, "Bare", None)]
-        self.assertEqual(self.window.init_data()["source"]["losses"], "1 dimension and 2 locks or alignments, DetailComponentTags (1)")
-        self.assertIn("Deleted with the spline: 1 dimension and 2 locks or alignments.", self.run_it()["log"])
+        losses = "1 dimension and 2 locks or alignments, DetailComponentTags (1), Thing (1)"
+        self.assertEqual(self.window.init_data()["source"]["losses"], losses)
+        result = self.run_it()
+        self.assertEqual(result["status"], "success")
+        self.assertIn("Deleted with the spline: {}.".format(losses), result["log"])
+
+    def test_what_goes_without_having_been_named_is_said_afterward(self):
+        self.doc.goes_too = [Thing(self.doc, "Tag", "OST_DetailComponentTags")]
+        result = self.run_it()
+        self.assertEqual((result["status"], result["summary"]), ("partial", "The spline is now 8 arcs"))
+        self.assertEqual(result["log"][0], "Revit deleted another element along with the spline that the window didn't name.")
 
     def test_which_splines_are_refused(self):
         problem, view = self.script.lines.problem_with, self.doc.ActiveView
@@ -212,9 +261,17 @@ class FamilyTests(ToolCase):
         self.assertEqual(self.run_it()["status"], "success")
         self.assertEqual(len(self.doc.FamilyManager.drives), 5)
 
+    def test_a_setting_that_is_right_already_is_left_alone(self):
+        def strict(line, name, value):
+            if name in ("IsDrawnInForeground", "ReferenceType") and name in line.__dict__:
+                refuse()
+            line.__dict__[name] = value
+        with mock.patch.object(revit.SymbolicCurve, "__setattr__", strict, create=True):
+            self.assertEqual(self.run_it()["status"], "success")
+
     def test_geometry_that_hangs_on_the_spline_keeps_it(self):
-        self.source.attached = [Thing(self.doc, "Extrusion", "OST_GenericModel")]
-        self.assertRegex(self.script.lines.problem_with(self.doc, self.source), r"would delete them: GenericModel \(1\)")
+        self.source.attached = [Thing(self.doc, "Extrusion", "OST_GenericModel"), Thing(self.doc, "Bare", None)]
+        self.assertRegex(self.script.lines.problem_with(self.doc, self.source), r"would delete them: GenericModel \(1\), Thing \(1\)\.$")
         self.source.attached, self.source.IsReferenceLine = [], True
         model = ModelCurve(self.doc, self.source.GeometryCurve, plane=self.source.SketchPlane)
         model.IsReferenceLine = True
@@ -288,6 +345,28 @@ class WallTests(ToolCase):
         with mock.patch.object(Wall, "get_Parameter", lambda wall, which: None):
             self.undone("would not set the location line", walls=self.walls())
 
+    def test_a_wall_that_moves_when_it_is_joined_undoes_everything(self):
+        def shift(name):
+            for wall in self.of(Wall):
+                wall.shift = 0.1
+        self.doc.at_commit = shift
+        for delete_arcs in (False, True):
+            self.undone(r"^Wall 1: its .* is 0'-1 1/4\" off its arc", walls=self.walls(delete_arcs=delete_arcs))
+            self.assertEqual(self.doc.events[-2], "commit Spline to Arcs")
+
+        def erase(name):
+            self.of(Wall)[2].IsValidObject = False
+        self.doc.at_commit = erase
+        self.undone("Wall 3: .*could not be measured", walls=self.walls())
+
+    def test_a_type_with_layers_that_change_on_the_way_up_is_left_out(self):
+        choice = self.walls()
+        self.doc.default_wall.varies = True
+        self.assertEqual([entry["name"] for entry in self.window.init_data()["walls"]["types"]], ['Möbel - 6"'])
+        model = self.window.preview(walls=choice)
+        self.assertFalse(model["can_run"])
+        self.assertRegex(" ".join(model["walls"]["problems"]), "or they change with its height")
+
     def test_only_basic_walls_with_layers_are_offered_and_the_usual_one_first(self):
         offered = self.window.init_data()["walls"]
         self.assertEqual([entry["name"] for entry in offered["types"]], ['Interior - 4 7/8" Partition', 'Möbel - 6"'])
@@ -343,6 +422,44 @@ class DimensionTests(ToolCase):
             self.assertEqual(self.doc.events[-4:], [
                 "commit Spline to Arcs", "start Dimension the walls", "commit Dimension the walls", "one step: Spline to Arcs"])
 
+    def test_one_that_stands_for_its_neighbors_is_marked(self):
+        choice = self.dimensions(collapse_equal=True, collapse_tolerance_pct=25, arc_length=True)
+        plan = self.window.preview(dimensions=choice)["dimension_plan"]["radial"]
+        self.assertEqual({entry["typical"] for entry in plan}, {True, False})
+        self.run_it(dimensions=choice)
+        radial, lengths = self.placed()
+        self.assertEqual([dimension.Suffix for dimension in radial], ["TYP" if entry["typical"] else "" for entry in plan])
+        self.assertEqual({dimension.Suffix for dimension in lengths}, {""})
+
+    def test_a_radius_needs_no_edges(self):
+        choice = dict(walls=self.walls(delete_arcs=True), dimensions=self.dimensions(radial=True, arc_length=False))
+        with mock.patch.object(Wall, "get_Geometry", refuse):
+            self.assertEqual(self.run_it(**choice)["status"], "success")
+        self.assertTrue(self.placed()[0])
+
+    def test_a_wall_that_the_view_cuts_is_measured_whole(self):
+        def seen(part):
+            def shows(wall):
+                face = wall.faces()["Exterior"]
+                curve = face.curve
+                start, end = curve.angles
+                cut = Arc(curve.Center, curve.Radius, start, start + (end - start) * part, curve.XDirection, curve.YDirection)
+                edges = [Edge(wall, "seen", cut)]
+                shown = CylindricalFace(face.Reference, cut, face.box)
+                shown.EdgeLoops = [edges]
+                return [Solid([shown], edges)]
+            return shows
+        for part, edge in ((0.5, "Exterior bottom 0"), (1.0, "seen")):
+            self.use(*revit.project())
+            self.doc.shows = seen(part)
+            result = self.run_it(walls=self.walls(delete_arcs=True), dimensions=self.dimensions(radial=False, arc_length=True))
+            self.assertEqual(result["status"], "success")
+            lengths = self.placed()[1]
+            self.assertEqual({reference.what for dimension in lengths for reference in dimension.ends}, {edge + " end 0", edge + " end 1"})
+            for dimension in lengths:
+                wall = self.doc.GetElement(dimension.reference.ElementId)
+                self.assertEqual(dimension.arc.angles, wall.Location.Curve.angles)
+
     def test_a_dimension_that_revit_turns_down_costs_nothing_else(self):
         self.doc.refuses_dimensions = "The reference can't be dimensioned."
         result = self.run_it(dimensions=self.dimensions())
@@ -388,8 +505,9 @@ class WindowTests(ToolCase):
         with self.assertRaisesRegex(ValueError, "preview has changed"):
             self.window.execute(self.window.revision)
         self.assertEqual(self.window.execute(self.window.preview()["revision"]), {"accepted": True})
-        with self.assertRaisesRegex(ValueError, "already been started"):
-            self.window.execute(self.window.revision)
+        for again in (lambda: self.window.execute(self.window.revision), self.window.preview):
+            with self.assertRaisesRegex(ValueError, "already been started"):
+                again()
 
     def test_a_change_of_walls_or_dimensions_keeps_the_fit(self):
         self.window.preview(fit={"tolerance_in": 1})
@@ -437,6 +555,13 @@ class CommandTests(ToolCase):
         self.use(*revit.project())
         self.command(picks=[self.source], selected=[self.source, self.doc.ActiveView])
         self.assertEqual(len(self.results), 1)
+
+    def test_the_result_is_shown_when_revit_will_not_select_it(self):
+        def hold(window):
+            window.execute(window.preview()["revision"])
+            self.script.revit.uidoc.Selection.SetElementIds = refuse
+        self.command(selected=[self.source], while_open=hold)
+        self.assertEqual([result["status"] for result in self.results], ["success"])
 
     def test_backing_out_does_nothing(self):
         self.command(picks=[self.script.OperationCanceledException()])

@@ -160,7 +160,7 @@ class NurbSpline(Curve):
     """A Bezier curve. Its own parameter runs from 0 to 3, so that a normalized one can't be taken for it."""
 
     def __init__(self, *points):
-        self.points = list(points)
+        self.points = self.CtrlPoints = self.ControlPoints = list(points)
         self.IsClosed = points[0].DistanceTo(points[-1]) < 1e-9
 
     def GetEndParameter(self, end):
@@ -240,7 +240,7 @@ class Thing(Element):
 class Dimension(Element):
     def __init__(self, doc, name="Linear"):
         Element.__init__(self, doc, name)
-        self.Category, self.DimensionType = doc.category("OST_Dimensions"), None
+        self.Category, self.DimensionType, self.Suffix = doc.category("OST_Dimensions"), None, ""
 
 
 class SketchPlane(Element):
@@ -273,7 +273,7 @@ class WallType(Element):
 
     def __init__(self, doc, name, width, core=(0.0, 0.0), kind="Basic"):
         Element.__init__(self, doc, name)
-        self.Width, self.core, self.Kind = width, core, kind
+        self.Width, self.core, self.Kind, self.varies = width, core, kind, False
 
     def GetCompoundStructure(self):
         if self.core is None:
@@ -281,7 +281,12 @@ class WallType(Element):
         half, (outside, inside) = self.Width / 2.0, self.core
         offsets = {"WallCenterline": 0.0, "CoreCenterline": (inside - outside) / 2.0, "FinishFaceExterior": half, "FinishFaceInterior": -half,
                    "CoreExterior": half - outside, "CoreInterior": inside - half}
-        return plain(GetOffsetForLocationLine=staticmethod(offsets.get))
+
+        def offset(line):
+            if self.varies:
+                raise InvalidOperationException("The structure is not vertically homogeneous.")
+            return offsets[line]
+        return plain(GetOffsetForLocationLine=staticmethod(offset), IsVerticallyHomogeneous=staticmethod(lambda: not self.varies))
 
 
 class Face(object):
@@ -394,6 +399,8 @@ class Wall(Element):
         return self.faces()[reference.what]
 
     def get_Geometry(self, options):
+        if getattr(options, "View", None) is not None and self.Document.shows is not None:
+            return self.Document.shows(self)
         faces = list(self.faces().values())
         return [Solid(faces, [edge for face in faces for edge in face.EdgeLoops[0]])]
 
@@ -425,7 +432,7 @@ class ArcLengthDimension(Dimension):
         if len(ends) != 2 or None in ends or not isinstance(arc, Arc):
             raise ArgumentException("The references do not intersect the ends of the arc.")
         made = _dimension(doc, ArcLengthDimension, view, reference)
-        made.arc = arc
+        made.arc, made.ends = arc, ends
         return made
 
 
@@ -460,14 +467,15 @@ class FamilyManager(object):
 class Document(revit_views.Document):
     """``failures`` are [("Error" or "Warning", text)] that the next commit reports. ``refuses_walls`` and
     ``refuses_dimensions`` are Revit's messages for them. ``moves_walls`` shifts each new wall, in feet. ``splits_edges`` and
-    ``hides_ends`` make a wall's edges harder to dimension. ``goes_too`` is deleted along with a line, unannounced."""
+    ``hides_ends`` make a wall's edges harder to dimension, and ``shows(wall)`` is its geometry in a view, where that is not
+    all of it. ``at_commit(name)`` is called just before a transaction ends. ``goes_too`` is deleted along with a line, unannounced."""
 
     def __init__(self, title="Harbor Library", family=False, unit="feetFractionalInches"):
         revit_views.Document.__init__(self, title)
         self.IsFamilyDocument, self.categories, self.quiet, self.failures = family, {}, [], []
         self.last_id = 1000
-        self.refuses_walls = self.refuses_dimensions = None
-        self.moves_walls, self.splits_edges, self.hides_ends, self.regenerated, self.goes_too = 0.0, False, False, True, []
+        self.refuses_walls = self.refuses_dimensions = self.at_commit = None
+        self.shows, self.moves_walls, self.splits_edges, self.hides_ends, self.regenerated, self.goes_too = None, 0.0, False, False, True, []
         self.Application = plain(DocumentChanged=revit_families.Event(), ShortCurveTolerance=SHORT)
         self.unit, self.ActiveView, self.default_wall = unit, None, None
         self.styles = [Element(self, name) for name in ("Thin Lines", "Medium Lines")]
@@ -564,6 +572,8 @@ class Transaction(revit_views.Transaction):
 
     def Commit(self):
         messages = [Message(*failure) for name, failure in self.doc.failures if name == self.name]
+        if self.doc.at_commit:
+            self.doc.at_commit(self.name)
         accessor = plain(GetFailureMessages=staticmethod(lambda: messages), DeleteWarning=staticmethod(messages.remove))
         if self.preprocessor is not None and self.preprocessor.PreprocessFailures(accessor) == "ProceedWithRollBack":
             self.doc.restore(self.saved)

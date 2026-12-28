@@ -3,7 +3,8 @@
 
 ``Fitter(curve, settings, unit).fit()`` halves the spline until an arc through each piece's ends and middle is
 within the deviation asked for, and then until neighbors meet at a small enough angle. Revit measures every
-deviation (Curve.Distance). Nothing here writes.
+deviation (Curve.Distance), at 17 places along each piece and at closely spaced ones along the whole spline, so that
+no bend between the 17 is missed. Nothing here writes.
 """
 from __future__ import absolute_import, division, print_function
 import math
@@ -11,6 +12,7 @@ import math
 from pyrevit import DB
 
 from {{ package }}.preview_frame import PreviewFrame, view_axes
+import {{ ns }}_arcs_lines as lines
 import {{ ns }}_arcs_profile as profile
 
 __author__ = {{ author_literal }}
@@ -20,6 +22,8 @@ MAX_SEGMENTS = 512
 MAX_DEPTH = 14
 MAX_REPAIRS = 24                # splits made only to soften a joint
 DEVIATION_SAMPLES = 17          # along each piece
+CHECKS = 256                    # along the whole spline, or more when it has many control points
+CHECKS_FOR_A_POINT = 8
 LENGTH_SAMPLES = 9
 PREVIEW_SAMPLES = 121           # along the whole spline
 CURVATURE_SAMPLES = 241
@@ -117,6 +121,9 @@ class Fitter(object):
         self.tolerance = settings["tolerance_in"] / INCHES
         self.shortest = settings["min_length_in"] / INCHES
         self.halvings = 0
+        points = curve.CtrlPoints if isinstance(curve, DB.NurbSpline) else curve.ControlPoints
+        count = max(CHECKS, CHECKS_FOR_A_POINT * len(list(points)))
+        self.checks = [(index / float(count), self.point(index / float(count))) for index in range(1, count)]
         self.source_length = self._length(0.0, 1.0, PREVIEW_SAMPLES)
 
     def point(self, u):
@@ -140,11 +147,37 @@ class Fitter(object):
                 curve, kind = None, "invalid"
         segment = Segment(u0, u1, points, curve, kind, self._length(u0, u1))
         if curve is not None:
-            for index in range(DEVIATION_SAMPLES):
-                point = self.point(u0 + (u1 - u0) * index / (DEVIATION_SAMPLES - 1.0))
-                segment.samples.append((point, curve.Distance(point)))
-            segment.worst, segment.deviation = max(segment.samples, key=lambda sample: sample[1])
+            self._measure(segment)
         return segment
+
+    def _measure(self, segment):
+        """Fill in the samples, with the farthest point there is, and the deviation."""
+        u0, u1 = segment.u0, segment.u1
+        places = [u0 + (u1 - u0) * index / (DEVIATION_SAMPLES - 1.0) for index in range(DEVIATION_SAMPLES)]
+        found = []
+        for u, point in [(u, self.point(u)) for u in places] + [check for check in self.checks if u0 < check[0] < u1]:
+            distance, reason = lines.refused(lambda: segment.curve.Distance(point))
+            if reason is not None:          # Revit finds no nearest point: as far off as can be
+                segment.worst = point
+                return
+            found.append((distance, u, point))
+        segment.deviation, at, segment.worst = max(found, key=lambda each: each[:2])
+        shown = found[:DEVIATION_SAMPLES] + ([] if at in places else [(segment.deviation, at, segment.worst)])
+        segment.samples = [(point, distance) for distance, _, point in sorted(shown, key=lambda each: each[1])]
+
+    def _middle(self, u0, u1):
+        """Where to halve a piece: in the middle of its parameter, or of its length when that would leave a half too short."""
+        middle = (u0 + u1) / 2.0
+        if min(self._length(u0, middle), self._length(middle, u1)) >= self.shortest:
+            return middle
+        low, high, half = u0, u1, self._length(u0, u1) / 2.0
+        for _ in range(30):
+            middle = (low + high) / 2.0
+            if self._length(u0, middle) < half:
+                low = middle
+            else:
+                high = middle
+        return middle
 
     def _pieces(self, u0, u1, depth=0, halve=False):
         segment = self._segment(u0, u1)
@@ -156,7 +189,7 @@ class Fitter(object):
             else "min_length" if segment.source_length <= self.shortest * 2.0 else "fit_limit" if u1 - u0 <= 1e-7 else None)
         if segment.stopped_by is None:
             self.halvings += 1
-            middle = (u0 + u1) / 2.0
+            middle = self._middle(u0, u1)
             return self._pieces(u0, middle, depth + 1) + self._pieces(middle, u1, depth + 1)
         if segment.curve is None:
             segment.stopped_by = "geometry"
@@ -294,7 +327,9 @@ def bends_for_page(curve, plane):
     samples = []
     for index in range(CURVATURE_SAMPLES):
         u = index / (CURVATURE_SAMPLES - 1.0)
-        frame = curve.ComputeDerivatives(curve.ComputeRawParameter(u), False)
+        frame, reason = lines.refused(lambda: curve.ComputeDerivatives(curve.ComputeRawParameter(u), False))
+        if reason is not None:
+            continue
         speed = frame.BasisX.GetLength()
         if speed > 1e-9:
             samples.append((u, frame.Origin, frame.BasisX.CrossProduct(frame.BasisY).DotProduct(plane.normal) / speed ** 3))
