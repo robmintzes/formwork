@@ -29,6 +29,7 @@ class WorksetId(object):
 
 class Workset(object):
     def __init__(self, key, name, is_open=True):
+        self.UniqueId = "workset-{0}".format(key)
         self.Id, self.Name, self.IsOpen, self.Owner, self.IsEditable = WorksetId(key), name, is_open, "", False
 
     @staticmethod
@@ -51,7 +52,7 @@ class Document(revit_curves.Document):
         revit_curves.Document.__init__(self, title, unit=unit)
         self.worksets = [Workset(index + 1, name) for index, name in enumerate(worksets)]
         self.IsWorkshared, self.refuses_worksets, self.refuses_copies, self.shifts, self.brings = bool(worksets), None, (), None, 1
-        self.turns = 0.0
+        self.turns, self.PathName = 0.0, ""             # not saved yet
 
     def must_be_open(self):
         if not self.IsModifiable:
@@ -69,6 +70,11 @@ class Document(revit_curves.Document):
         self.worksets = saved[1]
 
 
+def unique_id(element):
+    """Unique within its document only: a copy of a file has the same ones."""
+    return "60f91daf-3dd7-4283-a86d-24137b73f3da-{0:08x}".format(element.Id.Value)
+
+
 class ScopeBox(Element):
     """``middle`` and ``size`` in its own model, and how far it is turned."""
 
@@ -78,6 +84,7 @@ class ScopeBox(Element):
         self.middle, self.size, self.turned = XYZ(*middle), size, turned
         self.Category, self.WorksetId, self.IsValidObject = doc.category("OST_VolumeOfInterest"), WorksetId(workset), True
         self.Id = doc.add(self)
+        self.UniqueId = unique_id(self)
 
     def _free(self, name):
         taken, number, found = [box.Name for box in self.Document.all() if isinstance(box, ScopeBox) and box is not self], 1, name
@@ -157,6 +164,7 @@ class RevitLinkInstance(Element):
         self.source, self.place, self.own = source, place or Place(), name
         self.kind = Element(doc, title or source.Title)
         self.kind.IsNestedLink = False
+        self.UniqueId = unique_id(self)
 
     def GetLinkDocument(self):
         return self.source

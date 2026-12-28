@@ -310,7 +310,9 @@ class WindowTests(ToolCase):
         lager = next(each for each in structure.source.all() if each._name == "Möbellager")
         self.assertEqual(meanwhile(put(lager, turned=-0.4), put(lager, turned=0.4), box="Möbellager"), [{"box": "Möbellager", "what": moved[0]["what"]}], "the box around it is the same")
         self.assertEqual(meanwhile(put(box, _name="Second"), put(box, _name="Level 2")), [{"box": "Level 2", "what": "It is called Second now."}])
-        self.assertEqual(meanwhile(put(box, _name="Second", size=(10, 10, 10)), put(box, _name="Level 2", size=(110, 90, 12)), own={"Level 2": "Mine"}), moved)
+        self.assertEqual(meanwhile(put(box, size=(10, 10, 10)), put(box, size=(110, 90, 12)), own={"Level 2": "Mine"}), moved)
+        self.assertEqual(meanwhile(put(box, _name="Second"), put(box, _name="Level 2"), own={"Level 2": "Mine"}), [{"box": "Level 2", "what": "It is called Second now."}],
+                         "also when the copy has a name of its own")
         source = structure.source
         self.assertEqual(meanwhile(put(structure, source=None), put(structure, source=source)),
                          [{"box": "Level 2", "what": "It is no longer in Harbor Library - Structure, or the link isn't loaded."}])
@@ -327,6 +329,33 @@ class WindowTests(ToolCase):
         self.assertEqual(self.window.apply(model["revision"]), {"changed": [{"box": "", "what": "The project has worksets now. Choose one for the copies."}]})
         self.assertEqual(meanwhile(put(shared, Name="Boxes"), put(shared, Name="Shared Levels and Grids"), workset={"new": "Boxes"}),
                          [{"box": "", "what": "The workset Boxes is not what it was. This workset is there already. Choose it from the list."}])
+
+    def test_another_link_file_box_or_workset_with_the_same_numbers(self):
+        link = self.link("Harbor Library - Structure : 1")
+        box, shared = next(each for each in link.source.all() if each._name == "Level 2"), self.doc.worksets[1]
+        other = [{"box": "Level 2", "what": "Harbor Library - Structure is another link or another file now."}]
+        for thing, name, value, changed in ((link, "UniqueId", "x", other), (link.source, "PathName", "C:\Links\Copy.rvt", other), (link.source, "Title", "Copy", other),
+                                            (box, "UniqueId", "x", [{"box": "Level 2", "what": "Another scope box has taken its place."}]),
+                                            (shared, "UniqueId", "x", [{"box": "", "what": "The workset Shared Levels and Grids is not what it was."}])):
+            model, was = self.preview("Level 2"), getattr(thing, name)
+            setattr(thing, name, value)
+            events = list(self.doc.events)
+            found = self.window.apply(model["revision"]).get("changed")
+            self.assertEqual((found, self.doc.events), (changed, events), name)
+            setattr(thing, name, was)
+            self.window.project = None
+
+    def test_a_link_that_is_reloaded_is_the_same_one(self):
+        link = self.link("Harbor Library - Structure : 1")
+        link.source.PathName = "C:\Links\Structure.rvt"
+        self.window.init_data()
+        model = self.preview("Level 2")
+        again = revit.project()
+        fresh = next(each.source for each in again.all() if isinstance(each, revit.RevitLinkInstance) and each._name == link._name)
+        fresh.PathName = "c:\links\STRUCTURE.rvt"
+        self.assertIsNot(fresh, link.source)
+        link.source = fresh
+        self.assertEqual(self.window.apply(model["revision"])["done"]["status"], "success")
 
     def test_what_was_read_is_old_after_a_change(self):
         ScopeBox(self.doc, "Level 2", (0, 0, 0))

@@ -84,7 +84,8 @@ class CopyScopeBoxesWindow(WebToolWindow):
         return {"links": [{"id": link["id"], "name": link["name"], "note": link["note"], "boxes": [
                     {"key": plans.key_of(link, box), "name": box["name"], "workset": box["workset"], "size": box["size"], "here": plans.same_name(box["name"]) in taken}
                     for box in link["boxes"]]} for link in project["links"]],
-                "unloaded": project["unloaded"], "own": len(project["names"]), "workshared": project["workshared"], "worksets": project["worksets"],
+                "unloaded": project["unloaded"], "own": len(project["names"]), "workshared": project["workshared"],
+                "worksets": [dict((name, workset[name]) for name in ("id", "name", "open", "owner")) for workset in project["worksets"]],
                 "workset": plans.first_workset(project, last),
                 "last": last if project["workshared"] and plans.same_name(last) not in [plans.same_name(workset["name"]) for workset in project["worksets"]] else ""}
 

@@ -71,7 +71,7 @@ def _boxes_in(doc, link, source):
     for box in boxes_of(source):
         place = place_of(box, transform)
         if place is not None:
-            found.append(dict(place, id=eid_int(box.Id), name=box.Name, workset=_workset_of(source, box),
+            found.append(dict(place, id=eid_int(box.Id), unique=box.UniqueId, name=box.Name, workset=_workset_of(source, box),
                               size=" x ".join(_length(doc, side) for side in place["reach"]) + " overall"))
     return plans.in_order(found)
 
@@ -98,10 +98,12 @@ def read(doc):
         except Exception as error:          # one link that breaks costs the others nothing
             log(u"Copy Scope Boxes: {} can't be read: {}", name, error)
             boxes, reason = None, "it stopped with an error"
-        found.append({"id": eid_int(link.Id), "name": name, "turned": way, "boxes": boxes or [], "note": u"" if reason is None else u"Revit could not read it ({}).".format(reason.rstrip("."))})
+        # A file that is reloaded has its path still, while another one can have the same ids in it.
+        found.append({"id": eid_int(link.Id), "unique": link.UniqueId, "file": (source.PathName or source.Title).lower(), "name": name, "turned": way,
+                      "boxes": boxes or [], "note": u"" if reason is None else u"Revit could not read it ({}).".format(reason.rstrip("."))})
     worksets = [] if not doc.IsWorkshared else sorted(
-        ({"id": workset.Id.IntegerValue, "name": workset.Name, "open": bool(workset.IsOpen), "owner": "" if workset.IsEditable else workset.Owner or ""} for workset in
-         user_worksets(doc)), key=lambda workset: workset["name"].lower())
+        ({"id": workset.Id.IntegerValue, "unique": u"{}".format(workset.UniqueId), "name": workset.Name, "open": bool(workset.IsOpen),
+          "owner": "" if workset.IsEditable else workset.Owner or ""} for workset in user_worksets(doc)), key=lambda workset: workset["name"].lower())
     return {"names": [box.Name for box in own_boxes], "workshared": bool(doc.IsWorkshared), "worksets": worksets,
             "active": doc.GetWorksetTable().GetActiveWorksetId().IntegerValue if doc.IsWorkshared else None,
             "used": [box.WorksetId.IntegerValue for box in own_boxes] if doc.IsWorkshared else [], "links": found, "unloaded": sorted(set(unloaded))}
