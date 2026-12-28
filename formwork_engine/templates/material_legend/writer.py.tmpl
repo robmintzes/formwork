@@ -22,11 +22,10 @@ import {{ ns }}_legend_stamps as stamps
 __author__ = {{ author_literal }}
 
 UNDO = "Material Legend"
-SAME_PLACE = 1e-4       # feet
 # Why a row changes, and what that takes. Revit can't give a filled region another outline, so another size is another region.
 # What a legend can have in it, but for legend components, which have no class of their own. A group takes its members along.
 DRAWN = DB.TextNote, DB.FilledRegion, DB.CurveElement, DB.Dimension, DB.FamilyInstance, DB.Group, DB.ImageInstance, DB.ImportInstance
-REDRAW, MOVE, WRITE = frozenset(["sizes", "scale", "missing_box"]), frozenset(["anchor", "order", "slot", "position"]), frozenset(["label", "missing_label"])
+REDRAW, MOVE = frozenset(["sizes", "scale", "missing_box"]), frozenset(["anchor", "order", "slot", "position"])
 
 
 class Drawing(object):
@@ -34,6 +33,7 @@ class Drawing(object):
         self.doc, self.snapshot, self.plan, self.settings, self.view = doc, snapshot, plan, plan["settings"], None
         self.types = {}         # {material's id: its filled-region type}
         self.updated = set()    # the materials whose types were there and look different now, or have another name
+        self.lost = 0           # how many dimensions went with the swatches that they were on
 
     def run(self):
         """Do it, and return the view, None when only types were asked for. Raises Refused."""
@@ -50,9 +50,12 @@ class Drawing(object):
             return
         target = self.plan["target"]
         self.view = self.doc.GetElement(eid(target["view_id"])) if target["view_id"] is not None else self._new_view(target)
-        if self.view is None:
-            raise Refused(u"{} is no longer in the project.".format(target["name"]))
+        on_them = self._dimensions()
         self._rows()
+        self.lost = len(on_them) - len(self._dimensions())
+
+    def _dimensions(self):
+        return list(reader.of_class(self.doc, DB.Dimension).WherePasses(DB.ElementOwnerViewFilter(self.view.Id)))
 
     # -- the view ------------------------------------------------------------------------------
 
@@ -74,8 +77,6 @@ class Drawing(object):
         """Revit's API can't make a legend view, only copy one. Copied without detailing, it should be empty; what it brought along
         all the same is a copy, and goes."""
         source = self.doc.GetElement(eid(self.snapshot["legend_source_id"]))
-        if source is None:
-            raise Refused(plans.NO_LEGEND_TO_COPY)
         view = self.doc.GetElement(source.Duplicate(DB.ViewDuplicateOption.Duplicate))
         self.doc.Regenerate()
         brought = [element for element in DB.FilteredElementCollector(self.doc).WherePasses(DB.ElementOwnerViewFilter(view.Id)).WhereElementIsNotElementType()
@@ -93,10 +94,10 @@ class Drawing(object):
     def _types(self):
         types = self.plan["types"]
         for number, name in types["renames"]:       # in this order: names that swap go through a third one
-            self._own_type(number).Name = name
+            self.doc.GetElement(eid(number)).Name = name
         for material, entry in types["materials"].items():
             if entry.get("type_id") is not None:
-                self.types[material] = self._own_type(entry["type_id"])
+                self.types[material] = self.doc.GetElement(eid(entry["type_id"]))
         base = self.doc.GetElement(eid(self.settings["base_type_id"]))
         for material, name in types["creates"]:
             made = base.Duplicate(name)
@@ -109,20 +110,8 @@ class Drawing(object):
         self.updated -= set(material for material, _ in types["creates"])
 
     def _material(self, number):
-        material = self.doc.GetElement(eid(number))
-        if not isinstance(material, DB.Material):
-            raise Refused("A material of this legend is no longer in the project.")
-        return material
-
-    def _material_or_none(self, number):
+        """None for one that is gone: reader.py gives those a number below zero."""
         return self.doc.GetElement(eid(number)) if number > 0 else None
-
-    def _own_type(self, number):
-        region_type = self.doc.GetElement(eid(number))
-        mark = None if region_type is None else stamps.read(self.doc, region_type)
-        if not mark or mark[0] != "type":
-            raise Refused("A filled-region type of this legend is no longer in the project.")
-        return region_type
 
     def _look(self, region_type, number, label):
         """Make a type look like its material. What is right already isn't written, so that nobody else is kept from editing it."""
@@ -160,26 +149,22 @@ class Drawing(object):
             note = self._label(action, reasons, at(place["label_left_u"], place["center_v"]))
             rows.append({"material_id": action["material_id"], "material_uid": self._uid(action["material_id"]), "label": action["label"],
                          "box_id": eid_int(swatch.Id), "label_id": note and eid_int(note.Id)})
-            notes.append(note if reasons or action["action"] == "add" else None)        # a label that somebody has nudged stays there
+            notes.append(note)
         self.doc.Regenerate()       # only now does Revit know how high the labels are
         for note, place in zip(notes, places):
             if note is not None:
-                top = at(place["label_left_u"], rules.label_top_v(place["center_v"], note.Height, scale))
-                if note.Coord.DistanceTo(top) > SAME_PLACE:
+                top = at(place["label_left_u"], reader.label_top(note, place, scale))
+                if note.Coord.DistanceTo(top) > reader.SAME_PLACE:
                     note.Coord = top
         self.doc.Regenerate()
         self._check_types()
         self._check_rows(rows, places, at, scale)
-        text = rules.dump_record(dict(plans.record_for(self.plan, rows), scale=scale))
-        mark = stamps.read(self.doc, self.view)
-        if not mark or mark[2] != text:
-            stamps.write(self.view, "legend", record=text)
+        stamps.write(self.view, "legend", record=rules.dump_record(dict(plans.record_for(self.plan, rows), scale=scale)))
 
     def _uid(self, number):
         """The UniqueId of a material, as the record has it when the material is gone."""
-        material = self.doc.GetElement(eid(number)) if number > 0 else None
-        if material is not None:
-            return material.UniqueId
+        if number > 0:
+            return self._material(number).UniqueId
         record = rules.load_record(self.snapshot["views"][self.plan["target"]["view_id"]]["record_text"])
         return [row.get("material_uid") for row in record["rows"] if row["material_id"] == number][0]
 
@@ -190,35 +175,27 @@ class Drawing(object):
             found = self.doc.GetElement(eid(self.snapshot["stamped_types"][material][0]))
         return found
 
-    def _own(self, number, role):
-        """An element of the legend by its id, or None without one."""
-        if number is None:
-            return None
-        element = self.doc.GetElement(eid(number))
-        mark = None if element is None else stamps.read(self.doc, element)
-        if not mark or mark[0] != role or element.OwnerViewId != self.view.Id:
-            raise Refused("Part of this legend is no longer there. Look at the preview again.")
-        return element
+    def _element(self, number):
+        """A swatch or a label by the id that reader.py found it with, by its mark, or None without one."""
+        return None if number is None else self.doc.GetElement(eid(number))
 
-    def _delete(self, swatch, label):
-        for element in (self._own(swatch, "swatch"), self._own(label, "label")):
-            if element is not None:
-                self.doc.Delete(element.Id)
+    def _delete(self, *numbers):
+        for number in numbers:
+            if number is not None:
+                self.doc.Delete(eid(number))
 
     def _swatch(self, action, reasons, box, at):
-        swatch, kind = self._own(action["box_id"], "swatch"), self._type_of(action["material_id"])
+        swatch, kind = self._element(action["box_id"]), self._type_of(action["material_id"])
         if kind is None and swatch is not None:         # its material or its type isn't the tool's any more: it stays as it is
             kind = self.doc.GetElement(swatch.GetTypeId())
         left, top, right, bottom = box
         if swatch is None or reasons & REDRAW:
-            if kind is None:
-                raise Refused(u"There is no filled-region type for {}.".format(action["label"] or "one of the rows"))
             corners, loop = [at(left, top), at(right, top), at(right, bottom), at(left, bottom)], DB.CurveLoop()
             for one, two in zip(corners, corners[1:] + corners[:1]):
                 loop.Append(DB.Line.CreateBound(one, two))
             made = DB.FilledRegion.Create(self.doc, kind.Id, self.view.Id, List[DB.CurveLoop]([loop]))
             self._border(made)
-            stamps.write(made, "swatch", self._material_or_none(action["material_id"]))
+            stamps.write(made, "swatch", self._material(action["material_id"]))
             if swatch is not None:
                 self.doc.Delete(swatch.Id)
             return made
@@ -229,7 +206,7 @@ class Drawing(object):
             if corner is None:
                 raise Refused("Revit did not say where one of the swatches is.")
             way = axes[0] * (wanted.DotProduct(axes[0]) - corner[0]) + axes[1] * (wanted.DotProduct(axes[1]) - corner[1])
-            if way.GetLength() > SAME_PLACE / 10:
+            if way.GetLength() > reader.SAME_PLACE:
                 DB.ElementTransformUtils.MoveElement(self.doc, swatch.Id, way)
         if "line_style_id" in reasons:              # a region doesn't tell which one it has, so the record decides
             self._border(swatch)
@@ -240,7 +217,7 @@ class Drawing(object):
             region.SetLineStyleId(eid(self.settings["line_style_id"]))
 
     def _label(self, action, reasons, place):
-        note, label = self._own(action["label_id"], "label"), action["label"]
+        note, label = self._element(action["label_id"]), action["label"]
         if not label:
             if note is not None:
                 self.doc.Delete(note.Id)
@@ -252,8 +229,8 @@ class Drawing(object):
             options = DB.TextNoteOptions(kind.Id)
             options.HorizontalAlignment, options.VerticalAlignment = DB.HorizontalTextAlignment.Left, DB.VerticalTextAlignment.Top
             note = DB.TextNote.Create(self.doc, self.view.Id, place, label, options)
-            stamps.write(note, "label", self._material_or_none(action["material_id"]))
-        elif reasons & WRITE and reader.said_by(note) != label:
+            stamps.write(note, "label", self._material(action["material_id"]))
+        elif "label" in reasons:
             note.Text = label
         return note
 
@@ -263,7 +240,7 @@ class Drawing(object):
         for row, place in zip(rows, places):
             swatch, corner = self.doc.GetElement(eid(row["box_id"])), at(*place["box"][:2])
             there, kind = None if swatch is None else reader.corner_of(swatch, axes), self._type_of(row["material_id"])
-            if there is None or max(abs(corner.DotProduct(axis) - each) for axis, each in zip(axes, there)) > SAME_PLACE or (
+            if there is None or max(abs(corner.DotProduct(axis) - each) for axis, each in zip(axes, there)) > 2 * reader.SAME_PLACE or (
                     kind is not None and swatch.GetTypeId() != kind.Id):
                 raise Refused(u"The swatch for {} did not come out as it was planned.".format(row["label"] or "one of the materials"))
             note = row["label_id"] and self.doc.GetElement(eid(row["label_id"]))
@@ -319,6 +296,8 @@ def run(doc, snapshot, plan):
     except Exception as error:
         log(u"Material Legend: failed: {}", error)
         return _failed("Nothing was changed", u"Revit stopped the change: {}".format(error))
+    if drawing.lost > 0:
+        warnings.append("{} went with the swatches that {} on.".format(counted(drawing.lost, "dimension"), "it was" if drawing.lost == 1 else "they were"))
     return {"status": "success", "summary": _summary(plan, view, len(drawing.updated)), "view": None if view is None else eid_int(view.Id),
             "warnings": [u"Revit warns: {}".format(text) for text in warnings]}
 

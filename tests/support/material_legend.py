@@ -130,6 +130,7 @@ class PreviewHost:
         view = self.doc.ActiveView = revit_legends.named(self.doc, "Finish notes")
         state = self.window.init_data()["state"]
         rows = [{"material_id": each["id"], "label": each["first_label"]} for each in self.window.init_data()["materials"] if each["in_use"]][:6]
+        self.window.placed[view.Id.Value] = [2.0, 5.0, 0.0]
         model = self.window.preview(dict(state, rows=rows, target=view.Id.Value, anchor=[2.0, 5.0, 0.0]))
         assert self.window.apply(model["revision"])["done"]["status"] == "success"
         revit_legends.named(self.doc, "WD-1_White Oak").look((None, (0, 0, 0)), (revit_legends.named(self.doc, "<Solid fill>"), (120, 78, 48)))

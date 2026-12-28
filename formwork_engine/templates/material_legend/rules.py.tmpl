@@ -419,19 +419,16 @@ def reconcile(planned, settings, record, alive_ids, remove_orphans, moved=False,
 def whole_legend_offset(box_offsets, label_offsets, tolerance):
     """(du, dv) when somebody moved the whole legend, else None.
 
-    box_offsets: [(du, dv)] of each swatch from where the record puts its corner, in view feet. label_offsets: [du] of
-    each label's left edge (a label's height sets its v, so only u is compared). The legend moved as a whole when every
-    swatch is off by the same offset, beyond tolerance, and every label by that du. Anything else (one row dragged,
-    swatches moved without their labels) is not a move to follow: those rows go back into line.
+    box_offsets and label_offsets: [(du, dv)] of each swatch and each label from where it would be drawn, in view feet.
+    The legend moved as a whole when every one of them is off by the same offset, beyond tolerance. Anything else (one
+    row dragged, swatches moved without their labels) is not a move to follow: those rows go back into line.
     """
     if not box_offsets:
         return None
     du, dv = box_offsets[0]
     if abs(du) <= tolerance and abs(dv) <= tolerance:
         return None
-    if any(abs(u - du) > tolerance or abs(v - dv) > tolerance for u, v in box_offsets):
-        return None
-    if any(abs(u - du) > tolerance for u in label_offsets):
+    if any(abs(u - du) > tolerance or abs(v - dv) > tolerance for u, v in list(box_offsets) + list(label_offsets)):
         return None
     return (du, dv)
 

@@ -34,6 +34,7 @@ class MaterialLegendWindow(WebToolWindow):
         self.doc, self.uidoc = doc, uidoc
         self.started_from = doc.ActiveView      # placing a legend opens another view
         self.snapshot = None
+        self.placed = {}            # {view's id: where the user clicked in it}
         self.revision = 0           # which model the page got last
         self.plan = None            # what that model showed
         WebToolWindow.__init__(self)
@@ -71,8 +72,9 @@ class MaterialLegendWindow(WebToolWindow):
         return self.snapshot
 
     def _plan(self, state):
-        target = state.get("target")
-        return plans.build_plan(self._project(None if target in (None, "") + plans.NEW_TARGETS else int(target)), state)
+        view = None if state.get("target") in (None, "") + plans.NEW_TARGETS else int(state["target"])
+        # A place that was picked is one in its own view. In another it would move a legend that nobody wanted to move.
+        return plans.build_plan(self._project(view), dict(state, anchor=self.placed.get(view) if state.get("anchor") else None))
 
     @expose
     def init_data(self):
@@ -121,7 +123,7 @@ class MaterialLegendWindow(WebToolWindow):
     @expose
     def place(self, view=None):
         """Open the view and let the user click where the top left corner of the legend goes. {"anchor": [x, y, z]}, to go in the
-        page's state, or None after Escape."""
+        page's state for this view, or None after Escape."""
         self._at_home()
         element = self.doc.GetElement(eid(int(view)))
         if element is None or reader.kind_of(element) is None:
@@ -138,7 +140,8 @@ class MaterialLegendWindow(WebToolWindow):
         except InvalidOperationException as error:
             log(u"Material Legend: no point picked in {}: {}", element.Name, error)
             raise ValueError(u"Revit can't pick a point in {}.".format(element.Name))
-        return {"anchor": [point.X, point.Y, point.Z]}
+        self.placed[int(view)] = [point.X, point.Y, point.Z]
+        return {"anchor": self.placed[int(view)]}
 
     @expose
     def apply(self, revision=None):
@@ -165,7 +168,7 @@ class MaterialLegendWindow(WebToolWindow):
 
     def _after(self, done, plan):
         """What the page goes on with. The legend is drawn, whatever comes now."""
-        done["state"], done["views"] = dict(self.state, anchor=None), None
+        done["state"], done["views"], self.placed = dict(self.state, anchor=None), None, {}
         if done["view"] is not None:
             done["state"]["target"] = done["view"]
         try:

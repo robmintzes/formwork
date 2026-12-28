@@ -775,16 +775,22 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - Every swatch, label and type is read back before the change is kept. The source looked at nothing after writing it.
 - **Changed, because it could lose or miss something:**
   - A label that was edited in Revit is kept. The source wrote the old one over it when anything else about its row changed.
-  - Swatches and labels are found by the marks on them. The source went by their element ids, which can change when a workshared
-    project is synchronized; it would then have drawn the legend a second time over the first.
+  - Swatches and labels are found by the marks on them, and materials by their UniqueId. The source went by element ids, which can
+    change when a workshared project is synchronized: it would have drawn the legend a second time over the first, or put
+    another material in a row.
+  - Swatches that were dragged without their labels go back. The source followed them, and left every label beside another swatch.
   - Only what has the tool's own mark is changed or deleted. The source trusted the ids in its record.
   - A swatch that was given another type gets its own back.
-  - A legend in a group, or one that someone else is editing, says so before the run.
+  - A legend in a group, a pinned one, or one that someone else is editing or has changed in the central model, says so before
+    the run. A dimension that goes with its swatch is in the report.
+  - A row that is kept without being chosen, and can't be drawn any more, says that it goes. The source dropped it without a word.
   - A sheet that is called Finish Legend no longer takes that name from a new view.
 - **Simpler:** one transaction for everything. The source had three, in a group.
 - **Verification:** `tests/test_material_legend_rules.py` for the rules, side by side with the source's; `tests/test_material_legend_run.py`
   on a stand-in for Revit; `tests/test_material_legend_page.py`; the whole of its Python but the window on pyRevit's IronPython on
   both .NET runtimes. The source's guide has no recorded run of this version in Revit. **The port has not been run in Revit.**
+- **Code review:** round one by Gemini 4 Neon and Claude Fable 5.2, separately (22 findings, 18 different ones; all accepted, two in
+  part). GPT-6.3 Astra was at its usage limit.
 
 ## Not imported (remaining material)
 

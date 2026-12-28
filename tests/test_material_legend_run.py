@@ -42,6 +42,8 @@ class ToolCase(unittest.TestCase):
         self.state = dict(self.state, **(state or {}))
         if names:
             self.state["rows"] = self.rows(*names, **labels)
+        if self.state["anchor"]:
+            self.window.placed[self.state["target"]] = self.state["anchor"]
         return self.window.preview(self.state)
 
     def apply(self, *names, **how):
@@ -240,6 +242,13 @@ class PlaceTests(ToolCase):
         self.assertEqual((view.Name, first.X, first.Y), ("Finish notes", 3.0, 7.0))
         self.assertEqual((self.ui.opened, self.ui.painted), ([], 1))
 
+    def test_a_place_counts_in_its_own_view(self):
+        view = self.draw(PAINT, OAK, state={"anchor": self.window.place(self.state["target"])["anchor"]})
+        self.ui.points = [(50.0, 50.0, 0.0)]
+        anchor = self.window.place(self.id_of("Door types"))["anchor"]
+        model = self.window.preview(dict(self.state, target=view.Id.Value, anchor=anchor))
+        self.assertEqual((model["anchor"], {pill for _, pill in self.actions(model)}), ([3.0, 7.0, 0.0], {"Unchanged"}))
+
     def test_placing_opens_the_view(self):
         self.window.place(self.id_of("Door types"))
         self.assertEqual(self.ui.opened, ["Door types"])
@@ -255,6 +264,12 @@ class UpdateTests(ToolCase):
         super().setUp()
         self.view = self.draw(PAINT, STONE, OAK, state={"anchor": [3.0, 7.0, 0.0]})
         self.before = [region.Id for region in self.swatches(self.view)]
+
+    def test_a_view_that_does_not_open_and_a_project_that_cannot_be_read_again(self):
+        """The legend is drawn, whatever comes after."""
+        with mock.patch.object(self.ui, "RefreshActiveView", mock.Mock(side_effect=revit.Refusal("Not now."))),                 mock.patch.object(self.script.plans, "views_payload", mock.Mock(side_effect=revit.Refusal("Not now."))):
+            done = self.apply(PAINT, STONE, OAK, INK)["done"]
+        self.assertEqual((done["status"], done["views"], done["state"]["target"]), ("success", None, self.view.Id.Value))
 
     def test_nothing_to_do(self):
         model = self.preview()
@@ -328,6 +343,61 @@ class UpdateTests(ToolCase):
         self.assertEqual([pill for _, pill in self.actions(model)], ["Unchanged", "Moved", "Unchanged"])
         self.window.apply(model["revision"])
         self.assertAlmostEqual(self.swatches(self.view)[1].loops[0][0][0].X, 3.0)
+
+    def test_swatches_that_were_dragged_without_their_labels_go_back(self):
+        """One row up, every label would stand beside another material's swatch."""
+        for region in self.swatches(self.view):
+            region.move(XYZ(0, 0.5))
+        model = self.preview()
+        self.assertEqual((model["followed_move"], {pill for _, pill in self.actions(model)}), (False, {"Moved"}))
+        self.window.apply(model["revision"])
+        self.assertAlmostEqual(self.swatches(self.view)[0].loops[0][0][0].Y, 7.0)
+
+    def test_a_label_that_was_dragged_goes_back(self):
+        for way in (XYZ(0.2, 0), XYZ(0, 0.2)):
+            note = self.in_view(self.view, revit.TextNote)[1]
+            place = note.Coord
+            note.move(way)
+            self.changed()
+            self.assertEqual([pill for _, pill in self.actions(self.preview())], ["Unchanged", "Moved", "Unchanged"])
+            self.draw()
+            self.assertLess(note.Coord.DistanceTo(place), 1e-9)
+
+    def test_a_swatch_a_hair_out_of_place_stops_nothing(self):
+        self.swatches(self.view)[1].move(XYZ(0.0009, 0))
+        self.assertEqual({pill for _, pill in self.actions(self.preview())}, {"Unchanged"})
+        self.draw(PAINT, STONE, OAK, INK)
+
+    def test_a_swatch_without_an_outline(self):
+        self.swatches(self.view)[0].loops = []
+        self.changed()
+        self.assertIn("Moved", [pill for _, pill in self.actions(self.preview())])
+
+    def test_the_border_and_the_weight_of_the_lines(self):
+        thin, medium = [style.Id for style in self.doc.styles]
+        self.assertEqual({region.border for region in self.swatches(self.view)}, {thin})
+        self.draw(PAINT, STONE, OAK, state={"line_style_id": medium.Value, "line_weight": 4})
+        self.assertEqual([(region.Id, region.border) for region in self.swatches(self.view)], [(key, medium) for key in self.before])
+        self.assertEqual({each.LineWeight for name, each in self.types().items() if name.startswith("Legend_")}, {4})
+        self.doc.styles = []
+        self.changed()
+        self.draw(PAINT, STONE, OAK, INK, state={"line_style_id": None})
+        self.assertIsNone(self.swatches(self.view)[3].border, "a project that offers no line styles")
+
+    def test_a_kept_row_whose_swatch_was_deleted(self):
+        [gone] = [region for region in self.swatches(self.view) if region.Id == self.before[1]]
+        self.doc.elements.pop(gone.Id.Value)
+        self.changed()
+        self.draw(PAINT, OAK, state={"remove_orphans": False})
+        self.assertEqual(self.swatches(self.view)[2].kind, gone.kind, "drawn again with the type that it had")
+
+    def test_a_dimension_on_a_swatch(self):
+        """Revit deletes it along with the swatch, so the report says so."""
+        for region in self.swatches(self.view)[:2]:
+            region.attached = [revit.Dimension(self.doc, "Dimension")]
+            region.attached[0].OwnerViewId = self.view.Id
+        done = self.apply(PAINT, STONE, OAK, state={"sizes": dict(self.state["sizes"], box_w="1 1/2")})["done"]
+        self.assertEqual((done["status"], done["warnings"]), ("success", ["Revit warns: 2 dimensions went with the swatches that they were on."]))
 
     def test_a_label_that_was_edited_in_revit_is_kept(self):
         note = [each for each in self.in_view(self.view, revit.TextNote) if each.Text.startswith("ST-1")][0]
@@ -450,6 +520,18 @@ class UpdateTests(ToolCase):
         self.assertEqual(self.window.apply(model["revision"])["changed"], [{"name": "ST-1 Honed limestone", "what": "Its label was edited in Revit."}])
         self.assertEqual(note._text, "ST-1 Limestone, sealed")
 
+    def test_another_text_type_after_the_preview(self):
+        model = self.preview(PAINT, STONE, OAK, INK)
+        self.doc.default_text = named(self.doc, "1/8\" Arial")
+        [found] = self.window.apply(model["revision"])["changed"]
+        self.assertEqual(found, {"name": "", "what": "New labels would get the text type 1/8\" Arial now."})
+
+    def test_the_project_is_read_once_for_a_preview(self):
+        with mock.patch.object(self.script.reader, "drawn_in", mock.Mock(wraps=self.script.reader.drawn_in)) as asked:
+            for _ in range(3):
+                self.preview()
+        self.assertLessEqual(asked.call_count, 1)
+
     def test_another_legend_that_changes_after_the_preview(self):
         self.draw(PAINT, state={"target": "new", "new_name": "Paints"})
         model = self.preview(PAINT, STONE, PT1="PT-1 Milk", state={"target": self.view.Id.Value})
@@ -536,6 +618,39 @@ class RefusalTests(ToolCase):
         self.doc.swatches_shift, self.doc.notes_come_out = None, "PT-1 Eggshell, warm whit"
         self.assertIn("The label PT-1", self.nothing_happened(lambda: self.apply(PAINT)))
 
+    def test_a_type_that_comes_out_wrong(self):
+        self.state["target"] = "new"
+        with mock.patch.object(revit.FilledRegionType, "ForegroundPatternId", property(lambda self: revit.NONE, lambda self, value: None)):
+            self.assertIn("The filled-region type Legend_ST-1", self.nothing_happened(lambda: self.apply(STONE)))
+            self.assertIn("The filled-region type Legend_ST-1", self.nothing_happened(lambda: self.apply(STONE, state={"mode": "types"})))
+
+    def test_a_swatch_that_keeps_another_type(self):
+        view = self.draw(PAINT, OAK, state={"anchor": [0.0, 0.0, 0.0]})
+        self.swatches(view)[0].kind = self.types()["Diagonal Up"].Id
+        self.changed()
+        with mock.patch.object(revit.FilledRegion, "ChangeTypeId", lambda self, key: None):
+            self.assertIn("The swatch for PT-1", self.nothing_happened(lambda: self.apply(PAINT, OAK)))
+
+    def test_a_label_whose_height_revit_does_not_say(self):
+        with mock.patch.object(revit.TextNote, "Height", 0.0):
+            view = self.draw(PAINT, state={"target": "new"})
+        [note] = self.in_view(view, revit.TextNote)
+        self.assertAlmostEqual(note.Coord.Y, -0.375 / 2 / 12 * 48 + 3 / 32 / 12 * 48 / 2)
+
+    def test_a_project_without_text_types(self):
+        for kind in [each for each in self.doc.all() if isinstance(each, revit.TextNoteType)]:
+            self.doc.elements.pop(kind.Id.Value)
+        self.doc.default_text = None
+        self.changed()
+        self.assertIn("no text type", self.nothing_happened(lambda: self.apply(PAINT, state={"target": "new"})))
+
+    def test_revit_does_not_confirm_that_it_took_everything_back(self):
+        self.doc.swatches_shift = XYZ(1, 0)
+        with mock.patch.object(self.script.writer.DB.Transaction, "RollBack", lambda self: "Pending"):
+            done = self.apply(PAINT, state={"target": "new"})["done"]
+        self.doc.IsModifiable = False
+        self.assertEqual((done["status"], done["summary"]), ("failed", "The change may be partly there"))
+
     def test_revit_refuses(self):
         with mock.patch.object(revit.FilledRegion, "Create", staticmethod(mock.Mock(side_effect=revit.BadArgument("Details can't be drawn in the view.")))):
             self.assertIn("Details can't be drawn", self.nothing_happened(lambda: self.apply(PAINT, state={"target": "new"})))
@@ -563,6 +678,9 @@ class RefusalTests(ToolCase):
         self.swatches(view)[0].GroupId = view.Id
         self.changed()
         self.assertIn("in a group", self.preview(PAINT, INK)["errors"][0]["message"])
+        self.swatches(view)[0].GroupId, self.swatches(view)[0].Pinned = revit.NONE, True
+        self.changed()
+        self.assertIn("is pinned", self.preview(PAINT, INK)["errors"][0]["message"])
 
     def test_a_project_that_has_changed_since_the_preview(self):
         self.state["anchor"] = [0.0, 0.0, 0.0]

@@ -19,6 +19,7 @@ __author__ = {{ author_literal }}
 INCHES = 12.0           # in a foot
 MOST_GRIDS = 8          # of one pattern that are drawn
 SAME_PLACE = 1e-3       # feet
+A_LINE = 3.0 / 32 / INCHES          # high, on the sheet, when Revit doesn't say how high a label is
 DRAWN_ON = {"DraftingView": "drafting", "Legend": "legend"}
 MODEL_VIEWS = ("FloorPlan", "CeilingPlan", "EngineeringPlan", "AreaPlan", "Section", "Elevation", "Detail", "ThreeD", "Walkthrough")
 
@@ -233,6 +234,11 @@ def corner_of(region, axes):
     return min(point.DotProduct(axes[0]) for point in points), max(point.DotProduct(axes[1]) for point in points)
 
 
+def label_top(note, place, scale):
+    """How far up the top of a label goes, so that it is in the middle of its row."""
+    return rules.label_top_v(place["center_v"], note.Height or A_LINE, scale)
+
+
 def said_by(note):
     return rules.one_line(note.Text)
 
@@ -292,6 +298,8 @@ def look_at(doc, snapshot, number):
         facts["why_not"] = u"{} was changed in the central model. Reload Latest, then come back.".format(view.Name)
     elif any(eid_int(element.GroupId) > 0 for element in elements):
         facts["why_not"] = u"The legend in {} is in a group. Ungroup it first.".format(view.Name)
+    elif any(element.Pinned for element in elements):
+        facts["why_not"] = u"Part of the legend in {} is pinned. Unpin it first.".format(view.Name)
     if not record:
         return
     for row, swatch, label in known:
@@ -316,9 +324,11 @@ def _moved(view, record, known):
             swatches.append(off)
             if off is None or max(abs(off[0]), abs(off[1])) > SAME_PLACE:
                 displaced.append(eid_int(swatch.Id))
-        if label is not None:       # how high it is depends on its text, so only its left edge counts
-            labels.append(label.Coord.DotProduct(axes[0]) - start[0] - place["label_left_u"])
-            if abs(labels[-1]) > SAME_PLACE:
+        if label is not None:
+            wanted = place["label_left_u"], label_top(label, place, record["scale"])
+            off = [label.Coord.DotProduct(axis) - begin - there for axis, begin, there in zip(axes, start, wanted)]
+            labels.append(off)
+            if max(abs(off[0]), abs(off[1])) > SAME_PLACE:
                 displaced.append(eid_int(label.Id))
     offset = rules.whole_legend_offset(swatches, labels, SAME_PLACE) if None not in swatches else None
     if offset is None:

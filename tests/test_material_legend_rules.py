@@ -375,9 +375,9 @@ class RowTests(unittest.TestCase):
         self.assertEqual(rules.counts(out), {"add": 1, "keep": 1, "update": 0, "remove": 1, "orphan": 0, "move": 0})
 
     def test_a_legend_dragged_as_a_whole_is_followed(self):
-        cases = (([(2.0, -1.0)] * 2, [2.0, 2.0005], (2.0, -1.0)), ([(0.0005, 0.0)], [0.0], None),
-                 ([(0.0, 0.0), (2.0, 0.0)], [0.0, 2.0], None), ([(2.0, 0.0), (0.0, 0.0)], [2.0, 0.0], None),
-                 ([(2.0, 0.0)] * 2, [0.0, 0.0], None), ([], [2.0], None))
+        cases = (([(2.0, -1.0)] * 2, [(2.0, -1.0), (2.0005, -1.0)], (2.0, -1.0)), ([(0.0005, 0.0)], [(0.0, 0.0)], None),
+                 ([(0.0, 0.0), (2.0, 0.0)], [(0.0, 0.0), (2.0, 0.0)], None), ([(2.0, 0.0), (0.0, 0.0)], [(2.0, 0.0), (0.0, 0.0)], None),
+                 ([(2.0, 0.0)] * 2, [(0.0, 0.0)] * 2, None), ([(0.0, 2.0)] * 2, [(0.0, 0.0)] * 2, None), ([], [(2.0, 0.0)], None))
         for boxes, labels, want in cases:
             self.assertEqual(rules.whole_legend_offset(boxes, labels, 1e-3), want)
 

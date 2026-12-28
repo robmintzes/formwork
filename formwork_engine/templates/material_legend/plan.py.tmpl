@@ -663,7 +663,10 @@ def surprises(shown, now):
         what = _row_change(shown, before.get(material_id), now, after.get(material_id))
         if what:
             found.append(_finding(row["label"] or row["name"], what))
-    return found + [_finding(u"", error["message"]) for error in new_errors]
+    found += [_finding(u"", error["message"]) for error in new_errors]
+    if now["text_style"] != shown["text_style"] and rules.plan_summary(now["actions"], now["types"])["new_notes"]:
+        found.append(_finding(u"", u"New labels would get the text type %s now." % now["text_style"]))
+    return found
 
 
 # -- the run and the page ----------------------------------------------------------------------
