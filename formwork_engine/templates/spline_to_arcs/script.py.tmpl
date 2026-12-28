@@ -15,7 +15,7 @@ from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.bridge import expose
 from {{ package }}.changes import refused
 from {{ package }}.compat import eid_int
-from {{ package }}.line_elements import kind_of
+from {{ package }}.line_elements import edited_option, kind_of
 from {{ package }}.log import log
 from {{ ui_package }}.selection_guide import SelectionGuide
 import {{ ns }}_arcs_annotate as annotate
@@ -75,7 +75,7 @@ class SplineToArcsWindow(WebToolWindow):
         self.doc, self.source, self.curve = doc, source, source.GeometryCurve
         view = doc.GetElement(source.OwnerViewId) if kind_of(source) == "detail" else doc.ActiveView
         self.plane, self.unit = fitter.Plane(source, view), unit_of(doc)
-        self.shape = fitter.fingerprint(self.curve)
+        self.shape, self.option = fitter.fingerprint(self.curve), edited_option(doc)
         self.fit = None             # the last one, for as long as its settings stay the same
         self.plan = None            # what the last model showed, when it can run
         self.revision = 0           # which model that was
@@ -197,7 +197,7 @@ def show_result(result):
 
 def is_as_it_was(doc, window):
     return (not window.changed and doc.IsValidObject and revit.doc is not None and revit.doc.Equals(doc) and not doc.IsReadOnly
-            and not doc.IsModifiable and window.source.IsValidObject and fitter.fingerprint(window.source.GeometryCurve) == window.shape)
+            and not doc.IsModifiable and window.option == edited_option(doc) and window.source.IsValidObject and fitter.fingerprint(window.source.GeometryCurve) == window.shape)
 
 
 def main():

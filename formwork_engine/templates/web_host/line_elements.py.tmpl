@@ -24,9 +24,16 @@ def kind_of(element):
     return None
 
 
-def option_problem(doc, element, called):
-    """Why design options keep a line from being replaced, in a sentence or two, or None. New lines go to the option that is
-    being edited, or else to the main model, and Revit has no way to move them."""
+def edited_option(doc):
+    """The design option that new elements go to. Revit doesn't call it a change of the project when the user picks another."""
+    return None if doc.IsFamilyDocument else eid_int(DB.DesignOption.GetActiveDesignOptionId(doc))
+
+
+def out_of_reach(doc, element, called):
+    """Why worksharing or design options keep a line from being replaced, in a sentence or two, or None. New lines go to the
+    option that is being edited, or else to the main model, and Revit has no way to move them."""
+    if doc.IsWorkshared and DB.WorksharingUtils.GetCheckoutStatus(doc, element.Id) == DB.CheckoutStatus.OwnedByOtherUser:
+        return "Someone else is editing {}{}.".format(called[0].lower(), called[1:])
     if kind_of(element) == "detail" or doc.IsFamilyDocument:
         return None
     option, edited = element.DesignOption, DB.DesignOption.GetActiveDesignOptionId(doc)
@@ -38,9 +45,9 @@ def option_problem(doc, element, called):
 
 def attached_to(doc, element):
     """What Revit deletes along with a line. ``ids`` is all of it. ``text`` has the dimensions, locks and alignments
-    that somebody put there and would miss, in words, and ``others`` everything else, by name. Revit's own hidden
-    dimensions, which it makes again by itself, are only in ``ids``."""
-    ids, counts, others = set(), {"dimension": 0, "lock or alignment": 0}, {}
+    that somebody put there and would miss, in words, and ``others`` everything else, by name. ``hidden`` are the ids of
+    Revit's own hidden dimensions, which it makes again by itself."""
+    ids, hidden, counts, others = set(), set(), {"dimension": 0, "lock or alignment": 0}, {}
     for key in element.GetDependentElements(None):
         ids.add(eid_int(key))
         if key == element.Id:
@@ -49,6 +56,7 @@ def attached_to(doc, element):
         category = None if other is None else other.Category
         built_in = None if category is None else category.BuiltInCategory
         if built_in == DB.BuiltInCategory.OST_WeakDims:
+            hidden.add(eid_int(key))
             continue
         if built_in == DB.BuiltInCategory.OST_Constraints:
             counts["lock or alignment"] += 1
@@ -59,7 +67,8 @@ def attached_to(doc, element):
             others[name] = others.get(name, 0) + 1
     plurals = {"dimension": "dimensions", "lock or alignment": "locks or alignments"}
     said = ["{} {}".format(count, name if count == 1 else plurals[name]) for name, count in sorted(counts.items()) if count]
-    return {"ids": ids, "text": " and ".join(said), "others": u", ".join(u"{} ({})".format(name, others[name]) for name in sorted(others))}
+    return {"ids": ids, "hidden": hidden, "text": " and ".join(said),
+            "others": u", ".join(u"{} ({})".format(name, others[name]) for name in sorted(others))}
 
 
 def in_words(attached):
@@ -98,6 +107,8 @@ class Replacement(object):
             self.visibility, self.subcategory = source.GetVisibility(), source.Subcategory
         if self.kind == "symbolic":
             self.foreground, self.reference_type = source.IsDrawnInForeground, source.ReferenceType
+        named = source.get_Parameter(DB.BuiltInParameter.ELEM_REFERENCE_NAME)
+        self.reference_name = None if named is None or self.kind == "symbolic" else named.AsInteger()
         for parameter in source.Parameters:
             driver = manager.GetAssociatedFamilyParameter(parameter)
             if driver is not None:
@@ -129,21 +140,21 @@ class Replacement(object):
                 line.IsDrawnInForeground = self.foreground
             if line.ReferenceType != self.reference_type:
                 line.ReferenceType = self.reference_type
-        if self.style is not None:
+        if self.style is not None and not self.reference:       # a reference line has its own
             line.LineStyle = self.style
         if self.in_family:
             self._give_family_settings(line)
-        if self.workset is not None:
-            self._keep_workset(line)
+        self._keep(line, DB.BuiltInParameter.ELEM_PARTITION_PARAM, self.workset,       # Revit takes the active workset
+                   "The new lines are on the active workset. Revit would not put them on the workset of {}.")
         return line
 
-    def _keep_workset(self, line):
-        """Revit puts a new line on the active workset."""
-        parameter = line.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM)
-        if parameter is None or parameter.AsInteger() == self.workset:
+    def _keep(self, line, built_in, value, otherwise):
+        """Give a new line this value, or say ``otherwise``, once."""
+        parameter = None if value is None else line.get_Parameter(built_in)
+        if parameter is None or parameter.AsInteger() == value:
             return
-        if parameter.IsReadOnly or not refused(lambda: parameter.Set(self.workset))[0]:
-            note = "The new lines are on the active workset. Revit would not put them on the workset of {}.".format(self.called)
+        if parameter.IsReadOnly or not refused(lambda: parameter.Set(value))[0]:
+            note = otherwise.format(self.called)
             if note not in self.said:
                 self.said.append(note)
 
@@ -157,6 +168,8 @@ class Replacement(object):
             line.SetVisibility(self.visibility)
             if self.reference:
                 line.ChangeToReferenceLine()
+            self._keep(line, DB.BuiltInParameter.ELEM_REFERENCE_NAME, self.reference_name,
+                       "The new lines have another Reference setting than {}. Revit would not carry it over.")
         if self.hidden:
             _set(line, DB.BuiltInParameter.IS_VISIBLE_PARAM, 0, "Visible setting")
         for definition, driver in self.links:
@@ -173,12 +186,13 @@ class Replacement(object):
     def delete_source(self, strict):
         """Delete the old line. When Revit takes along something that ``attached_to`` didn't have, that is a note, or with
         ``strict`` raises Refused."""
+        hidden = attached_to(self.doc, self.doc.GetElement(self.source_id))["hidden"]       # Revit may have made more by now
         gone = set(eid_int(key) for key in self.doc.Delete(self.source_id))
         if eid_int(self.source_id) not in gone:
             raise Refused("Revit did not delete {}.".format(self.called))
         if gone.intersection(eid_int(line.Id) for line, _ in self.drawn):
             raise Refused("Revit would delete the new lines along with {}.".format(self.called))
-        extra = gone - self.attached["ids"] - set([eid_int(self.source_id)])
+        extra = gone - self.attached["ids"] - hidden - set([eid_int(self.source_id)])
         if extra:
             log("line elements: {} other elements go with {}: {}", len(extra), self.called, sorted(extra)[:20])
             more = "another element" if len(extra) == 1 else "{} other elements".format(len(extra))

@@ -214,6 +214,10 @@ class LineTests(ToolCase):
         self.assertEqual((result["status"], result["counts"]["warn"]), ("partial", 1))
         self.assertEqual(result["log"][0], "The new lines are on the active workset. Revit would not put them on the workset of the spline.")
 
+    def test_a_spline_that_someone_else_is_editing_is_refused(self):
+        self.doc.IsWorkshared, self.doc.borrowed = True, [self.source.Id]
+        self.assertEqual(self.script.lines.problem_with(self.doc, self.source), "Someone else is editing this spline.")
+
     def test_a_spline_in_another_design_option_is_refused(self):
         self.use(*revit.project("model"))
         problem, option = self.script.lines.problem_with, Thing(self.doc, "Option 2", None)
@@ -332,6 +336,33 @@ class FamilyTests(ToolCase):
         model = ModelCurve(self.doc, self.source.GeometryCurve, plane=self.source.SketchPlane)
         model.IsReferenceLine = True
         self.assertRegex(self.script.lines.problem_with(self.doc, model), "reference line")
+
+    def test_a_model_line_s_reference_setting_goes_along(self):
+        plane, curve = self.source.SketchPlane, NurbSpline(XYZ(0, 0), XYZ(2, 3), XYZ(4, 3), XYZ(6, 0))
+        draw = self.doc.FamilyCreate.NewModelCurve
+
+        def with_the_parameter(curve, plane):
+            made = draw(curve, plane)
+            made.settings["ELEM_REFERENCE_NAME"] = Parameter("Reference", 14)
+            made.settings["ELEM_REFERENCE_NAME"].AsInteger = lambda: made.settings["ELEM_REFERENCE_NAME"].value
+            made.settings["ELEM_REFERENCE_NAME"].refuses = self.refuses
+            return made
+        self.doc.FamilyCreate.NewModelCurve = with_the_parameter
+        for self.refuses, status in ((False, "success"), (True, "partial")):
+            source = with_the_parameter(curve, plane)
+            source.settings["ELEM_REFERENCE_NAME"].value = 13
+            self.window = self.script.SplineToArcsWindow(self.doc, source)
+            result = self.run_it()
+            self.assertEqual(result["status"], status, result["log"])
+            made = [self.doc.GetElement(key) for key in result["select"]]
+            self.assertEqual({line.settings["ELEM_REFERENCE_NAME"].value for line in made}, {14 if self.refuses else 13})
+        self.assertEqual(result["log"][0], "The new lines have another Reference setting than the spline. Revit would not carry it over.")
+
+    def test_a_hidden_dimension_that_revit_makes_meanwhile_does_not_stop_the_run(self):
+        draw = self.doc.FamilyCreate.NewSymbolicCurve
+        self.doc.FamilyCreate.NewSymbolicCurve = lambda curve, plane: (
+            self.source.attached.append(Thing(self.doc, "Hidden", "OST_WeakDims")) or draw(curve, plane))
+        self.assertEqual(self.run_it()["status"], "success")
 
     def test_something_that_goes_unannounced_stops_the_run(self):
         self.doc.goes_too = [Thing(self.doc, "Extrusion", "OST_GenericModel")]
@@ -649,9 +680,13 @@ class CommandTests(ToolCase):
         def moved(window):
             window.execute(window.preview()["revision"])
             self.source.GeometryCurve = NurbSpline(XYZ(), XYZ(5, 9), XYZ(9, 0), XYZ(12, 1))
-        for meanwhile in (changed, moved):
+
+        def another_option(window):
+            window.execute(window.preview()["revision"])
+            self.doc.edited_option = self.doc.ActiveView.Id
+        for meanwhile in (changed, moved, another_option):
             self.command(picks=[self.source], while_open=meanwhile)
-        self.assertEqual((self.results, self.doc.events, self.alerts), ([], [], [self.script.CHANGED] * 2))
+        self.assertEqual((self.results, self.doc.events, self.alerts), ([], [], [self.script.CHANGED] * 3))
 
 
 if __name__ == "__main__":
