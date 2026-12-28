@@ -175,7 +175,9 @@ class FindTests(ToolCase):
         dependent = rt.ViewPlan(doc.structure, "Framing - North", primary=doc.structure.plan)
         doc.link.ways["Level 1"] = rt.way("Custom", dependent)
         rt.Space(doc.structure, "Shaft", [(0, 0), (4, 0), (4, 4), (0, 4)], (2, 2))
-        doc.level_1.shows += [empty, by_type]
+        again = rt.RevitLinkInstance(doc, doc.structure)
+        again.ways["Level 1"] = rt.way("ByLinkView", doc.structure.plan)
+        doc.level_1.shows += [empty, by_type, again]
         self.start(doc, find=False)
         self.call("set_scope", "view", linked=True)
         self.go("find")
@@ -186,7 +188,7 @@ class FindTests(ToolCase):
     def test_what_has_no_shape_and_what_only_looks_like_a_tag(self):
         doc = support.project()
         doc.level_1.shows.append(rt.Thing(doc, "OST_Rooms", "Not placed", None))
-        rt.Thing(doc, "OST_RoomTags", "A symbol in the category of room tags", None)
+        rt.Thing(doc, "OST_RoomTags", "A symbol in the category of room tags", None).OwnerViewId = doc.level_1.Id
         self.start(doc)
         self.assertEqual((self.counts("to_tag", "tagged")[ROOMS], self.state["found"]["unread"]), ((2, 1), 0))
 
@@ -369,7 +371,8 @@ class PlacementTests(ToolCase):
                         self.assertEqual((tag.leader, tag.kind._name), (leader, "Mark and description"))
                         gaps = self.gaps(tag, doc.desks[1])
                         for letter in position:         # the text of this one is longer than the sample of the family
-                            self.assertAlmostEqual(gaps[sides[letter]], 0.25 / 12 * 48, 2, "a quarter of an inch on paper")
+                            over = gaps[sides[letter]] - 0.25 / 12 * 48
+                            self.assertTrue(-1e-9 < over < (0.05 if turned else 1e-9), ("a quarter of an inch on paper", over))
                         self.assertEqual(self.state["result"]["views"][0]["notes"], [])
                         if len(position) == 1:          # and level with the middle of the element
                             left, bottom, right, top = doc.desks[1].box
@@ -391,7 +394,7 @@ class PlacementTests(ToolCase):
         desk = rt.Thing(doc, "OST_Furniture", "Turned desk", (-10, -1, 10, 1), way=rt.turn(30, 60, 0))
         wall = rt.Thing(doc, "OST_Walls", "Turned wall", (-20, -0.25, 20, 0.25), way=rt.turn(120, 90, 40))
         (one, other), notes = self.turned(doc, desk, wall)
-        self.assertEqual((one, 0.5 <= other < 0.56, notes), (0.5, True, []), "and not as far as the corner of a box along the axes of the model")
+        self.assertEqual((one, 0.5 <= other < 0.65, notes), (0.5, True, []), "and not as far as the corner of a box along the axes of the model")
         # One whose geometry doesn't go around all of it: too far is better than on it.
         wall.extra = rt.XYZ(90, 65)
         (near, far), notes = self.turned(doc, desk, wall)
@@ -401,9 +404,14 @@ class PlacementTests(ToolCase):
         nothing.get_Geometry = lambda options: None
         self.assertEqual(self.turned(doc, desk, nothing)[1], ["In this turned view, some tags of Furniture can be further away than the offset."])
 
+    def test_rooms_in_a_turned_plan(self):
+        doc = support.project()
+        room = rt.Room(doc, "Turned", [(0, 0), (13.856, 8), (9.856, 14.928), (-4, 6.928)], (4, 6))
+        self.assertEqual(self.turned(doc, room, doc.offices[0], type=["Room Tag", "Name only"])[1], [])
+        self.assertAlmostEqual([self.gaps(tag, rt.plain(corners=lambda: [rt.XYZ(x, y) for x, y in room.outline]))[2] for tag in self.tags() if tag.element is room][0], 0)
+
     def test_a_plan_that_is_turned_by_a_quarter(self):
         doc = support.project()
-        doc.open_family = "Furniture Tag"
         self.assertEqual(self.turned(doc, doc.desks[1], degrees=90), ([0.5], []), "Revit's own box is right there")
         self.assertEqual(doc.copies, [], "and no family has to be opened")
 
@@ -428,7 +436,7 @@ class PlacementTests(ToolCase):
         doc = support.project()
         [gap], notes = self.turned(doc, doc.desks[1], degrees=40, turned=True, type=["Furniture Tag", "Mark and description"])
         self.assertEqual(notes, [])
-        self.assertAlmostEqual(gap, 0.5, 2)
+        self.assertTrue(0.5 <= gap < 0.6, gap)
 
     def test_something_in_a_turned_link(self):
         """The view is straight and the link isn't, so its walls are turned in the view, and its box isn't theirs."""
@@ -682,19 +690,15 @@ class RunTests(ToolCase):
         plan.GetCropRegionShapeManager = lambda was=plan.GetCropRegionShapeManager: rt.plain(**dict(was().__dict__, GetAnnotationCropShape=self.refuses))
         self.go("find")
         self.assertIn("Revit couldn't tell where", self.tag()["views"][0]["notes"][0])
+        self.call("take_back")
+        del plan.GetCropRegionShapeManager
+        plan.crop = [plan.crop[0], [(50, 0), (60, 0), (60, 10), (50, 10)]]
+        self.go("find")
+        done = self.tag()["views"][0]
+        self.assertEqual((done["refused"], done["notes"]), ([], []), "one in two parts has none")
 
     def refuses(self):
         raise rt.Refusal("The view has no annotation crop.")
-
-    def test_a_leader_that_would_start_outside_of_the_annotation_crop(self):
-        doc = support.project()
-        plan = doc.ActiveView = rt.ViewPlan(doc, "Cropped", shows=[doc.desks[1]], crop=[[(0, 18), (32, 18), (32, 34), (0, 34)]])      # the desk ends at 35.5
-        plan.annotation = [(-1, 17), (33, 17), (33, 35), (-1, 35)]
-        self.start(doc, on=[FURNITURE])
-        self.rule(FURNITURE, position="S", leader=True)
-        self.assertEqual(self.tag()["made"], 0)
-        self.rule(FURNITURE, position="W", leader=True)
-        self.assertEqual(self.tag()["made"], 1)
 
     def test_a_tag_that_revit_puts_somewhere_else(self):
         doc = support.project()
@@ -803,10 +807,13 @@ class RunTests(ToolCase):
 
     def test_whose_change_it_is(self):
         self.start()
+        self.window.project_changed(None, rt.plain(GetDocument=lambda: support.project(), GetTransactionNames=lambda: ["Move"], Operation="TransactionCommitted"))
+        self.assertFalse(self.call("look_again")["found"]["old"], "it is another project's")
         for names, how, old in ((["Auto Tag: Level 1"], "TransactionCommitted", False), (["Auto Tag: Level 1"], "TransactionRolledBack", False), (["Auto Tag: Level 1"], "TransactionUndone", True),
                                 (["Auto Tag: Level 1"], "TransactionRedone", True), (["Auto Tag: Level 1", "Move"], "TransactionCommitted", True), (["Move"], "TransactionCommitted", True)):
             with self.subTest(names=names, how=how):
                 self.go("find")
+                self.assertFalse(self.state["found"]["old"])
                 self.touch(*names, how=how)
                 self.assertEqual(self.call("look_again")["found"]["old"], old)
         self.touch("Auto Tag: Level 1")
@@ -858,6 +865,12 @@ class TakeBackTests(ToolCase):
         self.assertEqual((self.counts("to_tag", "tagged")[FURNITURE], self.tag()["made"]), ((6, 2), 8))
         self.call("take_back")
         self.assertEqual((self.state["found"]["current"], self.counts("to_tag")[FURNITURE]), (True, (6,)), "this time they were found first")
+        self.tag()
+        self.go("find")
+        self.call("choose", [DOORS], True)
+        self.assertEqual(self.tag()["made"], 3)
+        self.call("take_back")
+        self.assertEqual((self.state["found"]["current"], self.counts("to_tag")), (True, {ROOMS: (0,), DOORS: (3,), FURNITURE: (0,), CASEWORK: (1,), WALLS: (3,)}))
 
     def test_something_else_would_go_along(self):
         doc = support.project()

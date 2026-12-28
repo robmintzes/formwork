@@ -214,6 +214,10 @@ class Room(Thing):
             around += turn - 2 * math.pi * round(turn / (2 * math.pi))
         return abs(around) > math.pi and 0 <= point.Z <= 9
 
+    def get_Geometry(self, options):
+        """An area has none, and a room only when the project works out volumes."""
+        return None
+
     def GetBoundarySegments(self, options):
         points = [XYZ(x, y) for x, y in self.outline]
         return [[plain(GetCurve=staticmethod(lambda line=Line(points[index - 1], point): line)) for index, point in enumerate(points)]]
@@ -423,11 +427,16 @@ class ViewPlan(revit_legends.View):
         return self.crop is not None
 
     def GetCropRegionShapeManager(self):
+        def annotation():
+            if len(self.crop or ()) != 1:
+                raise Refusal("The view can't have an annotation crop.")
+            return loop(self.annotation)
+
         def loop(outline):
             points = [XYZ(x, y) for x, y in outline]
             return [Line(points[index - 1], point) for index, point in enumerate(points)]
         return plain(GetCropShape=staticmethod(lambda: [loop(outline) for outline in self.crop]), CanHaveAnnotationCrop=len(self.crop or ()) == 1,
-                     GetAnnotationCropShape=staticmethod(lambda: loop(self.annotation)))
+                     GetAnnotationCropShape=staticmethod(annotation))
 
     def GetPrimaryViewId(self):
         return self.primary.Id if self.primary is not None else NONE
@@ -527,6 +536,7 @@ class FamilyCopy(revit_legends.Document):
         return _opened(self, family)
 
     def Close(self, save):
+        assert all(copy.closed for copy in self.copies), "the innermost first"
         assert save is False and not self.IsModifiable and not [each for each in self.events if each.startswith("commit")]
         self.closed = True
 

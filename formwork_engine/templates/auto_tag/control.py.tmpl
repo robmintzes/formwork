@@ -202,7 +202,7 @@ class Control(object):
         except Exception as error:
             log(u"Auto Tag: {} could not be tagged: {}", before["name"], error)
             return dict(tally.result_of(before), status="failed", why=sentence(error))
-        self.made[record["view"]] = self.made.get(record["view"], []) + result["tags"]
+        self.made[record["view"]] = result["tags"]
         log(u"Auto Tag: {}: {}, {} made, {} on others {} {}", record["name"], result["status"], result["made"], result["overlaps"], result["why"],
             u" ".join([u"{} {}: {}".format(each["number"], each["label"], each["reason"]) for each in result["refused"]] + result["warnings"] + result["notes"]))
         return result

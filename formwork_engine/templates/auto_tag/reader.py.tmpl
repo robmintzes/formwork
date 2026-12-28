@@ -228,7 +228,7 @@ def crop_of(view, frame):
     says of them: measured in Revit 2022 on a turned plan."""
     if not view.CropBoxActive:
         return None
-    return [points for points in [_in_plane(loop, frame) for loop in view.GetCropRegionShapeManager().GetCropShape()] if len(points) > 2] or None
+    return [_in_plane(loop, frame) for loop in view.GetCropRegionShapeManager().GetCropShape()]
 
 
 def annotation_crop_of(view, frame):
@@ -291,24 +291,21 @@ def _closer(element, box, frame, transform):
     if not points or not _holds(placement.extents(points), (flat.Min.X, flat.Min.Y, flat.Max.X, flat.Max.Y)):
         return box, False
     found = placement.extents([placement.in_plane(placement.moved(point, transform) if transform else point, frame) for point in points])
-    return _shared(found, box), True
-
-
-def _shared(one, other):
-    return max(one[0], other[0]), max(one[1], other[1]), min(one[2], other[2]), min(one[3], other[3])
+    return found, True
 
 
 def ink_of(tag, view, frame, drawn):
     """(the box of a tag in the plane of its view, whether it is no larger than the tag), or (None, True) for one that shows nothing. ``drawn`` is
     what its family draws, as a drawing.Turned, or None."""
     box, there, head = box_of(tag, frame, None, view)[0], tag.get_BoundingBox(view), tag.TagHeadPosition
-    if box is None or not placement.is_turned(frame[1]) or not there.Transform.IsIdentity:
+    if box is None or not placement.is_turned(frame[1]):
         return box, True
     paper = view.Scale / 12.0
-    found = drawn.box([side / paper for side in (there.Min.X - head.X, there.Min.Y - head.Y, there.Max.X - head.X, there.Max.Y - head.Y)]) if drawn is not None else None
+    measured = [side / paper for side in placement.shifted(placement.extents(_corners(there)), (head.X, head.Y), (0, 0))]
+    found = drawn.box(measured) if drawn is not None else None
     if found is None:
         return box, False
-    return _shared(box, placement.shifted([side * paper for side in found], (0, 0), placement.in_plane(plain(head), frame))), True
+    return placement.shifted([side * paper for side in found], (0, 0), placement.in_plane(plain(head), frame)), True
 
 
 def _outlines(area):

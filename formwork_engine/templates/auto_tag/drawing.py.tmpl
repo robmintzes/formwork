@@ -27,9 +27,13 @@ def _frame_box(text, width):
                               for across in H[text["h"]] for high in V[text["v"]]])
 
 
+def _lines_of(text):
+    return text["text"].replace("\r", "\n").replace("\v", "\n").split("\n")
+
+
 def text_box(text):
     """About what a text covers. Its frame can be much wider: 2" around 0.7" of text in one tag that was measured."""
-    longest = max([len(line.strip()) for line in text["text"].replace("\r", "\n").replace("\v", "\n").split("\n")])
+    longest = max([len(line.strip()) for line in _lines_of(text)])
     return _frame_box(text, min(text["width"], longest * text["size"] * text["narrow"] * LETTER) if longest and text["size"] else text["width"])
 
 
@@ -85,19 +89,26 @@ class Turned(object):
         return [[point[0] * self.way[0][axis] + point[1] * self.way[1][axis] for axis in (0, 1)] for point in points]
 
     def _longest(self, text, measured):
+        """How long it can be. A line is higher than its letters, and nobody knows which of both Revit measures: by the letters it is longer."""
         at, along, up = self._in_model([text["at"], text["along"], text["up"]])
+        spare = max(0.0, text["height"] / len(_lines_of(text)) - text["size"]) / 2 if text["size"] else 0.0
+        low, high = [side * text["height"] for side in V[text["v"]]]
         found = [text["width"]]
         for across in H[text["h"]]:
-            for high in V[text["v"]]:
+            for side in (low + spare, high - spare):
                 for axis in (0, 1):
                     way = across * along[axis]
                     if abs(way) > 1e-9:
-                        found.append((measured[axis + 2 if way > 0 else axis] - at[axis] - high * text["height"] * up[axis]) / way)
-        return max(0.0, min(found))
+                        found.append((measured[axis + 2 if way > 0 else axis] - at[axis] - side * up[axis]) / way)
+        return min(found)
 
     def box(self, measured):
         """What it covers when Revit gives it this box, both around its head and in inches on paper. None when they don't go together."""
-        corners = [corner for text in self.texts for corner in _corners(_frame_box(text, self._longest(text, measured)))]
+        lengths = [(text, self._longest(text, measured)) for text in self.texts]
+        # A text that isn't in the box at all has nothing to say in the project.
+        corners = [corner for text, length in lengths if length > 0 for corner in _corners(_frame_box(text, length))]
+        if not self.fixed[0] + corners:
+            return None
         found, there = placement.extents(self.fixed[0] + corners), placement.extents(self.fixed[1] + self._in_model(corners))
         missing = max(0.0, there[0] - measured[0], there[1] - measured[1], measured[2] - there[2], measured[3] - there[3])
         return (found[0] - missing, found[1] - missing, found[2] + missing, found[3] + missing) if missing < UNLIKE else None

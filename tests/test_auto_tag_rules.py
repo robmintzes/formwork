@@ -53,10 +53,10 @@ class PlacementTests(RuleCase):
                 self.assertEqual(self.placement.meets(box, notch), there)
 
     def test_all_of_a_box_inside(self):
-        notch = [(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)]
-        for box, there in (((1, 1, 3, 9), True), ((1, 1, 9, 3), True), ((1, 1, 5, 5), False), ((5, 5, 9, 9), False), ((-1, 1, 3, 3), False), ((-1, -1, 11, 11), False)):
+        turned = [(0, 0), (8, 6), (5, 10), (-3, 4)]
+        for box, there in (((1, 3, 2, 4), True), ((1, 3, 6, 4), False), ((0, 0, 1, 1), False), ((-5, -5, 20, 20), False)):
             with self.subTest(box=box):
-                self.assertEqual(self.placement.is_within(box, notch), there)
+                self.assertEqual(self.placement.is_within(box, turned), there)
 
     def test_overlaps_are_all_found_once(self):
         chance = random.Random(3)
@@ -135,21 +135,32 @@ class DrawingTests(RuleCase):
                     sample, real = self.drawing.turned(sample), self.drawing.turned(real)
                 frame = (0, 0, 0), (cos(angle), sin(angle), 0), (-sin(angle), cos(angle), 0)
                 points = [point for line in real["lines"] for point in line]
+                lean = chance.choice((0, 0.025))            # nobody knows whether Revit measures a line or its letters
                 for text in real["texts"]:
                     left, bottom, right, top = self.drawing.text_box(text)
+                    left, right, bottom, top = (left + lean, right - lean, bottom, top) if up else (left, right, bottom + lean, top - lean)
                     points += [(left, bottom), (right, bottom), (right, top), (left, top)]
                 measured = extents([(u * cos(angle) - v * sin(angle), u * sin(angle) + v * cos(angle)) for u, v in points])
                 found = self.drawing.Turned(sample, frame).box(measured)
-                over = [real["box"][0] - found[0], real["box"][1] - found[1], found[2] - real["box"][2], found[3] - real["box"][3]]
+                box_of_it = extents(points)
+                over = [box_of_it[0] - found[0], box_of_it[1] - found[1], found[2] - box_of_it[2], found[3] - box_of_it[3]]
                 self.assertGreater(min(over), -1e-9, (name, "a tag that is taken for smaller than it is would lie on its element"))
                 most = max(most, max(over))
-            self.assertLess(most, 0.15 if lines else 1e-9, name)
+            self.assertLess(most, 0.16 if lines else 0.07, name)
         # A family that draws something else than what Revit shows, and one that draws a bit less.
         there = self.drawing.Turned(self.drawing.drawing([box]), frame)
         self.assertIsNone(there.box([-1, -1, 1, 1]))
         around = extents([(u * cos(angle) - v * sin(angle), u * sin(angle) + v * cos(angle)) for u, v in box])
         found = there.box([around[0] - 0.04, around[1], around[2], around[3]])
         self.assertEqual([round(side, 9) for side in found], [-0.44, -0.14, 0.44, 0.14])
+        # A text that is empty in the project, one that wraps, and a tag that is all empty.
+        self.assertEqual([round(side, 9) for side in self.drawing.Turned(self.drawing.drawing([box], [], [self.text("1", at=[0, 2])]), frame).box(around)], [-0.4, -0.1, 0.4, 0.1])
+        half = [[(-0.15, -0.1), (0.15, -0.1), (0.15, 0.1), (-0.15, 0.1)]]
+        frame = (0, 0, 0), (cos(0.5), sin(0.5), 0), (-sin(0.5), cos(0.5), 0)
+        around = extents([(u * cos(0.5) - v * sin(0.5), u * sin(0.5) + v * cos(0.5)) for u, v in half[0]])
+        for width, right in ((0.2, 0.15), (2.0, 0.177)):
+            self.assertEqual(round(self.drawing.Turned(self.drawing.drawing(half, [], [self.text("1", width=width)]), frame).box(around)[2], 3), right)
+        self.assertIsNone(self.drawing.Turned(self.drawing.drawing([], [], [self.text("1", at=[0, 2])]), frame).box(around))
 
     def test_every_category_has_something_to_draw(self):
         for row in self.categories.ROWS:

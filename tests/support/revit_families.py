@@ -76,10 +76,6 @@ class Transform(object):
     def CreateTranslation(vector):
         return Transform(vector)
 
-    @property
-    def IsIdentity(self):
-        return all((one - other).IsZeroLength() for one, other in ((self.Origin, XYZ.Zero), (self.BasisX, XYZ.BasisX), (self.BasisY, XYZ.BasisY), (self.BasisZ, XYZ.BasisZ)))
-
     def OfPoint(self, point):
         return self.Origin + self.BasisX * point.X + self.BasisY * point.Y + self.BasisZ * point.Z
 

@@ -74,18 +74,20 @@ def _box_tag(words, wide):
 def tag_types(doc):
     """The tags of the project. Casework has none."""
     pill = rt.TagFamily(doc, "Pill", _pill, types=[])
+    # What the labels of a room tag cover: the letters, which are less high than their line.
+    name = [(-0.3375, 0.0275), (0.3375, 0.0275), (0.3375, 0.1525), (-0.3375, 0.1525), (0.085, -0.167), (-0.085, -0.167)]
     # The pill, with a real description above it, which is longer than the sample.
     around = [(end * (0.25 + 0.11 * math.cos(math.radians(step))), 0.11 * math.sin(math.radians(step))) for end in (-1, 1) for step in range(-90, 91, 5)]
     described = around + [(-0.45, 0.15), (0.45, 0.15), (0.45, 0.25), (-0.45, 0.25)]
     room, door = rt.TagFamily(doc, "Room Tag", _room_tag), rt.TagFamily(doc, "Door Tag", _door_tag, types=[])
     furniture, light = rt.TagFamily(doc, "Furniture Tag", _furniture_tag(pill)), rt.TagFamily(doc, "Lighting Fixture Tag", _light_tag)
     return types.SimpleNamespace(
-        room=rt.TagType(doc, "OST_RoomTags", room, "Name and number", (-0.4, -0.21, 0.4, 0.16), usual=True),
-        room_name=rt.TagType(doc, "OST_RoomTags", room, "Name only", (-0.4, 0.03, 0.4, 0.16)),
+        room=rt.TagType(doc, "OST_RoomTags", room, "Name and number", usual=True, outline=name + [(-0.22, -0.21), (0.22, -0.21)]),
+        room_name=rt.TagType(doc, "OST_RoomTags", room, "Name only", outline=name),
         area=rt.TagType(doc, "OST_AreaTags", rt.TagFamily(doc, "Area Tag", _box_tag("150 SF", 0.3)), "Area", (-0.3, -0.1, 0.3, 0.1), usual=True),
-        door=rt.TagType(doc, "OST_DoorTags", door, "Door Tag", (-0.2, -0.173, 0.2, 0.173), usual=True),
-        furniture=rt.TagType(doc, "OST_FurnitureTags", furniture, "Mark", (-0.36, -0.11, 0.36, 0.11), usual=True, outline=around),
-        described=rt.TagType(doc, "OST_FurnitureTags", furniture, "Mark and description", (-0.45, -0.11, 0.45, 0.25), outline=described),
+        door=rt.TagType(doc, "OST_DoorTags", door, "Door Tag", usual=True, outline=[(0.2 * math.cos(math.radians(60 * step)), 0.2 * math.sin(math.radians(60 * step))) for step in range(6)]),
+        furniture=rt.TagType(doc, "OST_FurnitureTags", furniture, "Mark", usual=True, outline=around),
+        described=rt.TagType(doc, "OST_FurnitureTags", furniture, "Mark and description", outline=described),
         light=rt.TagType(doc, "OST_LightingFixtureTags", light, "Type mark", (-0.14, -0.14, 0.14, 0.14), usual=True),
         column=rt.TagType(doc, "OST_StructuralColumnTags", rt.TagFamily(doc, "Column Tag", _box_tag("W10x33", 0.32)), "Type", (-0.32, -0.1, 0.32, 0.1), usual=True),
         wall=rt.TagType(doc, "OST_WallTags", rt.TagFamily(doc, "Wall Tag", _box_tag("W1", 0.15)), "Type mark", (-0.15, -0.1, 0.15, 0.1), usual=True),
