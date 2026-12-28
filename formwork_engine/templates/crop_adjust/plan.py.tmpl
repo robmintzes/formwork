@@ -10,10 +10,10 @@ What is known about a view, from reader.py:
     {"view": its id, "name", "kind", "sheet": number or "", "scale",
      "why_not": why its crop can't change at all, in a sentence, or "",
      "frame": [origin, right, up] of the crop in the project, each [x, y, z],
-     "box": [left, bottom, right, top] in that frame,
-     "shaped": whether the crop is something else than a rectangle, and "outline": [[x, y]], or None when Revit doesn't say
-               where it is,
-     "scope_box": name or "",
+     "box": [left, bottom, right, top] in that frame, and "depth": how far it goes back and forth,
+     "shaped": whether the crop is something else than a rectangle, "corners": [[x, y, z]] as Revit gives them then, and
+               "outline": [[x, y]] in that frame, or None when Revit doesn't say where it is,
+     "scope_box": name or "", and "fixed": whether Revit keeps the view on it,
      "offsets": [top, bottom, left, right] of the annotation crop, on the sheet, or None, and "why_no_offsets",
      "primary": name or "", "dependents": how many, "looks_down": whether grids belong behind the crop, or levels}
 """
@@ -33,6 +33,7 @@ NOTHING = 1e-9
 SAME_PLACE = 0.001              # feet
 SMALLEST = 0.01                 # feet: a crop that small is a mistake
 LEAST_OFFSET = 1.0 / 96         # feet on the sheet: Revit keeps an annotation crop 1/8" away
+FARTHEST = 100000.0             # feet: Revit has no room for more
 LONGEST_TEXT = 40
 SCALES = {384: "1/32", 192: "1/16", 128: "3/32", 96: "1/8", 64: "3/16", 48: "1/4", 32: "3/8", 24: "1/2", 16: "3/4", 12: "1", 8: "1 1/2", 4: "3"}
 
@@ -96,6 +97,36 @@ def in_project(point, frame):
     return [origin[axis] + point[0] * right[axis] + point[1] * up[axis] for axis in (0, 1, 2)]
 
 
+def same_way(one, other):
+    """Whether two frames look the same way. Where their origins are, and how deep, doesn't matter."""
+    return all(abs(a - b) <= 1e-6 for this, that in zip(one[1:3], other[1:3]) for a, b in zip(this, that))
+
+
+def from_frame(points, frame, other):
+    """Points in one crop's own coordinates, in another's."""
+    return [in_frame(in_project(point, frame), other) for point in points]
+
+
+def _bends(points):
+    """A loop without the points that lie on a straight side."""
+    found = []
+    for a, b, c in zip(points[-1:] + points[:-1], points, points[1:] + points[:1]):
+        one, two = [y - x for x, y in zip(a, b)], [y - x for x, y in zip(b, c)]
+        along, long, wide = sum(x * y for x, y in zip(one, two)), sum(x * x for x in one), sum(x * x for x in two)
+        if along <= 0 or long * wide - along * along > 1e-9 * long * wide:
+            found.append(b)
+    return found
+
+
+def same_loop(one, other):
+    """Whether two outlines are the same, wherever each of them starts and whichever way it runs."""
+    one, other = _bends(one), _bends(other)
+    if len(one) != len(other):
+        return False
+    return any(all(abs(a - b) <= SAME_PLACE for point, place in zip(one, turned[at:] + turned[:at]) for a, b in zip(point, place))
+               for turned in (other, other[::-1]) for at in range(len(one)))
+
+
 def around(points):
     """(the normal that a loop of [x, y, z] runs around counterclockwise, its area)."""
     total = [0.0, 0.0, 0.0]
@@ -108,10 +139,17 @@ def around(points):
 
 
 def same_sides(before, after):
-    """Whether every side of a loop is still there and runs the way it did, when it was moved in or out."""
+    """Whether every side of a loop is still there and runs the way it did, when it was moved in or out. The new loop may start
+    at another side."""
     def ways(points):
-        return [[b[axis] - a[axis] for axis in (0, 1, 2)] for a, b in zip(points, points[1:] + points[:1])]
-    return len(before) == len(after) and all(sum(x * y for x, y in zip(a, b)) > 0 for a, b in zip(ways(before), ways(after)))
+        found = []
+        for a, b in zip(points, points[1:] + points[:1]):
+            way = [y - x for x, y in zip(a, b)]
+            length = math.sqrt(sum(value * value for value in way)) or 1.0
+            found.append([value / length for value in way])
+        return found
+    one, other = ways(before), ways(after)
+    return len(one) == len(other) and any(all(sum(x * y for x, y in zip(a, b)) > 0.999 for a, b in zip(one, other[at:] + other[:at])) for at in range(len(one)))
 
 
 def clip(points, box):
@@ -180,6 +218,8 @@ def request_from(settings, read_length):
             elif value < 0:
                 errors[group + "." + name] = "Enter zero or more." if mode == "size" else "Enter zero or more. {} moves the sides the other way.".format(
                     "Shrink" if mode == "expand" else "Expand")
+            elif value > FARTHEST:
+                errors[group + "." + name] = u"{} is too far for Revit.".format(text)
             elif group == "size" and value <= NOTHING:
                 errors[group + "." + name] = "Enter more than zero."
             else:
@@ -211,6 +251,8 @@ def _crop_after(facts, request, reshape):
         return None
     if facts["scope_box"] and not request["detach"]:
         raise Locked(u"Scope box {} sets its crop.".format(facts["scope_box"]))
+    if facts["scope_box"] and facts["fixed"]:
+        raise Stays(u"Scope box {} sets its crop, and Revit doesn't let it come off.".format(facts["scope_box"]))
     factor = facts["scale"] if request["measured"] == "sheet" else 1.0
     left, bottom, right, top = facts["box"]
     if mode == "size":
@@ -327,13 +369,6 @@ class Plan(object):
         if after and decision["box"]:
             return decision["outline"] or corners(decision["box"])
         return facts["outline"] or corners(facts["box"])
-
-    def outcome(self, facts):
-        """What a view has after a run: (its crop's corners in the project, the annotation crop's offsets, the scope box it comes
-        off, or "")."""
-        decision = self.decisions[facts["view"]]
-        return ([in_project(point, facts["frame"]) for point in self.outline(facts)], decision["offsets"] or facts["offsets"],
-                facts["scope_box"] if decision["detach"] else "")
 
     def for_page(self, shown, behind):
         """The model that the window's ``preview`` describes, but for what the window adds. ``shown`` is the view to draw, and
@@ -469,14 +504,17 @@ class Plan(object):
 
 # -- a project that has changed ----------------------------------------------------------------
 
-def same_corners(wanted, found):
-    """Whether every corner of one outline is also one of another, wherever each of them starts."""
-    return all(any(max(abs(a - b) for a, b in zip(point, other)) <= SAME_PLACE for other in found) for point in wanted)
-
-
-def _same(one, other):
-    return (len(one[0]) == len(other[0]) and same_corners(one[0], other[0]) and one[2] == other[2] and (one[1] is None) == (other[1] is None)
-            and (one[1] is None or max(abs(a - b) for a, b in zip(one[1], other[1])) <= NOTHING))
+def _comes_out_the_same(shown, now, before, facts):
+    """Whether two plans do the same to a view, of which one knows ``before`` and the other ``facts``."""
+    one, other = shown.decisions[facts["view"]], now.decisions[facts["view"]]
+    offsets, others = one["offsets"] or before["offsets"], other["offsets"] or facts["offsets"]
+    if one["detach"] != other["detach"] or (one["detach"] and before["scope_box"] != facts["scope_box"]) or not same_way(before["frame"], facts["frame"]):
+        return False
+    if (offsets is None) != (others is None) or (offsets is not None and max(abs(a - b) for a, b in zip(offsets, others)) > NOTHING):
+        return False
+    if before["shaped"] != facts["shaped"] or (before["shaped"] and not same_loop(before["corners"], facts["corners"])):
+        return False
+    return same_loop(shown.outline(before), from_frame(now.outline(facts), facts["frame"], before["frame"]))
 
 
 def surprises(shown, now):
@@ -486,6 +524,6 @@ def surprises(shown, now):
         other = later.pop(facts["view"], None)
         if other is None:
             found.append({"view": facts["name"], "what": u"It would no longer change. {}".format(now.decisions[facts["view"]]["why"])})
-        elif not _same(shown.outcome(facts), now.outcome(other)):
+        elif not _comes_out_the_same(shown, now, facts, other):
             found.append({"view": facts["name"], "what": "Its crop is not what it was, so it would come out differently."})
     return found + [{"view": facts["name"], "what": "It would change now, too."} for facts in now.views if facts["view"] in later]
