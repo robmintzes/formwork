@@ -25,12 +25,12 @@ RENDERED = next(f.content for f in render_tool(profile("bimxbert"), TOOL).files 
 gb = types.ModuleType(NAME)
 exec(compile(RENDERED, NAME + ".py", "exec"), gb.__dict__)
 
-CROSSES = "the line would cross its other end"
+CROSSES = "the line would cross its other head"
 TOO_SHORT = "the line would leave it shorter than 1/2 in on the sheet"
-NO_BUBBLE = "one end has no bubble in this view"
+NO_BUBBLE = "one of its heads has no bubble in this view"
 NO_LENGTH = "it has no length in this view"
 ALONG = "it runs along the line, not across it"
-SAME_LINE = "both of its ends would move to the same line"
+SAME_LINE = "both of its heads would move to the same line"
 UNMEASURED = "it cannot be measured in this view"
 
 

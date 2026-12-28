@@ -711,6 +711,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
     undo. The source had one transaction, and didn't look at how it ended.
   - A view that someone else is editing is left alone, and says so.
 - **Changed, because it was wrong:** a size or an offset that a view has already is no change. The source counted it as one.
+- **Simpler:** the annotation crop's distances are always on the sheet, as Revit keeps them. The source measured them in the model
+  when the crop's were.
 - **Different:** views are picked in the window, by name, sheet or selection, where the source picked viewports on the sheet, or
   views from a separate list, before its window opened.
 - **Left out:** the example values for opening the page in a browser. The preview server runs the tool's Python.

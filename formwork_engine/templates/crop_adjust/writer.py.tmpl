@@ -86,7 +86,7 @@ class ViewChange(object):
         """[sentence]: what was done."""
         said, words, decision, before, after = [], self.plan.words, self.decision, self.facts["box"], self.box
         if decision["box"]:
-            said.append("{} x {}, was {} x {}".format(words.length(after[2] - after[0]), words.length(after[3] - after[1]),
+            said.append(u"{} \u00d7 {}, was {} \u00d7 {}".format(words.length(after[2] - after[0]), words.length(after[3] - after[1]),
                                                       words.length(before[2] - before[0]), words.length(before[3] - before[1])))
         if decision["detach"]:
             said.append(u"off scope box {}".format(self.facts["scope_box"]))
@@ -112,8 +112,10 @@ def run(doc, plan):
     views = [{"id": change.facts["view"], "name": change.facts["name"], "said": [] if reason else _said(change), "reason": reason or ""}
              for change, (_, reason) in zip(changes, done)]
     worked = len([view for view in views if not view["reason"]])
-    return {"status": "failed" if not worked else "success" if worked == len(views) else "partial",
-            "summary": "Changed the crop of {}".format(counted(worked, "view")) if worked else "Nothing was changed",
+    left = len(views) - worked
+    return {"status": "failed" if not worked else "partial" if left else "success",
+            "summary": "Changed {}{}".format(counted(worked, "view"), "; {} as {}".format(counted(left, "stays", "stay"), "it was" if left == 1 else "they were") if left else "")
+                       if worked else "Nothing was changed",
             "views": views, "warnings": [u"Revit warns: {}".format(text) for text in warnings]}
 
 

@@ -3,14 +3,15 @@
 On the ribbon: **{{ tab_display }} / {{ panel_display }} / Bulk Crop Adjust**.
 
 Makes the crops of many views larger or smaller at once, or sets them to a size, and does the same for their annotation
-crops. You see each crop before and after, to scale, before anything changes.
+crops. You see each crop before and after, before anything changes. The drawing is to scale, except for moves too small to see.
 
 ## Use it
 
 1. Select views in the Project Browser, viewports, or whole sheets, and click the button. With nothing selected it starts with
    the active view, or with every view on the active sheet. You can pick others in the window.
 2. Choose **Expand**, **Shrink** or **Set size**.
-3. Type a distance the way you type it in Revit: 4' 6", 1/2" or 25 mm. While the sides are linked, one distance goes for all
+3. Type a distance the way you type it in Revit: 4' 6", 1/2" or 25 mm. A number alone is in the project's units, so 2 can mean
+   2 feet. While the sides are linked, one distance goes for all
    four. Unlink them to move single sides; an empty box leaves its side alone.
 4. Choose what the distance is: **On the sheet**, its printed size, which every view's scale turns into a distance in the
    model, or **In the model**.
@@ -26,7 +27,7 @@ crops. You see each crop before and after, to scale, before anything changes.
   and then changes them. The scope box itself, and other views on it, stay as they are.
 - **Crops that aren't rectangles** move out or in as a whole, by the same distance on every side.
 - **The annotation crop** keeps its distance from the crop, on the sheet, unless you turn it on here. Expand and Shrink add to that
-  distance or take from it, and Set size sets it. Revit keeps it at 1/8" or more.
+  distance or take from it, and Set size sets it. It is always measured on the sheet, as Revit does, and is 1/8" or more.
 - **Some views stay as they are,** and the list says why: the crop is off or split, someone else is editing the view, or it is a
   legend, a drafting view or a 3D view, which have no crop to change here.
 - **Dependent views** and their primary view have a crop each. Changing one leaves the others.
