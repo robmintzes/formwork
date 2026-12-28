@@ -14,6 +14,7 @@ from tests.support.revit_links import ScopeBox
 from tests.test_tool_ports import profile
 
 PROFILE = profile("bimxbert")
+OTHER_SHAPE = "The copy did not have the size of the original, or it was turned."
 
 
 def refuse(*args):
@@ -68,6 +69,12 @@ class ReadTests(ToolCase):
         self.assertEqual(names([("A", "1"), ("B", "x"), ("B", "y")]), ["A", "B (x)", "B (y)"])
         self.assertEqual(names([("B", ""), ("B", ""), ("B", "y")]), ["B (1 of 3)", "B (2 of 3)", "B (y)"])
         self.assertEqual(names([("B", "x"), ("B", "x")]), ["B (1 of 2)", "B (2 of 2)"])
+
+    def test_no_two_links_have_the_same_name(self):
+        names = self.script.plans.names_of_links
+        self.assertEqual(names([("Tower", "North"), ("Tower", "South"), ("Tower (North)", "1")]), ["Tower (North) (1)", "Tower (South)", "Tower (North) (2)"])
+        self.assertEqual(names([("Site", "1"), ("SITE", "1"), ("Site (1)", "1")]), ["Site (2)", "SITE (3)", "Site (1)"], "whatever case, and not a name that is there")
+        self.assertEqual(names([("B", ""), ("B", ""), ("b (1 OF 2)", "")]), ["B (1 of 2) (1)", "B (2 of 2)", "b (1 OF 2) (2)"])
 
     def test_a_link_that_cannot_be_read(self):
         with mock.patch.object(revit.Place, "OfPoint", refuse):
@@ -206,7 +213,7 @@ class RunTests(ToolCase):
         for change, back, reason in ((dict(shifts=revit.XYZ(0, 0, 1)), dict(shifts=None), "The copy was not in the same place as the original."),
                                      (dict(brings=2), dict(brings=1), "Revit copied something else along for it."), (dict(brings=0), dict(brings=1), "Revit copied nothing for it."),
                                      (dict(stuck=True), dict(stuck=False), "Revit did not put the copy on the workset Shared Levels and Grids."),
-                                     (dict(stretches=(110, 91, 12)), dict(stretches=None), "The copy did not have the size of the original."),
+                                     (dict(stretches=(110, 91, 12)), dict(stretches=None), OTHER_SHAPE), (dict(turns=0.1), dict(turns=0.0), OTHER_SHAPE),
                                      (dict(without=("ELEM_PARTITION_PARAM",)), dict(without=()), "Revit would not set the workset of the copy."),
                                      (dict(locked=("VOLUME_OF_INTEREST_NAME",)), dict(locked=()), "Revit would not set the name of the copy.")):
             self.doc.__dict__.update(change)
@@ -215,10 +222,80 @@ class RunTests(ToolCase):
             self.assertEqual(set(self.boxes()), {"Level 1", "Core"})
         self.doc.keeps_names = True
         self.assertEqual(self.apply("Level 2", own={"Level 2": "Second"})["done"]["rows"][0]["reason"], "Revit called the copy Level 2.")
-        self.doc.keeps_names, self.doc.stretches = False, (61, 60, 80)
-        self.assertEqual(self.apply(("Tower (North)", "Podium"))["done"]["status"], "success", "in a turned link only the height can be compared")
-        self.doc.stretches = (60, 60, 81)
-        self.assertEqual(self.apply(("Tower (North)", "Tower - Low"))["done"]["rows"][0]["reason"], "The copy did not have the size of the original.")
+
+    def test_a_copy_is_compared_by_its_corners_in_a_turned_link_too(self):
+        podium, lager = ("Tower (North)", "Podium"), "Möbellager"
+        for change in (dict(stretches=(61, 60, 80)), dict(stretches=(60, 60, 81)), dict(stretches=None, turns=0.1)):
+            self.doc.__dict__.update(change)
+            self.assertEqual(self.apply(podium)["done"]["rows"][0]["reason"], OTHER_SHAPE, change)
+        self.doc.turns = -0.8               # from 0.4 to -0.4, which a box along the axes doesn't show
+        self.assertEqual(self.apply(lager)["done"]["rows"][0]["reason"], OTHER_SHAPE)
+        self.doc.turns = 0.0
+        self.assertEqual(self.apply(podium, lager)["done"]["status"], "success")
+
+    def test_a_copy_without_edges_is_compared_by_the_box_around_it(self):
+        for edges in (None, []):
+            with mock.patch.object(ScopeBox, "get_Geometry", lambda box, options: edges):
+                self.use(revit.project())
+                self.doc.stretches = (110, 91, 12)
+                self.assertEqual(self.apply("Level 2")["done"]["rows"][0]["reason"], OTHER_SHAPE)
+                self.doc.stretches = (61, 60, 80)
+                self.assertEqual(self.apply(("Tower (North)", "Podium"))["done"]["status"], "success", "in a turned link only the height can be compared")
+                self.doc.stretches = (60, 60, 81)
+                self.assertEqual(self.apply(("Tower (North)", "Tower - Low"))["done"]["rows"][0]["reason"], OTHER_SHAPE)
+
+    def after(self, commits, change):
+        """Something in Revit, such as an updater of an add-in, makes this change when the run commits for this many-th time."""
+        def at_commit(name):
+            self.count += 1
+            if self.count == commits:
+                change()
+        self.count, self.doc.at_commit = 0, at_commit
+
+    def test_what_changes_a_copy_after_its_check_takes_the_whole_run_back(self):
+        def level():
+            return self.boxes()["Level 2"]
+        gone, moved = "It is gone.", "The copy was not in the same place as the original."
+        for commits, change, reason in ((1, lambda: self.doc.elements.pop(level().Id.Value), gone), (2, lambda: self.doc.elements.pop(level().Id.Value), gone),
+                                        (2, lambda: setattr(level(), "_name", "Other"), "Revit called the copy Other."),
+                                        (2, lambda: setattr(level(), "middle", revit.XYZ(0, 0, 0)), moved), (1, lambda: setattr(level(), "turned", 0.1), OTHER_SHAPE),
+                                        (2, lambda: setattr(level(), "WorksetId", revit.WorksetId(1)), "Revit did not put the copy on the workset Shared Levels and Grids.")):
+            self.after(commits, change)
+            done = self.apply("Level 2", "Level 3")["done"]
+            self.assertEqual((done["status"], done["summary"], done["rows"]), ("failed", "Nothing was copied", []))
+            self.assertEqual(done["warnings"], ["Something in Revit, such as an add-in, changed the copy Level 2 after it was made, so everything was taken back. " + reason])
+            self.assertEqual((set(self.boxes()), self.doc.events[-1]), ({"Level 1", "Core"}, "taken back: Copy Scope Boxes"))
+        self.after(2, lambda: setattr(self.boxes()["Core"], "_name", "Other"))
+        self.assertEqual(self.apply("Level 2", "Level 3")["done"]["status"], "success", "what the run didn't make isn't its business")
+
+    def test_a_workset_that_changes_after_it_was_made_takes_the_whole_run_back(self):
+        def rename():
+            self.doc.worksets = self.doc.worksets[:-1] + [revit.Workset(self.doc.worksets[-1].Id.IntegerValue, "Other")]
+        for change in (rename, lambda: setattr(self.doc, "worksets", self.doc.worksets[:-1])):
+            self.after(3, change)
+            done = self.apply("Level 2", "Level 3", workset={"new": "Scope Boxes"})["done"]
+            self.assertEqual((done["status"], done["warnings"]), ("failed", [
+                "Something in Revit, such as an add-in, changed the workset Scope Boxes during the run, so everything was taken back."]))
+            self.assertEqual((set(self.boxes()), len(self.doc.worksets)), ({"Level 1", "Core"}, 4))
+
+    def test_a_copy_that_revit_refused_is_not_looked_for(self):
+        self.doc.refuses_copies = ("Level 2",)
+        self.assertEqual(self.apply("Level 2", "Level 3", workset={"new": "Scope Boxes"})["done"]["status"], "partial")
+
+    def test_revit_may_not_say_where_a_copy_on_a_closed_workset_is(self):
+        around = ScopeBox.get_BoundingBox
+        closed = lambda box: box.Document is self.doc and not self.doc.worksets[box.WorksetId.IntegerValue - 1].IsOpen
+        with mock.patch.object(ScopeBox, "get_BoundingBox", lambda box, view: None if closed(box) else around(box, view)):
+            self.assertEqual(self.apply("Level 2", workset={"id": 4})["done"]["status"], "success")
+            self.after(1, lambda: setattr(self.boxes()["Level 3"], "_name", "Other"))
+            self.assertRegex(self.apply("Level 3", workset={"id": 4})["done"]["warnings"][0], "Revit called the copy Other")
+
+    def test_corners_have_no_order(self):
+        same, square = self.script.plans.same_corners, [[0, 0, 0], [4, 0, 0], [4, 3, 0], [0, 3, 0]]
+        self.assertTrue(same(square, [[4, 3, 0.009], [0, 0, 0], [0, 3, 0], [4, 0, 0]], 0.01))
+        self.assertFalse(same(square, [[4, 3, 0.011], [0, 0, 0], [0, 3, 0], [4, 0, 0]], 0.01))
+        self.assertFalse(same(square, square[:3], 0.01))
+        self.assertFalse(same(square, square[:3] + [[0, 0, 0]], 0.01), "each of both has one in the other")
 
     def test_a_link_that_goes_while_it_is_copied(self):
         with mock.patch.object(self.script.plans, "surprises", return_value=[]):
@@ -258,8 +335,8 @@ class WindowTests(ToolCase):
         structure = self.link("Harbor Library - Structure : 1")
         box = next(each for each in structure.source.all() if each._name == "Level 2")
 
-        def meanwhile(change, back, **how):
-            model = self.preview("Level 2", **how)
+        def meanwhile(change, back, box="Level 2", **how):
+            model = self.preview(box, **how)
             change()
             events = list(self.doc.events)
             found = self.window.apply(model["revision"])
@@ -276,8 +353,12 @@ class WindowTests(ToolCase):
         self.assertEqual(meanwhile(put(box, size=(110, 90.004, 12)), put(box, size=(110, 90, 12))), moved, "less than the units show")
         self.assertEqual(meanwhile(put(structure, place=revit.Place(0, 1, 0)), put(structure, place=revit.Place())), moved)
         self.assertEqual(meanwhile(put(box, size=(10, 10, 10)), put(box, size=(110, 90, 12))), moved)
+        lager = next(each for each in structure.source.all() if each._name == "Möbellager")
+        self.assertEqual(meanwhile(put(lager, turned=-0.4), put(lager, turned=0.4), box="Möbellager"), [{"box": "Möbellager", "what": moved[0]["what"]}], "the box around it is the same")
         self.assertEqual(meanwhile(put(box, _name="Second"), put(box, _name="Level 2")), [{"box": "Level 2", "what": "It is called Second now."}])
-        self.assertEqual(meanwhile(put(box, _name="Second", size=(10, 10, 10)), put(box, _name="Level 2", size=(110, 90, 12)), own={"Level 2": "Mine"}), moved)
+        self.assertEqual(meanwhile(put(box, size=(10, 10, 10)), put(box, size=(110, 90, 12)), own={"Level 2": "Mine"}), moved)
+        self.assertEqual(meanwhile(put(box, _name="Second"), put(box, _name="Level 2"), own={"Level 2": "Mine"}), [{"box": "Level 2", "what": "It is called Second now."}],
+                         "also when the copy has a name of its own")
         source = structure.source
         self.assertEqual(meanwhile(put(structure, source=None), put(structure, source=source)),
                          [{"box": "Level 2", "what": "It is no longer in Harbor Library - Structure, or the link isn't loaded."}])
@@ -295,6 +376,33 @@ class WindowTests(ToolCase):
         self.assertEqual(meanwhile(put(shared, Name="Boxes"), put(shared, Name="Shared Levels and Grids"), workset={"new": "Boxes"}),
                          [{"box": "", "what": "The workset Boxes is not what it was. This workset is there already. Choose it from the list."}])
 
+    def test_another_link_file_box_or_workset_with_the_same_numbers(self):
+        link = self.link("Harbor Library - Structure : 1")
+        box, shared = next(each for each in link.source.all() if each._name == "Level 2"), self.doc.worksets[1]
+        other = [{"box": "Level 2", "what": "Harbor Library - Structure is another link or another file now."}]
+        for thing, name, value, changed in ((link, "UniqueId", "x", other), (link.source, "PathName", "C:\Links\Copy.rvt", other), (link.source, "Title", "Copy", other),
+                                            (box, "UniqueId", "x", [{"box": "Level 2", "what": "Another scope box has taken its place."}]),
+                                            (shared, "UniqueId", "x", [{"box": "", "what": "The workset Shared Levels and Grids is not what it was."}])):
+            model, was = self.preview("Level 2"), getattr(thing, name)
+            setattr(thing, name, value)
+            events = list(self.doc.events)
+            found = self.window.apply(model["revision"]).get("changed")
+            self.assertEqual((found, self.doc.events), (changed, events), name)
+            setattr(thing, name, was)
+            self.window.project = None
+
+    def test_a_link_that_is_reloaded_is_the_same_one(self):
+        link = self.link("Harbor Library - Structure : 1")
+        link.source.PathName = "C:\Links\Structure.rvt"
+        self.window.init_data()
+        model = self.preview("Level 2")
+        again = revit.project()
+        fresh = next(each.source for each in again.all() if isinstance(each, revit.RevitLinkInstance) and each._name == link._name)
+        fresh.PathName = "c:\links\STRUCTURE.rvt"
+        self.assertIsNot(fresh, link.source)
+        link.source = fresh
+        self.assertEqual(self.window.apply(model["revision"])["done"]["status"], "success")
+
     def test_what_was_read_is_old_after_a_change(self):
         ScopeBox(self.doc, "Level 2", (0, 0, 0))
         self.assertTrue(self.preview("Level 2")["can_run"], "read once")
@@ -302,6 +410,52 @@ class WindowTests(ToolCase):
         self.assertFalse(self.preview("Level 2")["can_run"])
         self.doc.IsValidObject = False
         self.window.project_changed(None, types.SimpleNamespace(GetDocument=refuse))
+
+    def test_the_number_goes_up_when_the_run_would_do_something_else(self):
+        link = self.link("Harbor Library - Structure : 1")
+        box, shared = next(each for each in link.source.all() if each._name == "Level 2"), self.doc.worksets[1]
+
+        def number(**how):
+            self.window.project = None              # Revit says that something changed
+            return self.preview("Level 2", **how)["number"]
+        last = number()
+        self.assertEqual((number(), number()), (last, last))
+        for thing, name, value in ((link, "place", revit.Place(250)), (link, "place", revit.Place(250, turned=0.001)), (box, "size", (150, 90, 12)), (box, "turned", 0.1),
+                                   (box, "_name", "Second"), (box, "UniqueId", "x"), (link, "UniqueId", "x"), (link.source, "PathName", "C:/Copy.rvt"),
+                                   (shared, "Name", "Grids"), (shared, "UniqueId", "x"), (shared, "IsOpen", False)):
+            setattr(thing, name, value)
+            now = number()
+            self.assertGreater(now, last, name)
+            last = now
+            self.assertEqual(number(), last, name)
+        for how in (dict(prefix="A "), dict(prefix="A ", own={"Level 2": "Mine"}), dict(workset={"id": 1}), dict(workset={"id": 1}, own={"Level 2": "a:b"}), {}):
+            now = number(**how)
+            self.assertGreater(now, last, how)
+            self.assertEqual(number(**how), now, how)
+            last = now
+        self.window.init_data()
+        self.assertEqual(self.preview("Level 2")["number"], last, "reading again changes nothing")
+        self.assertGreater(self.preview("Level 2", "Level 3")["number"], last)
+
+    def test_a_model_says_when_the_list_on_the_page_is_old(self):
+        link = self.link("Harbor Library - Structure : 1")
+        box, shared = next(each for each in link.source.all() if each._name == "Level 3"), self.doc.worksets[1]
+
+        def old():
+            self.window.project = None
+            return self.preview("Level 2")["old"]
+        self.assertFalse(old())
+        link.place = revit.Place(250)
+        self.assertFalse(old(), "the list doesn't say where a link is")
+        for change in (lambda: setattr(box, "size", (150, 90, 12)), lambda: setattr(box, "_name", "Third"), lambda: setattr(box, "WorksetId", revit.WorksetId(1)),
+                       lambda: setattr(shared, "Name", "Grids"), lambda: setattr(shared, "IsOpen", False), lambda: ScopeBox(self.doc, "Level 10", (0, 0, 0)),
+                       lambda: ScopeBox(link.source, "Level 4", (0, 0, 0)), lambda: setattr(link.source, "Title", "Structure")):
+            change()
+            self.assertTrue(old())
+            self.window.init_data()
+            self.assertFalse(old())
+        link.source = None
+        self.assertTrue(old())
 
     def test_a_project_that_is_away(self):
         model = self.preview("Level 2")

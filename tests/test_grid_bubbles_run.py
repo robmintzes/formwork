@@ -495,6 +495,24 @@ class WindowTests(ToolCase):
         self.doc.IsValidObject = False
         self.window.project_changed(None, types.SimpleNamespace(GetDocument=refuse))        # another project changed after this one was closed
 
+    def test_what_a_run_would_do_has_a_number(self):
+        """The page sees by it that a run would do something else, also in a view that isn't drawn."""
+        level, grids = self.views["Level 2"], self.grids
+
+        def look():
+            self.window.forget()
+            model = self.preview("Level 1", "Level 2", bubbles={"top": False})
+            return model["work"], dict(model, work=0, revision=0)
+        for grid in ("1", "3"):
+            grids[grid]._set(level, bubbles=(False, grid == "3"))
+        first, shown = look()
+        self.assertEqual(look(), (first, shown))
+        for grid in ("1", "3"):
+            grids[grid]._set(level, bubbles=(False, grid == "1"))
+        after, now = look()
+        self.assertEqual(now, shown, "one bubble goes off for the other, which only the number tells")
+        self.assertGreater(after, first)
+
     def test_a_project_that_is_away(self):
         model = self.preview(bubbles={"top": False})
         for change, back, words in ((dict(IsReadOnly=True), dict(IsReadOnly=False), "busy with this project"), (dict(IsModifiable=True), dict(IsModifiable=False), "busy with this project"),

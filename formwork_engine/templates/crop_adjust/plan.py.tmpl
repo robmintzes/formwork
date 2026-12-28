@@ -5,17 +5,23 @@
 and a view's scale makes it one in the model: 1/2" at 1/8" = 1'-0" is 4 feet. Revit keeps a crop in the model, and the
 offsets of its annotation crop on the sheet.
 
+A viewport can be turned by a quarter on its sheet. Then everything here is as it is on the sheet: the frame, and so the box and
+the outline, and the order of the offsets. Only the reader and the writer know how Revit has it.
+
 What is known about a view, from reader.py:
 
-    {"view": its id, "name", "kind", "sheet": number or "", "scale",
+    {"view": what the page calls it, "unique": its unique id, "name", "kind", "scale",
+     "sheet": number or "", "on": the unique ids of its sheet and its viewport, or None, and "turned": "clockwise",
+              "counterclockwise" or "",
      "why_not": why its crop can't change at all, in a sentence, or "",
      "frame": [origin, right, up] of the crop in the project, each [x, y, z],
      "box": [left, bottom, right, top] in that frame, and "depth": how far it goes back and forth,
      "shaped": whether the crop is something else than a rectangle, "corners": [[x, y, z]] as Revit gives them then, and
                "outline": [[x, y]] in that frame, or None when Revit doesn't say where it is,
-     "scope_box": name or "", and "fixed": whether Revit keeps the view on it,
+     "scope_box": name or "", "scope_id": its unique id or "", and "fixed": whether Revit keeps the view on it,
      "offsets": [top, bottom, left, right] of the annotation crop, on the sheet, or None, and "why_no_offsets",
-     "primary": name or "", "dependents": how many, "looks_down": whether grids belong behind the crop, or levels}
+     "primary": name or "", "dependents": how many, "looks_down": whether grids belong behind the crop, or levels,
+     "plan": whether it is a plan of any kind, for which Revit gives a depth that means nothing}
 """
 from __future__ import absolute_import, division, print_function
 import math
@@ -30,7 +36,7 @@ MODES = "expand", "shrink", "size"
 MEASURED = "sheet", "model"
 
 NOTHING = 1e-9
-SAME_PLACE = 0.001              # feet
+SAME_PLACE = 1e-6               # feet: how exactly a crop has to read back, so a smaller change could not be told from none
 SMALLEST = 0.01                 # feet: a crop that small is a mistake
 LEAST_OFFSET = 1.0 / 96         # feet on the sheet: Revit keeps an annotation crop 1/8" away
 FARTHEST = 100000.0             # feet: Revit has no room for more
@@ -47,11 +53,19 @@ except NameError:
 
 # -- words -------------------------------------------------------------------------------------
 
+def _fine(value):
+    """A number that would be rounded to zero, with the first two digits that aren't."""
+    return ("%.*f" % (1 - int(math.floor(math.log10(value))), value)).rstrip("0")
+
+
 def sheet_length(feet, metric):
     """A printed distance: 1 1/2" or 12.5 mm. Revit would round it like a distance in the model."""
     if metric:
-        return "{:g} mm".format(round(feet * 304.8, 1))
+        size = round(feet * 304.8, 1)
+        return "{:g} mm".format(size) if size or feet <= NOTHING else _fine(feet * 304.8) + " mm"
     parts = int(round(feet * 12 * 64))
+    if not parts and feet > NOTHING:
+        return _fine(feet * 12) + "\""
     whole, over = divmod(parts, 64)
     size = 64
     while over and over % 2 == 0:
@@ -99,6 +113,25 @@ def in_project(point, frame):
     return [origin[axis] + point[0] * right[axis] + point[1] * up[axis] for axis in (0, 1, 2)]
 
 
+def turned_point(point, turned):
+    """[x, y] in a crop's own directions, in those of the sheet. Clockwise, the top of the view is at the right."""
+    x, y = point
+    return [y, -x] if turned == "clockwise" else [-y, x] if turned else [x, y]
+
+
+def turned_frame(frame, turned):
+    origin, right, up = frame
+    if not turned:
+        return frame
+    return [origin, up, [-way for way in right]] if turned == "clockwise" else [origin, [-way for way in up], right]
+
+
+def turned_offsets(offsets, turned):
+    """[top, bottom, left, right] of a view, by the sides they have on the sheet."""
+    top, bottom, left, right = offsets
+    return [left, right, bottom, top] if turned == "clockwise" else [right, left, top, bottom] if turned else [top, bottom, left, right]
+
+
 def same_way(one, other):
     """Whether two frames look the same way. Where their origins are, and how deep, doesn't matter."""
     return all(abs(a - b) <= 1e-6 for this, that in zip(one[1:3], other[1:3]) for a, b in zip(this, that))
@@ -113,9 +146,9 @@ def _bends(points):
     """A loop without the points that lie on a straight side."""
     found = []
     for a, b, c in zip(points[-1:] + points[:-1], points, points[1:] + points[:1]):
-        one, two = [y - x for x, y in zip(a, b)], [y - x for x, y in zip(b, c)]
-        along, long, wide = sum(x * y for x, y in zip(one, two)), sum(x * x for x in one), sum(x * x for x in two)
-        if along <= 0 or long * wide - along * along > 1e-9 * long * wide:
+        one, two, whole = [[y - x for x, y in zip(*ends)] for ends in ((a, b), (b, c), (a, c))]
+        aside = sum((one[i] * two[j] - one[j] * two[i]) ** 2 for i in range(len(one)) for j in range(i))
+        if _dot(one, two) <= 0 or aside > SAME_PLACE ** 2 * _dot(whole, whole):        # how far b is from the line from a to c
             found.append(b)
     return found
 
@@ -265,6 +298,9 @@ class Locked(Stays):
     """The crop belongs to a scope box."""
 
 
+TOO_LITTLE = "That is too small to change its crop."
+
+
 def _crop_after(facts, request, reshape):
     """{"box", "by", "outline"} of the crop after the change, or None when nothing is asked of it. Raises Stays."""
     given, mode = request["crop"], request["mode"]
@@ -276,6 +312,8 @@ def _crop_after(facts, request, reshape):
         raise Stays(u"Scope box {} sets its crop, and Revit doesn't let it come off.".format(facts["scope_box"]))
     factor = facts["scale"] if request["measured"] == "sheet" else 1.0
     left, bottom, right, top = facts["box"]
+    if facts["shaped"] and not facts["outline"]:
+        raise Stays("Revit doesn't say where the outline of its crop is.")
     if mode == "size":
         if facts["shaped"]:
             raise Stays("Its crop isn't a rectangle and can't be set to a size. Use Expand or Shrink, with the same distance on every side.")
@@ -290,17 +328,18 @@ def _crop_after(facts, request, reshape):
         if facts["shaped"]:
             if max(out.values()) - min(out.values()) > NOTHING:
                 raise Stays("Its crop isn't a rectangle, so it needs the same distance on every side.")
+            if abs(out["top"]) <= SAME_PLACE:
+                raise Stays(TOO_LITTLE)
             outline, reason = reshape(facts, out["top"])
             if reason:
                 raise Stays(reason)
-            return {"by": out["top"], "outline": outline,
-                    "box": extents(outline) if outline else [left - out["top"], bottom - out["top"], right + out["top"], top + out["top"]]}
+            return {"by": out["top"], "outline": outline, "box": extents(outline)}
         left, bottom, right, top = left - out["left"], bottom - out["bottom"], right + out["right"], top + out["top"]
     if right - left < SMALLEST or top - bottom < SMALLEST:
         raise Stays("That is too small for a crop." if mode == "size" else "Nothing would be left of its crop.")
     box = [left, bottom, right, top]
-    if max(abs(a - b) for a, b in zip(box, facts["box"])) <= NOTHING:
-        raise Stays("Its crop has that size already.")
+    if max(abs(a - b) for a, b in zip(box, facts["box"])) <= SAME_PLACE:
+        raise Stays("Its crop has that size already." if mode == "size" else TOO_LITTLE)
     return {"by": None, "outline": None, "box": box}
 
 
@@ -322,7 +361,7 @@ def _offsets_after(facts, request, notes, metric):
                 value = LEAST_OFFSET
         after.append(value)
     least = sheet_length(LEAST_OFFSET, metric)
-    if max(abs(a - b) for a, b in zip(after, facts["offsets"])) <= NOTHING:
+    if max(abs(a - b) for a, b in zip(after, facts["offsets"])) <= SAME_PLACE:
         raise Stays("Its annotation crop is as close as Revit allows, {} on the sheet.".format(least) if raised else
                     "Its annotation crop is like that already.")
     if raised:
@@ -341,8 +380,10 @@ def decide(facts, request, reshape, metric=False):
     detach      whether it comes off its scope box
     notes       [sentence]
 
-    ``reshape(facts, by)`` is (the outline that Revit makes, or None when it can't be drawn, why it can't be made or None)."""
+    ``reshape(facts, by)`` is (the outline that Revit makes, None), or (None, why it can't be made)."""
     found = {"state": "stays", "why": facts["why_not"], "box": None, "by": None, "outline": None, "offsets": None, "detach": False, "notes": []}
+    if facts["turned"]:
+        found["notes"].append("It is turned {} on its sheet. Its sides, its width and its height are those on the sheet.".format(facts["turned"]))
     if facts["primary"]:
         found["notes"].append(u"A dependent view of {}.".format(facts["primary"]))
     if facts["dependents"]:
@@ -374,8 +415,8 @@ def decide(facts, request, reshape, metric=False):
 # -- all of them -------------------------------------------------------------------------------
 
 class Plan(object):
-    """``views`` is what is known about each, ``left_out`` the ids of those the user doesn't want changed, and ``words`` puts
-    lengths and scales the project's way."""
+    """``views`` is what is known about each, ``left_out`` those that the user doesn't want changed, as the page calls them, and
+    ``words`` puts lengths and scales the project's way."""
 
     def __init__(self, views, request, left_out, reshape, words):
         self.views, self.request, self.left_out, self.words = views, request, set(left_out), words
@@ -465,10 +506,12 @@ class Plan(object):
                 if lines:
                     found.append({"kind": "grid", "name": grid["name"], "lines": lines})
             return found
+        up = 1 if abs(frame[2][2]) >= abs(frame[1][2]) else 0           # levels are upright in a section that is turned on its sheet
         for level in behind["levels"]:
-            height = in_frame([frame[0][0], frame[0][1], level["height"]], frame)[1]
-            if box[1] <= height <= box[3]:
-                found.append({"kind": "level", "name": level["name"], "lines": [[[box[0], height], [box[2], height]]]})
+            height = in_frame([frame[0][0], frame[0][1], level["height"]], frame)[up]
+            if box[up] <= height <= box[up + 2]:
+                found.append({"kind": "level", "name": level["name"],
+                              "lines": [[[box[0], height], [box[2], height]] if up else [[height, box[1]], [height, box[3]]]]})
         return found
 
     # -- the numbers, in words -----------------------------------------------------------------
@@ -540,26 +583,43 @@ class Plan(object):
 
 # -- a project that has changed ----------------------------------------------------------------
 
-def _comes_out_the_same(shown, now, before, facts):
-    """Whether two plans do the same to a view, of which one knows ``before`` and the other ``facts``."""
-    one, other = shown.decisions[facts["view"]], now.decisions[facts["view"]]
-    offsets, others = one["offsets"] or before["offsets"], other["offsets"] or facts["offsets"]
-    if one["detach"] != other["detach"] or (one["detach"] and before["scope_box"] != facts["scope_box"]) or not same_way(before["frame"], facts["frame"]):
-        return False
-    if (offsets is None) != (others is None) or (offsets is not None and max(abs(a - b) for a, b in zip(offsets, others)) > NOTHING):
-        return False
-    if before["shaped"] != facts["shaped"] or (before["shaped"] and not same_loop(before["corners"], facts["corners"])):
-        return False
-    return same_loop(shown.outline(before), from_frame(now.outline(facts), facts["frame"], before["frame"]))
+def alike(one, other):
+    """Whether two values are the same, numbers as exactly as a crop has to read back."""
+    if isinstance(one, (list, tuple)) and isinstance(other, (list, tuple)):
+        return len(one) == len(other) and all(alike(a, b) for a, b in zip(one, other))
+    if isinstance(one, (int, float)) and isinstance(other, (int, float)):
+        return abs(one - other) <= SAME_PLACE
+    return one == other
+
+
+def _planned_from(facts):
+    """[(its name, value)] of all that a view's change comes from."""
+    return [("Its place on a sheet", [facts["on"], facts["turned"]]), ("Its scope box", facts["scope_id"]), ("Its scale", facts["scale"]),
+            ("Its crop", [facts["frame"], facts["box"], facts["corners"]]), ("Its annotation crop", facts["offsets"]),
+            ("How far it sees", None if facts["plan"] else depth_in_project(facts["frame"], facts["depth"]))]
+
+
+def _difference(shown, now, before, facts):
+    """What is different for a view of which one plan knows ``before`` and the other ``facts``, in a sentence, or None."""
+    for (name, one), (_, other) in zip(_planned_from(before), _planned_from(facts)):
+        if not alike(one, other):
+            return name + " is not what it was."
+    one, other = [[plan.decisions[facts["view"]][name] for name in ("box", "by", "outline", "offsets", "detach")] for plan in (shown, now)]
+    return None if alike(one, other) else "It would come out differently."
 
 
 def surprises(shown, now):
-    """[{"view": name, "what"}]: where a fresh plan for the same views does something else than the one on screen."""
+    """[{"view": name, "what"}]: where a fresh plan for the same views does something else than the one on screen, or does it to
+    something else."""
     found, later = [], dict((facts["view"], facts) for facts in now.changing())
     for facts in shown.changing():
         other = later.get(facts["view"])
-        if other is None:
-            found.append({"view": facts["name"], "what": u"It would no longer change. {}".format(now.decisions[facts["view"]]["why"])})
-        elif not _comes_out_the_same(shown, now, facts, other):
-            found.append({"view": facts["name"], "what": "Its crop is not what it was, so it would come out differently."})
+        what = _difference(shown, now, facts, other) if other else u"It would no longer change. {}".format(now.decisions[facts["view"]]["why"])
+        if what:
+            found.append({"view": facts["name"], "what": what})
     return found
+
+
+def same_run(one, other):
+    """Whether two plans change the same views, in the same way."""
+    return [facts["view"] for facts in one.changing()] == [facts["view"] for facts in other.changing()] and not surprises(one, other)

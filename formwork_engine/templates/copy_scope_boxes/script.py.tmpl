@@ -32,6 +32,8 @@ class CopyScopeBoxesWindow(WebToolWindow):
         self.doc, self.project = doc, None
         self.revision = 0           # which model the page got last
         self.plan = None            # what that model showed
+        self.before, self.number = None, 0      # the plan before, and a number that goes up when the next one would do something else
+        self.listed = None          # what the page has in its lists
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1240, 800
         self.MinWidth, self.MinHeight = 390, 600        # any lower, and the page would open without its button
@@ -64,6 +66,16 @@ class CopyScopeBoxesWindow(WebToolWindow):
     def _plan(self, chosen, prefix, suffix, workset):
         return plans.Plan(self._project(), chosen, prefix, suffix, workset, reader.is_valid_name, lambda name: reader.is_free_workset(self.doc, name))
 
+    def _listed(self):
+        """What the page shows of the links and the worksets, as ``init_data`` describes it."""
+        project = self._project()
+        taken = set(plans.same_name(name) for name in project["names"])
+        return {"links": [{"id": link["id"], "name": link["name"], "note": link["note"], "boxes": [
+                    {"key": plans.key_of(link, box), "name": box["name"], "workset": box["workset"], "size": box["size"], "here": plans.same_name(box["name"]) in taken}
+                    for box in link["boxes"]]} for link in project["links"]],
+                "unloaded": project["unloaded"], "workshared": project["workshared"],
+                "worksets": [dict((name, workset[name]) for name in ("id", "name", "open", "owner")) for workset in project["worksets"]]}
+
     @expose
     def init_data(self):
         """The project and its links. The page asks again when the user wants to see them as they are now:
@@ -78,15 +90,10 @@ class CopyScopeBoxesWindow(WebToolWindow):
         last        the name of the workset that was used last, when this project doesn't have it, or "": a first idea for a new one"""
         self._at_home()
         self.project, self.plan = None, None
-        project = self._project()
-        taken = set(plans.same_name(name) for name in project["names"])
+        project, self.listed = self._project(), self._listed()
         last = plans.text_of(remembered.read(STORE).get("workset"))
-        return {"links": [{"id": link["id"], "name": link["name"], "note": link["note"], "boxes": [
-                    {"key": plans.key_of(link, box), "name": box["name"], "workset": box["workset"], "size": box["size"], "here": plans.same_name(box["name"]) in taken}
-                    for box in link["boxes"]]} for link in project["links"]],
-                "unloaded": project["unloaded"], "own": len(project["names"]), "workshared": project["workshared"], "worksets": project["worksets"],
-                "workset": plans.first_workset(project, last),
-                "last": last if project["workshared"] and plans.same_name(last) not in [plans.same_name(workset["name"]) for workset in project["worksets"]] else ""}
+        return dict(self.listed, own=len(project["names"]), workset=plans.first_workset(project, last),
+                    last=last if project["workshared"] and plans.same_name(last) not in [plans.same_name(workset["name"]) for workset in project["worksets"]] else "")
 
     @expose
     def client_error(self, message="", stack=""):
@@ -101,6 +108,9 @@ class CopyScopeBoxesWindow(WebToolWindow):
         prefix and the suffix}], in the order of the table, and ``workset`` {"id"} or {"new": name}. The model:
 
         revision    the number to send to ``apply``
+        number      goes up when copying would do something else than the model before said, also where the page doesn't show it:
+                    a link that has moved, another file in its place
+        old         whether what ``init_data`` said of the links and the worksets is no longer so. Ask for it again
         can_run     whether all of them can be copied
         rows        [{"key", "link", "from": its name there, "name": of the copy, "own": whether that was typed, "problem": why it
                     can't have this name, in a sentence, or ""}]
@@ -111,7 +121,10 @@ class CopyScopeBoxesWindow(WebToolWindow):
         self._at_home()
         self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
         self.plan = self._plan(chosen, prefix, suffix, workset)
-        return dict(self.plan.for_page(), revision=self.revision)
+        if self.before is None or not plans.same(self.before, self.plan):
+            self.number += 1
+        self.before = self.plan
+        return dict(self.plan.for_page(), revision=self.revision, number=self.number, old=self._listed() != self.listed)
 
     @expose
     def apply(self, revision=None):

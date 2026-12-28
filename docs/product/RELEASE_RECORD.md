@@ -704,17 +704,25 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   stays, grids and levels behind the crop, the numbers in words, reading back what was written, the last settings, and the
   window staying open.
 - **Changed, because it could do something else than it showed:**
-  - Only the preview that is on screen can run, and nothing is written when a crop has changed since. The source planned
-    again when the button was pressed, and wrote whatever came out.
-  - Every crop is read back after Revit has regenerated, and compared as a whole: its corners, the way the view looks, and how
-    far a section sees. The source looked at the size of a rectangle alone, and at nothing after moving another outline.
+  - Only the preview that is on screen can run, and nothing is written when a view's crop, annotation crop, scale, scope box, depth
+    or place on a sheet has changed since, or when the sheet or a selected viewport shows another view. The source planned again
+    when the button was pressed, and wrote whatever came out.
+  - Every crop is read back after Revit has regenerated, and compared as a whole: its corners, the way the view looks, how far
+    it sees, its scale, its scope box and its annotation crop. At the end of the run all of them are read once more, and one that has
+    changed again takes the whole run back. The source looked at the size of a rectangle and the offsets that it had set, and at
+    nothing after moving another outline.
+  - In a view that is turned on its sheet, the sides, the width and the height are those on the sheet, and it is drawn that way. In
+    the source they are those of the view in its own window, so that Top moves the right edge of a view turned clockwise.
+  - An outline that Revit doesn't place in the frame of its crop stays as it is.
   - A view that would turn when it comes off its scope box stays on it.
   - Whether Revit can move an outline that isn't a rectangle is known before the run. The source found out during it.
   - An outline is only moved when every side of it moves by the distance that was asked for. The source went by its area alone.
   - A view that Revit takes back at commit doesn't take the others along: each has a transaction of its own, in one step to
     undo. The source had one transaction, and didn't look at how it ended.
-  - A view that someone else is editing is left alone, and says so.
-- **Changed, because it was wrong:** a size or an offset that a view has already is no change. The source counted it as one.
+  - A view that someone else is editing, or that is newer in the central model, is left alone, and says so.
+  - Views, sheets, viewports and scope boxes are known by their unique ids while the window is open, because a sync can change the others.
+- **Changed, because it was wrong:** a size or an offset that a view has already is no change. The source counted it as one. A distance
+  that isn't zero is never shown as zero.
 - **Simpler:** the annotation crop's distances are always on the sheet, as Revit keeps them. The source measured them in the model
   when the crop's were.
 - **Different:** views are picked in the window, by name, sheet or selection, where the source picked viewports on the sheet, or
@@ -722,14 +730,16 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Left out:** the example values for opening the page in a browser. The preview server runs the tool's Python.
 - **Shared kit:** `words.py` and `remembered.py` in the web host. Grid Bubbles uses the first, too. `tool-ui.js` keeps a note of the
   browser about sizes, which comes as an error when a small window is maximized, from stopping a tool's page.
-- **Also in Grid Bubbles:** a press right after coming back from Revit counts when nothing has changed there; a page that breaks
-  during a run says to look at the project; the report of the last run goes when the next one starts.
+- **Also in Grid Bubbles:** a press right after coming back from Revit counts when a run would still do the same in every view;
+  a page that breaks during a run says to look at the project; the report of the last run goes when the next one starts.
 - **Verification:** the decisions side by side with the source's on 60,000 cases; `tests/test_crop_adjust_run.py` on a stand-in for
   Revit; `tests/test_crop_adjust_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes.
   The source was used in Revit on elevations on a sheet; its own list of checks has no recorded results. **The port has not
   been run in Revit.**
 - **Code review:** round one by Gemini 4 Neon and Claude Fable 5.2, separately (12 findings, nine different ones; eight accepted,
-  one in part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit.
+  one in part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit then, and reviewed the tool late,
+  once that was back: 11 findings, nine accepted, one in part, and one that a later branch fixes in the kit. The fixes from that review have
+  tests but no further review.
 - **Interface review:** both rounds by Claude Fable 5.2 (12 findings, all accepted, then six and two suggestions, all accepted). The
   fixes from the second round have tests but no third review.
 
@@ -750,15 +760,23 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   when it was missing.
 - **Changed, because it could do something else than it showed:**
   - Only the table that is on screen can run, and nothing is copied when the project or a link has changed since: a box that has
-    moved or has another name, a link that has moved or turned, a name that is taken meanwhile.
-  - Each copy is checked for its name, its workset, its place and its size, and taken back when one is wrong. The source reported a
+    moved, turned or has another name, a link that has moved or turned, another file, link, box or workset in the place of the one
+    that was shown, a name that is taken meanwhile. The window reads its list again when it is old, and asks for another press.
+  - Each copy is checked for its name, its workset and its corners, and taken back when one is wrong. The source reported a
     workset that it couldn't set as a note, and didn't look at the place.
+  - All copies and the workset are looked at once more before the run is finished. When something else in Revit has changed one, the
+    whole run is taken back, and the report names it. The source didn't look again.
+  - No two links have the same name in the list.
 - **Changed, because one could cost all:** each copy has a transaction of its own, in one step to undo. In the source, one scope
   box that Revit refused undid the others.
 - **Verification:** `tests/test_copy_scope_boxes_run.py` on a stand-in for Revit; `tests/test_copy_scope_boxes_page.py`; the whole of
   its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 - **Code review:** round one by Claude Fable 5.2 and Gemini 4 Neon, separately (13 findings, 11 different ones; nine accepted, two in
-  part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit.
+  part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit then, and reviewed it late, once
+  its limit was back (seven findings; six accepted, and the seventh is fixed in the web kit on a later branch). The fixes for those
+  have tests but no further review.
+- **Shared kit:** the bridge no longer takes a name such as "Tower 90Â°" for encoded text, in every web tool; `one_by_one` in
+  `changes.py` can look at the whole before it is finished.
 - **Interface review:** both rounds by Claude Fable 5.2 (12 findings, then nine, all accepted). The fixes from the second round have
   tests but no third review.
 

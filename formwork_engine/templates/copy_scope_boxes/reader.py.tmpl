@@ -16,17 +16,27 @@ def boxes_of(doc):
     return list(DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_VolumeOfInterest).WhereElementIsNotElementType())
 
 
-def middle_of(box, transform=None):
-    """The middle of a scope box as [x, y, z], and how far it reaches as [x, y, z], or (None, None) when Revit doesn't say. The
-    middle is right however the box is turned. What it reaches is overall, along the axes of its model."""
+def place_of(box, transform=None):
+    """Where a scope box is, brought into the project with the transform of its link, or None when Revit doesn't say:
+
+        middle   [x, y, z], right however the box is turned
+        reach    [x, y, z] of its size overall, along the axes of its own model
+        corners  [[x, y, z]] of its edges, or [] when Revit gives none. Only they tell which way it is turned."""
     around = box.get_BoundingBox(None)
     if around is None:
-        return None, None
-    middle = (around.Min + around.Max) * 0.5
-    if transform is not None:
-        middle = transform.OfPoint(middle)
-    size = around.Max - around.Min
-    return [middle.X, middle.Y, middle.Z], [size.X, size.Y, size.Z]
+        return None
+
+    def there(point):
+        point = point if transform is None else transform.OfPoint(point)
+        return [point.X, point.Y, point.Z]
+    size, edges, corners = around.Max - around.Min, box.get_Geometry(DB.Options()), []
+    for edge in [] if edges is None else edges:
+        if not isinstance(edge, DB.Line):
+            continue
+        for corner in [there(edge.GetEndPoint(end)) for end in (0, 1)]:
+            if all(plans.far(corner, other) > plans.SAME_PLACE for other in corners):
+                corners.append(corner)
+    return {"middle": there((around.Min + around.Max) * 0.5), "reach": [size.X, size.Y, size.Z], "corners": corners}
 
 
 def is_valid_name(name):
@@ -59,10 +69,10 @@ def turned(transform):
 def _boxes_in(doc, link, source):
     transform, found = link.GetTotalTransform(), []
     for box in boxes_of(source):
-        middle, size = middle_of(box, transform)
-        if middle is not None:
-            found.append({"id": eid_int(box.Id), "name": box.Name, "workset": _workset_of(source, box), "middle": middle, "reach": size,
-                          "size": " x ".join(_length(doc, side) for side in size) + " overall"})
+        place = place_of(box, transform)
+        if place is not None:
+            found.append(dict(place, id=eid_int(box.Id), unique=box.UniqueId, name=box.Name, workset=_workset_of(source, box),
+                              size=" x ".join(_length(doc, side) for side in place["reach"]) + " overall"))
     return plans.in_order(found)
 
 
@@ -88,10 +98,12 @@ def read(doc):
         except Exception as error:          # one link that breaks costs the others nothing
             log(u"Copy Scope Boxes: {} can't be read: {}", name, error)
             boxes, reason = None, "it stopped with an error"
-        found.append({"id": eid_int(link.Id), "name": name, "turned": way, "boxes": boxes or [], "note": u"" if reason is None else u"Revit could not read it ({}).".format(reason.rstrip("."))})
+        # A file that is reloaded has its path still, while another one can have the same ids in it.
+        found.append({"id": eid_int(link.Id), "unique": link.UniqueId, "file": (source.PathName or source.Title).lower(), "name": name, "turned": way,
+                      "boxes": boxes or [], "note": u"" if reason is None else u"Revit could not read it ({}).".format(reason.rstrip("."))})
     worksets = [] if not doc.IsWorkshared else sorted(
-        ({"id": workset.Id.IntegerValue, "name": workset.Name, "open": bool(workset.IsOpen), "owner": "" if workset.IsEditable else workset.Owner or ""} for workset in
-         user_worksets(doc)), key=lambda workset: workset["name"].lower())
+        ({"id": workset.Id.IntegerValue, "unique": u"{}".format(workset.UniqueId), "name": workset.Name, "open": bool(workset.IsOpen),
+          "owner": "" if workset.IsEditable else workset.Owner or ""} for workset in user_worksets(doc)), key=lambda workset: workset["name"].lower())
     return {"names": [box.Name for box in own_boxes], "workshared": bool(doc.IsWorkshared), "worksets": worksets,
             "active": doc.GetWorksetTable().GetActiveWorksetId().IntegerValue if doc.IsWorkshared else None,
             "used": [box.WorksetId.IntegerValue for box in own_boxes] if doc.IsWorkshared else [], "links": found, "unloaded": sorted(set(unloaded))}
