@@ -197,13 +197,11 @@ def offset_loop(view, by):
     CurveLoop. Raises Refused."""
     manager = view.GetCropRegionShapeManager()
     before = list(manager.GetCropShape())[0]
-    normal, area = plans.around(corners_of(before))
+    normal = plans.normal_of(corners_of(before))
     if normal is not None:
-        for way in (by, -by):       # Autodesk says that the first one goes out, and the area shows whether it did
+        for way in (by, -by):       # Autodesk says that the first one goes out, and the sides show whether it did
             loop, _ = refused(lambda: DB.CurveLoop.CreateViaOffset(before, way, DB.XYZ(*normal)))
-            if loop is None or (plans.around(corners_of(loop))[1] > area) != (by > 0):
-                continue
-            if plans.same_sides(corners_of(before), corners_of(loop)) and manager.IsCropRegionShapeValid(loop):
+            if loop is not None and plans.moved_out(corners_of(before), corners_of(loop), normal, by) and manager.IsCropRegionShapeValid(loop):
                 return loop
     raise Refused("Revit can't move the outline of its crop that far.")
 

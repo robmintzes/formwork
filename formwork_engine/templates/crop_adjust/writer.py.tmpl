@@ -71,11 +71,12 @@ class ViewChange(object):
         elif self.facts["shaped"]:
             same = now["shaped"] and plans.same_loop(self.facts["corners"], now["corners"])
         else:
-            same = not now["shaped"] and plans.same_way(now["frame"], self.facts["frame"]) and plans.same_loop(
+            same = not now["shaped"] and plans.same_loop(
                 plans.corners(self.decision["box"] or self.facts["box"]), plans.from_frame(plans.corners(now["box"]), now["frame"], self.facts["frame"]))
-        if not same:
+        if not same or not plans.same_way(now["frame"], self.facts["frame"]):
             raise Refused("Its crop did not come out as it was drawn.")
-        if not now["looks_down"] and max(abs(a - b) for a, b in zip(self.facts["depth"], now["depth"])) > plans.SAME_PLACE:
+        before, after = [plans.depth_in_project(facts["frame"], facts["depth"]) for facts in (self.facts, now)]
+        if not now["looks_down"] and max(abs(a - b) for a, b in zip(before, after)) > plans.SAME_PLACE:
             raise Refused("How far the view sees would have changed.")
         self.box = now["box"]
         if wanted and (now["offsets"] is None or max(abs(a - b) for a, b in zip(wanted, now["offsets"])) > 1e-6):

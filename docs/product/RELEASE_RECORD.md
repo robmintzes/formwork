@@ -698,7 +698,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
     far a section sees. The source looked at the size of a rectangle alone, and at nothing after moving another outline.
   - A view that would turn when it comes off its scope box stays on it.
   - Whether Revit can move an outline that isn't a rectangle is known before the run. The source found out during it.
-  - An outline that would lose or turn a side is refused. The source went by its area alone.
+  - An outline is only moved when every side of it moves by the distance that was asked for. The source went by its area alone.
   - A view that Revit takes back at commit doesn't take the others along: each has a transaction of its own, in one step to
     undo. The source had one transaction, and didn't look at how it ended.
   - A view that someone else is editing is left alone, and says so.
@@ -711,6 +711,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   Revit; `tests/test_crop_adjust_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes.
   The source was used in Revit on elevations on a sheet; its own list of checks has no recorded results. **The port has not
   been run in Revit.**
+- **Code review:** round one by Gemini 4 Neon and Claude Fable 5.2, separately (12 findings, nine different ones; eight accepted,
+  one in part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit.
 
 ## Not imported (remaining material)
 

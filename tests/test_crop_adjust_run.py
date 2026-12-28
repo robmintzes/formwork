@@ -199,11 +199,15 @@ class ViewTests(ToolCase):
                              ([box[0], box[2], box[1], box[3]], False), (box[:3], False), (box[:3] + [[9, 9], [0, 2]], False)):
             self.assertIs(same(box, other), found, other)
 
-    def test_sides_that_are_gone_or_turned(self):
-        same, box = self.script.plans.same_sides, [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]]
-        inside_out = [[3, 1, 0], [1, 1, 0], [1, 1.5, 0], [3, 1.5, 0]]
-        for after, found in ((box[1:] + box[:1], True), ([[-1, -1, 0], [5, -1, 0], [5, 3, 0], [-1, 3, 0]], True), (inside_out, False), (box[:3], False)):
-            self.assertIs(same(box, after), found, after)
+    def test_every_side_has_to_move_out_or_in(self):
+        out, box, up = self.script.plans.moved_out, [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]], [0, 0, 1]
+        larger, smaller = [[-1, -1, 0], [5, -1, 0], [5, 3, 0], [-1, 3, 0]], [[0.5, 0.5, 0], [3.5, 0.5, 0], [3.5, 1.5, 0], [0.5, 1.5, 0]]
+        past = [[2.5, 2.5, 0], [1.5, 2.5, 0], [1.5, -0.5, 0], [2.5, -0.5, 0]]           # in by 2.5, and out again on the other side
+        for after, by, found in ((larger, 1, True), (larger[2:] + larger[:2], 1, True), (larger, -1, False), (smaller, -0.5, True), (smaller, -1, False), (past, -2.5, False),
+                                 (larger[:3], 1, False), (larger[:1] + [[2, -1, 0]] + larger[1:], 1, True), ([[-1, -1, 0], [5, -1, 0], [5, 4, 0], [-1, 4, 0]], 1, False)):
+            self.assertIs(out(box, after, up, by), found, (after, by))
+        self.assertTrue(out([[0, 0, 0], [0, 2, 0], [4, 2, 0], [4, 0, 0]], larger[::-1], [0, 0, -1], 1), "drawn the other way around")
+        self.assertIsNone(self.script.plans.normal_of(box[:2]))
 
     def test_a_scope_box_locks_its_views(self):
         model = self.preview("Level 1", "Level 2", sides='1/2"')
@@ -368,6 +372,15 @@ class RunTests(ToolCase):
                 self.assertEqual((done["status"], view.box), ("success", (-17, -19, 67, 65)))
             else:
                 self.assertEqual((done["views"][0]["reason"], view.scope_box), ("The view would turn when it comes off scope box Core.", scope))
+
+    def test_how_far_a_section_sees_when_its_origin_moves(self):
+        for depth, status in (((-5.0, 5.0), "success"), ((-10.0, 0.0), "failed")):         # the same planes from another origin, or others
+            self.setUp()
+            view = self.views["Section 1"]
+            view.scope_box, view.box = self.views["Level 2"].scope_box, (-6, -4, 88, 46)
+            view.without_box, view.leaves_depth = (revit.revit_curves.revit_families.Transform(revit.XYZ(0, 35, 0), revit.XYZ(1), revit.XYZ(0, 0, 1), revit.XYZ(0, -1)), view.box), depth
+            done = self.apply("Section 1", sides="1'", detach=True)["done"]
+            self.assertEqual((done["status"], done["views"][0]["reason"]), (status, "" if status == "success" else "How far the view sees would have changed."))
 
     def test_how_far_a_section_sees_stays(self):
         for name, status in (("Section 1", "failed"), ("Level 1", "success")):
