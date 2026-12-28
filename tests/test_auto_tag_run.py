@@ -899,7 +899,6 @@ class RunTests(ToolCase):
     def test_a_design_option_that_is_being_edited(self):
         doc = support.project()
         option = rt.Element(doc, "Option 2")
-        option.Name = "Option 2"
         self.start(doc, find=False)
         self.call("set_scope", "on_sheets")
         self.go("find")

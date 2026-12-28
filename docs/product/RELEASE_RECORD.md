@@ -989,7 +989,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
     and from Revit's box. When either can't be told, the tag goes further away, and the report says so.
   - An element that the crop cuts off. Its tag goes beside what is left of it, where the source took the middle or the side of all of it, which can be
     far outside of the view.
-  - What only shows as the underlay of a view. It gets no tag, and is counted.
+  - What only shows as the underlay of a view. It gets no tag, and is counted. Rooms that aren't enclosed get none, either.
 - **Changed, because it left things behind:** a tag that can't be put in its place is deleted again and counted, where the source left it on its element.
   No tags are made in views that don't show them, or where the annotation crop would hide them. A tag of a room, space or area that goes outside of it always gets a leader: without one,
   each is a warning in the project that stays.

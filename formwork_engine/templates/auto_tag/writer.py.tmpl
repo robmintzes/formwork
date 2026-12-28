@@ -145,7 +145,8 @@ def _notes(tags, view, hosts, loose, crop_is_known, unseen, others_are_known):
 
 def tag_view(doc, view, record, chosen, types, tags, shapes):
     """Tag what ``record`` has of a view, which was made right before with the same ``tags``. ``chosen`` is {host: rule}, ``types`` {host: the id of its tag
-    type}, ``tags`` a tally.Tagged, which gets the new ones, and ``shapes`` {host: what its tag type draws}, for a view that is turned. Returns a result as tally.py has it. Raises Unsure when Revit didn't confirm that a view is as it was."""
+    type}, ``tags`` a tally.Tagged, which gets the new ones, and ``shapes`` {host: what its tag type draws}, for a view that is turned. Returns a result as
+    tally.py has it. Raises Unsure when Revit didn't confirm that a view is as it was."""
     result = tally.result_of(record)
     owner = reader.held(doc, view)
     if owner:
@@ -153,11 +154,9 @@ def tag_view(doc, view, record, chosen, types, tags, shapes):
         return result
     work = [item for item in record["items"] if item["host"] in chosen]
     kinds = dict([(host, doc.GetElement(eid(types[host]))) for host in set([item["host"] for item in work])])
-    frame, scale, kept = reader.frame_of(view), view.Scale, []
-    (crop, crop_is_known), loose = reader.annotation_crop_of(view, frame), set()
+    frame, scale, (crop, crop_is_known) = reader.frame_of(view), view.Scale, reader.annotation_crop_of(view, reader.frame_of(view))
     drawn = dict([(host, drawings.Turned(shape, frame)) for host, shape in shapes.items()])
-
-    unseen, others = [], []
+    kept, unseen, others, loose = [], [], [], set()
 
     def drop(tag, item, reason):
         """It would lie on its element, or nobody would see it."""

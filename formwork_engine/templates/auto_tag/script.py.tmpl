@@ -50,7 +50,7 @@ class Outside(object):
         self.check()
         option = self.doc.GetElement(DB.DesignOption.GetActiveDesignOptionId(self.doc))
         if option is not None:
-            raise control.Stop(u"You are editing the design option {}, and new tags would be a part of it. Choose Main Model in Revit, then try again.".format(option.Name))
+            raise control.Stop(u"You are editing the design option {}, and new tags would be a part of it. Choose Main Model in Revit, then try again.".format(reader.name_of(option)))
 
     def _active(self):
         """The active view: the drawing, also when the project browser was clicked last."""
