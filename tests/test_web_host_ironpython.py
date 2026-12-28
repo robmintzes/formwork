@@ -979,7 +979,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual(found["names"], ["1", "2", "3", "10", "A", "B", "R", "W1", "W2", "W3", "Ä"], details)
         self.assertEqual((found["counts"]["bubbles_hidden"], found["counts"]["alignments"], found["page"]), (14, 9, True), details)
         self.assertEqual(found["summary"], "14 bubbles off, 8 heads moved (7 to 2D), in 2 views", details)
-        self.assertEqual(found["problems"], [{"grid": "Ä", "reason": "Revit does not take the new line."}], details)
+        self.assertEqual(found["problems"], [{"grid": "Ä", "reason": "Revit would not move this head."}], details)
         self.assertEqual((found["surprises"], found["events"]), (1, "one step: Grid Bubbles"), details)
 
     def test_grid_bubbles_on_netfx(self) -> None:

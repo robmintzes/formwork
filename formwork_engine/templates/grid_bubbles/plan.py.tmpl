@@ -251,12 +251,21 @@ class Plan(object):
         order = [row["grid_id"] for scan in self.scans for row in scan["grids"]]
         return sorted(found.values(), key=lambda grid: order.index(grid["id"]))
 
+    def _wing_for_page(self, wing):
+        names, curved = [], True
+        for scan in self.scans:
+            for row in scan["grids"]:
+                if row.get("wing") is not None and row["wing"] == wing["views"].get(scan["view"]):
+                    names += [] if row["name"] in names else [row["name"]]
+                    curved = curved and not row["linear"]
+        return {"angle": wing["angle"], "upper": wing["upper"], "lower": wing["lower"], "grids": wing["grids"], "names": names, "curved": curved}
+
     def for_page(self, view):
         """The model that ``preview`` describes, but for its revision. ``view`` is the one to draw."""
         counts = self.counts()
         return {
             "can_run": counts.get("changes", 0) > 0, "settings": self.settings,
-            "wings": [dict((name, wing[name]) for name in ("angle", "upper", "lower", "grids")) for wing in self.wings],
+            "wings": [self._wing_for_page(wing) for wing in self.wings],
             "views": [{"id": scan["view"], "name": scan["name"], "scale": scan["scale"],
                        "counts": rules.summarize_ops(self.views[scan["view"]]["ops"], self.views[scan["view"]]["skipped"]),
                        "bands": dict((band, self._band_for_page(scan, band)) for band in self.bands() if self.heads(scan, band)),
