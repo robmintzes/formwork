@@ -159,18 +159,20 @@ def folder_problem(folder, name=""):
         return "Type the whole path, starting with a drive or a server."
     if any(char in "*?\"<>|:" or ord(char) < 32 for char in parts.group("rest")):
         return "A folder can't have * ? \" < > | or : in it."
-    if os.path.isfile(folder):
-        return "This is a file. Choose the folder it is in."
     if nearest_folder(folder) is None:
-        return "{} can't be reached.".format(parts.group("drive"))
+        if nearest_folder(parts.group("drive") + "\\") is None:
+            return "{} can't be reached.".format(parts.group("drive"))
+        return "Part of this path is a file. Choose a folder."
     if len(file_path(folder, name)) > LONGEST_PATH:
         return "The path is too long for Windows. Choose a shorter folder or name."
     return None
 
 
 def nearest_folder(folder):
-    """The folder, or the closest one above it that exists, or None."""
+    """The folder, or the closest one above it that exists. None when there is none, or a file is in the way."""
     while folder and not os.path.isdir(folder):
+        if os.path.exists(folder):
+            return None
         above = os.path.dirname(folder.rstrip("\\/"))
         folder = above if above.rstrip("\\/") != folder.rstrip("\\/") else None
     return folder or None

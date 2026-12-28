@@ -65,11 +65,11 @@ def in_transaction(doc, name, work):
     try:
         if transaction.Start() != DB.TransactionStatus.Started:
             raise Refused("Revit could not start the change.")
-        result = work()
         options = transaction.GetFailureHandlingOptions()
         options.SetForcedModalHandling(True)    # Commit then answers for good, and never "pending"
-        options.SetClearAfterRollback(True)
+        options.SetClearAfterRollback(True)     # and a run taken back leaves no message box behind
         transaction.SetFailureHandlingOptions(options)
+        result = work()
         status = transaction.Commit()
         if status != DB.TransactionStatus.Committed:
             raise Refused("Revit did not keep the change.")
@@ -138,14 +138,19 @@ def copy_geometry(family_doc, geometry):
                 loose += 1
             copied.solids.append((solid, subcategory))
     for curve in geometry.curves:
+        step = DB.SubTransaction(family_doc)        # so a line Revit refuses doesn't leave its sketch plane
+        step.Start()
         try:
             moved = curve.CreateTransformed(to_origin)
             if family_doc.FamilyCreate.NewModelCurve(moved, DB.SketchPlane.Create(family_doc, plane_of(moved))) is None:
                 raise ValueError("Revit made no line")
+            step.Commit()
+            copied.curves.append(curve)
         except Exception as error:
             log("InPlace to Loadable: a line was left out: {}", error)
-        else:
-            copied.curves.append(curve)
+            step.RollBack()
+        finally:
+            step.Dispose()
     if not copied.solids and not copied.curves:
         raise Refused("Revit could not copy any of the lines. " + LINES)
     family_doc.Regenerate()
@@ -179,16 +184,16 @@ def link_material(family_doc, form, parameter):
 
 
 def plane_of(curve):
-    """A plane the curve lies in, if it lies in one: across its bend, or any plane along a straight line."""
-    bound = curve.IsBound
-    frames = [curve.ComputeDerivatives(at, bound) for at in ((0.0, 0.5, 1.0) if bound else (0.0,))]
-    bends = [frame.BasisZ for frame in frames if not frame.BasisZ.IsZeroLength()]
-    if bends and not isinstance(curve, DB.Line):
-        normal = bends[0]
-    else:
-        along = frames[0].BasisX.Normalize()
-        normal = along.CrossProduct(DB.XYZ.BasisZ if abs(along.Z) < 0.99 else DB.XYZ.BasisX)
-    return DB.Plane.CreateByNormalAndOrigin(normal.Normalize(), frames[0].Origin)
+    """A plane the curve lies in, if it lies in one: its own, the one through its points, or any along a straight line."""
+    if isinstance(curve, (DB.Arc, DB.Ellipse)):
+        return DB.Plane.CreateByNormalAndOrigin(curve.Normal, curve.Center)
+    points = list(curve.Tessellate())
+    start = points[0]
+    along = max((point - start for point in points), key=lambda way: way.GetLength())
+    normal = max((along.CrossProduct(point - start) for point in points), key=lambda way: way.GetLength())
+    if normal.GetLength() < 1e-9 * along.GetLength() ** 2:
+        normal = along.CrossProduct(DB.XYZ.BasisZ if abs(along.Z) < 0.99 * along.GetLength() else DB.XYZ.BasisX)
+    return DB.Plane.CreateByNormalAndOrigin(normal.Normalize(), start)
 
 
 # -- the project -------------------------------------------------------------------------------
@@ -347,7 +352,9 @@ def place(doc, source_id, geometry, wanted, path, delete, goes_with):
 def file_problem(folder, name, replace):
     """Why the family file can't be saved, or None, asked before anything is built. A folder that isn't there
     yet is judged by the closest one above it."""
-    path = choices.file_path(folder, name)
+    path, there = choices.file_path(folder, name), choices.nearest_folder(folder)
+    if there is None:
+        return u"{} can't be reached.".format(folder)
     if os.path.exists(path):
         if not replace:
             return u"There is already a file at {}.".format(path)
@@ -357,7 +364,7 @@ def file_problem(folder, name, replace):
             log("InPlace to Loadable: {} can't be replaced: {}", path, error)
             return u"{} can't be replaced. It is open somewhere, or read-only.".format(path)
     try:
-        tempfile.TemporaryFile(dir=choices.nearest_folder(folder)).close()      # Windows removes it as it closes
+        tempfile.TemporaryFile(dir=there).close()       # Windows removes it as it closes
     except Exception as error:
         log("InPlace to Loadable: {} can't be written to: {}", folder, error)
         return u"You can't save files in {}.".format(folder)

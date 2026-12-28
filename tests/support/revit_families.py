@@ -67,7 +67,7 @@ XYZ.Zero, XYZ.BasisX, XYZ.BasisY, XYZ.BasisZ = XYZ(), XYZ(1), XYZ(0, 1), XYZ(0, 
 
 
 class Transform(object):
-    """A move, which is all the tool makes; also the frame ComputeDerivatives answers with."""
+    """A move, which is all the tool makes, or a turned frame for a bounding box."""
 
     def __init__(self, origin=XYZ.Zero, x=XYZ.BasisX, y=XYZ.BasisY, z=XYZ.BasisZ):
         self.Origin, self.BasisX, self.BasisY, self.BasisZ = origin, x, y, z
@@ -77,7 +77,7 @@ class Transform(object):
         return Transform(vector)
 
     def OfPoint(self, point):
-        return point + self.Origin
+        return self.Origin + self.BasisX * point.X + self.BasisY * point.Y + self.BasisZ * point.Z
 
 
 class NetArray(list):
@@ -159,9 +159,6 @@ class Line(Curve):
     def Evaluate(self, parameter, normalized):
         return self.start + (self.end - self.start) * self._at(parameter, normalized)
 
-    def ComputeDerivatives(self, parameter, normalized):
-        return Transform(self.Evaluate(parameter, normalized), self.end - self.start, XYZ.Zero, XYZ.Zero)
-
     def CreateTransformed(self, transform):
         return Line(transform.OfPoint(self.start), transform.OfPoint(self.end))
 
@@ -173,6 +170,7 @@ class Arc(Curve):
         Curve.__init__(self)
         self.center, self.radius, self.sweep = center, radius, sweep
         self.IsBound, self.Period = sweep is not None, 2 * math.pi
+        self.Center, self.Normal = center, XYZ.BasisZ
 
     def _angle(self, parameter, normalized):
         return self._at(parameter, normalized) * (self.sweep if normalized else 1.0)
@@ -181,13 +179,23 @@ class Arc(Curve):
         angle = self._angle(parameter, normalized)
         return self.center + XYZ(math.cos(angle), math.sin(angle)) * self.radius
 
-    def ComputeDerivatives(self, parameter, normalized):
-        angle = self._angle(parameter, normalized)
-        along, back = XYZ(-math.sin(angle), math.cos(angle)) * self.radius, XYZ(-math.cos(angle), -math.sin(angle)) * self.radius
-        return Transform(self.Evaluate(parameter, normalized), along, back, along.CrossProduct(back))
-
     def CreateTransformed(self, transform):
         return Arc(transform.OfPoint(self.center), self.radius, self.sweep)
+
+
+class Wave(Curve):
+    """A flat S: no bend at its ends or its middle, as a spline can have."""
+
+    def __init__(self, start, length):
+        Curve.__init__(self)
+        self.start, self.length = start, length
+
+    def Evaluate(self, parameter, normalized):
+        at = self._at(parameter, normalized)
+        return self.start + XYZ(self.length * at, math.sin(2 * math.pi * at), 0)
+
+    def CreateTransformed(self, transform):
+        return Wave(transform.OfPoint(self.start), self.length)
 
 
 class Helix(Curve):
@@ -200,13 +208,6 @@ class Helix(Curve):
     def Evaluate(self, parameter, normalized):
         angle = 2 * math.pi * self._at(parameter, normalized)
         return self.center + XYZ(math.cos(angle) * self.radius, math.sin(angle) * self.radius, parameter * self.height)
-
-    def ComputeDerivatives(self, parameter, normalized):
-        turn = 2 * math.pi
-        angle = turn * self._at(parameter, normalized)
-        along = XYZ(-math.sin(angle) * self.radius * turn, math.cos(angle) * self.radius * turn, self.height)
-        back = XYZ(-math.cos(angle), -math.sin(angle)) * (self.radius * turn ** 2)
-        return Transform(self.Evaluate(parameter, normalized), along, back, along.CrossProduct(back))
 
     def CreateTransformed(self, transform):
         return Helix(transform.OfPoint(self.center), self.radius, self.height)
@@ -374,6 +375,7 @@ class Document(revit_views.Document):
         self.view, self.view_phase = Element(self, "Level 1"), Phase(self, "New Construction")
         self.active_option, self.active_workset, self.closed_worksets = None, 0, ()
         self.shift, self.at_commit, self.hidden = XYZ.Zero, None, []
+        self.quiet = []         # each transaction that was told to clear its failures when it is taken back
         self.levels = [Level(self, "Level 1", 0.0), Level(self, "Level 2", 12.0)]
         self.ProjectInformation = plain(Number="")
         self.Application = Application()
@@ -440,7 +442,7 @@ class Transaction(revit_views.Transaction):
         return status
 
     def GetFailureHandlingOptions(self):
-        return plain(SetForcedModalHandling=staticmethod(self.doc.modal.append), SetClearAfterRollback=staticmethod(lambda value: None))
+        return plain(SetForcedModalHandling=staticmethod(self.doc.modal.append), SetClearAfterRollback=staticmethod(self.doc.quiet.append))
 
 
 class SubTransaction(object):
@@ -450,6 +452,9 @@ class SubTransaction(object):
     def Start(self):
         self.saved, self.events = self.doc.snapshot(), len(self.doc.events)
         return "Started"
+
+    def Commit(self):
+        return "Committed"
 
     def RollBack(self):
         self.doc.restore(self.saved)
@@ -532,11 +537,11 @@ class FamilyDocument(revit_views.Document):
 
     def __init__(self, app, template):
         revit_views.Document.__init__(self, "Family1")
-        self.app, self.template, self.is_open, self.path = app, template, True, None
+        self.app, self.template, self.is_open, self.path, self.quiet = app, template, True, None, []
         stem = os.path.splitext(os.path.basename(template))[0].replace("Metric ", "")
         name = {"Lighting Fixture": "Lighting Fixtures"}.get(stem, stem) if stem in self.KINDS else "Generic Models"
         self.OwnerFamily = plain(FamilyPlacementType=app.placement, FamilyCategory=Category(self, name))
-        self.forms, self.links = [app.extra] if app.extra else [], []
+        self.forms, self.links, self.planes = [app.extra] if app.extra else [], [], []
         self.parameters = [plain(Definition=plain(Name=name)) for name in app.parameters]
         self.FamilyManager = plain(Parameters=self.parameters, AddParameter=staticmethod(self._add_parameter),
                                    CanElementParameterBeAssociated=staticmethod(lambda parameter: app.links_materials),
@@ -546,10 +551,10 @@ class FamilyDocument(revit_views.Document):
         self.Regenerate = lambda: None
 
     def snapshot(self):
-        return list(self.forms)
+        return list(self.forms), list(self.planes)
 
     def restore(self, saved):
-        self.forms[:] = saved
+        self.forms[:], self.planes[:] = saved
 
     def _add_parameter(self, name, group, spec, is_instance):
         if name in [parameter.Definition.Name for parameter in self.parameters]:
@@ -622,6 +627,11 @@ def _free_form(doc, solid):
     return made
 
 
+def _sketch_plane(doc, plane):
+    doc.planes.append(plane)
+    return plain(plane=plane)
+
+
 def _move(doc, element_id, vector):
     element = doc.GetElement(element_id)
     element.point = element.point + vector
@@ -636,10 +646,10 @@ def _feet_and_inches(units, spec, value, for_editing):
 
 def revit_db():
     db = revit_views.revit_db()
-    for kind in (XYZ, Transform, Solid, Mesh, PolyLine, Curve, Line, GeometryInstance, Family, FamilySymbol, FamilyInstance, Level,
+    for kind in (XYZ, Transform, Solid, Mesh, PolyLine, Curve, Line, Arc, GeometryInstance, Family, FamilySymbol, FamilyInstance, Level,
                  GenericForm, Transaction, SubTransaction, TransactionGroup):
         setattr(db, kind.__name__, kind)
-    db.ElementType = FamilySymbol
+    db.ElementType, db.Ellipse = FamilySymbol, type("Ellipse", (Curve,), {})
     for name in ("Sketch", "SketchPlane", "CurveElement", "ReferencePlane"):
         setattr(db, name, type(name, (Element,), {}))
     db.Options = type("Options", (object,), {"DetailLevel": None})
@@ -653,7 +663,7 @@ def revit_db():
     db.SolidUtils = plain(CreateTransformed=staticmethod(lambda solid, transform: solid.moved(transform.Origin)))
     db.FreeFormElement = plain(Create=staticmethod(_free_form))
     db.Plane = plain(CreateByNormalAndOrigin=staticmethod(lambda normal, origin: plain(normal=normal, origin=origin)))
-    db.SketchPlane.Create = staticmethod(lambda doc, plane: plain(plane=plane))
+    db.SketchPlane.Create = staticmethod(_sketch_plane)
     db.ElementTransformUtils = plain(MoveElement=staticmethod(_move))
     db.DesignOption = plain(GetActiveDesignOptionId=staticmethod(lambda doc: doc.active_option.Id if doc.active_option else NONE))
     db.UnitFormatUtils = plain(Format=staticmethod(_feet_and_inches))

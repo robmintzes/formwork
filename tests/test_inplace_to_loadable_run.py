@@ -135,7 +135,7 @@ class ChoiceTests(ToolCase):
         problem, here = self.choices.folder_problem, str(self.folder)
         (self.folder / "file").write_bytes(b"")
         for folder, words in (("", "Choose"), ("  ", "Choose"), ("Families", "whole path"), ("C:", "whole path"), ("C:Families", "whole path"),
-                              (here + "\\a?b", "can't have"), (str(self.folder / "file"), "This is a file"),
+                              (here + "\\a?b", "can't have"), (str(self.folder / "file"), "is a file"), (here + "\\file\\sub", "is a file"),
                               ("\\\\no-such-server-here\\share\\x", "can't be reached"), (here + "\\" + "a" * 250, "too long")):
             self.assertRegex(problem(folder, "Desk") or "", words, folder)
         self.assertIsNone(problem(here, "Desk"))
@@ -163,6 +163,19 @@ class ReadingTests(ToolCase):
         element = self.add(sheet, revit.GeometryInstance([Solid(XYZ(0, 0, 0), XYZ(1, 1, 1))]), revit.PolyLine(XYZ(), XYZ(1, 1, 0)))
         facts = self.open(element).facts
         self.assertEqual((facts["kept"], [row["what"] for row in facts["left_behind"]]), (["1 solid"], ["1 open surface", "1 polyline"]))
+
+    def test_a_turned_box_is_measured_by_all_its_corners(self):
+        half = 0.5 ** 0.5
+        turned = revit.Transform(XYZ(), XYZ(half, half), XYZ(-half, half))
+        box = revit.plain(Transform=turned, Min=XYZ(), Max=XYZ(10, 10, 3))
+        with mock.patch.object(revit.GeometryElement, "GetBoundingBox", lambda shapes: box):
+            found = self.reader.read_geometry(self.doc, self.original())
+        self.assertEqual([round(side, 3) for side in found.size] + [round(found.corner.X, 3)], [14.142, 14.142, 3, -7.071])
+
+    def test_a_panel_without_a_type_is_no_in_place_family(self):
+        panel = self.original("Lobby Bench")
+        panel.Symbol = None
+        self.assertFalse(self.reader.is_in_place(panel))
 
     def test_a_family_it_hosts_goes_with_it_and_its_own_parts_do_not(self):
         element = self.original()
@@ -393,11 +406,19 @@ class RunTests(ToolCase):
             self.refused(reason, delete=True)
             self.assertEqual(self.doc.events[-1], "taken back: InPlace to Loadable")
 
+    def test_a_run_that_is_taken_back_shows_none_of_revits_messages(self):
+        self.doc.Application.extra = Solid(XYZ(), XYZ(1, 1, 1))
+        self.refused("came out larger")
+        self.assertEqual((self.doc.quiet, self.doc.modal), ([True], [True]))
+
     def test_lines_alone_make_a_family_and_a_full_circle_is_one(self):
         result = self.convert(self.add(Line(XYZ(1, 1, 1), XYZ(4, 1, 1)), Line(XYZ(4, 1, 1), XYZ(4, 1, 9)), Arc(XYZ(2, 2, 1), 0.5), Arc(XYZ(2, 2, 1), 1, sweep=2)))
         self.assertEqual((result["status"], len(self.family_document().forms)), ("success", 4))
         self.assertIn("Copied: 4 lines", result["log"])
         self.assertEqual(len(self.family_document().parameters), 1)             # no solids, so no Material setting
+
+    def test_a_flat_spline_is_copied_whatever_its_bends(self):
+        self.assertEqual(self.convert(self.add(revit.Wave(XYZ(1, 1, 5), 4)))["status"], "success")
 
     def test_a_line_in_no_plane_is_left_out_and_keeps_the_original(self):
         bent = Helix(XYZ(0, 0, 0), 1, 2)
@@ -407,6 +428,7 @@ class RunTests(ToolCase):
         self.assertRegex(result["log"][0], "^1 line could not be copied. ")
         self.assertEqual(result["log"][1], "The original was kept for that reason.")
         self.assertIn("Copied: 1 solid and 1 line", result["log"])
+        self.assertEqual(len(self.family_document().planes), 1)                 # and no sketch plane for the one left out
         self.assertIn(element, self.doc.all())
         # The same for lines alone: what was copied is what has to match.
         self.assertEqual(self.convert(self.add(Line(XYZ(), XYZ(2, 0, 0)), bent), name="B")["status"], "partial")
@@ -461,6 +483,13 @@ class RunTests(ToolCase):
         result = self.script.convert(self.doc, window)
         self.assertRegex(result["log"][0], "already a file")
         self.assertEqual(((self.folder / "A desk.rfa").read_bytes(), self.doc.events), (b"new", []))
+
+    def test_a_folder_that_went_away_stops_the_run_first(self):
+        window = self.submit(delete=True)
+        window.pending["folder"] = "\\\\no-such-server-here\\share\\Families"
+        result = self.script.convert(self.doc, window)
+        self.assertRegex(result["log"][0], "can't be reached")
+        self.assertEqual(self.doc.events, [])
 
     def test_a_folder_that_cannot_be_written_to_stops_the_run_first(self):
         with mock.patch.object(tempfile, "TemporaryFile", side_effect=OSError("Access is denied")):

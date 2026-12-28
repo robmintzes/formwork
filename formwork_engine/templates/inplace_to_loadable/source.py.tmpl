@@ -37,7 +37,8 @@ class Geometry(object):
 
 
 def is_in_place(element):
-    return isinstance(element, DB.FamilyInstance) and element.Symbol.Family.IsInPlace
+    # Some curtain panels are family instances without a type.
+    return isinstance(element, DB.FamilyInstance) and element.Symbol is not None and element.Symbol.Family.IsInPlace
 
 
 # -- geometry --------------------------------------------------------------------------------------
@@ -53,9 +54,12 @@ def read_geometry(doc, element):
     _collect(doc, geometry, found)
     box = geometry.GetBoundingBox()
     if box is not None:
-        low, high = box.Transform.OfPoint(box.Min), box.Transform.OfPoint(box.Max)
-        found.corner = DB.XYZ(min(low.X, high.X), min(low.Y, high.Y), min(low.Z, high.Z))
-        found.size = tuple(abs(getattr(high, axis) - getattr(low, axis)) for axis in "XYZ")
+        # The box can be turned, so all eight of its corners count.
+        corners = [box.Transform.OfPoint(DB.XYZ(x, y, z)) for x in (box.Min.X, box.Max.X)
+                   for y in (box.Min.Y, box.Max.Y) for z in (box.Min.Z, box.Max.Z)]
+        sides = [[getattr(corner, axis) for corner in corners] for axis in "XYZ"]
+        found.corner = DB.XYZ(*(min(side) for side in sides))
+        found.size = tuple(max(side) - min(side) for side in sides)
     return found
 
 
