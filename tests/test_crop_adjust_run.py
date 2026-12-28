@@ -414,6 +414,12 @@ class RunTests(ToolCase):
         self.assertEqual([view["reason"] for view in done["views"]], ["", "Revit would not change it (The view is locked).", "Its crop did not come out as it was drawn."])
         self.assertEqual(self.views["Level 1"].on_paper(), (108, 88))
 
+    def test_a_view_that_loses_its_crop_on_the_way(self):
+        view, regenerate = self.views["Level 1"], self.doc.Regenerate
+        self.doc.Regenerate = lambda: (regenerate(), setattr(view, "CropBoxActive", not view.waiting and view.box == (-10, -10, 90, 70)))
+        done = self.apply("Level 1", "Section 1", sides='1/2"')["done"]
+        self.assertEqual((done["status"], done["views"][0]["reason"]), ("partial", "Its crop is off. Turn on Crop View, then come back."))
+
     def test_an_annotation_crop_that_comes_out_differently(self):
         view = self.views["Level 1"]
         with mock.patch.object(revit, "LEAST", 0.2):
