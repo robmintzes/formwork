@@ -1,0 +1,245 @@
+# -*- coding: utf-8 -*-
+"""Grid Bubbles: one request for several views, without Revit.
+
+rules.py plans one view. ``Plan`` joins the views: angled grids of one direction are one wing in all of them, every view gets
+its own line for each band, and ``for_page`` is what the page shows of it. A band is an edge ("top") or one end of a wing
+("wing:30.0:upper"), and its line is a distance along ``rules.band_normal`` in a view's own coordinates, in feet.
+"""
+from __future__ import absolute_import, division, print_function
+
+import {{ ns }}_bubbles_rules as rules
+
+__author__ = {{ author_literal }}
+
+SAME_WING = 1.0                 # degrees between the wings of different views that one control works on
+SHORTEST = 0.5 / 12.0           # feet on the printed sheet: no grid gets shorter than this
+INCHES = 12.0
+
+
+def _choice(value):
+    return value if value is True or value is False else None
+
+
+def settings_from(sent):
+    """The page's request, with only what makes sense:
+
+    bubbles     {band: True, False}: turn the bubbles at this band on or off
+    exceptions  {grid's id: [end 0, end 1]}, each True, False or None: what one grid does instead
+    align       [band]: move these heads to one line
+    lines       {view's id: {band: a line that was placed by hand}}"""
+    sent = sent or {}
+    bubbles = dict((band, value) for band, value in (sent.get("bubbles") or {}).items() if rules.band_normal(band) and _choice(value) is not None)
+    exceptions = {}
+    for grid, ends in (sent.get("exceptions") or {}).items():
+        ends = [_choice(value) for value in list(ends or [])[:2]]
+        if len(ends) == 2 and ends != [None, None]:
+            exceptions[grid] = ends
+    lines = {}
+    for view, placed in (sent.get("lines") or {}).items():
+        placed = dict((band, float(at)) for band, at in (placed or {}).items()
+                      if rules.band_normal(band) and isinstance(at, (int, float)) and not isinstance(at, bool) and at - at == 0)
+        if placed:
+            lines[view] = placed
+    align = []
+    for band in sent.get("align") or []:
+        if rules.band_normal(band) and band not in align:
+            align.append(band)
+    return {"bubbles": bubbles, "exceptions": exceptions, "align": align, "lines": lines}
+
+
+# -- wings in several views --------------------------------------------------------------------
+
+def join_wings(scans):
+    """[{"angle", "upper", "lower", "grids": how many, "views": {view's id: the angle of its wing}}], by angle.
+
+    Wings within a degree of each other are one, named by the first view's angle, but two wings of one view never are: a view
+    can have neighbors that close."""
+    entries = sorted((wing["angle"], order, scan["view"], wing["grid_ids"]) for order, scan in enumerate(scans) for wing in scan["wings"])
+    joined = []                 # [[entry]]
+    for at in sorted(set(entry[0] for entry in entries)):
+        same = [entry for entry in entries if entry[0] == at]
+        last = joined[-1] if joined else None
+        if last is None or at - last[-1][0] > SAME_WING or set(entry[2] for entry in same).intersection(entry[2] for entry in last):
+            joined.append(same)
+        else:
+            last.extend(same)
+    wings = []
+    for group in joined:
+        angle = min(group, key=lambda entry: (entry[1], entry[0]))[0]
+        wings.append({"angle": angle, "upper": rules.wing_key(angle, "upper"), "lower": rules.wing_key(angle, "lower"),
+                      "grids": len(set(grid for entry in group for grid in entry[3])), "views": dict((entry[2], entry[0]) for entry in group)})
+    return sorted(wings, key=lambda wing: wing["angle"])
+
+
+def _renamed(settings, wings):
+    """The same settings with the names that wings have now. A wing takes another name when other views come in, and its
+    settings go when it isn't in any view."""
+    def now(band):
+        named = rules.parse_wing_key(band)
+        if named is None:
+            return band
+        near = [(abs(wing["angle"] - named[0]), wing[named[1]]) for wing in wings if abs(wing["angle"] - named[0]) <= SAME_WING]
+        return min(near)[1] if near else None
+
+    def rename(values):
+        found = {}
+        for band in sorted(values, key=lambda band: (now(band) != band, band)):         # a name that is still good comes first
+            if now(band) is not None:
+                found.setdefault(now(band), values[band])
+        return found
+    align = []
+    for band in settings["align"]:
+        if now(band) is not None and now(band) not in align:
+            align.append(now(band))
+    lines = dict((view, rename(placed)) for view, placed in settings["lines"].items())
+    return dict(settings, bubbles=rename(settings["bubbles"]), align=align, lines=dict((view, placed) for view, placed in lines.items() if placed))
+
+
+# -- the plan ----------------------------------------------------------------------------------
+
+class Plan(object):
+    """``scans`` are the views in scope, in order. ``views`` is {view's id: rules.build_apply_plan's plan}, and ``lines`` where
+    each band's line is in each view. Both are what the writer goes by."""
+
+    def __init__(self, scans, settings):
+        self.scans, self.wings = scans, join_wings(scans)
+        self.settings = _renamed(settings, self.wings)
+        in_scope = set(str(scan["view"]) for scan in scans)
+        self.settings["lines"] = dict((view, placed) for view, placed in self.settings["lines"].items() if view in in_scope)
+        self.views = dict((scan["view"], self.for_view(scan, self.settings["lines"].get(str(scan["view"])))) for scan in scans)
+        self.lines = dict((view, dict((band, at) for band, at in plan["align_lines"].items() if at is not None)) for view, plan in self.views.items())
+
+    def for_view(self, scan, lines):
+        members = dict(("{:.1f}".format(wing["angle"]), wing["views"][scan["view"]]) for wing in self.wings if scan["view"] in wing["views"])
+        request = {"regions": self.settings["bubbles"], "overrides": self.settings["exceptions"], "align_bands": self.settings["align"],
+                   "lines": lines or {}, "wing_members": members}
+        if scan["scale"]:
+            request["min_length"] = SHORTEST * scan["scale"]
+        return rules.build_apply_plan(scan["grids"], request)
+
+    def bands(self):
+        return list(rules.REGIONS) + [wing[role] for wing in self.wings for role in ("upper", "lower")]
+
+    def band_of(self, scan, row, end):
+        """The band that one end of a grid belongs to in a view, or None."""
+        if row["orientation"] != "diagonal":
+            return row[end]["region"]
+        wing = [wing for wing in self.wings if wing["views"].get(scan["view"]) == row.get("wing")]
+        return wing[0][row[end]["wing_role"]] if wing else None
+
+    def heads(self, scan, band):
+        """[(where it is along the band's normal, grid's name)] of the straight grids with an end at this band."""
+        normal, found = rules.band_normal(band), []
+        for row in scan["grids"]:
+            for end, point in (("end0", "p0"), ("end1", "p1")):
+                if row["linear"] and self.band_of(scan, row, end) == band:
+                    x, y = row["geometry"][point]
+                    found.append((x * normal[0] + y * normal[1], row["name"]))
+        return found
+
+    def changes(self):
+        """{view's id: [grid's id, end, "on", "off", "move" or "move in 2D"]}: what a run does, without how far."""
+        found = {}
+        for view, plan in self.views.items():
+            found[view] = set()
+            for op in plan["ops"]:
+                if op["bubble"] is not None:
+                    found[view].add((op["grid_id"], op["end"], "on" if op["bubble"] else "off"))
+                if op["align_t"] is not None:
+                    found[view].add((op["grid_id"], op["end"], "move in 2D" if op["convert_2d"] else "move"))
+        return found
+
+    def counts(self):
+        total = {}
+        for plan in self.views.values():
+            for name, value in rules.summarize_ops(plan["ops"], plan["skipped"]).items():
+                total[name] = total.get(name, 0) + value
+        return total
+
+    # -- for the page --------------------------------------------------------------------------
+
+    def _band_for_page(self, scan, band):
+        plan, heads = self.views[scan["view"]], self.heads(scan, band)
+        found = {"heads": len(heads), "spread_ft": max(heads)[0] - min(heads)[0] if heads else 0.0}
+        found["spread_in"] = found["spread_ft"] / scan["scale"] * INCHES if scan["scale"] else None
+        if band in plan["band_stats"]:
+            stats = plan["band_stats"][band]
+            found.update(moves=stats["targets"], to_2d=stats["converting"], skipped=stats["skipped"], line=plan["align_lines"].get(band),
+                         by_hand=band in self.settings["lines"].get(str(scan["view"]), {}))
+        return found
+
+    def _snaps(self, scan, band):
+        """Where a line that is dragged can catch: [{"at", "what": "auto", "head", "crop" or "annotation crop", "name"}]."""
+        normal, heads, seen = rules.band_normal(band), {}, []
+        for at, name in sorted(self.heads(scan, band)):
+            heads.setdefault(round(at, 6), []).append(name)
+        crop = scan["crop"]
+        for what, points in (("crop", [point for loop in crop["loops"] for point in loop]), ("annotation crop", crop["annotation"] or [])):
+            if points:
+                seen.append({"at": max(x * normal[0] + y * normal[1] for x, y in points), "what": what, "name": ""})
+        voted = self.for_view(scan, {})["align_lines"].get(band)
+        if voted is not None:
+            seen.append({"at": voted, "what": "auto", "name": ""})
+        return seen + [{"at": at, "what": "head", "name": names[0] if len(names) == 1 else u"{} and {} more".format(names[0], len(names) - 1)}
+                       for at, names in sorted(heads.items())]
+
+    def _grid_for_page(self, scan, row, ops, skipped):
+        """A grid with what becomes of its ends."""
+        found = {"id": row["grid_id"], "name": row["name"], "linear": row["linear"], "pieces": row["pieces"], "ends": []}
+        p0, p1 = row["geometry"]["p0"], row["geometry"]["p1"]
+        for index, end in enumerate(("end0", "end1")):
+            op = ops.get((row["grid_id"], index)) or {"bubble": None, "align_t": None, "convert_2d": False}
+            moves = op["align_t"] is not None
+            found["ends"].append({
+                "band": self.band_of(scan, row, end), "at": [p0, p1][index], "in_2d": row[end]["extent"] == "view", "has_bubble": row[end]["has_bubble"],
+                "bubble": row[end]["visible"], "will_have": row[end]["visible"] if op["bubble"] is None else op["bubble"],
+                "to": [p0[axis] + op["align_t"] * (p1[axis] - p0[axis]) for axis in (0, 1)] if moves else None, "to_2d": moves and op["convert_2d"],
+                "why_not": [reason for grid, at, reason in skipped if grid == row["grid_id"] and at in (None, index)]})
+        return found
+
+    def drawing(self, view):
+        """One view, as ``preview`` describes it."""
+        scan = [scan for scan in self.scans if scan["view"] == view][0]
+        plan = self.views[view]
+        ops = dict(((op["grid_id"], op["end"]), op) for op in plan["ops"])
+        skipped = [(skip["grid_id"], skip["end"], skip["reason"]) for skip in plan["skipped"]]
+        return {"view": view, "name": scan["name"], "scale": scan["scale"], "crop": scan["crop"],
+                "grids": [self._grid_for_page(scan, row, ops, skipped) for row in scan["grids"]],
+                "bands": dict((band, dict(self._band_for_page(scan, band), normal=list(rules.band_normal(band)),
+                                          snaps=self._snaps(scan, band) if band in self.settings["align"] else [])) for band in self.bands())}
+
+    def grids(self):
+        """[{"id", "name", "bands": [end 0's, end 1's]}] of every grid in scope, for the exceptions."""
+        found = {}
+        for scan in self.scans:
+            for row in scan["grids"]:
+                found.setdefault(row["grid_id"], {"id": row["grid_id"], "name": row["name"],
+                                                  "bands": [self.band_of(scan, row, end) for end in ("end0", "end1")]})
+        order = [row["grid_id"] for scan in self.scans for row in scan["grids"]]
+        return sorted(found.values(), key=lambda grid: order.index(grid["id"]))
+
+    def for_page(self, view):
+        """The model that ``preview`` describes, but for its revision. ``view`` is the one to draw."""
+        counts = self.counts()
+        return {
+            "can_run": counts.get("changes", 0) > 0, "settings": self.settings,
+            "wings": [dict((name, wing[name]) for name in ("angle", "upper", "lower", "grids")) for wing in self.wings],
+            "views": [{"id": scan["view"], "name": scan["name"], "scale": scan["scale"],
+                       "counts": rules.summarize_ops(self.views[scan["view"]]["ops"], self.views[scan["view"]]["skipped"]),
+                       "bands": dict((band, self._band_for_page(scan, band)) for band in self.bands() if self.heads(scan, band)),
+                       "skipped": [{"grid": skip["name"], "reason": skip["reason"]} for skip in self.views[scan["view"]]["skipped"]]}
+                      for scan in self.scans],
+            "counts": counts, "grids": self.grids(), "drawing": self.drawing(view) if view in self.views else None}
+
+
+def surprises(shown, now):
+    """[(view's id, grid's id, end, what)]: what a fresh plan would do that the one on screen didn't say, or no longer does
+    although it said so, but for bubbles that are right already."""
+    before, after, found = shown.changes(), now.changes(), []
+    for view in sorted(set(before) | set(after)):
+        for grid, end, what in sorted(after.get(view, set()) - before.get(view, set())):
+            found.append((view, grid, end, what))
+        for grid, end, what in sorted(before.get(view, set()) - after.get(view, set())):
+            if what not in ("on", "off") and (grid, end) not in [each[1:3] for each in found if each[0] == view]:
+                found.append((view, grid, end, "stay"))
+    return found

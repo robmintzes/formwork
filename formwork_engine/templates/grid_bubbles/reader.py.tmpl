@@ -1,3 +1,211 @@
 # -*- coding: utf-8 -*-
-"""Grid Bubbles: reader. Not written yet."""
+"""Grid Bubbles: reading views and the grids in them. Nothing here writes.
+
+``scan`` gives one view as the rows that rules.py works on, in the view's own coordinates: x to the right, y up, in feet.
+Only grids of this project count, not those of linked files.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+
+from {{ package }}.changes import refused
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_bubbles_rules as rules
+
 __author__ = {{ author_literal }}
+
+ENDS = DB.DatumEnds.End0, DB.DatumEnds.End1
+MODEL, IN_VIEW = DB.DatumExtentType.Model, DB.DatumExtentType.ViewSpecific         # Revit's 3D and 2D ends
+MOST_SEGMENTS = 64              # of one grid, and points of one crop, that the page gets
+KINDS = {"FloorPlan": "Floor plan", "CeilingPlan": "Ceiling plan", "EngineeringPlan": "Structural plan", "AreaPlan": "Area plan",
+         "Section": "Section", "Elevation": "Elevation", "Detail": "Detail view", "ThreeD": "3D view"}
+
+
+def ask(work, otherwise=None):
+    """What Revit answers, or ``otherwise`` when it turns the question down."""
+    answer, reason = refused(work)
+    return otherwise if reason is not None else answer
+
+
+# -- views -------------------------------------------------------------------------------------
+
+def grids_of(doc):
+    return list(DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_Grids).WhereElementIsNotElementType())
+
+
+def views_with_grids(doc, grids):
+    """The views that some grid can be seen in, by name. Templates and sheets don't count."""
+    found = [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View)
+             if not view.IsTemplate and any(ask(lambda: grid.CanBeVisibleInView(view), False) for grid in grids)]
+    return sorted(found, key=lambda view: view.Name.lower())
+
+
+def for_page(view):
+    kind = "{}".format(view.ViewType)
+    return {"id": eid_int(view.Id), "name": view.Name, "kind": KINDS.get(kind, kind)}
+
+
+def _shows_grids(doc, view, grids):
+    """Whether grids are on in a view: their category isn't hidden, and one of them has a bubble there."""
+    category = DB.Category.GetCategory(doc, DB.BuiltInCategory.OST_Grids)
+    if category is not None and ask(lambda: view.GetCategoryHidden(category.Id), False):
+        return False
+    return any(ask(lambda: grid.CanBeVisibleInView(view) and any(grid.HasBubbleInView(end, view) for end in ENDS), False) for grid in grids)
+
+
+def sheet_of(doc, view, grids):
+    """{"name", "views": [id]} for the active sheet, or the sheet that the active view is on: its views that show grids. None
+    without a sheet. A view whose grids were turned off is left out."""
+    if view is None:
+        return None
+    ports = list(DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_Viewports).WhereElementIsNotElementType())
+    sheet = view if isinstance(view, DB.ViewSheet) else None
+    for port in ports:
+        if sheet is None and port.ViewId == view.Id:
+            sheet = doc.GetElement(port.SheetId)
+    if sheet is None:
+        return None
+    on_it = [doc.GetElement(port.ViewId) for port in ports if port.SheetId == sheet.Id]
+    on_it = [each for each in on_it if each is not None and not each.IsTemplate and _shows_grids(doc, each, grids)]
+    return {"name": u"{} - {}".format(sheet.SheetNumber, sheet.Name),
+            "views": [eid_int(each.Id) for each in sorted(on_it, key=lambda each: each.Name.lower())]}
+
+
+# -- one view ----------------------------------------------------------------------------------
+
+class Frame(object):
+    """A view's own coordinates."""
+
+    def __init__(self, view):
+        self.origin, self.right, self.up = view.Origin, view.RightDirection, view.UpDirection
+
+    def xy(self, point):
+        way = point - self.origin
+        return [way.DotProduct(self.right), way.DotProduct(self.up)]
+
+
+def curves_in(grid, extent, view):
+    """A grid's curves in a view, as its 3D or as its 2D ends have them."""
+    return [curve for curve in ask(lambda: grid.GetCurvesInView(extent, view)) or [] if curve is not None]
+
+
+def longest(curves):
+    return max(curves, key=lambda curve: curve.Length) if curves else None
+
+
+def _drawn(grid, view):
+    """((end 0, end 1), {extent: curves}): where Revit draws a grid's ends.
+
+    A 3D end is on the grid's model curve and a 2D end on the view's own, and one grid can have one of each. An end's
+    number is the end of either curve: that was checked in Revit 2024, 2026 and 2027. None when Revit doesn't say."""
+    ends, curves = [], {}
+    for index, end in enumerate(ENDS):
+        extent = ask(lambda: grid.GetDatumExtentTypeInView(end, view))
+        if extent is None:
+            return None
+        if extent not in curves:
+            curves[extent] = curves_in(grid, extent, view)
+        main = longest(curves[extent])
+        point = None if main is None else ask(lambda: main.GetEndPoint(index))
+        if point is None:
+            return None
+        ends.append(point)
+    return ends, curves
+
+
+def _is_line(curves):
+    return len(curves) == 1 and isinstance(curves[0], DB.Line)
+
+
+def _end(grid, end, view):
+    has_bubble = bool(ask(lambda: grid.HasBubbleInView(end, view), False))
+    return {"has_bubble": has_bubble, "visible": has_bubble and bool(ask(lambda: grid.IsBubbleVisibleInView(end, view), False)),
+            "extent": "model" if ask(lambda: grid.GetDatumExtentTypeInView(end, view)) == MODEL else "view"}
+
+
+def _row(grid, view, frame):
+    """One grid as rules.py takes it, or None when it has no curve in this view."""
+    drawn = _drawn(grid, view)
+    if drawn is not None:
+        ends, by_extent = drawn
+        curves = list(by_extent.values())[0] if len(by_extent) == 1 else None       # one 2D end and one 3D: a line between them
+        linear = all(_is_line(each) for each in by_extent.values())
+    else:
+        curves = curves_in(grid, IN_VIEW, view) or curves_in(grid, MODEL, view)
+        main, linear = longest(curves), _is_line(curves)
+        ends = None if main is None else ask(lambda: [main.GetEndPoint(end) for end in (0, 1)])
+        if ends is None:
+            return None
+    p0, p1 = [frame.xy(point) for point in ends]
+    pieces = [[p0, p1]] if curves is None or linear else [
+        [frame.xy(point) for point in points] for points in [ask(lambda: list(curve.Tessellate())) for curve in curves[:MOST_SEGMENTS]] if points]
+    direction = [p1[0] - p0[0], p1[1] - p0[1]]
+    where = rules.classify_grid(direction, p0, p1)
+    row = {"grid_id": str(eid_int(grid.Id)), "name": grid.Name or "", "linear": linear, "geometry": {"p0": p0, "p1": p1},
+           "pieces": pieces, "orientation": where["orientation"], "angle": round(rules.screen_angle(direction), 3),
+           "end0": dict(_end(grid, ENDS[0], view), region=where["end0_region"]), "end1": dict(_end(grid, ENDS[1], view), region=where["end1_region"])}
+    if row["orientation"] == "diagonal":
+        row["end0"]["wing_role"], row["end1"]["wing_role"] = rules.wing_roles(p0, p1)
+    return row
+
+
+def scan(doc, view, grids):
+    """{"view": id, "name", "scale", "grids": [row], "wings", "crop"} of one view."""
+    frame, rows = Frame(view), []
+    for grid in grids:
+        if ask(lambda: grid.CanBeVisibleInView(view), False):
+            row = _row(grid, view, frame)
+            if row is not None:
+                rows.append(row)
+    wings = rules.group_wings(rows)
+    rows.sort(key=lambda row: natural(row["name"]))
+    return {"view": eid_int(view.Id), "name": view.Name, "scale": int(ask(lambda: view.Scale, 0) or 0), "grids": rows, "wings": wings,
+            "crop": crop_of(view, frame)}
+
+
+def natural(name):
+    """A name's sorting key, so that 2 comes before 10."""
+    parts, digits = [], ""
+    for letter in name.lower() + "\0":
+        if letter in "0123456789":
+            digits += letter
+            continue
+        if digits:
+            parts.append((0, int(digits), ""))
+            digits = ""
+        parts.append((1, 0, letter))
+    return parts
+
+
+# -- the crop ----------------------------------------------------------------------------------
+
+def _around(loop, frame):
+    """A crop's boundary as points, the first not repeated at the end."""
+    points = [frame.xy(point) for curve in loop for point in list(curve.Tessellate())[:-1]]
+    if len(points) <= MOST_SEGMENTS:
+        return points
+    return [points[index * len(points) // MOST_SEGMENTS] for index in range(MOST_SEGMENTS)]
+
+
+def crop_of(view, frame):
+    """{"loops": [[[x, y]]], "annotation": [[x, y]] or None, "split": bool, "note"}: a view's crop, to judge the lines by. It
+    says nothing about which grids are changed. No loops when the crop is off."""
+    crop = {"loops": [], "annotation": None, "split": False, "note": ""}
+
+    def read():
+        if not view.CropBoxActive:
+            return
+        shape = view.GetCropRegionShapeManager()
+        crop["split"] = bool(shape.Split)
+        crop["loops"] = [_around(loop, frame) for loop in shape.GetCropShape()]
+        wanted = view.get_Parameter(DB.BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)
+        if shape.CanHaveAnnotationCrop and wanted is not None and wanted.AsInteger() == 1:
+            crop["annotation"] = _around(shape.GetAnnotationCropShape(), frame)
+    _, reason = refused(read)
+    if reason is not None:
+        log(u"Grid Bubbles: the crop of {} can't be read: {}", view.Name, reason)
+        crop.update(loops=[], annotation=None, note="Revit did not give this view's crop.")
+    elif crop["split"]:
+        crop["note"] = "This view's crop is split. Its parts are drawn where they are in the model."
+    return crop
