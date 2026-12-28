@@ -143,11 +143,10 @@ class Review(object):
         return found
 
     def _doors_of_picked_rooms(self, convention):
-        """The doors of the picked rooms that were not picked themselves."""
-        picked = set(record["id"] for record in self._picked)
+        """The doors of the picked rooms. A run numbers what was picked of one category, so none of them were picked."""
         ours = [record["id"] for record in self._picked if record["category"] == self.rooms]
         by_room = self._doors_by_room(convention) if ours else {}
-        return [door for room_id in ours for door in by_room.get(room_id, []) if eid_int(door.Id) not in picked]
+        return [door for room_id in ours for door in by_room.get(room_id, [])]
 
     def _number_from_rooms(self, written, settings, convention, came_along):
         """Give the doors in ``written`` their room's number, where the settings say so. A room this run renumbers lends

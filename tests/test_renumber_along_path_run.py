@@ -605,6 +605,12 @@ class RoomDoorTests(PlanCase):
         self.assertEqual({row["current"]: row["proposed"] for row in self.show(**self.numbered_from_rooms())["rows"]}, {
             "12": "026", "11": "024", "7": "031A", "8": "031B", "3": "022A", "4": "022B", "5": "022C", "9": "019"})
 
+    def test_nothing_of_one_list_is_left_in_the_next(self):
+        self.start(self.curves, [self.doors["12"], self.doors["11"]])
+        before = self.show()["rows"]
+        self.assertTrue(all(row["cause"] and row["room_sides"] for row in self.show(**self.numbered_from_rooms())["rows"]))
+        self.assertEqual(self.show()["rows"], before)
+
     def test_a_door_left_out_of_the_pick_keeps_its_letter(self):
         self.doors["3"].Parameters[0].value = "022A"
         self.start(self.curves, [self.doors["4"], self.doors["5"]])
