@@ -209,7 +209,7 @@ const dialogButtons = () => dialog().querySelectorAll("button");
 const viewOptions = () => $("view").querySelectorAll("option");
 const viewId = name => viewOptions().find(o => o.textContent.startsWith(name)).value;
 const pickMode = async name => { assert.notEqual($("mode-types").checked, name === "types"); tap($("mode-types")); await serve(); };
-const SCALE = "Swatches at printed size. Labels and spacing are not to scale. Line weights are not shown.";
+const SCALE = "Swatches at printed size. Labels and spacing are not to scale, and a label prints beside the middle of its swatch. Line weights are not shown.";
 const EMPTY = "Check materials to see the legend here. To update a legend that this tool drew, choose its view.";
 const pickView = async value => { choose($("view"), value); };
 
@@ -972,10 +972,12 @@ assert.equal($("shared-words").textContent, "Each material gets one filled-regio
 assert.equal($("prefix-words").textContent, "For example: Legend_PT-1 Eggshell, warm white");
 assert.ok(!$("names").open);
 type($("prefix"), "A{"); await wait(250); await serve(); await wait(900);
-assert.ok($("names").open); assert.match($("error-prefix").textContent, /^A prefix can't contain/);
+assert.ok($("names").open); assert.match($("error-prefix").textContent, /^The beginning of a name can't contain/);
 type($("prefix"), "A_"); await wait(250); await serve();
 assert.ok(!shown("error-prefix")); assert.match($("prefix-words").textContent, /: A_PT-1/);
 assert.match($("shared-words").textContent, /named A_ and its label/);
+type($("prefix"), " "); await wait(250); await serve();
+assert.match($("shared-words").textContent, /named after its label\./);
 ''')
 
 
@@ -1105,7 +1107,7 @@ await open();
 await check(PAINT);
 $("sheet").clientWidth = 500;
 type($("size-box_w"), "8"); await wait(250); await serve();
-assert.match($("sheet-words").textContent, /^Swatches at \d+% of printed size, to fit\. Labels and spacing are not to scale\. Line weights are not shown\./);
+assert.match($("sheet-words").textContent, /^Swatches at \d+% of printed size, to fit\. Labels and spacing are not to scale, and .*swatch\. Line weights are not shown\./);
 assert.ok(Number(swatchOf(prows()[0]).getAttribute("width")) <= 320);
 ''')
 
@@ -1291,6 +1293,8 @@ assert.equal(document.activeElement, $("result"));
 assert.equal(document.body.getAttribute("data-state"), "failure");
 await serve();
 assert.equal(note(), "Pressing again tries the same change. 1 row to add." + UNDO); assert.equal(state(), "Not changed");
+tap(run()); await serve("apply"); await serve();
+assert.ok($("result-summary").textContent.startsWith("Revit refused again. Copy the report"));
 type(field(rows()[0]), "Other"); await wait(250); await serve();
 assert.equal(note(), "1 row to add." + UNDO, "another choice is another try");
 ''')

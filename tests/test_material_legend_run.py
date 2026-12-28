@@ -637,6 +637,27 @@ class UpdateTests(ToolCase):
         self.draw(PAINT, STONE, OAK, PT1="PT-1  Milk")
         self.assertEqual({pill for _, pill in self.actions(self.preview())}, {"Unchanged"})
 
+    def test_a_legend_without_materials(self):
+        """The button can't run, so the preview doesn't say that rows go."""
+        model = self.window.preview(dict(self.state, rows=[]))
+        self.assertEqual(({pill for _, pill in self.actions(model)}, any(row["struck"] for row in model["rows"])), ({"Unchanged"}, False))
+        self.assertEqual((model["status"]["rest"], model["primary"]["enabled"]), ("To remove this one, delete it in Revit.", False))
+        self.assertEqual(self.window.preview(dict(self.state, rows=[], mode="types"))["status"]["lead"], "Check the materials")
+
+    def test_rows_that_only_move(self):
+        """The row that stays goes to the end, and the others close the gap."""
+        model = self.preview(STONE, OAK, state={"remove_orphans": False})
+        self.assertEqual(self.actions(model)[-1][1], "Kept, unchecked")
+        self.assertIn("It goes to the end.", model["rows"][-1]["notes"])
+        self.assertTrue(model["disclosure"].startswith("Moves 2 rows in Finish notes."), model["disclosure"])
+        self.assertEqual(model["status"], {"lead": "2 rows move into place.", "rest": ""})
+
+    def test_why_a_type_changes_without_a_legend(self):
+        named(self.doc, OAK).look((None, (0, 0, 0)))
+        self.changed()
+        rows = {row["name"]: row["why"] for row in self.preview(PAINT, OAK, INK, state={"mode": "types"}, PT1="PT-1 Milk")["rows"]}
+        self.assertEqual(rows, {PAINT: ["Its filled-region type gets a new name."], OAK: ["Its color or pattern changed in Revit."], INK: []})
+
     def test_what_the_run_says(self):
         named(self.doc, OAK).look((None, (0, 0, 0)))
         self.changed()

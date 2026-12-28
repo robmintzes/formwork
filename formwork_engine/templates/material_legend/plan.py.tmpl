@@ -62,7 +62,7 @@ NEW_VIEW_NAME = "Finish Legend"
 NEW_TARGETS = ("new", "new_legend")
 DEFAULT_LINE_STYLE_NAME = "Thin Lines"
 NO_LEGEND_TO_COPY = ("Revit can only make a legend by copying one, and this project has none. "
-                     "Make one in Revit (View > Legends > Legend), then choose New legend again.")
+                     "Make one in Revit (View > Legends > Legend), then choose New legend view again.")
 
 GONE = "A material that is no longer in the project"
 
@@ -89,6 +89,7 @@ WHY = (
     ("prefix", "Its filled-region type gets a new name."),
     ("order", "It has a new place in the order."),
     ("anchor", "It goes to the place that you picked."),
+    ("end", "It goes to the end."),
     ("position", "It was moved in Revit, and goes back in line."),
     ("sizes", "New size, so it is drawn again."),
     ("scale", "New view scale, so it is drawn again."),
@@ -323,6 +324,8 @@ def _why(action, differs, typed, renamed):
         reasons.discard("prefix")
     if action["action"] == "orphan":
         reasons.discard("line_weight")      # its type stays as it is
+        if "slot" in reasons:
+            reasons.add("end")
     return [words for reason, words in WHY if reason in reasons]
 
 
@@ -481,6 +484,9 @@ def build_plan(snapshot, state):
                                   moved=bool(picked) and has_legend,
                                   displaced_ids=view.get("displaced_ids"), retyped_ids=view.get("retyped_ids"),
                                   stale_ids=set(differs), typed_ids=set(stamped))
+        if not rows_in:
+            # Nothing can run without a material, so nothing happens to what is there.
+            actions = [dict(action, action="keep", reasons=[]) for action in actions]
 
     by_name = dict((key, (value[0], value[1])) for key, value in (snapshot.get("type_names") or {}).items())
     types = {"materials": {}, "renames": [], "creates": []}
@@ -503,8 +509,8 @@ def build_plan(snapshot, state):
         layout = rules.row_layout(len(drawn), sizes, target["scale"])
 
     if mode == "types":
-        ordered = [{"material_id": row["material_id"], "label": row["label"], "action": None, "row": index}
-                   for index, row in enumerate(rows_in)]
+        ordered = [{"material_id": row["material_id"], "label": row["label"], "action": None, "row": index,
+                    "reasons": ["swatch", "prefix"]} for index, row in enumerate(rows_in)]
     else:
         ordered = sorted((action for action in actions if action["row"] is not None), key=lambda a: a["row"]) + \
             [action for action in actions if action["row"] is None]
@@ -514,8 +520,8 @@ def build_plan(snapshot, state):
         material_id = entry["material_id"]
         material = _by_id(snapshot.get("materials"), material_id) or {"name": GONE}
         type_entry = types["materials"].get(material_id) or {}
-        why = [] if mode == "types" else _why(entry, differs.get(material_id, set()), material_id in stamped,
-                                              bool(type_entry.get("rename")))
+        why = [] if type_entry.get("create") and mode == "types" else _why(
+            entry, differs.get(material_id, set()), material_id in stamped, bool(type_entry.get("rename")))
         notes = why + warnings.get(material_id, [])
         if type_entry.get("note"):
             notes.append(type_entry["note"])
@@ -565,6 +571,8 @@ def build_plan(snapshot, state):
 
     if errors:
         status = {"lead": "Can't run yet.", "rest": errors[0]["message"]}
+    elif not rows_in and has_legend and mode == "draw":
+        status = {"lead": "A legend needs at least one material.", "rest": "To remove this one, delete it in Revit."}
     elif not rows_in:
         status = {"lead": "Check the materials", "rest": "that go in the legend."}
     elif needs_placement:
@@ -576,7 +584,8 @@ def build_plan(snapshot, state):
     elif followed_move and not rows_change:
         status = {"lead": "Save the new place.", "rest": "No rows change."}
     else:
-        status = rules.plan_status(tally)
+        settled = [action for action in actions if action["action"] == "orphan" and not action["reasons"]]
+        status = rules.plan_status(dict(tally, orphan=len(settled)))
     enabled = bool(rows_in) and not errors and not needs_placement and changes
 
     return {

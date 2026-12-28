@@ -103,4 +103,4 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
   Gemini 4 Neon (both rounds) and Claude Fable 5.2, in GPT-6.3 Astra's place (Codex limit); interface by Fable (both rounds).
 - 2026-12-28: Material Legend. The rules and the plan without Revit ported by Claude Sonnet 5.6, side by side with the source on 20,000
   cases for each function, and the page by a second Sonnet; the Revit side, the stand-in Revit and the fixes by Opus. Code reviewed by
-  Gemini 4 Neon (both rounds) and Claude Fable 5.2, in GPT-6.3 Astra's place (Codex limit); interface by Fable.
+  Gemini 4 Neon (both rounds) and Claude Fable 5.2, in GPT-6.3 Astra's place (Codex limit); interface by Fable (both rounds).

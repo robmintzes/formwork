@@ -271,10 +271,10 @@ class LabelTests(unittest.TestCase):
     def test_a_prefix_and_a_view_name_are_checked_as_revit_would(self):
         self.assertEqual(rules.validate_prefix("Legend_"), "Legend_")
         for bad in ("", "   ", None):
-            with self.assertRaisesRegex(ValueError, "^Enter a filled-region type name prefix, like Legend_.$"):
+            with self.assertRaisesRegex(ValueError, "^Enter a beginning for the names, like Legend_.$"):
                 rules.validate_prefix(bad)
         for bad in ("A:B", "A{", "A\\B", "A~", "Line\nBreak", "Tab\t"):
-            with self.assertRaisesRegex(ValueError, "^A prefix can't contain "):
+            with self.assertRaisesRegex(ValueError, "^The beginning of a name can't contain "):
                 rules.validate_prefix(bad)
         self.assertEqual(rules.validate_view_name("  Finish Legend (2) ", {"finish legend"}), "Finish Legend (2)")
         for bad, message in (("", "Enter a name for the new view."), ("A:B", "A view name can't contain "),
@@ -449,7 +449,7 @@ class SentenceTests(unittest.TestCase):
             self.assertEqual(rules.plan_status(tally), {"lead": lead, "rest": rest})
 
     def test_the_sentences_under_the_preview(self):
-        base = {"view": "X", "adds": 0, "updates": 0, "removes": 0, "new_types": 0, "new_notes": 0,
+        base = {"view": "X", "adds": 0, "updates": 0, "moves": 0, "removes": 0, "new_types": 0, "new_notes": 0,
                 "renamed_types": 0, "border": "Thin Lines", "line_weight": 1, "text_style": "Arial"}
         style = " Border Thin Lines, hatch line weight 1; labels in Arial."
         cases = (
@@ -460,6 +460,7 @@ class SentenceTests(unittest.TestCase):
             ({}, "No changes in X."),
             ({"updates": 2, "renamed_types": 2}, "Changes 2 rows in X. Renames 2 filled-region types."),
             ({"removes": 1}, "Removes 1 row in X."),
+            ({"moves": 3}, "Moves 3 rows in X."),
             ({"updates": 1, "removes": 2}, "Changes 1 row and removes 2 in X."))
         for over, head in cases:
             self.assertEqual(rules.disclosure(dict(base, **over)), head + style)

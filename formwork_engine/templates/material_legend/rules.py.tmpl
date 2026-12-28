@@ -224,9 +224,9 @@ def validate_prefix(prefix):
     """The prefix unchanged, or ValueError with a sentence. Call before any write."""
     text = prefix or ""
     if not text.strip():
-        raise ValueError("Enter a filled-region type name prefix, like %s." % DEFAULT_PREFIX)
+        raise ValueError("Enter a beginning for the names, like %s." % DEFAULT_PREFIX)
     if any(_refused(char) for char in text):
-        raise ValueError("A prefix can't contain \\ : { } [ ] | ; < > ? ` ~ or line breaks.")
+        raise ValueError("The beginning of a name can't contain \\ : { } [ ] | ; < > ? ` ~ or line breaks.")
     return prefix
 
 
@@ -599,7 +599,8 @@ def plan_status(counts_by_action):
 def disclosure(plan):
     """The sentences under the preview, from plan_summary and the names of the view and the two styles."""
     rows = []
-    for verb, number in (("adds", plan["adds"]), ("changes", plan["updates"]), ("removes", plan["removes"])):
+    for verb, number in (("adds", plan["adds"]), ("changes", plan["updates"]), ("moves", plan["moves"]),
+                         ("removes", plan["removes"])):
         if number:
             # The first of them says what is counted.
             rows.append("%s %s" % (verb, number if rows else counted(number, "row")))
@@ -753,7 +754,7 @@ def plan_summary(actions, types):
     new_notes = sum(1 for action in actions
                     if action["action"] in ("add", "update", "move", "orphan") and clean_label(action.get("label"))
                     and action.get("label_id") is None)
-    return {"adds": tally["add"], "updates": tally["update"], "removes": tally["remove"],
+    return {"adds": tally["add"], "updates": tally["update"], "moves": tally["move"], "removes": tally["remove"],
             "new_types": sum(1 for entry in entries if entry.get("create")),
             "new_notes": new_notes,
             "renamed_types": sum(1 for entry in entries if entry.get("rename"))}

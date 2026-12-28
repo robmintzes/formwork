@@ -17,6 +17,7 @@
   var UNSURE = "The change may be partly there";
   var UNDO = "One Undo takes it all back.";
   var REFUSED = "You can try once more. If Revit refuses again, copy the report and send it to whoever looks after your toolbar.";
+  var REFUSED_AGAIN = "Revit refused again. Copy the report and send it to whoever looks after your toolbar.";
   var SIZES = ["box_w", "box_h", "space", "gap"];
   var NEW_TARGETS = ["new", "new_legend"];
   var USUAL = { box_w: 0.75, box_h: 0.375, pitch: 0.5, gap: 0.125 };      // inches, until the plan has its own
@@ -31,7 +32,7 @@
     model: null, seq: 0, sent: -1, answered: -1, slow: false, slowTimer: null, laterTimer: null, sayTimer: null, foundTimer: null,
     typing: {}, pauseTimers: {}, said: null, found: "", lead: "", quiet: false, early: false, onScreen: null, rule: "", how: "",
     reading: false, viewing: false, viewSeq: 0, unreadView: null, placing: false, applying: false,
-    failure: "", failed: "", gone: "", placeProblem: "", again: false, after: "", dirty: false, touched: false, away: false,
+    failure: "", failed: "", gone: "", placeProblem: "", again: false, retried: false, after: "", dirty: false, touched: false, away: false,
     asking: false, broken: "", report: ""
   };
   var materials = {}, items = {}, labelRows = {}, previewRows = {};
@@ -512,7 +513,7 @@
     show($("labels-words"), nodes.length > 1);
     show($("labels-empty"), !nodes.length);
     var named = S.model ? S.model.rows.filter(function (row) { return row.type_name; })[0] : null;
-    text($("shared-words"), "Each material gets one filled-region type, named " + S.prefix + " and its label. All legends share it: " +
+    text($("shared-words"), "Each material gets one filled-region type, named " + (S.prefix.trim() ? S.prefix + " and" : "after") + " its label. All legends share it: " +
       "a new label here renames the type, but the text in other legends stays.");
     text($("prefix-words"), named ? "For example: " + named.type_name : "");
     show($("prefix-words"), !!named);
@@ -734,7 +735,7 @@
     // Only the swatches are to scale: rows keep a height that can be read. Revit's API gives no width for a line weight.
     var size = fit < 0.995 ? Math.max(1, Math.round(fit * 100)) + "% of printed size, to fit" : "printed size";
     var said = !rows.length ? "" : (types ? "The swatches show what each filled-region type looks like."
-      : "Swatches at " + size + ". Labels and spacing are not to scale.") + " Line weights are not shown.";
+      : "Swatches at " + size + ". Labels and spacing are not to scale, and a label prints beside the middle of its swatch.") + " Line weights are not shown.";
     if (model) said += " Model patterns are drawn at the view's scale, 1:" + m.scale + ".";
     text($("sheet-words"), said);
   }
@@ -1208,6 +1209,7 @@
   function apply() {
     S.applying = true;
     S.early = false;
+    S.retried = S.again;
     forget();
     S.report = "";
     show($("result"), false);               // it is about the run before
@@ -1300,7 +1302,7 @@
     }
     var unsure = done.summary === UNSURE;
     var title = unsure ? "Check the project" : "Nothing was changed";
-    var summary = unsure ? sentence(done.summary) + " Look at the legend in Revit. One Undo takes the change back." : REFUSED;
+    var summary = unsure ? sentence(done.summary) + " Look at the legend in Revit. One Undo takes the change back." : S.retried ? REFUSED_AGAIN : REFUSED;
     showResult(title, summary, warnings.length ? [{ name: "Why", said: warnings }] : []);
     S.again = true;
     S.after = "Not changed";
