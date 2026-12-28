@@ -432,7 +432,7 @@
     attribute(field, "aria-describedby", problem ? "offset-help offset-problem" : "offset-help");
     text($("offset-problem"), problem);
     show($("offset-problem"), !!problem);
-    text($("offset-help"), c.position === "C" ? "From the element, on paper. In the middle it isn't used." : "From the element, on paper");
+    text($("offset-help"), "From the element, on paper" + (c.offset_why ? ". " + c.offset_why : ""));
   }
   function commitOffset() {
     var c = category(S.offsetHost), field = $("rule-offset");

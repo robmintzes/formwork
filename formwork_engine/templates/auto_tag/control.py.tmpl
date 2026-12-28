@@ -365,6 +365,7 @@ class Control(object):
         return dict(counts, host=host, label=row["label"], glyph=row["glyph"], types=[[each["family"], each["name"]] for each in types],
                     on=self._is_on(host), type=rule["type"] if there else None, missing=u": ".join(rule["type"]) if rule["type"] and not there and types else "",
                     why="" if there else self._no_type(host), position=rule["position"], offset=placement.offset_name(rule["offset"], self.project["metric"]),
+                    offset_why="In the middle it isn't used." if rule["position"] == "C" else "",
                     leader=leader, leader_why=leader_why, turned=rule["turned"])
 
     def state(self):

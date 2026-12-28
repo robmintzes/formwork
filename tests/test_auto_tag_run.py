@@ -672,7 +672,7 @@ class RuleTests(ToolCase):
         door = self.category(DOORS)
         self.assertEqual((door["offset"], door["position"], door["leader"], door["leader_why"], door["turned"], door["on"]), ('1 1/2"', "NE", True, "", True, False))
         self.rule(DOORS, position="C")
-        self.assertEqual((self.category(DOORS)["leader"], "middle" in self.category(DOORS)["leader_why"]), (False, True))
+        self.assertEqual((self.category(DOORS)["leader"], "middle" in self.category(DOORS)["leader_why"], self.category(DOORS)["offset_why"]), (False, True, "In the middle it isn't used."))
         self.rule(DOORS, position="S")
         self.assertTrue(self.category(DOORS)["leader"], "it is as it was before")
         for changes, words in (({"offset": "a bit"}, "like 1/8"), ({"offset": "-1"}, "like 1/8"), ({"offset": "3"}, "at most 2\""), ({"offset": ""}, "like 1/8"), ({"offset": "1/0"}, "like 1/8"),
