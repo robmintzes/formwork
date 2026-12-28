@@ -761,7 +761,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
