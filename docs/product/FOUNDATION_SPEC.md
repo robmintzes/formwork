@@ -91,6 +91,7 @@ none has had its live Revit check.
 | `renumber-along-path` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `grid-bubbles` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `crop-adjust` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
+| `copy-scope-boxes` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `pattern-studio` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `reload-pyrevit` | Support | `pyrevit-sample` | GPL-3.0-only |
 

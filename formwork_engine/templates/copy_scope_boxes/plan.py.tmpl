@@ -1,0 +1,170 @@
+# -*- coding: utf-8 -*-
+"""Copy Scope Boxes: what the copies are called and where they go, without Revit.
+
+``project`` is what reader.py reads of the project and its links:
+
+    {"names": [name] of its own scope boxes, "workshared", "worksets": [{"id", "name", "open"}], "active": id of the active one,
+     "used": [id] of the worksets its scope boxes are on, one for each box,
+     "links": [{"id", "name", "boxes": [{"id", "name", "workset", "size": text, "middle": [x, y, z] in the project}]}],
+     "unloaded": [name of a link that isn't loaded]}
+"""
+from __future__ import absolute_import, division, print_function
+
+from {{ package }}.words import counted, natural
+
+__author__ = {{ author_literal }}
+
+PROHIBITED = u"\\:{}[]|;<>?`~"        # Revit takes none of these in a name
+LONGEST = 200
+SAME_PLACE = 0.001                      # feet
+
+try:
+    TEXT = (basestring,)  # noqa: F821 - IronPython 2.7
+except NameError:
+    TEXT = (str,)
+
+
+def text_of(value):
+    return value.strip() if isinstance(value, TEXT) and len(value) <= LONGEST else u""
+
+
+def key_of(link, box):
+    return "{}:{}".format(link["id"], box["id"])
+
+
+def wrong_with(name, is_valid):
+    """Why Revit won't take a name, in a sentence, or ""."""
+    if not name:
+        return "Enter a name."
+    if any(letter in PROHIBITED for letter in name) or not is_valid(name):
+        return u"Revit names can't have any of these: {}".format(u" ".join(PROHIBITED))
+    return ""
+
+
+# -- the workset -------------------------------------------------------------------------------
+
+def first_workset(project, last):
+    """Where the copies go until the user says something else, as ``Plan`` takes it: the workset that was used last, by name, or
+    the one that most of the project's own scope boxes are on, or one that is named after them, or the active one. None in a
+    project without worksets."""
+    if not project["workshared"]:
+        return None
+    named = dict((workset["name"].lower(), workset["id"]) for workset in project["worksets"])
+    if last:
+        return {"id": named[last.lower()]} if last.lower() in named else {"new": last}
+    known = [key for key in project["used"] if key in named.values()]
+    if known:
+        return {"id": max(sorted(set(known)), key=known.count)}
+    for name in sorted(named):
+        if "scope box" in name:
+            return {"id": named[name]}
+    return {"id": project["active"]}
+
+
+def _workset(project, asked, is_valid):
+    """{"id" or None for a new one, "name", "note", "problem"} of the workset that was asked for, or None without worksets."""
+    if not project["workshared"]:
+        return None
+    asked = asked if isinstance(asked, dict) else {}
+    if "new" in asked:
+        name = text_of(asked["new"])
+        same = [workset for workset in project["worksets"] if workset["name"].lower() == name.lower()]
+        problem = wrong_with(name, is_valid) or ("This workset is there already. Choose it from the list." if same else "")
+        return {"id": None, "name": name, "note": "", "problem": problem}
+    for workset in project["worksets"]:
+        if workset["id"] == asked.get("id"):
+            return {"id": workset["id"], "name": workset["name"], "problem": "", "note": "" if workset["open"] else
+                    "This workset is closed. You won't see the copies until you open it."}
+    return {"id": None, "name": "", "note": "", "problem": "Choose a workset."}
+
+
+# -- the plan ----------------------------------------------------------------------------------
+
+class Plan(object):
+    """``chosen`` is [{"key", "name": what one copy is called, or None to go by the prefix and suffix}], and ``is_valid(name)``
+    is Revit's word on a name. ``rows`` has a dict for each box that is still there, ``gone`` the keys of the others."""
+
+    def __init__(self, project, chosen, prefix, suffix, workset, is_valid):
+        self.project, self.prefix, self.suffix = project, text_of_affix(prefix), text_of_affix(suffix)
+        self.workset, self.rows, self.gone = _workset(project, workset, is_valid), [], []
+        known = dict((key_of(link, box), (link, box)) for link in project["links"] for box in link["boxes"])
+        for one in chosen or []:
+            key = one.get("key")
+            if key in [row["key"] for row in self.rows] or key in self.gone:
+                continue
+            if key not in known:
+                self.gone.append(key)
+                continue
+            link, box = known[key]
+            own = one.get("name")
+            self.rows.append({"key": key, "link": link, "box": box, "own": own is not None,
+                              "name": text_of(own) if own is not None else (self.prefix + box["name"] + self.suffix).strip()})
+        taken, times = set(name.lower() for name in project["names"]), {}
+        for row in self.rows:
+            times[row["name"].lower()] = times.get(row["name"].lower(), 0) + 1
+        for row in self.rows:
+            name = row["name"].lower()
+            row["problem"] = wrong_with(row["name"], is_valid) or (
+                "This project has a scope box with this name." if name in taken else "Another copy has this name." if times[name] > 1 else "")
+
+    def can_run(self):
+        return bool(self.rows) and not any(row["problem"] for row in self.rows) and not (self.workset and self.workset["problem"])
+
+    def for_page(self):
+        """The model that the window's ``preview`` describes, but for its revision."""
+        wrong = len([row for row in self.rows if row["problem"]])
+        return {"can_run": self.can_run(), "prefix": self.prefix, "suffix": self.suffix, "gone": self.gone, "workset": self.workset,
+                "counts": {"chosen": len(self.rows), "wrong": wrong},
+                "rows": [{"key": row["key"], "link": row["link"]["name"], "from": row["box"]["name"], "name": row["name"], "own": row["own"], "problem": row["problem"]}
+                         for row in self.rows]}
+
+    def where(self):
+        """Where the copies go, as the end of a sentence, or ""."""
+        if self.workset is None:
+            return u""
+        return u" on the {} workset {}".format("new" if self.workset["id"] is None else "existing", self.workset["name"])
+
+
+def text_of_affix(value):
+    """A prefix or a suffix keeps its spaces: "Tower - "."""
+    return value if isinstance(value, TEXT) and len(value) <= LONGEST else u""
+
+
+def surprises(shown, now):
+    """[{"box": name, "what"}]: where a fresh plan does something else than the one on screen."""
+    found, later = [], dict((row["key"], row) for row in now.rows)
+    for row in shown.rows:
+        other, name = later.get(row["key"]), row["box"]["name"]
+        if other is None:
+            found.append({"box": name, "what": u"It is no longer in {}, or the link isn't loaded.".format(row["link"]["name"])})
+        elif other["problem"]:
+            found.append({"box": name, "what": other["problem"]})
+        elif other["name"] != row["name"]:
+            found.append({"box": name, "what": u"It is called {} now.".format(other["box"]["name"])})
+        elif max(abs(a - b) for a, b in zip(other["box"]["middle"], row["box"]["middle"])) > SAME_PLACE or other["box"]["size"] != row["box"]["size"]:
+            found.append({"box": name, "what": "It has moved, or it has another size."})
+    if shown.workset and (now.workset is None or now.workset["problem"] or now.workset["name"] != shown.workset["name"]):
+        found.append({"box": "", "what": u"The workset {} is not what it was. {}".format(shown.workset["name"], now.workset["problem"] if now.workset else "").strip()})
+    return found
+
+
+def names_of_links(links):
+    """[a name for each of [(title, the instance's own name)]]. The same link can be placed more than once."""
+    names = []
+    for index, (title, own) in enumerate(links):
+        same = [at for at, (other, _) in enumerate(links) if other == title]
+        if len(same) == 1:
+            names.append(title)
+        elif own and len([1 for at in same if links[at][1] == own]) == 1:
+            names.append(u"{} ({})".format(title, own))
+        else:
+            names.append(u"{} ({} of {})".format(title, same.index(index) + 1, len(same)))
+    return names
+
+
+def in_order(boxes):
+    return sorted(boxes, key=lambda box: natural(box["name"]))
+
+
+def copied(number):
+    return counted(number, "scope box", "scope boxes")

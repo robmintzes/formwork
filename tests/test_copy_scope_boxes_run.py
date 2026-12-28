@@ -1,0 +1,270 @@
+"""Copy Scope Boxes, end to end on the stand-in Revit: reading links, names and worksets, the window's calls and the run. What
+only Revit can answer is in the live list at the end of the tool's guide."""
+
+from __future__ import annotations
+
+import math
+import types
+import unittest
+from unittest import mock
+
+from tests.support import revit_links as revit
+from tests.support.copy_scope_boxes import campus, loaded
+from tests.support.revit_links import ScopeBox
+from tests.test_tool_ports import profile
+
+PROFILE = profile("bimxbert")
+
+
+def refuse(*args):
+    raise revit.Refusal("Not now.")
+
+
+class ToolCase(unittest.TestCase):
+    def setUp(self):
+        self.use(revit.project())
+
+    def use(self, doc):
+        self.doc, self.alerts = doc, []
+        context = loaded(PROFILE, doc, self.alerts)
+        self.script = context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        self.window = self.script.CopyScopeBoxesWindow(doc)
+        self.init = self.window.init_data()
+        self.keys = {(link["name"], box["name"]): box["key"] for link in self.init["links"] for box in link["boxes"]}
+
+    def preview(self, *boxes, own=None, workset=None, prefix="", suffix=""):
+        """The model for these boxes: names in the structural link, or (link, name)."""
+        keys = [self.keys[box if isinstance(box, tuple) else ("Harbor Library - Structure", box)] for box in boxes]
+        chosen = [{"key": key, "name": (own or {}).get(box)} for key, box in zip(keys, boxes)]
+        return self.window.preview(chosen, prefix, suffix, workset or self.init["workset"])
+
+    def apply(self, *boxes, **how):
+        return self.window.apply(self.preview(*boxes, **how)["revision"])
+
+    def boxes(self):
+        return {box.Name: box for box in self.doc.all() if isinstance(box, ScopeBox)}
+
+    def link(self, name):
+        return next(link for link in self.doc.all() if isinstance(link, revit.RevitLinkInstance) and link._name == name)
+
+
+class ReadTests(ToolCase):
+    def test_what_the_window_starts_with(self):
+        init = self.init
+        self.assertEqual([(link["name"], len(link["boxes"]), link["note"]) for link in init["links"]],
+                         [("Harbor Library - Structure", 5, ""), ("Site", 0, ""), ("Tower (North)", 3, ""), ("Tower (South)", 3, "")])
+        self.assertEqual([(box["name"], box["here"], box["workset"]) for box in init["links"][0]["boxes"]], [
+            ("Level 1", True, "Shared Levels and Grids"), ("Level 2", False, "Shared Levels and Grids"), ("Level 3", False, "Shared Levels and Grids"),
+            ("Level 10", False, "Shared Levels and Grids"), ("Möbellager", False, "Structure")])
+        self.assertEqual((init["links"][2]["boxes"][0]["workset"], init["links"][2]["boxes"][0]["size"]), ("", "60'-0\" x 60'-0\" x 80'-0\""))
+        self.assertEqual((init["unloaded"], init["own"], init["workshared"]), (["Landscape.rvt"], 2, True))
+        self.assertEqual(init["worksets"][0], {"id": 1, "name": "Architecture", "open": True})
+
+    def test_links_that_are_placed_twice_have_a_name_each(self):
+        names = self.script.plans.names_of_links
+        self.assertEqual(names([("A", "1"), ("B", "x"), ("B", "y")]), ["A", "B (x)", "B (y)"])
+        self.assertEqual(names([("B", ""), ("B", ""), ("B", "y")]), ["B (1 of 3)", "B (2 of 3)", "B (y)"])
+        self.assertEqual(names([("B", "x"), ("B", "x")]), ["B (1 of 2)", "B (2 of 2)"])
+
+    def test_a_link_that_cannot_be_read(self):
+        with mock.patch.object(revit.Place, "OfPoint", refuse):
+            init = self.window.init_data()
+        self.assertEqual((init["links"][0]["boxes"], init["links"][0]["note"]), ([], "Revit could not read it (Not now)."))
+        with mock.patch.object(ScopeBox, "get_BoundingBox", lambda box, view: None):
+            self.assertEqual([len(link["boxes"]) for link in self.window.init_data()["links"]], [0, 0, 0, 0], "no place, no copy")
+
+    def test_where_the_copies_go_first(self):
+        first = self.script.plans.first_workset
+        worksets = [{"id": 1, "name": "Architecture"}, {"id": 2, "name": "Scope Boxes"}, {"id": 3, "name": "Levels"}]
+        project = {"workshared": True, "worksets": worksets, "active": 1, "used": [3, 1, 3]}
+        self.assertEqual(first(project, "scope boxes"), {"id": 2})
+        self.assertEqual(first(project, "RG-Scope Boxes"), {"new": "RG-Scope Boxes"})
+        self.assertEqual(first(project, ""), {"id": 3})
+        self.assertEqual(first(dict(project, used=[1, 3]), ""), {"id": 1}, "as many on each: the first")
+        self.assertEqual(first(dict(project, used=[]), ""), {"id": 2})
+        self.assertEqual(first(dict(project, used=[9], worksets=worksets[:1]), ""), {"id": 1})
+        self.assertIsNone(first(dict(project, workshared=False), "Scope Boxes"))
+
+    def test_a_large_project(self):
+        self.use(campus())
+        self.assertEqual((len(self.keys), self.init["workset"]), (300, {"id": 3}))
+        model = self.window.preview([{"key": key} for key in self.keys.values()], "", "", self.init["workset"])
+        self.assertEqual((model["can_run"], model["counts"]), (True, {"chosen": 300, "wrong": 0}))
+
+
+class PlanTests(ToolCase):
+    def test_names_that_are_taken_or_that_two_copies_would_have(self):
+        model = self.preview("Level 1", "Level 2", ("Tower (North)", "Podium"), ("Tower (South)", "Podium"))
+        self.assertEqual([(row["name"], row["problem"]) for row in model["rows"]], [
+            ("Level 1", "This project has a scope box with this name."), ("Level 2", ""), ("Podium", "Another copy has this name."), ("Podium", "Another copy has this name.")])
+        self.assertEqual((model["can_run"], model["counts"]), (False, {"chosen": 4, "wrong": 3}))
+        model = self.preview("Level 1", ("Tower (North)", "Podium"), ("Tower (South)", "Podium"), prefix="S - ", own={("Tower (South)", "Podium"): " Podium south "})
+        self.assertEqual([(row["name"], row["own"], row["problem"]) for row in model["rows"]], [("S - Level 1", False, ""), ("S - Podium", False, ""), ("Podium south", True, "")])
+        self.assertTrue(model["can_run"])
+        self.assertEqual(self.preview("Level 2", own={"Level 2": "CORE"})["rows"][0]["problem"], "This project has a scope box with this name.", "Revit doesn't care about case")
+        self.assertEqual(self.preview("Level 2", suffix=" (link)")["rows"][0]["name"], "Level 2 (link)")
+
+    def test_names_that_revit_does_not_take(self):
+        for name, problem in (("", "Enter a name."), ("  ", "Enter a name."), ("a:b", "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~")):
+            self.assertEqual(self.preview("Level 2", own={"Level 2": name})["rows"][0]["problem"], problem)
+        with mock.patch.object(self.script.reader.DB.NamingUtils, "IsValidName", staticmethod(lambda name: False)):
+            self.assertRegex(self.preview("Level 2")["rows"][0]["problem"], "can't have any")
+
+    def test_the_workset(self):
+        for asked, found in (({"id": 1}, {"id": 1, "name": "Architecture", "note": "", "problem": ""}),
+                             ({"id": 4}, {"id": 4, "name": "Links", "note": "This workset is closed. You won't see the copies until you open it.", "problem": ""}),
+                             ({"id": 99}, {"id": None, "name": "", "note": "", "problem": "Choose a workset."}),
+                             ("x", {"id": None, "name": "", "note": "", "problem": "Choose a workset."}),
+                             ({"new": " Scope Boxes "}, {"id": None, "name": "Scope Boxes", "note": "", "problem": ""}),
+                             ({"new": ""}, {"id": None, "name": "", "note": "", "problem": "Enter a name."}),
+                             ({"new": "LINKS"}, {"id": None, "name": "LINKS", "note": "", "problem": "This workset is there already. Choose it from the list."})):
+            model = self.preview("Level 2", workset=asked)
+            self.assertEqual((model["workset"], model["can_run"]), (found, not found["problem"]), asked)
+
+    def test_boxes_that_are_gone_or_named_twice(self):
+        key = self.keys["Harbor Library - Structure", "Level 2"]
+        model = self.window.preview([{"key": "1:2"}, {"key": key}, {"key": key, "name": "x"}, {"key": "1:2"}], 7, None, self.init["workset"])
+        self.assertEqual((model["gone"], [row["name"] for row in model["rows"]], model["prefix"], model["suffix"]), (["1:2"], ["Level 2"], "", ""))
+        self.assertFalse(self.window.preview(None)["can_run"])
+
+
+class RunTests(ToolCase):
+    def test_copies_come_to_the_place_the_link_shows(self):
+        done = self.apply("Level 2", ("Tower (North)", "Podium"), ("Tower (South)", "Podium"), own={("Tower (South)", "Podium"): "Podium south"})["done"]
+        self.assertEqual((done["status"], done["summary"]), ("success", "Copied 3 scope boxes on the existing workset Shared Levels and Grids"))
+        boxes = self.boxes()
+        north, south = boxes["Podium"].middle, boxes["Podium south"].middle
+        self.assertEqual([round(value, 6) for value in (north.X, north.Y, north.Z)], [round(200 + 60 * math.cos(math.radians(30)), 6), 30, 20])
+        self.assertEqual((south.X, south.Y, south.Z), (460, 100, 30))
+        self.assertAlmostEqual(boxes["Podium"].turned, math.radians(30))
+        self.assertEqual({boxes[name].WorksetId.IntegerValue for name in ("Level 2", "Podium", "Podium south")}, {2})
+        self.assertEqual(self.doc.events, ["start Copy Scope Boxes", "commit Copy Scope Boxes"] * 3 + ["one step: Copy Scope Boxes"])
+
+    def test_a_new_workset_is_part_of_the_step(self):
+        done = self.apply("Level 2", workset={"new": "Scope Boxes"})["done"]
+        self.assertEqual(done["summary"], "Copied 1 scope box on the new workset Scope Boxes")
+        self.assertEqual((self.doc.worksets[-1].Name, self.boxes()["Level 2"].WorksetId.IntegerValue), ("Scope Boxes", self.doc.worksets[-1].Id.IntegerValue))
+        self.window = self.script.CopyScopeBoxesWindow(self.doc)
+        self.assertEqual(self.window.init_data()["workset"], {"id": self.doc.worksets[-1].Id.IntegerValue}, "remembered by name")
+
+    def test_no_copy_no_workset(self):
+        self.doc.refuses_copies = ("Level 2",)
+        done = self.apply("Level 2", workset={"new": "Scope Boxes"})["done"]
+        self.assertEqual((done["status"], done["summary"], done["rows"][0]["reason"]), ("failed", "Nothing was copied", "Revit would not copy it (Can't paste this element)."))
+        self.assertEqual((len(self.doc.worksets), self.doc.events[-1]), (4, "taken back: Copy Scope Boxes"))
+        self.doc.refuses_copies, self.doc.refuses_worksets = (), "Worksets are locked."
+        done = self.apply("Level 2", workset={"new": "Scope Boxes"})["done"]
+        self.assertEqual((done["status"], done["warnings"], len(self.boxes())), ("failed", ["Revit would not make the workset Scope Boxes (Worksets are locked)."], 2))
+        self.assertEqual(self.script.remembered.read("copy-scope-boxes"), {}, "what failed isn't remembered")
+
+    def test_without_worksets(self):
+        self.use(revit.project(workshared=False))
+        done = self.apply("Level 2")["done"]
+        self.assertEqual((self.init["workset"], done["summary"]), (None, "Copied 1 scope box"))
+
+    def test_one_that_revit_refuses_costs_the_others_nothing(self):
+        self.doc.refuses_copies = ("Level 2",)
+        done = self.apply("Level 2", "Level 3")["done"]
+        self.assertEqual((done["status"], done["summary"]), ("partial", "Copied 1 scope box on the existing workset Shared Levels and Grids"))
+        self.assertEqual([(row["name"], bool(row["reason"])) for row in done["rows"]], [("Level 2", True), ("Level 3", False)])
+
+    def test_a_copy_that_comes_out_differently_is_taken_back(self):
+        for change, back, reason in ((dict(shifts=revit.XYZ(0, 0, 1)), dict(shifts=None), "The copy was not in the same place as the original."),
+                                     (dict(brings=2), dict(brings=1), "Revit copied something else along for it."), (dict(brings=0), dict(brings=1), "Revit copied nothing for it."),
+                                     (dict(stuck=True), dict(stuck=False), "Revit did not put the copy on the workset Shared Levels and Grids.")):
+            self.doc.__dict__.update(change)
+            self.assertEqual(self.apply("Level 2")["done"]["rows"][0]["reason"], reason)
+            self.doc.__dict__.update(back)
+            self.assertEqual(set(self.boxes()), {"Level 1", "Core"})
+        with mock.patch.object(ScopeBox, "Name", property(lambda box: box._name, lambda box, name: None)):
+            self.assertEqual(self.apply("Level 2", own={"Level 2": "Second"})["done"]["rows"][0]["reason"], "Revit called the copy Level 2.")
+
+    def test_what_revit_warns_about_and_what_breaks(self):
+        self.doc.failures = [("Copy Scope Boxes", ("Warning", "Scope boxes overlap."))]
+        self.assertEqual(self.apply("Level 2")["done"]["warnings"], ["Revit warns: Scope boxes overlap."])
+        self.doc.failures = []
+        with mock.patch.object(self.script.writer.Copying, "_copy", side_effect=RuntimeError("broken")):
+            done = self.apply("Level 3")["done"]
+        self.assertEqual((done["status"], done["warnings"], self.doc.events[-1]), ("failed", ["Revit stopped the change: broken"], "taken back: Copy Scope Boxes"))
+        group = self.script.writer.DB.TransactionGroup
+        with mock.patch.object(group, "Assimilate", return_value="RolledBack"):
+            self.assertEqual(self.apply("Level 3")["done"]["warnings"], ["Revit did not finish the change."])
+        with mock.patch.object(group, "Assimilate", return_value="RolledBack"), mock.patch.object(group, "RollBack", return_value="Pending"):
+            self.assertEqual(self.apply("Level 3")["done"]["summary"], "The change may be partly there")
+
+
+class WindowTests(ToolCase):
+    def test_only_the_last_preview_can_run_and_only_once(self):
+        first, last = self.preview("Level 2"), self.preview("Level 3")
+        for stale in (first["revision"], None):
+            with self.assertRaisesRegex(ValueError, "preview has changed"):
+                self.window.apply(stale)
+        self.assertEqual(self.window.apply(last["revision"])["done"]["status"], "success")
+        for call in (lambda: self.window.apply(last["revision"]), lambda: self.window.apply(self.preview("Level 1")["revision"])):
+            with self.assertRaisesRegex(ValueError, "preview has changed"):
+                call()
+
+    def test_a_project_or_a_link_that_changed(self):
+        structure = self.link("Harbor Library - Structure : 1")
+        box = next(each for each in structure.source.all() if each._name == "Level 2")
+
+        def meanwhile(change, back, **how):
+            model = self.preview("Level 2", **how)
+            change()
+            events = list(self.doc.events)
+            found = self.window.apply(model["revision"])
+            self.assertEqual(self.doc.events, events)
+            back()
+            self.window.project = None
+            return found["changed"]
+
+        def put(thing, **values):
+            return lambda: thing.__dict__.update(values)
+        moved = [{"box": "Level 2", "what": "It has moved, or it has another size."}]
+        self.assertEqual(meanwhile(put(structure, place=revit.Place(0, 1, 0)), put(structure, place=revit.Place())), moved)
+        self.assertEqual(meanwhile(put(box, size=(10, 10, 10)), put(box, size=(110, 90, 12))), moved)
+        self.assertEqual(meanwhile(put(box, _name="Second"), put(box, _name="Level 2")), [{"box": "Level 2", "what": "It is called Second now."}])
+        self.assertEqual(meanwhile(put(box, _name="Second", size=(10, 10, 10)), put(box, _name="Level 2", size=(110, 90, 12)), own={"Level 2": "Mine"}), moved)
+        source = structure.source
+        self.assertEqual(meanwhile(put(structure, source=None), put(structure, source=source)),
+                         [{"box": "Level 2", "what": "It is no longer in Harbor Library - Structure, or the link isn't loaded."}])
+        core = self.boxes()["Core"]
+        self.assertEqual(meanwhile(put(core, _name="Level 2"), put(core, _name="Core")), [{"box": "Level 2", "what": "This project has a scope box with this name."}])
+        shared = self.doc.worksets[1]
+        self.assertEqual(meanwhile(put(shared, Name="Grids"), put(shared, Name="Shared Levels and Grids")), [{"box": "", "what": "The workset Shared Levels and Grids is not what it was."}])
+        self.assertEqual(meanwhile(put(shared, Name="Boxes"), put(shared, Name="Shared Levels and Grids"), workset={"new": "Boxes"}),
+                         [{"box": "", "what": "The workset Boxes is not what it was. This workset is there already. Choose it from the list."}])
+
+    def test_what_was_read_is_old_after_a_change(self):
+        ScopeBox(self.doc, "Level 2", (0, 0, 0))
+        self.assertTrue(self.preview("Level 2")["can_run"], "read once")
+        self.window.project_changed(None, types.SimpleNamespace(GetDocument=lambda: self.doc))
+        self.assertFalse(self.preview("Level 2")["can_run"])
+        self.doc.IsValidObject = False
+        self.window.project_changed(None, types.SimpleNamespace(GetDocument=refuse))
+
+    def test_a_project_that_is_away(self):
+        model = self.preview("Level 2")
+        for change, back, words in ((dict(IsReadOnly=True), dict(IsReadOnly=False), "busy with this project"), (dict(IsModifiable=True), dict(IsModifiable=False), "busy with this project"),
+                                    (dict(IsValidObject=False), dict(IsValidObject=True), "is closed")):
+            self.doc.__dict__.update(change)
+            for call in (lambda: self.window.apply(model["revision"]), lambda: self.window.preview([]), self.window.init_data):
+                with self.assertRaisesRegex(ValueError, words):
+                    call()
+            self.doc.__dict__.update(back)
+        with mock.patch.object(self.script.revit, "doc", revit.project()), self.assertRaisesRegex(ValueError, "Go back to Harbor Library"):
+            self.window.preview([])
+
+    def test_the_command(self):
+        shown = []
+        with mock.patch.object(self.script.CopyScopeBoxesWindow, "show", lambda window: shown.append(window), create=True):
+            self.script.main()
+            self.assertEqual((len(shown), self.alerts, self.doc.Application.DocumentChanged.handlers), (1, [], []))
+            self.doc.IsFamilyDocument = True
+            self.script.main()
+        self.assertEqual((len(shown), self.alerts), (1, ["Open a project first. A family has no linked models."]))
+
+
+if __name__ == "__main__":
+    unittest.main()

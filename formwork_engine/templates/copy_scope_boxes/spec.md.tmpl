@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-scope-boxes] {{ tab_display }} scope box tools
+
+## [TB-{{ tab_id }}-scope-boxes-views] Views Panel
+
+```yaml
+tools:
+  - id: copy-scope-boxes
+    display_name: Copy Scope Boxes
+    type: PushButton
+    category: views
+    risk: Low
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Copy scope boxes from loaded links into the project, in the same place, with names that are checked first, on the workset the user picks. One undoable step.
+    source_path: {{ button_path }}
+```

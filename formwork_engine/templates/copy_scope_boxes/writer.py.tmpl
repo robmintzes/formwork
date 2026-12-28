@@ -1,0 +1,104 @@
+# -*- coding: utf-8 -*-
+"""Copy Scope Boxes: the run. The only place that changes the project.
+
+Every copy gets a transaction of its own, so that one that Revit refuses costs the others nothing, and the run is one step to
+undo. A copy stays only when it has its name, its workset and its place.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from System.Collections.Generic import List
+
+from {{ package }}.changes import Refused, Unsure, one_by_one, refused
+from {{ package }}.compat import eid
+from {{ package }}.log import log
+import {{ ns }}_boxes_plan as plans
+import {{ ns }}_boxes_reader as reader
+
+__author__ = {{ author_literal }}
+
+UNDO = "Copy Scope Boxes"
+PLACE = 0.01            # feet: how far off a copy can be
+
+
+class KeepTheProjects(DB.IDuplicateTypeNamesHandler):
+    """A type that both have stays the project's, without a question."""
+
+    def OnDuplicateTypeNamesFound(self, args):
+        return DB.DuplicateTypeAction.UseDestinationTypes
+
+
+class Copying(object):
+    """``workset`` is the id of the one the copies go to, once there is one."""
+
+    def __init__(self, doc, plan):
+        self.doc, self.plan = doc, plan
+        self.workset = plan.workset["id"] if plan.workset else None
+
+    def make_workset(self):
+        """Returns None: a new workset alone is no reason to keep the run."""
+        made, reason = refused(lambda: DB.Workset.Create(self.doc, self.plan.workset["name"]))
+        if made is None:
+            raise Refused(u"Revit would not make the workset {} ({}).".format(self.plan.workset["name"], (reason or "it gave no reason").rstrip(".")))
+        self.workset = made.Id.IntegerValue
+
+    def copy(self, row):
+        """The name of the copy. Raises Refused."""
+        if self.plan.workset and self.workset is None:
+            raise Refused(u"There is no workset {} for it.".format(self.plan.workset["name"]))
+        name, reason = refused(lambda: self._copy(row))
+        if reason is not None:
+            raise Refused(u"Revit would not copy it ({}).".format(reason.rstrip(".")))
+        return name
+
+    def _copy(self, row):
+        link = self.doc.GetElement(eid(row["link"]["id"]))
+        source = link.GetLinkDocument()
+        one, options = List[DB.ElementId]([eid(row["box"]["id"])]), DB.CopyPasteOptions()
+        options.SetDuplicateTypeNamesHandler(KeepTheProjects())
+        made = list(DB.ElementTransformUtils.CopyElements(source, one, self.doc, link.GetTotalTransform(), options))
+        if len(made) != 1:
+            raise Refused("Revit copied {} for it.".format("something else along" if made else "nothing"))
+        box = self.doc.GetElement(made[0])
+        box.Name = row["name"]
+        if self.workset is not None:
+            box.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM).Set(self.workset)
+        self.doc.Regenerate()
+        middle, _ = reader.middle_of(box)
+        if box.Name != row["name"]:
+            raise Refused(u"Revit called the copy {}.".format(box.Name))
+        if self.workset is not None and box.WorksetId.IntegerValue != self.workset:
+            raise Refused(u"Revit did not put the copy on the workset {}.".format(self.plan.workset["name"]))
+        if middle is None or max(abs(a - b) for a, b in zip(middle, row["box"]["middle"])) > PLACE:
+            raise Refused("The copy was not in the same place as the original.")
+        return row["name"]
+
+
+def run(doc, plan):
+    """Carry out a plan.Plan that was made just now. Returns {"status": "success", "partial" or "failed", "summary",
+    "rows": [{"key", "from", "name": what the copy is called, "reason": why there is none, or ""}], "warnings"}."""
+    copying, warnings = Copying(doc, plan), []
+    works = [(lambda row: lambda: copying.copy(row))(row) for row in plan.rows]
+    new = plan.workset is not None and plan.workset["id"] is None
+    try:
+        done = one_by_one(doc, UNDO, ([copying.make_workset] if new else []) + works, warnings)
+    except Unsure as reason:
+        return _failed("The change may be partly there", reason)
+    except Refused as reason:
+        return _failed("Nothing was copied", reason)
+    except Exception as error:
+        log(u"Copy Scope Boxes: failed: {}", error)
+        return _failed("Nothing was copied", u"Revit stopped the change: {}".format(error))
+    if new:
+        if done[0][1]:
+            return _failed("Nothing was copied", done[0][1])
+        done = done[1:]
+    rows = [{"key": row["key"], "from": row["box"]["name"], "name": row["name"], "reason": reason or ""} for row, (_, reason) in zip(plan.rows, done)]
+    worked = len([row for row in rows if not row["reason"]])
+    return {"status": "failed" if not worked else "success" if worked == len(rows) else "partial",
+            "summary": u"Copied {}{}".format(plans.copied(worked), plan.where()) if worked else "Nothing was copied", "rows": rows,
+            "warnings": [u"Revit warns: {}".format(text) for text in warnings]}
+
+
+def _failed(summary, reason):
+    return {"status": "failed", "summary": summary, "rows": [], "warnings": [u"{}".format(reason)]}

@@ -135,6 +135,7 @@
     "renumber-along-path",
     "grid-bubbles",
     "crop-adjust",
+    "copy-scope-boxes",
     "pattern-studio",
     "reload-pyrevit",
     "revit-addin",

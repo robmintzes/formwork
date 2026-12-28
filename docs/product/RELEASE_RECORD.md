@@ -711,9 +711,34 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   The source was used in Revit on elevations on a sheet; its own list of checks has no recorded results. **The port has not
   been run in Revit.**
 
+## R20 - Copy Scope Boxes (2026-12-28)
+
+- **Authorization:** Rob, 2026-12-27; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R20). SHA-256:
+  - `script.py`: `b33308c58a2825a7cf4f566e0b6d91002dd726b213a16355a4e92ce2264db517`
+  - `copy_scope_boxes_core.py`: `67032301397c0ca3ea1d2cacd74778d9e4652ed48046d725587a8b2bc09907e8`
+  - `copy_scope_boxes_revit.py`: `56d4d58aac1ddca466642071ed056db561155ee109f89b08709cf3948197a6b1`
+  - `CopyScopeBoxes_UI.html`: `3c15c57ac173d813138eccf7a268c952e7b5395e64077716661020e3f75749a7`
+- **Kept:** the scope boxes of every loaded link in one list, a prefix and a suffix for all and a name of its own for each, names
+  checked against the project and against each other before anything is copied, the same place, one Undo with the workset, and
+  the window staying open.
+- **Changed, for other firms:** the copies go to a workset that the user picks, or a new one by name. It starts with the one used
+  last, or the one that most of the project's own scope boxes are on. The source always used one firm's workset, and made it
+  when it was missing.
+- **Changed, because it could do something else than it showed:**
+  - Only the table that is on screen can run, and nothing is copied when the project or a link has changed since: a box that has
+    moved or has another name, a link that has moved, a name that is taken meanwhile.
+  - Each copy is checked for its name, its workset and its place, and taken back when one is wrong. The source reported a
+    workset that it couldn't set as a note, and didn't look at the place.
+- **Changed, because one could cost all:** each copy has a transaction of its own, in one step to undo. In the source, one scope
+  box that Revit refused undid the others.
+- **Verification:** `tests/test_copy_scope_boxes_run.py` on a stand-in for Revit; `tests/test_copy_scope_boxes_page.py`; the whole of
+  its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R19, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R20, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

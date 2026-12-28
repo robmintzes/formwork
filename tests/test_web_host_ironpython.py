@@ -482,6 +482,31 @@ result = {"text": dumps({"rows": [[row["name"], row["state"], row["after"]] for 
                          "surprises": len(plans.surprises(plan, plan)), "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
+# Copy Scope Boxes' whole Python but the window, on the stand-in Revit: a .NET list, closures, and names that aren't ASCII.
+BOXES_SCRIPT = r"""import sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_links
+doc = revit_links.project()
+found = revit_links.modules(doc)
+found["Autodesk.Revit.DB"].ElementId = revit_links.ElementId
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_boxes_plan as plans
+import bimxbert_boxes_reader as reader
+import bimxbert_boxes_writer as writer
+from bimxbert_web.bridge import dumps
+
+project = reader.read(doc)
+keys = [plans.key_of(link, box) for link in project["links"] for box in link["boxes"]]
+plan = plans.Plan(project, [{"key": key, "name": None} for key in keys[:6]], u"\u00dc ", "", {"new": u"M\u00f6bel"}, reader.is_valid_name)
+doc.refuses_copies = ("Level 2",)
+done = writer.run(doc, plan)
+result = {"text": dumps({"names": [row["name"] for row in plan.for_page()["rows"]], "summary": done["summary"], "reasons": [row["reason"] for row in done["rows"]],
+                         "first": plans.first_workset(project, u"M\u00f6bel"), "wrong": plans.wrong_with(u"a|\u00f6", reader.is_valid_name), "surprises": len(plans.surprises(plan, plan)),
+                         "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
 # The shared transactions, with real .NET errors in the place of Revit's: what a user reads is one sentence.
 CHANGES_SCRIPT = r"""import sys, types, System
 
@@ -911,7 +936,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -1001,6 +1026,24 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertTrue(found["page"], details)
         self.assertEqual(found["events"], ["commit Spline to Arcs", "start Dimension the walls", "commit Dimension the walls",
                                            "one step: Spline to Arcs"], details)
+
+    def _boxes_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Views.panel/CopyScopeBoxes.pushbutton"))
+        result, details = self._run(runtime, BOXES_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual(found["names"], ["\u00dc Level 1", "\u00dc Level 2", "\u00dc Level 3", "\u00dc Level 10", "\u00dc M\u00f6bellager", "\u00dc Podium"], details)
+        self.assertEqual(found["summary"], "Copied 5 scope boxes on the new workset M\u00f6bel", details)
+        self.assertEqual([reason for reason in found["reasons"] if reason], ["Revit would not copy it (Can't paste this element)."], details)
+        self.assertEqual((found["first"], found["wrong"], found["surprises"], found["events"]),
+                         ({"new": "M\u00f6bel"}, "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~", 0, "one step: Copy Scope Boxes"), details)
+
+    def test_copy_scope_boxes_on_netfx(self) -> None:
+        self._boxes_run(ironpython.NETFX)
+
+    def test_copy_scope_boxes_on_netcore(self) -> None:
+        self._boxes_run(ironpython.NETCORE)
 
     def _crops_run(self, runtime: str) -> None:
         self._engine(runtime)

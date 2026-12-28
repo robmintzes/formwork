@@ -1,0 +1,74 @@
+# -*- coding: utf-8 -*-
+"""Copy Scope Boxes: reading the project and its links. Nothing here writes."""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+
+from {{ package }}.changes import refused
+from {{ package }}.compat import eid_int
+import {{ ns }}_boxes_plan as plans
+
+__author__ = {{ author_literal }}
+
+
+def boxes_of(doc):
+    return list(DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_VolumeOfInterest).WhereElementIsNotElementType())
+
+
+def middle_of(box, transform=None):
+    """The middle of a scope box as [x, y, z], and its size as [x, y, z], or (None, None) when Revit doesn't say."""
+    around = box.get_BoundingBox(None)
+    if around is None:
+        return None, None
+    middle = (around.Min + around.Max) * 0.5
+    if transform is not None:
+        middle = transform.OfPoint(middle)
+    size = around.Max - around.Min
+    return [middle.X, middle.Y, middle.Z], [size.X, size.Y, size.Z]
+
+
+def is_valid_name(name):
+    return DB.NamingUtils.IsValidName(name)
+
+
+def _workset_of(doc, element):
+    workset = DB.WorksetTable.GetWorkset(doc, element.WorksetId) if doc.IsWorkshared else None
+    return "" if workset is None else workset.Name
+
+
+def _length(doc, feet):
+    return DB.UnitFormatUtils.Format(doc.GetUnits(), DB.SpecTypeId.Length, feet, False)
+
+
+def _boxes_in(doc, link, source):
+    transform, found = link.GetTotalTransform(), []
+    for box in boxes_of(source):
+        middle, size = middle_of(box, transform)
+        if middle is not None:
+            found.append({"id": eid_int(box.Id), "name": box.Name, "workset": _workset_of(source, box), "middle": middle,
+                          "size": " x ".join(_length(doc, side) for side in size)})
+    return plans.in_order(found)
+
+
+def read(doc):
+    """The project and its links, as plan.py describes them. A link that is placed twice counts twice."""
+    links, unloaded = [], []
+    for link in DB.FilteredElementCollector(doc).OfClass(DB.RevitLinkInstance):
+        source = link.GetLinkDocument()
+        if source is None:
+            kind = doc.GetElement(link.GetTypeId())
+            unloaded.append(link.Name if kind is None else DB.Element.Name.GetValue(kind))
+            continue
+        own = link.get_Parameter(DB.BuiltInParameter.RVT_LINK_INSTANCE_NAME)
+        links.append((link, source, source.Title, (own.AsString() or "") if own is not None else ""))
+    links.sort(key=lambda each: (each[2].lower(), eid_int(each[0].Id)))
+    names, own_boxes, found = plans.names_of_links([(title, own) for _, _, title, own in links]), boxes_of(doc), []
+    for name, (link, source, _, _) in zip(names, links):
+        boxes, reason = refused(lambda: _boxes_in(doc, link, source))
+        found.append({"id": eid_int(link.Id), "name": name, "boxes": boxes or [], "note": u"" if reason is None else u"Revit could not read it ({}).".format(reason.rstrip("."))})
+    worksets = [] if not doc.IsWorkshared else sorted(
+        ({"id": workset.Id.IntegerValue, "name": workset.Name, "open": bool(workset.IsOpen)} for workset in
+         DB.FilteredWorksetCollector(doc).OfKind(DB.WorksetKind.UserWorkset)), key=lambda workset: workset["name"].lower())
+    return {"names": [box.Name for box in own_boxes], "workshared": bool(doc.IsWorkshared), "worksets": worksets,
+            "active": doc.GetWorksetTable().GetActiveWorksetId().IntegerValue if doc.IsWorkshared else None,
+            "used": [box.WorksetId.IntegerValue for box in own_boxes] if doc.IsWorkshared else [], "links": found, "unloaded": sorted(set(unloaded))}
