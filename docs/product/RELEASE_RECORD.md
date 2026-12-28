@@ -819,7 +819,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Kept:** which layer, panel or parameter governs a type, and when a person has to decide; a mark that the user types; the code in
   a type's name changing along, on request; types that share a mark; the project, the view or the selection; the section of the
   layers; Select in Revit; the Excel file; types borrowed before the run, and the one that somebody else has left as it is; marks
-  and names in one transaction, each read back; no promise of Undo after borrowing. Walls are left out, as in the source.
+  and names in one transaction, each read back; no promise of Undo after borrowing; an Excel file that is replaced only once the new one is whole. Walls are left out, as in the source.
 - **Simpler:** Python works out every mark, name and reason, and the page shows it. In the source, the page had the rules a second time,
   and sent what it had worked out along with where each name came from, for Python to check.
 - **Changed, because it could write the wrong mark or name:**
@@ -828,7 +828,13 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - When the layer that shows has a material without a mark, the user decides. The source took the mark of the next finish layer: an
     underlayment's for the oak on top of it. The same goes for a glazed roof in which some of the panels have a material without a
     mark, or are walls, and for a Generic Model with one mark on the type and another on its elements.
-  - A dimension or a rating in a name is no code. The source could turn `3" Slab` into `CN-01" Slab`, and `UL-D916` into `CN-01`.
+  - The materials of a panel in the roof count beside those of its type, and so do those of shared families in a Generic Model. A layer
+    whose material is gone is not taken for `<By Category>`.
+  - A layer that the user picked and that has another material since, or no mark, has to be picked again. The source went back to
+    the one that it would have chosen itself.
+  - A dimension or a rating in a name is no code. The source could turn `3" Slab` into `CN-01" Slab`, and `UL-D916` or `R-30` into `CN-01`.
+- **Changed, because it could write an old mark:** in a workshared project, a type whose material has a newer version in the central
+  model stays as it is until the user has reloaded the latest.
 - **Changed, because it asked again:** a type that has one of the marks that a decision is between counts as decided. In the
   source, a roof with two faces that show needed a decision every time the tool was opened.
 - **Changed, because it could take long:** Generic Models are only read when the user asks for them or has selected one, because

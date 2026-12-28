@@ -26,13 +26,14 @@ DUPLICATE = plain(Guid="6e1efefe-c8e0-483d-8482-150b9f1da21a")
 
 
 class Document(revit_legends.Document):
-    """``others`` is {type's id: who has it}, ``mine`` the ids of what this user has already, ``newer`` those that somebody has
+    """``others`` is {type's id: who has it}, ``unheard`` the same for what this copy of the project doesn't know yet, ``mine`` the ids of what this user has already, ``newer`` those that somebody has
     changed in the central model since, and ``central`` an error that it answers with, or None. ``locked_for`` is how often the
     central model is locked when it is asked. ``mark_comes_out`` and ``name_comes_out`` change what is written, as nobody
     expects of Revit, and ``refuses_marks`` is Revit's message for one."""
 
     def __init__(self, title, unit="feetFractionalInches"):
         revit_legends.Document.__init__(self, title, unit=unit)
+        self.unheard = {}
         self.others, self.mine, self.central, self.locked_for, self.borrowed_now = {}, set(), None, 0, []
         self.mark_comes_out = self.name_comes_out = self.refuses_marks = None
         self.unique_names, self.IsReadOnly, self.IsModelInCloud, self.central_path = False, False, False, "//server/library.rvt"
@@ -190,7 +191,11 @@ class Placed(Element):
 
 
 class FamilyInstance(Placed):
-    pass
+    """``nested`` are the shared families in it."""
+    nested = ()
+
+    def GetSubComponentIds(self):
+        return [each.Id for each in self.nested]
 
 
 def grid(panels=(), mullions=()):
@@ -266,7 +271,7 @@ def _check_out(doc, keys, options):
     for _ in range(doc.locked_for):
         if not options.patience.ShouldWaitForLockAvailability():
             raise Refusal("Editing permissions for the central model are locked.")
-    got = [key for key in keys if key.Value not in doc.others]
+    got = [key for key in keys if key.Value not in doc.others and key.Value not in doc.unheard]
     doc.borrowed_now += [key.Value for key in got if key.Value not in doc.mine]
     doc.mine.update([key.Value for key in got])
     return got
@@ -308,7 +313,7 @@ def modules(doc, alerts=None):
     db.ICentralLockedCallback, db.TransactWithCentralOptions = object, Options
     db.WorksharingUtils = plain(
         GetCheckoutStatus=staticmethod(_status), CheckoutElements=staticmethod(_check_out),
-        GetWorksharingTooltipInfo=staticmethod(lambda doc, key: plain(Owner=doc.others.get(key.Value) or "")),
+        GetWorksharingTooltipInfo=staticmethod(lambda doc, key: plain(Owner=doc.others.get(key.Value) or doc.unheard.get(key.Value) or "")),
         GetModelUpdatesStatus=staticmethod(lambda doc, key: "UpdatedInCentral" if key in doc.newer else "CurrentWithCentral"))
     found["System.Collections.Generic"].HashSet = revit_curves.revit_views.Generic(HashSet)
     if "clr" in found:

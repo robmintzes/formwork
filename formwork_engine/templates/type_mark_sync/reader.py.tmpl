@@ -33,7 +33,7 @@ KINDS = {"floors": DB.FloorType, "ceilings": DB.CeilingType, "roofs": DB.RoofTyp
 
 # Paint is only a warning, so it may stop early. The other two are there so that no project can hang the tool: past them, the
 # type counts as one that could not be read.
-MOST_PAINTED, MOST_SHAPES, MOST_PARTS = 500, 2000, 20000
+MOST_PAINTED, MOST_SHAPES, MOST_PARTS, MOST_NESTED = 500, 2000, 5000, 100
 NOT_HERE = "This view shows no floors, ceilings, roofs or Generic Models."
 
 # What a sloped glazing type is made of where nobody has changed it.
@@ -49,9 +49,14 @@ def name_of(element):
     return DB.Element.Name.GetValue(element) or u""
 
 
-def mark_of(element, which):
+def text_of(element, which):
+    """What a parameter says, to the letter."""
     parameter = element.get_Parameter(which)
-    return rules.text(parameter.AsString()) if parameter is not None else u""
+    return (parameter.AsString() or u"") if parameter is not None else u""
+
+
+def mark_of(element, which):
+    return rules.text(text_of(element, which))
 
 
 def is_id(key):
@@ -96,13 +101,14 @@ class Materials(object):
         self.doc, self.known = doc, {}
 
     def get(self, key):
-        """What a layer or a source says of its material. An id that isn't a material's any more counts as <By Category>."""
+        """What a layer or a source says of its material. One that is gone is not <By Category>: nobody chose to have none."""
         if not is_id(key):
             return self.BY_CATEGORY
         number = eid_int(key)
         if number not in self.known:
             material = self.doc.GetElement(key)
-            self.known[number] = self._facts(number, material) if isinstance(material, DB.Material) else self.BY_CATEGORY
+            self.known[number] = self._facts(number, material) if isinstance(material, DB.Material) else dict(
+                self.BY_CATEGORY, material_id=number, material_name="a material that is gone")
         return self.known[number]
 
     @staticmethod
@@ -153,10 +159,11 @@ class Glazing(object):
 
     def __init__(self, doc, materials, notes):
         self.doc, self.materials, self.notes, self.sources = doc, materials, notes, []
-        self.seen, self.found = {}, set()           # {type's id: whether it has a material parameter}, and materials that are in already
+        self.seen, self.found = {}, set()           # {type's id: whether it says a mark itself}, and [(type's id, material's id)] so far
 
     def add(self, role, key, label, origin, element=None):
-        """The materials of a panel's or a mullion's type, or when the type has none to set, of the ``element`` in the roof."""
+        """The materials of a panel's or a mullion's type, and of the ``element`` in the roof, which can have another one. What has no
+        mark in its geometry, a gasket or a frame, only counts when the type doesn't say a mark itself."""
         part = self.doc.GetElement(key) if is_id(key) else None
         if part is None:
             if element is not None:
@@ -165,14 +172,14 @@ class Glazing(object):
         number, label = eid_int(key), u"{}, {}: ".format(label, name_of(part))
         if number not in self.seen:
             own = material_parameters(part, self.materials, role, self.notes, label, u"{}:{}:".format(origin, number), origin)
-            self.seen[number] = bool(own)
+            self.seen[number] = any([source["material_mark"] for source in own])
+            self.found.update([(number, source["material_id"]) for source in own])
             self.sources += own
-        if not self.seen[number] and element is not None:           # a wall as a panel, or a family with its material inside
-            for each in self.notes.read("the materials of a " + role, lambda: list(element.GetMaterialIds(False))):
-                same = u"{}:{}:{}".format(role, number, eid_int(each))
-                if same not in self.found:
-                    self.found.add(same)
-                    self.sources.append(dict(self.materials.get(each), key=same, role=role, label=label + "its geometry", origin=origin))
+        for each in self.notes.read("the materials of a " + role, lambda: list(element.GetMaterialIds(False))) if element is not None else ():
+            material, same = self.materials.get(each), (number, eid_int(each))
+            if same not in self.found and (material["material_mark"] or not self.seen[number]):
+                self.found.add(same)
+                self.sources.append(dict(material, key=u"{}:{}".format(role, number), role=role, label=label + "its geometry", origin=origin))
 
     def of(self, roof_type, roofs):
         for role, label, parameters in GLAZING:
@@ -196,7 +203,20 @@ class Glazing(object):
         return self.sources
 
 
-def _generic(symbol, elements, materials, notes):
+def _with_nested(doc, element, notes):
+    """An element, and the shared families in it. Revit doesn't count their materials as the element's own."""
+    found, left = [], [element]
+    while left:
+        if len(found) == MOST_NESTED:
+            notes.add("there are more than {} families in one of them".format(MOST_NESTED))
+            break
+        found.append(left.pop())
+        if isinstance(found[-1], DB.FamilyInstance):
+            left += [doc.GetElement(key) for key in found[-1].GetSubComponentIds()]
+    return found
+
+
+def _generic(doc, symbol, elements, materials, notes):
     """(sources, names of the material parameters that differ between elements) of a Generic Model type. A mark for all of them is
     only safe when they agree, so every one of them is read."""
     sources = [dict(source, label=source["name"] + " (type)") for source in material_parameters(symbol, materials, "type_param", notes)]
@@ -211,11 +231,12 @@ def _generic(symbol, elements, materials, notes):
     sources += [dict(first[same], label=first[same]["name"] + (" (each element's own)" if same in differ else " (element)")) for same in order]
     covered = set([source["material_id"] for source in sources]).union(*values.values())
     for element in elements[:MOST_SHAPES]:
-        for key in notes.read("the materials of an element", lambda: list(element.GetMaterialIds(False))):
-            material = materials.get(key)
-            if material["material_id"] not in covered and material["material_id"] is not None:
-                covered.add(material["material_id"])
-                sources.append(dict(material, key="geometry:{}".format(material["material_id"]), role="geometry", label="Its geometry", origin=""))
+        for each in notes.read("the families in an element", lambda: _with_nested(doc, element, notes)):
+            for key in notes.read("the materials of an element", lambda: list(each.GetMaterialIds(False))):
+                if eid_int(key) not in covered and is_id(key):
+                    covered.add(eid_int(key))
+                    sources.append(dict(materials.get(key), key="geometry", role="geometry", origin="",
+                                        label="Its geometry" if each is element else "A family in it"))
     if len(elements) > MOST_SHAPES:
         notes.add("there are more than {} of them".format(MOST_SHAPES))
     return sources, [first[same]["name"] for same in order if same in differ]
@@ -242,7 +263,7 @@ def record(doc, category, element_type, elements, materials, unread):
     def look():
         if category == "generic":
             made["in_place"] = bool(element_type.Family.IsInPlace)
-            made["sources"], made["instance_varies"] = _generic(element_type, elements, materials, evidence)
+            made["sources"], made["instance_varies"] = _generic(doc, element_type, elements, materials, evidence)
             return
         structure = element_type.GetCompoundStructure()
         if structure is not None:

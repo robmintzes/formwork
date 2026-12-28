@@ -94,7 +94,8 @@ def is_membrane(layer):
 def layer_candidate(layer):
     mark = layer["material_mark"].strip()
     return {
-        "key": "layer:%d" % layer["index"],
+        # With its material in the key, a pick is lost when the layer gets another one, and doesn't stand for that.
+        "key": "layer:%d:%s" % (layer["index"], layer["material_id"]),
         "role": "layer",
         "index": layer["index"],
         "label": function_label(layer["function"]),
@@ -114,7 +115,7 @@ def layer_candidate(layer):
 def source_candidate(source):
     mark = source["material_mark"].strip()
     return {
-        "key": source["key"],
+        "key": "%s@%s" % (source["key"], source["material_id"]),
         "role": source["role"],
         "label": source["label"].strip(),
         "origin": source.get("origin", ""),
@@ -558,8 +559,11 @@ def validate_mark(mark):
 CODE_TOKEN = re.compile("^[A-Z]+(?:-[A-Z]+)*-[A-Z0-9]+$")
 # These look like one, and rate or test an assembly: UL-D916, STC-50.
 RATINGS = ("ASTM", "CAC", "FM", "IIC", "NRC", "STC", "UL", "ULC")
-# A number next to one of these is a dimension: 3", 3/4, 1.5.
-MEASURES = u"\"'/.,\u2019\u201d\u2032\u2033"
+# So do these, R-30 and U-0.25, unless one is the Type Mark: roofs can be called R-1.
+THERMAL = ("R", "U")
+# What comes after a number that is a dimension: 3", 3/4, 1.5, 150 mm, 2 hr.
+UNIT = re.compile(u"\\s*(?:[\"'/\u2019\u201d\u2032\u2033]|[.,][0-9]|(?:mm|cm|m|in|inch|inches|ft|foot|feet|ga|hr|hrs|hour|hours|lb|lbs|oz|psf)"
+                  u"\\b)", re.IGNORECASE)
 
 # Unicode White_Space, spelled out so that the page and both Pythons agree on every character: Python's own
 # whitespace adds U+001C to U+001F, and JavaScript's adds U+FEFF and leaves out U+0085.
@@ -604,14 +608,15 @@ def _is_code(token):
     if not CODE_TOKEN.match(token):
         return False
     first, last = token.split("-")[0], token.split("-")[-1]
-    if first in RATINGS:
+    if first in RATINGS + THERMAL:
         return False
     return any([ch.isdigit() for ch in last]) or all([ch in "XY" for ch in last])
 
 
 def code_tokens(name):
-    """The codes in a name, as [(start, end, code)] in order."""
-    return [(start, end, name[start:end]) for start, end in _token_runs(name) if _is_code(name[start:end])]
+    """The codes in a name, as [(start, end, code)] in order. One that goes on after a point, WD-01.5, is no code that we know."""
+    return [(start, end, name[start:end]) for start, end in _token_runs(name)
+            if _is_code(name[start:end]) and not (name[end:end + 1] in (".", ",") and name[end + 1:end + 2].isdigit())]
 
 
 def token_spans(name, token):
@@ -631,9 +636,9 @@ def token_spans(name, token):
 
 
 def _is_measure(name, start, end):
-    if not name[start:end].isdigit():
+    if any([ch.isalpha() for ch in name[start:end]]):
         return False
-    return name[end:end + 1] in list(MEASURES) or start > 0 and name[start - 1] in MEASURES
+    return bool(UNIT.match(name, end)) or start > 0 and name[start - 1] in "/.,"
 
 
 def suggest_type_name(name, current_mark, proposed_mark):
@@ -648,7 +653,7 @@ def suggest_type_name(name, current_mark, proposed_mark):
     if not name or not proposed:
         return ""
     span = None
-    if current and current != proposed:
+    if current and current != proposed and current.split("-")[0] not in RATINGS:
         spans = [span for span in token_spans(name, current) if not _is_measure(name, *span)]
         if len(spans) > 1:
             return ""

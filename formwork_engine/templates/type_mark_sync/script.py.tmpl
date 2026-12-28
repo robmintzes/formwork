@@ -9,6 +9,7 @@ import os
 
 from pyrevit import forms, revit
 from System.Collections.Generic import List
+from System.IO import File
 from {{ package }} import remembered
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.bridge import expose
@@ -31,6 +32,19 @@ def file_name(title):
     return u"".join([u"-" if letter in u"\\/:*?\"<>|" else letter for letter in title]).strip() or u"Project"
 
 
+def save(path, made):
+    """Write a file whole, or leave the one that is there as it was. Raises when Excel has it open."""
+    there, new = os.path.exists(path), path + ".new"
+    if there:
+        open(path, "r+b").close()
+    with open(new, "wb") as stream:
+        stream.write(made)
+    if there:
+        File.Replace(new, path, None)
+    else:
+        File.Move(new, path)
+
+
 class TypeMarkSyncWindow(WebToolWindow):
     html_file = os.path.join(HERE, "tool.html")
     title = TITLE
@@ -40,7 +54,7 @@ class TypeMarkSyncWindow(WebToolWindow):
         self.doc, self.uidoc = doc, uidoc
         self.view, self.selection = doc.ActiveView, set()
         self.project = None
-        self.sent = False           # whether the page has the types of this project as they are now
+        self.read = 0               # how often the project was read: the page says from which time its list is
         self.revision = 0           # which model the page got last
         self.plan = None            # what that model showed
         self.letters = reader.refused_letters()
@@ -70,23 +84,29 @@ class TypeMarkSyncWindow(WebToolWindow):
 
     def _project(self, generic):
         if self.project is None or generic and not self.project["generic"]:
-            self.project, self.sent = reader.project(self.doc, generic), False
+            self.project, self.in_view = reader.project(self.doc, generic), None
+            self.read += 1
         return self.project
 
     def _plan(self):
         return plans.Plan(self._project(bool(self.state.get("generic"))), self.state, self.letters, reader.is_valid_name)
 
+    def _in_view(self):
+        """The elements in the view, read when somebody asks: a run doesn't."""
+        if self.in_view is None:
+            view = self.view if self.view is not None and self.view.IsValidObject else None
+            self.in_view, self.view_note = reader.in_view(self.doc, view) if view is not None else (set(), "No view is open.")
+        return self.in_view
+
     def _types(self):
-        """What the page gets of the types. Set ``sent`` once nothing can go wrong any more."""
-        view = self.view if self.view is not None and self.view.IsValidObject else None
-        self.in_view, self.view_note = reader.in_view(self.doc, view) if view is not None else (set(), "No view is open.")
-        return plans.types_for_page(self.project, self.in_view, self.selection, lambda feet: reader.in_words(self.doc, feet))
+        return plans.types_for_page(self.project, self._in_view(), self.selection, lambda feet: reader.in_words(self.doc, feet))
 
     @expose
     def init_data(self, generic=False):
         """The types of the project, the view and the selection. The page asks again when the user wants to see them as they are now:
 
         title        of the project
+        read         the number of this reading, for the page's state
         types        [{"key", "category", "kind", "name", "type_name": without its family's, "mark", "owner": who else is
                      editing it, or "", "blocked": its elements
                      differ, so it can't have a mark, "can_rename", "auto": the key of the part that governs unless the user picks
@@ -103,8 +123,7 @@ class TypeMarkSyncWindow(WebToolWindow):
         self.project, self.plan, self.view = None, None, self.doc.ActiveView
         self.selection, selected_generic = reader.selected(self.doc, self.uidoc)
         generic = self._project(bool(generic) or selected_generic)["generic"]
-        types, self.sent = self._types(), True
-        return {"title": self.doc.Title, "types": types, "generic": generic,
+        return {"title": self.doc.Title, "read": self.read, "types": self._types(), "generic": generic,
                 "categories": [{"key": key, "label": rules.CATEGORY_LABELS[key]} for key in rules.CATEGORIES],
                 "statuses": [{"key": key, "label": rules.STATUS_LABELS[key]} for key in rules.STATUSES],
                 "view": {"name": reader.name_of(self.view) if self.view is not None else "", "note": self.view_note}, "example": plans.example(self.project),
@@ -126,14 +145,15 @@ class TypeMarkSyncWindow(WebToolWindow):
         """What the page's state, as plan.py describes it, would do. The model:
 
         revision     the number to send to ``apply`` and ``export``
-        types        as in ``init_data``, when the project was read again since the page got them, or None
+        read         the number of the reading that this is from
+        types        as in ``init_data``, when the page's list is from another reading, or None. An answer that the page didn't use
+                     doesn't count: it goes by ``state["read"]``.
         rows         {key: {"status", "mark": the Type Mark that the type should have, or "", "source": the key of the part it comes from, or
                      None, "typed": whether it was typed, "suggested": the name with the new code, or "", "name": the new name, or "",
                      "mark_problem", "name_problem": why it can't have it, in a sentence, or "", "writes": {"mark", "name"}: what a run
                      would write if the type is checked}}
         will_change  [key] of the types that a run changes: those that are checked and have something to write
-        counts       {"types", "marks", "names", "replaced": how many of the marks replace another one} of these, but for those that someone
-                     else is editing
+        counts       {"types", "marks", "names", "replaced": how many of the marks replace another one} of these
         primary      {"label", "enabled"}
         duplicates   [{"category", "mark", "keys", "changes": whether the run has a part in it}]: types of a category that share a mark
                      after the run
@@ -142,9 +162,9 @@ class TypeMarkSyncWindow(WebToolWindow):
         self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
         self.state = dict(state or {})
         plan = self._plan()
-        free = [change["type_id"] for change in plan.changes.values() if change["type_id"] not in self.project["owners"]]
-        model = dict(plan.for_page(), revision=self.revision, types=None if self.sent else self._types(), undo=not reader.to_borrow(self.doc, free))
-        self.plan, self.sent = plan, True
+        model = dict(plan.for_page(), revision=self.revision, read=self.read, types=None if self.state.get("read") == self.read else self._types(),
+                     undo=not reader.to_borrow(self.doc, [change["type_id"] for change in plan.changes.values()]))
+        self.plan = plan
         return model
 
     @expose
@@ -176,10 +196,10 @@ class TypeMarkSyncWindow(WebToolWindow):
         """Select the elements of a type in Revit: all of them, or those in the "view" or the "selection" that the list was made for.
         {"selected": how many}"""
         self._at_home()
-        if self.project is None or not self.sent:
+        if self.project is None:
             raise ValueError("The project has changed. Try again.")
         elements = [element for row in self.project["rows"] if row["key"] == key for element in row["placed"]
-                    if where == "whole" or element in (self.in_view if where == "view" else self.selection)]
+                    if where == "whole" or element in (self._in_view() if where == "view" else self.selection)]
         self.uidoc.Selection.SetElementIds(List[reader.DB.ElementId]([eid(element) for element in elements]))
         return {"selected": len(elements)}
 
@@ -198,9 +218,8 @@ class TypeMarkSyncWindow(WebToolWindow):
         rows = self.plan.sheet(keys or [])
         made = export.workbook(rows, [(u"Project", self.doc.Title)] + [tuple(fact) for fact in facts or []], TITLE, __author__, datetime.datetime.now())
         try:
-            with open(path, "wb") as stream:
-                stream.write(made)
-        except (IOError, OSError) as error:
+            save(path, made)
+        except Exception as error:              # .NET's as well as Python's
             log(u"Type Mark Sync: {} can't be written: {}", path, error)
             raise ValueError(u"{} can't be written. If it is open in Excel, close it there and try again.".format(os.path.basename(path)))
         return {"file": os.path.basename(path), "types": len(rows)}

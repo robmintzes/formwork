@@ -555,7 +555,7 @@ doc = revit_marks.project(workshared=True)
 moebel = revit_marks.Material(doc, u"M\u00f6belplatte", u"M\u00d6-01")
 kind = revit_marks.FloorType(doc, u"M\u00d6-07 F\u00fc\u00dfe", [("Finish1", 0.5, moebel)], u"M\u00d6-07")
 code = revit_marks.FloorType(doc, u"WD-07 \u00c4hnlich", [("Finish1", 0.5, revit_marks.named(doc, "Oak, white"))], "WD-07")
-doc.others = {revit_marks.named(doc, "Raised floor").Id.Value: u"Ren\u00e9"}
+doc.unheard = {revit_marks.named(doc, "Raised floor").Id.Value: u"Ren\u00e9"}
 found = revit_marks.modules(doc)
 found["Autodesk.Revit.DB"].ElementId = revit_marks.ElementId
 for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
@@ -1158,7 +1158,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual((found["name"], found["code"], "MÖ-07 Füße" in words, "Möbel<" in words), ("Füße neu", "WD-01 Ähnlich", True, True), details)
         done, page = found["done"], {each["name"]: each for each in found["page"]}
         self.assertEqual((done["status"], [each["reason"] for each in done["problems"]], done["undo"]), ("partial", ["René is editing this type."], False), details)
-        self.assertEqual((len(done["written"]), found["borrowed"]), (found["model"]["counts"]["types"], len(found["model"]["will_change"])), details)
+        self.assertEqual((len(done["written"]), found["borrowed"]), (found["model"]["counts"]["types"] - 1, len(found["model"]["will_change"])), details)
         self.assertEqual((found["left"], page["Limestone 3/4\""]["parts"][0]["thick"], page["WD-01 Oak on sleepers"]["in_view"]), (["Raised floor"], "0.75\"", 2), details)
 
     def test_type_mark_sync_on_netfx(self) -> None:
