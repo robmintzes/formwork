@@ -1,5 +1,686 @@
 # -*- coding: utf-8 -*-
-"""Type Mark Sync: the rules that need no Revit (to be ported)."""
+"""Type Mark Sync: the rules, without Revit.
+
+The reader turns every floor, ceiling, roof and Generic Model type into a plain record. This module decides which
+material governs that type, what its Type Mark should be and what state the type is in, which marks are shared, and
+what a type can be renamed to. The mark goes one way, from the material to the type: nothing here changes a material.
+
+A record holds type_id, category, family_name, type_name, rename_scope, type_mark, type_mark_read_only, placed_ids,
+painted_count, painted_capped, compound, layers (top to bottom), sources (materials that are not layers), in_place,
+instance_varies, evidence_incomplete and scan_incomplete. Ids are ints, marks and names are text, widths are floats.
+
+What a page sends (a picked material, a typed mark, a new name) may be None.
+"""
 from __future__ import absolute_import, division, print_function
 
+import re
+import sys
+
+from {{ package }}.words import counted, natural
+
+if sys.platform == "cli":
+    from System import Char as _NET_CHAR
+else:
+    _NET_CHAR = None
+
 __author__ = {{ author_literal }}
+
+CATEGORIES = ("floors", "ceilings", "roofs", "generic")
+CATEGORY_LABELS = {"floors": "Floors", "ceilings": "Ceilings", "roofs": "Roofs", "generic": "Generic Models"}
+
+# Row states, in the order in which a person works through them. NOMARK also holds the blocked Generic Models.
+MISSING = "missing"
+MISMATCH = "mismatch"
+DECISION = "decision"
+NOMARK = "nomark"
+INSYNC = "insync"
+STATUSES = (MISSING, MISMATCH, DECISION, NOMARK, INSYNC)
+STATUS_LABELS = {MISSING: "Missing", MISMATCH: "Mismatch", DECISION: "Needs a decision", NOMARK: "No mark",
+                 INSYNC: "In sync"}
+
+# What the analysis finds before anybody picks or types anything.
+BASE_AUTO = "auto"
+BASE_DECISION = "decision"
+BASE_NOMARK = "nomark"
+
+KIND_FLOOR = "Compound floor"
+KIND_CEILING = "Compound ceiling"
+KIND_BASIC_CEILING = "Basic ceiling"
+KIND_ROOF = "Basic roof"
+KIND_GLAZING = "Sloped glazing"
+KIND_GENERIC = "Generic Model"
+KIND_INPLACE = "In-place Generic Model"
+
+FINISH_FUNCTIONS = ("Finish1", "Finish2")
+# Revit's names for the layer functions.
+FUNCTION_LABELS = {
+    "Structure": "Structure",
+    "Substrate": "Substrate",
+    "Insulation": "Thermal/Air Layer",
+    "Finish1": "Finish 1",
+    "Finish2": "Finish 2",
+    "Membrane": "Membrane",
+    "StructuralDeck": "Structural Deck",
+    "None": "Layer",
+}
+
+FACE_TOP = "TOP"
+FACE_RCP = "RCP"
+FACE_ROOF_TOP = "TOP / EXT"
+FACE_ROOF_BOTTOM = "BOTTOM / RCP"
+
+ZERO_WIDTH = 1e-9
+MAX_MARK_LENGTH = 255
+MAX_TYPE_NAME_LENGTH = 255
+BY_CATEGORY = "<By Category>"
+
+
+def text(value):
+    """What a page sent, without the spaces at its ends; None is ""."""
+    return "" if value is None else value.strip()
+
+
+# -- candidates --------------------------------------------------------------------------------
+
+def function_label(function):
+    return FUNCTION_LABELS.get(function, function or "Layer")
+
+
+def is_membrane(layer):
+    """A membrane, or any layer without thickness, never shows as the finish."""
+    return layer["function"] == "Membrane" or layer["width"] <= ZERO_WIDTH
+
+
+def layer_candidate(layer):
+    mark = layer["material_mark"].strip()
+    return {
+        "key": "layer:%d" % layer["index"],
+        "role": "layer",
+        "index": layer["index"],
+        "label": function_label(layer["function"]),
+        "function": layer["function"],
+        "width": layer["width"],
+        "core": layer["core"],
+        "membrane": is_membrane(layer),
+        "face": "",
+        "material_id": layer["material_id"],
+        "material_name": layer["material_name"].strip() or BY_CATEGORY,
+        "material_mark": mark,
+        "color": layer.get("color"),
+        "selectable": bool(mark),
+    }
+
+
+def source_candidate(source):
+    mark = source["material_mark"].strip()
+    return {
+        "key": source["key"],
+        "role": source["role"],
+        "label": source["label"].strip(),
+        "origin": source.get("origin", ""),
+        "face": source.get("face", ""),
+        "material_id": source["material_id"],
+        "material_name": source["material_name"].strip() or BY_CATEGORY,
+        "material_mark": mark,
+        "color": source.get("color"),
+        # One instance's material must not set the mark of every instance of the type.
+        "selectable": bool(mark) and source["role"] != "instance_param",
+    }
+
+
+def distinct_marks(candidates):
+    seen = []
+    for cand in candidates:
+        mark = cand["material_mark"]
+        if mark and mark not in seen:
+            seen.append(mark)
+    return seen
+
+
+def find_candidate(row, key):
+    if not key:
+        return None
+    for cand in row["candidates"]:
+        if cand["key"] == key:
+            return cand
+    return None
+
+
+# -- the analysis ------------------------------------------------------------------------------
+
+def _row(record, kind, candidates):
+    category = record["category"]
+    family = record["family_name"].strip()
+    name = record["type_name"].strip()
+    placed = list(record["placed_ids"])
+    painted = record["painted_count"]
+    row = {
+        "key": "%d" % record["type_id"],
+        "type_id": record["type_id"],
+        "category": category,
+        "category_label": CATEGORY_LABELS.get(category, category),
+        "kind": kind,
+        "family": family,
+        "display_name": "%s : %s" % (family, name) if category == "generic" and family else name,
+        "current_mark": record["type_mark"].strip(),
+        "mark_read_only": record["type_mark_read_only"],
+        "placed": placed,
+        "painted": painted,
+        "painted_capped": record["painted_capped"],
+        "candidates": candidates,
+        "auto_source": None,
+        "base": BASE_NOMARK,
+        "blocked": False,
+        "reason": "",
+        "warnings": [],
+        "type_name": name,
+        # The types whose names Revit requires to differ.
+        "rename_scope": record["rename_scope"] or "category:" + category,
+        # An in-place type is renamed with its family, in Revit.
+        "rename_allowed": not (category == "generic" and record.get("in_place")),
+    }
+    if painted > 0:
+        row["warnings"].append({
+            "kind": "painted",
+            "text": "%s%s painted faces. Paint covers the type's material there, so the Type Mark may not match what "
+                    "shows." % ("At least " if record["painted_capped"] else "",
+                                counted(painted, "placed instance has", "placed instances have")),
+        })
+    if row["mark_read_only"]:
+        row["warnings"].append({"kind": "readonly", "text": "This Type Mark is read-only in Revit."})
+    return row
+
+
+def _auto(row, cand, reason):
+    row["base"] = BASE_AUTO
+    row["auto_source"] = cand["key"]
+    row["reason"] = reason
+    return row
+
+
+def _decide(row, reason):
+    row["base"] = BASE_DECISION
+    row["reason"] = reason
+    return row
+
+
+def _nomark(row, reason):
+    row["base"] = BASE_NOMARK
+    row["reason"] = reason
+    return row
+
+
+def _hold_if_incomplete(row, record, instance_checks=False):
+    """Propose nothing when the reader could not see all that a proposal depends on.
+
+    A Type Mark covers every placed instance, so a partial look is not enough. scan_incomplete matters to every
+    category (an instance whose type could not be read, a Material Mark that could not be read). evidence_incomplete
+    lists what the checks of single instances could not read, which only Generic Model and Sloped Glazing proposals
+    depend on (instance_checks).
+    """
+    notes = [n.strip() for n in record["scan_incomplete"] if n.strip()]
+    if instance_checks:
+        notes += [n.strip() for n in record["evidence_incomplete"] if n.strip() and n.strip() not in notes]
+    if not notes:
+        return row
+    row["incomplete"] = True
+    row["warnings"].append({
+        "kind": "incomplete",
+        "text": "The scan could not read all it needs for this type (%s). %s" % (
+            "; ".join(notes[:3]),
+            "Check the model." if row["blocked"] else "Check the model, then set the Type Mark yourself."),
+    })
+    if row["base"] == BASE_AUTO:
+        row["auto_source"] = None
+        _decide(row, "The scan was incomplete, so no mark is proposed. %s" % row["reason"])
+    return row
+
+
+def _is_by_category(cand):
+    """No material is assigned. A material without a name is one that is assigned."""
+    return cand["material_id"] is None and cand["material_name"] == BY_CATEGORY
+
+
+def _assigned_name(cand):
+    return cand["material_name"] if cand["material_name"] != BY_CATEGORY else "an unnamed material"
+
+
+def _analyze_one_sided(record, kind, from_top):
+    """Floors are read from the top layer down, ceilings from the bottom (room) layer up.
+
+    The layer that shows governs whenever it has a mark, whatever its function: an exposed slab on Structure is the
+    finish. Without one, the next finish layer with a mark is proposed. A person decides between finish layers with
+    different marks, and about a named material without a mark over layers that are not finishes, so that a slab's
+    mark never lands on a wood floor.
+    """
+    layers = record["layers"]
+    candidates = [layer_candidate(layer) for layer in layers]
+    row = _row(record, kind, candidates)
+    if not layers:
+        return _nomark(row, "This type has no layers, so there is no material to read a mark from.")
+    order = candidates if from_top else list(reversed(candidates))
+    solid = [c for c in order if not c["membrane"]]
+    if not solid:
+        return _nomark(row, "Every layer is a membrane or has no thickness, so none of them shows.")
+    face = FACE_TOP if from_top else FACE_RCP
+    side = "top" if from_top else "bottom (room side)"
+    exposed = solid[0]
+    exposed["face"] = face
+    if exposed["material_mark"]:
+        return _auto(row, exposed, "The %s layer (%s) shows, and its material has a Material Mark." % (
+            side, exposed["label"]))
+    coded = [c for c in solid if c["material_mark"]]
+    if not coded:
+        if _is_by_category(exposed):
+            return _nomark(row, "The %s layer is <By Category>, and no other layer with thickness has a Material "
+                                "Mark." % side)
+        return _nomark(row, "The %s layer's material has no Material Mark, and no other layer with thickness has "
+                            "one." % side)
+    finishes = [c for c in coded if c["function"] in FINISH_FUNCTIONS]
+    if finishes and len(distinct_marks(finishes)) == 1:
+        chosen = finishes[0]
+        chosen["face"] = face
+        row["warnings"].append({
+            "kind": "exposed",
+            "text": "The %s layer has no Material Mark, so the mark comes from the next finish layer (%s)." % (
+                side, chosen["label"]),
+        })
+        if len(finishes) == 1:
+            return _auto(row, chosen, "The %s layer has no Material Mark. %s is the only finish layer that has "
+                                      "one." % (side, chosen["label"]))
+        return _auto(row, chosen, "The %s layer has no Material Mark. The finish layers that have one all have the "
+                                  "same one." % side)
+    if finishes:
+        return _decide(row, "The %s layer has no Material Mark, and the finish layers have different ones. Pick the "
+                            "layer that sets the Type Mark." % side)
+    if not _is_by_category(exposed):
+        return _decide(row, "The %s layer is %s, which has no Material Mark. Only layers that are not finishes have "
+                            "one, and their marks may not match what shows. Pick a layer, type a Type Mark, or skip "
+                            "this type." % (side, _assigned_name(exposed)))
+    if len(distinct_marks(coded)) == 1:
+        chosen = coded[0]
+        if len(coded) == 1:
+            warning = ("The %s layer is <By Category>, so the mark comes from the only layer that has one (%s, %s). "
+                       "It is not a finish layer. Check that the mark matches what shows." % (
+                           side, chosen["label"], chosen["material_name"]))
+            reason = "The %s layer is <By Category>, and %s is the only layer with a Material Mark." % (
+                side, chosen["label"])
+        else:
+            warning = ("The %s layer is <By Category>, so %s is proposed (from %s). Every layer with a Material Mark "
+                       "has this one, and none is a finish layer. Check that it matches what shows." % (
+                           side, chosen["material_mark"], chosen["label"]))
+            reason = "The %s layer is <By Category>, and every layer with a Material Mark has %s." % (
+                side, chosen["material_mark"])
+        row["warnings"].append({"kind": "exposed", "text": warning})
+        return _auto(row, chosen, reason)
+    return _decide(row, "The %s layer is <By Category>, and the layers that are not finishes have different Material "
+                        "Marks. Pick the layer that sets the Type Mark, or skip this type." % side)
+
+
+def _analyze_roof(record):
+    """A roof shows two faces, its top and its soffit."""
+    candidates = [layer_candidate(layer) for layer in record["layers"]]
+    row = _row(record, KIND_ROOF, candidates)
+    solid = [c for c in candidates if not c["membrane"]]
+    if not solid:
+        return _nomark(row, "This roof type has no layer with thickness, so there is no material to read a mark "
+                            "from.")
+    top = solid[0]
+    bottom = solid[-1]
+    top["face"] = FACE_ROOF_TOP
+    if bottom is not top:
+        bottom["face"] = FACE_ROOF_BOTTOM
+    top_mark = top["material_mark"]
+    bottom_mark = bottom["material_mark"] if bottom is not top else ""
+    if top_mark and bottom_mark and top_mark != bottom_mark:
+        return _decide(row, "The top face has %s and the soffit has %s. Pick the face that sets the Type Mark." % (
+            top_mark, bottom_mark))
+    if top_mark:
+        if bottom_mark:
+            return _auto(row, top, "The top face and the soffit have the same Material Mark.")
+        return _auto(row, top, "The top face's material has a Material Mark.")
+    if bottom_mark:
+        return _auto(row, bottom, "Only the soffit's material has a Material Mark.")
+    coded = [c for c in solid if c["material_mark"]]
+    if not coded:
+        return _nomark(row, "No layer with thickness on this roof type has a Material Mark.")
+    assigned = [c for c in (top, bottom) if not _is_by_category(c)]
+    if not assigned and len(distinct_marks(coded)) == 1:
+        chosen = coded[0]
+        if len(coded) == 1:
+            warning = ("The top face and the soffit are <By Category>, so the mark comes from the only layer that has "
+                       "one (%s, %s). Check that the mark matches what shows." % (
+                           chosen["label"], chosen["material_name"]))
+            reason = ("The top face and the soffit are <By Category>, and %s is the only layer with a Material "
+                      "Mark." % chosen["label"])
+        else:
+            warning = ("The top face and the soffit are <By Category>, so %s is proposed (from %s). Every layer with "
+                       "a Material Mark has this one. Check that it matches what shows." % (
+                           chosen["material_mark"], chosen["label"]))
+            reason = ("The top face and the soffit are <By Category>, and every layer with a Material Mark has "
+                      "%s." % chosen["material_mark"])
+        row["warnings"].append({"kind": "exposed", "text": warning})
+        return _auto(row, chosen, reason)
+    if assigned:
+        return _decide(row, "An outer face is %s, which has no Material Mark. Only layers inside the roof have one. "
+                            "Pick a layer, type a Type Mark, or skip this type." % _assigned_name(assigned[0]))
+    return _decide(row, "The top face and the soffit have no Material Mark, and the layers between them have "
+                        "different ones. Pick the layer that sets the Type Mark, or skip this type.")
+
+
+def _analyze_glazing(record):
+    candidates = [source_candidate(source) for source in record["sources"]]
+    row = _row(record, KIND_GLAZING, candidates)
+    if not candidates:
+        return _nomark(row, "No curtain panel or mullion material was found for this type.")
+    panels = [c for c in candidates if c["role"] == "panel"]
+    mullions = [c for c in candidates if c["role"] == "mullion"]
+    panel_marks = distinct_marks(panels)
+    mullion_marks = distinct_marks(mullions)
+    if len(panel_marks) == 1 and (not mullion_marks or mullion_marks == panel_marks):
+        chosen = [c for c in panels if c["material_mark"] == panel_marks[0]][0]
+        return _auto(row, chosen, "The panels that have a Material Mark all have the same one, and no mullion has a "
+                                  "different one.")
+    if not panel_marks and not mullion_marks:
+        return _nomark(row, "No curtain panel or mullion material has a Material Mark.")
+    if len(panel_marks) > 1:
+        return _decide(row, "The panels have different Material Marks. Pick the material that sets the Type Mark, "
+                            "type a Type Mark, or skip this type.")
+    if not panel_marks:
+        return _decide(row, "No panel material has a Material Mark, only mullion materials do. Pick a mullion "
+                            "material if it should set the Type Mark, type a Type Mark, or skip this type.")
+    return _decide(row, "The panels and mullions have different Material Marks. Pick the material that sets the Type "
+                        "Mark, type a Type Mark, or skip this type.")
+
+
+def _analyze_generic(record):
+    candidates = [source_candidate(source) for source in record["sources"]]
+    row = _row(record, KIND_INPLACE if record.get("in_place") else KIND_GENERIC, candidates)
+    main = [c for c in candidates if c["role"] in ("type_param", "geometry")]
+    instance = [c for c in candidates if c["role"] == "instance_param"]
+    varying = [n.strip() for n in record.get("instance_varies", []) if n.strip()]
+    marks = distinct_marks(main)
+    if varying:
+        row["blocked"] = True
+        row["warnings"].append({
+            "kind": "instance",
+            "text": "The material set per instance (%s) is not the same on every placed instance. One Type Mark covers "
+                    "them all, so it cannot follow one material." % ", ".join(varying),
+        })
+        return _nomark(row, "The finish is set on each instance (%s), not on the type, so this type cannot get a "
+                            "Type Mark here." % ", ".join(varying))
+    if not marks and distinct_marks(instance):
+        row["blocked"] = True
+        row["warnings"].append({
+            "kind": "instance",
+            "text": "The only material with a Material Mark is set on each instance. One Type Mark covers them all, "
+                    "so none is proposed.",
+        })
+        return _nomark(row, "Only a material set on each instance has a Material Mark, so this type cannot get a "
+                            "Type Mark here.")
+    if len(marks) == 1:
+        chosen = [c for c in main if c["material_mark"] == marks[0]][0]
+        return _auto(row, chosen, "This type's materials have one Material Mark (from %s)." % (
+            chosen["label"] or "geometry"))
+    if len(marks) > 1:
+        return _decide(row, "This type's materials have different Material Marks. Pick the one that sets the Type "
+                            "Mark.")
+    if not candidates:
+        return _nomark(row, "No material was found on this type, in its parameters or its geometry.")
+    return _nomark(row, "None of this type's materials has a Material Mark.")
+
+
+def analyze_record(record):
+    """The row for one type."""
+    category = record["category"]
+    if category == "floors":
+        return _hold_if_incomplete(_analyze_one_sided(record, KIND_FLOOR, True), record)
+    if category == "ceilings":
+        if not record["compound"]:
+            row = _nomark(_row(record, KIND_BASIC_CEILING, []),
+                          "A Basic ceiling has no layers, so there is no material to read a mark from.")
+            return _hold_if_incomplete(row, record)
+        return _hold_if_incomplete(_analyze_one_sided(record, KIND_CEILING, False), record)
+    if category == "roofs":
+        # A roof type without layers is sloped glazing: its materials are on its panels and mullions.
+        if not record["compound"]:
+            return _hold_if_incomplete(_analyze_glazing(record), record, True)
+        return _hold_if_incomplete(_analyze_roof(record), record)
+    if category == "generic":
+        return _hold_if_incomplete(_analyze_generic(record), record, True)
+    return _nomark(_row(record, "Type", []), "This category is not supported.")
+
+
+def analyze(records):
+    """A row for every record, by category, then by name as people count, then by id."""
+    rows = [analyze_record(record) for record in records]
+    order = dict([(c, i) for i, c in enumerate(CATEGORIES)])
+    rows.sort(key=lambda r: (order.get(r["category"], len(order)), natural(r["display_name"]), r["type_id"]))
+    return rows
+
+
+# -- what a person has picked and typed --------------------------------------------------------
+
+def effective_source(row, pick=None):
+    """The material that governs: the picked one when it can be picked, else the one the analysis chose."""
+    cand = find_candidate(row, pick)
+    if cand is not None and cand["selectable"]:
+        return cand
+    if row["base"] == BASE_AUTO:
+        return find_candidate(row, row["auto_source"])
+    return None
+
+
+def effective_mark(row, pick=None, typed=None):
+    """The Type Mark the row would get, or "". A typed mark wins over the material's."""
+    manual = text(typed)
+    if manual:
+        return manual
+    if row["base"] == BASE_NOMARK:
+        return ""
+    cand = effective_source(row, pick)
+    return "" if cand is None else cand["material_mark"]
+
+
+def row_status(row, pick=None, typed=None):
+    """The state of a row. A typed mark lifts a row without a mark, but never a blocked one."""
+    if row["blocked"]:
+        return NOMARK
+    proposed = effective_mark(row, pick, typed)
+    if not proposed:
+        return NOMARK if row["base"] == BASE_NOMARK else DECISION
+    if proposed == row["current_mark"]:
+        return INSYNC
+    return MISMATCH if row["current_mark"] else MISSING
+
+
+def is_checkable(status):
+    return status in (MISSING, MISMATCH)
+
+
+def find_duplicates(rows, marks):
+    """Type Marks that two or more types of one category share once marks ({type id: new mark}) are written.
+
+    Revit warns about duplicate Type Marks within a category, so a floor and a ceiling may share one.
+    """
+    groups = {}
+    for row in rows:
+        tid = row["type_id"]
+        mark = text(marks[tid]) if tid in marks else row["current_mark"]
+        if mark:
+            groups.setdefault((row["category"], mark), []).append(row)
+    out = []
+    for (category, mark), members in groups.items():
+        if len(members) < 2:
+            continue
+        out.append({
+            "category": category,
+            "category_label": CATEGORY_LABELS.get(category, category),
+            "mark": mark,
+            "type_ids": [m["type_id"] for m in members],
+            "names": sorted([m["display_name"] for m in members]),
+            "changed": [m["type_id"] for m in members if m["type_id"] in marks],
+        })
+    order = dict([(c, i) for i, c in enumerate(CATEGORIES)])
+    out.sort(key=lambda d: (order.get(d["category"], len(order)), natural(d["mark"]), d["mark"]))
+    return out
+
+
+def validate_mark(mark):
+    """"" when mark can be written as a Type Mark, else why it can't."""
+    if not mark:
+        return "The new Type Mark is blank."
+    if len(mark) > MAX_MARK_LENGTH:
+        return "The new Type Mark is longer than %d characters." % MAX_MARK_LENGTH
+    if any([ord(ch) < 32 for ch in mark]):
+        return "The new Type Mark has a line break or another hidden character."
+    return ""
+
+
+# -- type names --------------------------------------------------------------------------------
+
+# A code: groups of capital letters and hyphens, then a last group with a digit (WD-01, ACT-101, WD-01A) or made of
+# X and Y, which stand for a number not given yet (SP-XX). That last rule keeps words like LOW-IRON out.
+CODE_TOKEN = re.compile("^[A-Z]+(?:-[A-Z]+)*-[A-Z0-9]+$")
+
+# Unicode White_Space, spelled out so that the page and both Pythons agree on every character: Python's own
+# whitespace adds U+001C to U+001F, and JavaScript's adds U+FEFF and leaves out U+0085.
+_SPACE = u"[\t\n\x0b\x0c\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+"
+_EDGES = re.compile(u"^" + _SPACE + u"|" + _SPACE + u"$")
+
+
+def is_token_char(ch):
+    """A letter or digit in any script, or a hyphen. An underscore is not one: material names use it to set a code off.
+
+    IronPython's strings are UTF-16, so a character beyond the basic plane arrives as two halves. Either half counts,
+    so that a letter from there never reads as the end of a code. An emoji counts there too, unlike in CPython and on
+    the page: a code right next to one gets no suggestion in Revit.
+    """
+    if u"\ud800" <= ch <= u"\udfff":
+        return True
+    if ch == "-":
+        return True
+    if ch == "_":
+        return False
+    # IronPython's isalnum leaves out superscript digits, fractions and the like; .NET's test has them.
+    return ch.isalnum() or (_NET_CHAR is not None and _NET_CHAR.IsNumber(ch))
+
+
+def _token_runs(name):
+    """[(start, end)] of every longest run of token characters."""
+    out = []
+    start = None
+    for index, ch in enumerate(name):
+        if is_token_char(ch):
+            if start is None:
+                start = index
+        elif start is not None:
+            out.append((start, index))
+            start = None
+    if start is not None:
+        out.append((start, len(name)))
+    return out
+
+
+def _is_code(token):
+    if not CODE_TOKEN.match(token):
+        return False
+    last = token.split("-")[-1]
+    return any([ch.isdigit() for ch in last]) or all([ch in "XY" for ch in last])
+
+
+def code_tokens(name):
+    """The codes in a name, as [(start, end, code)] in order."""
+    return [(start, end, name[start:end]) for start, end in _token_runs(name) if _is_code(name[start:end])]
+
+
+def token_spans(name, token):
+    """[(start, end)] where token stands in name on its own, with the same capitals."""
+    out = []
+    if not token:
+        return out
+    size = len(token)
+    at = name.find(token)
+    while at >= 0:
+        before = name[at - 1] if at > 0 else ""
+        after = name[at + size] if at + size < len(name) else ""
+        if not (before and is_token_char(before)) and not (after and is_token_char(after)):
+            out.append((at, at + size))
+        at = name.find(token, at + 1)
+    return out
+
+
+def suggest_type_name(name, current_mark, proposed_mark):
+    """The type name with its old code replaced by the proposed Type Mark, or "" when there is no clear replacement.
+
+    The current Type Mark is replaced when it stands exactly once in the name. Otherwise the only code in the name is,
+    unless the name already holds the proposed mark. Several candidates are a person's call. Nothing else in the name
+    changes.
+    """
+    current = text(current_mark)
+    proposed = text(proposed_mark)
+    if not name or not proposed:
+        return ""
+    span = None
+    if current and current != proposed:
+        spans = token_spans(name, current)
+        if len(spans) > 1:
+            return ""
+        if spans:
+            span = spans[0]
+    if span is None:
+        if token_spans(name, proposed):
+            return ""
+        codes = code_tokens(name)
+        if len(codes) != 1:
+            return ""
+        span = codes[0][:2]
+    suggestion = name[:span[0]] + proposed + name[span[1]:]
+    return suggestion if suggestion != name else ""
+
+
+def trim_name(value):
+    """A name without the white space at its ends, as the page trims it; None is ""."""
+    return "" if value is None else _EDGES.sub("", value)
+
+
+def name_key(value):
+    """Two type names with the same key are one name to Revit."""
+    return text(value).lower()
+
+
+def planned_type_name(row, new_name):
+    """The new name of the row's type, or "" when new_name is blank or the name it has."""
+    value = trim_name(new_name)
+    if not value or value == trim_name(row["type_name"]):
+        return ""
+    return value
+
+
+def type_name_problem(new_name, row, names, prohibited, queued):
+    """"" when the row's type can be renamed to new_name, else why it can't.
+
+    names: {type id: name} of every type in the row's rename scope. prohibited: the characters this Revit refuses in
+    a name. queued: {name_key: [type ids]} of the other renames of this run in that scope. A name that changes nothing
+    is no problem here; planned_type_name leaves it out.
+    """
+    value = trim_name(new_name)
+    if not value:
+        return "The type name is blank."
+    if len(value) > MAX_TYPE_NAME_LENGTH:
+        return "The type name is longer than %d characters." % MAX_TYPE_NAME_LENGTH
+    if any([ord(ch) < 32 for ch in value]):
+        return "The type name has a line break or another hidden character."
+    bad = []
+    for ch in prohibited:
+        if ch in value and ch not in bad:
+            bad.append(ch)
+    if bad:
+        return "Revit does not allow %s in a type name." % " ".join(bad)
+    key = name_key(value)
+    for tid in sorted(names):
+        if tid != row["type_id"] and name_key(names[tid]) == key:
+            return "Another type already uses the name \"%s\"." % names[tid].strip()
+    if [tid for tid in queued.get(key, []) if tid != row["type_id"]]:
+        return "Another type is being renamed to this name too."
+    return ""
