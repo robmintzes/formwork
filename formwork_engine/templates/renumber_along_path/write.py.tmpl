@@ -1,3 +1,124 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: GPL-3.0-only
+"""Renumber Along Path: the writing. One plan, one transaction, one step to undo.
+
+The numbers, the viewports' places and the deleted curves go in together or not at all, and the result says what
+the project holds afterward. Adapted from pyChilizer's Renumber by Spline and Renumber Viewports by Deyan Nenov.
+"""
+from __future__ import absolute_import, print_function
+import uuid
+
+from pyrevit import DB
+
+from {{ package }}.log import log
+import {{ ns }}_renumber_plan as plans
+import {{ ns }}_renumber_revit as reader
+
 __author__ = {{ author_literal }}
+
+UNDO = "Renumber Along Path"
+
+
+class Refused(Exception):
+    """A reason, in a sentence, why nothing was changed."""
+
+
+def in_transaction(doc, name, work):
+    """Run ``work`` in one transaction. Raises, with nothing kept, unless Revit commits it."""
+    transaction = DB.Transaction(doc, name)
+    try:
+        if transaction.Start() != DB.TransactionStatus.Started:
+            raise Refused("Revit could not start the change.")
+        options = transaction.GetFailureHandlingOptions()
+        options.SetForcedModalHandling(True)        # Commit then answers for good, and never "pending"
+        options.SetClearAfterRollback(True)
+        transaction.SetFailureHandlingOptions(options)
+        work()
+        if transaction.Commit() != DB.TransactionStatus.Committed:
+            raise Refused("Revit did not keep the change.")
+    finally:
+        if transaction.HasStarted() and not transaction.HasEnded():
+            transaction.RollBack()
+        transaction.Dispose()
+
+
+def parameter_of(element, name):
+    """Where the number goes: a viewport's detail number when there is no name, else the text parameter."""
+    if name is None:
+        return element.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
+    return reader.text_parameter(element, name)
+
+
+def _set(parameter, value, record):
+    if not parameter.Set(value):
+        raise Refused(u"Revit refused the number {} for {}.".format(value, record["label"]))
+
+
+def write(doc, plan):
+    """The work of the transaction."""
+    changes = []            # [(record, its parameter, the new value)]
+    for group in plan["groups"]:
+        for record, value in zip(group["records"], group["values"]):
+            parameter = parameter_of(record["element"], group["parameter"])
+            if parameter is None or parameter.IsReadOnly:
+                raise Refused(u"The number of {} can't be changed any more.".format(record["label"]))
+            if (parameter.AsString() or "") != value:
+                changes.append((record, parameter, value))
+        if group["parameter"] is None:
+            # A sheet takes no number twice, not even for a moment, so two that swap go by way of numbers nobody has.
+            for record, parameter, _ in changes:
+                _set(parameter, "~" + uuid.uuid4().hex[:12], record)
+    for record, parameter, value in changes:
+        _set(parameter, value, record)
+    for move in plan["moves"]:
+        move["element"].SetBoxCenter(DB.XYZ(move["x"], move["y"], move["z"]))
+    for curve in plan["delete"]:            # last, so that nothing is gone if any of the above fails
+        doc.Delete(curve.Id)
+
+
+def failed(reason):
+    return {"status": "failed", "summary": "Nothing was changed", "counts": {"ok": 0, "warn": 0, "fail": 1}, "items": [], "log": [reason]}
+
+
+def run(doc, plan):
+    """Write the plan. Returns a result for the result dialog."""
+    busy = reader.held_by_others(doc, plans.elements_of(plan))
+    if busy:
+        return failed(u" ".join(u"{} is editing {} of these elements.".format(owner, count) for owner, count in busy))
+    try:
+        in_transaction(doc, UNDO, lambda: write(doc, plan))
+    except Refused as reason:
+        log("Renumber Along Path: refused: {}", reason)
+        return failed(u"{}".format(reason))
+    except Exception as error:
+        log("Renumber Along Path: failed: {}", error)
+        return failed(u"Revit stopped the change: {}".format(error))
+    return report(doc, plan)
+
+
+def report(doc, plan):
+    """What the project holds now, which is what Revit kept and not what it was asked for."""
+    before = dict((record["id"], old) for record, old in zip(plan["records"], plan["old_values"]))
+    lines, wrong, changed = [], [], 0
+    for group in plan["groups"]:
+        for record, value in zip(group["records"], group["values"]):
+            parameter = parameter_of(record["element"], group["parameter"]) if record["element"].IsValidObject else None
+            now = None if parameter is None else parameter.AsString() or ""
+            if now != value:
+                wrong.append(u"{} has {} and not {}.".format(record["label"], now or "no number", value))
+            elif before[record["id"]] != value:
+                changed += 1
+                lines.append(u"{} → {}  {}".format(before[record["id"]] or "(blank)", value, record["label"]))
+    same = len([1 for group in plan["groups"] for _ in group["records"]]) - changed - len(wrong)
+    if same:
+        lines.append("Had the right number already: {}".format(same))
+    if plan["moves"]:
+        lines.append("Viewports arranged: {}".format(len(plan["moves"])))
+    if plan["delete"]:
+        lines.append("Curves deleted: {}".format(len(plan["delete"])))
+    lines.append("Undo takes all of it back in one step.")
+    done = ["renumbered {}".format(changed)] if changed or not plan["moves"] else []
+    done += ["arranged {}".format(len(plan["moves"]))] if plan["moves"] else []
+    summary = " and ".join(done)
+    return {"status": "partial" if wrong else "success", "summary": summary[0].upper() + summary[1:],
+            "counts": {"ok": changed, "warn": len(wrong), "fail": 0}, "items": [], "log": wrong + lines}
