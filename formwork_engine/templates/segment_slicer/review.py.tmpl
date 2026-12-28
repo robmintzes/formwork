@@ -125,7 +125,7 @@ class Review(object):
         for target in self.slices.targets:
             sides = self.slices.sides.get(target.id) if self.mode != "all" else None
             goes = [side == self.mode for side in sides] if sides and target.why is None else [False] * len(target.segments)
-            if target.why is not None or not (target.cuts or any(goes)):
+            if not (target.cuts or any(goes)):          # and so whenever it can't be replaced
                 self.unchanged.append((target, target.why or NO_CUT))
                 self.states[target.id] = ["same"] * len(target.segments)
                 continue
