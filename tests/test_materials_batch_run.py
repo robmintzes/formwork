@@ -250,7 +250,7 @@ class RefusalTests(ToolCase):
             with self.subTest(made=made):
                 self.open(TWO)
                 self.call("edit_mark", "WD-02", "WD-20")
-                self.doc.meddles = lambda material: material.values.update(ALL_MODEL_MARK=made) if material is self.doc.made[1] else None
+                self.doc.meddles = lambda material: (material.values.update(ALL_MODEL_MARK=made), material.__dict__.update(_Transparency=70)) if material is self.doc.made[1] else None
                 self.apply()
                 self.assertIn(there, self.in_library())
                 self.assertEqual(self.row(there)["is"], self.doc.made[1]._name, "either way it is the same material")
@@ -501,6 +501,17 @@ class EditTests(ToolCase):
         self.assertEqual(self.doc.made[1].values["ALL_MODEL_MARK"], "WD-20")
         self.assertEqual((sorted(self.in_library()), self.statuses()["WD-20"]), (["CP-01", "WD-20"], "up_to_date"))
         self.assertNotIn("WD-02", [row["mark"] for row in self.state["rows"]])
+
+    def test_two_materials_with_one_mark(self):
+        self.open(TWO)
+        revit.Material(self.doc, "WD-02 copied by hand", "WD-02")
+        self.call("reload")
+        other = next(row for row in self.state["rows"] if row["is"] == "WD-02 copied by hand")
+        self.assertEqual((self.statuses()["WD-02"], other["leftover"], other["note"]), ("attention", True, "Shares Mark WD-02."), "neither is called as the library says")
+        self.doc.made[1]._name = "_WD-02_Walnut, oiled"
+        self.call("reload")
+        other = next(row for row in self.state["rows"] if row["is"] == "WD-02 copied by hand")
+        self.assertEqual((self.row("WD-02")["is"], other["leftover"], other["note"]), ("_WD-02_Walnut, oiled", True, "Also has Mark WD-02."))
 
     def test_an_edited_mark_never_goes_to_another_material(self):
         """The row's material has no Mark in Revit, and is found by its name. Another one has the name that the new Mark would give."""
@@ -1002,9 +1013,46 @@ class LibraryTests(ToolCase):
         self.open(TWO)
         self.doc.made[1].locked = True
         self.call("edit_mark", "WD-02", "WD-20")
-        self.doc.at_commit = lambda name: (self.folder / "Finishes.materialsbatch-origin.xlsx").write_text("somebody was here", encoding="utf-8")
+        copy, library = str(self.folder / "Finishes.materialsbatch-origin.xlsx"), self.path
+
+        def sort_the_copy(name):
+            self.path = copy
+            self.rewrite("CP-01", 0, "CP-02")
+            self.path = library
+        self.doc.at_commit = sort_the_copy
         before = self.in_library()
         self.assertEqual((self.apply()["status"], self.in_library()), ("library", before))
+
+    def test_edits_wait_while_the_library_cannot_be_written(self):
+        self.open(TWO, standards=support.STANDARDS)
+        self.call("edit_look", ["WD-02"], "surface_fg", {"color": "1,2,3"})
+        self.call("set_mode", "standard", confirmed=True)
+        self.script.files.File.Replace = staticmethod(lambda *args: (_ for _ in ()).throw(IOError("The network is gone.")))
+        self.assertEqual(self.apply()["status"], "library")
+        self.assertIn("WD-02", self.window.control.open.edited())
+
+    def test_names_that_only_the_project_has(self):
+        """Every material got another name, and Excel failed. Without a Mark, a row would not find its material the next time."""
+        self.open([support.ROWS[0], ["", "Sealant", "", ""], ["CP-01", "Carpet tile", "", "", *support.look(shading="9,9,9")]])
+        self.apply()
+        self.doc.made[2].keeps_color = True
+        self.call("edit_look", ["CP-01"], "shading", {"color": "8,8,8"})
+        self.call("set_naming", {"prefix": "M-"})
+        self.script.excel.fails = {number: RuntimeError("No.") for number in range(self.script.excel.writes + 2, self.script.excel.writes + 4)}
+        self.assertEqual(self.apply()["status"], "library")
+        self.assertEqual((self.row("name:sealant")["is"], self.state["edits"]), ("M-Sealant", ["CP-01", "name:sealant"]))
+        self.call("discard_edits")
+        self.call("edit_look", ["CP-01"], "shading", {"color": "9,9,9"})
+        self.doc.made[2]._name = "M-CP-01_Carpet tile"
+        self.window.control.project_is_old = True
+        self.call("look_again")
+        self.assertEqual((self.state["does"], self.state["primary"]), ([], {"label": "Save 1 edit to the library", "enabled": True}), "only the library has to learn of it")
+        self.assertEqual(self.apply()["status"], "success")
+        self.assertEqual((self.state["naming"]["prefix"], self.state["edits"]), ("M-", []))
+        self.window.control.open = None
+        self.pick(self.path)
+        self.assertEqual(self.call("choose_library")["edits"], [])
+        self.assertEqual(self.statuses()["name:sealant"], "up_to_date")
 
     def test_a_library_that_changes_before_revit_has_begun(self):
         self.open(TWO)
@@ -1224,8 +1272,10 @@ class ImportTests(ToolCase):
         self.call("import_save")
         self.assertFalse(copy.exists(), "a file without its columns is no library yet")
         workbooks.save(copy, [("Finishes", [["Mark", "Name"], ["TL-77", "Somebody's own"]])])
+        writes = self.script.excel.writes
         self.assertIn("Choose another name", self.call("import_save")["importing"]["failure"])
         self.assertIn("TL-77", self.in_library_of(copy))
+        self.assertEqual(self.script.excel.writes, writes, "it is seen before Excel has anything to do")
 
     def in_library_of(self, path):
         return [line[0] for line in workbooks.sheets_of(self.module["source"], path)["Finishes"]]
@@ -1238,7 +1288,26 @@ class ImportTests(ToolCase):
         self.call("import_target")
         theirs.write_text("somebody's own", encoding="utf-8")
         self.assertIn("Somebody has just saved Harbor.xlsx", self.call("import_save")["importing"]["failure"])
-        self.assertEqual((theirs.read_text(encoding="utf-8"), self.beside()), ("somebody's own", ["Harbor.xlsx", "List.csv"]))
+        self.assertEqual((theirs.read_text(encoding="utf-8"), self.beside(), self.script.excel.writes), ("somebody's own", ["Harbor.xlsx", "List.csv"], 0))
+
+    def test_an_excel_with_a_file_of_the_user_is_not_used_for_an_import(self):
+        self.write("List.csv", "Mark,Name\nTL-02,Quarry tile\n")
+        self.call("choose_library")
+        session = self.window.control.excel()
+        session.others = ["C:/Work/Budget.xlsx"]
+        self.call("import_save")
+        self.assertEqual((session.visible, self.window.control.session is session), (True, False))
+
+    def test_what_excel_makes_is_read_before_it_replaces_anything(self):
+        self.write("List.csv", "Mark,Name\nTL-02,Quarry tile\n")
+        old = Path(support.save_library(self.folder / "Harbor.xlsx", TWO))
+        before = old.read_bytes()
+        self.call("choose_library")
+        self.save_as(old)
+        self.call("import_target")
+        self.script.excel._write_new_xlsx = lambda grid, temp, session, **more: Path(temp).write_text("half a file", encoding="utf-8")
+        self.assertTrue(self.call("import_save")["importing"]["failure"])
+        self.assertEqual((old.read_bytes(), self.beside()), (before, ["Harbor.xlsx", "List.csv"]))
 
     def test_a_file_that_somebody_saves_there_while_excel_writes(self):
         self.write("List.csv", "Mark,Name\nTL-02,Quarry tile\n")
@@ -1278,6 +1347,7 @@ class ImportTests(ToolCase):
         self.call("choose_library")
         self.call("import_save")
         self.call("import_close")
+        self.assertEqual(workbooks.sheets_of(self.module["source"], path)["Finishes"][0][4:], list(support.COLUMNS))
         self.call("edit_name", "TL-02", "Quarry tile")
         self.assertEqual(self.apply()["status"], "success")
         self.assertEqual(workbooks.sheets_of(self.module["source"], path)["Finishes"][1][:4], ["TL-02", "Quarry tile", "see A-101", "none"])
@@ -1334,6 +1404,8 @@ class ImportTests(ToolCase):
         (self.folder / "Old.v2.xlsx").write_text("there already", encoding="utf-8")
         self.save_as(self.folder / "Old.v2")
         self.assertIn("a file Old.v2.xlsx already", self.refused("import_target"))
+        self.save_as(self.folder / "Old.pending.xlsx")
+        self.assertIn("for its own working files", self.refused("import_target"))
         self.save_as(None)
         self.assertIsNone(self.call("import_target"))
         self.assertTrue(path.exists())

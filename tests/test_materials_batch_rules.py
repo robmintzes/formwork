@@ -955,6 +955,37 @@ class ClearedMarkTests(unittest.TestCase):
                          [("ST-99", None), ("name:" + named.lower(), 9)])
 
 
+class PinnedTests(unittest.TestCase):
+    """Which material a row is was found before anything was edited."""
+
+    def pinned(self, rows, materials, pins, **more):
+        materials = [dict(each, uid="u{}".format(each["id"])) for each in materials]
+        return review.build_review(rows, {}, materials, graphics.MODE_NONE, None, pinned=pins, **more)
+
+    def test_a_row_keeps_its_material_and_leaves_the_others_alone(self):
+        rows = [row("ST-09", "Stone", 2, "ST-01", "ST-01", "Stone"), row("X-1", "ST-09_Stone", 3)]
+        found = self.pinned(rows, [mat(1, "_ST-01_Stone"), mat(2, "_ST-09_Stone")], {"ST-01": "u1"})
+        self.assertEqual([each["material_id"] for each in found[:2]], [1, 2], "the second row finds the other one by its name")
+
+    def test_a_material_that_a_row_has_is_not_anothers(self):
+        rows = [row("WD-20", "Oak", 2, "WD-20"), row("WD-02", "Pine", 3), row("", "Sealant", 4)]
+        materials = [mat(1, "_WD-02_Oak", "WD-02"), mat(2, "_Sealant"), mat(3, "M-Sealant")]
+        earlier = [dict(review.DEFAULT_NAMING, prefix="M-")]
+        found = self.pinned(rows, materials, {"WD-20": "u1"}, load_namings=earlier)
+        self.assertEqual([(each["material_id"], each["action"]) for each in found[:3]], [(1, "update"), (None, "attention"), (2, "up_to_date")])
+        self.assertIn("belongs to row 2", found[1]["attention"][0]["text"])
+        found = self.pinned(rows, materials, {"WD-20": "u2"}, load_namings=earlier)
+        self.assertEqual([each["material_id"] for each in found[:3]], [2, 1, 3], "the next name that it was called by")
+
+    def test_two_rows_are_never_one_material(self):
+        found = self.pinned([row("WD-01", "Oak", 2), row("WD-02", "Pine", 3)], [mat(1, "_WD-01_Oak", "WD-01")], {"WD-01": "u1", "WD-02": "u1"})
+        self.assertEqual([each["material_id"] for each in found], [1, None])
+
+    def test_a_pin_to_a_material_that_is_gone(self):
+        found = self.pinned([row("WD-01", "Oak", 2)], [mat(1, "_WD-01_Oak", "WD-01")], {"WD-01": "u7"})
+        self.assertEqual(found[0]["material_id"], 1)
+
+
 class LeftoverTests(unittest.TestCase):
     def test_materials_in_scope_that_the_library_lacks_are_kept(self):
         model = [mat(11, "_PS-CP-02_Broadloom", "PS-CP-02"), mat(12, "_GR-CP-02_Carpet", "GR-CP-02"),
