@@ -215,7 +215,7 @@
         role: "row", "aria-level": "1", "aria-expanded": t.views.length ? String(open) : null, "data-cf-row": true
       });
       row.appendChild(t.views.length ? cell("cf-cell", [h("button", { cls: "cf-chevron", type: "button",
-        "aria-expanded": String(open), "aria-label": (open ? "Collapse " : "Expand ") + t.name,
+        "aria-expanded": String(open), "aria-label": "Views of " + t.name,
         "data-cf": "chevron", "data-cf-key": "chev" })]) : cell("cf-cell cf-chevron-gap"));
       var label = check({ type: "checkbox", id: boxId, "aria-label": t.name, "data-cf": "check", "data-cf-key": "check",
         "aria-describedby": why ? whyId : null }, t.ticked);

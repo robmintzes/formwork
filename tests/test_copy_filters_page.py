@@ -624,8 +624,40 @@ assert.equal(status(), summary);
 await wait(0); await reply("plan", F.plans.two);
 assert.equal(status(), summary, "the sentence stays until something changes");
 assert.ok(!locked(run()));
-assert.ok($("activity-log").textContent.includes("Not run: " + summary));
+assert.equal($("activity-log").textContent.split(summary).length, 2, "the sentence is the entry's title, once");
+assert.equal($("activity-log").querySelector("li"), null);
 ''')
+
+    def test_a_card_says_copying_only_once_the_copy_has_started(self):
+        self.run_page(r'''
+const {plan, started} = F.done;
+await ready(plan);
+tap(run()); await flush();
+assert.equal(verdict(ID["Finish Plan"]), "", "Python has not answered yet");
+await reply("execute", started);
+assert.equal(verdict(ID["Finish Plan"]), "Copying…");
+''')
+
+    def test_the_run_marks_the_page_so_that_locked_words_stay_readable(self):
+        self.run_page(r'''
+const {plan, started, events} = F.done;
+await ready(plan);
+assert.ok(!document.body.hasAttribute("data-copying"));
+const label = run().textContent;
+tap(run()); await flush(); await reply("execute", started);
+assert.ok(document.body.hasAttribute("data-copying"));
+assert.equal(run().textContent, label, "the primary still says what is being copied");
+for (const e of events) await emit(e.event, e.data);
+assert.ok(!document.body.hasAttribute("data-copying"));
+''')
+        for name in PROFILES:
+            css = rendered(name)["tool.css"]
+            with self.subTest(profile=name):
+                # Opacity dims discs and boxes, never a rule that holds words.
+                for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", css, flags=re.S)):
+                    found = re.search(r"opacity:\s*(0?\.\d+)", body)
+                    if found:
+                        self.assertRegex(selector, r"\.cf-disc|\.ws-check__box", "{" + body + "}")
 
     def test_a_stale_preview_reads_everything_again_and_keeps_the_choices(self):
         self.run_page(r'''
@@ -677,6 +709,29 @@ assert.equal(stop(ID["Finish Plan"], "check").checked, false);
 
 @unittest.skipUnless(shutil.which("node"), "Node required")
 class ClosingTests(NodeCase):
+    def test_python_is_told_whether_the_drawer_is_open(self):
+        self.run_page(r'''
+await open();
+const told = () => sent("drawer").map(m => m.kwargs.is_open);
+tap($("btn-activity")); tap($("btn-activity-close"));
+tap($("btn-activity")); window.dispatchEvent(new CustomEvent("bimxbert:escape", {cancelable: true}));
+tap($("btn-activity")); dispatch($("drawer-shade"), "pointerdown");
+assert.deepEqual(told(), [true, false, true, false, true, false]);
+''')
+
+    def test_escape_during_a_run_closes_the_drawer_and_does_not_stop(self):
+        self.run_page(r'''
+await ready(F.stopped.plan, ["Building Section", "Finish Plan", "Lighting Plan"]);
+tap(run()); await flush(); await reply("execute", F.stopped.started);
+tap($("btn-activity"));
+assert.deepEqual(sent("drawer").map(m => m.kwargs.is_open), [true]);
+const event = new CustomEvent("bimxbert:escape", {cancelable: true});
+window.dispatchEvent(event); await flush();                  // Python leaves Escape to the page while it is open
+assert.ok(event.defaultPrevented); assert.ok($("drawer-shade").hidden);
+assert.deepEqual(sent("drawer").map(m => m.kwargs.is_open), [true, false]);
+assert.equal(sent("cancel").length, 0); assert.equal(sent("close_window").length, 0);
+''')
+
     def test_escape_closes_the_drawer_before_the_window(self):
         self.run_page(r'''
 await open();
@@ -719,6 +774,54 @@ assert.equal($("btn-stop").textContent, "Stopping…");
 await open();
 tap($("btn-close")); await flush();
 assert.equal(sent("close_window").length, 1);
+''')
+
+
+@unittest.skipUnless(shutil.which("node"), "Node required")
+class SpokenTests(NodeCase):
+    def test_the_status_says_only_what_changed_and_the_undo_note_once(self):
+        self.run_page(r'''
+await ready();
+const note = "Each template is its own Undo step in Revit.";
+assert.ok(spoken.some(words => words.endsWith(note)));
+const plan = (lead, rest) => Object.assign({}, F.plans.two, {status: {lead, rest}});
+const next = async answerWith => { tap(filterBox(ITEM["Rated walls"])); await wait(150); spoken.length = 0; await reply("plan", answerWith); };
+await next(plan("9 filters.", F.plans.two.status.rest));
+assert.deepEqual(spoken, ["9 filters."], "the lead alone");
+await next(plan("Pick at least one view template.", ""));
+assert.deepEqual(spoken, ["Pick at least one view template."]);
+await next(plan("2 filters.", note));
+assert.deepEqual(spoken, ["2 filters."], "once per window");
+assert.ok(status().endsWith(note), "it is still shown");
+''')
+
+    def test_reading_the_model_is_never_part_of_how_a_run_went(self):
+        self.run_page(r'''
+const {plan, started, events} = F.done;
+await ready(plan);
+tap(run()); await flush(); await reply("execute", started);
+spoken.length = 0;
+for (const e of events) await emit(e.event, e.data);
+const summary = events[events.length - 1].data.summary;
+assert.ok(status().includes("Reading the model"), "it is shown");
+assert.ok(spoken.includes(summary));
+assert.ok(!spoken.some(words => words.includes("Reading the model")));
+const heard = document.querySelectorAll("[aria-live]").map(region => region.textContent);
+assert.deepEqual(heard.sort(), [summary, "Closes in 5 seconds. Any key keeps it open."].sort());
+''')
+
+    def test_the_names_a_screen_reader_hears(self):
+        self.run_page(r'''
+await open(); await pick();
+const id = ID["Furniture Plan"], arrow = () => stop(id, "chev");
+assert.equal(arrow().getAttribute("aria-label"), "Views of Furniture Plan");
+assert.equal(arrow().getAttribute("aria-expanded"), "false");
+tap(arrow());
+assert.equal(arrow().getAttribute("aria-label"), "Views of Furniture Plan", "one name, whatever the state");
+assert.equal(arrow().getAttribute("aria-expanded"), "true");
+assert.equal($($("preview-body").getAttribute("aria-labelledby")).textContent, "What will happen");
+assert.equal(run().getAttribute("aria-describedby"), "status");
+assert.ok(!$("drawer").hasAttribute("aria-modal"), "the header and footer stay reachable beside it");
 ''')
 
 
