@@ -27,11 +27,11 @@
   <aside class="ws-rail" id="control-rail" aria-label="The library, and how it is applied">
     <div class="ws-rail__scroll" id="rail-scroll">
 
-      <section class="mb-result" id="result" aria-labelledby="result-title" tabindex="-1" hidden>
-        <h2 id="result-title">Done</h2>
+      <section class="mb-result" id="result" aria-labelledby="result-title" hidden>
+        <h2 id="result-title" tabindex="-1">Done</h2>
         <p class="mb-result__line" id="result-summary" hidden></p>
         <p class="mb-result__line" id="result-message" hidden></p>
-        <p class="mb-result__line" id="result-held" hidden><span id="result-held-words"></span> <button class="ws-tool mb-link" id="btn-held" type="button">Show them</button></p>
+        <p class="mb-result__line" id="result-held" hidden><span id="result-held-words"></span> <button class="ws-tool mb-link" id="btn-held" type="button">Show what can't be applied</button></p>
         <p class="mb-result__line mb-result__undo" id="result-undo" hidden></p>
         <p class="mb-result__line mb-result__undo" id="result-marks" hidden></p>
         <div id="result-lists"></div>
@@ -55,7 +55,7 @@
         <p class="ws-note" id="library-nonames" hidden>This library has no Name column, so Names can't be changed here.</p>
         <div class="mb-actions">
           <button class="ws-tool mb-link" id="btn-excel" type="button" aria-disabled="true">Open in Excel</button>
-          <button class="ws-tool mb-link" id="btn-reload" type="button" aria-disabled="true">Reload</button>
+          <button class="ws-tool mb-link" id="btn-reload" type="button" aria-disabled="true">Read again</button>
           <button class="ws-tool mb-link" id="btn-another" type="button" aria-disabled="true">Another library</button>
           <div class="ws-menu" id="menu-another" hidden>
             <button class="ws-menu__item" type="button" role="menuitem" data-kind="table">Open or import a library</button>
@@ -87,10 +87,10 @@
       <section class="ws-step" id="step-graphics" aria-labelledby="title-graphics">
         <h2 id="title-graphics"><span class="ws-step__index" aria-hidden="true">03</span> Graphics</h2>
         <div class="mb-choices" role="radiogroup" aria-labelledby="title-graphics">
-          <label class="mb-choice"><input type="radio" name="mb-mode" id="mode-standard" value="standard" aria-describedby="standard-words standard-why" disabled><span><strong>The firm's standard</strong><span class="mb-choice__words" id="standard-words">Each finish code has its patterns and colors.</span></span></label>
+          <label class="mb-choice"><input type="radio" name="mb-mode" id="mode-standard" value="standard" aria-describedby="standard-why" disabled><span><strong>The firm's standard</strong><span class="mb-choice__words">Each finish code has its patterns and colors.</span></span></label>
           <p class="ws-note mb-choice__why" id="standard-why" hidden></p>
-          <label class="mb-choice"><input type="radio" name="mb-mode" id="mode-custom" value="custom" aria-describedby="custom-words" disabled><span><strong>Custom</strong><span class="mb-choice__words" id="custom-words">The library's own, which you can edit here.</span></span></label>
-          <label class="mb-choice"><input type="radio" name="mb-mode" id="mode-none" value="no_graphics" aria-describedby="none-words" disabled><span><strong>Leave as they are</strong><span class="mb-choice__words" id="none-words">Only names, Marks and Comments change.</span></span></label>
+          <label class="mb-choice"><input type="radio" name="mb-mode" id="mode-custom" value="custom" disabled><span><strong>Custom</strong><span class="mb-choice__words">The library's own, which you can edit here.</span></span></label>
+          <label class="mb-choice"><input type="radio" name="mb-mode" id="mode-none" value="no_graphics" disabled><span><strong>Leave as they are</strong><span class="mb-choice__words">Only names, Marks and Comments change.</span></span></label>
         </div>
       </section>
     </div>
@@ -122,7 +122,7 @@
           <p class="mb-text"><span class="mb-target__key">Folder</span> <span class="mb-target__value" id="target-folder"></span></p>
           <button class="ws-tool mb-link" id="btn-target" type="button" aria-label="Change the name and folder">Change</button>
         </div>
-        <p class="ws-problem" id="import-failure" role="alert" hidden></p>
+        <p class="ws-problem" id="import-failure" hidden></p>
         <p class="mb-saving" id="import-saving" hidden>Saving. Excel is starting, which can take ten seconds or more.</p>
         <div class="mb-actions">
           <button class="btn btn--primary" id="btn-save" type="button">Save as library</button>
@@ -143,7 +143,7 @@
           <input class="ws-search__input" id="search" type="search" placeholder="Search Mark, name or pattern" aria-label="Search materials by Mark, name or pattern" autocomplete="off" spellcheck="false">
         </div>
       </div>
-      <p class="mb-text" id="leftover-line" hidden><span id="leftover-words"></span> <button class="ws-tool mb-link" id="btn-leftovers" type="button">Show them</button></p>
+      <p class="mb-text" id="leftover-line" hidden><span id="leftover-words"></span> <button class="ws-tool mb-link" id="btn-leftovers" type="button">Show the leftovers</button></p>
       <p class="mb-keys" id="list-keys">Arrows, Home and End move between materials. Space checks one, Enter opens it. F2 edits the Name, Shift+F2 the Mark.</p>
       <div class="mb-work">
         <div class="mb-list" id="list" role="group" aria-label="Materials" aria-describedby="list-keys">
@@ -172,7 +172,7 @@
   <div class="ws-actions__note mb-foot" id="foot">
     <span id="action-note">Reading the project…</span>
     <button class="ws-tool mb-link" id="btn-again" type="button" aria-describedby="action-note" hidden>Try again</button>
-    <button class="ws-tool mb-link" id="btn-show" type="button" aria-describedby="action-note" hidden>Show them</button>
+    <button class="ws-tool mb-link" id="btn-show" type="button" aria-describedby="action-note" hidden>Show what can't be applied</button>
     <button class="ws-tool mb-link" id="btn-goto" type="button" aria-describedby="action-note" hidden>Go to the field</button>
   </div>
   <button class="btn btn--secondary" id="btn-close" type="button">Close</button>

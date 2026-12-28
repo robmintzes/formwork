@@ -97,14 +97,14 @@ def leftover_text(path):
                    for kind in ("pending", "conflict", "temp", "backup")])
     if beside["pending"]:
         said.append(u"The project may be ahead of {0}. The newer version is beside it: {1}. Give it the name {0} in place of the old file, "
-                    u"then press Reload.".format(name, in_a_row(beside["pending"])))
+                    u"then press Read again.".format(name, in_a_row(beside["pending"])))
     if beside["conflict"]:
-        said.append(u"Somebody saved {0} during a run, so there are two versions. {0} has what they saved, and {1} what the run wrote. Open both in "
-                    u"Excel and put what is missing into {0}, the Marks first. Then delete {1} and press Reload.".format(name, in_a_row(beside["conflict"])))
+        said.append(u"Somebody saved {0} while you were applying, so there are two versions. {0} has what they saved, and {1} what you applied. Open both in "
+                    u"Excel and put what is missing into {0}, the Marks first. Then delete {1} and press Read again.".format(name, in_a_row(beside["conflict"])))
     others = beside["temp"] + beside["backup"]
     if others:
-        said.append(u"Beside {0} is what a run left when it was cut off: {1}. It can be a newer version, an older one, or an unfinished one. Compare it "
-                    u"with {0} in Excel before you delete it, then press Reload.".format(name, in_a_row(others)))
+        said.append(u"Beside {0} is what was left when applying was cut off: {1}. It can be a newer version, an older one, or an unfinished one. Compare it "
+                    u"with {0} in Excel before you delete it, then press Read again.".format(name, in_a_row(others)))
     return u" ".join(said)
 
 
@@ -202,7 +202,7 @@ class Run(object):
             return result("blocked", library.stale_text(self.path))
         self.made.discard(new)              # from here on it can be the only version that goes with the project
         if changed:
-            told = u"{} changed during the run, so it was not replaced. {}".format(self.title, library.put_aside(new, self.path, conflict=True))
+            told = u"{} changed while you were applying, so it was not replaced. {}".format(self.title, library.put_aside(new, self.path, conflict=True))
         else:
             outcome, told = library.swap_in(new, self.library)
             if outcome == "done":

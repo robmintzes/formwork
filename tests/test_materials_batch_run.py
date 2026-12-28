@@ -99,7 +99,7 @@ class FirstRunTests(ToolCase):
             "name:sealant, clear": "create", "model:" + self.doc.made[4].UniqueId: "keep", "model:" + self.doc.made[5].UniqueId: "keep"})
         self.assertEqual((self.state["primary"], self.state["does"]), ({"label": "Apply to 5 materials", "enabled": True}, ["2 new", "3 changed"]))
         done = self.apply()
-        self.assertEqual((done["status"], done["summary"], done["held"], done["skipped"]), ("success", "5 materials changed", 2, []))
+        self.assertEqual((done["status"], done["summary"], done["held"], done["skipped"]), ("success", "5 materials changed in the project. Finishes.xlsx is saved", 2, []))
         self.assertEqual(self.names(), sorted(["Default", "Glass", "_CP-01_Carpet tile", "_PT-07_Paint, sage", "_PT-08_Paint, rust", "_ST-01_Limestone, honed",
                                                "_Sealant, clear", "_TL-01_Porcelain tile", "_WD-01_Oak, white", "_WD-02_Walnut, oiled"]))
         tile, walnut = self.material("_TL-01_Porcelain tile"), self.material("_WD-02_Walnut, oiled")
@@ -211,7 +211,7 @@ class RefusalTests(ToolCase):
         self.doc.made[1].keeps_color = True
         done = self.apply()
         self.assertEqual((done["status"], done["applied"]), ("failed", []))
-        self.assertIn("Shading Color", done["skipped"][0]["reason"])
+        self.assertIn("Shading color", done["skipped"][0]["reason"])
         self.assertEqual((self.doc.made[1]._name, self.steps()), ("_WD-02_Walnut", []), "and there is nothing to undo")
 
     def test_a_run_that_revit_does_not_confirm_to_have_taken_back(self):
@@ -245,7 +245,7 @@ class RefusalTests(ToolCase):
                 self.call("edit_mark", "WD-02", "WD-20")
                 self.doc.meddles = lambda material: meddle(material) if material is self.doc.made[1] else None
                 done = self.apply()
-                self.assertEqual((done["status"], len(done["warnings"]), done["summary"]), ("partial", 1, "2 materials changed"))
+                self.assertEqual((done["status"], len(done["warnings"]), done["summary"]), ("partial", 1, "2 materials changed in the project. Finishes.xlsx is saved"))
                 self.assertIn(mark, self.in_library(), "the library goes with what is in the project")
                 self.assertEqual(self.row(mark)["is"], self.doc.made[1]._name)
 
@@ -661,7 +661,7 @@ class EditTests(ToolCase):
         self.call("edit_name", "CP-01", "Carpet tile, gray")
         self.assertEqual((self.state["does"], self.state["primary"]), ([], {"label": "Save 1 edit to the library", "enabled": True}))
         done = self.apply()
-        self.assertEqual((done["status"], done["summary"], self.steps()), ("success", "The library is saved", []))
+        self.assertEqual((done["status"], done["summary"], self.steps()), ("success", "Finishes.xlsx is saved", []))
         self.assertNotIn("Last applied", self.state["library"]["situation"], "nothing was")
         self.assertEqual(self.in_library()["CP-01"][1], "Carpet tile, gray")
 
@@ -744,7 +744,7 @@ class GraphicsTests(ToolCase):
         self.assertEqual(([each["mark"] for each in self.state["confirm"]], self.state["mode"]), (["WD-01", "WD-02", "CP-01", "TL-01"], "custom"))
         self.call("set_mode", "standard", confirmed=True)
         self.assertEqual((self.state["mode"], self.row("WD-02")["layers"]["cut_fg"]["pattern"]), ("standard", "Diagonal up [Drafting]"))
-        self.assertIn("A run gives it the standard's", self.row("WD-02")["note"])
+        self.assertIn("The standard replaces them when you apply", self.row("WD-02")["note"])
         self.assertIn("stay there", self.row("MT-01")["note"])
         self.apply()
         self.assertEqual(self.doc.GetElement(self.doc.made[1].CutForegroundPatternId)._name, "Diagonal up")
@@ -761,7 +761,7 @@ class GraphicsTests(ToolCase):
         self.call("set_mode", "standard", confirmed=True)
         before = self.in_library()["PT-07"]
         self.call("edit_mark", "PT-07", "TL-07")
-        self.assertIn("a run replaces them", self.state["notices"][0])
+        self.assertIn("which replaces them when you apply", self.state["notices"][0])
         self.doc.made[4].locked = True
         self.assertEqual(self.apply()["status"], "partial")
         self.assertEqual(self.in_library()["PT-07"], before)
@@ -803,9 +803,22 @@ class GraphicsTests(ToolCase):
     def test_back_to_the_standard(self):
         self.open(standards=support.STANDARDS)
         self.call("to_standard", ["WD-02", "MT-01"])
+        self.assertEqual(([each["mark"] for each in self.state["confirm"]], self.state["edits"]), (["WD-02"], []), "the standard has nothing for zinc")
+        self.call("to_standard", ["WD-02", "MT-01"], confirmed=True)
         self.assertEqual((self.row("WD-02")["graphics"], self.state["edits"], len(self.state["notices"])), ("standard", ["WD-02"], 1))
         self.apply()
         self.assertEqual((self.in_library()["WD-02"][4], self.state["edits"]), ("Standard", []))
+
+    def test_graphics_are_taken_back(self):
+        self.open(standards=support.STANDARDS)
+        before = self.row("WD-02")["layers"], self.row("CP-01")["layers"]
+        self.call("to_standard", ["WD-02"], confirmed=True)
+        self.call("edit_look", ["CP-01", "WD-01"], "surface_fg", {"color": "1,2,3"})
+        self.call("edit_name", "WD-02", "Walnut, natural")
+        self.assertEqual([self.row(key)["look_edited"] for key in ("WD-02", "CP-01", "WD-01")], [True, True, True])
+        self.call("take_back_look", ["WD-02", "CP-01", "TL-01"])
+        self.assertEqual((self.row("WD-02")["layers"], self.row("CP-01")["layers"]), before)
+        self.assertEqual((self.state["edits"], self.row("WD-02")["name"]), (["WD-01", "WD-02"], "Walnut, natural"), "the others' graphics and the Name stay")
 
     def test_only_custom_can_be_edited(self):
         self.open(standards=support.STANDARDS)
@@ -929,7 +942,7 @@ class LibraryTests(ToolCase):
         self.window.outside.project = another_run_crashes
         done = self.apply()
         self.assertEqual((done["status"], self.steps()), ("failed", []))
-        self.assertIn("what a run left when it was cut off", done["message"])
+        self.assertIn("what was left when applying was cut off", done["message"])
         self.assertEqual((self.folder / "Finishes.materialsbatch-tmp.xlsx").read_text(encoding="utf-8"), "the only new version")
 
     def test_a_library_that_is_open_in_excel(self):
@@ -948,7 +961,7 @@ class LibraryTests(ToolCase):
         self.open(TWO)
         self.rewrite("CP-01", 1, "Carpet, new")
         self.assertIn("changed since", self.call("look_again")["blocked"])
-        self.assertFalse(self.state["again"], "only Reload helps")
+        self.assertFalse(self.state["again"], "only Read again helps")
         self.call("reload")
         self.assertEqual((self.state["blocked"], self.row("CP-01")["name"]), ("", "Carpet, new"))
 
@@ -1330,7 +1343,7 @@ class ImportTests(ToolCase):
         self.call("choose_library")
         only_one = self.folder / "Finishes.materialsbatch-tmp.xlsx"
         only_one.write_text("the only new version", encoding="utf-8")
-        self.assertIn("what a run left when it was cut off", self.call("import_save")["importing"]["failure"])
+        self.assertIn("what was left when applying was cut off", self.call("import_save")["importing"]["failure"])
         self.assertEqual(only_one.read_text(encoding="utf-8"), "the only new version")
 
     def test_columns_and_sheets_that_only_look_like_the_tools(self):
@@ -1421,7 +1434,7 @@ class ImportTests(ToolCase):
         self.call("choose_library")
         self.save_as(self.folder / "Harbor.xlsx")
         self.call("import_target")
-        self.assertIn("what a run left when it was cut off", self.call("import_save")["importing"]["failure"])
+        self.assertIn("what was left when applying was cut off", self.call("import_save")["importing"]["failure"])
         self.assertEqual((only_one.read_text(encoding="utf-8"), self.beside()), ("the only new version", ["Harbor.materialsbatch-tmp.xlsx", "List.csv"]))
 
     def test_an_import_over_a_file_that_is_open_or_that_fails_leaves_nothing_behind(self):
@@ -1495,7 +1508,7 @@ class SharedTests(ToolCase):
         self.doc.newer = [self.doc.made[1].Id]
         self.call("edit_mark", "WD-02", "WD-20")
         done = self.apply()
-        self.assertIn("Reload the latest", done["skipped"][0]["reason"])
+        self.assertIn("Collaborate > Reload Latest", done["skipped"][0]["reason"])
         self.assertEqual((self.state["edits"], "WD-02" in self.in_library()), (["WD-02"], True))
         self.doc.newer = []
         done = self.apply()

@@ -357,7 +357,7 @@ class StaleTests(Case):
         stamp = os.stat(lib["path"])
         self.put("Lib.csv", "Mark,Name\nXX-TL-04,Tile\n")
         os.utime(lib["path"], ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-        self.assertEqual(library.has_changed(lib), (True, "Lib.csv changed since it was opened. Press Reload to see what is new."))
+        self.assertEqual(library.has_changed(lib), (True, "Lib.csv changed since it was opened. Press Read again to see what is new."))
 
     def test_a_missing_file_counts_as_changed(self):
         lib = self.lib("Mark\nXX-01\n")

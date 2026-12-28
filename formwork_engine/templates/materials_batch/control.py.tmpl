@@ -25,7 +25,8 @@ MOST_REMEMBERED = 50        # projects
 MOST_COLORS = 16
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 EXAMPLE = ("TL-03", "Porcelain tile")
-NO_STANDARDS = "Your firm has not set up standard graphics for its finish codes yet. The guide says how."
+NO_STANDARDS = ("Your firm has not set up standard graphics for its finish codes yet. The guide says how: hover over the Materials Batch button on "
+                "the ribbon and press F1.")
 Refusal = opened.Refusal
 
 
@@ -272,6 +273,12 @@ class Control(object):
                 return self.state(confirm=custom)
         return self.change(lambda now: now.set_mode(mode))
 
+    def to_standard(self, keys, confirmed=False):
+        custom = self.open.custom_rows(keys) if self.open is not None and self.open.mode == graphics.MODE_CUSTOM else []
+        if custom and not confirmed:
+            return self.state(confirm=custom)
+        return self.change(lambda now: now.to_standard(keys))
+
     def context(self, project):
         return {"now": self.outside.now(), "model_title": self.outside.title(), "tool_version": VERSION, "standard_version": self.standards_version,
                 "lists": library.pattern_lists(project["pattern_shapes"])}
@@ -333,8 +340,8 @@ class Control(object):
                 self._read_project()
                 self.look_at_file()
         except Refusal as reason:           # what was done is done, and the report has to say so
-            self.notices.append(u"{} Press Reload before you go on.".format(reason))
-            self.blocked, self.again = "Press Reload to see the project as it is now.", False
+            self.notices.append(u"{} Press Read again before you go on.".format(reason))
+            self.blocked, self.again = "Press Read again to see the project as it is now.", False
         self.skipped = dict([(each["key"], each["reason"]) for each in done["skipped"]])
 
     def _report(self, done, names):
@@ -356,11 +363,13 @@ class Control(object):
         if status == "success" and done["altered"]:
             status = "partial"
         warnings = [u"{}: {}".format(names[each["key"]]["material_name"], each["reason"]) for each in done["altered"]] + done["warnings"]
-        summary = u"{} changed".format(counted(len(applied), "material")) if applied else "Nothing in the project was changed"
+        summary = u"{} changed in the project".format(counted(len(applied), "material")) if applied else "Nothing in the project was changed"
+        if done["status"] == "ok" and applied:
+            summary += u". {} is saved".format(library.display_name(self.open.library["path"]))
         if status == "unsure":
             summary = "The change may be partly there"
         if done["status"] == "ok" and not applied and not skipped:
-            summary = "The library is saved"
+            summary = u"{} is saved".format(library.display_name(self.open.library["path"]))
         held = len([row for row in names.values() if row["action"] == review.ACTION_ATTENTION and not row["not_in_file"]])
         return {"status": status, "summary": summary, "message": done["message"], "applied": applied, "skipped": skipped, "held": held, "warnings": warnings,
                 "undo": done["undo"], "undo_note": self._undo_note(done, names)}
@@ -444,7 +453,7 @@ class Control(object):
         note = row["note"] if row["not_in_file"] else ""
         if now.mode == graphics.MODE_STANDARD and custom:
             note = ("It has graphics of its own in the library. " + (
-                "The standard has none for it, so they stay there and in the project." if look["standard_values"] is None else "A run gives it the standard's."))
+                "The standard has none for it, so they stay there and in the project." if look["standard_values"] is None else "The standard replaces them when you apply."))
         elif where == "custom" and look["state"] == graphics.STATE_EDITED_IN_EXCEL:
             note = "Its graphics were changed in Excel."
         return {"key": key, "mark": row["mark"], "name": row["name"], "status": row["action"], "becomes": row["material_name"], "is": row["model_name"],

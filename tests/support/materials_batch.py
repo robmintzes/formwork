@@ -187,7 +187,8 @@ class PreviewHost:
         if method == "apply":
             self.asked += 1
             if self.asked % 3 == 0:
-                changed = revit_materials.named(self.doc, "_PT-07_Paint, sage") or self.doc.made[6]
+                there = dict([(each._name, each) for each in self.doc.all()])
+                changed = there.get("_PT-07_Paint, sage", self.doc.made[6])
                 changed.values["ALL_MODEL_INSTANCE_COMMENTS"] = "Changed meanwhile"
                 self.doc.made[1]._Transparency = 40
         if method == "look_again" and self.script.held:

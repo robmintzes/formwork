@@ -625,7 +625,7 @@ class NameAndValueTests(unittest.TestCase):
         self.assertEqual(review.graphics_diffs(
             blank(ShadingColor="255,255,255", ShadingUseRenderAppearance="Yes"), model), [])
         self.assertEqual(review.graphics_diffs(blank(CutFgPattern="Diagonal [Drafting]"), model), [{
-            "field": "CutFgPattern", "label": "Cut FG Pattern",
+            "field": "CutFgPattern", "label": "Cut foreground pattern",
             "model": "Concrete [Drafting]", "library": "Diagonal [Drafting]"}])
 
     def test_values_that_cannot_be_applied(self):
@@ -635,13 +635,13 @@ class NameAndValueTests(unittest.TestCase):
             ("SurfaceFgPattern", "Tile 6x6 [Model]", "Tile 6x6"),
             ("SurfaceFgPattern", '4" Tile', None),
             ("SurfaceFgPattern", "Sand [Model]", "Sand"),
-            ("CutFgPattern", '4" Tile [Model]', "Cut FG Pattern"),
-            ("SurfaceBgPattern", '4" Tile', "Surface BG Pattern"),
-            ("SurfaceBgPattern", "Diagonal [Model]", "Surface BG Pattern"),
+            ("CutFgPattern", '4" Tile [Model]', "Cut foreground pattern"),
+            ("SurfaceBgPattern", '4" Tile', "Surface background pattern"),
+            ("SurfaceBgPattern", "Diagonal [Model]", "Surface background pattern"),
             ("SurfaceBgPattern", "Sand", None),
             ("SurfaceBgPattern", "Diagonal [Drafting]", None),
             ("CutBgPattern", "None", None),
-            ("SurfaceFgColor", "green", "Surface FG Color"),
+            ("SurfaceFgColor", "green", "Surface foreground color"),
             ("ShadingTransparency", "140", "140"),
             ("ShadingTransparency", "1e999", "1e999"),
             ("ShadingTransparency", "100", None),
@@ -789,7 +789,7 @@ class ReviewTests(unittest.TestCase):
         self.assertRegex(blocks(found)[0], r"^_White Oak has Mark WD-09\b")
 
     def test_a_name_that_revit_refuses_blocks_and_says_where_to_change_it(self):
-        excel, under_naming = "Excel file", "Naming"
+        excel, under_naming = "Excel file", "under Names"
         cases = [
             # mark, name, naming, where
             ("AP-01", "Paint | Eggshell", None, (excel,)),

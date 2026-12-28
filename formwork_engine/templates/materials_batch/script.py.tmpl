@@ -123,8 +123,8 @@ class MaterialsBatchWindow(WebToolWindow):
         notices      [sentence], each said once
         importing    a file that is about to become a library, as importing.Import.for_page describes it, or None
         standards    {"there": whether the firm has standard graphics, "why": why not, or ""}
-        confirm      None, or [{"mark", "name"}] of the materials whose own graphics the standard would replace. Ask the user, and call
-                     ``set_mode`` again with ``confirmed``.
+        confirm      None, or [{"mark", "name"}] of the materials whose own graphics the standard would replace. Ask the user, and make
+                     the same call, ``set_mode`` or ``to_standard``, again with ``confirmed``.
         changed      None, or [{"name", "what"}] when ``apply`` has written nothing, because something else would happen than the state
                      showed. This state shows it as it is now.
         done         None, or what ``apply`` did, as control.Control._report describes it
@@ -266,9 +266,15 @@ class MaterialsBatchWindow(WebToolWindow):
         return self._change(lambda now: now.edit_look(keys or [], layer, changes or {}))
 
     @expose
-    def to_standard(self, keys=None):
-        """Give materials the standard's graphics back. Only in "custom"."""
-        return self._change(lambda now: now.to_standard(keys or []))
+    def to_standard(self, keys=None, confirmed=False):
+        """Give materials the standard's graphics. Only in "custom"."""
+        self._at_home()
+        return self.control.to_standard(keys or [], bool(confirmed))
+
+    @expose
+    def take_back_look(self, keys=None):
+        """Forget the edits of these materials' graphics, also that they went to the standard."""
+        return self._change(lambda now: now.take_back_look(keys or []))
 
     @expose
     def apply(self, revision=None):

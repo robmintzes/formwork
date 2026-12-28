@@ -44,7 +44,14 @@ DEFAULT_NAMING = {
     "include_item_name": True,
     "item_name_case": "source",
 }
-FIELD_LABELS = dict(graphics.COLUMN_HEADERS)
+# As the window calls them. The columns of a library have shorter names (graphics.COLUMN_HEADERS).
+FIELD_LABELS = {
+    "SurfaceFgPattern": "Surface foreground pattern", "SurfaceFgColor": "Surface foreground color",
+    "SurfaceBgPattern": "Surface background pattern", "SurfaceBgColor": "Surface background color",
+    "CutFgPattern": "Cut foreground pattern", "CutFgColor": "Cut foreground color",
+    "CutBgPattern": "Cut background pattern", "CutBgColor": "Cut background color",
+    "ShadingColor": "Shading color", "ShadingUseRenderAppearance": "Shading uses the render appearance", "ShadingTransparency": "Transparency",
+}
 _SUFFIX = re.compile(r"\s*\[(Model|Drafting)\]\s*$", re.IGNORECASE)
 
 
@@ -98,7 +105,7 @@ def prohibited_chars(name):
 def refused_name_text(mark, name, naming):
     """The reason for a material name that Revit would refuse, or "" when it is allowed.
 
-    The advice says where to change it: the row's Mark or Name, the Prefix or Separator under Naming, or both.
+    The advice says where to change it: the row's Mark or Name, the Prefix or Separator under Names, or both.
     """
     naming = normalize_naming(naming)
     found = prohibited_chars(combined_name(mark, name, naming))
@@ -110,11 +117,11 @@ def refused_name_text(mark, name, naming):
     from_row = any(char in own for char in found)
     from_naming = any(char in added for char in found)
     if from_row and from_naming:
-        fix = "Change it here or in the Excel file, and change the Prefix or Separator under Naming."
+        fix = "Change it here or in the Excel file, and change the Prefix or Separator under Names."
     elif from_row:
         fix = "Change it here or in the Excel file."
     else:
-        fix = "Change the Prefix or Separator under Naming."
+        fix = "Change the Prefix or Separator under Names."
     listed = u", ".join(u'"{0}"'.format(char) for char in found)
     return u"The name has {0}, which Revit does not allow in material names. {1}".format(listed, fix)
 

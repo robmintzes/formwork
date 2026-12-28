@@ -240,6 +240,7 @@ const chips = () => $("chips").children.filter(c => !c.hidden).map(c => c.textCo
 const options = () => panel().querySelectorAll(".mb-option");
 const option = words => { const found = options().find(o => o.textContent.startsWith(words)); assert.ok(found, "no " + words + " in " + options().map(o => o.textContent)); return found; };
 const dialog = () => document.querySelector(".ws-dialog");
+const asked = () => { assert.ok(dialog(), "nothing is asked"); return dialog().querySelector(".ws-dialog__title").textContent + " " + dialog().querySelector(".ws-dialog__body").textContent; };
 const dialogButton = words => { const found = dialog().querySelectorAll("button").find(b => b.textContent === words); assert.ok(found, "no button " + words); return found; };
 const answerDialog = async words => { tap(dialogButton(words)); await flush(); await settle(); };
 const radioFor = mode => $({standard: "mode-standard", custom: "mode-custom", no_graphics: "mode-none"}[mode]);
@@ -378,7 +379,8 @@ class RenderTests(unittest.TestCase):
             with self.subTest(profile=name):
                 self.assertRegex(narrow, r"\.mb-list \{[^}]*max-height: 60vh;[^}]*\}")
                 self.assertRegex(narrow, r"\.mb-panel \{[^}]*max-height: 60vh;[^}]*\}")
-                self.assertRegex(css, r"@media \(max-width: 760px\) and \(max-height: 560px\) \{[^@]*\.ws-actions \{ position: static; \}")
+                self.assertNotIn("position: static", css, "the foot stays, and what it says scrolls")
+                self.assertRegex(css, r"@media \(max-height: 560px\) \{\s*\.mb \.ws-actions__note \{ max-height: 2\.9em; overflow: auto; \}")
                 self.assertRegex(css, r"@media \(min-width: 761px\) and \(max-height: 800px\) \{[^@]*flex-direction: row-reverse")
                 self.assertRegex(css, r"\.mb-row \{[^}]*content-visibility: auto")
                 # Hidden text stays inside the scroller that it is in, or it would stretch the window.
@@ -411,18 +413,19 @@ assert.equal($("name-prefix").value, "_"); assert.equal($("name-example").textCo
 assert.ok($("mode-custom").checked); assert.ok($("mode-standard").disabled);
 assert.match($("standard-why").textContent, /has not set up standard graphics/);
 assert.equal(rows().length, 10); assert.equal(label(), "Apply to 5 materials"); assert.ok(!locked(run()));
-assert.match(note(), /^2 new, 3 changed\. The library is saved along with it\. One Undo in Revit takes back the materials, but not the library\./);
+assert.match(note(), /^2 new, 3 changed\. Graphics: Custom\. The library is saved along with it\. One Undo in Revit takes back the materials, but not the library\./);
 assert.match(note(), /2 materials can't be applied\.$/); assert.ok(shown("btn-show"));
-assert.equal(state(), "Nothing applied yet");
+assert.equal(state(), "Not applied yet");
 assert.match(spoken.join(" "), /Ready\. 10 materials listed\./);
-assert.equal(active() === $("search"), false, "nothing takes the keyboard when the window opens");
+assert.ok(active() === opener("WD-01"), "the list has the keyboard, or it would be twenty stops down");
 // The rows say what they are.
 assert.equal(pill("WD-01"), "Up to date"); assert.equal(pill("TL-01"), "New"); assert.equal(pill("GL-01"), "Can't apply");
 assert.equal(pill("model:uid-1015"), "Leftover");
 assert.deepEqual(revit("WD-02"), ["_WD-02_Walnut, oiled", "Now: _WD-02_Walnut"]);
 assert.deepEqual(revit("GL-01"), ["_GL-01_Glass: laminated", "Not created until fixed"]);
 assert.match(why("GL-01"), /which Revit does not allow/);
-assert.match(side("WD-01", "surface"), /^Wood grainRGB 0, 0, 0$/); assert.match(side("WD-01", "cut"), /^Not set$/);
+tap(opener("TL-01")); assert.match(detail("TL-01").textContent, /A new material is made: _TL-01_Porcelain tile\.$/); tap(opener("TL-01"));
+assert.match(side("WD-01", "surface"), /^Wood grain \(model\)RGB 0, 0, 0$/); assert.match(side("WD-01", "cut"), /^Not set$/);
 assert.ok(row("WD-01").querySelector(".mb-surface").querySelector(".mb-swatch").querySelector(".ml-swatch"), "the pattern is drawn");
 assert.ok(row("MT-01").querySelector(".mb-surface").querySelector(".mb-swatch").classList.contains("mb-unknown"),
   "a pattern that isn't there is not drawn as if it were");
@@ -432,7 +435,7 @@ assert.equal(cell("model:uid-1015", "mark"), null, "a leftover's Mark can't be e
     def test_a_project_without_a_library_says_what_one_is(self):
         self.run_page(r'''
 await open();
-assert.ok(shown("welcome")); assert.ok(!shown("library")); assert.ok(!shown("welcome-error"));
+assert.ok(shown("welcome")); assert.ok(!shown("library")); assert.ok(!shown("welcome-error")); assert.ok(active() === $("btn-open"));
 assert.equal($("library-name").textContent, "No library yet.");
 for (const id of ["name-prefix", "name-mark", "name-case", "mode-standard", "mode-custom", "mode-none"]) assert.ok($(id).disabled, id);
 for (const id of ["btn-excel", "btn-reload", "btn-another"]) assert.ok(locked($(id)), id);
@@ -454,12 +457,16 @@ assert.ok(spoken.some(words => /no longer there/.test(words)));
 await open();
 assert.match(note(), /In this workshared project, Revit may not be able to undo it\./);
 assert.equal(row("CP-01").querySelector(".mb-owner").textContent, "ana.reyes is editing it.");
+assert.match(note(), /^2 new, 3 changed\. 1 material is being edited by somebody else and will be left out\. /);
+await applyNow();
+assert.match($("result-lists").textContent, /Left out in Revit.*_CP-01_Carpet tile.*ana\.reyes is editing it\./);
+assert.equal(why("CP-01"), "Left out when you applied: ana.reyes is editing it."); assert.ok(row("CP-01").querySelector(".mb-owner").hidden, "said once");
 ''', query="shared")
         self.run_page(r'''
 await open();
 await act(chip("leftover"));
 tap(box("model:uid-1015"));
-assert.ok(locked(at("delete"))); assert.equal($("delete-why").textContent, "This Revit can't say which materials nothing uses.");
+assert.ok(locked(at("delete"))); assert.equal($("delete-why").textContent, "This version of Revit can't tell which materials are unused, so none can be deleted here.");
 tap(at("delete")); nothingWaits("choose_action");
 ''', query="old")
 
@@ -474,6 +481,7 @@ for (let i = 0; i < 3 && shown("btn-again"); i++) await act($("btn-again"));
 assert.equal(last("look_again").kwargs.thorough, true);
 tap($("btn-again")); await settle();
 assert.ok(!shown("btn-again")); assert.ok(!locked(run())); assert.ok(!problem());
+assert.ok(active() === run(), "the button that is gone gives the keyboard to the one it was for");
 assert.ok(spoken.includes("The library can be written now."));
 ''', query="locked")
 
@@ -578,7 +586,7 @@ assert.ok(!$("mode-standard").disabled); assert.ok(!shown("standard-why"));
 await act(radioFor("custom"));
 await act(radioFor("standard"));
 assert.equal(dialog().querySelector(".ws-dialog__title").textContent, "Replace custom graphics with the standard?");
-assert.match(dialog().querySelector(".ws-dialog__body").textContent, /WD-01 Oak, white\n/);
+assert.match(dialog().querySelector(".ws-dialog__body").textContent, /^These materials have patterns and colors of their own\. When you apply, .* Until then, Custom brings them back\.\n\nWD-01 Oak, white\n/);
 await answerDialog("Keep custom");
 assert.ok($("mode-custom").checked); assert.ok(!$("mode-standard").checked);
 nothingWaits("set_mode");
@@ -626,6 +634,10 @@ type($("search"), "zzz");
 assert.ok(shown("empty")); assert.equal($("empty-words").textContent, "Nothing matches your search.");
 tap($("btn-show-all"));
 assert.equal(rows().length, 10); assert.equal($("search").value, "");
+// What is asked for with a button is shown, whatever was searched for before.
+type($("search"), "zzz"); tap($("btn-show"));
+assert.deepEqual(keys(), ["GL-01", "MT-01", "name:sealant, clear"]); assert.equal($("search").value, ""); assert.ok(active() === opener("GL-01"));
+tap(chip("all"));
 // Sorting goes up, down, and back to the library's order, and only that is remembered.
 const given_order = keys();
 tap($("sort-mark"));
@@ -671,7 +683,7 @@ assert.match(detail("WD-01").textContent, /Name in the libraryWD-01, Oak, white/
 assert.match(detail("WD-01").textContent, /Nothing changes in the project\./);
 key(opener("WD-02"), "Enter");
 assert.equal(detail("WD-01"), null, "one at a time");
-assert.match(detail("WD-02").textContent, /Shading Color: from 110,78,55 to 96,66,48/);
+assert.match(detail("WD-02").textContent, /Shading color: from RGB 110, 78, 55 to RGB 96, 66, 48/);
 assert.equal(detail("WD-02").querySelectorAll(".mb-chip").length, 2);
 // Down from a Mark goes to the next Mark, not to the next row's button.
 cell("WD-02", "mark").focus();
@@ -746,7 +758,7 @@ assert.ok(active() === field("CP-01"));
 type(field("CP-01"), "CP-09"); key(field("CP-01"), "Enter"); await settle();
 assert.equal(field("CP-01"), null); assert.equal(cell("CP-01", "mark").textContent, "CP-09"); assert.ok(!shown("btn-goto"));
 assert.deepEqual(given.edits, ["CP-01", "WD-02"]);
-await act(row("CP-01").querySelector(".mb-takeback"));
+await act(row("CP-01").querySelector(".mb-was .mb-takeback"));
 assert.deepEqual(last("edit_mark").kwargs, {key: "CP-01", text: "CP-01"});
 assert.equal(row("CP-01").querySelector(".mb-was"), null);
 // Escape commits nothing, and a row can't lose both its Mark and its Name.
@@ -796,7 +808,7 @@ class PanelTests(NodeCase):
 await open();
 tap(box("WD-01"));
 assert.match(panelWords(), /Graphics of WD-01 Oak, white/); assert.match(panelWords(), /Changes here apply to 1 material\./);
-assert.match(at("surface_fg-pattern").getAttribute("aria-label"), /^Surface foreground pattern: Wood grain$/);
+assert.match(at("surface_fg-pattern").getAttribute("aria-label"), /^Surface foreground pattern: Wood grain \(model\)$/);
 tap(box("TL-01"));
 assert.match(panelWords(), /Graphics of 2 materials/);
 assert.equal(at("surface_fg-pattern").textContent, "Several"); assert.equal(at("surface_fg-color").textContent, "Several");
@@ -858,10 +870,69 @@ assert.equal(given.edits.length, 2);
 await open();
 await act(radioFor("custom"));
 tap(box("WD-01"));
+const own = side("WD-01", "surface");
+// It takes the place of graphics that somebody made, so it asks, and it can be taken back.
 await act(at("standard"));
-assert.deepEqual(last("to_standard").kwargs, {keys: ["WD-01"]});
+assert.match(asked(), /^Replace custom graphics with the standard\? This material has patterns and colors of its own\. .* Take back brings back what the library has\.\n\nWD-01 Oak, white$/);
+await answerDialog("Keep custom"); assert.deepEqual(given.edits, []); assert.equal(at("takeback"), null);
+await act(at("standard")); await answerDialog("Replace them");
+assert.deepEqual(last("to_standard").kwargs, {keys: ["WD-01"], confirmed: true});
 assert.match(side("WD-01", "surface"), /RGB 90, 70, 50/);
+assert.equal(row("WD-01").querySelector(".mb-edited").textContent, "Graphics edited");
+await act(at("takeback"));
+assert.deepEqual(last("take_back_look").kwargs, {keys: ["WD-01"]});
+assert.equal(side("WD-01", "surface"), own); assert.equal(at("takeback"), null); assert.deepEqual(given.edits, []);
+// Also in the row, and only what was done to the graphics.
+await edit("WD-01", "name", "Oak, bleached");
+await act(at("standard")); await answerDialog("Replace them");
+const back = row("WD-01").querySelector(".mb-status .mb-takeback");
+assert.equal(back.getAttribute("aria-label"), "Take back the graphics of WD-01 Oak, bleached");
+await act(back);
+assert.equal(side("WD-01", "surface"), own); assert.equal(cell("WD-01", "name").textContent, "Oak, bleached");
+assert.ok(back.hidden); assert.equal(row("WD-01").querySelector(".mb-edited").textContent, "Edited");
 ''', query="standards")
+
+    def test_one_value_is_not_several_however_it_is_written(self):
+        """The standard writes "Concrete [Drafting]" where the list of patterns has "Concrete"."""
+        self.run_page(r'''
+await open();
+await act(radioFor("custom"));
+tap(box("ST-01")); await act(at("standard"));
+tap(box("WD-02"));
+assert.equal(at("surface_fg-pattern").textContent, "Several");
+tap(at("surface_fg-pattern")); await act(option("Concrete"));
+assert.equal(at("surface_fg-pattern").textContent, "Concrete");
+tap(at("surface_fg-pattern")); assert.equal(option("Concrete").getAttribute("aria-selected"), "true"); escape();
+// A name that a model and a drafting pattern share says which one it is, everywhere.
+tap(at("surface_fg-pattern"));
+assert.deepEqual(options().map(o => o.textContent).filter(t => /Wood/.test(t)), ["Wood grain (model)", "Wood grain (drafting)"]);
+await act(option("Wood grain (drafting)"));
+assert.equal(at("surface_fg-pattern").textContent, "Wood grain (drafting)"); assert.match(side("WD-02", "surface"), /^Wood grain \(drafting\)/);
+tap(at("surface_fg-pattern"));
+assert.equal(option("Wood grain (model)").getAttribute("aria-selected"), "false"); assert.match(option("Wood grain (drafting)").textContent, /Current$/);
+''', query="standards")
+
+    def test_a_reason_goes_with_its_field(self):
+        self.run_page(r'''
+await open();
+tap(box("WD-01"));
+tap(at("cut_fg-color")); assert.ok(active() === at("color-text"), "the field comes before the colors");
+type(at("color-text"), "red"); key(at("color-text"), "Enter"); await settle();
+assert.ok(problem()); assert.ok(panel().querySelector(".mb-picker").contains($("look-problem")), "right under the field");
+escape(); assert.equal($("look-problem"), null); assert.ok(!problem()); assert.ok(!/under Graphics/.test(note()));
+tap(at("cut_fg-color")); assert.equal(at("color-text").value, "", "and what was typed is gone");
+type(at("color-text"), "red"); key(at("color-text"), "Enter"); await settle(); assert.ok(problem());
+await act(radioFor("no_graphics")); assert.ok(!problem());
+await act(radioFor("custom"));
+// The field was closed, or another material checked, before the answer was there.
+tap(at("cut_fg-color")); type(at("color-text"), "red"); key(at("color-text"), "Enter"); escape(); await settle();
+assert.equal($("look-problem"), null); assert.match(note(), /^A color has three numbers/); assert.ok(problem());
+type(at("shading-transparency"), "140"); key(at("shading-transparency"), "Enter"); await settle();
+assert.match($("look-problem").textContent, /whole number from 0 to 100/);
+tap(at("cut_fg-color")); escape(); assert.ok($("look-problem"), "its field is still there");
+type(at("shading-transparency"), "150"); key(at("shading-transparency"), "Enter"); tap(box("TL-01")); await settle();
+assert.equal($("look-problem"), null); assert.match(note(), /^Transparency is a whole number/);
+''')
 
     def test_leftovers_are_kept_retired_or_deleted(self):
         self.run_page(r'''
@@ -871,8 +942,12 @@ tap(box("model:uid-1015")); tap(box("model:uid-1016"));
 assert.match(panelWords(), /2 leftovers/); assert.match(panelWords(), /the first to ZZ_PT-07_Paint, sage_DEPRECATED\./);
 assert.match($("delete-why").textContent, /uses 1 of them\. Delete leaves those as they are\./);
 assert.ok(!locked(at("delete")));
+assert.deepEqual(["keep", "retire", "delete"].map(a => at(a).getAttribute("aria-pressed")), ["true", "false", "false"]);
 await act(at("retire"));
 assert.deepEqual(last("choose_action").kwargs, {keys: ["model:uid-1015", "model:uid-1016"], action: "retire"});
+assert.deepEqual(["keep", "retire", "delete"].map(a => at(a).getAttribute("aria-pressed")), ["false", "true", "false"]);
+tap(row("model:uid-1015").querySelector(".mb-open"));
+assert.match(row("model:uid-1015").querySelector(".mb-detail").textContent, /It is renamed to ZZ_PT-07_Paint, sage_DEPRECATED\. What uses it keeps it\.$/);
 assert.equal(pill("model:uid-1015"), "Retire");
 assert.deepEqual(revit("model:uid-1015"), ["ZZ_PT-07_Paint, sage_DEPRECATED", "Now: _PT-07_Paint, sage"]);
 assert.match(note(), /2 retired/);
@@ -884,8 +959,10 @@ tap(box("model:uid-1015"));
 assert.ok(locked(at("delete"))); assert.match($("delete-why").textContent, /Something in the project uses it, so it can't be deleted\./);
 tap(box("model:uid-1016")); tap(box("model:uid-1015"));
 assert.ok(!box("model:uid-1016").checked && box("model:uid-1015").checked);
+assert.match(panelWords(), /This material is in the project, but not in the library\./);
 await act(at("delete"));
 assert.equal(pill("model:uid-1015"), "Delete");
+assert.match(row("model:uid-1015").querySelector(".mb-detail").textContent, /It is deleted from the project\.$/);
 assert.deepEqual(revit("model:uid-1015"), ["Deleted", "Now: _PT-07_Paint, sage"]);
 assert.match(label(), /Apply to 6 materials/);
 // Deleting asks first.
@@ -929,24 +1006,25 @@ tap($("btn-reload")); await settle();
 assert.equal(sent("reload").length, 1); assert.equal(dialog(), null, "nothing to lose");
 await edit("WD-02", "name", "Walnut, natural");
 tap($("btn-reload"));
-assert.equal(dialog().querySelector(".ws-dialog__body").textContent, "1 material has changes that are not in the library yet. Discard them?");
+assert.equal(asked(), "Read again and lose your edits? 1 material has changes that aren't in the library yet.");
 await answerDialog("Keep them");
 assert.equal(sent("reload").length, 1); assert.equal(cell("WD-02", "name").textContent, "Walnut, natural");
 tap($("btn-close"));
-assert.ok(dialog()); await answerDialog("Keep them"); assert.equal(sent("close_window").length, 0);
-windowX(); assert.ok(dialog()); await answerDialog("Keep them");
-escape(); assert.ok(dialog(), "an Escape that nothing takes asks"); escape(); await flush(); assert.equal(dialog(), null);
+assert.equal(asked(), "Close Materials Batch? 1 material has changes that aren't in the library yet. They aren't kept.");
+await answerDialog("Keep working"); assert.equal(sent("close_window").length, 0);
+windowX(); assert.match(asked(), /^Close Materials Batch\?/); await answerDialog("Keep working");
+escape(); assert.match(asked(), /^Close Materials Batch\?/, "an Escape that nothing takes asks"); escape(); await flush(); assert.equal(dialog(), null);
 assert.equal(sent("close_window").length, 0);
 tap($("btn-another")); tap($("menu-another").querySelectorAll(".ws-menu__item")[1]);
-assert.ok(dialog()); await answerDialog("Discard them");
+assert.match(asked(), /^Open another library and lose your edits\?/); await answerDialog("Open another");
 assert.deepEqual(last("choose_library").kwargs, {kind: "spec_export", discard: true});
 assert.ok(shown("import"), "the export is looked at");
 await act($("btn-cancel"));
 assert.equal(cell("WD-02", "name").textContent, "Walnut, natural", "nothing took the place of the library, so the edit is still there");
-tap($("btn-reload")); await answerDialog("Discard them");
+tap($("btn-reload")); await answerDialog("Read again");
 assert.equal(sent("reload").length, 2); assert.equal(cell("WD-02", "name").textContent, "Walnut, oiled");
 await edit("WD-02", "name", "Walnut, natural");
-tap($("btn-close")); await answerDialog("Discard them");
+tap($("btn-close")); await answerDialog("Close");
 assert.equal(sent("close_window").length, 1);
 ''')
 
@@ -957,7 +1035,7 @@ tap(cell("WD-02", "name")); type(field("WD-02"), "Walnut, natural");
 windowX();
 assert.equal(sent("edit_name").length, 1, "what is in the field is sent first");
 await settle();
-assert.ok(dialog()); await answerDialog("Keep them");
+assert.ok(dialog()); await answerDialog("Keep working");
 assert.equal(sent("close_window").length, 0);
 ''')
 
@@ -968,8 +1046,8 @@ tap(cell("WD-02", "name")); type(field("WD-02"), "Walnut, natural");
 tap($("btn-reload"));
 assert.equal(dialog(), null); assert.equal(sent("reload").length, 0);
 await settle();
-assert.ok(dialog(), "the edit is there now, so Reload asks");
-await answerDialog("Discard them");
+assert.ok(dialog(), "the edit is there now, so Read again asks");
+await answerDialog("Read again");
 assert.equal(sent("reload").length, 1);
 ''')
 
@@ -980,8 +1058,11 @@ type($("search"), "wal");
 key($("search"), "Escape"); assert.equal($("search").value, ""); assert.equal(sent("close_window").length, 0);
 tap($("btn-leftovers")); tap(box("model:uid-1015")); await act(at("retire"));
 escape();
-assert.equal(dialog().querySelector(".ws-dialog__body").textContent, "What you chose for the leftovers isn't kept.");
+assert.equal(asked(), "Close Materials Batch? What you chose for the leftovers isn't kept.");
 await answerDialog("Keep working");
+tap(chip("all")); await edit("WD-02", "name", "Walnut, natural");
+escape(); assert.match(asked(), /They aren't kept\. What you chose for the leftovers isn't kept\.$/); await answerDialog("Keep working");
+await act(row("WD-02").querySelector(".mb-was .mb-takeback"));
 await act(at("keep"));
 escape(); assert.equal(dialog(), null); assert.equal(sent("close_window").length, 1);
 ''')
@@ -999,15 +1080,15 @@ assert.equal(state(), "Writing in Revit…");
 tap(run()); assert.equal(sent("apply").length, 1);
 windowX(); assert.equal(sent("close_window").length, 0, "not in the middle of a run");
 await serve("apply");
-assert.ok(shown("result")); assert.ok(active() === $("result"), "the report has the keyboard");
-assert.equal($("result-title").textContent, "Done"); assert.equal($("result-summary").textContent, "5 materials changed.");
-assert.equal($("result-held-words").textContent, "2 materials can't be applied and were left out.");
-assert.ok(!shown("result-undo")); assert.ok(shown("result-applied")); assert.ok(!$("result-applied").open);
+assert.ok(shown("result")); assert.ok(active() === $("result-title"), "the report has the keyboard");
+assert.equal($("result-title").textContent, "Done"); assert.equal($("result-summary").textContent, "5 materials changed in the project. Harbor Materials.xlsx is saved.");
+assert.equal($("result-held-words").textContent, "2 materials that can't be applied were not tried.");
+assert.equal($("result-undo").textContent, "One Undo in Revit takes back the materials, but not the library."); assert.ok(!$("result-undo").classList.contains("mb-result__undo"), "no warning"); assert.ok(shown("result-applied")); assert.ok(!$("result-applied").open);
 assert.match($("result-applied-list").textContent, /_TL-01_Porcelain tile: New\./);
 assert.equal(state(), "Applied");
 tap($("btn-held")); assert.deepEqual(keys(), ["GL-01", "MT-01", "name:sealant, clear"]);
 tap($("btn-copy")); await flush();
-assert.match(copied, /^Materials Batch\nHarbor Library\nDone\n5 materials changed\.\n2 materials can't be applied and were left out\./);
+assert.match(copied, /^Materials Batch\nHarbor Library\nDone\n5 materials changed in the project\. Harbor Materials\.xlsx is saved\.\n2 materials that can't be applied were not tried\./);
 assert.match(copied, /What was applied\n.*_TL-01_Porcelain tile: New\./s);
 assert.ok(spoken.includes("Report copied."));
 tap($("btn-dismiss")); assert.ok(!shown("result"));
@@ -1028,13 +1109,13 @@ await open();
 await control("refuses_mark", "_ST-01_Limestone, honed");
 await applyNow();
 assert.equal($("result-title").textContent, "Done, but not all of it");
-assert.match($("result-lists").textContent, /Left out.*_ST-01_Limestone, honed/);
+assert.match($("result-lists").textContent, /Left out in Revit.*_ST-01_Limestone, honed/);
 assert.equal(state(), "Partly applied");
 assert.match(row("ST-01").querySelector(".mb-why").textContent, /^Left out when you applied: /);
 assert.match(note(), /^Pressing again also tries the material still left out\./);
 tap(chip("check")); assert.ok(keys().includes("ST-01"));
 tap($("btn-copy")); await flush();
-assert.match(copied, /Left out\n_ST-01_Limestone, honed: /);
+assert.match(copied, /Left out in Revit\n_ST-01_Limestone, honed: /);
 ''')
 
     def test_a_refused_run_a_library_that_could_not_be_written_and_an_unsure_one(self):
@@ -1045,7 +1126,7 @@ await applyNow();
 assert.equal($("result-title").textContent, "Nothing was applied");
 assert.match($("result-message").textContent, /can't be changed now/);
 assert.match(note(), /^Pressing again tries the same change\./);
-assert.ok(active() === $("result"));
+assert.ok(active() === $("result-title"));
 // Once something else is asked for, it is no longer the same change.
 type($("name-prefix"), "x"); await wait(300); await settle();
 assert.ok(!/Pressing again/.test(note()));
@@ -1094,7 +1175,7 @@ await applyNow();
 assert.equal($("result-title").textContent, "Not applied");
 assert.match($("result-summary").textContent, /Another project is active in Revit/);
 assert.equal(document.body.getAttribute("data-state"), "failure");
-assert.ok(active() === $("result"));
+assert.ok(active() === $("result-title"));
 assert.ok(reported().some(words => /apply failed/.test(words)));
 ''')
 
@@ -1193,7 +1274,7 @@ windowEvent("error", {message: "boom"});
 assert.match(note(), /while Revit was writing/);
 windowX(); assert.equal(sent("close_window").length, 1);
 await serve("apply");
-assert.match(note(), /^Revit has finished: 5 materials changed\. Close this window and run the tool again\.$/);
+assert.match(note(), /^Revit has finished: 5 materials changed in the project\. Harbor Materials\.xlsx is saved\. Close this window and run the tool again\.$/);
 assert.ok($("main-body").inert); assert.ok(locked(run())); assert.ok(!shown("result"));
 ''')
 

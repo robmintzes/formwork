@@ -81,7 +81,7 @@ def _in_the_way(doc, number, got):
     if number not in got:
         return u"{} is editing it.".format(reader.owner(doc, number))
     if DB.WorksharingUtils.GetModelUpdatesStatus(doc, eid(number)) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
-        return "Someone has changed it in the central model. Reload the latest, then try again."
+        return "Somebody has changed it in the central model. In Revit, use Collaborate > Reload Latest, then press the button again."
     return ""
 
 

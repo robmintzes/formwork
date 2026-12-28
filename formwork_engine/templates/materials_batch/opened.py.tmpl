@@ -195,10 +195,10 @@ class Open(object):
         self.naming = now
         self.compare()
 
-    def custom_rows(self):
-        """The rows with graphics of their own that the standard would replace, as {"mark", "name"}."""
+    def custom_rows(self, keys=None):
+        """The rows, of all or of these, with graphics of their own that the standard would replace, as {"mark", "name"}."""
         return [{"mark": row["mark"], "name": row["name"]} for row in self.rows_now()
-                if self.resolutions[row["key"]]["state"] in graphics.CUSTOM_STATES and self.resolutions[row["key"]]["standard_values"] is not None]
+                if (keys is None or row["key"] in keys) and self.resolutions[row["key"]]["state"] in graphics.CUSTOM_STATES and self.resolutions[row["key"]]["standard_values"] is not None]
 
     def set_mode(self, mode):
         self.mode = mode
@@ -276,11 +276,18 @@ class Open(object):
         self.lay_over()
         return said
 
+    def take_back_look(self, keys):
+        """Forget what was done to the graphics of these rows since they were last applied."""
+        for key in keys:
+            self.looks.pop(key, None)
+            self.reverts.discard(key)
+        self.lay_over()
+
     def edit_name(self, key, text):
         row, text = self.by_key()[key], text.strip()
         self._no_formula(row, "Name")
         if "Name" not in self.library["header_mapping"].values():
-            raise Refusal("The library has no Name column. Add one in Excel, then press Reload.")
+            raise Refusal("The library has no Name column. Add one in Excel, then press Read again.")
         if not text and not self.marks.get(key, row["mark"]):
             raise Refusal("A row needs a Mark or a Name.")
         self.names[key] = text
@@ -299,11 +306,11 @@ class Open(object):
         replaced = [each["mark"] or each["name"] for each in self.custom_rows()]
         self.lay_over()
         if self.mode == graphics.MODE_STANDARD and len(self.custom_rows()) > len(replaced):
-            return [u"{} has graphics of its own in the library. With this Mark there is a standard for it, and a run replaces them.".format(text)]
+            return [u"{} has graphics of its own in the library. With this Mark there is a standard for it, which replaces them when you apply.".format(text)]
 
     def _no_formula(self, row, what):
         if what in row["formulas"]:
-            raise Refusal(u"The {} in row {} is a formula. Change it in Excel, then press Reload.".format(what, row["row_number"]))
+            raise Refusal(u"The {} in row {} is a formula. Change it in Excel, then press Read again.".format(what, row["row_number"]))
 
     def forget_edits(self):
         self.looks, self.reverts, self.names, self.marks = {}, set(), {}, {}

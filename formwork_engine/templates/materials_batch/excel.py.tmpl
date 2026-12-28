@@ -1086,7 +1086,7 @@ def write_version(loaded, plan, metadata, origin, temp, session):
     open in it; never killed), and RuntimeError is raised.
     """
     if os.path.exists(temp):        # library.leftover_files has looked for it, so this one isn't of this run
-        raise RuntimeError(u"{0} is there already. Press Reload.".format(library.display_name(temp)))
+        raise RuntimeError(u"{0} is there already. Press Read again.".format(library.display_name(temp)))
     try:
         _fill_workbook(session.app(), loaded, plan, metadata, origin, temp, session)
     finally:
