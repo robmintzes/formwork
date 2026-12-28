@@ -976,7 +976,7 @@ class SurpriseTests(unittest.TestCase):
         def untyped(snap):
             del snap["stamped_types"][1]
             del snap["type_names"]["Legend_A"]
-        self.assertEqual(self.compare(untyped), [("A", "It would get a new filled-region type now.")])
+        self.assertEqual(self.compare(untyped), [("A", "It would be changed now.")])
 
     def test_a_new_view_whose_name_was_taken_meanwhile(self):
         asked = state(new_name="Ground")
