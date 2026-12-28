@@ -9,6 +9,9 @@
   var SLOW_MS = 400, SAY_MS = 500, MOVE_MS = 280, FADE_MS = 220, PAD = 32, REACH = 10, DOCK = 8;
   var BROKEN = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
   var MODE_NAMES = { inside: "Delete inside", outside: "Delete outside" };
+  // How Python begins when the cutting curves don't close a loop: it says what is needed, so the page doesn't say it twice.
+  var APART = "Delete inside and Delete outside need";
+  var CLOSED = "The cutting curves now close a boundary. Delete inside and Delete outside are available.";
   var MODE_WORDS = { all: "Every segment stays.", inside: "Segments inside the boundary are deleted.",
     outside: "Segments outside the boundary are deleted." };
   var LAYERS = { legend: "layer-legend", deleted: "layer-deleted", connected: "layer-connected" };
@@ -18,6 +21,8 @@
     seq: 0, sent: -1, shown: -1, slowTimer: null, slow: false, sayTimer: null, said: "",
     fresh: true,          // the next model is of curves the drawing has not framed yet
     early: false, failure: "", refused: "", undone: "", pickProblem: "",
+    closed: false,        // a change has closed the boundary, and that is not said yet
+    retried: false,       // the answer that is on its way was asked for with "Try again"
     picking: false, executing: false, stuck: false, broken: ""
   };
 
@@ -47,7 +52,8 @@
     clearTimeout(S.sayTimer);
     stopWaiting();
     $("main-body").inert = true;
-    text("action-note", message);
+    text("note-words", message);
+    show("btn-why", false);
     $("action-note").classList.add("problem");
     text("tool-state", "Stopped");
     lock($("btn-apply"), true);
@@ -118,7 +124,7 @@
     var D = {
       model: null, items: [], keys: {}, origin: [0, 0], layers: { legend: true, deleted: true, connected: true },
       size: [0, 0], fitted: true, framed: false, easing: null, request: null, ghost: null,
-      pinned: null, hot: null, hover: null, marked: [], clicks: 1
+      selected: null, hot: null, hover: null, marked: [], clicks: 1
     };
 
     function el(name, attributes, parent) {
@@ -181,8 +187,7 @@
       model.segments.forEach(function (curve) { totals[curve.id] = (totals[curve.id] || 0) + 1; });
       model.segments.forEach(function (curve) {
         var part = parts[curve.id] = (parts[curve.id] || 0) + 1;
-        var look = curve.state === "delete" ? "ss-delete" : curve.state === "same" ? "ss-same"
-          : part % 2 ? "ss-keep" : "ss-keep ss-alt";
+        var look = curve.state === "delete" ? "ss-delete" : curve.state === "same" ? "ss-same" : "ss-keep";
         var item = add("segment", curve, look);
         item.part = part;
         item.of = totals[curve.id];
@@ -342,7 +347,7 @@
       ["ss-cutter", "Cutting curve", drawn(function (i) { return i.kind === "cutter"; })],
       ["ss-cuts", "Cut", function () { return D.model.cuts.length > 0; }],
       ["ss-same", "Stays as it is", drawn(function (i) { return i.state === "same"; })],
-      ["ss-out", "Not included", drawn(function (i) { return i.kind === "left"; })],
+      ["ss-out", "Connected, not added", drawn(function (i) { return i.kind === "left"; })],
       ["ss-keep ss-joined", "Added as connected", drawn(function (i) { return i.joined; })],
       ["ss-delete", "Deleted", drawn(function (i) { return i.state === "delete"; })],
       ["ss-shaded", "Side that is deleted", function () { return !!shadeGroup.firstChild; }]
@@ -359,8 +364,6 @@
         el("path", { "class": "ss-hatch", d: "M4 11L12 1M12 11L20 1M20 11L26 4" }, icon);
       } else {
         el("path", { "class": "ss-line", d: "M2 6H26" }, icon);
-        // Neighbors alternate, so that each segment can be told from the next.
-        if (look === "ss-keep") el("path", { "class": "ss-line ss-next", d: "M14 6H26" }, icon);
         if (look.indexOf("ss-joined") >= 0) el("path", { "class": "ss-core", d: "M2 6H26" }, icon);
       }
       html("span", "", item).textContent = words;
@@ -384,14 +387,14 @@
     function describeItem(item) {
       var lines = [];
       if (item.kind === "cutter") lines.push("Cutting curve", "Stays as it is");
-      else if (item.kind === "left") lines.push("Connected curve, not included", "Stays as it is");
+      else if (item.kind === "left") lines.push("Connected curve, not added", "Stays as it is");
       else if (item.state === "same") lines.push("Curve to slice", "Stays as it is: " + reasonFor(item.id));
       else {
         lines.push("Segment " + item.part + " of " + item.of);
         lines.push(item.state === "delete" ? "Will be deleted" : "Kept as a new segment");
       }
       if (item.joined) lines.push("Added as connected");
-      lines.push("Curve " + item.id);
+      lines.push("ID " + item.id);
       return lines.join("\n");
     }
     function middleOf(item) {
@@ -414,7 +417,7 @@
       note.style.top = best[1] + "px";
     }
     function paintNote() {
-      var item = D.hover || D.pinned;
+      var item = D.hover || D.selected;
       if (!item) { note.classList.remove("visible"); note.textContent = ""; return; }
       var words = describeItem(item);
       if (note.textContent !== words) note.textContent = words;
@@ -422,7 +425,7 @@
       dock(item);
     }
 
-    /* -- hover, pin and keys ----------------------------------------------------------------- */
+    /* -- hover, selection and keys ----------------------------------------------------------------- */
 
     function under(x, y) {
       var p = [(x - camera.tx) / camera.scale + D.origin[0], -(y - camera.ty) / camera.scale + D.origin[1]];
@@ -444,17 +447,17 @@
       D.hot = item;
       if (item) item.node.classList.add("ss-hot");
     }
-    function pin(item) {
-      if (D.pinned) D.pinned.node.classList.remove("ss-pinned");
-      D.pinned = item;
-      if (item) item.node.classList.add("ss-pinned");
+    function select(item) {
+      if (D.selected) D.selected.node.classList.remove("ss-selected");
+      D.selected = item;
+      if (item) item.node.classList.add("ss-selected");
       D.hover = null;
       setHot(null);
       paintNote();
     }
     function hover(x, y) {
       var item = under(x, y);
-      D.hover = item && item !== D.pinned ? item : null;
+      D.hover = item && item !== D.selected ? item : null;
       setHot(item);
       toggleClass(canvas, "ss-over", !!item);
       paintNote();
@@ -466,10 +469,10 @@
       paintNote();
     }
 
-    // Keep the pinned curve in view, and say what it is.
+    // Keep the selected curve in view, and say what it is.
     function goTo(list, index) {
       var item = list[(index + list.length) % list.length];
-      pin(item);
+      select(item);
       var spot = toScreen(middleOf(item)), width = D.size[0] || 800, height = D.size[1] || 500;
       if (spot[0] < 16 || spot[0] > width - 16 || spot[1] < 16 || spot[1] > height - 16) {
         var middle = middleOf(item);
@@ -480,13 +483,13 @@
       ui.announce(describeItem(item).replace(/\n/g, ", "));
     }
     function key(event) {
-      var name = event.key, list = D.items.filter(visible), at = list.indexOf(D.pinned);
-      if (name === "Escape") { if (!D.pinned) return false; pin(null); return true; }
-      if (name === "f" || name === "F") { frame(D.pinned); return true; }
+      var name = event.key, list = D.items.filter(visible), at = list.indexOf(D.selected);
+      if (name === "Escape") { if (!D.selected) return false; select(null); return true; }
+      if (name === "f" || name === "F") { frame(D.selected); return true; }
       if (!list.length) return false;
       if (name === "[") goTo(list, at < 0 ? list.length - 1 : at - 1);
       else if (name === "]") goTo(list, at + 1);
-      else if (name === "Enter") { if (D.pinned) frame(D.pinned); else goTo(list, 0); }
+      else if (name === "Enter") { if (D.selected) frame(D.selected); else goTo(list, 0); }
       else if (at >= 0 && !event.shiftKey && (name === "ArrowLeft" || name === "ArrowRight")) goTo(list, at + (name === "ArrowRight" ? 1 : -1));
       else if (at >= 0 && (name === "Home" || name === "End")) goTo(list, name === "Home" ? 0 : list.length - 1);
       else return false;
@@ -507,8 +510,8 @@
       },
       click: function (x, y) {
         var item = under(x, y);
-        if (D.clicks > 1 && item === D.pinned) return;      // the second half of a double-click
-        pin(item === D.pinned ? null : item);
+        if (D.clicks > 1 && item === D.selected) return;      // the second half of a double-click
+        select(item === D.selected ? null : item);
       },
       hover: hover, leave: leave, key: key
     });
@@ -517,13 +520,13 @@
       if (event.button) return;
       var box = canvas.getBoundingClientRect(), item = under(event.clientX - box.left, event.clientY - box.top);
       if (!item) return;
-      pin(item);
+      select(item);
       frame(item);
     });
     // In Revit, Escape reaches the page as this event and not as a key.
     window.addEventListener("{{ ns }}:escape", function (event) {
-      if (event.defaultPrevented || !D.pinned) return;
-      pin(null);
+      if (event.defaultPrevented || !D.selected) return;
+      select(null);
       event.preventDefault();
     });
     document.addEventListener("motionchange", function () {
@@ -536,7 +539,7 @@
       /* how.fresh: curves not framed yet. */
       show: function (model, how) {
         var fresh = how.fresh || !D.model, before = D.model && !fresh ? D.model.settings.mode : null;
-        var pinned = D.pinned && !fresh ? D.pinned : null;
+        var chosen = D.selected && !fresh ? D.selected : null;
         D.model = model;
         if (fresh) {
           var all = bounds(model.segments.concat(model.cutters));
@@ -546,17 +549,18 @@
           D.marked = [];
         }
         D.items = itemsOf(model);
+        [drawing, legend].forEach(function (node) { toggleClass(node, "ss-deleting", model.settings.mode !== "all"); });
         // Many curves in little room: finer lines, so that they don't run into one block.
         toggleClass(drawing, "ss-dense", D.items.length > 150);
-        D.pinned = D.hot = D.hover = null;
+        D.selected = D.hot = D.hover = null;
         paintItems(!fresh && motion());
         paintShade(before);
         paintCuts();
         paintMarks();
         paintLegend();
-        if (pinned) {
-          var again = D.items.filter(function (item) { return item.key === pinned.key && visible(item); })[0];
-          if (again) pin(again);
+        if (chosen) {
+          var again = D.items.filter(function (item) { return item.key === chosen.key && visible(item); })[0];
+          if (again) select(again);
         }
         if (fresh) { D.fitted = true; D.easing = null; setCamera(fitCamera()); render(); }
         else if (D.fitted) { render(); easeTo(fitCamera()); }
@@ -565,7 +569,7 @@
       setLayers: function (layers) {
         Object.keys(D.layers).forEach(function (name) { D.layers[name] = !!layers[name]; });
         if (!D.model) return;
-        if (D.pinned && !visible(D.pinned)) pin(null);
+        if (D.selected && !visible(D.selected)) select(null);
         D.hover = null;
         setHot(null);
         D.items.forEach(showItem);
@@ -606,8 +610,9 @@
     if (!sliced) return "Delete " + count(deleted, "segment");
     return "Slice " + count(sliced, "curve") + (deleted ? " and delete " + count(deleted, "segment") : "");
   }
-  // What a run does, in sentences, what is lost first.
-  function description() {
+  // What a run does, in sentences, what is lost first. "again" leaves out what the person has heard before. What stays
+  // comes last: in the foot, "Show why" follows it.
+  function description(again) {
     var c = S.model.counts, said = [];
     if (c.deleted) {
       said.push("Deletes " + count(c.deleted, "segment") + " " + S.model.settings.mode + " the boundary" +
@@ -616,26 +621,33 @@
     } else {
       said.push("Replaces " + count(c.changed, "curve") + " with " + count(c["new"], "new segment") + ".");
     }
-    said.push(c.cutters === 1 ? "The cutting curve stays." : "The cutting curves stay.");
+    if (!again) said.push(c.cutters === 1 ? "The cutting curve stays." : "The cutting curves stay.", "One Undo takes it all back.");
     if (c.unchanged) said.push(count(c.unchanged, "curve") + (c.unchanged === 1 ? " stays as it is." : " stay as they are."));
-    said.push("One Undo takes it all back.");
     return said.join(" ");
+  }
+  // Whether what the foot says of this model ends at the list of curves that stay.
+  function listed() {
+    var m = S.model;
+    if (!m.unchanged.length) return false;
+    return m.can_run || (m.counts.targets > 0 && !(m.unchanged.length === 1 && m.unchanged[0].uncut));
   }
   function nothingWords() {
     var m = S.model;
     if (!m.counts.targets) return "Nothing would change: every curve to slice is also a cutting curve, and those only cut. Use Pick again.";
-    if (m.unchanged.length === 1 && m.unchanged[0].uncut) {
+    if (!listed()) {
       return "Nothing would change: no cutting curve crosses a curve to slice. Use Pick again to choose other curves.";
     }
-    return "Nothing would change. The list “Left as they are” says why.";
+    return "Nothing would change. The list “Curves that stay as they are” says why.";
   }
   function undoneWords() {
     return S.undone ? MODE_NAMES[S.undone] + " is off, so every segment is kept." : "";
   }
-  function summary() {
+  // What is announced of a model: in full the first time, and after that without what would only repeat.
+  function summary(again) {
     var m = S.model, words = undoneWords();
     words = words ? words + " " : "";
-    return words + (m.can_run ? buttonLabel() + ". " + description() : nothingWords());
+    if (!m.can_run) return words + nothingWords();
+    return words + (again ? "" : buttonLabel() + ". ") + description(again);
   }
 
   /* ================================================================
@@ -680,10 +692,14 @@
     var valid = model.boundary.valid, found = model.connected.cutters.found;
     ["inside", "outside"].forEach(function (mode) { $("mode-" + mode).disabled = !valid; });
     show("boundary-note", !valid);
-    var off = S.undone ? MODE_NAMES[S.undone] + " was turned off." : "Delete inside and Delete outside are off.";
-    text("boundary-reason", valid ? "" : off + " " + model.boundary.reason);
     var hint = !valid && found > 0 && !model.settings.add_cutters;
+    var reason = model.boundary.reason, apart = reason.indexOf(APART) === 0;
+    var off = S.undone ? MODE_NAMES[S.undone] + " was turned off. " : apart ? "" : "Delete inside and Delete outside are off. ";
+    // Where a connected curve may close the loop, that is the shorter way out.
+    var way = apart && !hint ? " To delete a side, use Pick again and pick a closed loop." : "";
+    text("boundary-reason", valid ? "" : off + reason + way);
     show("close-hint", hint);
+    text("btn-find-add", found === 1 ? "Add it" : "Add them");
     text("close-words", hint ? (found === 1 ? "1 connected cutting curve is not added yet. It may close the boundary."
       : found + " connected cutting curves are not added yet. They may close the boundary.") : "");
     // A description is read even while it is hidden, so the choices point only at what shows.
@@ -742,8 +758,8 @@
     var parts = [count(c.targets, "curve") + " to slice and " + count(c.cutters, "cutting curve"), count(c.cuts, "cut"),
       count(c["new"], "new segment")];
     if (c.deleted) parts.push(count(c.deleted, "segment") + " to be deleted");
-    if (c.unchanged) parts.push(count(c.unchanged, "curve") + " left as " + (c.unchanged === 1 ? "it is" : "they are"));
-    if (left) parts.push(count(left, "connected curve") + " not included");
+    if (c.unchanged) parts.push(count(c.unchanged, "curve") + (c.unchanged === 1 ? " stays as it is" : " stay as they are"));
+    if (left) parts.push(count(left, "connected curve") + " not added");
     return parts.join(", ") + ".";
   }
   // What the controls show: the settings last asked for, or what Python made of them.
@@ -797,11 +813,13 @@
       }
       paintControls();
       paint();
-      ui.announce($("action-note").textContent);
+      sayNote();
     }).catch(breakDown);
   }
   function take(model, asked, quiet) {
-    var first = !S.model, fresh = S.fresh;
+    var first = !S.model, fresh = S.fresh, before = S.model;
+    if (!model.boundary.valid) S.closed = false;
+    else if (before && !before.boundary.valid && (fresh || before.settings.add_cutters !== model.settings.add_cutters)) S.closed = true;
     S.model = model;
     S.fresh = false;
     S.undone = asked.mode !== "all" && model.settings.mode === "all" ? asked.mode : S.undone;
@@ -813,23 +831,28 @@
     paint();
     clearTimeout(S.sayTimer);
     if (first) {
-      S.said = summary();
-      ui.announce((model.can_run ? "Preview ready. " : "") + S.said);
+      S.said = summary(true);
+      ui.announce((model.can_run ? "Preview ready. " : "") + summary());
     } else if (quiet) {
-      S.said = summary();
+      S.said = summary(true);
+      S.closed = S.retried = false;
     } else {
-      S.sayTimer = setTimeout(function () {
-        var words = summary();
-        if (words !== S.said) ui.announce(words);
-        S.said = words;
-      }, SAY_MS);
+      S.sayTimer = setTimeout(sayChange, SAY_MS);
     }
+  }
+  function sayChange() {
+    var words = summary(true), said = S.closed ? [CLOSED] : [];
+    if (words !== S.said) said.push(words);
+    else if (S.retried) said.push("Preview ready.");
+    S.said = words;
+    S.closed = S.retried = false;
+    if (said.length) ui.announce(said.join(" "));
   }
   function change(key, value) {
     if (!S.model || S.broken || S.executing || S.picking) { if (S.model) paintControls(); return; }
     S.settings[key] = value;
     S.seq += 1;
-    S.early = false;
+    S.early = S.retried = false;
     S.failure = S.refused = S.undone = S.pickProblem = "";
     paintControls();
     send();
@@ -839,8 +862,8 @@
   /* ================================================================
      The header and the foot
      ================================================================ */
-  // [what the foot says, whether it is a problem, whether it says what a run does], or null to leave it as it is while
-  // an answer is on its way.
+  // [what the foot says, whether it is a problem, whether it says what a run does, whether "Show why" ends it], or null to
+  // leave it as it is while an answer is on its way.
   function footNote() {
     if (S.executing) {
       return S.stuck ? ["The window did not close by itself. Close it to make the change.", true]
@@ -850,14 +873,18 @@
       return S.failure ? [S.failure + " Press the button to try again, or close this window and run the tool again.", true]
         : ["Reading the curves…", false];
     }
-    var runs = S.model.can_run, about = runs ? description() : nothingWords();
+    var runs = S.model.can_run, about = runs ? description() : nothingWords(), why = listed();
     if (S.failure) return [(S.refused ? S.refused + " " : "") + S.failure + " Press the button to try again.", true];
-    if (S.refused) return [S.refused + " " + about, true];
     if (S.shown !== S.seq && S.early) return ["The preview is updating. Check it, then press the button again.", false];
-    if (S.pickProblem) return [S.pickProblem + " " + about, true];
+    if (S.slow) {
+      var trouble = S.refused || S.pickProblem;
+      return [(trouble ? trouble + " " : "") + "Updating the preview…", !!trouble];
+    }
+    if (S.refused) return [S.refused + " " + about, true, false, why];
+    if (S.pickProblem) return [S.pickProblem + " " + about, true, false, why];
     if (S.shown !== S.seq) return null;
     if (S.undone) about = undoneWords() + " " + about;
-    return [(S.early && runs ? "Check the preview, then press again. " : "") + about, false, runs];
+    return [(S.early && runs ? "Check the preview, then press again. " : "") + about, false, runs, why];
   }
   function stateWords() {
     if (S.executing) return "Closing…";
@@ -871,10 +898,12 @@
     if (S.broken) return;
     var note = footNote(), button = $("btn-apply");
     if (note) {
-      text("action-note", note[0]);
+      text("note-words", note[0]);
       toggleClass($("action-note"), "problem", note[1]);
       toggleClass($("action-note"), "ss-says", !!note[2]);
+      show("btn-why", !!note[3]);
     }
+    toggleClass($("canvas-wrap"), "ss-stale", S.slow && !S.executing);
     text("apply-label", S.failure && !S.executing ? "Try again" : buttonLabel());
     if (S.executing || S.picking) lock(button, true);
     else if (S.failure) lock(button, false);        // pressing asks again, and runs nothing
@@ -888,7 +917,12 @@
   /* ================================================================
      The buttons
      ================================================================ */
-  function sayNote() { ui.announce($("action-note").textContent); }
+  function sayNote() { ui.announce($("note-words").textContent); }
+  // The reasons can be out of sight: bring them into view, and the keyboard with them.
+  function showWhy() {
+    $("left").scrollIntoView({ block: "nearest" });
+    $("title-left").focus({ preventScroll: true });
+  }
   function press() {
     if (S.broken || S.executing || S.picking) return;
     if (!S.model) {                                 // the first preview: only one that failed is asked for again
@@ -902,6 +936,7 @@
     // What runs is what the user has seen: a change not yet shown is waited for, and not run.
     if (S.shown !== S.seq) {
       var again = S.sent !== S.seq || !!S.failure;
+      S.retried = S.retried || !!S.failure;
       S.early = true;
       S.failure = S.refused = "";
       if (again) send();
@@ -946,7 +981,7 @@
   function pickAgain() {
     if (S.broken || S.executing || S.picking || !S.model) return;
     S.picking = true;
-    S.pickProblem = "";
+    S.pickProblem = S.refused = "";
     paintControls();
     paint();
     bridge.call("pick_again").then(function (result) {
@@ -994,7 +1029,12 @@
     });
     on("chk-add-targets", "change", function () { change("add_targets", $("chk-add-targets").checked); });
     on("chk-add-cutters", "change", function () { change("add_cutters", $("chk-add-cutters").checked); });
-    on("btn-find-add", "click", function () { ui.revealSetting($("chk-add-cutters")); });
+    on("btn-find-add", "click", function () {
+      $("chk-add-cutters").checked = true;
+      change("add_cutters", true);
+      ui.revealSetting($("chk-add-cutters"));      // the button goes, so the keyboard goes to the choice it made
+    });
+    on("btn-why", "click", showWhy);
     Object.keys(LAYERS).forEach(function (name) {
       on(LAYERS[name], "change", function () {
         var layers = {};

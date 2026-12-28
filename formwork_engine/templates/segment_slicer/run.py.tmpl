@@ -28,7 +28,7 @@ def run(doc, review):
             for segment in kept:
                 made.append((target.id, target.replacement.draw(segment)))
             if target.replacement.unlinked:
-                raise Refused(u"{0} of curve {1} is driven by the family parameter {2}, and Revit would not let it drive the new lines.".format(
+                raise Refused(u"{0} of ID {1} is driven by the family parameter {2}, and Revit would not let it drive the new lines.".format(
                     target.replacement.unlinked[0][0], target.id, target.replacement.unlinked[0][1]))
             target.replacement.delete_source()
 
@@ -58,20 +58,24 @@ def report(review, made, warnings):
     notes = []
     for target, _ in review.changes:
         notes += [note for note in target.replacement.notes if note not in notes]
-    cut = [target for target, _ in review.changes if target.cuts]
-    summary = "Sliced {} into {}".format(count(len(cut), "curve"), count(sum(len(target.segments) for target in cut), "segment"))
-    if review.mode != "all":
-        gone = "{} {} the boundary".format(count(review.deleted, "segment"), review.mode)
-        summary = summary + " and deleted " + gone if cut else "Deleted " + gone
+    sliced = len([target for target, _ in review.changes if len(target.segments) > 1])      # as the page counts them
+    done = ["sliced " + count(sliced, "curve")] if sliced else []
+    if sliced and made:
+        done.append("drew " + count(len(made), "new segment"))
+    if review.deleted:
+        done.append("deleted {} {} the boundary".format(count(review.deleted, "segment"), review.mode))
+    summary = " and ".join(([", ".join(done[:-1])] if len(done) > 1 else []) + done[-1:])
+    summary = summary[:1].upper() + summary[1:]
     said = notes + [u"Revit warns: {}".format(text) for text in warnings]
     said += ["Cuts: {}.".format(review.cut_count), "New segments: {}.".format(len(made))]
     gone = review.counts()["gone"]
     if gone:
-        said.append("Curves of which nothing is left: {}.".format(gone))
-    said += [u"{} unchanged: {}".format(count(len(ids), "curve"), why) + (" ({})".format(", ".join(str(key) for key in ids)) if len(ids) <= 20 else "")
-             for why, ids in review.reasons()]
-    said.append("Undo brings the curves back in one step.")
-    items = [{"id": eid_int(line.Id), "label": "Segment of curve {}".format(key), "status": "ok"} for key, line in made]
+        said.append("Curves deleted whole: {}.".format(gone))
+    for why, ids in review.reasons():
+        named = " ({} {})".format("ID" if len(ids) == 1 else "IDs", ", ".join(str(key) for key in ids)) if len(ids) <= 20 else ""
+        said.append(u"{}: {}".format(count(len(ids), "curve stays as it is", "curves stay as they are"), why) + named)
+    said.append("One Undo takes it all back.")
+    items = [{"id": eid_int(line.Id), "label": "Segment of ID {}".format(key), "status": "ok"} for key, line in made]
     left = len(review.unchanged)
     return {"status": "partial" if notes or left else "success", "summary": summary,
             "counts": {"ok": len(review.changes), "warn": len(notes) + len(warnings) + left, "fail": 0}, "items": items, "log": said}

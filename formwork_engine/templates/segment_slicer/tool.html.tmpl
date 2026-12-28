@@ -28,7 +28,7 @@
     <div class="ws-rail__scroll" id="rail-scroll">
 
       <section class="ws-step" id="step-curves" aria-labelledby="title-curves">
-        <h2 id="title-curves"><span class="ws-step__index">01</span> Curves</h2>
+        <h2 id="title-curves"><span class="ws-step__index" aria-hidden="true">01</span> Curves</h2>
         <div class="ss-picked">
           <ul class="ss-sets">
             <li><svg class="ss-sample ss-keep" viewBox="0 0 28 12" aria-hidden="true"><path class="ss-line" d="M2 6H26"></path></svg><span id="n-targets">Curves to slice</span></li>
@@ -52,7 +52,7 @@
       </section>
 
       <section class="ws-step" id="step-after" aria-labelledby="title-after">
-        <h2 id="title-after"><span class="ws-step__index">02</span> After slicing</h2>
+        <h2 id="title-after"><span class="ws-step__index" aria-hidden="true">02</span> After slicing</h2>
         <div class="ws-segment" id="modes" role="radiogroup" aria-labelledby="title-after" aria-describedby="mode-words">
           <span class="ws-segment__indicator" aria-hidden="true"></span>
           <label><input type="radio" name="ss-mode" id="mode-all" value="all" checked><span>Keep all</span></label>
@@ -64,13 +64,13 @@
           <p class="ss-boundary__text" id="boundary-reason"></p>
           <div class="ss-boundary__hint" id="close-hint" hidden>
             <p class="ss-boundary__text" id="close-words"></p>
-            <button class="ws-tool ss-find" id="btn-find-add" type="button">Show me that choice</button>
+            <button class="ws-tool ss-find" id="btn-find-add" type="button">Add it</button>
           </div>
         </div>
       </section>
 
       <section class="ss-left" id="left" aria-labelledby="title-left" hidden>
-        <h2 id="title-left">Left as they are</h2>
+        <h2 id="title-left" tabindex="-1">Curves that stay as they are</h2>
         <ul class="ss-reasons" id="reasons"></ul>
       </section>
     </div>
@@ -91,7 +91,7 @@
       <svg id="drawing" xmlns="http://www.w3.org/2000/svg"></svg>
     </div>
     <p class="sr-only" id="drawing-text"></p>
-    <p class="ws-caption"><span id="canvas-keys">Pan: middle-drag or arrows. Zoom: wheel, + or -. Segments: click, [ or ]. Zoom to it: double-click, Enter or F. Pinned: Left, Right, Home and End move, Shift+arrows pan, Escape unpins. F with none pinned shows all.</span></p>
+    <p class="ws-caption"><span id="canvas-keys">Pan: middle-drag or arrows. Zoom: wheel, + or -. Click a curve, or press [ or ], to select it; Left and Right go on from there. Enter or F zooms to it. Esc lets go.</span></p>
     <div class="ws-stats" role="group" aria-label="The result in numbers">
       <div><span>Curves sliced</span><strong id="m-sliced">…</strong></div>
       <div><span>Cuts</span><strong id="m-cuts">…</strong></div>
@@ -101,9 +101,9 @@
   </section>
 </main>
 <footer class="ws-actions" id="actions">
-  <p class="ws-actions__note" id="action-note">Reading the curves…</p>
+  <p class="ws-actions__note" id="action-note"><span id="note-words">Reading the curves…</span> <button class="ss-why" id="btn-why" type="button" hidden>Show why</button></p>
   <button class="btn btn--secondary" id="btn-close" type="button">Close</button>
-  <button class="btn btn--primary ws-primary" id="btn-apply" type="button" aria-disabled="true" aria-describedby="action-note"><span class="ws-primary__icon" aria-hidden="true">↗</span><span id="apply-label">Slice curves</span></button>
+  <button class="btn btn--primary ws-primary" id="btn-apply" type="button" aria-disabled="true" aria-describedby="note-words"><span class="ws-primary__icon" aria-hidden="true">↗</span><span id="apply-label">Slice curves</span></button>
 </footer>
 <script src="https://{{ assets_host }}/bridge.js"></script>
 <script src="https://{{ assets_host }}/tool-ui.js"></script>
