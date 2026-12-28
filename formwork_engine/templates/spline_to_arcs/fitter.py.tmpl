@@ -34,8 +34,9 @@ def settings_from(sent):
     sent = sent or {}
     found = {"enforce_tangency": sent.get("enforce_tangency") is not False}
     for key, (low, high) in LIMITS.items():
+        value = sent.get(key)
         try:
-            value = float(sent.get(key))
+            value = DEFAULTS[key] if value is None else float(value)        # IronPython breaks down on float(None)
         except (TypeError, ValueError):
             value = DEFAULTS[key]
         found[key] = min(high, max(low, value)) if value == value else DEFAULTS[key]        # "nan" is not itself

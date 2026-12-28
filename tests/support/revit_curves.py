@@ -518,7 +518,7 @@ class Document(revit_views.Document):
     def Delete(self, which):
         """One element with what hangs on it, or a list of them."""
         gone = []
-        for key in which if isinstance(which, list) else [which]:
+        for key in [which] if isinstance(which, ElementId) else which:
             element = self.elements[key.Value]
             self.events.append("delete " + element._name)
             gone += [element] + list(getattr(element, "attached", ())) + self.goes_too
