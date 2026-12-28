@@ -977,6 +977,8 @@
       S.failure = reason;
       say(reason);
       focusOn($("btn-run"));
+      // The project isn't what the page shows. Why was said already.
+      call("look_again", undefined, { quiet: true, fail: function () {} });
     } });
   }
   function stopRun() {
@@ -1019,18 +1021,19 @@
   function kindsOf(view) {
     var found = [];
     if (view.made) found.push("tagged");
-    if (view.status === "failed" || view.refused.length) found.push("problem");
+    if (view.status === "failed" || view.status === "unsure" || view.refused.length) found.push("problem");
     if (view.overlaps) found.push("overlaps");
     if (view.status === "left") found.push("left");
     return found;
   }
   function viewLines(view) {
-    var found = [view.made ? count(view.made, "tag") : "No tags"];
+    var found = view.status === "unsure" ? [] : [view.made ? count(view.made, "tag") : "No tags"];
     if (view.status === "left") found.push("Left alone: " + view.why);
     else if (view.why) found.push(view.why);
     view.refused.forEach(function (each) { found.push(each.label + ", " + each.number + " refused: " + each.reason); });
     if (view.overlaps) found.push(count(view.overlaps, "tag lies", "tags lie") + " on others.");
     view.warnings.forEach(function (words) { found.push("Revit warned: " + words); });
+    view.notes.forEach(function (words) { found.push(words); });
     return found;
   }
   function paintReport() {
@@ -1187,7 +1190,7 @@
     var locked = S.busy ? S.stopping : !S.retry && (!s || !s.primary.enabled || !s.found || !s.found.current || !!S.problem);
     lock($("btn-run"), locked);
     var state = S.busy === "find" ? "Finding elements" : S.busy === "tag" ? "Tagging" : note.problem ? "Problem" : !s ? "Reading the project…" :
-      s.result ? { success: "Done", partial: "Done, but not all of it", failed: "Nothing was tagged", stopped: "Stopped" }[s.result.status] : "Ready";
+      s.result ? { success: "Done", partial: "Done, but not all of it", failed: "Nothing was tagged", stopped: "Stopped", unsure: "Look at the project" }[s.result.status] : "Ready";
     text($("tool-state"), state);
     ui.setState(S.busy ? "submitting" : note.problem ? "failure" : s && s.result ? (s.result.status === "success" ? "done" : "partial") : "ready");
   }

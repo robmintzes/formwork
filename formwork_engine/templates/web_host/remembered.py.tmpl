@@ -33,13 +33,22 @@ def read(tool, version=1):
         return {}
 
 
+def _text(settings, version):
+    # Not ensure_ascii: pyRevit's IronPython 2.7 fails on a name like a German wall type's.
+    return u"" + json.dumps({"version": version, "settings": settings}, sort_keys=True, ensure_ascii=False)
+
+
+def fits(settings, version=1):
+    """Whether ``read`` would take a file with these settings."""
+    return len(_text(settings, version).encode("utf-8")) <= LONGEST
+
+
 def write(tool, settings, version=1):
     path = _path(tool)
     try:
         if not os.path.isdir(FOLDER):
             os.makedirs(FOLDER)
-        # Not ensure_ascii: pyRevit's IronPython 2.7 fails on a name like a German wall type's.
-        text = u"" + json.dumps({"version": version, "settings": settings}, sort_keys=True, ensure_ascii=False)
+        text = _text(settings, version)
         with io.open(path, "w", encoding="utf-8") as stream:
             stream.write(text)
     except Exception as error:

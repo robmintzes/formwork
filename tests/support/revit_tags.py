@@ -4,8 +4,9 @@ of the tags.
 
 It runs the tool's real Python in tests, in the browser preview and on pyRevit's IronPython. It is not evidence about
 Revit. What it does the same is what Autodesk documents, or what the source measured in Revit 2022: a tag that is made with a leader has its head
-somewhere else than where it was asked for, a tag has no box before Regenerate, its box takes the leader along, a dependent view's tags belong to
-its primary view, a room's tag can't leave the room without a leader, and the crop of a view comes in the coordinates of the model.
+somewhere else than where it was asked for, a tag has no box before Regenerate, its box takes the leader along, every box is along the axes of the
+model, also in a view that is turned, a dependent view's tags belong to its primary view, a room's tag can't leave the room without a leader, a family
+that is open can't be opened again, and the crop of a view comes in the coordinates of the model.
 What HasLeader does to the head of a tag nobody has measured, so here it moves it.
 
 Runs on CPython 3 and IronPython 2.7: ASCII source, no f-strings, no annotations.
@@ -55,16 +56,28 @@ def _to_model(view, u, v):
     return view.Origin + view.RightDirection * u + view.UpDirection * v
 
 
+def turn(degrees, x=0, y=0):
+    """What turns something about the origin, and then moves it."""
+    angle = math.radians(degrees)
+    return Transform(XYZ(x, y), XYZ(math.cos(angle), math.sin(angle)), XYZ(-math.sin(angle), math.cos(angle)))
+
+
+def _around(points, low, high):
+    """A box along the axes of the model."""
+    xs, ys = [point.X for point in points], [point.Y for point in points]
+    return plain(Min=XYZ(min(xs), min(ys), low), Max=XYZ(max(xs), max(ys), high), Transform=Transform())
+
+
 # -- the project ---------------------------------------------------------------------------------
 
 class Document(revit_marks.Document):
     """``untaggable`` are the ids of elements that Revit refuses to tag, and ``stuck`` those whose tags it won't move. ``usual`` is {tag category: its
     default type}. ``view_texts`` are [(name, whether it is for views)] of the project's own text parameters. ``open_family`` is the name
-    of a family that somebody has open."""
+    of a family that somebody has open. ``drifting`` are the ids of elements whose tags Revit puts somewhere else when it draws them."""
 
     def __init__(self, title, unit="feetFractionalInches"):
         revit_marks.Document.__init__(self, title, unit)
-        self.untaggable, self.stuck, self.usual, self.view_texts, self.open_family, self.copies = set(), set(), {}, [], None, []
+        self.untaggable, self.stuck, self.drifting, self.usual, self.view_texts, self.open_family, self.copies = set(), set(), set(), {}, [], None, []
         self.Create = plain(NewRoomTag=staticmethod(self._room_tag), NewSpaceTag=staticmethod(self._space_tag), NewAreaTag=staticmethod(self._area_tag))
         self.no_tag = False         # Revit can return nothing instead of a tag
         self.warns = ()             # the names of the transactions in which a tag that starts outside of its room is a warning
@@ -82,6 +95,8 @@ class Document(revit_marks.Document):
         revit_marks.Document.Regenerate(self)
         for tag in [each for each in self.all() if isinstance(each, Tag)]:
             tag.measured = True
+            if tag.element.Id.Value in self.drifting:
+                tag.head = tag.head + XYZ(1)
 
     def _spatial(self, kind, element, link, place, view):
         self.must_be_open()
@@ -108,9 +123,14 @@ class Document(revit_marks.Document):
             raise Refusal("The document is currently modifiable.")
         if family._name == self.open_family:
             raise Refusal("This family is being edited.")
-        copy = FamilyCopy(family)
-        self.copies.append(copy)
-        return copy
+        return _opened(self, family)
+
+
+def _opened(doc, family):
+    if [copy for copy in doc.copies if copy.family is family and not copy.closed]:
+        raise Refusal("This family is being edited.")
+    doc.copies.append(FamilyCopy(family))
+    return doc.copies[-1]
 
 
 class InstanceBinding(object):
@@ -138,18 +158,42 @@ class _Bindings(object):
 # -- elements ------------------------------------------------------------------------------------
 
 class Thing(Element):
-    """``box`` is (left, bottom, right, top) in the coordinates of its model, or None for something without a shape."""
+    """``box`` is (left, bottom, right, top) in its own coordinates, or None for something without a shape, and ``way`` how it stands in its
+    model. ``extra`` is a point of it that its geometry doesn't tell about."""
 
-    def __init__(self, doc, category, name, box, height=3.0):
+    def __init__(self, doc, category, name, box, height=3.0, way=None):
         Element.__init__(self, doc, name, category)
-        self.box, self.height, self.Location = box, height, plain()
+        self.box, self.height, self.Location, self.way, self.extra = box, height, plain(), way or Transform(), None
+
+    def corners(self):
+        """Of what is around it, in its model."""
+        left, bottom, right, top = self.box
+        return [self.way.OfPoint(XYZ(x, y)) for x, y in ((left, bottom), (right, bottom), (right, top), (left, top))]
 
     def get_BoundingBox(self, view):
         assert view is None, "a box in a view makes Revit draw the view"
-        if self.box is None:
-            return None
+        return _around(self.corners() + ([self.extra] if self.extra else []), 0, self.height) if self.box is not None else None
+
+    def get_Geometry(self, options):
+        """Revit builds walls itself, and what is of a family has the shape of the family, turned and moved."""
+        corners = self.corners()
+        if self.Category.BuiltInCategory in ("OST_Walls", "OST_Floors", "OST_Ceilings"):
+            return [Solid([Line(corners[index - 1], corner) for index, corner in enumerate(corners)])]
+        return [GeometryInstance(self.box, self.height, self.way)]
+
+
+class Solid(object):
+    def __init__(self, edges):
+        self.Edges = edges
+
+
+class GeometryInstance(object):
+    def __init__(self, box, height, way):
+        self.box, self.height, self.Transform = box, height, way
+
+    def GetSymbolGeometry(self):
         left, bottom, right, top = self.box
-        return plain(Min=XYZ(left, bottom, 0), Max=XYZ(right, top, self.height), Transform=Transform())
+        return plain(GetBoundingBox=staticmethod(lambda: _around([XYZ(left, bottom), XYZ(right, top)], 0, self.height)))
 
 
 class Room(Thing):
@@ -170,6 +214,10 @@ class Room(Thing):
             around += turn - 2 * math.pi * round(turn / (2 * math.pi))
         return abs(around) > math.pi and 0 <= point.Z <= 9
 
+    def GetBoundarySegments(self, options):
+        points = [XYZ(x, y) for x, y in self.outline]
+        return [[plain(GetCurve=staticmethod(lambda line=Line(points[index - 1], point): line)) for index, point in enumerate(points)]]
+
 
 class Space(Room):
     category, asks = "OST_MEPSpaces", "IsPointInSpace"
@@ -177,10 +225,6 @@ class Space(Room):
 
 class Area(Room):
     category, asks = "OST_Areas", "in_it"
-
-    def GetBoundarySegments(self, options):
-        points = [XYZ(x, y) for x, y in self.outline]
-        return [[plain(GetCurve=staticmethod(lambda line=Line(points[index - 1], point): line)) for index, point in enumerate(points)]]
 
 
 class LinkElementId(object):
@@ -224,11 +268,12 @@ def way(how, view=None):
 # -- tags ----------------------------------------------------------------------------------------
 
 class TagType(revit_marks.FamilySymbol):
-    """``ink`` is what it draws around its head, (left, bottom, right, top) in inches on paper, or None for one that shows nothing."""
+    """``ink`` is what it draws around its head, (left, bottom, right, top) in inches on paper, or None for one that shows nothing. ``outline`` are
+    points around it, when it isn't a rectangle."""
 
-    def __init__(self, doc, category, family, name, ink=(-0.3, -0.125, 0.3, 0.125), usual=False):
+    def __init__(self, doc, category, family, name, ink=(-0.3, -0.125, 0.3, 0.125), usual=False, outline=None):
         revit_marks.FamilySymbol.__init__(self, doc, family, name, category=category)
-        self.ink, self.IsActive = ink, usual
+        self.ink, self.IsActive, self.outline = ink, usual, outline
         family.types.append(self)
         if usual:
             doc.usual[category] = self
@@ -282,31 +327,30 @@ class Tag(Element):
             self.head = _to_model(self.view, *[inches / 12.0 * self.view.Scale for inches in self.LEAP]) - self.view.Origin + self.head
         self.leader = value
 
-    def ink(self):
-        """Its box without a leader, (left, bottom, right, top) in the plane of the view."""
+    def _drawn(self):
+        """Points around it, without a leader, in the plane of the view."""
         left, bottom, right, top = self.kind.ink
-        if self.turned:
-            left, bottom, right, top = -top, left, -bottom, right
         from_origin, scale = self.head - self.view.Origin, self.view.Scale / 12.0
         u, v = from_origin.DotProduct(self.view.RightDirection), from_origin.DotProduct(self.view.UpDirection)
-        return u + left * scale, v + bottom * scale, u + right * scale, v + top * scale
+        return [(u + (-y if self.turned else x) * scale, v + (x if self.turned else y) * scale)
+                for x, y in self.kind.outline or ((left, bottom), (right, bottom), (right, top), (left, top))]
+
+    def ink(self):
+        """Its box without a leader, (left, bottom, right, top) in the plane of the view."""
+        us, vs = [u for u, _ in self._drawn()], [v for _, v in self._drawn()]
+        return min(us), min(vs), max(us), max(vs)
 
     def get_BoundingBox(self, view):
+        """Along the axes of the model. A leader goes down to the element."""
         assert view is not None
         if not self.measured or self.kind.ink is None:
             return None
-        left, bottom, right, top = self.ink()
-        if self.leader:             # down to the element
-            low, high = [_middle(self.element, self.link) - self.view.Origin] * 2
-            left, right = min(left, low.DotProduct(self.view.RightDirection)), max(right, high.DotProduct(self.view.RightDirection))
-            bottom, top = min(bottom, low.DotProduct(self.view.UpDirection)), max(top, high.DotProduct(self.view.UpDirection))
-        frame = Transform(self.view.Origin, self.view.RightDirection, self.view.UpDirection, XYZ(0, 0, 1))
-        return plain(Min=XYZ(left, bottom, 0), Max=XYZ(right, top, 0), Transform=frame)
+        return _around([_to_model(self.view, u, v) for u, v in self._drawn()] + ([_middle(self.element, self.link)] if self.leader else []), 0, 0)
 
 
 def _middle(element, link):
-    left, bottom, right, top = element.box
-    point = XYZ((left + right) / 2.0, (bottom + top) / 2.0)
+    corners = element.corners()
+    point = (corners[0] + corners[2]) * 0.5
     return link.place.OfPoint(point) if link is not None else point
 
 
@@ -364,8 +408,9 @@ def tagged(view, element, kind, at=None, link=None):
 # -- views ---------------------------------------------------------------------------------------
 
 class ViewPlan(revit_legends.View):
-    """``shows`` are the elements in it, ``crop`` the outlines of its crop in the model, or None, ``off`` the tag categories that are turned off, ``turned`` how
-    far it is turned, in degrees, and ``primary`` the view that it depends on."""
+    """``shows`` are the elements in it, ``crop`` the outlines of its crop in the model, or None, ``annotation`` that of its annotation crop, or None, ``off`` the
+    tag categories that are turned off, ``turned`` how far it is turned, in degrees, and ``primary`` the view that it depends on."""
+    annotation = None
 
     def __init__(self, doc, name, kind="FloorPlan", scale=48, shows=(), crop=None, turned=0, primary=None, template=False, of_type=None, **texts):
         revit_legends.View.__init__(self, doc, name, kind, scale, template, shows)
@@ -378,13 +423,11 @@ class ViewPlan(revit_legends.View):
         return self.crop is not None
 
     def GetCropRegionShapeManager(self):
-        def loops():
-            found = []
-            for outline in self.crop:
-                points = [XYZ(x, y) for x, y in outline]
-                found.append([Line(points[index - 1], point) for index, point in enumerate(points)])
-            return found
-        return plain(GetCropShape=staticmethod(loops))
+        def loop(outline):
+            points = [XYZ(x, y) for x, y in outline]
+            return [Line(points[index - 1], point) for index, point in enumerate(points)]
+        return plain(GetCropShape=staticmethod(lambda: [loop(outline) for outline in self.crop]), CanHaveAnnotationCrop=len(self.crop or ()) == 1,
+                     GetAnnotationCropShape=staticmethod(lambda: loop(self.annotation)))
 
     def GetPrimaryViewId(self):
         return self.primary.Id if self.primary is not None else NONE
@@ -396,6 +439,8 @@ class ViewPlan(revit_legends.View):
         return self.of_type.Id if self.of_type is not None else NONE
 
     def get_Parameter(self, which):
+        if which == "VIEWER_ANNOTATION_CROP_ACTIVE":
+            return plain(AsInteger=staticmethod(lambda: int(self.annotation is not None)))
         name = getattr(which, "Name", None)
         return plain(StorageType="String", AsString=staticmethod(lambda: self.texts[name.replace(" ", "_")])) if name and name.replace(" ", "_") in self.texts else None
 
@@ -430,6 +475,9 @@ class Collector(revit_marks.Collector):
             self.elements = list(seen.shows) + [tag for tag in doc.all() if isinstance(tag, Tag) and tag.OwnerViewId == whole.Id]
             if link is not None:
                 self.elements = [each for each in doc.GetElement(link).source.all() if isinstance(each, Thing)]
+
+    def OwnedByView(self, key):
+        return self._some(lambda element: getattr(element, "OwnerViewId", NONE) == key)
 
 
 # -- the family of a tag -------------------------------------------------------------------------
@@ -476,9 +524,7 @@ class FamilyCopy(revit_legends.Document):
     def EditFamily(self, family):
         if self.IsModifiable:
             raise Refusal("The document is currently modifiable.")
-        copy = FamilyCopy(family)
-        self.copies.append(copy)
-        return copy
+        return _opened(self, family)
 
     def Close(self, save):
         assert save is False and not self.IsModifiable and not [each for each in self.events if each.startswith("commit")]
@@ -597,8 +643,9 @@ def modules(doc, alerts=None, links=True, columns=True):
     found = revit_marks.modules(doc, alerts)
     db = found["Autodesk.Revit.DB"]
     for kind in (ViewPlan, ViewSheet, RevitLinkInstance, IndependentTag, SpatialElementTag, LinkElementId, Reference, CurveElement, TextElement, FilledRegion, Sketch,
-                 AnnotationSymbol, InstanceBinding, Line):
+                 AnnotationSymbol, InstanceBinding, Line, Solid, GeometryInstance):
         setattr(db, kind.__name__, kind)
+    db.SpatialElement = Room
     for name in NUMBERS:
         setattr(Name, name, Name(name) if columns or name != "OST_ColumnTags" else None)
     db.BuiltInCategory = Name

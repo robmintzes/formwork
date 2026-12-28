@@ -6,8 +6,6 @@ Revit and what is remembered come in through ``outside`` (script.py's Outside), 
 comes next, does it, and so on.
 """
 from __future__ import absolute_import, division, print_function
-import json
-
 from {{ package }}.log import log
 from {{ package }}.words import counted
 import {{ ns }}_tags_categories as categories
@@ -21,6 +19,7 @@ __author__ = {{ author_literal }}
 VIEW, SHEET, VIEWS, SHEETS, ON_SHEETS = SCOPES = "view", "sheet", "views", "sheets", "on_sheets"
 NOT_FOUND, NONE_ON = "Find the elements first.", "Check the categories that get tags."
 BUSY = "Wait until this is done, or press Stop."
+OTHER_VIEWS = "These are not the views that you have seen anymore. Find the elements again."
 NO_LINKS = "This version of Revit can't tell which elements of a linked model a view shows. Revit 2024 and newer can."
 SCALES = {1: "12\"", 2: "6\"", 4: "3\"", 8: "1 1/2\"", 12: "1\"", 16: "3/4\"", 24: "1/2\"", 32: "3/8\"", 48: "1/4\"", 64: "3/16\"", 96: "1/8\"", 128: "3/32\"",
           192: "1/16\""}
@@ -31,7 +30,11 @@ class Refusal(ValueError):
 
 
 class Stop(Refusal):
-    """Why nothing more can be done: the project is gone, or Revit doesn't say what it has kept."""
+    """Why nothing more can be done: the project is gone, for example."""
+
+
+class Doubt(Stop):
+    """Revit didn't confirm that a view is as it was."""
 
 
 def sentence(error):
@@ -111,8 +114,9 @@ class Control(object):
             raise Refusal("None of these views can be tagged here. Floor, ceiling and area plans can." if others else "There are no views to look at.")
         self.found = self.result = None
         yield {"what": "find", "done": 0, "total": len(views), "name": ""}
-        self.types, (self.tags, unread) = self.outside.types(), self.outside.tagged()
+        self.types, self.tags, self.families = self.outside.types(), tally.Tagged(), {}
         records, broken, links_read = [], [], {}
+        self.is_old = False
         for index, (key, name) in enumerate(views):
             if index:
                 yield {"what": "find", "done": index, "total": len(views), "name": name}
@@ -128,36 +132,63 @@ class Control(object):
                 continue
             if record is not None:
                 records.append(record)
-        self.found = {"scope": scope, "at": self._at(VIEW if scope["what"] == VIEW else SHEET), "records": records, "others": others, "broken": broken, "unread": unread}
-        self.is_old = False
+        # spent: whether it is of no use anymore. after_run: whether the tags of the last run were there already.
+        self.found = {"scope": scope, "at": self._at(VIEW if scope["what"] == VIEW else SHEET), "views": [key for key, _ in views], "records": records,
+                      "others": others, "broken": broken, "spent": False, "after_run": bool(self.made)}
         self._count()
 
     def _count(self):
         self.counts = tally.by_category(self.found["records"], self.tags) if self.found else {}
 
+    def _still_so(self):
+        """Raise when a press would do something else than the page shows: other views, or another tag type."""
+        on = [host for host in self.counts if self._is_on(host)]
+        self.project, self.types = self.outside.project(), self.outside.types()
+        lost = [categories.BY_HOST[host]["label"] for host in on if not self._is_on(host)]
+        if lost:
+            raise Refusal(u"The tag type of {} is not in the project anymore. Choose another one.".format(", ".join(lost)))
+        if self._primary()[1] and sorted([key for key, _ in self.outside.views(self.found["scope"])[0]]) != sorted(self.found["views"]):
+            self.found["spent"] = True
+            raise Refusal(OTHER_VIEWS)
+
+    def _shapes(self, chosen):
+        """{host: what its tag type draws}, for views that are turned: there Revit's own box of a tag is too large."""
+        found = {}
+        for host, rule in chosen.items():
+            state, shape, _, missed = self._shape(host, rule, True)
+            if state == "ready" and not missed:
+                found[host] = drawings.turned(shape) if rule["turned"] else shape
+        return found
+
     def _tag(self):
-        chosen, types = self._chosen()
+        if self.found:
+            self._still_so()
         label, enabled, why = self._primary()
         if not enabled:
             raise Refusal(why)
         self.keep()
+        (chosen, types), shapes = self._chosen(), {}
         records, results, links_read = self.found["records"], [], {}
-        self.result, self.made = None, {}
+        self.result, self.made, self.is_old, self.found["after_run"] = None, {}, False, False
         yield {"what": "tag", "done": 0, "total": len(records), "name": ""}
         try:
-            self.tags, _ = self.outside.tagged()            # somebody can have tagged some by hand meanwhile
+            if any(record["turned"] for record in records):
+                shapes = self._shapes(chosen)
             for index, record in enumerate(records):
                 if index:
                     yield {"what": "tag", "done": index, "total": len(records), "name": record["name"]}
                 if self.stopping:
                     break
-                results.append(self._tag_view(index, chosen, types, links_read))
+                try:
+                    results.append(self._tag_view(index, chosen, types, shapes, links_read))
+                except Doubt as reason:
+                    results.append(dict(tally.result_of(record), status="unsure", why=sentence(reason)))
+                    raise
         finally:                    # what is done is done, and said, also when the rest can't be
-            self.is_old = False
             self._count()
             self.result = tally.report(results, len(results) < len(records), len(records))
 
-    def _tag_view(self, index, chosen, types, links_read):
+    def _tag_view(self, index, chosen, types, shapes, links_read):
         """Read a view again and tag it, because it can have changed since it was found: then its tags would go to where things were."""
         before, record = self.found["records"][index], None
         try:
@@ -165,15 +196,15 @@ class Control(object):
             if record is None:
                 return dict(tally.result_of(before), status="left", why="It is no longer there.")
             self.found["records"][index] = record
-            result = self.outside.tag(record, chosen, types, self.tags)
+            result = self.outside.tag(record, chosen, types, self.tags, shapes)
         except Stop:
             raise
         except Exception as error:
             log(u"Auto Tag: {} could not be tagged: {}", before["name"], error)
             return dict(tally.result_of(before), status="failed", why=sentence(error))
-        self.made[record["view"]] = result["tags"]
+        self.made[record["view"]] = self.made.get(record["view"], []) + result["tags"]
         log(u"Auto Tag: {}: {}, {} made, {} on others {} {}", record["name"], result["status"], result["made"], result["overlaps"], result["why"],
-            u" ".join([u"{} {}: {}".format(each["number"], each["label"], each["reason"]) for each in result["refused"]] + result["warnings"]))
+            u" ".join([u"{} {}: {}".format(each["number"], each["label"], each["reason"]) for each in result["refused"]] + result["warnings"] + result["notes"]))
         return result
 
     # -- the rules
@@ -234,13 +265,18 @@ class Control(object):
         """Only the rules that say something, because the file that they are kept in is small."""
         return dict([(host, rule) for host, rule in found.items() if rule["on"] or rule != self._first(host)])
 
+    def _kept(self, presets):
+        return {"last": self._compact(self.rules), "linked": self.scope["linked"], "presets": presets}
+
     def keep(self):
-        self.outside.remember({"last": self._compact(self.rules), "linked": self.scope["linked"], "presets": self.presets})
+        kept = self._kept(self.presets)
+        # A file that is too large reads as nothing, and the presets are worth more than what was used last.
+        self.outside.remember(kept if self.outside.fits(kept) else dict(kept, last={}))
 
     def save_preset(self, name):
         self.idle()
         presets = rules.with_preset(self.presets, name, self.scope["linked"], self._compact(self.rules))
-        if len(json.dumps(presets, ensure_ascii=False)) > self.outside.room:
+        if not self.outside.fits(self._kept(presets)):
             raise Refusal("There is no room for another preset. Delete one first.")
         self.presets = presets
         self.keep()
@@ -274,13 +310,15 @@ class Control(object):
         made = [tag for tags in self.made.values() for tag in tags]
         if not made:
             raise Refusal("There is nothing to take back.")
-        was_old, number = self.is_old, self.outside.take_back(made)
+        number = self.outside.take_back(made)
         gone = len(made) - number
         self.made, self.result = {}, None
         self.notices.append("{} taken back.{}".format(counted(number, "tag is", "tags are"), " {} gone already.".format(counted(gone, "was", "were")) if gone else ""))
-        self.tags, _ = self.outside.tagged()
+        if self.found:
+            if self.found["after_run"]:             # they had their tags then, so nothing is known of them
+                self.found["spent"] = True
+            self.outside.renew(self.tags, [record["view"] for record in self.found["records"]])
         self._count()
-        self.is_old = was_old               # it was this tool that has changed the project now
         return self.state()
 
     def made_in(self, view):
@@ -340,7 +378,7 @@ class Control(object):
         if not on:
             return "Tag elements", False, NONE_ON
         if not total:
-            return "Tag elements", False, "All that can get a tag here has one."
+            return "Tag elements", False, "Nothing in the checked categories needs a tag."
         with_some = len(set([self.tags.shared(record["view"]) for record in self.found["records"] if any(item["host"] in on for item in record["items"])]))
         return "Tag {} in {}".format(counted(total, "element"), counted(with_some, "view")), True, ""
 
@@ -351,6 +389,8 @@ class Control(object):
 
     def _is_current(self):
         """Whether what was found is of the views that are asked for."""
+        if self.found["spent"]:
+            return False
         then, now = self.found["scope"], self.scope
         same = then["what"] == now["what"] and then["linked"] == now["linked"]
         if now["what"] in (VIEW, SHEET):
@@ -375,8 +415,9 @@ class Control(object):
         found, (label, enabled, why) = None, self._primary()
         if self.found:
             records = self.found["records"]
+            unread = sum([sum(each.values()) for each in self.tags.unread.values()])
             found = {"views": len(records), "names": [record["name"] for record in records[:3]], "others": self.found["others"], "broken": self.found["broken"],
-                     "links": tally.by_link(records), "unread": self.found["unread"], "current": self._is_current(), "old": self.is_old}
+                     "links": tally.by_link(records, self.tags), "unread": unread, "current": self._is_current(), "old": self.is_old}
         return {"revision": self.revision, "title": self.project["title"], "metric": self.project["metric"], "busy": self.busy, "error": self.error, "notices": notices,
                 "scope": self.scope, "active": self.project["active"], "sheet": self.project["sheet"], "links_why": "" if self.project["links"] else NO_LINKS, "found": found,
                 "categories": [self._category(row["host"]) for row in categories.ROWS if row["host"] in self.counts], "primary": {"label": label, "enabled": enabled, "why": why},

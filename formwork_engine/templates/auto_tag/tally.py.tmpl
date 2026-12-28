@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """Auto Tag: what has a tag already, what is found in the views, and what a run has done, counted. Nothing here knows Revit.
 
-An element is (the link it is in, or 0, its id). reader.py makes a record of each view: {"view", "name", "kind", "scale",
-"items": [{"host", "element", "box", "inside"}] that had no tag then, "counts": {host: {"tagged", "outside", "hidden", "linked"}} of the others,
-but for "linked", which is of all, "links": [{"name", "way": "host", "custom" or "by view", "to_tag"}]}.
+An element is (the link it is in, or 0, its id). reader.py makes a record of each view: {"view", "name", "kind", "scale", "turned": whether it runs
+along other axes than the model, "items": [{"host", "element", "box", "exact": whether the box is no larger than the element, "inside"}] that had no tag then, "counts": {host: {"tagged", "outside", "hidden",
+"linked"}} of the others, but for "linked", which is of all, "links": [{"id", "name", "way": "host", "custom" or "by view"}]}.
 """
 from __future__ import absolute_import, print_function
 
@@ -16,22 +16,36 @@ COUNTS = ("tagged", "outside", "hidden", "linked")
 
 
 class Tagged(object):
-    """Which elements have a tag, and in which views. A view and its dependent views share their tags, whichever of them Revit says a tag
-    is in, so they count as one. ``primaries`` is {dependent view's id: its primary view's}."""
+    """Which elements have a tag, and in which views. A dependent view has its tags in its primary view, so they count as one. ``unread`` is
+    {view: {tag category: how many tags in it Revit can't tell about}}."""
 
-    def __init__(self, primaries):
-        self.primaries, self.found = primaries, set()
+    def __init__(self):
+        self.primaries, self.found, self.unread = {}, {}, {}
+
+    def renew(self, view, primary, elements, unread):
+        """What the tags of a view are on by now: [(tag category, element)]."""
+        self.primaries[view], self.found[primary], self.unread[primary] = primary, set(elements), unread
+
+    def more_unread(self, view, unread):
+        """Those of a linked model that the view shows."""
+        there = self.unread[self.shared(view)]
+        for category, number in unread.items():
+            there[category] = there.get(category, 0) + number
 
     def add(self, view, category, element):
-        self.found.add((self.shared(view), category, element))
+        self.found[self.shared(view)].add((category, element))
 
     def shared(self, view):
         """The view that a view has its tags in."""
         return self.primaries.get(view, view)
 
     def has(self, view, category, element):
-        view = self.shared(view)
-        return (view, category, element) in self.found or (view, categories.ANY_CATEGORY, element) in self.found
+        found = self.found.get(self.shared(view), ())
+        return (category, element) in found or (categories.ANY_CATEGORY, element) in found
+
+    def unread_in(self, view, category):
+        unread = self.unread.get(self.shared(view), {})
+        return unread.get(category, 0) + unread.get(categories.ANY_CATEGORY, 0)
 
 
 def new_counts():
@@ -59,22 +73,30 @@ def by_category(records, tags):
     return found
 
 
-def by_link(records):
+def by_link(records, tags):
     """[{"name", "to_tag", "by_view": in how many views it is shown by one of its own}] of the linked models, by name."""
-    found = {}
+    found, seen = {}, set()
     for record in records:
-        for link in record["links"]:
-            row = found.setdefault(link["name"], {"name": link["name"], "to_tag": 0, "by_view": 0})
-            row["to_tag"] += link["to_tag"]
-            row["by_view"] += 1 if link["way"] == "by view" else 0
+        names, view = dict([(link["id"], link["name"]) for link in record["links"]]), tags.shared(record["view"])
+        for name in names.values():
+            found.setdefault(name, {"name": name, "to_tag": 0, "by_view": 0})
+        for name in set([link["name"] for link in record["links"] if link["way"] == "by view"]):
+            found[name]["by_view"] += 1
+        for item in record["items"]:
+            key = view, item["host"], item["element"]
+            if item["element"][0] in names and key not in seen and not tags.has(view, categories.BY_HOST[item["host"]]["tag"], item["element"]):
+                seen.add(key)
+                found[names[item["element"][0]]]["to_tag"] += 1
     return [found[name] for name in sorted(found, key=natural)]
 
 
 # -- a run ---------------------------------------------------------------------------------------
 
 def result_of(record):
-    """What a run says of a view: "done", "left" when it was left alone, or "failed" when nothing in it was kept, and why."""
-    return {"view": record["view"], "name": record["name"], "status": "done", "why": "", "made": 0, "refused": [], "overlaps": 0, "warnings": [], "tags": []}
+    """What a run says of a view. "warnings" are Revit's, and "notes" the tool's own. "status" is "done", "left" when it was left alone, "failed" when nothing in it was kept, or "unsure" when Revit didn't
+    confirm that, and why."""
+    return {"view": record["view"], "name": record["name"], "status": "done", "why": "", "made": 0, "refused": [], "overlaps": 0, "warnings": [],
+            "notes": [], "tags": []}
 
 
 def refuse(result, host, reason, number=1):
@@ -89,20 +111,23 @@ def refuse(result, host, reason, number=1):
 
 def fail(result, reason):
     """Revit took back what was done in a view."""
-    result.update(status="failed", why=reason, made=0, refused=[], overlaps=0, warnings=[], tags=[])
+    result.update(status="failed", why=reason, made=0, refused=[], overlaps=0, warnings=[], notes=[], tags=[])
 
 
 def report(results, stopped, views):
     """What the page says of a run over so many views.
 
-    status    "success", "partial", "failed", or "stopped" by the user
+    status    "success", "partial", "failed", "stopped" by the user, or "unsure" when nobody knows what is left in a view
     summary   a sentence
-    views     [{"view", "name", "status", "why", "made", "refused": [{"label", "reason", "number"}], "overlaps", "warnings"}]"""
+    views     [{"view", "name", "status", "why", "made", "refused": [{"label", "reason", "number"}], "overlaps", "warnings", "notes"}]"""
     made, with_some = sum([each["made"] for each in results]), len([each for each in results if each["made"]])
     trouble = [each for each in results if each["status"] != "done" or each["refused"]]
-    status = "stopped" if stopped else "success" if not trouble else "partial" if made else "failed"
+    unsure = [each["name"] for each in results if each["status"] == "unsure"]
+    status = "unsure" if unsure else "stopped" if stopped else "success" if not trouble else "partial" if made else "failed"
     summary = "{} in {}.".format(counted(made, "tag"), counted(with_some, "view")) if made else "No tags were made."
     if stopped:
         summary += " Stopped after {} of {}.".format(len(results), counted(views, "view"))
+    if unsure:
+        summary = u"Revit did not confirm what is left in {}. {}".format(unsure[0], summary if made else "").strip()
     return {"status": status, "summary": summary, "made": made,
-            "views": [dict([(key, each[key]) for key in ("view", "name", "status", "why", "made", "refused", "overlaps", "warnings")]) for each in results]}
+            "views": [dict([(key, each[key]) for key in ("view", "name", "status", "why", "made", "refused", "overlaps", "warnings", "notes")]) for each in results]}

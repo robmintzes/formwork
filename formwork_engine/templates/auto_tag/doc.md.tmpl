@@ -21,7 +21,8 @@ type and a place beside the element for each category, and see how that looks fi
 
 - **An element that has none.** Any tag of its category counts, whatever its type, and so does a multi-category tag. Keynotes don't count.
 - **In a view and its dependent views** an element gets one tag, because they share their tags.
-- **What the crop leaves out** gets none, and neither does anything in a view that doesn't show the tags of its category.
+- **What the crop leaves out** gets none, and neither does anything in a view that doesn't show the tags of its category. When the annotation
+  crop would hide a tag, it isn't made, and the report counts it.
 - **A category without a loaded tag** can't be checked. Load a tag family in Revit, then press **Find elements** again.
 - **Curtain walls are walls**, and parts of a family that are shared have a tag of their own. Check a small plan first if you aren't sure what
   your families do.
@@ -35,6 +36,9 @@ type and a place beside the element for each category, and see how that looks fi
   is turned can be further away than you expect.
 - **A room, a space or an area** gets its tag in the middle. When the middle isn't in the room, as in an L, it goes where the room has its own
   point, at the crossing of its two lines. Outside the room, a tag always has a leader, because Revit warns about every one without.
+- **In a plan that is turned**, Revit only gives the box around a tag along the axes of the model. The tool works out the tag from its family, so
+  the offset can be a little larger there. When it can't, the report says so.
+- **A tag family that turns with its element** isn't drawn turned in the preview. Check a few of its tags in Revit first.
 - **Tags aren't moved out of each other's way.** The report counts those that lie on others.
 
 ## Linked models
@@ -52,7 +56,8 @@ This needs Revit 2024 or newer. Older ones don't tell what a view shows of a lin
 - **The drawing** is the family's own lines with the sample text that its labels have. The text of your project can be longer. Fonts, line
   weights and hatches can look a little different in Revit.
 - **The project can change while the window is open.** Each view is read again right before it is tagged, so tags go to where things are by then.
-- **Take back** deletes the tags of the last run, also those that somebody has moved since. It is there until you close the window or start the next run.
+  When there are other views on the sheets by then, or a tag type is gone, nothing is made until you have looked at it.
+- **Take back** deletes the tags of the last run, also those that somebody has moved since, and nothing else. It is there until you close the window or start the next run.
   **Undo** in Revit takes back one view at a time.
 - **When Revit reports an error for a view**, all of that view is as it was, and the others go on. The report says what Revit said. Warnings don't
   stop anything, and are in the report, too.
@@ -68,10 +73,11 @@ a tag family and closes it without saving, and `_writer.py` is the only one that
 
 **How a tag gets its place:** Revit makes it without a leader, and draws the view once. Then its box is measured, its leader is turned on, and its head is put where the near
 side of the box is at the offset. A tag that is made with a leader has its head somewhere else than it was asked for, by Autodesk's documentation,
-and its box takes the leader along, so neither would do. A tag that can't be put in its place is deleted again.
+and its box takes the leader along, so neither would do. Then the view is drawn again, and a tag that isn't in its place by then is deleted.
 
 **Live check before production:** each category on a floor plan, a ceiling plan and an area plan; each position with and without a leader, measured
-against the offset; a tag that reads from the bottom up; a plan that is turned, by its crop and by True North; rooms, also an L and one that isn't
+against the offset; a tag that reads from the bottom up; a plan that is turned, by its crop and by True North, with short and long text in the tags, and a wall and a desk
+that run along it; tags near the edge of an annotation crop; a family that turns with its element; rooms, also an L and one that isn't
 enclosed, in the middle and outside with a leader; tag types that were never used; the preview beside the same tags in Revit, with an annotation nested in the
 tag; a split crop and one that is no rectangle; a primary and its dependent views, tagged together and one after the other; a link shown by host view,
 by linked view and custom, moved and turned, and the same link twice; an underlay; elements in groups, in design options and in other phases; stacked and

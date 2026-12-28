@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 import sys
 import unittest
@@ -50,6 +51,12 @@ class PlacementTests(RuleCase):
         for box, there in (((5, 5, 9, 9), False), ((3, 3, 5, 5), True), ((-5, 1, 15, 2), True), ((-5, -5, 20, 20), True), ((11, 0, 12, 1), False), ((1, 1, 2, 2), True)):
             with self.subTest(box=box):
                 self.assertEqual(self.placement.meets(box, notch), there)
+
+    def test_all_of_a_box_inside(self):
+        notch = [(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)]
+        for box, there in (((1, 1, 3, 9), True), ((1, 1, 9, 3), True), ((1, 1, 5, 5), False), ((5, 5, 9, 9), False), ((-1, 1, 3, 3), False), ((-1, -1, 11, 11), False)):
+            with self.subTest(box=box):
+                self.assertEqual(self.placement.is_within(box, notch), there)
 
     def test_overlaps_are_all_found_once(self):
         chance = random.Random(3)
@@ -114,6 +121,36 @@ class DrawingTests(RuleCase):
         self.assertEqual(self.drawing.drawing()["box"], None)
         self.assertEqual(inner["lines"], [[(0, 0), (1, 0)]], "the first one is as it was")
 
+    def test_what_a_tag_covers_in_a_turned_view(self):
+        """Revit's box is along the axes of the model. The texts of the project are longer or shorter than the samples."""
+        chance, sin, cos, extents = random.Random(5), math.sin, math.cos, self.placement.extents
+        circle = [(0.2 * cos(step / 24 * math.pi), 0.2 * sin(step / 24 * math.pi)) for step in range(49)]
+        box = [(-0.4, -0.1), (0.4, -0.1), (0.4, 0.1), (-0.4, 0.1), (-0.4, -0.1)]
+        for name, lines in (("nothing", []), ("a circle", [circle]), ("a box", [box])):
+            most = 0
+            for _ in range(200):
+                angle, up, h = chance.uniform(0, 2 * math.pi), chance.random() < 0.5, chance.choice(("Left", "Center", "Right"))
+                sample, real = [self.drawing.drawing(lines, [], [self.text("1" * chance.randint(1, 20), at=[0, 0.1], h=h), self.text("1" * chance.randint(1, 20), at=[0, 0.3], h=h)]) for _ in range(2)]
+                if up:
+                    sample, real = self.drawing.turned(sample), self.drawing.turned(real)
+                frame = (0, 0, 0), (cos(angle), sin(angle), 0), (-sin(angle), cos(angle), 0)
+                points = [point for line in real["lines"] for point in line]
+                for text in real["texts"]:
+                    left, bottom, right, top = self.drawing.text_box(text)
+                    points += [(left, bottom), (right, bottom), (right, top), (left, top)]
+                measured = extents([(u * cos(angle) - v * sin(angle), u * sin(angle) + v * cos(angle)) for u, v in points])
+                found = self.drawing.Turned(sample, frame).box(measured)
+                over = [real["box"][0] - found[0], real["box"][1] - found[1], found[2] - real["box"][2], found[3] - real["box"][3]]
+                self.assertGreater(min(over), -1e-9, (name, "a tag that is taken for smaller than it is would lie on its element"))
+                most = max(most, max(over))
+            self.assertLess(most, 0.15 if lines else 1e-9, name)
+        # A family that draws something else than what Revit shows, and one that draws a bit less.
+        there = self.drawing.Turned(self.drawing.drawing([box]), frame)
+        self.assertIsNone(there.box([-1, -1, 1, 1]))
+        around = extents([(u * cos(angle) - v * sin(angle), u * sin(angle) + v * cos(angle)) for u, v in box])
+        found = there.box([around[0] - 0.04, around[1], around[2], around[3]])
+        self.assertEqual([round(side, 9) for side in found], [-0.44, -0.14, 0.44, 0.14])
+
     def test_every_category_has_something_to_draw(self):
         for row in self.categories.ROWS:
             for room in self.drawing.ROOMS:
@@ -131,11 +168,15 @@ class DrawingTests(RuleCase):
 
 class CountTests(RuleCase):
     def test_a_tag_counts_in_every_view_that_shares_it(self):
-        tags = self.tally.Tagged({2: 1, 3: 1})
+        tags = self.tally.Tagged()
+        tags.renew(1, 1, [(self.categories.ANY_CATEGORY, (0, 8))], {})
+        tags.renew(2, 1, [(self.categories.ANY_CATEGORY, (0, 8))], {"OST_DoorTags": 2, self.categories.ANY_CATEGORY: 1})
+        tags.more_unread(2, {"OST_DoorTags": 1})
+        tags.renew(4, 4, [], {})
         tags.add(2, "OST_DoorTags", (0, 7))
-        tags.add(1, self.categories.ANY_CATEGORY, (0, 8))
-        self.assertEqual([tags.has(view, "OST_DoorTags", (0, 7)) for view in (1, 2, 3, 4)], [True, True, True, False])
-        self.assertEqual([tags.has(3, "OST_RoomTags", key) for key in ((0, 7), (0, 8), (5, 8))], [False, True, False])
+        self.assertEqual([tags.has(view, "OST_DoorTags", (0, 7)) for view in (1, 2, 4, 9)], [True, True, False, False])
+        self.assertEqual([tags.has(2, "OST_RoomTags", key) for key in ((0, 7), (0, 8), (5, 8))], [False, True, False])
+        self.assertEqual([tags.unread_in(view, "OST_DoorTags") for view in (1, 2, 4, 9)] + [tags.unread_in(1, "OST_RoomTags")], [4, 4, 0, 0, 1])
 
     def test_a_report(self):
         def view(name, status="done", made=0, **more):
@@ -145,6 +186,8 @@ class CountTests(RuleCase):
                 ([view("A", made=3), view("B")], False, "success", "3 tags in 1 view."), ([view("A", made=1), view("B", made=1)], False, "success", "2 tags in 2 views."),
                 ([view("A", made=3), view("B", "failed")], False, "partial", "3 tags in 1 view."), ([view("A", made=3, **refused)], False, "partial", "3 tags in 1 view."),
                 ([view("A", "left"), view("B", "failed")], False, "failed", "No tags were made."), ([view("A")], False, "success", "No tags were made."),
+                ([view("A", made=3), view("B", "unsure")], True, "unsure", "Revit did not confirm what is left in B. 3 tags in 1 view. Stopped after 2 of 5 views."),
+                ([view("B", "unsure")], False, "unsure", "Revit did not confirm what is left in B."),
                 ([view("A", made=3)], True, "stopped", "3 tags in 1 view. Stopped after 1 of 5 views."), ([], True, "stopped", "No tags were made. Stopped after 0 of 5 views.")):
             with self.subTest(summary=summary, status=status):
                 report = self.tally.report(views, stopped, 5)

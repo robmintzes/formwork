@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -65,6 +66,23 @@ def away(host, yes):
         revit.doc = host.was
 
 
+def another_view(host):
+    """Somebody puts another plan on the sheet."""
+    host.doc.sheets[2].views = [*host.doc.sheets[2].views, host.doc.gross]
+
+
+def unreadable(host):
+    """A tag in Level 1 that Revit can't tell about."""
+    rt.tagged(host.doc.level_1, host.doc.doors[0], host.doc.kinds.door).GetTaggedElementIds = lambda: 1 / 0
+
+
+def unconfirmed(host):
+    """Revit doesn't say that what it refused is gone."""
+    host.doc.untaggable.add(host.doc.doors[0].Id.Value)
+    db = sys.modules["pyrevit"].DB
+    db.SubTransaction = type("Part", (db.SubTransaction,), {"RollBack": lambda part: "Error"})
+
+
 def mended(host):
     host.doc.open_family = None
 
@@ -107,7 +125,7 @@ def selected_tags(host):
 
 
 CONTROLS = {function.__name__: function for function in
-            (step, queued, closed, changed, activate, away, mended, break_pill, parameterless_view, rename_type, views_total, tags_made, shown_view, selected_tags)}
+            (step, queued, closed, changed, activate, away, another_view, unreadable, unconfirmed, mended, break_pill, parameterless_view, rename_type, views_total, tags_made, shown_view, selected_tags)}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -997,24 +1015,65 @@ await open();
 assert.equal(note(), "Check the categories that get tags.");
 await act(box("Doors"));
 await runAll();
-assert.equal(note(), "All that can get a tag here has one.");
+assert.equal(note(), "Nothing in the checked categories needs a tag.");
 assert.ok(locked(run())); assert.equal(label(), "Tag elements");
-tap(run()); assert.equal(sent("tag").length, 1); assert.ok(spoken.includes("All that can get a tag here has one."));
+tap(run()); assert.equal(sent("tag").length, 1); assert.ok(spoken.includes("Nothing in the checked categories needs a tag."));
 await control("away", true);
 await comeBack();
 assert.match(note(), /^Another project is active in Revit\./); assert.ok(problem()); assert.equal(state(), "Problem");
 ''')
 
-    def test_a_run_that_fails_says_why(self):
+    def test_a_run_that_cannot_start_says_why(self):
         self.run_page(r'''
 await open();
 await checkAll();
 await control("away", true);
+spoken.length = 0;
 await runAll();
+assert.match(note(), /^Another project is active in Revit/); assert.ok(problem()); assert.ok(!shown("report")); assert.ok(!$("main-body").inert);
+assert.equal(spoken.filter(w => /Another project is active/.test(w)).length, 1, "once");
+await control("away", false);
+await runAll();
+assert.ok(shown("report")); assert.ok(!shown("report-error"));
+''')
+
+    def test_views_that_are_others_by_now(self):
+        self.run_page(r'''
+await open();
+await act($("scope-on_sheets")); await findNow(); await checkAll();
+await control("another_view");
+await runAll();
+assert.equal(note(), "These are not the views that you have seen anymore. Find the elements again."); assert.ok(problem());
+assert.ok(locked(run())); assert.equal(await control("tags_made"), 3);
+await findNow();
+assert.ok(!problem()); assert.ok(spoken.some(w => /^Found in 5 views/.test(w))); await runAll(); assert.ok(shown("report"));
+''')
+
+    def test_a_run_that_fails_says_why(self):
+        self.run_page(r'''
+await open();
+await act($("scope-on_sheets")); await findNow(); await checkAll();
+await pressRun(); await onward(); await onward();
+await control("away", true);
+await work();
 assert.ok(shown("report")); assert.ok(shown("report-error"));
 assert.match($("report-error").textContent, /Another project is active in Revit/);
-assert.equal($("report-title").textContent, "No tags were made. Stopped after 0 of 1 view.");
+assert.match($("report-title").textContent, /Stopped after 1 of 4 views\.$/);
 assert.ok(spoken.some(w => /Another project is active/.test(w)));
+''')
+
+    def test_what_nobody_knows_is_said(self):
+        self.run_page(r'''
+await open();
+await control("unreadable"); await checkAll(); await runAll();
+assert.match(resultOf("Level 1").textContent, /tags?Revit couldn't tell what 1 tag here is on, so an element of Doors can have two now\./);
+''')
+        self.run_page(r'''
+await open();
+await control("unconfirmed"); await checkAll(); await runAll();
+assert.equal(state(), "Problem"); assert.match($("report-title").textContent, /^Revit did not confirm what is left in Level 1\./);
+assert.ok(shown("report-error"));
+assert.match(resultOf("Level 1").textContent, /^Level 1Revit/, "and nothing about how many tags there are");
 ''')
 
 

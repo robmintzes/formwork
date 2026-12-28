@@ -85,6 +85,13 @@ def shifted(box, start, end):
     return box[0] + u, box[1] + v, box[2] + u, box[3] + v
 
 
+# -- a view that is turned -----------------------------------------------------------------------
+
+def is_turned(right):
+    """Whether something with this way to the right doesn't run along the axes of the model."""
+    return min(abs(right[0]), abs(right[1])) > 1e-6
+
+
 # -- a crop, and the outline of a room -----------------------------------------------------------
 
 def is_inside(point, outlines):
@@ -112,13 +119,28 @@ def _cross(a, b, c, d):
 def meets(box, outlines):
     """Whether some of a box is inside one of these outlines. A split crop has one for each part."""
     left, bottom, right, top = box
-    around = [(left, bottom), (right, bottom), (right, top), (left, top)]
+    around = _around(box)
     for outline in outlines:
         if any(is_inside(corner, [outline]) for corner in around) or any(left <= u <= right and bottom <= v <= top for u, v in outline):
             return True
-        if any(_cross(around[one - 1], around[one], outline[two - 1], outline[two]) for one in range(4) for two in range(len(outline))):
+        if _across(around, outline):
             return True
     return False
+
+
+def _around(box):
+    left, bottom, right, top = box
+    return [(left, bottom), (right, bottom), (right, top), (left, top)]
+
+
+def _across(around, outline):
+    return any(_cross(around[one - 1], around[one], outline[two - 1], outline[two]) for one in range(4) for two in range(len(outline)))
+
+
+def is_within(box, outline):
+    """Whether all of a box is inside an outline."""
+    around = _around(box)
+    return all(is_inside(corner, [outline]) for corner in around) and not _across(around, outline)
 
 
 # -- tags on tags --------------------------------------------------------------------------------

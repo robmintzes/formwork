@@ -81,9 +81,9 @@ class ToolCase(unittest.TestCase):
         self.last = self.doc.last_id
         return self.go("tag", **more)
 
-    def touch(self):
-        """Somebody changes the project while the window is open."""
-        self.window.project_changed(None, type("Args", (), {"GetDocument": lambda args: self.doc})())
+    def touch(self, *names, how="TransactionCommitted"):
+        """Revit tells about a change. Without the names of its transactions it is somebody's."""
+        self.window.project_changed(None, rt.plain(GetDocument=lambda: self.doc, GetTransactionNames=lambda: list(names or ["Move"]), Operation=how))
 
 
 class FindTests(ToolCase):
@@ -251,6 +251,30 @@ class FindTests(ToolCase):
         self.assertEqual((first["kind"], first["sheet"], first["by"]), ("Floor plan", "A-101", {"View type": "Floor Plan", "View category": "Documentation"}))
         self.assertEqual([(each["number"], each["views"]) for each in there["sheets"]], [("A-101", 1), ("A-102", 2), ("A-201", 1)])
 
+    def test_a_view_that_is_asked_for_twice(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "views", [doc.level_2.Id.Value] * 2)
+        self.go("find")
+        self.assertEqual((self.state["found"]["names"], self.state["found"]["current"]), (["Level 2"], True))
+        self.call("choose", [FURNITURE], True)
+        self.assertEqual((self.tag()["made"], self.state["made"]), (2, 2))
+
+    def test_what_two_views_show_of_a_link_is_counted_once(self):
+        doc = support.project()
+        doc.link.ways = {"Level 1": rt.way("ByLinkView", doc.structure.plan), "Level 1 - North": rt.way("ByLinkView", doc.structure.plan)}
+        self.start(doc, find=False)
+        views = [doc.level_1.Id.Value, doc.north.Id.Value]
+        self.call("set_scope", "views", views, linked=True)
+        self.go("find")
+        self.assertEqual(self.state["found"]["links"], [{"name": "Structure.rvt", "to_tag": 0, "by_view": 2}])
+        doc.link.ways, doc.north.crop = {}, None
+        self.go("find")
+        self.assertEqual((self.state["found"]["links"], self.counts("to_tag")[COLUMNS]), ([{"name": "Structure.rvt", "to_tag": 3, "by_view": 0}], (3,)))
+        self.call("choose", [COLUMNS], True)
+        self.tag()
+        self.assertEqual(self.state["found"]["links"][0]["to_tag"], 0)
+
     def test_a_view_or_a_tag_that_cannot_be_read_costs_the_others_nothing(self):
         doc = support.project()
         doc.level_2.breaks = True
@@ -261,6 +285,22 @@ class FindTests(ToolCase):
         self.go("find")
         self.assertEqual(self.state["found"]["broken"], [{"name": "Level 2", "why": "The view is not valid for element iteration."}])
         self.assertEqual((self.state["found"]["views"], self.state["found"]["unread"], self.counts("to_tag")[DOORS]), (3, 1, (3,)))
+        # And where it can matter, the report says so.
+        self.call("choose", [ROOMS, DOORS], True)
+        notes = [each["notes"] for each in self.tag()["views"]]
+        self.assertEqual(notes, [["Revit couldn't tell what 1 tag here is on, so an element of Doors can have two now."], [], []])
+
+    def test_a_tag_in_a_linked_model_that_cannot_be_read(self):
+        doc = support.project()
+        [tag] = [each for each in doc.structure.all() if isinstance(each, rt.Tag)]
+        tag.GetTaggedElementIds = lambda: 1 / 0
+        doc.link.ways = {"Level 1": rt.way("Custom", doc.structure.plan)}
+        self.start(doc, find=False)
+        self.call("set_scope", "view", linked=True)
+        self.go("find")
+        self.assertEqual((self.state["found"]["unread"], self.counts("to_tag")[COLUMNS]), (1, (3,)))
+        self.call("choose", [COLUMNS], True)
+        self.assertIn("an element of Structural Columns can have two", self.tag()["views"][0]["notes"][0])
 
     def test_finding_is_stopped(self):
         doc = support.project()
@@ -304,9 +344,7 @@ class PlacementTests(ToolCase):
     def gaps(self, tag, element, link=None):
         """How far the tag is from the box around its element to the (left, below, right, above), in the plane of the view and in feet."""
         frame = tag.view.Origin, tag.view.RightDirection, tag.view.UpDirection
-        left, bottom, right, top = element.box
-        corners = [rt.XYZ(x, y) for x in (left, right) for y in (bottom, top)]
-        corners = [link.place.OfPoint(corner) if link is not None else corner for corner in corners]
+        corners = [link.place.OfPoint(corner) if link is not None else corner for corner in element.corners()]
         us, vs = [(corner - frame[0]).DotProduct(frame[1]) for corner in corners], [(corner - frame[0]).DotProduct(frame[2]) for corner in corners]
         ink = tag.ink()
         return min(us) - ink[2], min(vs) - ink[3], ink[0] - max(us), ink[1] - max(vs)
@@ -330,13 +368,80 @@ class PlacementTests(ToolCase):
                         [tag] = self.tags()
                         self.assertEqual((tag.leader, tag.kind._name), (leader, "Mark and description"))
                         gaps = self.gaps(tag, doc.desks[1])
-                        for letter in position:
-                            self.assertAlmostEqual(gaps[sides[letter]], 0.25 / 12 * 48, 9, "a quarter of an inch on paper")
+                        for letter in position:         # the text of this one is longer than the sample of the family
+                            self.assertAlmostEqual(gaps[sides[letter]], 0.25 / 12 * 48, 2, "a quarter of an inch on paper")
+                        self.assertEqual(self.state["result"]["views"][0]["notes"], [])
                         if len(position) == 1:          # and level with the middle of the element
                             left, bottom, right, top = doc.desks[1].box
                             middle = rt.XYZ((left + right) / 2, (bottom + top) / 2) - plan.Origin
                             axis = 1 if position in "EW" else 0
                             self.assertAlmostEqual(self.head(tag)[axis], middle.DotProduct([plan.RightDirection, plan.UpDirection][axis]), 9)
+
+    def turned(self, doc, *shows, degrees=30, **rule):
+        """Tag this furniture beside its right side in a plan that is turned. Returns ([how far each tag is from its element], the notes)."""
+        doc.ActiveView = rt.ViewPlan(doc, "Turned", shows=list(shows), turned=degrees)
+        self.start(doc)
+        for each in self.state["categories"]:
+            self.rule(each["host"], on=True, position="E", **rule)
+        self.assertEqual(self.tag()["made"], len(shows))
+        return [round(self.gaps(tag, tag.element)[2], 3) for tag in self.tags()], self.state["result"]["views"][0]["notes"]
+
+    def test_elements_that_run_along_a_turned_view(self):
+        doc = support.project()
+        desk = rt.Thing(doc, "OST_Furniture", "Turned desk", (-10, -1, 10, 1), way=rt.turn(30, 60, 0))
+        wall = rt.Thing(doc, "OST_Walls", "Turned wall", (-20, -0.25, 20, 0.25), way=rt.turn(120, 90, 40))
+        (one, other), notes = self.turned(doc, desk, wall)
+        self.assertEqual((one, 0.5 <= other < 0.56, notes), (0.5, True, []), "and not as far as the corner of a box along the axes of the model")
+        # One whose geometry doesn't go around all of it: too far is better than on it.
+        wall.extra = rt.XYZ(90, 65)
+        (near, far), notes = self.turned(doc, desk, wall)
+        self.assertEqual((near, far > 5), (0.5, True))
+        self.assertEqual(notes, ["In this turned view, some tags of Walls can be further away than the offset."])
+        nothing = rt.Thing(doc, "OST_Furniture", "No geometry", (-10, -1, 10, 1), way=rt.turn(30, 60, 30))
+        nothing.get_Geometry = lambda options: None
+        self.assertEqual(self.turned(doc, desk, nothing)[1], ["In this turned view, some tags of Furniture can be further away than the offset."])
+
+    def test_a_plan_that_is_turned_by_a_quarter(self):
+        doc = support.project()
+        doc.open_family = "Furniture Tag"
+        self.assertEqual(self.turned(doc, doc.desks[1], degrees=90), ([0.5], []), "Revit's own box is right there")
+        self.assertEqual(doc.copies, [], "and no family has to be opened")
+
+    def test_a_tag_that_cannot_be_drawn_in_a_turned_view(self):
+        doc = support.project()
+        doc.open_family = "Furniture Tag"
+        [gap], notes = self.turned(doc, doc.desks[1])
+        self.assertGreater(gap, 0.5)
+        self.assertEqual(notes, ["In this turned view, some tags of Furniture can be further away than the offset."])
+        doc.open_family = None
+        self.assertEqual(self.turned(doc, doc.desks[1])[1], [])
+        [family] = [each for each in doc.all() if isinstance(each, rt.TagFamily) and each._name == "Pill"]
+        family.draw = lambda copy: 1 / 0
+        self.assertEqual(self.turned(doc, doc.desks[1])[1], notes, "a part of it can't be drawn, so nobody knows how large it is")
+        # In the middle it makes no difference.
+        self.call("take_back")
+        self.start(doc, on=[FURNITURE])
+        self.rule(FURNITURE, position="C")
+        self.assertEqual(self.tag()["views"][0]["notes"], [])
+
+    def test_a_tag_that_reads_up_in_a_turned_view(self):
+        doc = support.project()
+        [gap], notes = self.turned(doc, doc.desks[1], degrees=40, turned=True, type=["Furniture Tag", "Mark and description"])
+        self.assertEqual(notes, [])
+        self.assertAlmostEqual(gap, 0.5, 2)
+
+    def test_something_in_a_turned_link(self):
+        """The view is straight and the link isn't, so its walls are turned in the view, and its box isn't theirs."""
+        doc = support.project()
+        doc.link.place = rt.turn(30, 100, 50)
+        bench = rt.Thing(doc.structure, "OST_Furniture", "Bench", (-10, -1, 10, 1), way=rt.turn(-30, 5, 5))
+        self.start(doc, find=False)
+        self.call("set_scope", "view", linked=True)
+        self.go("find")
+        self.rule(FURNITURE, on=True, position="N")
+        self.tag()
+        [tag] = [each for each in self.tags() if each.element is bench]
+        self.assertAlmostEqual(self.gaps(tag, bench, doc.link)[3], EIGHTH * 48)
 
     def test_the_scale_of_the_view_counts(self):
         doc = support.project()
@@ -456,11 +561,11 @@ class PlacementTests(ToolCase):
 class RunTests(ToolCase):
     def test_a_run_and_what_it_says(self):
         self.start(on=[ROOMS, DOORS, FURNITURE])
-        done = self.tag(between=lambda step: self.touch())
+        done = self.tag(between=lambda step: self.touch("Auto Tag: Level 1"))
         self.assertEqual(sorted(self.script.remembered.read("auto-tag")["last"]), [DOORS, FURNITURE, ROOMS], "kept before anything can go wrong")
         self.assertEqual((done["status"], done["summary"], self.state["made"], self.state["error"]), ("success", "11 tags in 1 view.", 11, ""))
         self.assertEqual(self.counts("to_tag", "tagged"), {ROOMS: (0, 3), DOORS: (0, 3), FURNITURE: (0, 8), CASEWORK: (1, 0), WALLS: (3, 0)})
-        self.assertEqual(self.state["primary"], {"label": "Tag elements", "enabled": False, "why": "All that can get a tag here has one."})
+        self.assertEqual(self.state["primary"], {"label": "Tag elements", "enabled": False, "why": "Nothing in the checked categories needs a tag."})
         self.assertFalse(self.state["found"]["old"], "the tool itself has changed the project")
 
     def test_views_are_read_again_before_they_are_tagged(self):
@@ -480,14 +585,47 @@ class RunTests(ToolCase):
         self.assertEqual(self.counts("to_tag", "tagged"), {ROOMS: (0, 3), DOORS: (0, 3), FURNITURE: (0, 9), CASEWORK: (1, 0), WALLS: (3, 0)}, "as they are now")
         self.assertEqual(len([tag for tag in self.tags(by_hand=True) if tag.element is doc.doors[0]]), 1)
 
+    def test_somebody_tags_between_two_views(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "on_sheets")
+        self.go("find")
+        self.call("choose", [FURNITURE], True)
+        by_hand = []
+
+        def meanwhile(step):
+            if step == 1:
+                by_hand.append(rt.tagged(doc.level_2, doc.second[1], doc.kinds.furniture))
+        self.last = doc.last_id
+        self.go("tag", between=meanwhile)
+        self.assertEqual([tag for tag in self.tags() if tag.element is doc.second[1]], by_hand, "and no second one")
+
+    def test_the_views_are_others_by_then(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "sheets", [], [doc.sheets[2].Id.Value])
+        self.go("find")
+        self.call("choose", [ROOMS, LIGHTS], True)
+        doc.sheets[2].views = [*doc.sheets[2].views, doc.gross]
+        self.assertIn("Find the elements again", self.refused("tag"))
+        self.assertEqual([each for each in self.doc.events if each.startswith("commit")], [])
+        self.call("look_again")
+        self.assertEqual((self.state["found"]["current"], self.state["primary"]["enabled"]), (False, False), "the button isn't about what was found anymore")
+        self.go("find")
+        self.assertEqual((self.state["found"]["names"], self.state["primary"]["enabled"]), (["Level 1 - Ceiling", "Gross areas"], True))
+        doc.ActiveView = doc.level_2
+        self.call("set_scope", "view")
+        self.go("find")
+        doc.ActiveView = doc.level_1
+        self.assertIn("Find the elements first", self.refused("tag"), "another view is active, and nobody has looked at it")
+
     def test_what_is_gone_by_then(self):
         doc = support.project()
         self.start(doc, find=False)
         self.call("set_scope", "on_sheets")
         self.go("find")
         self.call("choose", [FURNITURE, LIGHTS], True)
-        doc.elements.pop(doc.level_2.Id.Value)
-        done = self.tag()
+        done = self.tag(between=lambda step: doc.elements.pop(doc.level_2.Id.Value) if step == 1 else None)
         self.assertEqual([(each["name"], each["status"], each["why"]) for each in done["views"]][1], ("Level 2", "left", "It is no longer there."))
         self.assertEqual(done["status"], "partial")
 
@@ -507,9 +645,64 @@ class RunTests(ToolCase):
 
     def test_a_tag_type_that_is_gone_by_then(self):
         doc = support.project()
+        self.start(doc, on=[ROOMS, DOORS])
+        kind = doc.elements.pop(doc.kinds.door.Id.Value)
+        self.assertIn("The tag type of Doors is not in the project anymore. Choose another one.", self.refused("tag"))
+        doc.elements[kind.Id.Value] = kind
+        done = self.tag(between=lambda step: doc.elements.pop(doc.kinds.door.Id.Value) if step == 1 else None)
+        self.assertEqual(done["views"][0]["refused"], [{"label": "Doors", "reason": "The tag type is no longer there.", "number": 3}])
+
+    def test_a_tag_type_that_was_loaded_again(self):
+        """By its name it is the same, and its id is another one."""
+        doc = support.project()
         self.start(doc, on=[DOORS])
+        self.call("preview", DOORS, read=True)
         doc.elements.pop(doc.kinds.door.Id.Value)
-        self.assertEqual(self.tag()["views"][0]["refused"], [{"label": "Doors", "reason": "The tag type is no longer there.", "number": 3}])
+        rt.TagType(doc, "OST_DoorTags", doc.kinds.door.Family, "Door Tag", usual=True)
+        self.assertEqual(self.tag()["made"], 3)
+        self.go("find")
+        self.assertEqual(self.call("preview", DOORS)["state"], "reading", "its drawing can be another one, too")
+
+    def test_what_the_annotation_crop_hides_is_not_made(self):
+        doc = support.project()
+        plan = doc.ActiveView = rt.ViewPlan(doc, "Cropped", shows=[*doc.desks, *doc.chairs], crop=[[(0, 18), (40, 18), (40, 34), (0, 34)]])
+        plan.annotation = [(-1, 17), (37, 17), (37, 35), (-1, 35)]          # smaller than the crop, as it can't be
+        self.start(doc, on=[FURNITURE])
+        self.assertEqual(self.tag()["views"][0]["notes"], ["This view has an annotation crop, but Revit couldn't tell where. It can hide some of the new tags."])
+        self.call("take_back")
+        # The chair at the right ends at 34, its tag would start at 34.5 and end past 37.
+        plan.crop, plan.annotation = [[(0, 18), (35.6, 18), (35.6, 34), (0, 34)]], [(-1, 17), (37, 17), (37, 35), (-1, 35)]
+        for leader in (False, True):
+            self.go("find")
+            self.rule(FURNITURE, leader=leader)
+            done = self.tag()
+            self.assertEqual((done["views"][0]["refused"], done["views"][0]["notes"]), ([{"label": "Furniture", "reason": "The annotation crop would hide its tag.", "number": 2}], []))
+            self.assertEqual(sorted(tag.element._name for tag in self.tags()), ["Chair 1", "Chair 3", "Chair 4", "Chair 5", "Chair 6", "Desk 1"])
+            self.call("take_back")
+        plan.GetCropRegionShapeManager = lambda was=plan.GetCropRegionShapeManager: rt.plain(**dict(was().__dict__, GetAnnotationCropShape=self.refuses))
+        self.go("find")
+        self.assertIn("Revit couldn't tell where", self.tag()["views"][0]["notes"][0])
+
+    def refuses(self):
+        raise rt.Refusal("The view has no annotation crop.")
+
+    def test_a_leader_that_would_start_outside_of_the_annotation_crop(self):
+        doc = support.project()
+        plan = doc.ActiveView = rt.ViewPlan(doc, "Cropped", shows=[doc.desks[1]], crop=[[(0, 18), (32, 18), (32, 34), (0, 34)]])      # the desk ends at 35.5
+        plan.annotation = [(-1, 17), (33, 17), (33, 35), (-1, 35)]
+        self.start(doc, on=[FURNITURE])
+        self.rule(FURNITURE, position="S", leader=True)
+        self.assertEqual(self.tag()["made"], 0)
+        self.rule(FURNITURE, position="W", leader=True)
+        self.assertEqual(self.tag()["made"], 1)
+
+    def test_a_tag_that_revit_puts_somewhere_else(self):
+        doc = support.project()
+        doc.drifting.add(doc.chairs[0].Id.Value)
+        self.start(doc, on=[FURNITURE])
+        done = self.tag()
+        self.assertEqual((done["made"], done["views"][0]["refused"]), (5, [{"label": "Furniture", "reason": "Revit put its tag somewhere else.", "number": 1}]))
+        self.assertEqual(len(self.tags()), 5)
 
     def test_nothing_can_be_made(self):
         doc = support.project()
@@ -588,8 +781,39 @@ class RunTests(ToolCase):
         db = sys.modules["pyrevit"].DB
         db.SubTransaction = type("Part", (db.SubTransaction,), {"RollBack": lambda part: "Error"})
         done = self.tag()
-        self.assertEqual((done["status"], done["views"]), ("stopped", []))
+        self.assertEqual((done["status"], [(each["status"], each["made"]) for each in done["views"]]), ("unsure", [("unsure", 0)]))
+        self.assertEqual(done["summary"], "Revit did not confirm what is left in Level 1.")
+        self.assertIn("Look at the project", done["views"][0]["why"])
         self.assertIn("Look at the project", self.state["error"])
+        self.assertEqual(self.state["busy"], "")
+
+    def test_a_page_that_cannot_be_told_does_not_keep_the_run_from_ending(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "on_sheets")
+        self.go("find")
+        self.call("choose", [FURNITURE], True)
+        send, self.window.post_event = self.window.post_event, lambda event, data: 1 / 0
+        self.assertEqual(self.call("tag"), {"started": "tag"})
+        while self.window.queue:
+            self.window.queue.pop(0)()
+        self.window.post_event = send
+        self.call("look_again")
+        self.assertEqual((self.state["busy"], self.state["result"]["status"], self.state["made"]), ("", "stopped", 0))
+
+    def test_whose_change_it_is(self):
+        self.start()
+        for names, how, old in ((["Auto Tag: Level 1"], "TransactionCommitted", False), (["Auto Tag: Level 1"], "TransactionRolledBack", False), (["Auto Tag: Level 1"], "TransactionUndone", True),
+                                (["Auto Tag: Level 1"], "TransactionRedone", True), (["Auto Tag: Level 1", "Move"], "TransactionCommitted", True), (["Move"], "TransactionCommitted", True)):
+            with self.subTest(names=names, how=how):
+                self.go("find")
+                self.touch(*names, how=how)
+                self.assertEqual(self.call("look_again")["found"]["old"], old)
+        self.touch("Auto Tag: Level 1")
+        self.assertTrue(self.call("look_again")["found"]["old"], "it still is")
+        self.go("find")
+        self.window.project_changed(None, rt.plain(GetDocument=lambda: self.doc, GetTransactionNames=lambda: [], Operation="TransactionCommitted"))
+        self.assertTrue(self.call("look_again")["found"]["old"], "nobody knows whose it is")
 
     def test_a_window_that_is_closed_meanwhile_stops(self):
         doc = support.project()
@@ -620,6 +844,35 @@ class TakeBackTests(ToolCase):
         self.assertEqual(self.counts("to_tag")[ROOMS], (2,))
         self.assertTrue(self.state["found"]["old"], "what somebody else has changed is still not known")
         self.assertEqual(self.tag()["made"], 8, "and again")
+
+    def test_what_was_found_after_the_run(self):
+        """The elements had their tags then, so nobody knows how they lie. They have to be found again."""
+        doc = support.project()
+        self.start(doc, on=[ROOMS, FURNITURE])
+        self.tag()
+        self.go("find")
+        self.assertEqual(self.counts("to_tag", "tagged")[FURNITURE], (0, 8))
+        self.call("take_back")
+        self.assertEqual((self.state["found"]["current"], self.state["primary"]["why"]), (False, "Find the elements first."))
+        self.go("find")
+        self.assertEqual((self.counts("to_tag", "tagged")[FURNITURE], self.tag()["made"]), ((6, 2), 8))
+        self.call("take_back")
+        self.assertEqual((self.state["found"]["current"], self.counts("to_tag")[FURNITURE]), (True, (6,)), "this time they were found first")
+
+    def test_something_else_would_go_along(self):
+        doc = support.project()
+        self.start(doc, on=[ROOMS])
+        self.tag()
+        tag = self.tags()[0]
+        part = rt.Element(doc, "A part of the tag")
+        tag.attached = [part]
+        note = rt.Element(doc, "Somebody's note", "OST_TextNotes")
+        self.tags()[1].attached = [note]
+        self.assertIn("something else along with these tags", self.refused("take_back"))
+        self.assertEqual((len(self.tags()), doc.GetElement(note.Id) is note, self.call("look_again")["made"]), (2, True, 2))
+        self.tags()[1].attached = []
+        self.call("take_back")
+        self.assertEqual((self.tags(), doc.GetElement(part.Id)), ([], None))
 
     def test_revit_refuses(self):
         doc = support.project()
@@ -713,11 +966,15 @@ class RuleTests(ToolCase):
         self.assertEqual(self.state["presets"], ["plans"])
         self.assertIn("no such preset", self.refused("use_preset", "Another"))
         self.assertIn("a name", self.refused("save_preset", "  "))
-        self.script.Outside.room = 40
+        longest = self.script.remembered.LONGEST
+        kept = len(json.dumps({"version": 1, "settings": self.script.remembered.read("auto-tag")}, ensure_ascii=False).encode("utf-8"))
+        self.script.remembered.LONGEST = kept + 40
         self.assertIn("no room for another preset", self.refused("save_preset", "Long"))
         self.assertEqual(self.call("look_again")["presets"], ["plans"])
-        del self.script.Outside.room
-        self.script.Outside.room = 50000
+        self.script.remembered.LONGEST = kept - 40
+        self.window.control.close()
+        self.assertEqual([(kept["last"], len(kept["presets"])) for kept in [self.script.remembered.read("auto-tag")]], [({}, 1)], "the presets are worth more than what was used last")
+        self.script.remembered.LONGEST = longest
         for number in range(14):
             self.call("save_preset", f"Preset {number}")
         self.assertIn("room for 15", self.refused("save_preset", "One more"))
@@ -841,6 +1098,21 @@ class PreviewTests(ToolCase):
         self.assertEqual(symbol([]), (2, []), "it has its one type only in the tag")
         self.assertEqual(symbol(["B", "C"]), (0, ["Symbol"]), "nobody knows which")
         self.assertEqual(symbol(["A"], values={"Shown": rt.ElementId(5)}), (0, ["Symbol"]), "something of the tag's own family")
+
+    def test_the_same_annotation_twice(self):
+        """Revit doesn't open a family that is open, so there is one copy for both."""
+        def draw_symbol(copy):
+            rt.parameter(copy, "Shown", 0)
+            rt.lines(copy, [(0, 0), (1, 0)], when=lambda inner: inner.value("Shown") == 1)
+            rt.lines(copy, [(0, 1), (1, 1)])
+        family = rt.TagFamily(rt.Document("Elsewhere"), "Symbol", draw_symbol, types=["A"])
+
+        def draw(copy):
+            rt.lines(copy, [(0, 5), (1, 5)])
+            rt.AnnotationSymbol(copy, family, "A", values={"Shown": 1})
+            rt.AnnotationSymbol(copy, family, "A", at=(3, 0), values={"Shown": 0})
+        found = self.read(draw)
+        self.assertEqual((len(found["tag"]["lines"]), found["missed"]), (4, []))
 
     def test_annotations_that_are_too_deep_or_do_not_lie_flat(self):
         elsewhere = rt.Document("Elsewhere")

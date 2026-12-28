@@ -32,7 +32,6 @@ EVENT_PROGRESS, EVENT_FINISHED = "tag_progress", "tag_finished"
 
 class Outside(object):
     """What control.py needs of Revit, for one project."""
-    room = remembered.LONGEST - 8 * 1024        # for presets, in letters. The rest is for the rules that were used last.
 
     def __init__(self, uidoc):
         self.uidoc, self.doc = uidoc, uidoc.Document
@@ -72,16 +71,20 @@ class Outside(object):
             sheets = reader.all_sheets(self.doc) if what == control.ON_SHEETS else [self._active()] if what == control.SHEET else [
                 self.doc.GetElement(eid(key)) for key in scope["sheets"]]
             found = reader.views_on(self.doc, [sheet for sheet in sheets if sheet is not None and reader.is_sheet(sheet)])
-        there = [view for view in found if view is not None]
+        there, seen = [], set()
+        for view in found:              # each once
+            if view is not None and not (eid_int(view.Id) in seen or seen.add(eid_int(view.Id))):
+                there.append(view)
         mine = [view for view in there if reader.kind_of(view) is not None]
         return [(eid_int(view.Id), view.Name) for view in mine], len(there) - len(mine)
 
     def types(self):
         return reader.tag_types(self.doc)
 
-    def tagged(self):
-        self.check()
-        return reader.tagged(self.doc)
+    def renew(self, tags, views):
+        for view in [self.doc.GetElement(eid(key)) for key in views]:
+            if view is not None:
+                reader.renew(self.doc, view, tags)
 
     def read(self, key, tags, with_links, links_read):
         """A record of a view, or None when the view is gone."""
@@ -89,11 +92,11 @@ class Outside(object):
         view = self.doc.GetElement(eid(key))
         return reader.read_view(self.doc, view, tags, with_links, links_read) if view is not None else None
 
-    def tag(self, record, chosen, types, tags):
+    def tag(self, record, chosen, types, tags, shapes):
         try:
-            return writer.tag_view(self.doc, self.doc.GetElement(eid(record["view"])), record, chosen, types, tags)
+            return writer.tag_view(self.doc, self.doc.GetElement(eid(record["view"])), record, chosen, types, tags, shapes)
         except Unsure as reason:
-            raise control.Stop(u"{}".format(reason))
+            raise control.Doubt(u"{}".format(reason))
 
     def take_back(self, made):
         self.check()
@@ -120,6 +123,9 @@ class Outside(object):
     def remembered(self):
         return remembered.read(STORE)
 
+    def fits(self, values):
+        return remembered.fits(values)
+
     def remember(self, values):
         remembered.write(STORE, values)
 
@@ -137,10 +143,13 @@ class AutoTagWindow(WebToolWindow):
         self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
 
     def project_changed(self, sender, args):
-        """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
+        """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old. It knows what it does itself,
+        but not what an Undo takes back of it."""
         doc = self.outside.doc
         if doc.IsValidObject and args.GetDocument().Equals(doc):
-            self.control.is_old = True
+            names, how = list(args.GetTransactionNames()), "{}".format(args.Operation)
+            own = names and all([name.startswith("Auto Tag") for name in names]) and how not in ("TransactionUndone", "TransactionRedone")
+            self.control.is_old = self.control.is_old or not own
 
     # -- in steps: each runs when the window has nothing else to do, so that Stop and the progress get through
 
@@ -156,12 +165,22 @@ class AutoTagWindow(WebToolWindow):
                 progress = next(self.steps)
             except StopIteration:
                 self.steps = None
-                self.post_event(EVENT_FINISHED, self.control.state())
+                self._tell(EVENT_FINISHED, self.control.state())
             else:
-                self.post_event(EVENT_PROGRESS, progress)
+                if not self._tell(EVENT_PROGRESS, progress):        # nobody can press Stop anymore
+                    self.control.stop()
                 self._queue()
         except Exception as error:
             log(u"Auto Tag: a step failed: {}", error)
+
+    def _tell(self, event, data):
+        """Whether the page got an event. What has been done in the project counts all the same."""
+        try:
+            self.post_event(event, data)
+            return True
+        except Exception as error:
+            log(u"Auto Tag: the page could not be told: {}", error)
+            return False
 
     def _start(self, what):
         self.steps = self.control.start(what)

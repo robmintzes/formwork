@@ -136,17 +136,21 @@ class _Reading(object):
     """The copies of families that are open."""
 
     def __init__(self):
-        self.copies, self.known, self.missed = [], {}, []
+        self.copies, self.by_family, self.known, self.missed = [], {}, {}, []
 
     def open(self, doc, family):
-        copy = doc.EditFamily(family)
-        self.copies.append(copy)
-        return copy
+        """A copy of a family of ``doc``. There is only one, because Revit doesn't open a family that is open."""
+        key = [copy is doc for copy in self.copies].index(True) if doc in self.copies else None, eid_int(family.Id)
+        if key not in self.by_family:
+            self.by_family[key] = doc.EditFamily(family)
+            self.copies.append(self.by_family[key])
+        return self.by_family[key]
 
     def close(self):
         for copy in reversed(self.copies):          # the innermost first
             try:
-                copy.Close(False)
+                if copy.Close(False) is False:
+                    log(u"Auto Tag: a copy of a family did not close: {}", copy.Title)
             except Exception as error:
                 log(u"Auto Tag: a copy of a family did not close: {}", error)
 

@@ -18,6 +18,7 @@ import {{ ns }}_tags_tally as tally
 
 __author__ = {{ author_literal }}
 
+NEAR = 0.01                 # feet
 HERE = 0                    # stands for the link of an element that isn't in one
 ROOM_TAGS, SPACE_TAGS, AREA_TAGS = SPATIAL_TAGS = "OST_RoomTags", "OST_MEPSpaceTags", "OST_AreaTags"
 
@@ -83,7 +84,7 @@ def is_sheet(view):
 
 
 def views_on(doc, sheets):
-    """The views on these sheets. A plan can only be on one."""
+    """The views on these sheets."""
     return [view for view in [doc.GetElement(key) for sheet in sheets for key in sheet.GetAllPlacedViews()] if view is not None]
 
 
@@ -136,14 +137,10 @@ def views_to_pick(doc):
 
 # -- which elements have a tag -----------------------------------------------------------------
 
-def primaries(doc):
-    """{dependent view's id: its primary view's}"""
-    found = {}
-    for view in DB.FilteredElementCollector(doc).OfClass(DB.View):
-        primary = view.GetPrimaryViewId()
-        if primary != DB.ElementId.InvalidElementId:
-            found[eid_int(view.Id)] = eid_int(primary)
-    return found
+def owner_of(view):
+    """The id of the view that has a view's tags. A dependent view's are its primary view's: measured in Revit 2022."""
+    primary = view.GetPrimaryViewId()
+    return view.Id if primary == DB.ElementId.InvalidElementId else primary
 
 
 def _element(both):
@@ -173,17 +170,22 @@ def tags_in(collector):
     return [each for each in found if each[0] is not None]
 
 
-def tagged(doc):
-    """A tally.Tagged of the whole project. A tag that can't be read is left out."""
-    found, unread = tally.Tagged(primaries(doc)), 0
-    for category, tag in tags_in(lambda: DB.FilteredElementCollector(doc)):
+def _tagged_in(doc, owner):
+    """([(tag category, element)] of the tags that a view has, {tag category: how many can't be read})"""
+    found, unread = [], {}
+    for category, tag in tags_in(lambda: DB.FilteredElementCollector(doc).OwnedByView(owner)):
         try:
-            for element in _tagged_by(category, tag):
-                found.add(eid_int(tag.OwnerViewId), category, element)
+            found += [(category, element) for element in _tagged_by(category, tag)]
         except Exception as error:
-            unread += 1
+            unread[category] = unread.get(category, 0) + 1
             log(u"Auto Tag: a tag can't be read: {}", error)
     return found, unread
+
+
+def renew(doc, view, tags):
+    """Tell a tally.Tagged what the tags of a view are on now."""
+    owner = owner_of(view)
+    tags.renew(eid_int(view.Id), eid_int(owner), *_tagged_in(doc, owner))
 
 
 # -- linked models -----------------------------------------------------------------------------
@@ -205,16 +207,10 @@ def _way_of(view, link):
 
 
 def _tags_of_link(model, key):
-    """{(tag category, element's id)} of the tags that a linked model has in one of its views."""
+    """({(tag category, element's id)} of the tags that a linked model has in one of its views, {tag category: how many can't be read})"""
     view = model.GetElement(key)
-    if view is None:
-        return set()
-    own = [view.Id, view.GetPrimaryViewId()]
-    found = set()
-    for category, tag in tags_in(lambda: DB.FilteredElementCollector(model)):
-        if tag.OwnerViewId in own:
-            found.update([(category, number) for link, number in _tagged_by(category, tag) if link == HERE])
-    return found
+    found, unread = _tagged_in(model, owner_of(view)) if view is not None else ([], {})
+    return set([(category, number) for category, (link, number) in found if link == HERE]), unread
 
 
 # -- one view ----------------------------------------------------------------------------------
@@ -223,19 +219,34 @@ def frame_of(view):
     return plain(view.Origin), plain(view.RightDirection), plain(view.UpDirection)
 
 
+def _in_plane(loop, frame):
+    return [placement.in_plane(plain(point), frame) for curve in loop for point in list(curve.Tessellate())[:-1]]
+
+
 def crop_of(view, frame):
     """The outlines of the crop in the plane of the view, or None without one. They come in the coordinates of the model, whatever Autodesk
     says of them: measured in Revit 2022 on a turned plan."""
     if not view.CropBoxActive:
         return None
-    found = []
-    for loop in view.GetCropRegionShapeManager().GetCropShape():
-        points = []
-        for curve in loop:
-            points += [placement.in_plane(plain(point), frame) for point in list(curve.Tessellate())[:-1]]
-        if len(points) > 2:
-            found.append(points)
-    return found or None
+    return [points for points in [_in_plane(loop, frame) for loop in view.GetCropRegionShapeManager().GetCropShape()] if len(points) > 2] or None
+
+
+def annotation_crop_of(view, frame):
+    """(the outline that all of a tag has to be in, or None without one, whether that can be told). Revit hides a tag that touches it."""
+    crop, asked = crop_of(view, frame), view.get_Parameter(DB.BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)
+    shape = view.GetCropRegionShapeManager()
+    if crop is None or asked is None or not asked.AsInteger() or not shape.CanHaveAnnotationCrop:
+        return None, True
+    loop, _ = refused(shape.GetAnnotationCropShape)
+    outline = _in_plane(loop, frame) if loop is not None else []
+    # It is never smaller than the crop of the model. If it seems to be, it is in other coordinates than that one.
+    if not outline or not _holds(placement.extents(outline), placement.extents([point for points in crop for point in points])):
+        return None, False
+    return outline, True
+
+
+def _holds(outer, inner):
+    return outer[0] < inner[0] + NEAR and outer[1] < inner[1] + NEAR and outer[2] > inner[2] - NEAR and outer[3] > inner[3] - NEAR
 
 
 def box_of(element, frame, transform=None, view=None):
@@ -244,10 +255,60 @@ def box_of(element, frame, transform=None, view=None):
     box = element.get_BoundingBox(view)
     if box is None:
         return None, None
-    points = [plain(box.Transform.OfPoint(DB.XYZ(*corner))) for corner in placement.corners(plain(box.Min), plain(box.Max))]
+    points = _corners(box)
     heights = [point[2] for point in points]
     here = [placement.moved(point, transform) for point in points] if transform else points
     return placement.extents([placement.in_plane(point, frame) for point in here]), (min(heights) + max(heights)) / 2
+
+
+def _corners(box, place=None):
+    """The corners of one of Revit's boxes. ``place`` moves what is in a family to where it is in the model."""
+    points = [box.Transform.OfPoint(DB.XYZ(*corner)) for corner in placement.corners(plain(box.Min), plain(box.Max))]
+    return [plain(place.OfPoint(point) if place is not None else point) for point in points]
+
+
+def _own_points(element):
+    """Points (x, y, z) of its model that are close around an element, also when it is turned: the corners of the box that its family has, or
+    the edges of what Revit builds itself."""
+    if isinstance(element, DB.SpatialElement):
+        return [point + (0.0,) for outline in _outlines(element) for point in outline]
+    found = []
+    for each in element.get_Geometry(DB.Options()) or []:
+        if isinstance(each, DB.GeometryInstance):
+            box = each.GetSymbolGeometry().GetBoundingBox()
+            found += _corners(box, each.Transform) if box is not None else []
+        elif isinstance(each, DB.Solid):
+            found += [plain(point) for edge in each.Edges for point in edge.Tessellate()]
+    return found
+
+
+def _closer(element, box, frame, transform):
+    """(the box of an element in a view that is turned, whether it is no larger than the element). Revit's own is along the axes of the model, so in
+    such a view there is too much of it: a wall that runs along the view would be as high as it is long."""
+    points, _ = refused(lambda: _own_points(element))
+    flat = element.get_BoundingBox(None)
+    # Points that don't go around all of the element are of no use: its tag could lie on the rest.
+    if not points or not _holds(placement.extents(points), (flat.Min.X, flat.Min.Y, flat.Max.X, flat.Max.Y)):
+        return box, False
+    found = placement.extents([placement.in_plane(placement.moved(point, transform) if transform else point, frame) for point in points])
+    return _shared(found, box), True
+
+
+def _shared(one, other):
+    return max(one[0], other[0]), max(one[1], other[1]), min(one[2], other[2]), min(one[3], other[3])
+
+
+def ink_of(tag, view, frame, drawn):
+    """(the box of a tag in the plane of its view, whether it is no larger than the tag), or (None, True) for one that shows nothing. ``drawn`` is
+    what its family draws, as a drawing.Turned, or None."""
+    box, there, head = box_of(tag, frame, None, view)[0], tag.get_BoundingBox(view), tag.TagHeadPosition
+    if box is None or not placement.is_turned(frame[1]) or not there.Transform.IsIdentity:
+        return box, True
+    paper = view.Scale / 12.0
+    found = drawn.box([side / paper for side in (there.Min.X - head.X, there.Min.Y - head.Y, there.Max.X - head.X, there.Max.Y - head.Y)]) if drawn is not None else None
+    if found is None:
+        return box, False
+    return _shared(box, placement.shifted([side * paper for side in found], (0, 0), placement.in_plane(plain(head), frame))), True
 
 
 def _outlines(area):
@@ -281,6 +342,7 @@ class _View(object):
     def __init__(self, doc, view, tags, links_read):
         self.doc, self.view, self.tags, self.links_read = doc, view, tags, links_read
         self.key, self.kind, self.frame = eid_int(view.Id), kind_of(view), frame_of(view)
+        renew(doc, view, tags)
         self.crop = crop_of(view, self.frame)
         self.rows = [row for row in rows() if self.kind in row["kinds"]]
         none = view.AreAnnotationCategoriesHidden
@@ -288,11 +350,12 @@ class _View(object):
         self.items, self.counts, self.links = [], {}, []
 
     def take(self, elements, which, link=None, its_tags=()):
-        """Count these elements, and keep those that need a tag. Returns how many."""
-        hosts, transform, before = _names([row["host"] for row in which]), None, len(self.items)
+        """Count these elements, and keep those that need a tag."""
+        hosts, transform, right = _names([row["host"] for row in which]), None, self.frame[1]
         if link is not None:
             total = link.GetTotalTransform()
             transform = [plain(part) for part in (total.Origin, total.BasisX, total.BasisY, total.BasisZ)]
+            right = placement.in_plane(right, ((0, 0, 0), transform[1], transform[2]))
         for element in elements:
             host = _category(element, hosts)
             if host is None:
@@ -301,6 +364,7 @@ class _View(object):
             box, height = box_of(element, self.frame, transform)
             if box is None:                 # a room that isn't placed, or something without a shape
                 continue
+            box, exact = _closer(element, box, self.frame, transform) if placement.is_turned(right) else (box, True)
             counts = self.counts.setdefault(host, tally.new_counts())
             key = (HERE if link is None else eid_int(link.Id), eid_int(element.Id))
             if link is not None:
@@ -313,8 +377,7 @@ class _View(object):
                 counts["hidden"] += 1
             else:
                 inside = _point_inside(row, element, box, height, self.frame, link) if categories.is_spatial(row) else None
-                self.items.append({"host": host, "element": key, "box": box, "inside": inside})
-        return len(self.items) - before
+                self.items.append({"host": host, "element": key, "box": box, "exact": exact, "inside": inside})
 
     def take_link(self, link):
         model = link.GetLinkDocument()
@@ -322,8 +385,7 @@ class _View(object):
             return
         kind = self.doc.GetElement(link.GetTypeId())
         way, own = _way_of(self.view, link)
-        row = {"name": name_of(kind) if kind is not None else model.Title, "way": way, "to_tag": 0}
-        self.links.append(row)
+        self.links.append({"id": eid_int(link.Id), "name": name_of(kind) if kind is not None else model.Title, "way": way})
         if way == "by view":            # it brings the tags of that view along
             return
         its_tags = ()
@@ -331,21 +393,23 @@ class _View(object):
             key = (eid_int(link.GetTypeId()), eid_int(own))
             if key not in self.links_read:
                 self.links_read[key] = _tags_of_link(model, own)
-            its_tags = self.links_read[key]
+            its_tags, unread = self.links_read[key]
+            self.tags.more_unread(self.key, unread)
         which = [each for each in self.rows if each["creator"] in ("element", "room")]      # Revit can't tag a linked space or area
         if which:
-            elements = _of(DB.FilteredElementCollector(self.doc, self.view.Id, link.Id), [each["host"] for each in which])
-            row["to_tag"] = self.take(elements, which, link, its_tags)
+            self.take(_of(DB.FilteredElementCollector(self.doc, self.view.Id, link.Id), [each["host"] for each in which]), which, link, its_tags)
 
 
 def read_view(doc, view, tags, with_links=False, links_read=None):
-    """A record of a view, as tally.py has it. ``links_read`` keeps the tags of linked models from one view to the next."""
+    """A record of a view, as tally.py has it, and ``tags`` gets to know what has a tag in it now. ``links_read`` keeps the tags of linked models
+    from one view to the next."""
     made = _View(doc, view, tags, {} if links_read is None else links_read)
     made.take(_of(DB.FilteredElementCollector(doc, view.Id), [row["host"] for row in made.rows]), made.rows)
     if with_links:
         for link in list(DB.FilteredElementCollector(doc, view.Id).OfClass(DB.RevitLinkInstance)):
             made.take_link(link)
-    return {"view": made.key, "name": view.Name, "kind": made.kind, "scale": view.Scale, "items": made.items, "counts": made.counts, "links": made.links}
+    return {"view": made.key, "name": view.Name, "kind": made.kind, "scale": view.Scale, "turned": placement.is_turned(made.frame[1]),
+            "items": made.items, "counts": made.counts, "links": made.links}
 
 
 # -- other people ------------------------------------------------------------------------------

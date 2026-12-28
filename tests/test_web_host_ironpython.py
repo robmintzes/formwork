@@ -460,18 +460,21 @@ os.environ["LOCALAPPDATA"] = case["folder"]
 import revit_tags as rt
 doc = rt.Document(u"M\u00f6bel")
 def draw(copy):
-    rt.lines(copy, [(-0.3, -0.1), (0.3, -0.1), (0.3, 0.1)])
+    rt.lines(copy, [(-0.3, -0.125), (0.3, -0.125), (0.3, 0.125), (-0.3, 0.125), (-0.3, -0.125)])
     rt.CurveElement(copy, rt.Arc(rt.XYZ(), 0.01, 0, 3, rt.XYZ(1), rt.XYZ(0, 1)))
-    rt.TextElement(copy, u"T\u00fcr", (0, 0))
+    rt.TextElement(copy, u"T\u00fcr", (0, 0), width=0.4)
 furniture = rt.TagType(doc, "OST_FurnitureTags", rt.TagFamily(doc, u"M\u00f6belschild", draw), u"Gro\u00df", usual=True)
 room = rt.TagType(doc, "OST_RoomTags", rt.TagFamily(doc, "Room Tag", draw), "Name", usual=True)
 desk = rt.Thing(doc, "OST_Furniture", u"Schreibtisch \u00c4", (10, 10, 15, 12))
+bar = rt.Thing(doc, "OST_Walls", "Wall", (-10, -0.25, 10, 0.25), way=rt.turn(30, 30, 30))
+number = rt.TagType(doc, "OST_WallTags", rt.TagFamily(doc, "Wall Tag", draw), "Name", usual=True)
 chair = rt.Thing(doc, "OST_Furniture", "Chair", (20, 10, 22, 12))
 corner = rt.Room(doc, u"K\u00fcche", [(0, 0), (20, 0), (20, 4), (4, 4), (4, 20), (0, 20)], (2, 3))
 steel = rt.Document("Structure")
 linked = rt.Thing(steel, "OST_Furniture", "Bench", (0, 0, 6, 2))
 link = rt.RevitLinkInstance(doc, steel, rt.Transform(rt.XYZ(50, 50), rt.XYZ(0, 1), rt.XYZ(-1, 0)))
-plan = rt.ViewPlan(doc, u"Erdgescho\u00df", shows=[desk, chair, corner, link], turned=30, crop=[[(-5, -5), (60, -5), (60, 60), (-5, 60)]])
+plan = rt.ViewPlan(doc, u"Erdgescho\u00df", shows=[desk, chair, corner, bar, link], turned=30, crop=[[(-5, -5), (60, -5), (60, 60), (-5, 60)]])
+plan.annotation = [(-15, -15), (75, -15), (75, 75), (-15, 75)]
 upper = rt.ViewPlan(doc, "Upper", shows=[desk], scale=100)
 sheet = rt.ViewSheet(doc, "A-101", u"Pl\u00e4ne", [plan, upper])
 doc.ActiveView = plan
@@ -489,18 +492,18 @@ from bimxbert_web.bridge import dumps
 from bimxbert_web.compat import eid, eid_int
 
 class Outside(object):
-    room = 5000
     def project(self):
         view = doc.ActiveView
         return {"title": doc.Title, "metric": reader.is_metric(doc), "links": reader.can_read_links(), "active": {"id": eid_int(view.Id), "name": view.Name, "why": ""}, "sheet": None}
     def views(self, scope): return [(eid_int(view.Id), view.Name) for view in reader.views_on(doc, reader.all_sheets(doc))], 0
     def types(self): return reader.tag_types(doc)
-    def tagged(self): return reader.tagged(doc)
+    def renew(self, tags, views): [reader.renew(doc, doc.GetElement(eid(key)), tags) for key in views]
     def read(self, key, tags, with_links, links_read): return reader.read_view(doc, doc.GetElement(eid(key)), tags, with_links, links_read)
-    def tag(self, record, chosen, types, tags): return writer.tag_view(doc, doc.GetElement(eid(record["view"])), record, chosen, types, tags)
+    def tag(self, record, chosen, types, tags, shapes): return writer.tag_view(doc, doc.GetElement(eid(record["view"])), record, chosen, types, tags, shapes)
     def take_back(self, made): return writer.take_back(doc, made)[0]
     def family(self, kind): return family.read(doc, doc.GetElement(eid(kind)).Family)
     def remembered(self): return remembered.read("auto-tag")
+    def fits(self, values): return remembered.fits(values)
     def remember(self, values): remembered.write("auto-tag", values)
 
 result, said = {}, {}
@@ -508,7 +511,7 @@ try:
     window = control.Control(Outside())
     window.set_scope("on_sheets", linked=True)
     said["steps"] = [each["name"] for each in window.start("find")]
-    state = window.choose(["OST_Furniture", "OST_Rooms"], True)
+    state = window.choose(["OST_Furniture", "OST_Rooms", "OST_Walls"], True)
     said["found"] = [[each["host"], each["to_tag"], each["linked"], each["on"]] for each in state["categories"]]
     window.set_rule("OST_Furniture", {"position": "NE", "offset": "3/16", "leader": True})
     window.set_rule("OST_Rooms", {"position": "W", "offset": "0"})
@@ -524,6 +527,9 @@ try:
     left, bottom, right, top = bench.ink()
     corners = [link.place.OfPoint(rt.XYZ(x, y)) - plan.Origin for x in (0, 6) for y in (0, 2)]
     said["gap"] = [round((left - max([each.DotProduct(plan.RightDirection) for each in corners])) / 48 * 12, 6), round((bottom - max([each.DotProduct(plan.UpDirection) for each in corners])) / 48 * 12, 6), bench.leader]
+    [beside] = [each for each in tags if each.element is bar]
+    said["gap"].append(round((beside.ink()[0] - max([(each - plan.Origin).DotProduct(plan.RightDirection) for each in bar.corners()])) / 48 * 12, 6))
+    said["notes"] = [each["notes"] for each in state["result"]["views"]]
     said["left"] = [each["to_tag"] for each in state["categories"]]
     said["took"] = [window.take_back()["notices"], len([each for each in doc.all() if isinstance(each, rt.Tag)])]
     said["pick"] = reader.views_to_pick(doc)
@@ -1702,11 +1708,11 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertNotIn("error", result, details)
         found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
         self.assertEqual(found["steps"], ["", "Upper", "", "Upper"], details)
-        self.assertEqual((found["found"], found["button"]), ([["OST_Rooms", 1, 0, True], ["OST_Furniture", 4, 1, True]], "Tag 5 elements in 2 views"), details)
-        self.assertEqual(found["preview"], ["ready", "Tür", 3, [-0.3, -0.1, 0.3, 0.12], "1/4\" = 1'-0\"", True], details)
-        self.assertEqual((found["result"], found["left"]), (["success", "5 tags in 2 views.", ""], [0, 0]), details)
-        self.assertEqual(found["gap"], [0.1875, 0.1875, True], details)
-        self.assertEqual(found["took"], [["5 tags are taken back."], 0], details)
+        self.assertEqual((found["found"], found["button"]), ([["OST_Rooms", 1, 0, True], ["OST_Furniture", 4, 1, True], ["OST_Walls", 1, 0, True]], "Tag 6 elements in 2 views"), details)
+        self.assertEqual(found["preview"], ["ready", "Tür", 5, [-0.3, -0.125, 0.3, 0.125], "1/4\" = 1'-0\"", True], details)
+        self.assertEqual((found["result"], found["left"]), (["success", "6 tags in 2 views.", ""], [0, 0, 0]), details)
+        self.assertEqual((found["gap"], found["notes"]), ([0.1875, 0.1875, True, 0.125], [[], []]), details)
+        self.assertEqual(found["took"], [["6 tags are taken back."], 0], details)
         self.assertEqual((found["pick"]["by"], found["pick"]["views"][0]["by"]["Plangröße"]), (["View type", "Plangröße"], "groß"), details)
         self.assertEqual((found["again"][0], dict(found["again"][1])["type"], dict(found["again"][1])["position"]), (["Möbel groß"], ["Möbelschild", "Groß"], "NE"), details)
 

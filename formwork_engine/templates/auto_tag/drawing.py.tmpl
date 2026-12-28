@@ -14,6 +14,7 @@ import {{ ns }}_tags_placement as placement
 __author__ = {{ author_literal }}
 
 LETTER = 0.6                # how wide a letter is, for its size. A family doesn't say how wide its text is.
+UNLIKE = 0.05               # how much of a tag, in inches on paper, may be missing in the drawing of its family
 H = {"Left": (0.0, 1.0), "Center": (-0.5, 0.5), "Right": (-1.0, 0.0)}
 V = {"Top": (-1.0, 0.0), "Middle": (-0.5, 0.5), "Bottom": (0.0, 1.0)}
 
@@ -32,12 +33,20 @@ def text_box(text):
     return _frame_box(text, min(text["width"], longest * text["size"] * text["narrow"] * LETTER) if longest and text["size"] else text["width"])
 
 
+def _points(found):
+    """Points around all that is drawn but for the text."""
+    return [point for line in found["lines"] for point in line] + [point for fill in found["fills"] for loop in fill["loops"] for point in loop]
+
+
+def _corners(box):
+    left, bottom, right, top = box
+    return [(left, bottom), (right, bottom), (right, top), (left, top)]
+
+
 def drawing(lines=(), fills=(), texts=()):
-    points = [point for line in lines for point in line] + [point for fill in fills for loop in fill["loops"] for point in loop]
-    for text in texts:
-        left, bottom, right, top = text_box(text)
-        points += [(left, bottom), (right, top)]
-    return {"lines": list(lines), "fills": list(fills), "texts": list(texts), "box": list(placement.extents(points)) if points else None}
+    found = {"lines": list(lines), "fills": list(fills), "texts": list(texts)}
+    points = _points(found) + [corner for text in texts for corner in _corners(text_box(text))]
+    return dict(found, box=list(placement.extents(points)) if points else None)
 
 
 def joined(drawings):
@@ -59,6 +68,39 @@ def placed(found, at, along, up):
 def turned(found):
     """A tag that reads from the bottom up."""
     return placed(found, (0, 0), (0, 1), (-1, 0))
+
+
+class Turned(object):
+    """What a tag covers in a view that is turned.
+
+    Revit gives a box along the axes of the model, and around something that is turned that is too large. The family's drawing has the right shape,
+    but only a sample of each text. So each text is taken to be as long as it can be in that box: never too short, and hardly ever too long."""
+
+    def __init__(self, found, frame):
+        self.texts, self.way, points = found["texts"], [side[:2] for side in frame[1:]], _points(found)
+        # What doesn't change, in the plane of the view and along the axes of the model.
+        self.fixed = [_corners(placement.extents(each)) if each else [] for each in (points, self._in_model(points))]
+
+    def _in_model(self, points):
+        return [[point[0] * self.way[0][axis] + point[1] * self.way[1][axis] for axis in (0, 1)] for point in points]
+
+    def _longest(self, text, measured):
+        at, along, up = self._in_model([text["at"], text["along"], text["up"]])
+        found = [text["width"]]
+        for across in H[text["h"]]:
+            for high in V[text["v"]]:
+                for axis in (0, 1):
+                    way = across * along[axis]
+                    if abs(way) > 1e-9:
+                        found.append((measured[axis + 2 if way > 0 else axis] - at[axis] - high * text["height"] * up[axis]) / way)
+        return max(0.0, min(found))
+
+    def box(self, measured):
+        """What it covers when Revit gives it this box, both around its head and in inches on paper. None when they don't go together."""
+        corners = [corner for text in self.texts for corner in _corners(_frame_box(text, self._longest(text, measured)))]
+        found, there = placement.extents(self.fixed[0] + corners), placement.extents(self.fixed[1] + self._in_model(corners))
+        missing = max(0.0, there[0] - measured[0], there[1] - measured[1], measured[2] - there[2], measured[3] - there[3])
+        return (found[0] - missing, found[1] - missing, found[2] + missing, found[3] + missing) if missing < UNLIKE else None
 
 
 def stand_in(words):
