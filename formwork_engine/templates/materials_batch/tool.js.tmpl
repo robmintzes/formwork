@@ -776,6 +776,7 @@
   function checked() {
     S.picker = null;
     S.lookProblem = null;
+    S.failure = "";
     S.typed = {};
     paint();
     var number = checkedRows().length;
@@ -1167,14 +1168,14 @@
     if (edited.length) {
       var back = button("mb-link", "Take back what I changed", links);
       back.setAttribute("data-at", "takeback");
-      back.addEventListener("click", function () { takeBackLook(edited); });
+      back.addEventListener("click", function () { takeBackLook(edited, true); });
     }
     if (!s.standards.there) make("p", "mb-text mb-muted", s.standards.why, box);
   }
   function toStandard(chosen, confirmed) {
     S.picker = null;
     call("to_standard", { keys: keysOf(chosen), confirmed: !!confirmed }, { then: function (result) {
-      if (result && result.confirm) askReplace(result.confirm, "Until then, Take back brings back what the library has.", function () { toStandard(chosen, true); });
+      if (result && result.confirm) askReplace(result.confirm, "Until then, Take back brings back what the library has. What you changed here is not kept.", function () { toStandard(chosen, true); });
       else ui.announce("Graphics updated.");
     } });
   }
@@ -1191,13 +1192,15 @@
       else if (no) no();
     }).catch(breakDown);
   }
-  function takeBackLook(list) {
+  function takeBackLook(list, inPanel) {
     S.picker = S.lookProblem = null;
     S.typed = {};
     call("take_back_look", { keys: keysOf(list) }, { then: function () {
       ui.announce("Graphics taken back on " + count(list.length, "material") + ".");
       var active = document.activeElement;
-      if (!active || active === document.body || !active.getClientRects().length) focusOn(S.current !== null && rows[S.current] ? rows[S.current].open : $("search"));
+      if (active && active !== document.body && active.isConnected && active.getClientRects().length) return;
+      if (inPanel && $("panel").querySelector("[data-at=standard]")) focusOn($("panel").querySelector("[data-at=standard]"));
+      else focusOn(S.current !== null && rows[S.current] ? rows[S.current].open : $("search"));
     } });
   }
   function keysOf(list) { return list.map(function (row) { return row.key; }); }
@@ -1298,10 +1301,13 @@
         // It is said at the field, as long as there is one.
         var picked = !!S.picker && S.picker.layer === place, field = has(changes, "transparency") || has(changes, "render");
         if ((picked || field) && keysOf(checkedRows()).join("\n") === before) S.lookProblem = { place: place, reason: sentence(reason), picker: field ? "" : S.picker.kind };
-        else S.failure = sentence(reason);
+        else {
+          S.failure = "The " + (has(changes, "color") ? "color" : has(changes, "pattern") ? "pattern" : has(changes, "transparency") ? "transparency" : "shading") +
+            " wasn't changed. " + sentence(reason);
+        }
         paint();
         if ($("look-problem")) $("look-problem").scrollIntoView({ block: "nearest" });
-        ui.announce(sentence(reason));
+        ui.announce(S.failure || sentence(reason));
       }
     });
   }
@@ -1309,6 +1315,7 @@
     var same = S.picker && S.picker.kind === kind && S.picker.layer === layer;
     S.picker = same ? null : { kind: kind, layer: layer, query: "", active: 0 };
     if (S.lookProblem && S.lookProblem.picker) S.lookProblem = null;
+    S.failure = "";
     delete S.typed.color;
     paint();
     if (!same) {
@@ -1712,7 +1719,7 @@
     call("look_again", { thorough: thorough }, thorough ? { busy: ["look", "Looking again…"], then: function () {
       ui.announce(S.state.blocked || "The library can be written now.");
       var active = document.activeElement;
-      if (!active || active === document.body || active === $("btn-again") && active.hidden) focusOn($("btn-apply"));
+      if (!active || active === document.body || active === $("btn-again")) focusOn($($("btn-again").hidden ? "btn-apply" : "btn-again"));
     } } : { quiet: true });
   }
 
