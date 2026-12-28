@@ -736,7 +736,7 @@ assert.equal(owner("CPT-03 Carpet tile"), "ana.reyes is editing this type.", "be
 assert.equal(owner("WD-05 Walnut"), ""); assert.ok(!mark("CPT-03 Carpet tile").getAttribute("aria-invalid"), "nothing is wrong with the mark");
 assert.match(nameButton("CPT-03 Carpet tile").getAttribute("aria-label"), /ana\.reyes is editing it\./);
 await act(box("CPT-03 Carpet tile"));
-assert.equal(note(), "ana.reyes is editing the only type that is checked. Reload the latest in Revit once it is free.");
+assert.equal(note(), "ana.reyes is editing the only checked type in the list. Once it is free, reload the latest in Revit, then press Read again.");
 assert.ok(locked(run())); assert.equal(why("CPT-03 Carpet tile"), "", "it is said once"); assert.equal(owner("CPT-03 Carpet tile"), "ana.reyes is editing this type.");
 await act(box("WD-05 Walnut"));
 assert.equal(note(), "1 Type Mark changes in 1 type; it replaces another mark. In this workshared project, Revit may not be able to undo it. " +
@@ -790,13 +790,31 @@ await act(radios("Zinc over oak soffit")[0]);
 assert.equal(mark("Zinc over oak soffit").value, "MT-01"); assert.equal(why("Zinc over oak soffit"), ""); assert.ok(!locked(run()));
 ''')
 
+    def test_the_report_has_the_type_that_was_left(self):
+        self.run_page(r'''
+await open();
+await act(box("CPT-03 Carpet tile")); await act(box("WD-01 Oak on sleepers"));
+tap(run()); await serve("apply"); await settle();
+assert.equal($("result-title").textContent, "Done, but not all of it");
+assert.match($("result-lists").textContent, /CPT-03 Carpet tileLeft as it is, because ana\.reyes is editing it\./);
+assert.equal($("result-next").textContent, "Check more types to write them.");
+''', "shared")
+
+    def test_a_mark_that_changes_in_revit_is_said(self):
+        self.run_page(r'''
+await open();
+await act(box("WD-01 Oak on sleepers")); await act(box("Skylight")); await wait(900);
+await control("set_mark", "Oak, white", "WD-77"); tap($("btn-read")); await serve("init_data"); await settle(); await wait(900);
+assert.match(spoken.join(" "), /WD-01 Oak on sleepers: new Type Mark WD-77\./); assert.doesNotMatch(spoken.join(" "), /Skylight: new/);
+''')
+
     def test_several_types_that_others_have(self):
         self.run_page(r'''
 await open();
 const again = async () => { tap($("btn-read")); await serve("init_data"); await settle(); };
 await control("take", "WD-05 Walnut", "ana.reyes"); await again();
 await act(box("CPT-03 Carpet tile")); await act(box("WD-05 Walnut"));
-assert.equal(note(), "ana.reyes is editing both types that are checked. Reload the latest in Revit once they are free.");
+assert.equal(note(), "ana.reyes is editing both checked types in the list. Once they are free, reload the latest in Revit, then press Read again.");
 await act(box("Skylight"));
 assert.match(note(), / ana\.reyes is editing CPT-03 Carpet tile and WD-05 Walnut, so they will be left as they are\.$/);
 await control("take", "WD-05 Walnut", "ben.k"); await again();
@@ -1233,7 +1251,7 @@ const written = $("result-written-list").textContent;
 assert.match(written, /CPT-03 Carpet tile: CPT-03 to CPT-01, now called CPT-01 Carpet tile/);
 assert.match(written, /WD-05 Walnut: WD-05 to WD-02, now called WD-02 Walnut \(2\)|WD-05 Walnut: WD-05 to WD-02/);
 assert.match(written, /WD-01 Oak on sleepers: empty to OAK-1/);
-assert.equal($("result-next").textContent, "A name that was not taken can be typed again.");
+assert.equal($("result-next").textContent, "Open a type to give it another name.");
 await settle();
 assert.ok(!names().includes("CPT-03 Carpet tile"), "done with");
 assert.equal(state(), "Partly written"); assert.ok(locked(run()));
@@ -1269,7 +1287,7 @@ tap(run()); await serve("apply");
 assert.equal($("result-title").textContent, "Nothing was changed");
 assert.equal($("result-summary").textContent, "Nothing was changed."); assert.ok(!shown("result-summary"), "the title has said it");
 assert.equal(spoken[spoken.length - 1], "Nothing was changed. 2 types were not changed. They are still checked.");
-assert.match($("result-lists").textContent, /Problems.*CPT-03 Carpet tile.*Type Mark: Revit would not take the Type Mark CPT-01 \(The parameter is locked by another add-in\)\./);
+assert.match($("result-lists").textContent, /Problems.*Revit would not take the new Type Mark \(The parameter is locked by another add-in\)\.CPT-03 Carpet tileWD-01 Oak on sleepers/);
 assert.equal($("result-next").textContent, "2 types were not changed. They are still checked.");
 assert.equal(document.activeElement, $("result")); assert.equal(document.body.getAttribute("data-state"), "failure");
 await settle();
@@ -1314,7 +1332,7 @@ assert.equal($("result-title").textContent, "Done, but not all of it");
 assert.equal($("result-summary").textContent, "1 Type Mark written.");
 assert.match($("result-lists").textContent, /Name: Revit made it CPT-01 Carpet tile \(by an add-in\)\./);
 assert.equal($("result-written-list").textContent, "CPT-03 Carpet tile: CPT-03 to CPT-01");
-assert.equal($("result-next").textContent, "A name that was not taken can be typed again.");
+assert.equal($("result-next").textContent, "Open a type to give it another name.");
 assert.equal(document.body.getAttribute("data-state"), "partial");
 await settle();
 assert.equal(state(), "Partly written");

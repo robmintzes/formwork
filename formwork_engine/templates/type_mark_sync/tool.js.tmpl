@@ -22,7 +22,7 @@
 
   var S = {
     data: null, types: [], byKey: {}, read: 0, genericRead: false, scope: "whole", cats: {}, placedOnly: true, show: "todo", query: "",
-    sort: null, only: null, aside: "", rename: false, checked: {}, picks: {}, marks: {}, names: {}, byEdit: {},
+    sort: null, only: null, aside: "", rename: false, checked: {}, picks: {}, marks: {}, names: {}, byEdit: {}, saidMarks: {},
     listed: [], relist: true, open: null, current: null,
     model: null, seq: 0, sent: -1, sentChecked: [], answered: -1, slow: false, slowTimer: null, laterTimer: null,
     sayTimer: null, foundTimer: null, saidWords: "", saidProblems: {}, lead: "", quiet: false, first: true,
@@ -548,6 +548,18 @@
     return news;
   }
   function sayNote() { ui.announce($("action-note").textContent); }
+  // Checked types that would get another mark than the last time, without the user having done anything about it.
+  function newMarks(lead) {
+    var now = {}, news = [];
+    checkedOnScreen().forEach(function (key) {
+      now[key] = newMark(key);
+      if (key !== lead && has(S.saidMarks, key) && S.saidMarks[key] !== now[key] && now[key]) {
+        news.push(S.byKey[key].name + ": new Type Mark " + now[key] + ".");
+      }
+    });
+    S.saidMarks = now;
+    return news.length > 3 ? [news.length + " checked types have another new Type Mark now."] : news;
+  }
   function say() {
     clearTimeout(S.sayTimer);
     if (S.first) {
@@ -559,7 +571,7 @@
       ui.announce("Ready. " + count(S.listed.length, "type") + " shown. " + $("action-note").textContent);
       return;
     }
-    var news = newProblems(), now = changeWords(), lead = S.lead, quiet = S.quiet, parts = news;
+    var lead = S.lead, quiet = S.quiet, now = changeWords(), parts = newProblems().concat(newMarks(lead));
     S.lead = "";
     S.quiet = false;
     if (quiet) {
@@ -1254,8 +1266,8 @@
   function allTakenWords(keys) {
     var one = ownerOf(keys), number = keys.length;
     return (one ? one + " is" : "Other people are") + " editing " +
-      (number === 1 ? "the only type that is checked" : number === 2 ? "both types that are checked" : "all " + number + " types that are checked") +
-      ". Reload the latest in Revit once " + (number === 1 ? "it is" : "they are") + " free.";
+      (number === 1 ? "the only checked type" : number === 2 ? "both checked types" : "all " + number + " checked types") + " in the list" +
+      ". Once " + (number === 1 ? "it is" : "they are") + " free, reload the latest in Revit, then press Read again.";
   }
   function runWords() {
     var words = changeWords() + (S.model.undo ? " One Undo takes it all back." : " " + NO_UNDO);
@@ -1294,7 +1306,8 @@
       else found = { words: bad.length ? takenWords(taken) : allTakenWords(taken), problem: true, goto: taken[0] };
     }
     if (bad.length) {
-      var named = bad.filter(nameLeft).length, rest = bad.length - named, parts = [];
+      var named = bad.filter(nameLeft).length, lost = bad.filter(pickLost).length, rest = bad.length - named - lost, parts = [];
+      if (lost) parts.push(count(lost, "checked type needs", "checked types need") + " a new pick.");
       if (named) {
         parts.push(named === 1 ? "1 checked type gets its Type Mark but not its new name, because the name can't be used." :
           named + " checked types get their Type Marks but not their new names, because the names can't be used.");
@@ -1303,6 +1316,7 @@
       var words = parts.join(" ");
       if (!model.primary.enabled) found = { words: words + (taken.length ? " " + takenWords(taken) : ""), problem: true, goto: bad[0] };
       else found = { words: found.words + " " + words, goto: bad[0] };
+      found.many = bad.length > 1;
     }
     if (S.early && model.primary.enabled) found.words = "Check the preview, then press again. " + found.words;
     found.hidden = offScreen().length;
@@ -1332,6 +1346,7 @@
         (hidden === 1 ? "stays as it is." : "stay as they are.") : "");
       text($("btn-hidden"), hidden === 1 ? "Show it" : "Show them");
       show($("btn-goto"), note.goto !== undefined);
+      text($("btn-goto"), note.many ? "Show the first" : "Show it");
       if (note.goto !== undefined) $("btn-goto").setAttribute("data-key", note.goto);
     }
     var model = S.model && S.answered === S.seq ? S.model : null;
@@ -1433,10 +1448,13 @@
   }
   function apply() {
     var meant = S.model.will_change.slice();
-    // Python doesn't try a name that can't be used, so only the model that runs knows of it.
+    // Python doesn't try a name that can't be used, or a type that somebody else has, so only the model that runs knows of them.
     var unnamed = meant.filter(nameLeft).map(function (key) {
       return { key: key, name: S.byKey[key].name, what: "name", reason: "not changed. " + modelRow(key).name_problem };
     });
+    unnamed = unnamed.concat(checkedOnScreen().filter(function (key) { return S.byKey[key].owner; }).map(function (key) {
+      return { key: null, name: S.byKey[key].name, what: "type", reason: "Left as it is, because " + S.byKey[key].owner + " is editing it" };
+    }));
     S.applying = true;
     S.early = false;
     S.after = S.gone = S.report = S.note = S.exportFailure = "";
@@ -1572,7 +1590,7 @@
     // When Revit doesn't say whether everything is as it was, nobody may read that it is.
     var unsure = done.status === "unsure";
     var refused = unsure ? 0 : meant.filter(function (key) { return !wrote[key]; }).length;
-    var left = unnamed.filter(function (each) { return wrote[each.key]; });
+    var left = unnamed.filter(function (each) { return each.key === null || wrote[each.key]; });
     var status = done.status === "success" && left.length ? "partial" : done.status;
     var title = status === "success" ? "Done" : status === "partial" ? "Done, but not all of it" : done.summary;
     var summary = sentence(done.summary);
@@ -1586,8 +1604,8 @@
     var next = "";
     if (unsure) next = "Look at the checked types in Revit before you press the button again.";
     else if (refused) next = count(refused, "type was", "types were") + " not changed. " + (refused === 1 ? "It is" : "They are") + " still checked.";
-    else if (status === "partial") next = "A name that was not taken can be typed again.";
-    else if (status === "success") next = "Check more types to write them.";
+    else if ((done.problems || []).concat(left).some(function (each) { return each.what === "name"; })) next = "Open a type to give it another name.";
+    else if (written.length) next = "Check more types to write them.";
     showResult(title, summary, {
       undo: undo,
       problems: problemList((done.problems || []).concat(left)), shared: shared, warnings: done.warnings || [],

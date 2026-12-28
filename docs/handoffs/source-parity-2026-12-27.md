@@ -108,4 +108,6 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
   cases for each function, and the page by a second Sonnet; the Revit side, the stand-in Revit and the fixes by Opus. Code reviewed by
   Gemini 4 Neon (both rounds) and Claude Fable 5.2, in GPT-6.3 Astra's place (Codex limit); interface by Fable (both rounds).
 - 2026-12-28: Type Mark Sync. The rules and the Excel file ported by Claude Sonnet 5.6, side by side with the source on 60,000
-  records, and the page by a second Sonnet; the plan, the Revit side, the stand-in Revit and the fixes by Opus.
+  records, and the page by a second Sonnet; the plan, the Revit side, the stand-in Revit and the fixes by Opus. Code reviewed by
+  Gemini 4 Neon and GPT-6.3 Astra (both rounds, the second one with "no" to a live project before its findings were fixed);
+  interface by Claude Fable 5.2 (both rounds).

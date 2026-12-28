@@ -243,6 +243,8 @@ class ReadingTests(ToolCase):
         self.doc.elements.pop(named(self.doc, "Oak, white").Id.Value)
         init = self.window.init_data()
         self.assertEqual((self.type(OAK, init)["parts"][0]["material"], self.type(OAK, init)["auto"]), ("a material that is gone", None))
+        self.kind(COUNTER).Parameters, self.doc.first[-1].shape = [], [types.SimpleNamespace(Id=revit.NONE)]
+        self.assertEqual(self.type(COUNTER, self.window.init_data(True))["parts"], [], "no material at all is none that is gone")
 
     def test_a_view_that_has_no_elements(self):
         self.doc.ActiveView = self.doc.sheet
@@ -486,6 +488,10 @@ class RunTests(ToolCase):
         self.changed()
         done = self.done(CARPET, rename=True)
         self.assertEqual((done["status"], [each["what"] for each in done["problems"]]), ("partial", ["name"]), "also when only the name was to change")
+        carpet._name, carpet.values = CARPET, {"ALL_MODEL_TYPE_MARK": "CPT-03"}
+        self.changed()
+        done = self.done(CARPET, rename=True, names={CARPET: "Blue carpet"})
+        self.assertEqual([each["what"] for each in done["problems"]], ["mark"], "this name doesn't say one")
         carpet._name, self.doc.at_commit = CARPET, None
         self.changed()
         self.assertEqual(self.done(CARPET, rename=True, names={CARPET: "Blue carpet"})["status"], "success", "a name of one's own says nothing")

@@ -847,6 +847,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   been run in Revit 2024, 2026 and 2027, but not in a workshared project. **The port has not been run in Revit.**
 - **Code review:** round one by Gemini 4 Neon (16 findings) and GPT-6.3 Astra (15), one after the other, all accepted, some in part.
   Round two by Astra (11 findings, all accepted). The fixes from the second round have tests but no third review.
+- **Interface review:** both rounds by Claude Fable 5.2 (14 findings, then eight, all accepted). The same goes for the fixes from its
+  second round.
 
 ## Not imported (remaining material)
 

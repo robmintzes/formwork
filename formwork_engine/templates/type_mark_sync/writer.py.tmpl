@@ -110,7 +110,8 @@ class TypeRun(object):
         parameter = self._type(change).get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_MARK)
         done, reason = refused(lambda: parameter.Set(change["new"]))
         if not done:
-            raise Refused(u"Revit would not take the Type Mark {}{}.".format(change["new"], u" ({})".format(reason.rstrip(".")) if reason else ""))
+            # Without the mark, so that the report can say one reason of many types once.
+            raise Refused(u"Revit would not take the new Type Mark{}.".format(u" ({})".format(reason.rstrip(".")) if reason else ""))
         self._check("mark", change)
 
     def _name(self, change):
@@ -120,7 +121,7 @@ class TypeRun(object):
             element.Name = change["new_name"]
         _, reason = refused(write)
         if reason is not None:
-            raise Refused(u"Revit would not take the name {} ({}).".format(change["new_name"], reason.rstrip(".")))
+            raise Refused(u"Revit would not take the new name ({}).".format(reason.rstrip(".")))
         self._check("name", change)
 
     def _type(self, change):
