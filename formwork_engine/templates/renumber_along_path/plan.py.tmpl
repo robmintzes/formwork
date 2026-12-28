@@ -278,7 +278,7 @@ class Review(object):
             values = [new_values.get(record["id"], "") for record in records]       # "" stays as it is
             settings["parameter_name"] = shared
             model["format_options"] = categories.format_options(numbering["start"], numbering["prefix"])
-            model["notice"] = self._notice(records, skipped)
+            model["notice"] = self._notice([record for record in records if record["id"] not in came_along], skipped)
         except ValueError as error:
             model["numbering_error"] = u"{}".format(error)
             values = []
