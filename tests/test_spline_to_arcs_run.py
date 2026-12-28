@@ -17,10 +17,10 @@ PROFILE = profile("bimxbert")
 
 
 class Bumped(NurbSpline):
-    """Straight, but for a bump between two of the 17 places where a piece as long as all of it is measured."""
+    """Straight, but for a bump between two of the 17 places where a piece is measured."""
 
     def Evaluate(self, raw, normalized):
-        return NurbSpline.Evaluate(self, raw, normalized) + XYZ(0, 2 * max(0.0, 1 - abs(raw / 3.0 - 1 / 32) / 0.02))
+        return NurbSpline.Evaluate(self, raw, normalized) + XYZ(0, 2 * max(0.0, 1 - abs(raw / 3.0 - 3 / 128) / 0.02))
 
 
 def refuse(*args):
@@ -122,7 +122,7 @@ class FitTests(ToolCase):
         self.assertTrue(all(segment["invalid"] or segment["deviation_in"] <= 0.5 for segment in model["segments"]))
         coarse = self.window.preview(fit={"enforce_tangency": False, "min_length_in": 120})
         worst = max(coarse["segments"], key=lambda segment: segment["deviation_in"])
-        self.assertAlmostEqual(worst["max_deviation_point"][0], 30 / 32, places=1)
+        self.assertAlmostEqual(worst["max_deviation_point"][0], 30 * 3 / 128)
         self.assertAlmostEqual(max(abs(place["deviation_in"]) for place in worst["profile"]), worst["deviation_in"], places=6)
 
     def test_no_piece_is_shorter_than_asked_where_the_spline_runs_unevenly(self):
@@ -202,6 +202,11 @@ class LineTests(ToolCase):
         result = self.run_it()
         self.assertEqual((result["status"], result["summary"]), ("partial", "The spline is now 8 arcs"))
         self.assertEqual(result["log"][0], "Revit deleted another element along with the spline that the window didn't name.")
+
+    def test_new_lines_that_go_with_the_spline_undo_everything(self):
+        draw = self.doc.Create.NewDetailCurve
+        self.doc.Create.NewDetailCurve = lambda view, curve: self.doc.goes_too.append(draw(view, curve)) or self.doc.goes_too[-1]
+        self.undone("would delete the new lines along with the spline")
 
     def test_which_splines_are_refused(self):
         problem, view = self.script.lines.problem_with, self.doc.ActiveView
