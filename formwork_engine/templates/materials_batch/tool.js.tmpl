@@ -30,13 +30,13 @@
   var SAVING = "Saving. Excel is starting, which can take ten seconds or more.";
 
   var S = {
-    state: null, latest: null, pending: 0, looking: 0, busy: "", busyWords: "", held: null, early: false, closeWanted: false,
+    state: null, latest: null, pending: 0, looking: 0, busy: "", busyWords: "", held: null, early: false, closeWanted: false, queued: null,
     patterns: null, shapes: {}, shapeNames: {}, drawn: 0, path: null, keys: "",
     sort: null, chip: "all", query: "", listed: [], relist: true, byKey: {}, checked: {}, anchor: null, shift: false,
-    open: null, current: null, decided: {}, cell: null, refusals: {}, sent: {}, sending: 0, picker: null, typed: {}, lookProblem: null,
+    open: null, current: null, decided: {}, cell: null, refusals: {}, sent: {}, picker: null, typed: {}, lookProblem: null,
     failure: "", retry: null, again: false, broken: "", away: false, asking: false, openingAsked: false, first: true,
     saidProblems: {}, saidDoes: "", sayTimer: null, foundTimer: null, namingTimer: null, notices: [], report: "",
-    reportShown: false, after: "", skippedAgain: false, lastImport: "", importBusy: false, naming: null, focusBack: null
+    reportShown: false, rebuilding: false, after: "", skippedAgain: false, lastImport: "", importBusy: false, naming: null, focusBack: null
   };
   var rows = {}, chips = {}, observer = null;
 
@@ -178,6 +178,11 @@
       S.failure = "";
       S.retry = null;
       S.notices = [];
+      // What was said about the last time it was applied is over once something else is asked for.
+      if (method !== "apply" && method !== "look_again" && method !== "open_in_excel") {
+        S.after = "";
+        S.again = S.early = false;
+      }
     }
     if (opt.busy) lockPage(opt.busy[0], opt.busy[1]);
     paint();
@@ -212,9 +217,15 @@
       settle();
     }).catch(breakDown);
   }
-  // What waited for the answers: a press, or a close.
+  // What waited for the answers: a button, a press, or a close.
   function settle() {
     if (S.pending || S.broken) return;
+    if (S.queued) {
+      var queued = S.queued;
+      S.queued = null;
+      queued();
+      return;
+    }
     if (S.closeWanted) {
       S.closeWanted = false;
       close();
@@ -373,7 +384,8 @@
     return words.every(function (word) { return all.indexOf(word) >= 0; });
   }
   function compareWords(a, b) { return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }); }
-  function sortValue(row, by) { return by === "mark" ? row.mark : by === "name" ? row.name : row.becomes; }
+  // What the cell shows is what is sorted.
+  function sortValue(row, by) { return by === "mark" ? row.mark : by === "name" ? row.name : revitWords(row).main; }
   // Blank Marks and names go last, whichever way the list is sorted. Rows that tie keep the library's order.
   function sorted(list) {
     var sort = S.sort;
@@ -610,7 +622,7 @@
   function firstProblem(row) {
     var list = row.problems.slice().sort(function (a, b) { return (b.blocking ? 1 : 0) - (a.blocking ? 1 : 0); });
     var words = list.map(function (problem) { return problem.text; });
-    if (row.skipped) words.unshift("Left out of the last run: " + sentence(row.skipped));
+    if (row.skipped) words.unshift("Left out when you applied: " + sentence(row.skipped));
     return words;
   }
   function rowSummary(row) {
@@ -647,7 +659,7 @@
     text(made.edited, marks.join(""));
     paintCell(made.mark, row, "mark");
     paintCell(made.name, row, "name");
-    var problems = firstProblem(row), more = problems.length > 1 ? " And " + (problems.length - 1) + " more. Open the row." : "";
+    var problems = firstProblem(row), more = problems.length > 1 ? " And " + (problems.length - 1) + " more. Press Enter to read all." : "";
     text(made.more, open || !problems.length ? "" : problems[0] + more);
     show(made.more, !open && problems.length > 0);
     toggleClass(made.more, "mb-bad", row.problems.some(function (problem) { return problem.blocking; }));
@@ -797,19 +809,14 @@
     var name = cellName(key, field);
     delete S.refusals[name];
     S.sent[name] = value;
-    S.sending += 1;
-    S.after = "";
-    S.skippedAgain = false;
     call(field === "mark" ? "edit_mark" : "edit_name", { key: key, text: value }, {
       then: function () {
-        S.sending -= 1;
         delete S.sent[name];
         paint();
         var row = S.byKey[key];
         if (row) ui.announce(rowName(row) + ": " + STATUS[row.status] + ".");
       },
       fail: function (reason) {
-        S.sending -= 1;
         delete S.sent[name];
         if (!has(S.byKey, key)) return;
         S.refusals[name] = { key: key, field: field, text: value, reason: sentence(reason) };
@@ -898,6 +905,7 @@
   var WORDS = { ok: ["✓", "Found"], note: ["–", "Note"], look: ["!", "Needs a look"], stop: ["✕", "Stops the import"] };
   function paintImport(importing) {
     text($("import-title"), importing.name);
+    [$("btn-save"), $("btn-target"), $("btn-cancel"), $("btn-goon")].forEach(function (node) { lock(node, !!S.busy); });
     var saved = importing.saved;
     show($("import-check"), !saved);
     show($("import-saved"), !!saved);
@@ -930,9 +938,6 @@
     show($("import-failure"), !!(importing.failure || S.failure));
     show($("import-saving"), S.busy === "import_save");
     show($("btn-save"), importing.can_save);
-    lock($("btn-save"), !!S.busy);
-    lock($("btn-target"), !!S.busy);
-    lock($("btn-cancel"), !!S.busy);
   }
   function chipCounts() {
     var result = {};
@@ -971,8 +976,14 @@
   function undecided() {
     return S.state.rows.filter(function (row) { return row.leftover && row.status === "keep" && !S.decided[row.key]; }).length;
   }
+  // A field that is being typed in isn't moved: a browser says it was left when it moves.
+  function typing() {
+    var active = document.activeElement;
+    return !!active && active.classList.contains("mb-input") && $("rows").contains(active);
+  }
   function paintLibrary() {
-    if (S.relist) relist();
+    if (S.relist && !typing()) relist();
+    else S.listed = S.listed.filter(function (key) { return has(S.byKey, key); });
     var counts = chipCounts(), troubled = S.state.rows.some(needsLook);
     CHIPS.forEach(function (each) {
       var made = chips[each[0]];
@@ -1043,7 +1054,10 @@
     var active = document.activeElement;
     var at = panel.contains(active) ? active.getAttribute("data-at") : null;
     panel.mbSign = sign;
+    // A browser can say that a field changed as it is taken away. Nothing was typed then.
+    S.rebuilding = true;
     clear(panel);
+    S.rebuilding = false;
     var mine = chosen.filter(function (row) { return !row.leftover; }), others = chosen.filter(function (row) { return row.leftover; });
     if (mine.length) graphicsPanel(panel, mine);
     if (others.length) leftoverPanel(panel, others);
@@ -1180,7 +1194,7 @@
     var last = percent === null ? "" : percent;
     function send() {
       var value = input.value.trim();
-      if (value === last || value === "") return;
+      if (S.rebuilding || value === last || value === "") return;
       last = value;
       editLook(chosen, "shading", { transparency: value }, "shading");
     }
@@ -1221,7 +1235,8 @@
   }
   function closePicker() {
     var picker = S.picker, panel = $("panel");
-    var had = panel.contains(document.activeElement) || document.activeElement === document.body;
+    var active = document.activeElement;
+    var had = !active || active === document.body || !active.isConnected || panel.contains(active);
     S.picker = null;
     paint();
     if (picker && had) focusOn($("panel").querySelector("[data-at=" + (picker.layer === "shading" ? "shading" : picker.layer) + "-" + picker.kind + "]"));
@@ -1230,6 +1245,7 @@
     var name = layer[0], box = make("div", "mb-picker", "", parent);
     var search = make("input", "mb-picker__search", "", box);
     search.type = "search";
+    search.setAttribute("data-at", "pattern-search");
     search.value = S.picker.query;
     search.setAttribute("placeholder", "Search patterns");
     search.setAttribute("role", "combobox");
@@ -1307,8 +1323,9 @@
     var colors = make("div", "mb-colors", "", box);
     colors.setAttribute("role", "group");
     colors.setAttribute("aria-label", "Colors in the library");
-    S.state.colors.forEach(function (color) {
+    S.state.colors.forEach(function (color, index) {
       var choose = button("mb-swatchbutton", "", colors);
+      choose.setAttribute("data-at", "swatch-" + index);
       makeChip(color, choose);
       make("span", "", colorName(color), choose);
       choose.addEventListener("click", function () { editLook(chosen, layer, { color: color }, layer); });
@@ -1323,6 +1340,7 @@
     input.setAttribute("data-at", "color-text");
     input.value = has(S.typed, "color") ? S.typed.color : "";
     var use = button("mb-link", "Use this color", box);
+    use.setAttribute("data-at", "color-use");
     function send() {
       var value = input.value.trim(), hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(value);
       if (!value) return;
@@ -1390,8 +1408,8 @@
     var words = does ? does.charAt(0).toUpperCase() + does.slice(1) + ". The library is saved along with it. " + (s.undo ? UNDO : NO_UNDO)
       : "The project needs no change. This saves your edits in the library.";
     var skipped = s.rows.filter(function (row) { return !!row.skipped; }).length;
-    if (skipped) words = "Pressing again tries the " + (skipped === 1 ? "material that was" : skipped + " materials that were") + " left out. " + words;
-    else if (S.skippedAgain) words = "Pressing again tries the same change. " + words;
+    if (skipped) words = "Pressing again also tries the " + (skipped === 1 ? "material" : skipped + " materials") + " still left out. " + words;
+    else if (S.again) words = "Pressing again tries the same change. " + words;
     return words;
   }
   // What a press will do, or why there is nothing to press.
@@ -1409,18 +1427,23 @@
     if (S.busy) return { words: S.busyWords };
     if (!s) return S.failure ? { words: S.failure + " Press Try again.", problem: true } : { words: "Reading the project…" };
     if (s.opening) return S.failure ? { words: S.failure + " Press Try again.", problem: true } : { words: "Opening " + s.opening };
-    if (s.importing) return { words: s.importing.saved ? "Press Go on to see the list." : "Save the library or cancel the import first." };
-    if (!s.library) return { words: "Open or import a library to start." };
+    if (s.importing) {
+      if (s.importing.saved) return { words: "Press Go on to see the list." };
+      if (S.failure) return { words: S.failure, problem: true };
+      if (s.importing.failure) return { words: "The library isn't saved yet. The reason is above Save as library.", problem: true };
+      return { words: "Save the library or cancel the import first." };
+    }
+    if (!s.library) return S.failure ? { words: S.failure, problem: true } : { words: "Open or import a library to start." };
     if (s.blocked) return { words: [S.failure, s.blocked].filter(Boolean).join(" "), problem: true, again: s.again };
     var show = blockingRows().length > 0;
     // A mistake is said where it is, and here. What a press would do stays in the note.
     var mistake = S.failure, goto = false, refused = Object.keys(S.refusals);
     if (refused.length) {
       var first = S.refusals[refused[0]];
-      mistake = refused.length > 1 ? refused.length + " changes weren't made." :
-        "The " + (first.field === "mark" ? "Mark" : "Name") + " of " + rowName(S.byKey[first.key]) + " wasn't changed.";
+      mistake = refused.length > 1 ? refused.length + " Marks or Names still need a change." :
+        "The " + (first.field === "mark" ? "Mark" : "Name") + " of " + rowName(S.byKey[first.key]) + " still needs a change.";
       goto = true;
-    } else if (S.lookProblem) mistake = "A change to the graphics wasn't made.";
+    } else if (S.lookProblem) mistake = "A value under Graphics still needs a change.";
     if (mistake) return { words: mistake + " " + willNote(s), problem: true, goto: goto, show: show };
     return { words: willNote(s), show: show };
   }
@@ -1540,7 +1563,8 @@
   // Another library and Reload read the file again, so the edits are dealt with first.
   function leaveEdits(then) {
     if (S.busy || S.broken) return;
-    if (S.pending > S.looking) { S.failure = ""; ui.announce("Wait a moment, then press again."); return; }
+    // A field that was just left is still on its way.
+    if (S.pending > S.looking) { S.queued = function () { leaveEdits(then); }; return; }
     if (!hasEdits()) { then(); return; }
     askDiscard(function () {
       call("discard_edits", undefined, { relist: true, then: then });
@@ -1562,11 +1586,10 @@
     } });
   }
   function importClose() {
-    if (S.busy || isLocked($("btn-cancel"))) return;
+    if (S.busy) return;
     call("import_close", undefined, { busy: ["import_close", "One moment…"], relist: true });
   }
   function setMode(mode, confirmed) {
-    S.after = "";
     S.picker = null;
     call("set_mode", { mode: mode, confirmed: !!confirmed }, { relist: true, then: function (result) {
       if (!result || !result.confirm) return;
@@ -1591,7 +1614,6 @@
   function sendNaming() {
     clearTimeout(S.namingTimer);
     S.namingTimer = null;
-    S.after = "";
     call("set_naming", { naming: namingNow() }, { relist: true });
   }
   function typeNaming() {
@@ -1653,9 +1675,8 @@
   }
   function apply() {
     var revision = S.state.revision, marks = S.state.edits.length > 0;
-    S.early = false;
+    S.early = S.again = false;
     S.after = "";
-    S.skippedAgain = false;
     S.picker = null;
     S.lookProblem = null;
     hideReport();                   // it is about the run before
@@ -1759,7 +1780,7 @@
     showReport({ status: status, title: title, summary: sentence(done.summary), message: done.message, applied: done.applied,
       skipped: done.skipped.map(function (each) { return { name: each.name, said: sentence(each.reason) }; }), warnings: done.warnings,
       held: done.held, undo: undo, marks: done.marks && done.undo ? MARKS : "", next: next, open: !done.undo });
-    S.skippedAgain = status === "failed" || status === "partial";
+    S.again = status !== "success";
     S.after = status === "success" ? "Applied" : status === "partial" ? "Partly applied" : status === "failed" ? "Not applied" : title;
     ui.setState(status === "success" ? "done" : status === "partial" ? "partial" : "failure");
     paint();
@@ -1807,7 +1828,7 @@
       if (!S.pending) { S.closeWanted = false; close(); }
       return;
     }
-    if (S.sending) { S.closeWanted = true; return; }
+    if (S.pending > S.looking) { S.closeWanted = true; return; }
     if (hasEdits()) { askDiscard(shut); return; }
     shut();
   }
