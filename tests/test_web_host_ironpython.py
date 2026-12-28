@@ -499,7 +499,7 @@ from bimxbert_web.bridge import dumps
 
 project = reader.read(doc)
 keys = [plans.key_of(link, box) for link in project["links"] for box in link["boxes"]]
-plan = plans.Plan(project, [{"key": key, "name": None} for key in keys[:6]], u"\u00dc ", "", {"new": u"M\u00f6bel"}, reader.is_valid_name)
+plan = plans.Plan(project, [{"key": key, "name": None} for key in keys[:6]], u"\u00dc ", "", {"new": u"M\u00f6bel"}, reader.is_valid_name, lambda name: reader.is_free_workset(doc, name))
 doc.refuses_copies = ("Level 2",)
 done = writer.run(doc, plan)
 result = {"text": dumps({"names": [row["name"] for row in plan.for_page()["rows"]], "summary": done["summary"], "reasons": [row["reason"] for row in done["rows"]],
@@ -1037,7 +1037,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual(found["summary"], "Copied 5 scope boxes on the new workset M\u00f6bel", details)
         self.assertEqual([reason for reason in found["reasons"] if reason], ["Revit would not copy it (Can't paste this element)."], details)
         self.assertEqual((found["first"], found["wrong"], found["surprises"], found["events"]),
-                         ({"new": "M\u00f6bel"}, "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~", 0, "one step: Copy Scope Boxes"), details)
+                         ({"id": 2}, "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~", 0, "one step: Copy Scope Boxes"), details)
 
     def test_copy_scope_boxes_on_netfx(self) -> None:
         self._boxes_run(ironpython.NETFX)

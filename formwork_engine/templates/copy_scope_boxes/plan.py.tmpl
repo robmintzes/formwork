@@ -45,13 +45,13 @@ def wrong_with(name, is_valid):
 
 def first_workset(project, last):
     """Where the copies go until the user says something else, as ``Plan`` takes it: the workset that was used last, by name, or
-    the one that most of the project's own scope boxes are on, or one that is named after them, or the active one. None in a
-    project without worksets."""
+    the one that most of the project's own scope boxes are on, or one that is named after them, or the active one. Never a new
+    one: that is only made when the user asks for it. None in a project without worksets."""
     if not project["workshared"]:
         return None
     named = dict((workset["name"].lower(), workset["id"]) for workset in project["worksets"])
-    if last:
-        return {"id": named[last.lower()]} if last.lower() in named else {"new": last}
+    if last.lower() in named:
+        return {"id": named[last.lower()]}
     known = [key for key in project["used"] if key in named.values()]
     if known:
         return {"id": max(sorted(set(known)), key=known.count)}
@@ -61,7 +61,7 @@ def first_workset(project, last):
     return {"id": project["active"]}
 
 
-def _workset(project, asked, is_valid):
+def _workset(project, asked, is_valid, is_free):
     """{"id" or None for a new one, "name", "note", "problem"} of the workset that was asked for, or None without worksets."""
     if not project["workshared"]:
         return None
@@ -69,7 +69,8 @@ def _workset(project, asked, is_valid):
     if "new" in asked:
         name = text_of(asked["new"])
         same = [workset for workset in project["worksets"] if workset["name"].lower() == name.lower()]
-        problem = wrong_with(name, is_valid) or ("This workset is there already. Choose it from the list." if same else "")
+        problem = wrong_with(name, is_valid) or ("This workset is there already. Choose it from the list." if same else
+                                                 "" if is_free(name) else "Revit has a workset of its own with this name.")
         return {"id": None, "name": name, "note": "", "problem": problem}
     for workset in project["worksets"]:
         if workset["id"] == asked.get("id"):
@@ -81,12 +82,12 @@ def _workset(project, asked, is_valid):
 # -- the plan ----------------------------------------------------------------------------------
 
 class Plan(object):
-    """``chosen`` is [{"key", "name": what one copy is called, or None to go by the prefix and suffix}], and ``is_valid(name)``
-    is Revit's word on a name. ``rows`` has a dict for each box that is still there, ``gone`` the keys of the others."""
+    """``chosen`` is [{"key", "name": what one copy is called, or None to go by the prefix and suffix}]. ``is_valid(name)`` is
+    Revit's word on a name, and ``is_free(name)`` on one for a new workset. ``rows`` has a dict for each box that is still there, ``gone`` the keys of the others."""
 
-    def __init__(self, project, chosen, prefix, suffix, workset, is_valid):
+    def __init__(self, project, chosen, prefix, suffix, workset, is_valid, is_free):
         self.project, self.prefix, self.suffix = project, text_of_affix(prefix), text_of_affix(suffix)
-        self.workset, self.rows, self.gone = _workset(project, workset, is_valid), [], []
+        self.workset, self.rows, self.gone = _workset(project, workset, is_valid, is_free), [], []
         known = dict((key_of(link, box), (link, box)) for link in project["links"] for box in link["boxes"])
         for one in chosen or []:
             key = one.get("key")
@@ -143,8 +144,11 @@ def surprises(shown, now):
             found.append({"box": name, "what": u"It is called {} now.".format(other["box"]["name"])})
         elif max(abs(a - b) for a, b in zip(other["box"]["middle"], row["box"]["middle"])) > SAME_PLACE or other["box"]["size"] != row["box"]["size"]:
             found.append({"box": name, "what": "It has moved, or it has another size."})
-    if shown.workset and (now.workset is None or now.workset["problem"] or now.workset["name"] != shown.workset["name"]):
-        found.append({"box": "", "what": u"The workset {} is not what it was. {}".format(shown.workset["name"], now.workset["problem"] if now.workset else "").strip()})
+    before, after = shown.workset, now.workset
+    if before is None and after is not None:
+        found.append({"box": "", "what": "The project has worksets now. Choose one for the copies."})
+    elif before is not None and (after is None or (after["name"], after["note"], after["problem"]) != (before["name"], before["note"], before["problem"])):
+        found.append({"box": "", "what": u"The workset {} is not what it was. {}".format(before["name"], (after["problem"] or after["note"]) if after else "").strip()})
     return found
 
 

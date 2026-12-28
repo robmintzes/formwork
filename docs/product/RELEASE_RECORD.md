@@ -725,7 +725,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   checked against the project and against each other before anything is copied, the same place, one Undo with the workset, and
   the window staying open.
 - **Changed, for other firms:** the copies go to a workset that the user picks, or a new one by name. It starts with the one used
-  last, or the one that most of the project's own scope boxes are on. The source always used one firm's workset, and made it
+  last, when the project has it, or the one that most of the project's own scope boxes are on. The source always used one firm's workset, and made it
   when it was missing.
 - **Changed, because it could do something else than it showed:**
   - Only the table that is on screen can run, and nothing is copied when the project or a link has changed since: a box that has

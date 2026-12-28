@@ -57,7 +57,7 @@ class ReadTests(ToolCase):
         self.assertEqual([(box["name"], box["here"], box["workset"]) for box in init["links"][0]["boxes"]], [
             ("Level 1", True, "Shared Levels and Grids"), ("Level 2", False, "Shared Levels and Grids"), ("Level 3", False, "Shared Levels and Grids"),
             ("Level 10", False, "Shared Levels and Grids"), ("Möbellager", False, "Structure")])
-        self.assertEqual((init["links"][2]["boxes"][0]["workset"], init["links"][2]["boxes"][0]["size"]), ("", "60'-0\" x 60'-0\" x 80'-0\""))
+        self.assertEqual((init["links"][2]["boxes"][0]["workset"], init["links"][2]["boxes"][0]["size"]), ("", "60'-0\" x 60'-0\" x 80'-0\" overall"))
         self.assertEqual((init["unloaded"], init["own"], init["workshared"]), (["Landscape.rvt"], 2, True))
         self.assertEqual(init["worksets"][0], {"id": 1, "name": "Architecture", "open": True})
 
@@ -81,7 +81,7 @@ class ReadTests(ToolCase):
         worksets = [{"id": 1, "name": "Architecture"}, {"id": 2, "name": "Scope Boxes"}, {"id": 3, "name": "Levels"}]
         project = {"workshared": True, "worksets": worksets, "active": 1, "used": [3, 1, 3]}
         self.assertEqual(first(project, "scope boxes"), {"id": 2})
-        self.assertEqual(first(project, "RG-Scope Boxes"), {"new": "RG-Scope Boxes"})
+        self.assertEqual(first(project, "Boxes"), {"id": 3}, "a new workset is never the first idea")
         self.assertEqual(first(project, ""), {"id": 3})
         self.assertEqual(first(dict(project, used=[1, 3]), ""), {"id": 1}, "as many on each: the first")
         self.assertEqual(first(dict(project, used=[]), ""), {"id": 2})
@@ -120,7 +120,8 @@ class PlanTests(ToolCase):
                              ("x", {"id": None, "name": "", "note": "", "problem": "Choose a workset."}),
                              ({"new": " Scope Boxes "}, {"id": None, "name": "Scope Boxes", "note": "", "problem": ""}),
                              ({"new": ""}, {"id": None, "name": "", "note": "", "problem": "Enter a name."}),
-                             ({"new": "LINKS"}, {"id": None, "name": "LINKS", "note": "", "problem": "This workset is there already. Choose it from the list."})):
+                             ({"new": "LINKS"}, {"id": None, "name": "LINKS", "note": "", "problem": "This workset is there already. Choose it from the list."}),
+                             ({"new": "Project Info"}, {"id": None, "name": "Project Info", "note": "", "problem": "Revit has a workset of its own with this name."})):
             model = self.preview("Level 2", workset=asked)
             self.assertEqual((model["workset"], model["can_run"]), (found, not found["problem"]), asked)
 
@@ -148,7 +149,11 @@ class RunTests(ToolCase):
         self.assertEqual(done["summary"], "Copied 1 scope box on the new workset Scope Boxes")
         self.assertEqual((self.doc.worksets[-1].Name, self.boxes()["Level 2"].WorksetId.IntegerValue), ("Scope Boxes", self.doc.worksets[-1].Id.IntegerValue))
         self.window = self.script.CopyScopeBoxesWindow(self.doc)
-        self.assertEqual(self.window.init_data()["workset"], {"id": self.doc.worksets[-1].Id.IntegerValue}, "remembered by name")
+        init = self.window.init_data()
+        self.assertEqual((init["workset"], init["last"]), ({"id": self.doc.worksets[-1].Id.IntegerValue}, ""), "remembered by name")
+        self.doc.worksets = self.doc.worksets[:-1]
+        init = self.window.init_data()
+        self.assertEqual((init["workset"], init["last"]), ({"id": 2}, "Scope Boxes"), "another project has no such workset")
 
     def test_no_copy_no_workset(self):
         self.doc.refuses_copies = ("Level 2",)
@@ -235,6 +240,13 @@ class WindowTests(ToolCase):
         self.assertEqual(meanwhile(put(core, _name="Level 2"), put(core, _name="Core")), [{"box": "Level 2", "what": "This project has a scope box with this name."}])
         shared = self.doc.worksets[1]
         self.assertEqual(meanwhile(put(shared, Name="Grids"), put(shared, Name="Shared Levels and Grids")), [{"box": "", "what": "The workset Shared Levels and Grids is not what it was."}])
+        self.assertEqual(meanwhile(put(shared, IsOpen=False), put(shared, IsOpen=True)),
+                         [{"box": "", "what": "The workset Shared Levels and Grids is not what it was. This workset is closed. You won't see the copies until you open it."}])
+        self.assertEqual(meanwhile(put(self.doc, IsWorkshared=False), put(self.doc, IsWorkshared=True)), [{"box": "", "what": "The workset Shared Levels and Grids is not what it was."}])
+        self.doc.IsWorkshared = False
+        model = self.preview("Level 2")
+        self.doc.IsWorkshared = True
+        self.assertEqual(self.window.apply(model["revision"]), {"changed": [{"box": "", "what": "The project has worksets now. Choose one for the copies."}]})
         self.assertEqual(meanwhile(put(shared, Name="Boxes"), put(shared, Name="Shared Levels and Grids"), workset={"new": "Boxes"}),
                          [{"box": "", "what": "The workset Boxes is not what it was. This workset is there already. Choose it from the list."}])
 

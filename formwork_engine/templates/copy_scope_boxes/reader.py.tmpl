@@ -17,7 +17,8 @@ def boxes_of(doc):
 
 
 def middle_of(box, transform=None):
-    """The middle of a scope box as [x, y, z], and its size as [x, y, z], or (None, None) when Revit doesn't say."""
+    """The middle of a scope box as [x, y, z], and how far it reaches as [x, y, z], or (None, None) when Revit doesn't say. The
+    middle is right however the box is turned. What it reaches is overall, along the axes of its model."""
     around = box.get_BoundingBox(None)
     if around is None:
         return None, None
@@ -32,8 +33,13 @@ def is_valid_name(name):
     return DB.NamingUtils.IsValidName(name)
 
 
+def is_free_workset(doc, name):
+    """Whether a new workset can have this name. Revit has worksets of its own, which aren't in the list."""
+    return DB.WorksetTable.IsWorksetNameUnique(doc, name)
+
+
 def _workset_of(doc, element):
-    workset = DB.WorksetTable.GetWorkset(doc, element.WorksetId) if doc.IsWorkshared else None
+    workset = doc.GetWorksetTable().GetWorkset(element.WorksetId) if doc.IsWorkshared else None
     return "" if workset is None else workset.Name
 
 
@@ -47,7 +53,7 @@ def _boxes_in(doc, link, source):
         middle, size = middle_of(box, transform)
         if middle is not None:
             found.append({"id": eid_int(box.Id), "name": box.Name, "workset": _workset_of(source, box), "middle": middle,
-                          "size": " x ".join(_length(doc, side) for side in size)})
+                          "size": " x ".join(_length(doc, side) for side in size) + " overall"})
     return plans.in_order(found)
 
 

@@ -57,7 +57,8 @@ class Document(revit_curves.Document):
             raise Refusal("Modifying is forbidden because the document has no open transaction.")
 
     def GetWorksetTable(self):
-        return plain(GetActiveWorksetId=staticmethod(lambda: WorksetId(self.active_workset)))
+        return plain(GetActiveWorksetId=staticmethod(lambda: WorksetId(self.active_workset)),
+                     GetWorkset=staticmethod(lambda key: [each for each in self.worksets if each.Id.IntegerValue == key.IntegerValue][0]))
 
     def snapshot(self):
         return revit_curves.Document.snapshot(self), list(self.worksets)
@@ -178,7 +179,7 @@ def modules(doc, alerts=None):
     db.RevitLinkInstance, db.FilteredElementCollector, db.Workset = RevitLinkInstance, Collector, Workset
     db.FilteredWorksetCollector = lambda doc: plain(OfKind=staticmethod(lambda kind: list(doc.worksets)))
     db.WorksetKind = plain(UserWorkset="UserWorkset")
-    db.WorksetTable = plain(GetWorkset=staticmethod(lambda doc, key: [each for each in doc.worksets if each.Id.IntegerValue == key.IntegerValue][0]))
+    db.WorksetTable = plain(IsWorksetNameUnique=staticmethod(lambda doc, name: name.lower() not in [each.Name.lower() for each in doc.worksets] + ["project info"]))
     db.NamingUtils = plain(IsValidName=staticmethod(lambda name: not any(letter in PROHIBITED for letter in name)))
     db.ElementTransformUtils = plain(CopyElements=staticmethod(copy_elements))
     db.CopyPasteOptions = lambda: plain(SetDuplicateTypeNamesHandler=staticmethod(lambda handler: None))

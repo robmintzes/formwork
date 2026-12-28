@@ -61,17 +61,21 @@ class CopyScopeBoxesWindow(WebToolWindow):
             self.project = reader.read(self.doc)
         return self.project
 
+    def _plan(self, chosen, prefix, suffix, workset):
+        return plans.Plan(self._project(), chosen, prefix, suffix, workset, reader.is_valid_name, lambda name: reader.is_free_workset(self.doc, name))
+
     @expose
     def init_data(self):
         """The project and its links. The page asks again when the user wants to see them as they are now:
 
         links       [{"id", "name", "note": why it can't be read, or "", "boxes": [{"key", "name", "workset": in its own model or "",
-                    "size", "here": whether the project has a scope box with this name}]}] of the links that are loaded
+                    "size": how far it reaches, in words, "here": whether the project has a scope box with this name}]}] of the links that are loaded
         unloaded    [name] of the links that aren't
         own         how many scope boxes the project has
         workshared  whether it has worksets
         worksets    [{"id", "name", "open"}]
-        workset     {"id"} or {"new": name}: where the copies go until the user says something else, or None"""
+        workset     {"id"}: where the copies go until the user says something else, or None
+        last        the name of the workset that was used last, when this project doesn't have it, or "": a first idea for a new one"""
         self._at_home()
         self.project, self.plan = None, None
         project = self._project()
@@ -81,7 +85,8 @@ class CopyScopeBoxesWindow(WebToolWindow):
                     {"key": plans.key_of(link, box), "name": box["name"], "workset": box["workset"], "size": box["size"], "here": box["name"].lower() in taken}
                     for box in link["boxes"]]} for link in project["links"]],
                 "unloaded": project["unloaded"], "own": len(project["names"]), "workshared": project["workshared"], "worksets": project["worksets"],
-                "workset": plans.first_workset(project, last)}
+                "workset": plans.first_workset(project, last),
+                "last": last if project["workshared"] and last.lower() not in [workset["name"].lower() for workset in project["worksets"]] else ""}
 
     @expose
     def client_error(self, message="", stack=""):
@@ -105,7 +110,7 @@ class CopyScopeBoxesWindow(WebToolWindow):
         gone        [key] of the scope boxes that aren't there any more"""
         self._at_home()
         self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
-        self.plan = plans.Plan(self._project(), chosen, prefix, suffix, workset, reader.is_valid_name)
+        self.plan = self._plan(chosen, prefix, suffix, workset)
         return dict(self.plan.for_page(), revision=self.revision)
 
     @expose
@@ -118,8 +123,7 @@ class CopyScopeBoxesWindow(WebToolWindow):
             raise ValueError("The preview has changed. Look at it again, then press the button.")
         shown, self.plan, self.project = self.plan, None, None
         workset = shown.workset and ({"new": shown.workset["name"]} if shown.workset["id"] is None else {"id": shown.workset["id"]})
-        now = plans.Plan(self._project(), [{"key": row["key"], "name": row["name"] if row["own"] else None} for row in shown.rows], shown.prefix,
-                         shown.suffix, workset, reader.is_valid_name)
+        now = self._plan([{"key": row["key"], "name": row["name"] if row["own"] else None} for row in shown.rows], shown.prefix, shown.suffix, workset)
         found = plans.surprises(shown, now)
         if found:
             return {"changed": found}

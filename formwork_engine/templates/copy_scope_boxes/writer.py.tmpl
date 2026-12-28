@@ -61,16 +61,17 @@ class Copying(object):
             raise Refused("Revit copied {} for it.".format("something else along" if made else "nothing"))
         box = self.doc.GetElement(made[0])
         box.Name = row["name"]
-        if self.workset is not None:
-            box.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM).Set(self.workset)
         self.doc.Regenerate()
-        middle, _ = reader.middle_of(box)
         if box.Name != row["name"]:
             raise Refused(u"Revit called the copy {}.".format(box.Name))
-        if self.workset is not None and box.WorksetId.IntegerValue != self.workset:
-            raise Refused(u"Revit did not put the copy on the workset {}.".format(self.plan.workset["name"]))
+        middle, _ = reader.middle_of(box)
         if middle is None or max(abs(a - b) for a, b in zip(middle, row["box"]["middle"])) > PLACE:
             raise Refused("The copy was not in the same place as the original.")
+        if self.workset is not None:            # last: Revit may say less about a copy once it is on a closed workset
+            box.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM).Set(self.workset)
+            self.doc.Regenerate()
+            if box.WorksetId.IntegerValue != self.workset:
+                raise Refused(u"Revit did not put the copy on the workset {}.".format(self.plan.workset["name"]))
         return row["name"]
 
 
