@@ -16,6 +16,14 @@ from tests.test_tool_ports import profile
 PROFILE = profile("bimxbert")
 
 
+class Knotted(NurbSpline):
+    """Straight, but for a bend between knots that are very close together."""
+    Knots = [0.0, 0.6, 0.6018, 0.6036, 0.6054, 0.6072, 3.0]
+
+    def Evaluate(self, raw, normalized):
+        return NurbSpline.Evaluate(self, raw, normalized) + XYZ(0, max(0.0, 1 - abs(raw - 0.6036) / 0.0036))
+
+
 class Bumped(NurbSpline):
     """Straight, but for a bump between two of the 17 places where a piece is measured."""
 
@@ -125,6 +133,20 @@ class FitTests(ToolCase):
         self.assertAlmostEqual(worst["max_deviation_point"][0], 30 * 3 / 128)
         self.assertAlmostEqual(max(abs(place["deviation_in"]) for place in worst["profile"]), worst["deviation_in"], places=6)
 
+    def test_a_bend_between_two_close_knots_is_not_missed(self):
+        self.use(self.doc, DetailCurve(self.doc, Knotted(XYZ(), XYZ(33), XYZ(67), XYZ(100)), view=self.doc.ActiveView))
+        model = self.window.preview(fit={"enforce_tangency": False})
+        self.assertTrue(len(model["segments"]) > 1 or model["segments"][0]["deviation_in"] > 6, model["segments"])
+
+    def test_an_arc_is_not_shorter_than_asked_either(self):
+        curve = NurbSpline(XYZ(), XYZ(0.1, 0.25), XYZ(0.25, -1), XYZ(1, 0))
+        self.use(self.doc, DetailCurve(self.doc, curve, view=self.doc.ActiveView))
+        for shortest in (2, 5, 7, 8):
+            model = self.window.preview(fit={"tolerance_in": 0.7, "min_length_in": shortest, "enforce_tangency": False})
+            if model["metrics"]["segment_count"] > 1:
+                self.assertGreaterEqual(model["metrics"]["shortest_segment_ft"] * 12, shortest - 1e-6)
+        self.assertEqual(model["segments"][0]["stop_reason"] or "min_length", "min_length")
+
     def test_a_spline_with_many_control_points_is_checked_at_more_places(self):
         fitter = self.script.fitter
         for points, places in ((4, 256), (40, 320)):
@@ -219,7 +241,14 @@ class LineTests(ToolCase):
         self.doc.Create.NewModelCurve = not_editable
         result = self.run_it()
         self.assertEqual((result["status"], result["counts"]["warn"]), ("partial", 1))
-        self.assertEqual(result["log"][0], "The new lines are on the active workset. Revit would not put them on the workset of the spline.")
+        self.assertEqual(result["log"][0], "The new lines are not on the workset of the spline. Revit would not put them there.")
+        shared()
+
+        def moved(name):
+            for line in self.of(ModelCurve):
+                line.settings["ELEM_PARTITION_PARAM"].value = 3
+        self.doc.at_commit = moved
+        self.assertEqual((self.run_it()["status"], result["log"][0][:31]), ("partial", "The new lines are not on the wo"))
 
     def test_a_spline_that_someone_else_is_editing_is_refused(self):
         self.doc.IsWorkshared, self.doc.borrowed = True, [self.source.Id]
@@ -243,7 +272,12 @@ class LineTests(ToolCase):
 
         def erase(name):
             self.of(DetailCurve)[2].IsValidObject = False
-        for change in (shorten, erase):
+
+        def mirror(name):
+            line = self.of(DetailCurve)[2]
+            start, end, middle = [line.GeometryCurve.Evaluate(line.GeometryCurve.ComputeRawParameter(at), False) for at in (0, 1, 0.5)]
+            line.GeometryCurve = Arc.Create(start, end, start + end - middle)
+        for change in (shorten, erase, mirror):
             self.doc.at_commit = change
             self.undone("changed or deleted while Revit saved them")
             self.undone("changed or deleted while Revit saved them", walls=self.walls())
@@ -259,11 +293,17 @@ class LineTests(ToolCase):
         self.assertEqual(result["status"], "success")
         self.assertIn("Deleted with the spline: {}.".format(losses), result["log"])
 
-    def test_what_goes_without_having_been_named_is_said_afterward(self):
-        self.doc.goes_too = [Thing(self.doc, "Tag", "OST_DetailComponentTags")]
-        result = self.run_it()
-        self.assertEqual((result["status"], result["summary"]), ("partial", "The spline is now 8 arcs"))
-        self.assertEqual(result["log"][0], "Revit deleted another element along with the spline that the window didn't name.")
+    def test_nothing_goes_that_nobody_was_told_about(self):
+        tag = Thing(self.doc, "Tag", "OST_DetailComponentTags")
+        self.doc.goes_too = [tag]
+        self.undone("^Revit would delete another element along with the spline\\.$")
+        delete = self.doc.Delete
+
+        def with_the_arcs(which):
+            self.doc.goes_too = [] if isinstance(which, revit.ElementId) else [tag]
+            return delete(which)
+        with mock.patch.object(self.doc, "Delete", with_the_arcs):
+            self.undone("^Revit would delete another element along with the lines it was built on\\.$", walls=self.walls(delete_arcs=True))
 
     def test_new_lines_that_go_with_the_spline_undo_everything(self):
         draw = self.doc.Create.NewDetailCurve
@@ -462,6 +502,16 @@ class WallTests(ToolCase):
         self.doc.at_commit = erase
         self.undone("Wall 3: .*could not be measured", walls=self.walls())
 
+    def test_a_wall_that_revit_makes_longer_or_shorter_is_named(self):
+        def shorten(name):
+            curve = self.of(Wall)[0].Location.Curve
+            low, high = curve.angles
+            curve.angles, curve.Length = (low, high - (high - low) * 0.2), curve.Length * 0.8
+        self.doc.at_commit = shorten
+        result = self.run_it(walls=self.walls())
+        self.assertEqual((result["status"], len(self.of(Wall))), ("partial", 8), result["log"])
+        self.assertRegex(result["log"][0], r"^Wall 1: it is \S+ \S+ long, and the preview shows \S+ \S+\. Revit may have joined it")
+
     def test_a_type_with_layers_that_change_on_the_way_up_is_left_out(self):
         choice = self.walls()
         self.doc.default_wall.varies = True
@@ -538,6 +588,33 @@ class DimensionTests(ToolCase):
         choice = dict(walls=self.walls(delete_arcs=True), dimensions=self.dimensions(radial=True, arc_length=False))
         with mock.patch.object(Wall, "get_Geometry", refuse):
             self.assertEqual(self.run_it(**choice)["status"], "success")
+        self.assertTrue(self.placed()[0])
+
+    def test_dimensions_that_revit_takes_back_leave_the_arcs(self):
+        self.doc.failures = [("Dimension the arcs", ("Error", "Dimension references are invalid."))]
+        result = self.run_it(dimensions=self.dimensions())
+        self.assertEqual((result["status"], result["summary"], len(self.of(DetailCurve))), ("partial", "The spline is now 8 arcs", 8))
+        self.assertRegex(result["log"][0], "^The arcs have no dimensions. .*Dimension references are invalid.")
+
+    def test_dimensions_that_may_be_partly_there_stop_the_run(self):
+        roll_back = revit.Transaction.RollBack
+        with mock.patch.object(self.script.runner.annotate, "place", side_effect=self.script.runner.Refused("No.")), mock.patch.object(
+                revit.Transaction, "RollBack", lambda transaction: roll_back(transaction) and "Pending"):
+            result = self.run_it(dimensions=self.dimensions())
+        self.assertEqual((result["status"], result["summary"], self.of(DetailCurve)), ("failed", "The change may be partly there", [self.source]))
+
+    def test_walls_that_move_while_they_are_dimensioned_undo_everything(self):
+        def shift(name):
+            if name == "Dimension the walls":
+                self.of(Wall)[3].shift = 0.1
+        self.doc.at_commit = shift
+        self.undone("^Wall 4: its ", walls=self.walls(delete_arcs=True), dimensions=self.dimensions())
+
+    def test_a_side_in_two_faces_gets_no_arc_length(self):
+        faces = self.script.annotate.build.side_faces
+        with mock.patch.object(self.script.annotate.build, "side_faces", lambda wall, side: faces(wall, side) * 2):
+            result = self.run_it(walls=self.walls(delete_arcs=True), dimensions=self.dimensions(arc_length=True))
+        self.assertEqual((result["status"], self.placed()[1]), ("partial", []))
         self.assertTrue(self.placed()[0])
 
     def test_a_face_that_revit_cannot_read_costs_only_its_dimension(self):

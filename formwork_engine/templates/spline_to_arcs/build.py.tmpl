@@ -14,6 +14,7 @@ from {{ package }}.changes import Refused, refused
 from {{ package }}.compat import eid, eid_int
 from {{ package }}.line_elements import kind_of
 from {{ package }}.log import log
+import {{ ns }}_arcs_profile as profile
 import {{ ns }}_arcs_walls as walls
 
 __author__ = {{ author_literal }}
@@ -26,6 +27,7 @@ NO_LEVEL = "This view has no level, so walls cannot be placed from it."
 NOT_HORIZONTAL = "This spline is not on a horizontal plane, so walls cannot be placed on it."
 NO_TYPES = "This project has no basic wall types."
 FIRST_HEIGHT = 10.0                     # feet, for a wall whose top then goes to a level
+SAME_LENGTH = 1.0 / 192.0               # feet: 1/16 inch
 MEASURED_AT = (0.5, 0.3, 0.7)           # along each wall, away from its ends, where neighbors are mitered
 
 
@@ -248,6 +250,18 @@ def check_places(doc, job, made):
         if problem is not None:
             problem = dict(problem, index=index, location_line=job["location_line"])
             raise Refused(walls.problem_text(problem, job["unit"], doc.Application.ShortCurveTolerance))
+
+
+def length_notes(job, made):
+    """A sentence for every wall that is longer or shorter than the preview shows it. Revit can join its end to a wall that was
+    there, which is what it does with walls that are drawn by hand."""
+    notes = []
+    for wall, entry in zip(made, job["plan"]["walls"]):
+        now, shown = wall.Location.Curve.Length, entry["length_ft"]
+        if abs(now - shown) > SAME_LENGTH:
+            notes.append(u"Wall {}: it is {} long, and the preview shows {}. Revit may have joined it to a wall that was there.".format(
+                entry["index"] + 1, profile.format_length(now, job["unit"]), profile.format_length(shown, job["unit"])))
+    return notes
 
 
 def _exterior_is_wrong(wall, curve, side):

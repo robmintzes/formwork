@@ -8,6 +8,7 @@ that drive any of its parameters. Only ``Replacement`` writes, inside a transact
 from __future__ import absolute_import, print_function
 
 from pyrevit import DB
+from System.Collections.Generic import List
 
 from .changes import Refused, refused
 from .compat import eid_int
@@ -89,12 +90,12 @@ class Replacement(object):
         if self.view is None and self.plane is None:
             raise Refused("Revit no longer has the {} that {} is drawn {}.".format(
                 *(("view", called, "in") if self.kind == "detail" else ("sketch plane", called, "on"))))
-        self.reference = self.kind == "model" and source.IsReferenceLine
+        self.reference, self.reference_name = self.kind == "model" and source.IsReferenceLine, None
         self.workset = source.WorksetId.IntegerValue if doc.IsWorkshared and self.kind == "model" else None
-        self.drawn = []         # [(new line, the curve it was given)]
+        self.drawn = []         # [(new line, its shape as it was drawn)]
         self.links = []         # [(parameter's definition, the family parameter that drives it)]
         self.unlinked = []      # [(parameter's name, family parameter's name)] that Revit would not link on a new line
-        self.said = []          # what else could not be carried over, or went along
+        self.said = []          # what else could not be carried over
         if self.in_family:
             self._read_family_settings(source)
 
@@ -107,8 +108,9 @@ class Replacement(object):
             self.visibility, self.subcategory = source.GetVisibility(), source.Subcategory
         if self.kind == "symbolic":
             self.foreground, self.reference_type = source.IsDrawnInForeground, source.ReferenceType
-        named = source.get_Parameter(DB.BuiltInParameter.ELEM_REFERENCE_NAME)
-        self.reference_name = None if named is None or self.kind == "symbolic" else named.AsInteger()
+        named = source.get_Parameter(DB.BuiltInParameter.ELEM_REFERENCE_NAME) if self.kind == "model" else None
+        if named is not None:
+            self.reference_name = named.AsInteger()
         for parameter in source.Parameters:
             driver = manager.GetAssociatedFamilyParameter(parameter)
             if driver is not None:
@@ -134,7 +136,7 @@ class Replacement(object):
             line = factory.NewModelCurve(curve, self.plane)
         if line is None:
             raise Refused("Revit did not draw one of the new lines.")
-        self.drawn.append((line, curve))
+        self.drawn.append((line, _shape(curve)))
         if self.kind == "symbolic":         # before its style, which goes by the kind of reference
             if line.IsDrawnInForeground != self.foreground:         # Revit refuses to set some of these, even to what they are
                 line.IsDrawnInForeground = self.foreground
@@ -144,19 +146,8 @@ class Replacement(object):
             line.LineStyle = self.style
         if self.in_family:
             self._give_family_settings(line)
-        self._keep(line, DB.BuiltInParameter.ELEM_PARTITION_PARAM, self.workset,       # Revit takes the active workset
-                   "The new lines are on the active workset. Revit would not put them on the workset of {}.")
+        _try(line, DB.BuiltInParameter.ELEM_PARTITION_PARAM, self.workset)          # Revit takes the active workset
         return line
-
-    def _keep(self, line, built_in, value, otherwise):
-        """Give a new line this value, or say ``otherwise``, once."""
-        parameter = None if value is None else line.get_Parameter(built_in)
-        if parameter is None or parameter.AsInteger() == value:
-            return
-        if parameter.IsReadOnly or not refused(lambda: parameter.Set(value))[0]:
-            note = otherwise.format(self.called)
-            if note not in self.said:
-                self.said.append(note)
 
     def _give_family_settings(self, line):
         if self.kind == "detail":
@@ -168,8 +159,7 @@ class Replacement(object):
             line.SetVisibility(self.visibility)
             if self.reference:
                 line.ChangeToReferenceLine()
-            self._keep(line, DB.BuiltInParameter.ELEM_REFERENCE_NAME, self.reference_name,
-                       "The new lines have another Reference setting than {}. Revit would not carry it over.")
+            _try(line, DB.BuiltInParameter.ELEM_REFERENCE_NAME, self.reference_name)
         if self.hidden:
             _set(line, DB.BuiltInParameter.IS_VISIBLE_PARAM, 0, "Visible setting")
         for definition, driver in self.links:
@@ -183,35 +173,65 @@ class Replacement(object):
                 if pair not in self.unlinked:
                     self.unlinked.append(pair)
 
-    def delete_source(self, strict):
-        """Delete the old line. When Revit takes along something that ``attached_to`` didn't have, that is a note, or with
-        ``strict`` raises Refused."""
+    def delete_source(self):
+        """Delete the old line. Refused when Revit takes along anything that ``attached_to`` didn't have: nobody was told."""
         hidden = attached_to(self.doc, self.doc.GetElement(self.source_id))["hidden"]       # Revit may have made more by now
         gone = set(eid_int(key) for key in self.doc.Delete(self.source_id))
         if eid_int(self.source_id) not in gone:
             raise Refused("Revit did not delete {}.".format(self.called))
         if gone.intersection(eid_int(line.Id) for line, _ in self.drawn):
             raise Refused("Revit would delete the new lines along with {}.".format(self.called))
-        extra = gone - self.attached["ids"] - hidden - set([eid_int(self.source_id)])
+        self._nothing_else(gone - self.attached["ids"] - hidden - set([eid_int(self.source_id)]), self.called)
+
+    def delete_drawn(self):
+        """Delete the new lines again, when something else has been built on them."""
+        ids = [line.Id for line, _ in self.drawn]
+        hidden = set(key for line, _ in self.drawn for key in attached_to(self.doc, line)["hidden"])
+        gone = set(eid_int(key) for key in self.doc.Delete(List[DB.ElementId](ids)))
+        self._nothing_else(gone - hidden - set(eid_int(key) for key in ids), "the lines it was built on")
+        self.drawn = []
+
+    def _nothing_else(self, extra, called):
         if extra:
-            log("line elements: {} other elements go with {}: {}", len(extra), self.called, sorted(extra)[:20])
-            more = "another element" if len(extra) == 1 else "{} other elements".format(len(extra))
-            if strict:
-                raise Refused("Revit would delete {} along with {}.".format(more, self.called))
-            self.said.append("Revit deleted {} along with {} that the window didn't name.".format(more, self.called))
+            log("line elements: {} other elements go with {}: {}", len(extra), called, sorted(extra)[:20])
+            raise Refused("Revit would delete {} along with {}.".format(
+                "another element" if len(extra) == 1 else "{} other elements".format(len(extra)), called))
 
     def check(self):
-        """Raise Refused unless every new line is in the project as it was drawn. An updater, for one, can still change lines
-        while Revit commits them."""
-        for line, curve in self.drawn:
+        """Look at the new lines after Revit has committed them: updaters run then, too. Refused unless every one is there as it
+        was drawn. A workset or a Reference setting that didn't come along is a note."""
+        for line, shape in self.drawn:
             now = line.GeometryCurve if line.IsValidObject else None
-            if now is None or not now.IsBound or abs(now.Length - curve.Length) > SAME_PLACE or not _same_ends(now, curve):
+            if now is None or not now.IsBound or not _same_shape(_shape(now), shape):
                 raise Refused("One of the new lines was changed or deleted while Revit saved them.")
+            if self.workset is not None and line.WorksetId.IntegerValue != self.workset:
+                self._say("The new lines are not on the workset of {}. Revit would not put them there.")
+            if self.reference_name is not None:
+                named = line.get_Parameter(DB.BuiltInParameter.ELEM_REFERENCE_NAME)
+                if named is None or named.AsInteger() != self.reference_name:
+                    self._say("The new lines have another Reference setting than {}. Revit would not carry it over.")
+
+    def _say(self, note):
+        if note.format(self.called) not in self.said:
+            self.said.append(note.format(self.called))
 
 
-def _same_ends(first, second):
-    ends, others = [[curve.GetEndPoint(end) for end in (0, 1)] for curve in (first, second)]
-    return any(max(ends[0].DistanceTo(a), ends[1].DistanceTo(b)) <= SAME_PLACE for a, b in (others, others[::-1]))
+def _shape(curve):
+    """A curve's length, and points along it: enough to tell it from any other between the same ends."""
+    return curve.Length, [curve.Evaluate(curve.ComputeRawParameter(index / 8.0), False) for index in range(9)]
+
+
+def _same_shape(first, second):
+    """Whichever way each of them runs."""
+    return abs(first[0] - second[0]) <= SAME_PLACE and any(
+        max(a.DistanceTo(b) for a, b in zip(first[1], points)) <= SAME_PLACE for points in (second[1], second[1][::-1]))
+
+
+def _try(line, built_in, value):
+    """Give a new line this value if Revit takes it. ``check`` says so when it didn't."""
+    parameter = None if value is None else line.get_Parameter(built_in)
+    if parameter is not None and not parameter.IsReadOnly and parameter.AsInteger() != value:
+        refused(lambda: parameter.Set(value))
 
 
 def _set(line, built_in, value, what):
