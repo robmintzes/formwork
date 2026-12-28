@@ -753,13 +753,14 @@
         {
           "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/family_lines.py",
           "targets": [
-            "formwork_engine/templates/spline_to_arcs/lines.py.tmpl"
+            "formwork_engine/templates/spline_to_arcs/lines.py.tmpl",
+            "formwork_engine/templates/web_host/line_elements.py.tmpl"
           ]
         },
         {
           "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/revit_errors.py",
           "targets": [
-            "formwork_engine/templates/spline_to_arcs/lines.py.tmpl"
+            "formwork_engine/templates/web_host/changes.py.tmpl"
           ]
         },
         {
