@@ -2,7 +2,8 @@
 """Copy Scope Boxes: the run. The only place that changes the project.
 
 Every copy gets a transaction of its own, so that one that Revit refuses costs the others nothing, and the run is one step to
-undo. A copy stays only when it has its name, its workset and its place.
+undo. A copy stays only when it has its name, its workset and its place. All of them are looked at once more at the end, because
+an add-in can change them when Revit commits.
 """
 from __future__ import absolute_import, division, print_function
 
@@ -56,15 +57,50 @@ class Copying(object):
             raise Refused(u"Revit would not make the workset {} ({}).".format(self.plan.workset["name"], (reason or "it gave no reason").rstrip(".")))
         self.workset = made.Id.IntegerValue
 
+    def _its_workset(self):
+        """The workset the copies go to, as it is now, or None."""
+        found = [workset for workset in reader.user_worksets(self.doc) if workset.Id.IntegerValue == self.workset] if self.plan.workset else []
+        return found[0] if found else None
+
     def copy(self, row):
-        """The name of the copy. Raises Refused."""
+        """The id of the copy. Raises Refused."""
         # Made in a transaction of its own, a new workset may have been taken back when that ended.
-        if self.plan.workset and self.workset not in [workset.Id.IntegerValue for workset in reader.user_worksets(self.doc)]:
+        if self.plan.workset and self._its_workset() is None:
             raise Refused(u"There is no workset {} for it.".format(self.plan.workset["name"]))
-        name, reason = refused(lambda: self._copy(row))
+        made, reason = refused(lambda: self._copy(row))
         if reason is not None:
             raise Refused(u"Revit would not copy it ({}).".format(reason.rstrip(".")))
-        return name
+        return made
+
+    def look_again(self, made):
+        """Raises Refused when the workset or a copy isn't what it was when it was made. ``made`` has the id of each row's copy, or None."""
+        workset = self._its_workset()
+        if self.plan.workset and (workset is None or workset.Name != self.plan.workset["name"]):
+            raise Refused(u"Something in Revit, such as an add-in, changed the workset {} during the run, so everything was taken back.".format(self.plan.workset["name"]))
+        for row, key in zip(self.plan.rows, made):
+            if key is None:
+                continue
+            try:
+                box = self.doc.GetElement(key)
+                if box is None:
+                    raise Refused("It is gone.")
+                self._check_workset(box)
+                self._check(box, row, may_be_silent=workset is not None and not workset.IsOpen)
+            except Refused as reason:
+                raise Refused(u"Something in Revit, such as an add-in, changed the copy {} after it was made, so everything was taken back. {}".format(row["name"], reason))
+
+    def _check(self, box, row, may_be_silent=False):
+        """The name and the place of a copy. Revit may not say where one on a closed workset is."""
+        if box.Name != row["name"]:
+            raise Refused(u"Revit called the copy {}.".format(box.Name))
+        place = reader.place_of(box)
+        reason = "" if place is None and may_be_silent else _misplaced(place, row)
+        if reason:
+            raise Refused(reason)
+
+    def _check_workset(self, box):
+        if self.workset is not None and box.WorksetId.IntegerValue != self.workset:
+            raise Refused(u"Revit did not put the copy on the workset {}.".format(self.plan.workset["name"]))
 
     def _set(self, box, which, value, what):
         parameter = box.get_Parameter(which)
@@ -87,16 +123,11 @@ class Copying(object):
         if box.Name != row["name"]:
             self._set(box, DB.BuiltInParameter.VOLUME_OF_INTEREST_NAME, row["name"], "name")
         self.doc.Regenerate()
-        if box.Name != row["name"]:
-            raise Refused(u"Revit called the copy {}.".format(box.Name))
-        reason = _misplaced(reader.place_of(box), row)
-        if reason:
-            raise Refused(reason)
+        self._check(box, row)
         if self.workset is not None and box.WorksetId.IntegerValue != self.workset:         # last: Revit may say less about a copy once it is on a closed workset
             self._set(box, DB.BuiltInParameter.ELEM_PARTITION_PARAM, self.workset, "workset")
-            if box.WorksetId.IntegerValue != self.workset:
-                raise Refused(u"Revit did not put the copy on the workset {}.".format(self.plan.workset["name"]))
-        return row["name"]
+            self._check_workset(box)
+        return made[0]
 
 
 def run(doc, plan):
@@ -106,7 +137,8 @@ def run(doc, plan):
     works = [(lambda row: lambda: copying.copy(row))(row) for row in plan.rows]
     new = plan.workset is not None and plan.workset["id"] is None
     try:
-        done = one_by_one(doc, UNDO, ([copying.make_workset] if new else []) + works, warnings)
+        done = one_by_one(doc, UNDO, ([copying.make_workset] if new else []) + works, warnings,
+                          lambda done: copying.look_again([made for made, _ in done[-len(works):]]))
     except Unsure as reason:
         return _failed("The change may be partly there", reason)
     except Refused as reason:

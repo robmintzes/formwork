@@ -121,11 +121,12 @@ def in_one_step(doc, name, work):
             group.Dispose()
 
 
-def one_by_one(doc, name, works, warnings):
+def one_by_one(doc, name, works, warnings, check=None):
     """[(what a work returned, None) or (None, why it was called off, in a sentence)], in order. Every work has a transaction
     of its own, so that one that Revit refuses costs the others nothing, and all of them are one step to undo. A work that
-    changed nothing returns None, and when that goes for all of them, no step is left behind. Raises when Revit doesn't keep
-    the whole, or when a work breaks."""
+    changed nothing returns None, and when that goes for all of them, no step is left behind. ``check(done)`` is called after the
+    last one, while all of it can still be taken back, which is what happens when it raises. Raises when Revit doesn't keep the
+    whole, or when a work breaks."""
     done = []
 
     def all_of_them():
@@ -138,6 +139,8 @@ def one_by_one(doc, name, works, warnings):
                 done.append((None, u"{}".format(reason)))
         if all(made is None for made, _ in done):
             raise _Nothing()
+        if check is not None:
+            check(done)
     try:
         in_one_step(doc, name, all_of_them)
     except _Nothing:

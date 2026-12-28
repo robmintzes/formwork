@@ -483,7 +483,7 @@ result = {"text": dumps({"rows": [[row["name"], row["state"], row["after"]] for 
 """
 
 # Copy Scope Boxes' whole Python but the window, on the stand-in Revit: a .NET list, closures, and names that aren't ASCII.
-BOXES_SCRIPT = r"""import sys
+BOXES_SCRIPT = r"""import sys, System
 
 sys.path[:0] = [case["lib"], case["support"], case["tool"]]
 import revit_links
@@ -497,14 +497,28 @@ import bimxbert_boxes_reader as reader
 import bimxbert_boxes_writer as writer
 from bimxbert_web.bridge import dumps
 
+for workset in doc.worksets:
+    workset.UniqueId = System.Guid(workset.Id.IntegerValue, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 project = reader.read(doc)
 keys = [plans.key_of(link, box) for link in project["links"] for box in link["boxes"]]
 plan = plans.Plan(project, [{"key": key, "name": None} for key in keys[:6]], u"\u00dc ", "", {"new": u"M\u00f6bel"}, reader.is_valid_name, lambda name: reader.is_free_workset(doc, name))
 doc.refuses_copies = ("Level 2",)
 done = writer.run(doc, plan)
-result = {"text": dumps({"names": [row["name"] for row in plan.for_page()["rows"]], "summary": done["summary"], "reasons": [row["reason"] for row in done["rows"]],
+last = doc.events[-1]
+def plan_again():
+    return plans.Plan(reader.read(doc), [{"key": keys[4], "name": u"M\u00f6bel 2"}], "", "", {"id": 1}, reader.is_valid_name, lambda name: True)
+def turn(name):                 # as an updater of an add-in would, when Revit commits
+    for box in doc.all():
+        if box._name == u"M\u00f6bel 2":
+            box.turned = -box.turned
+again = plan_again()
+doc.at_commit = turn
+taken = writer.run(doc, again)["warnings"]
+result = {"text": dumps({"taken": taken, "unique": project["worksets"][0]["unique"], "corners": [len(box["corners"]) for link in project["links"] for box in link["boxes"]],
+                         "same": plans.same(again, plan_again()), "labels": plans.names_of_links([(u"M\u00f6bel", ""), (u"m\u00f6BEL", "")]),
+                         "names": [row["name"] for row in plan.for_page()["rows"]], "summary": done["summary"], "reasons": [row["reason"] for row in done["rows"]],
                          "first": plans.first_workset(project, u"M\u00f6bel"), "wrong": plans.wrong_with(u"a|\u00f6", reader.is_valid_name), "surprises": len(plans.surprises(plan, plan)),
-                         "events": doc.events[-1]}).encode("unicode_escape")}
+                         "events": last}).encode("unicode_escape")}
 """
 
 # The shared transactions, with real .NET errors in the place of Revit's: what a user reads is one sentence.
@@ -1066,6 +1080,11 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual([reason for reason in found["reasons"] if reason], ["Revit would not copy it (Can't paste this element)."], details)
         self.assertEqual((found["first"], found["wrong"], found["surprises"], found["events"]),
                          ({"id": 2}, "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~", 0, "one step: Copy Scope Boxes"), details)
+
+        self.assertEqual(found["taken"], ["Something in Revit, such as an add-in, changed the copy M\u00f6bel 2 after it was made, so everything was taken back. "
+                                          "The copy did not have the size of the original, or it was turned."], details)
+        self.assertEqual((found["unique"], found["corners"], found["same"], found["labels"]),
+                         ("00000001-0000-0000-0000-000000000000", [8] * 11, True, ["M\u00f6bel (1)", "m\u00f6BEL (2)"]), details)
 
     def test_copy_scope_boxes_on_netfx(self) -> None:
         self._boxes_run(ironpython.NETFX)

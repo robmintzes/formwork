@@ -244,6 +244,52 @@ class RunTests(ToolCase):
                 self.doc.stretches = (60, 60, 81)
                 self.assertEqual(self.apply(("Tower (North)", "Tower - Low"))["done"]["rows"][0]["reason"], OTHER_SHAPE)
 
+    def after(self, commits, change):
+        """Something in Revit, such as an updater of an add-in, makes this change when the run commits for this many-th time."""
+        def at_commit(name):
+            self.count += 1
+            if self.count == commits:
+                change()
+        self.count, self.doc.at_commit = 0, at_commit
+
+    def test_what_changes_a_copy_after_its_check_takes_the_whole_run_back(self):
+        def level():
+            return self.boxes()["Level 2"]
+        gone, moved = "It is gone.", "The copy was not in the same place as the original."
+        for commits, change, reason in ((1, lambda: self.doc.elements.pop(level().Id.Value), gone), (2, lambda: self.doc.elements.pop(level().Id.Value), gone),
+                                        (2, lambda: setattr(level(), "_name", "Other"), "Revit called the copy Other."),
+                                        (2, lambda: setattr(level(), "middle", revit.XYZ(0, 0, 0)), moved), (1, lambda: setattr(level(), "turned", 0.1), OTHER_SHAPE),
+                                        (2, lambda: setattr(level(), "WorksetId", revit.WorksetId(1)), "Revit did not put the copy on the workset Shared Levels and Grids.")):
+            self.after(commits, change)
+            done = self.apply("Level 2", "Level 3")["done"]
+            self.assertEqual((done["status"], done["summary"], done["rows"]), ("failed", "Nothing was copied", []))
+            self.assertEqual(done["warnings"], ["Something in Revit, such as an add-in, changed the copy Level 2 after it was made, so everything was taken back. " + reason])
+            self.assertEqual((set(self.boxes()), self.doc.events[-1]), ({"Level 1", "Core"}, "taken back: Copy Scope Boxes"))
+        self.after(2, lambda: setattr(self.boxes()["Core"], "_name", "Other"))
+        self.assertEqual(self.apply("Level 2", "Level 3")["done"]["status"], "success", "what the run didn't make isn't its business")
+
+    def test_a_workset_that_changes_after_it_was_made_takes_the_whole_run_back(self):
+        def rename():
+            self.doc.worksets = self.doc.worksets[:-1] + [revit.Workset(self.doc.worksets[-1].Id.IntegerValue, "Other")]
+        for change in (rename, lambda: setattr(self.doc, "worksets", self.doc.worksets[:-1])):
+            self.after(3, change)
+            done = self.apply("Level 2", "Level 3", workset={"new": "Scope Boxes"})["done"]
+            self.assertEqual((done["status"], done["warnings"]), ("failed", [
+                "Something in Revit, such as an add-in, changed the workset Scope Boxes during the run, so everything was taken back."]))
+            self.assertEqual((set(self.boxes()), len(self.doc.worksets)), ({"Level 1", "Core"}, 4))
+
+    def test_a_copy_that_revit_refused_is_not_looked_for(self):
+        self.doc.refuses_copies = ("Level 2",)
+        self.assertEqual(self.apply("Level 2", "Level 3", workset={"new": "Scope Boxes"})["done"]["status"], "partial")
+
+    def test_revit_may_not_say_where_a_copy_on_a_closed_workset_is(self):
+        around = ScopeBox.get_BoundingBox
+        closed = lambda box: box.Document is self.doc and not self.doc.worksets[box.WorksetId.IntegerValue - 1].IsOpen
+        with mock.patch.object(ScopeBox, "get_BoundingBox", lambda box, view: None if closed(box) else around(box, view)):
+            self.assertEqual(self.apply("Level 2", workset={"id": 4})["done"]["status"], "success")
+            self.after(1, lambda: setattr(self.boxes()["Level 3"], "_name", "Other"))
+            self.assertRegex(self.apply("Level 3", workset={"id": 4})["done"]["warnings"][0], "Revit called the copy Other")
+
     def test_corners_have_no_order(self):
         same, square = self.script.plans.same_corners, [[0, 0, 0], [4, 0, 0], [4, 3, 0], [0, 3, 0]]
         self.assertTrue(same(square, [[4, 3, 0.009], [0, 0, 0], [0, 3, 0], [4, 0, 0]], 0.01))
