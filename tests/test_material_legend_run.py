@@ -181,6 +181,13 @@ class NewViewTests(ToolCase):
         self.assertEqual(self.ui.opened, ["Finish Legend"])
         self.assertEqual([event for event in self.doc.events if event.startswith(("start", "commit"))], ["start Material Legend", "commit Material Legend"])
 
+    def test_a_new_view_says_what_comes_next(self):
+        done = self.apply(PAINT)["done"]
+        self.assertEqual(done["next"], "Revit shows the view now. Next: drag it from the Project Browser onto a sheet.")
+        self.assertNotIn("next", self.apply(PAINT, STONE)["done"], "the view is there, and likely on its sheet")
+        done = self.apply(PAINT, state={"target": "new_legend", "new_name": "Other"})["done"]
+        self.assertTrue(done["next"].endswith("onto as many sheets as you like."))
+
     def test_the_types_look_like_their_materials(self):
         self.draw()
         tile, stone = self.types()["Legend_ST-1 Honed limestone"], named(self.doc, STONE)
@@ -273,6 +280,19 @@ class UpdateTests(ToolCase):
             done = self.apply(PAINT, STONE, OAK, INK)["done"]
         self.assertEqual((done["status"], done["views"], done["state"]["target"]), ("success", None, self.view.Id.Value))
 
+    def test_a_changed_row_says_what_changes(self):
+        why = lambda model: [row["why"] for row in model["rows"]]
+        thin, medium = [style.Id.Value for style in self.doc.styles]
+        sizes = dict(self.state["sizes"], box_w="1 1/2")
+        self.assertEqual(why(self.preview(state={"line_weight": 4}))[0], ["New line weight for the hatch."])
+        self.assertEqual(why(self.preview(state={"line_weight": 1, "line_style_id": medium}))[0], ["New border."])
+        self.assertEqual(why(self.preview(state={"line_style_id": thin, "sizes": sizes}))[0], ["New size, so it is drawn again."])
+        self.state = dict(self.state, sizes=dict(sizes, box_w="3/4"))
+        self.assertEqual(why(self.preview(PAINT, STONE, OAK, PT1="Milk"))[0], ["New label."])
+        self.assertEqual(why(self.preview(PAINT, STONE, OAK, PT1=""))[0], ["Its label is removed."])
+        model = self.preview(PAINT, STONE, OAK)
+        self.assertEqual((why(model), model["rows"][0]["notes"]), ([[], [], []], []))
+
     def test_nothing_to_do(self):
         model = self.preview()
         self.assertEqual({pill for _, pill in self.actions(model)}, {"Unchanged"})
@@ -345,6 +365,7 @@ class UpdateTests(ToolCase):
         self.changed()
         model = self.preview()
         self.assertEqual([pill for _, pill in self.actions(model)], ["Unchanged", "Moved", "Unchanged"])
+        self.assertEqual(model["rows"][1]["notes"], ["It was moved in Revit, and goes back in line."])
         self.window.apply(model["revision"])
         self.assertAlmostEqual(self.swatches(self.view)[1].loops[0][0][0].X, 3.0)
 
@@ -403,7 +424,8 @@ class UpdateTests(ToolCase):
             region.attached = [revit.Dimension(self.doc, "Dimension")]
             region.attached[0].OwnerViewId = self.view.Id
         done = self.apply(PAINT, STONE, OAK, state={"sizes": dict(self.state["sizes"], box_w="1 1/2")})["done"]
-        self.assertEqual((done["status"], done["warnings"]), ("success", ["Revit warns: 2 dimensions went with the swatches that they were on."]))
+        self.assertEqual((done["status"], done["warnings"]), ("success", ["2 dimensions went with the swatches that they were on."]),
+                         "the tool says this, not Revit")
 
     def test_a_label_that_was_edited_in_revit_is_kept(self):
         note = [each for each in self.in_view(self.view, revit.TextNote) if each.Text.startswith("ST-1")][0]
@@ -431,6 +453,7 @@ class UpdateTests(ToolCase):
         self.changed()
         model = self.preview()
         self.assertEqual([pill for _, pill in self.actions(model)], ["Unchanged", "Unchanged", "Changed"])
+        self.assertEqual(model["rows"][2]["notes"], ["It has another type in Revit, and gets its own back."])
         self.window.apply(model["revision"])
         self.assertEqual(self.swatches(self.view)[2].kind, self.types()["Legend_WD-1 White oak, rift cut"].Id)
 
@@ -556,7 +579,7 @@ class UpdateTests(ToolCase):
         self.changed()
         self.state = dict(self.state, rows=self.rows(PAINT, OAK), remove_orphans=False)
         model = self.preview()
-        self.assertEqual(self.actions(model)[-1], ("ST-1 Honed limestone", "Kept, not selected"))
+        self.assertEqual(self.actions(model)[-1], ("ST-1 Honed limestone", "Kept, unchecked"))
         self.assertEqual(self.window.apply(model["revision"])["done"]["status"], "success")
         self.assertFalse(self.preview()["primary"]["enabled"], "and that is all there is to do")
         self.draw(PAINT, OAK, state={"sizes": dict(self.state["sizes"], box_w="1 1/2")})
@@ -570,7 +593,7 @@ class UpdateTests(ToolCase):
         self.doc.elements.pop(self.before[1].Value)
         self.changed()
         model = self.preview(PAINT, state={"remove_orphans": False})
-        self.assertEqual(self.actions(model)[1:], [("WD-1 White oak, rift cut", "Kept, not selected"), ("ST-1 Honed limestone", "Will be removed")])
+        self.assertEqual(self.actions(model)[1:], [("WD-1 White oak, rift cut", "Kept, unchecked"), ("ST-1 Honed limestone", "Will be removed")])
         self.window.apply(model["revision"])
         self.assertEqual([region.Id for region in self.swatches(self.view)], [self.before[0], self.before[2]])
 
@@ -691,6 +714,11 @@ class RefusalTests(ToolCase):
             done = self.apply(PAINT, state={"target": "new"})["done"]
         self.doc.IsModifiable = False
         self.assertEqual((done["status"], done["summary"]), ("failed", "The change may be partly there"))
+
+    def test_what_revit_warned_of_is_said_to_be_revits(self):
+        self.doc.failures = [("Material Legend", ("Warning", "Lines overlap."))]
+        done = self.apply(PAINT, state={"target": "new"})["done"]
+        self.assertEqual((done["status"], done["warnings"]), ("success", ["Revit warns: Lines overlap."]))
 
     def test_revit_refuses(self):
         with mock.patch.object(revit.FilledRegion, "Create", staticmethod(mock.Mock(side_effect=revit.BadArgument("Details can't be drawn in the view.")))):

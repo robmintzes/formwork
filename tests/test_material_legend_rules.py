@@ -439,9 +439,9 @@ class RecordTests(unittest.TestCase):
 class SentenceTests(unittest.TestCase):
     def test_the_footer_before_a_run(self):
         cases = (
-            ({"add": 2, "keep": 2, "update": 1, "remove": 1}, "2 rows to add, 1 to update, 1 to remove.", "2 unchanged."),
+            ({"add": 2, "keep": 2, "update": 1, "remove": 1}, "2 rows to add, 1 to change, 1 to remove.", "2 unchanged."),
             ({"add": 3}, "3 rows to add.", ""),
-            ({"keep": 1, "update": 1, "move": 2}, "1 row to update.", "1 unchanged. 2 rows move into place."),
+            ({"keep": 1, "update": 1, "move": 2}, "1 row to change.", "1 unchanged. 2 rows move into place."),
             ({"move": 1, "keep": 2}, "1 row moves into place.", ""),
             ({"keep": 3}, "Up to date.", "Nothing to change."),
             ({}, "Up to date.", "Nothing to change."))
@@ -454,13 +454,13 @@ class SentenceTests(unittest.TestCase):
         style = " Border Thin Lines, hatch line weight 1; labels in Arial."
         cases = (
             ({"adds": 2, "updates": 1, "removes": 1, "new_types": 2, "new_notes": 2, "renamed_types": 1},
-             "Adds 2 rows, updates 1, and removes 1 in X. Makes 2 filled-region types and 2 labels, renames 1 "
+             "Adds 2 rows, changes 1, and removes 1 in X. Makes 2 filled-region types and 2 labels, renames 1 "
              "filled-region type."),
             ({"adds": 1, "new_types": 1}, "Adds 1 row in X. Makes 1 filled-region type."),
             ({}, "No changes in X."),
-            ({"updates": 2, "renamed_types": 2}, "Updates 2 rows in X. Renames 2 filled-region types."),
+            ({"updates": 2, "renamed_types": 2}, "Changes 2 rows in X. Renames 2 filled-region types."),
             ({"removes": 1}, "Removes 1 row in X."),
-            ({"updates": 1, "removes": 2}, "Updates 1 row and removes 2 in X."))
+            ({"updates": 1, "removes": 2}, "Changes 1 row and removes 2 in X."))
         for over, head in cases:
             self.assertEqual(rules.disclosure(dict(base, **over)), head + style)
         for args, head in (((3, 2), "Makes 3 filled-region types and updates 2."), ((1, 0), "Makes 1 filled-region type."),
@@ -468,8 +468,10 @@ class SentenceTests(unittest.TestCase):
             self.assertEqual(rules.types_only_disclosure(*args), head + " Draws nothing.")
 
     def test_the_other_sentences(self):
-        self.assertEqual(rules.result_status(False, "A"), {"lead": "Updated in A.", "rest": "Next: drag it onto a sheet."})
-        self.assertEqual(rules.result_status(True, u"Ä (2)")["lead"], u"Created in Ä (2).")
+        self.assertEqual(rules.next_step("new", True),
+                         "Revit shows the view now. Next: drag it from the Project Browser onto a sheet.")
+        self.assertEqual(rules.next_step("new_legend", False),
+                         "Next: drag it from the Project Browser onto as many sheets as you like.")
         self.assertEqual(rules.placement_status("D"), {"lead": "Place the legend", "rest": "to create it in D."})
         self.assertEqual(rules.failure_status("No."), {"lead": "Nothing was changed.", "rest": "No. Details are in the log."})
         labels = [rules.primary_label(mode, has, missing) for mode, has, missing in
@@ -644,7 +646,7 @@ class PlanTests(unittest.TestCase):
                 change(snap["type_looks"][1])
                 out = plan.build_plan(snap, state((1, "A"), target=10))
                 self.assertEqual(actions(out)[1], ("update", ["swatch"]))
-                self.assertEqual(out["status"]["lead"], "1 row to update.")
+                self.assertEqual(out["status"]["lead"], "1 row to change.")
                 self.assertTrue(out["primary"]["enabled"])
         snap = built([(1, "A")])
         snap["materials"][1]["bg"]["color"] = ""                     # Revit has no color to give
@@ -686,7 +688,7 @@ class PlanTests(unittest.TestCase):
                 snap = built([(1, "A"), (2, "B")])
                 change(snap["views"][10])
                 out = plan.build_plan(snap, state((1, "A"), target=10, remove_orphans=False))
-                self.assertEqual(out["status"], {"lead": "1 unselected row to redraw.", "rest": ""})
+                self.assertEqual(out["status"], {"lead": "1 unchecked row to redraw.", "rest": ""})
                 self.assertTrue(out["primary"]["enabled"])
 
     def test_a_dragged_legend_updates_where_it_now_is(self):
@@ -879,7 +881,7 @@ class PlanTests(unittest.TestCase):
         one = {"key": "view", "id": 41, "name": u"Ebene 1 Ü", "number": "", "views": 1}
         option = plan.scope_option(sheet)
         self.assertEqual(option["label"], "On this sheet: A-101 - Finish Plan")
-        self.assertEqual(option["desc"], "Materials on walls, floors, ceilings, or roofs shown in 3 views on sheet A-101.")
+        self.assertEqual(option["desc"], "Materials in walls, floors, roofs and ceilings shown in 3 views on sheet A-101.")
         self.assertIn("1 view on sheet", plan.scope_option(dict(sheet, views=1))["desc"])
         self.assertEqual(plan.scope_option(one)["label"], u"In this view: Ebene 1 Ü")
         for nothing in (None, dict(sheet, views=0), dict(one, key="schedule")):
@@ -912,12 +914,13 @@ class SurpriseTests(unittest.TestCase):
     def test_what_changed_since(self):
         def edit(key, value):
             return lambda snap: snap["views"][10].update({key: value})
+        scaled = "New view scale, so it is drawn again."
         cases = (
             ("renamed", edit("name", "Other"), [("", "The view is named Other now.")]),
-            ("scale", edit("scale", 96), [("", "The view's scale is 1:96 now."),
-                                          ("A", "It would be changed now."), ("B", "It would be changed now.")]),
+            ("scale", edit("scale", 96), [("", "The view's scale is 1:96 now."), ("A", scaled), ("B", scaled)]),
             ("dragged", edit("moved_by", [1.0, 0.0, 0.0]), [("", "The legend is in another place now.")]),
-            ("swatch deleted", edit("alive_ids", [201, 102, 202]), [("A", "It would be changed now.")]),
+            ("swatch deleted", edit("alive_ids", [201, 102, 202]),
+             [("A", "Its swatch was deleted in Revit, and is drawn again.")]),
             ("row dragged", edit("displaced_ids", [102]), [("B", "It would be moved now.")]),
             ("pattern shape", lambda snap: snap["patterns"].update({"70": {"name": "Other"}}),
              [("A", "Its pattern or color has changed.")]),
@@ -938,7 +941,7 @@ class SurpriseTests(unittest.TestCase):
             del snap["materials"][2]
         self.assertEqual(self.compare(material_gone), [("B", "It would be removed now.")])
         self.assertEqual(self.compare(material_gone, remove_orphans=False),
-                         [("B", "It would be kept now, though not selected.")])
+                         [("B", "It would be kept now, though unchecked.")])
 
         def taken(snap):
             snap["type_names"]["Legend_C"] = [999, None]
@@ -949,7 +952,7 @@ class SurpriseTests(unittest.TestCase):
             snap["type_looks"][1]["bg"]["color"] = "9,9,9"
         self.assertEqual(self.compare(recolored), [("A", "Its pattern or color has changed.")])
         self.assertEqual(self.compare(lambda snap: snap["type_looks"][1].update(masking=True)),
-                         [("A", "It would be changed now.")])
+                         [("A", "Masking was turned on for its type in Revit. It is turned off again.")])
 
     def test_a_row_without_a_label_goes_by_its_materials_name(self):
         found = self.compare(lambda snap: snap["materials"][1].update(bg={"pattern_id": 70, "color": "1,1,1"}),
@@ -963,8 +966,9 @@ class SurpriseTests(unittest.TestCase):
         def against(*rows, **over):
             later = plan.build_plan(snap, state(*rows, target=10, **over))
             return [(item["name"], item["what"]) for item in plan.surprises(shown, later)]
-        self.assertEqual(against((1, "A2"), (2, "B")), [("A", "It would be changed now.")])
-        self.assertEqual(against((2, "B"), (1, "A")), [("A", "It would be changed now."), ("B", "It would be changed now.")])
+        self.assertEqual(against((1, "A2"), (2, "B")), [("A", "New label.")])
+        moved = "It has a new place in the order."
+        self.assertEqual(against((2, "B"), (1, "A")), [("A", moved), ("B", moved)])
         self.assertEqual(against((1, "A"), (2, "B"), (3, "Oak")), [("Oak", "It would be added now.")])
         again = plan.build_plan(snap, state((1, "B2"), (2, "B"), target=10))
         other = plan.build_plan(snap, state((1, "C"), (2, "B"), target=10))
@@ -976,7 +980,7 @@ class SurpriseTests(unittest.TestCase):
         def untyped(snap):
             del snap["stamped_types"][1]
             del snap["type_names"]["Legend_A"]
-        self.assertEqual(self.compare(untyped), [("A", "It would be changed now.")])
+        self.assertEqual(self.compare(untyped), [("A", "Its filled-region type is gone, so a new one is made.")])
 
     def test_a_new_view_whose_name_was_taken_meanwhile(self):
         asked = state(new_name="Ground")

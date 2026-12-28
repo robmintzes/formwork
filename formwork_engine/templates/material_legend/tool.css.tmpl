@@ -11,10 +11,7 @@
 .ml-label-text { display: block; margin: 0 0 6px; font-size: var(--fs-text); color: var(--ink); }
 
 /* 01 Where it goes. */
-.ml .ws-segment label span { padding-left: 2px; padding-right: 2px; }
-.ml-place { margin-top: 12px; }
-.ml-place__words { margin: 0 0 8px; font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); }
-.ml-place__words:empty { display: none; }
+.ml-place { margin-top: 8px; }
 
 /* 02 Materials: a list with its own scroll, one tab stop. */
 .ml-search { display: flex; margin-top: 10px; }
@@ -50,6 +47,8 @@
 .ml-names { margin-top: 12px; }
 .ml .ml-names > summary { cursor: pointer; font-size: var(--fs-text); color: var(--ink); list-style: revert; justify-content: flex-start; }
 .ml-names .ws-field { margin-top: 10px; }
+.ml .ml-types { align-items: flex-start; margin: 16px 0 0; }
+.ml .ml-types + .ws-note { margin-top: 4px; }
 
 /* 04 Layout. */
 .ml-diagram { display: block; width: 270px; max-width: 100%; height: auto; margin: 4px auto 10px; }
@@ -145,12 +144,40 @@
 
 /* A narrow window: the preview, then the choices, on one page. Long lists keep their own scroll. */
 @media (min-width: 761px) and (max-height: 800px) {
+  /* Room for the materials: the steps closer together, and Show beside its list. */
+  .ml .ml-show { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 10px; }
+  .ml .ml-show > label { margin: 0; }
+  .ml .ws-field { margin-top: 6px; }
+  .ml .ws-field > label { margin-bottom: 0; line-height: 1.25; }
+  .ml .ws-rail__scroll { padding-top: 14px; }
+  .ml .ws-step { margin-bottom: 14px; padding-bottom: 14px; }
+  .ml .ws-step h2 { margin-bottom: 10px; }
   .ml .ws-header { padding-top: 8px; padding-bottom: 8px; }
   /* The name first, the firm's line after it: one line of header instead of two. */
   .ml .ws-header > div:first-child { display: flex; flex-direction: row-reverse; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 2px 14px; }
   .ml .ws-title { margin: 0; font-size: 30px; }
   .ml .ws-wordmark { height: 40px; }
   .ml .ws-actions { padding-top: 8px; padding-bottom: 8px; }
+}
+/* A very short window with two panes, as at 200% zoom: one material is still in view under what comes before it. */
+@media (min-width: 761px) and (max-height: 500px) {
+  .ml .ws-header { padding-top: 2px; padding-bottom: 2px; }
+  .ml .ws-title { font-size: 24px; }
+  .ml .ws-wordmark { height: 30px; }
+  .ml .ws-actions { padding-top: 6px; padding-bottom: 6px; }
+  .ml .ws-rail__scroll { padding-top: 4px; }
+  .ml .ws-step { margin-bottom: 6px; padding-bottom: 6px; }
+  .ml .ws-step h2 { margin-bottom: 2px; font-size: var(--fs-text); }
+  /* Each field's name beside it, too. A view's name is cut sooner, and its list still shows it whole. */
+  .ml .ml-inline { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 10px; margin-top: 4px; }
+  .ml #name-field { grid-template-columns: 96px minmax(0, 1fr); }
+  .ml .ml-inline > label { margin: 0; line-height: 1.25; }
+  .ml .ml-inline > p { grid-column: 1 / -1; }
+  .ml .ws-rail__scroll .ws-note { margin-top: 4px; line-height: 1.35; }
+  .ml .ml-search, .ml .ml-bar { margin-top: 4px; }
+  .ml .ml-bar .ml-count { display: none; }       /* Check all says how many are listed */
+  .ml-materials { margin-top: 0; padding-top: 2px; }
+  .ml .ml-bar .ws-tool { padding-top: 3px; padding-bottom: 3px; }
 }
 @media (max-width: 760px) {
   html:has(body.ml) { scroll-padding-bottom: 190px; }

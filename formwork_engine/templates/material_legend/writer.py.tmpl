@@ -296,10 +296,11 @@ def run(doc, snapshot, plan):
     except Exception as error:
         log(u"Material Legend: failed: {}", error)
         return _failed("Nothing was changed", u"Revit stopped the change: {}".format(error))
-    if drawing.lost > 0:
-        warnings.append("{} went with the swatches that {} on.".format(counted(drawing.lost, "dimension"), "it was" if drawing.lost == 1 else "they were"))
+    said = [u"Revit warns: {}".format(text) for text in warnings]
+    if drawing.lost > 0:        # the tool's own words, not Revit's
+        said.append(u"{} went with the swatches that {} on.".format(counted(drawing.lost, "dimension"), "it was" if drawing.lost == 1 else "they were"))
     return {"status": "success", "summary": _summary(plan, view, len(drawing.updated)), "view": None if view is None else eid_int(view.Id),
-            "warnings": [u"Revit warns: {}".format(text) for text in warnings]}
+            "warnings": said}
 
 
 def _summary(plan, view, updated):

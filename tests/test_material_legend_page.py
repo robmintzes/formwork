@@ -208,7 +208,9 @@ const dialog = () => document.querySelector(".ws-dialog");
 const dialogButtons = () => dialog().querySelectorAll("button");
 const viewOptions = () => $("view").querySelectorAll("option");
 const viewId = name => viewOptions().find(o => o.textContent.startsWith(name)).value;
-const pickMode = async name => { $("mode-" + name).checked = true; moveFocus($("mode-" + name)); dispatch($("mode-" + name), "change"); await serve(); };
+const pickMode = async name => { assert.notEqual($("mode-types").checked, name === "types"); tap($("mode-types")); await serve(); };
+const SCALE = "Swatches at printed size. Labels and spacing are not to scale. Line weights are not shown.";
+const EMPTY = "Check materials to see the legend here. To update a legend that this tool drew, choose its view.";
 const pickView = async value => { choose($("view"), value); };
 
 // Motion off, so that nothing is on its way while the test looks.
@@ -303,7 +305,7 @@ class RenderTests(unittest.TestCase):
     def test_the_page_uses_the_kits_parts(self):
         page = rendered()["tool.html"]
         for part in ('class="ws-header"', 'class="ws-wordmark"', 'class="ws-motion"', 'data-usage="reusable"', "ws-divider",
-                     "ws-actions", "ws-search", "ws-preview", "ws-segment", "/bridge.js", "/tool-ui.js", "/motion.js", "/workspace.css",
+                     "ws-actions", "ws-search", "ws-preview", "ws-check", "/bridge.js", "/tool-ui.js", "/motion.js", "/workspace.css",
                      'src="fill-pattern.js"'):
             self.assertIn(part, page)
         steps = re.findall(r'<span class="ws-step__index"[^>]*>', page)
@@ -436,7 +438,7 @@ assert.equal(all(out, "g").length, 8); assert.match(out.notes[0], /first 8 sets/
 out = draw(off, layer("n"), {n: lined([grid()], {truncated: true})});
 assert.match(out.notes[0], /first 8 sets/);
 out = draw(off, off, {});
-assert.equal(all(out, "rect").length, 1); assert.equal(frame(out).getAttribute("stroke-dasharray"), "2 2", "no pattern at all");
+assert.equal(all(out, "rect").length, 1); assert.ok(!frame(out).getAttribute("stroke-dasharray"), "no pattern prints as a solid frame");
 ''')
 
     def test_a_color_is_three_numbers_or_none_and_nothing_has_an_id(self):
@@ -475,7 +477,7 @@ assert.ok(!$("main-body").inert);
 assert.deepEqual(viewOptions().map(o => o.textContent), ["New legend view", "New drafting view", "Door types (legend view)", "Finish notes (drafting view)"]);
 assert.equal($("view").value, "new");
 assert.ok(shown("name-field")); assert.equal($("new-name").value, "Finish Legend");
-assert.match($("sheet-rule").textContent, /new drafting view can go on one sheet/);
+assert.equal($("where-words").textContent, "A new drafting view can go on one sheet.");
 assert.ok(!shown("place-block"));
 assert.equal($("show").value, "in_use");
 assert.deepEqual($("show").children.map(o => o.textContent), ["In use in this model", "All materials", "In this view: Level 1"]);
@@ -483,7 +485,7 @@ assert.deepEqual(listed(), [FELT, GLASS, "Möbelplatte", PAINT, INK, STONE, "TZ-
 assert.equal($("pick-count").textContent, "0 checked · 8 listed");
 assert.equal($("btn-check").textContent, "Check all 8"); assert.ok(locked($("btn-uncheck")));
 assert.equal(rows().length, 0); assert.ok(shown("labels-empty")); assert.ok(!shown("labels-words"));
-assert.equal(prows().length, 0); assert.equal($("preview-empty").textContent, "Check materials to see the legend here.");
+assert.equal(prows().length, 0); assert.equal($("preview-empty").textContent, EMPTY);
 assert.equal(note(), "Check the materials that go in the legend."); assert.ok(locked(run()) && !problem());
 assert.equal(label(), "Create legend"); assert.equal(state(), "Nothing checked");
 assert.equal(spoken.filter(w => w.startsWith("Preview ready.")).length, 1);
@@ -498,9 +500,10 @@ assert.equal(rows().length, 6); assert.equal(labels()[0], "FB-1 Felt");
 assert.ok(mat(FELT).checked && !mat(OAK).checked);
 assert.deepEqual(pills(), ["Unchanged", "Unchanged", "Unchanged", "Unchanged", "Unchanged", "Changed"], "a material has another color now");
 assert.ok(!shown("name-field"));
-assert.match($("place-words").textContent, /^The legend is updated where it is\./);
+assert.match($("where-words").textContent, /^A drafting view can go on one sheet\. The legend is updated where it is\./);
 assert.ok($("btn-place").hidden);
-assert.equal(note(), "1 row to update. 5 unchanged. One Undo takes it all back."); assert.ok(!locked(run()));
+assert.equal(note(), "1 row to change. 5 unchanged. One Undo takes it all back."); assert.ok(!locked(run()));
+assert.deepEqual(notesOf(prows()[5]), ["Its color or pattern changed in Revit."]);
 assert.equal(label(), "Update legend"); assert.equal(state(), "Nothing changed yet");
 tap(run()); await serve("apply"); await serve();
 assert.equal(note(), "Up to date. Nothing to change."); assert.ok(locked(run()));
@@ -526,7 +529,7 @@ assert.equal($("size-box_w").value, "20"); assert.equal($("dim-text-box_w").text
 await check(PAINT);
 type($("size-box_w"), "25 mm"); await wait(250); await serve();
 assert.equal($("dim-text-box_w").textContent, "25 mm");
-assert.match($("sheet-words").textContent, /^Shown at printed size\.$/);
+assert.equal($("sheet-words").textContent, SCALE);
 ''', "metric")
 
     def test_a_project_without_materials(self):
@@ -534,11 +537,14 @@ assert.match($("sheet-words").textContent, /^Shown at printed size\.$/);
 await open();
 assert.equal(materialItems().length, 0); assert.ok($("material-list").hidden);
 assert.equal($("materials-empty").textContent, "This project has no materials. Add some in Revit, then press Read again.");
-assert.equal($("preview-empty").textContent, "This project has no materials. Add some in Revit, then press Read again.");
-assert.equal(note(), "This project has no materials, so there is no legend to make."); assert.ok(locked(run()));
+assert.ok(!shown("preview-empty"), "the reason is there once");
+assert.equal(note(), "Nothing to make yet."); assert.ok(locked(run())); assert.equal(state(), "No materials");
+for (const id of ["pick-count", "btn-check", "btn-uncheck", "show-words"]) assert.ok(!shown(id), id);
+assert.ok(shown("btn-read"));
 await control("add_materials", 2);
 tap($("btn-read")); await serve("init_data"); await serve();
 assert.deepEqual(listed(), ["ZZ-000", "ZZ-001"]); assert.equal(note(), "Check the materials that go in the legend.");
+assert.ok(shown("btn-check") && shown("pick-count"));
 ''', "none")
 
 
@@ -560,7 +566,7 @@ assert.equal(state(), "Check the settings");
 type($("new-name"), "Legend A"); await wait(250); await serve();
 assert.ok(!shown("error-new_name")); assert.ok(!$("new-name").getAttribute("aria-invalid")); assert.equal(note(), "1 row to add." + UNDO);
 choose($("view"), "new_legend"); await serve();
-assert.match($("sheet-rule").textContent, /A legend can go on many sheets/);
+assert.equal($("where-words").textContent, "A legend can go on many sheets.");
 assert.equal($("new-name").value, "Legend A", "what was typed stays");
 ''')
 
@@ -582,7 +588,7 @@ const notes = viewId("Finish notes");
 choose($("view"), notes); assert.equal(asked().target, Number(notes)); await serve();
 assert.ok(shown("place-block")); assert.ok(!$("btn-place").hidden);
 assert.equal($("btn-place").textContent, "Place legend");
-assert.match($("place-words").textContent, /^Press Place legend/);
+assert.match($("where-words").textContent, /one sheet\. Press Place legend/);
 assert.equal(note(), "Place the legend to create it in Finish notes."); assert.ok(locked(run()) && !problem());
 assert.equal(state(), "No place picked yet");
 tap($("btn-place"));
@@ -597,12 +603,12 @@ assert.ok(!$("main-body").inert);
 assert.deepEqual(asked().anchor, [2, 5, 0]);
 assert.equal(document.activeElement, $("btn-place"));
 await serve();
-assert.match($("place-words").textContent, /^A place is picked/); assert.equal($("btn-place").textContent, "Pick another place");
+assert.match($("where-words").textContent, /A place is picked/); assert.equal($("btn-place").textContent, "Pick another place");
 assert.equal(note(), "2 rows to add." + UNDO); assert.ok(!locked(run()));
 await wait(500);
 assert.ok(spoken.some(w => w.startsWith("A place is picked.")));
 tap($("btn-place")); await serve("place");
-assert.ok(spoken.includes("No place was picked.")); nothingWaits("preview");
+assert.ok(spoken.includes("The place stays where it was.")); nothingWaits("preview");
 assert.ok(!locked(run()), "the place picked before still counts");
 choose($("view"), "new"); assert.equal(asked().anchor, null); await serve();
 ''')
@@ -619,24 +625,40 @@ assert.equal(document.activeElement, $("btn-place")); assert.ok(!$("main-body").
 assert.ok(reported().some(m => m.includes("place failed")));
 ''')
 
+    def test_a_first_pick_that_is_canceled(self):
+        self.run_page(r'''
+await open();
+await check(PAINT);
+choose($("view"), viewId("Finish notes")); await serve();
+tap($("btn-place")); await serve("place"); await serve();
+choose($("view"), "new"); await serve();
+choose($("view"), viewId("Door types")); await serve();
+tap($("btn-place")); await serve("place");
+assert.ok(spoken.includes("No place was picked."));
+''')
+
     def test_only_types_hides_what_only_a_drawing_needs(self):
         self.run_page(r'''
 await open();
 await check(PAINT, OAK);
 await pickMode("types");
 assert.equal(asked().mode, "types");
-assert.ok(!shown("where-draw")); assert.ok(!shown("layout-draw")); assert.ok(shown("types-words"));
+assert.equal($("types-words").textContent.indexOf("No view is needed"), 0); assert.ok(shown("types-words"));
+assert.ok($("view").disabled && $("new-name").disabled, "step 01 is unavailable");
+assert.ok(!shown("where-words") && !shown("place-block")); assert.ok(!shown("layout-draw"));
+assert.equal($("title-preview").textContent, "The types"); assert.equal($("sheet").getAttribute("aria-label"), "The types as they will be");
 assert.ok($("disclosure").hidden, "the foot says it, so it isn't said twice");
 assert.equal(note(), "Makes 2 filled-region types. Draws nothing." + UNDO);
 assert.equal(label(), "Create types");
 assert.deepEqual(pills(), ["New type", "New type"]);
-assert.match($("sheet-words").textContent, /what each filled-region type looks like/);
+assert.match($("sheet-words").textContent, /^The swatches show what each filled-region type looks like\. Line weights are not shown\./);
 tap(run()); await serve("apply");
 assert.equal($("result-summary").textContent, "2 filled-region types made.");
 await serve();
 assert.equal(label(), "Update types"); assert.deepEqual(pills(), ["Unchanged", "Unchanged"]);
 await pickMode("draw");
-assert.ok(shown("where-draw")); assert.equal(label(), "Create legend");
+assert.ok(!$("view").disabled && shown("where-words")); assert.equal(label(), "Create legend");
+assert.equal($("title-preview").textContent, "The legend");
 ''')
 
 
@@ -650,6 +672,7 @@ choose($("view"), "new"); await serve();
 choose($("view"), notes);
 assert.deepEqual(last("target_defaults").kwargs, {view: Number(notes)});
 assert.ok(locked(run())); assert.equal(note(), "Reading the legend in that view…"); nothingWaits("preview");
+assert.equal($("where-words").textContent, "Reading the legend in this view…", "not the last view's sheets");
 await serve("target_defaults");
 assert.ok(!dialog(), "nothing that the user set up would be lost");
 await serve();
@@ -665,7 +688,8 @@ await check(OAK);
 assert.equal(rows().length, 7);
 choose($("view"), notes); await serve("target_defaults");
 assert.ok(dialog()); assert.match(dialog().textContent, /Use the legend in Finish notes\?/);
-assert.match(dialog().textContent, /6 rows and its own sizes\. They would replace the 7 rows/);
+assert.match(dialog().textContent, /Finish notes has a legend with 6 rows and its own sizes\. Use them, or keep the 7 rows that you set up\?/);
+assert.match(dialog().textContent, /If you keep yours, they replace that legend when you press Update legend\./);
 assert.equal(document.activeElement, dialogButtons()[0], "Enter alone keeps the rows");
 nothingWaits("preview"); assert.ok(locked(run()));
 tap(dialogButtons()[0]); await flush();
@@ -841,10 +865,10 @@ assert.equal(part(rows()[0], "take").getAttribute("aria-label"), "Take PT-1_Whit
 assert.equal(field(rows()[1]).getAttribute("aria-label"), "Label for WD-1_White Oak, row 2");
 const down = part(rows()[0], "down");
 tap(down); assert.deepEqual(rowNames(), [OAK, PAINT, STONE]);
+assert.equal(spoken[spoken.length - 1], "PT-1_White moved to row 2 of 3.", "at once, not with the preview");
 assert.deepEqual(asked().rows.map(r => r.label), ["WD-1 White oak, rift cut", "PT-1 Eggshell, warm white", "ST-1 Honed limestone"]);
 assert.equal(document.activeElement, down, "the same button on the same row");
 await serve(); await wait(500);
-assert.ok(spoken.some(w => w.startsWith("PT-1_White moved to row 2 of 3.")), JSON.stringify(spoken));
 tap(part(rows()[0], "up")); nothingWaits("preview");
 tap(part(rows()[2], "up")); await serve(); assert.deepEqual(rowNames(), [OAK, STONE, PAINT]);
 ''')
@@ -943,12 +967,15 @@ assert.equal(twice(rows()[0]), ""); assert.ok(!field(rows()[0]).getAttribute("ar
 await open();
 await check(PAINT);
 assert.equal($("prefix").value, "Legend_");
-assert.equal($("prefix-words").textContent, "Each material gets a filled-region type named Legend_ plus its label, like Legend_PT-1 Eggshell, warm white.");
+assert.equal($("shared-words").textContent, "Each material gets one filled-region type, named Legend_ and its label. All legends share it: " +
+  "a new label here renames the type, but the text in other legends stays.");
+assert.equal($("prefix-words").textContent, "For example: Legend_PT-1 Eggshell, warm white");
 assert.ok(!$("names").open);
 type($("prefix"), "A{"); await wait(250); await serve(); await wait(900);
 assert.ok($("names").open); assert.match($("error-prefix").textContent, /^A prefix can't contain/);
 type($("prefix"), "A_"); await wait(250); await serve();
-assert.ok(!shown("error-prefix")); assert.match($("prefix-words").textContent, /like A_PT-1/);
+assert.ok(!shown("error-prefix")); assert.match($("prefix-words").textContent, /: A_PT-1/);
+assert.match($("shared-words").textContent, /named A_ and its label/);
 ''')
 
 
@@ -1021,11 +1048,11 @@ assert.deepEqual(pills(), ["New", "New", "New"]);
 assert.equal(prows()[0].querySelector(".ml-pill").getAttribute("data-tone"), "ok");
 assert.equal(prows()[0].querySelector(".ml-prow__type").textContent, "Legend_PT-1 Eggshell, warm white");
 assert.deepEqual(notesOf(prows()[1]), ["No surface pattern."]);
-assert.equal(swatchOf(prows()[1]).querySelector(".ml-frame").getAttribute("stroke-dasharray"), "2 2");
+assert.ok(!swatchOf(prows()[1]).querySelector(".ml-frame").getAttribute("stroke-dasharray"));
 assert.equal(swatchOf(prows()[0]).getAttribute("width"), "72"); assert.equal(swatchOf(prows()[0]).getAttribute("height"), "36");
 assert.ok(swatchOf(prows()[2]).querySelectorAll("line").length >= 0);
 assert.match($("disclosure").textContent, /^Adds 3 rows in Finish Legend\. .*Border Thin Lines, hatch line weight 1;/);
-assert.match($("sheet-words").textContent, /^Shown at printed size\. Model patterns are drawn at the view's scale, 1:48\.$/);
+assert.equal($("sheet-words").textContent, SCALE + " Model patterns are drawn at the view's scale, 1:48.");
 assert.equal(prows()[0].style.marginTop, "0px"); assert.equal(prows()[1].style.marginTop, "12px", "an eighth of an inch");
 assert.equal(prows()[1].querySelector(".ml-prow__words").style.marginLeft, "12px");
 const small = rows()[0].querySelector(".ml-swatch"); assert.equal(small.getAttribute("width"), "34");
@@ -1067,7 +1094,7 @@ assert.ok(gone.querySelector(".ml-prow__type").hidden);
 assert.equal($("row-count").textContent, "5 rows, 1 to be removed");
 assert.ok(shown("orphans-field") && $("remove-orphans").checked);
 tap($("remove-orphans")); assert.equal(asked().remove_orphans, false); await serve();
-assert.equal(prows()[5].querySelector(".ml-pill").textContent, "Kept, not selected");
+assert.equal(prows()[5].querySelector(".ml-pill").textContent, "Kept, unchecked");
 assert.ok(!prows()[5].classList.contains("ml-prow--gone"));
 assert.ok(shown("orphans-field") && !$("remove-orphans").checked);
 ''', "drawn")
@@ -1078,7 +1105,7 @@ await open();
 await check(PAINT);
 $("sheet").clientWidth = 500;
 type($("size-box_w"), "8"); await wait(250); await serve();
-assert.match($("sheet-words").textContent, /^Shown at \d+% of printed size, to fit\./);
+assert.match($("sheet-words").textContent, /^Swatches at \d+% of printed size, to fit\. Labels and spacing are not to scale\. Line weights are not shown\./);
 assert.ok(Number(swatchOf(prows()[0]).getAttribute("width")) <= 320);
 ''')
 
@@ -1207,6 +1234,8 @@ const said = note();
 assert.equal(spoken.filter(w => w === said).length, 1);
 comeBack(); await serve(); await wait(500);
 assert.equal(spoken.filter(w => w === said).length, 1);
+await check(OAK); await wait(500);
+assert.equal(spoken[spoken.length - 1], "2 rows to add.", "only what changed: not the sentence about Undo again");
 ''')
 
 
@@ -1228,7 +1257,8 @@ assert.ok(windowEvent(NS + ":escape", {cancelable: true}).defaultPrevented, "Esc
 nothingWaits("close_window");
 await serve("apply");
 assert.ok(shown("result")); assert.equal($("result-title").textContent, "Done");
-assert.equal($("result-summary").textContent, "Finish Legend: 2 rows added.");
+assert.equal($("result-summary").textContent,
+  "Finish Legend: 2 rows added. Revit shows the view now. Next: drag it from the Project Browser onto a sheet.");
 assert.ok(!$("main-body").inert && !locked($("btn-close")));
 assert.equal(document.activeElement, $("result"), "not on a button that can't be pressed now");
 nothingWaits("init_data");
@@ -1254,6 +1284,8 @@ await check(PAINT);
 await control("refuses");
 tap(run()); await serve("apply");
 assert.equal($("result-title").textContent, "Nothing was changed");
+assert.equal($("result-summary").textContent,
+  "You can try once more. If Revit refuses again, copy the report and send it to whoever looks after your toolbar.");
 assert.match($("result-list").textContent, /Why.*The swatch for PT-1 Eggshell, warm white did not come out as it was planned\./);
 assert.equal(document.activeElement, $("result"));
 assert.equal(document.body.getAttribute("data-state"), "failure");
@@ -1317,8 +1349,27 @@ tap(run());
 windowEvent("error", {message: "boom", error: new Error("boom")});
 assert.match(note(), /^The page stopped working while Revit was making the change\. Look at the project; one Undo takes the change back\./);
 assert.equal(document.activeElement, $("btn-close")); assert.ok(!locked($("btn-close")));
+assert.ok(!windowEvent(NS + ":escape", {cancelable: true}).defaultPrevented, "so the window asks to close");
+windowEvent(NS + ":close-request", {cancelable: true}); assert.equal(sent("close_window").length, 1, "it need not wait for Revit");
 await serve("apply");
-assert.match(note(), /while Revit was making the change/);
+assert.equal(note(), "The page stopped working. Revit made the change: Finish Legend: 1 row added. One Undo takes it back. " +
+  "Close this window and run the tool again.");
+assert.equal(spoken[spoken.length - 1], note());
+assert.ok($("main-body").inert && !shown("result")); assert.equal(state(), "Stopped");
+tap($("btn-close")); assert.equal(sent("close_window").length, 2);
+nothingWaits("preview");
+''')
+        for spoil in ('await control("refuses");', 'await control("away", true);', 'await control("repaint", PAINT, [1, 2, 3]);'):
+            with self.subTest(spoil):
+                self.run_page(r'''
+await open();
+await check(PAINT);
+''' + spoil + r'''
+tap(run());
+windowEvent("error", {message: "boom", error: new Error("boom")});
+await serve("apply");
+assert.equal(note(), "The page stopped working. Nothing was changed. Close this window and run the tool again.");
+assert.ok($("main-body").inert && !shown("result")); nothingWaits("init_data");
 ''')
 
     def test_escape_asks_before_it_throws_work_away(self):
