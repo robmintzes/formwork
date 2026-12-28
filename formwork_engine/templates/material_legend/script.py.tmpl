@@ -39,7 +39,7 @@ class MaterialLegendWindow(WebToolWindow):
         self.plan = None            # what that model showed
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1240, 800
-        self.MinWidth, self.MinHeight = 390, 560
+        self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
 
     def project_changed(self, sender, args):
         """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""

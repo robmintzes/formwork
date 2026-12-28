@@ -756,7 +756,7 @@ class PlanTests(unittest.TestCase):
 
     def test_no_rows(self):
         out = plan.build_plan(snapshot(), dict(state(), rows=[]))
-        self.assertEqual(out["status"], {"lead": "Choose materials", "rest": "to build the legend."})
+        self.assertEqual(out["status"], {"lead": "Check the materials", "rest": "that go in the legend."})
         self.assertEqual((out["disclosure"], out["primary"]["enabled"], out["rows"]), ("", False, []))
 
     def test_a_newer_or_unreadable_record_is_never_written_over(self):

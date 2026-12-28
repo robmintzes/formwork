@@ -522,7 +522,7 @@ def build_plan(snapshot, state):
     if errors:
         status = {"lead": "Can't run yet.", "rest": errors[0]["message"]}
     elif not rows_in:
-        status = {"lead": "Choose materials", "rest": "to build the legend."}
+        status = {"lead": "Check the materials", "rest": "that go in the legend."}
     elif needs_placement:
         status = rules.placement_status(target["name"])
     elif mode == "types":

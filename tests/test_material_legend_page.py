@@ -484,7 +484,7 @@ assert.equal($("pick-count").textContent, "0 checked · 8 listed");
 assert.equal($("btn-check").textContent, "Check all 8"); assert.ok(locked($("btn-uncheck")));
 assert.equal(rows().length, 0); assert.ok(shown("labels-empty")); assert.ok(!shown("labels-words"));
 assert.equal(prows().length, 0); assert.equal($("preview-empty").textContent, "Check materials to see the legend here.");
-assert.equal(note(), "Choose materials to build the legend."); assert.ok(locked(run()) && !problem());
+assert.equal(note(), "Check the materials that go in the legend."); assert.ok(locked(run()) && !problem());
 assert.equal(label(), "Create legend"); assert.equal(state(), "Nothing checked");
 assert.equal(spoken.filter(w => w.startsWith("Preview ready.")).length, 1);
 assert.equal(run().getAttribute("aria-describedby"), "action-note");
@@ -496,12 +496,14 @@ await open();
 assert.equal(viewOptions().find(o => o.value === $("view").value).textContent, "Finish notes (drafting view, has a legend)");
 assert.equal(rows().length, 6); assert.equal(labels()[0], "FB-1 Felt");
 assert.ok(mat(FELT).checked && !mat(OAK).checked);
-assert.deepEqual(pills(), Array(6).fill("Unchanged"));
+assert.deepEqual(pills(), ["Unchanged", "Unchanged", "Unchanged", "Unchanged", "Unchanged", "Changed"], "a material has another color now");
 assert.ok(!shown("name-field"));
 assert.match($("place-words").textContent, /^The legend is updated where it is\./);
 assert.ok($("btn-place").hidden);
+assert.equal(note(), "1 row to update. 5 unchanged. One Undo takes it all back."); assert.ok(!locked(run()));
+assert.equal(label(), "Update legend"); assert.equal(state(), "Nothing changed yet");
+tap(run()); await serve("apply"); await serve();
 assert.equal(note(), "Up to date. Nothing to change."); assert.ok(locked(run()));
-assert.equal(label(), "Update legend"); assert.equal(state(), "Nothing to change");
 ''', "drawn")
 
     def test_from_a_sheet_and_in_a_metric_project(self):
@@ -536,7 +538,7 @@ assert.equal($("preview-empty").textContent, "This project has no materials. Add
 assert.equal(note(), "This project has no materials, so there is no legend to make."); assert.ok(locked(run()));
 await control("add_materials", 2);
 tap($("btn-read")); await serve("init_data"); await serve();
-assert.deepEqual(listed(), ["ZZ-000", "ZZ-001"]); assert.equal(note(), "Choose materials to build the legend.");
+assert.deepEqual(listed(), ["ZZ-000", "ZZ-001"]); assert.equal(note(), "Check the materials that go in the legend.");
 ''', "none")
 
 
@@ -630,7 +632,7 @@ assert.equal(label(), "Create types");
 assert.deepEqual(pills(), ["New type", "New type"]);
 assert.match($("sheet-words").textContent, /what each filled-region type looks like/);
 tap(run()); await serve("apply");
-assert.equal($("result-summary").textContent, "2 types made.");
+assert.equal($("result-summary").textContent, "2 filled-region types made.");
 await serve();
 assert.equal(label(), "Update types"); assert.deepEqual(pills(), ["Unchanged", "Unchanged"]);
 await pickMode("draw");
@@ -1228,7 +1230,7 @@ await serve("apply");
 assert.ok(shown("result")); assert.equal($("result-title").textContent, "Done");
 assert.equal($("result-summary").textContent, "Finish Legend: 2 rows added.");
 assert.ok(!$("main-body").inert && !locked($("btn-close")));
-assert.notEqual(document.activeElement, $("result"), "all went well");
+assert.equal(document.activeElement, $("result"), "not on a button that can't be pressed now");
 nothingWaits("init_data");
 assert.equal(asked().target, Number($("view").value)); assert.equal(asked().anchor, null);
 assert.equal(asked().new_name, "Finish Legend (2)");
