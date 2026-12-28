@@ -132,6 +132,16 @@ drafting or legend view, with a filled-region type for each material, and update
 changes and deletes only what it made. Medium risk, because its types are shared by every legend that shows the same material;
 live Revit verification is required before production use.
 
+## Generated tool registration: Type Mark Sync
+
+The opt-in `type-mark-sync` surface registers `type-mark-sync` (Type Mark Sync, PushButton, materials, Medium risk, sandbox)
+in the generated firm's **Materials** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/type_mark_sync/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Materials.panel/TypeMarkSync.pushbutton`. It writes the Material Mark of the finish
+layer into the Type Mark of floor, ceiling, roof and Generic Model types, and can change the code in their names. It writes to
+types only: never to a material, a family's name or an element in the model. Medium risk, because a type is shared by everything
+that is made of it; live Revit verification is required before production use.
+
 ## Generated tool registration: Pattern Studio
 
 The opt-in `pattern-studio` surface registers `pattern-studio` (Pattern Studio, PushButton,
