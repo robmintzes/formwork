@@ -279,8 +279,10 @@ def _known(doc, view, record):
 
 def _newer_in_central(doc, element):
     """Whether Revit would ask to reload before this can be changed, as far as this copy of the project knows."""
-    return doc.IsWorkshared and DB.WorksharingUtils.GetModelUpdatesStatus(doc, element.Id) in (
-        DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral)
+    if not doc.IsWorkshared or doc.IsDetached:
+        return False
+    status, _ = refused(lambda: DB.WorksharingUtils.GetModelUpdatesStatus(doc, element.Id))
+    return status in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral)
 
 
 def look_at(doc, snapshot, number):

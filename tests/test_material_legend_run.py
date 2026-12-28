@@ -331,6 +331,7 @@ class UpdateTests(ToolCase):
         way = XYZ(10, -4)
         for each in self.in_view(self.view, (revit.FilledRegion, revit.TextNote)):
             each.move(way)
+        self.changed()
         model = self.preview(PAINT, STONE, OAK, INK)
         self.assertTrue(model["followed_move"])
         self.assertEqual([pill for _, pill in self.actions(model)], ["Unchanged"] * 3 + ["New"])
@@ -341,6 +342,7 @@ class UpdateTests(ToolCase):
 
     def test_one_row_that_was_dragged_goes_back(self):
         self.swatches(self.view)[1].move(XYZ(4, 0))
+        self.changed()
         model = self.preview()
         self.assertEqual([pill for _, pill in self.actions(model)], ["Unchanged", "Moved", "Unchanged"])
         self.window.apply(model["revision"])
@@ -350,6 +352,7 @@ class UpdateTests(ToolCase):
         """One row up, every label would stand beside another material's swatch."""
         for region in self.swatches(self.view):
             region.move(XYZ(0, 0.5))
+        self.changed()
         model = self.preview()
         self.assertEqual((model["followed_move"], {pill for _, pill in self.actions(model)}), (False, {"Moved"}))
         self.window.apply(model["revision"])
@@ -367,6 +370,7 @@ class UpdateTests(ToolCase):
 
     def test_a_swatch_a_hair_out_of_place_stops_nothing(self):
         self.swatches(self.view)[1].move(XYZ(0.0009, 0))
+        self.changed()
         self.assertEqual({pill for _, pill in self.actions(self.preview())}, {"Unchanged"})
         self.draw(PAINT, STONE, OAK, INK)
 
@@ -416,6 +420,7 @@ class UpdateTests(ToolCase):
         gone, note = self.swatches(self.view)[0], [each for each in self.in_view(self.view, revit.TextNote) if each.Text.startswith("WD-1")][0]
         for each in (gone, note):
             self.doc.elements.pop(each.Id.Value)
+        self.changed()
         model = self.preview()
         self.assertEqual([pill for _, pill in self.actions(model)], ["Changed", "Unchanged", "Changed"])
         self.window.apply(model["revision"])
@@ -423,6 +428,7 @@ class UpdateTests(ToolCase):
 
     def test_a_swatch_with_another_type_gets_its_own_back(self):
         self.swatches(self.view)[2].kind = self.types()["Diagonal Up"].Id
+        self.changed()
         model = self.preview()
         self.assertEqual([pill for _, pill in self.actions(model)], ["Unchanged", "Unchanged", "Changed"])
         self.window.apply(model["revision"])
@@ -532,7 +538,10 @@ class UpdateTests(ToolCase):
         with mock.patch.object(self.script.reader, "drawn_in", mock.Mock(wraps=self.script.reader.drawn_in)) as asked:
             for _ in range(3):
                 self.preview()
-        self.assertLessEqual(asked.call_count, 1)
+            self.assertEqual(asked.call_count, 0)
+            self.changed()
+            self.preview()
+            self.assertEqual(asked.call_count, 1)
 
     def test_another_legend_that_changes_after_the_preview(self):
         self.draw(PAINT, state={"target": "new", "new_name": "Paints"})
@@ -554,6 +563,17 @@ class UpdateTests(ToolCase):
         self.assertEqual([region.loops[0][1][0].X for region in self.swatches(self.view)], [4.5] * 3, "it takes the new size, too")
         self.assertEqual(self.labels(self.view)[-1], "ST-1 Honed limestone")
 
+    def test_two_kept_rows_whose_materials_are_gone(self):
+        """One swatch was deleted, too, and the other isn't taken for it."""
+        for name in (STONE, OAK):
+            self.doc.elements.pop(self.id_of(name))
+        self.doc.elements.pop(self.before[1].Value)
+        self.changed()
+        model = self.preview(PAINT, state={"remove_orphans": False})
+        self.assertEqual(self.actions(model)[1:], [("WD-1 White oak, rift cut", "Kept, not selected"), ("ST-1 Honed limestone", "Will be removed")])
+        self.window.apply(model["revision"])
+        self.assertEqual([region.Id for region in self.swatches(self.view)], [self.before[0], self.before[2]])
+
     def test_a_kept_row_that_cannot_be_drawn_says_that_it_goes(self):
         for region in self.swatches(self.view)[1:2]:
             self.doc.elements.pop(region.Id.Value)
@@ -573,6 +593,23 @@ class UpdateTests(ToolCase):
         [note] = [each for each in self.in_view(self.view, revit.TextNote) if each.Text.startswith("WD-1")]
         self.assertAlmostEqual(note.Coord.Y, middle, msg="in the middle of its swatch again")
 
+    def test_a_kept_row_that_was_dragged_goes_back(self):
+        self.state = dict(self.state, rows=self.rows(PAINT, STONE), remove_orphans=False)
+        self.swatches(self.view)[2].move(XYZ(3, 0))
+        self.changed()
+        self.assertTrue(self.preview()["primary"]["enabled"])
+        self.draw(PAINT, STONE, PT1="PT-1 Milk")
+        self.assertAlmostEqual(self.swatches(self.view)[2].loops[0][0][0].X, 3.0)
+        self.assertFalse(self.preview()["primary"]["enabled"])
+
+    def test_a_swatch_whose_type_was_deleted(self):
+        self.swatches(self.view)[1].kind = self.types()["Diagonal Up"].Id
+        self.doc.elements.pop(self.types()["Legend_ST-1 Honed limestone"].Id.Value)
+        self.changed()
+        self.assertEqual([pill for _, pill in self.actions(self.preview())], ["Unchanged", "Changed", "Unchanged"])
+        self.draw()
+        self.assertEqual(self.swatches(self.view)[1].kind, self.types()["Legend_ST-1 Honed limestone"].Id)
+
     def test_a_label_with_two_spaces(self):
         self.draw(PAINT, STONE, OAK, PT1="PT-1  Milk")
         self.assertEqual({pill for _, pill in self.actions(self.preview())}, {"Unchanged"})
@@ -581,6 +618,8 @@ class UpdateTests(ToolCase):
         named(self.doc, OAK).look((None, (0, 0, 0)))
         self.changed()
         self.assertEqual(self.apply(state={"mode": "types"})["done"]["summary"], "1 filled-region type brought up to date")
+        self.assertEqual(self.apply(INK, PAINT, PT1="PT-1 Milk")["done"]["summary"], "1 filled-region type made, 1 filled-region type brought up to date")
+        self.apply(PAINT, STONE, OAK)
         for each in self.in_view(self.view, (revit.FilledRegion, revit.TextNote)):
             each.move(XYZ(5, 5))
         self.changed()
@@ -663,11 +702,16 @@ class RefusalTests(ToolCase):
         view = self.draw(PAINT, OAK, state={"anchor": [0.0, 0.0, 0.0]})
         self.doc.IsWorkshared, self.doc.borrowed = True, [self.types()["Legend_WD-1 White oak, rift cut"].Id]
         self.assertIn("Someone else is editing the filled-region type Legend_WD-1", self.nothing_happened(lambda: self.apply(PAINT, OAK, WD1="Oak")))
+        self.assertIn("filled-region type Legend_WD-1", self.nothing_happened(lambda: self.apply(PAINT, OAK, state={"prefix": "Finish_"})))
+        self.state["prefix"] = "Legend_"
         self.assertEqual(self.apply(PAINT, OAK, INK)["done"]["status"], "success", "that type doesn't change")
         self.doc.borrowed, self.doc.newer = [], [self.swatches(view)[1].Id]
         self.changed()
         self.assertEqual(self.preview(PAINT)["errors"][0]["message"], "Finish notes was changed in the central model. Reload Latest, then come back.")
-        self.doc.newer = []
+        self.doc.IsDetached = True
+        self.changed()
+        self.assertEqual(self.preview(PAINT)["errors"], [], "there is no central model to be newer")
+        self.doc.newer, self.doc.IsDetached = [], False
         for other in (view, self.swatches(view)[0]):
             self.doc.borrowed = [other.Id]
             self.changed()

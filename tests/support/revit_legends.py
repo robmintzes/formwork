@@ -45,7 +45,7 @@ class Document(revit_curves.Document):
     def __init__(self, title, unit="feetFractionalInches"):
         revit_curves.Document.__init__(self, title, unit=unit)
         self.notes_come_out, self.swatches_shift, self.copies_bring, self.keeps_scale, self.schemas = None, None, (), False, {}
-        self.default_text, self.newer = None, []
+        self.default_text, self.newer, self.IsDetached = None, [], False
 
     def GetElement(self, key):
         if isinstance(key, ElementId):

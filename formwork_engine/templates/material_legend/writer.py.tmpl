@@ -264,7 +264,7 @@ def to_set(region_type, material, weight):
 def description_to_set(region_type, label):
     """The type's Description when it isn't the label yet: the next legend with this material starts with the same one."""
     found = region_type.get_Parameter(DB.BuiltInParameter.ALL_MODEL_DESCRIPTION)
-    return found if found is not None and not found.IsReadOnly and (found.AsString() or "") != label else None
+    return found if found is not None and (found.AsString() or "") != label else None
 
 
 def _someone_elses(doc, plan):

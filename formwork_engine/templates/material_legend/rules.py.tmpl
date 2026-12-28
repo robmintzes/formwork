@@ -382,7 +382,7 @@ def reconcile(planned, settings, record, alive_ids, remove_orphans, moved=False,
             reasons.append("missing_box")
         if label and label_id is None and "label" not in reasons:
             reasons.append("missing_label")
-        if box_id is not None and box_id in retyped:
+        if box_id is not None and (box_id in retyped or (typed_ids is not None and material_id not in typed_ids)):
             reasons.append("type")
         if material_id in stale:
             reasons.append("swatch")
@@ -410,6 +410,8 @@ def reconcile(planned, settings, record, alive_ids, remove_orphans, moved=False,
                 reasons.append("type")
             if action["label"] and action["label_id"] is None:
                 reasons.append("missing_label")
+            if action["box_id"] in displaced or action["label_id"] in displaced:
+                reasons.append("position")
             action.update({"action": "orphan", "row": slot, "reasons": reasons})
             slot += 1
         actions.append(action)
@@ -746,7 +748,7 @@ def plan_summary(actions, types):
     entries = list((types.get("materials") or {}).values())
     tally = counts(actions)
     new_notes = sum(1 for action in actions
-                    if action["action"] in ("add", "update", "move") and clean_label(action.get("label"))
+                    if action["action"] in ("add", "update", "move", "orphan") and clean_label(action.get("label"))
                     and action.get("label_id") is None)
     return {"adds": tally["add"], "updates": tally["update"], "removes": tally["remove"],
             "new_types": sum(1 for entry in entries if entry.get("create")),
