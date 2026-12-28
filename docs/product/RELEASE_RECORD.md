@@ -585,11 +585,18 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - Walls are measured against their arcs once more after Revit has joined them, and taken back when one has moved.
   - A wall that the view cuts is dimensioned on its whole edge, or not at all.
   - A radius that stands for its neighbors too is marked TYP. The source only counted them.
+  - Model arcs go on the spline's workset, where the source put them on the active one.
+  - A spline in the main model while a design option is being edited, or in another option, is refused. The arcs would have
+    gone to the wrong place.
+  - The new lines are checked once more after Revit has saved them, and all of it is undone when one has changed.
 - **Changed, because it stopped the tool:** a wall type whose layers change with its height is left out, where one of them kept
   the source's window from opening; symbolic lines are only given a setting that they don't have yet, because Revit refuses
   some of them; settings are kept when a wall type's name has letters outside ASCII.
 - **Simpler:** the page draws the walls that Python planned; the source had a second copy of that math in the page.
+- **Reworded:** one word for one thing. An arc or straight line of the fit is a piece; its limits are named as the controls are.
 - **Left out:** nothing a user sees.
+- **Shared kit:** `changes.py` and `line_elements.py` in the web host, for any tool that changes the project or draws lines in
+  the place of others.
 - **Verification:** `tests/test_spline_arcs_profile.py`, `tests/test_spline_arcs_walls.py` and
   `tests/test_spline_arcs_preferences.py` for the rules, side by side with the source's; `tests/test_spline_to_arcs_run.py`,
   `tests/test_spline_to_arcs_drawing.py` and `tests/test_spline_to_arcs_page.py` on a stand-in for Revit; the whole of its

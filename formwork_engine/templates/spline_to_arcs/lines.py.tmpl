@@ -4,7 +4,7 @@ from __future__ import absolute_import, print_function
 
 from pyrevit import DB
 
-from {{ package }}.line_elements import attached_to, in_words, kind_of
+from {{ package }}.line_elements import attached_to, in_words, kind_of, option_problem
 
 __author__ = {{ author_literal }}
 
@@ -25,6 +25,9 @@ def problem_with(doc, element):
         return "This spline is pinned. Unpin it, then run the tool again."
     if element.GroupId != DB.ElementId.InvalidElementId:
         return "This spline is in a group or an array. Ungroup it, then run the tool again."
+    elsewhere = option_problem(doc, element, "This spline")
+    if elsewhere:
+        return elsewhere
     if doc.IsFamilyDocument:
         others = attached_to(doc, element)["others"]
         if others:

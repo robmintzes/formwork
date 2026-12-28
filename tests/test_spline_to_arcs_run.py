@@ -186,13 +186,58 @@ class LineTests(ToolCase):
         self.assertEqual({type(line.GeometryCurve) for line in made}, {Arc})
         self.assertEqual({(line.LineStyle._name, line.OwnerViewId) for line in made}, {("Medium Lines", self.doc.ActiveView.Id)})
         self.assertEqual(result["select"], [line.Id for line in made])
-        self.assertEqual(self.doc.events, ["start Spline to Arcs", "delete Lines", "commit Spline to Arcs"])
+        self.assertEqual(self.doc.events, ["start Spline to Arcs", "delete Lines", "commit Spline to Arcs", "one step: Spline to Arcs"])
 
     def test_a_model_spline_becomes_model_arcs_on_its_plane(self):
         self.use(*revit.project("model"))
         plane = self.source.SketchPlane
         self.run_it()
         self.assertEqual({line.SketchPlane for line in self.of(ModelCurve)}, {plane})
+
+    def test_a_model_spline_keeps_its_workset(self):
+        def shared():
+            doc, source = revit.project("model")
+            source.settings["ELEM_PARTITION_PARAM"].value, doc.active_workset, doc.IsWorkshared = 7, 3, True
+            self.use(doc, source)
+        shared()
+        self.assertEqual(self.run_it()["status"], "success")
+        self.assertEqual({line.WorksetId.IntegerValue for line in self.of(ModelCurve)}, {7})
+        shared()
+        draw = self.doc.Create.NewModelCurve
+
+        def not_editable(curve, plane):
+            made = draw(curve, plane)
+            made.settings["ELEM_PARTITION_PARAM"].IsReadOnly = True
+            return made
+        self.doc.Create.NewModelCurve = not_editable
+        result = self.run_it()
+        self.assertEqual((result["status"], result["counts"]["warn"]), ("partial", 1))
+        self.assertEqual(result["log"][0], "The new lines are on the active workset. Revit would not put them on the workset of the spline.")
+
+    def test_a_spline_in_another_design_option_is_refused(self):
+        self.use(*revit.project("model"))
+        problem, option = self.script.lines.problem_with, Thing(self.doc, "Option 2", None)
+        self.source.DesignOption = option
+        self.assertEqual(problem(self.doc, self.source), "This spline is in the design option Option 2. Edit that option first.")
+        self.doc.edited_option = option.Id
+        self.assertIsNone(problem(self.doc, self.source))
+        self.source.DesignOption = None
+        self.assertRegex(problem(self.doc, self.source), "in the main model, and a design option is being edited")
+        self.assertIsNone(problem(self.doc, DetailCurve(self.doc, NurbSpline(XYZ(), XYZ(5, 5), XYZ(9, 0)), view=self.doc.ActiveView)))
+
+    def test_lines_that_change_while_revit_saves_them_undo_everything(self):
+        def shorten(name):
+            line = self.of(DetailCurve)[2]
+            line.GeometryCurve = Line(line.GeometryCurve.GetEndPoint(0), XYZ(1, 1))
+
+        def erase(name):
+            self.of(DetailCurve)[2].IsValidObject = False
+        for change in (shorten, erase):
+            self.doc.at_commit = change
+            self.undone("changed or deleted while Revit saved them")
+            self.undone("changed or deleted while Revit saved them", walls=self.walls())
+        self.doc.at_commit = None
+        self.assertEqual(self.run_it()["status"], "success")
 
     def test_what_goes_with_the_spline_is_said_before_and_after(self):
         self.source.attached = [Dimension(self.doc), Thing(self.doc, "Lock", "OST_Constraints"), Thing(self.doc, "Lock", "OST_Constraints"),
@@ -585,6 +630,11 @@ class CommandTests(ToolCase):
         self.source.Pinned = True
         self.command(picks=[self.source])
         self.command(picks=[self.script.InvalidOperationException()])
+        with mock.patch.object(self.script.build, "for_page", side_effect=self.script.InvalidOperationException("Not now.")), \
+                self.assertRaisesRegex(self.script.InvalidOperationException, "Not now"):       # and not that nothing can be picked here
+            self.source.Pinned = False
+            self.command(picks=[self.source], while_open=lambda window: window.init_data())
+        self.source.Pinned = True
         self.doc.IsReadOnly = True
         self.command()
         for words, alert in zip(("is pinned", "can't pick elements in this view", "Open an editable project or family"), self.alerts):

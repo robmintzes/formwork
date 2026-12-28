@@ -197,8 +197,9 @@ class CurveElement(Element):
         self.GeometryCurve, curve.owner = curve, self
         self.OwnerViewId, self.SketchPlane, self.LineStyle = view.Id if view is not None else NONE, plane, doc.styles[0]
         self.Pinned, self.GroupId, self.IsValidObject, self.Category = False, NONE, True, doc.category("OST_Lines")
-        self.attached, self.IsReferenceLine, self.Parameters = [], False, []
-        self.settings = {"IS_VISIBLE_PARAM": Parameter("Visible", 1), "GEOM_VISIBILITY_PARAM": Parameter("Visibility", 57406)}
+        self.attached, self.IsReferenceLine, self.Parameters, self.DesignOption = [], False, [], None
+        self.settings = {"IS_VISIBLE_PARAM": Parameter("Visible", 1), "GEOM_VISIBILITY_PARAM": Parameter("Visibility", 57406),
+                         "ELEM_PARTITION_PARAM": Parameter("Workset", doc.active_workset)}
         for parameter in self.settings.values():
             parameter.AsInteger = lambda parameter=parameter: parameter.value
         self.Subcategory, self.IsDrawnInForeground, self.ReferenceType, self.visibility = None, False, "NotAReference", "as drawn"
@@ -209,6 +210,10 @@ class CurveElement(Element):
     def get_Parameter(self, which):
         found = [parameter for parameter in self.Parameters if parameter.Definition is which]
         return found[0] if found else self.settings.get(which) if not hasattr(which, "Name") else None
+
+    @property
+    def WorksetId(self):
+        return plain(IntegerValue=self.settings["ELEM_PARTITION_PARAM"].value)
 
     def GetVisibility(self):
         return self.visibility
@@ -473,7 +478,7 @@ class Document(revit_views.Document):
     def __init__(self, title="Harbor Library", family=False, unit="feetFractionalInches"):
         revit_views.Document.__init__(self, title)
         self.IsFamilyDocument, self.categories, self.quiet, self.failures = family, {}, [], []
-        self.last_id = 1000
+        self.last_id, self.active_workset, self.IsWorkshared, self.edited_option = 1000, 1, False, NONE
         self.refuses_walls = self.refuses_dimensions = self.at_commit = None
         self.shows, self.moves_walls, self.splits_edges, self.hides_ends, self.regenerated, self.goes_too = None, 0.0, False, False, True, []
         self.Application = plain(DocumentChanged=revit_families.Event(), ShortCurveTolerance=SHORT)
@@ -598,7 +603,7 @@ def modules(doc, alerts=None, dimensions=True):
     for kind in (Line, Arc, NurbSpline, HermiteSpline, CurveElement, DetailCurve, ModelCurve, SymbolicCurve, Dimension, SketchPlane, Level,
                  WallType, Wall, CylindricalFace, PlanarFace, Solid, DimensionType, Reference, Transaction, UV):
         setattr(db, kind.__name__, kind)
-    db.Element = Element
+    db.Element, db.DesignOption = Element, plain(GetActiveDesignOptionId=staticmethod(lambda doc: doc.edited_option))
     if dimensions:
         db.RadialDimension, db.ArcLengthDimension = RadialDimension, ArcLengthDimension
     for name in ("BuiltInCategory", "BuiltInParameter", "WallLocationLine", "WallKind", "ShellLayerType", "DimensionStyleType",
