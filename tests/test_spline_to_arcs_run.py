@@ -252,7 +252,7 @@ class LineTests(ToolCase):
 
     def test_a_spline_that_someone_else_is_editing_is_refused(self):
         self.doc.IsWorkshared, self.doc.borrowed = True, [self.source.Id]
-        self.assertEqual(self.script.lines.problem_with(self.doc, self.source), "Someone else is editing this spline.")
+        self.assertEqual(self.script.lines.problem_with(self.doc, self.source), "This spline is being edited by someone else.")
 
     def test_a_spline_in_another_design_option_is_refused(self):
         self.use(*revit.project("model"))
