@@ -526,6 +526,12 @@ class RunTests(ToolCase):
         self.changed()
         done = self.done(CARPET)
         self.assertEqual((done["duplicates"][0]["types"], len(done["warnings"])), (2, 1), "there are three, and the report knows of two")
+        about = revit.About("Elements have duplicate \"Type Mark\" values.", [self.kind(SLAB).Id])
+        about.more = [self.kind("Ramp").Id]
+        self.kind("Ramp").values, self.kind(CARPET).values = {"ALL_MODEL_TYPE_MARK": ""}, {"ALL_MODEL_TYPE_MARK": ""}
+        self.changed()
+        self.doc.failures = [("Type Mark Sync", ("Warning", about))]
+        self.assertEqual(len(self.done(CARPET)["warnings"]), 1, "Revit names some of them as related ones")
 
     def test_a_warning_about_types_that_shared_a_mark_before(self):
         """It is about something else that they share, so the report has no word of it."""
@@ -719,6 +725,12 @@ class WorksharedTests(ToolCase):
         self.assertEqual(self.done(OAK)["status"], "success")
         self.doc.IsModelInCloud = True
         self.assertEqual(self.done(CARPET)["status"], "failed", "a cloud project has one")
+
+    def test_revit_does_not_confirm_after_borrowing(self):
+        self.doc.refuses_marks = "No."
+        with mock.patch.object(self.script.writer.DB.SubTransaction, "RollBack", lambda part: "Pending"):
+            done = self.done(OAK)
+        self.assertEqual((done["status"], done["undo"]), ("unsure", False))
 
     def test_the_central_model_does_not_answer(self):
         self.doc.central = RuntimeError("The network is down.")
