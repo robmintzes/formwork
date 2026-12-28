@@ -360,10 +360,10 @@ class PickTests(PlanCase):
 
     def test_the_order_is_the_paths(self):
         self.start(self.curves, self.along[::-1])
-        model = self.show(start=1, padding=3)
+        model = self.show(categories={"Rooms": {"padding": 3}})
         self.assertEqual([row["current"] for row in model["rows"]], ["026", "024", "031", "022", "019"])
         self.assertEqual([row["proposed"] for row in model["rows"]], ["001", "002", "003", "004", "005"])
-        self.assertEqual((model["meta"]["parameter_name"], model["meta"]["phase"], model["meta"]["viewport_mode"]),
+        self.assertEqual((model["categories"][0]["parameter"], model["meta"]["phase"], model["meta"]["viewport_mode"]),
                          ("Number", "New Construction", False))
 
     def test_a_selection_of_two_categories_asks_which(self):
@@ -432,8 +432,8 @@ class ParameterTests(PlanCase):
 
     def test_the_parameter_chosen_is_the_one_written(self):
         self.start(self.curves, self.cabinets)
-        self.assertEqual(self.show()["meta"]["parameter_name"], "Mark")
-        result = self.run_it(parameter_name="Comments", prefix="B")
+        self.assertEqual(self.show()["categories"][0]["parameter"], "Mark")
+        result = self.run_it(categories={"Casework": {"parameter": "Comments", "prefix": "B"}})
         self.assertEqual([cabinet.text("Comments") for cabinet in self.cabinets], ["B1", "B2", "B3"])
         self.assertEqual([cabinet.text("Mark") for cabinet in self.cabinets], ["C3", "C2", "C1"])
         self.assertRegex(result["log"][0], r"^\(blank\) → B1  Casework: Base Cabinet \[\d+\]$")
@@ -446,7 +446,7 @@ class RoomDoorTests(PlanCase):
     def test_the_doors_come_along_with_their_rooms_and_take_the_new_numbers(self):
         self.start(self.curves, self.along)
         self.assertEqual(self.window.init_data()["room_derived"]["available"], 8)
-        settings = {"pull_in_doors": True, "padding": 3}
+        settings = {"pull_in_doors": True, "categories": {"Rooms": {"padding": 3}}}
         model = self.show(**settings)
         self.assertEqual(model["room_derived"]["pulled_in"], 8)
         order = [(row["category"], row["current"], row["proposed"]) for row in model["rows"]]
@@ -470,6 +470,14 @@ class RoomDoorTests(PlanCase):
         self.doors["3"].Parameters[0].value = "022A"
         self.start(self.curves, [self.doors["4"], self.doors["5"]])
         self.assertEqual([row["proposed"] for row in self.show(**self.numbered_from_rooms())["rows"]], ["022B", "022C"])
+
+    def test_a_category_can_be_left_as_it_is(self):
+        self.start(self.curves, self.along)
+        model = self.show(pull_in_doors=True, categories={"Rooms": {"parameter": ""}})
+        self.assertEqual([(entry["name"], entry["skipped"]) for entry in model["categories"]], [("Rooms", True), ("Doors", False)])
+        # The doors still go by their rooms, which keep the numbers they have.
+        self.assertEqual([(row["current"], row["proposed"], row["cause"]) for row in model["rows"][:2]], [("026", "", ""), ("12", "026", "Room 026")])
+        self.refused("Nothing is set to be numbered", pull_in_doors=True, categories={"Rooms": {"parameter": ""}, "Doors": {"parameter": ""}})
 
     def test_a_start_that_is_no_number_is_refused_in_a_category_too(self):
         self.start(self.curves, self.along)

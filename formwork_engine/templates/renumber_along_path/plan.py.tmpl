@@ -21,7 +21,6 @@ import {{ ns }}_renumber_rooms as rooms
 
 __author__ = {{ author_literal }}
 
-DETAIL_NUMBER = "Detail Number"             # how the page names it; Revit's own name depends on its language
 CHOICES = {
     "waypoint_rule": paths.WAYPOINT_RULES,
     "room_convention": rooms.ROOM_RULES,
@@ -79,9 +78,10 @@ class Review(object):
         """The page's settings, with anything it could not have meant put back to the default."""
         gap = UNITS[self.unit]["gap"]
         settings = {
-            "parameter_name": None,     # for a run of one category; None is the first that suits
-            "categories": {},           # {category: {"parameter", "start", "prefix", "padding", "source"}} when there are more
-            "start": 1, "prefix": "", "padding": 0, "reversed": False,
+            "start": 1, "prefix": "", "padding": 0,     # on a sheet
+            # In a view, {category: any of "parameter", "start", "prefix", "padding" and "source"}. "" leaves it unnumbered.
+            "categories": {},
+            "reversed": False,
             "waypoint_rule": self.default_rule,
             # A door between an office and a corridor opens into either, depending on how it was drawn. The smaller
             # room is the one it serves, both ways.
@@ -273,13 +273,11 @@ class Review(object):
             if self.on_sheet:
                 groups, skipped = self._viewport_values(records, numbering)
                 old_values = [reader.detail_number(record["element"]) for record in records]
-                shared = DETAIL_NUMBER
             else:
-                groups, old_values, shared = self._element_values(records, settings, numbering, came_along, model)
+                groups, old_values = self._element_values(records, settings, numbering, came_along, model)
                 skipped = []
             new_values = dict((record["id"], value) for group in groups for record, value in zip(group["records"], group["values"]))
             values = [new_values.get(record["id"], "") for record in records]       # "" stays as it is
-            settings["parameter_name"] = shared
             model["format_options"] = categories.format_options(numbering["start"], numbering["prefix"])
             model["notice"] = self._notice([record for record in records if record["id"] not in came_along], skipped)
         except ValueError as error:
@@ -298,7 +296,7 @@ class Review(object):
              "room_sides": record.get("room_sides", []), "parent_id": record.get("parent_id")}
             for index, record in enumerate(records)])
         model["meta"] = {"viewport_mode": self.on_sheet, "unit": self.unit, "path_count": len(self.runs), "target_count": len(records),
-                         "parameter_name": settings["parameter_name"], "phase": self.phase_name}
+                         "phase": self.phase_name}
         if model["numbering_error"] or not model["layout"]["valid"]:
             return model, None
         plan = {"groups": groups, "moves": moves or [], "delete": self.free_curves if settings["delete_paths"] else [],
@@ -321,7 +319,7 @@ class Review(object):
         return [{"category": None, "records": records, "values": values, "parameter": None}], skipped
 
     def _element_values(self, records, settings, numbering, came_along, model):
-        """(groups to write, the values the elements have now, the parameter of a run with one category)."""
+        """(groups to write, the values the elements have now)."""
         groups = categories.group_records_by_category(records)
         names = dict((category, self._parameters(category, members)) for category, members in groups)
         chosen = categories.resolve_all_category_settings(
@@ -338,7 +336,8 @@ class Review(object):
         model["categories"] = [dict(
             chosen[category], name=category, count=len(members), option_groups=categories.grouped_parameter_options(names[category]),
             format_options=categories.format_options(chosen[category]["start"], chosen[category]["prefix"]),
-            can_derive=category == self.doors, skipped=category in without) for category, members in groups]
+            can_derive=category == self.doors, skipped=category in without)
+            for category, members in sorted(groups, key=lambda group: bool(came_along) and group[0] == self.doors)]     # what was picked, first
         model["room_derived"] = {"convention": settings["room_convention"], "phase": self.phase_name, "skipped": skipped,
                                  "available": len(self._doors_of_picked_rooms(settings["room_convention"])), "pulled_in": len(came_along)}
         old_values = [reader.value_of(record["element"], chosen[record["category"]]["parameter"]) for record in records]
@@ -346,7 +345,7 @@ class Review(object):
             raise ValueError("These elements share no text parameter that can be written to.")
         if not written:
             raise ValueError("Nothing is set to be numbered. Choose a parameter for at least one category.")
-        return written, old_values, chosen[groups[0][0]]["parameter"] if len(groups) == 1 else None
+        return written, old_values
 
     def _notice(self, records, skipped):
         """{"kind", "message"} about the numbers and the order, or None."""
