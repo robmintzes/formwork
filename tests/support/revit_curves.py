@@ -478,7 +478,7 @@ class Document(revit_views.Document):
     def __init__(self, title="Harbor Library", family=False, unit="feetFractionalInches"):
         revit_views.Document.__init__(self, title)
         self.IsFamilyDocument, self.categories, self.quiet, self.failures = family, {}, [], []
-        self.last_id, self.active_workset, self.IsWorkshared, self.edited_option = 1000, 1, False, NONE
+        self.last_id, self.active_workset, self.IsWorkshared, self.edited_option, self.borrowed = 1000, 1, False, NONE, []
         self.refuses_walls = self.refuses_dimensions = self.at_commit = None
         self.shows, self.moves_walls, self.splits_edges, self.hides_ends, self.regenerated, self.goes_too = None, 0.0, False, False, True, []
         self.Application = plain(DocumentChanged=revit_families.Event(), ShortCurveTolerance=SHORT)
@@ -603,6 +603,8 @@ def modules(doc, alerts=None, dimensions=True):
     for kind in (Line, Arc, NurbSpline, HermiteSpline, CurveElement, DetailCurve, ModelCurve, SymbolicCurve, Dimension, SketchPlane, Level,
                  WallType, Wall, CylindricalFace, PlanarFace, Solid, DimensionType, Reference, Transaction, UV):
         setattr(db, kind.__name__, kind)
+    db.CheckoutStatus, db.WorksharingUtils = Names(), plain(GetCheckoutStatus=staticmethod(
+        lambda doc, key: "OwnedByOtherUser" if key in doc.borrowed else "NotOwned"))
     db.Element, db.DesignOption = Element, plain(GetActiveDesignOptionId=staticmethod(lambda doc: doc.edited_option))
     if dimensions:
         db.RadialDimension, db.ArcLengthDimension = RadialDimension, ArcLengthDimension
