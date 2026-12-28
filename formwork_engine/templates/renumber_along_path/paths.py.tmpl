@@ -1,3 +1,401 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: GPL-3.0-only
+"""Renumber Along Path: the paths, with no Revit in them.
+
+Joins drawn curves into paths, decides which viewports each path numbers, orders what lies
+along a path, and says what couldn't be numbered. Adapted from pyChilizer's tools by Deyan
+Nenov; NOTICE.txt beside this file has the credits.
+"""
+from __future__ import absolute_import, print_function
+
 __author__ = {{ author_literal }}
+
+CHAIN_TOLERANCE = 0.000001
+WAYPOINT_PAD = 1.0 / 48.0                 # 1/4 inch in Revit's internal feet
+WAYPOINT_RULES = ("points", "crossings")
+
+
+# -- order along a path ------------------------------------------------------------------------
+
+def sort_records(records, reverse=False):
+    ordered = sorted(records, key=lambda item: (item["station"], item.get("distance", 0.0), item.get("id", 0)))
+    if reverse:
+        ordered.reverse()
+    return ordered
+
+
+def ambiguous_neighbors(records, normalized_tolerance=0.00001):
+    """Neighbors in path order whose places along the path are nearly the same."""
+    ordered = sort_records(records)
+    pairs = []
+    for index in range(1, len(ordered)):
+        before = ordered[index - 1]
+        after = ordered[index]
+        if abs(after["station"] - before["station"]) <= normalized_tolerance:
+            pairs.append((before, after))
+    return pairs
+
+
+def best_chain_projection(candidates):
+    """The segment of a chain an element belongs to, or None.
+
+    `candidates` is [{"segment", "distance", "parameter"}], one per segment the element projects
+    onto. The closest wins. An exact tie goes to the earlier segment, so an element on a shared
+    corner lands on the segment the path reaches first.
+    """
+    best = None
+    for candidate in candidates or []:
+        if best is None:
+            best = candidate
+            continue
+        if candidate["distance"] < best["distance"] - 1e-9:
+            best = candidate
+        elif (abs(candidate["distance"] - best["distance"]) <= 1e-9
+              and candidate["segment"] < best["segment"]):
+            best = candidate
+    return best
+
+
+def chain_station(segment_index, normalized_parameter):
+    """One sortable position along a whole chain: the segment, then the place within it."""
+    return float(segment_index) + float(normalized_parameter)
+
+
+# -- chains ------------------------------------------------------------------------------------
+
+def _vertex_keys(segments, tolerance):
+    """Numbers the endpoints so that ones within the tolerance are the same corner.
+
+    By distance, not by rounding to a grid: two points a hair apart can round to different grid
+    cells, which would split a chain that was drawn as continuous.
+    """
+    clusters = []
+
+    def key_for(point):
+        for index, existing in enumerate(clusters):
+            dx = existing[0] - point[0]
+            dy = existing[1] - point[1]
+            if (dx * dx + dy * dy) <= tolerance * tolerance:
+                return index
+        clusters.append(point)
+        return len(clusters) - 1
+
+    return [(key_for(s["start"]), key_for(s["end"])) for s in segments]
+
+
+def build_chains(segments, tolerance=CHAIN_TOLERANCE):
+    """Joins curves end to end into ordered chains.
+
+    `segments` is [{"id", "start": (x, y), "end": (x, y)}] in pick order. Returns (chains,
+    problems); each chain is [{"id", "reversed"}] in walking order, where `reversed` means the
+    curve is walked from its end to its start.
+
+    Revit has no polyline element, so a drawn polyline arrives as separate lines and arcs. Curves
+    that don't touch become separate chains in pick order. A branch or a closed shape is refused
+    with a message, because it has more than one sensible order.
+    """
+    if not segments:
+        return [], []
+
+    ends = _vertex_keys(segments, tolerance)
+
+    incident = {}
+    for index, (start_key, end_key) in enumerate(ends):
+        incident.setdefault(start_key, []).append(index)
+        incident.setdefault(end_key, []).append(index)
+
+    # Connected groups, found in pick order, so the first pick of each decides where it sits.
+    seen = set()
+    components = []
+    for index in range(len(segments)):
+        if index in seen:
+            continue
+        stack = [index]
+        component = []
+        seen.add(index)
+        while stack:
+            current = stack.pop()
+            component.append(current)
+            for key in ends[current]:
+                for neighbor in incident.get(key, []):
+                    if neighbor not in seen:
+                        seen.add(neighbor)
+                        stack.append(neighbor)
+        components.append(sorted(component))
+
+    chains = []
+    problems = []
+    for component in components:
+        member = set(component)
+        vertex_degree = {}
+        for index in component:
+            for key in ends[index]:
+                vertex_degree[key] = vertex_degree.get(key, 0) + 1
+
+        curves = u"{0} selected curves".format(len(component))
+        free_ends = [key for key, degree in vertex_degree.items() if degree == 1]
+        if any(degree > 2 for degree in vertex_degree.values()):
+            # Only one of the three shapes with more than two curves on a corner is a branch.
+            odd = [key for key, degree in vertex_degree.items() if degree % 2]
+            if not free_ends and not odd:
+                problems.append(u"{0} make a figure 8, so there is no clear start or way through. "
+                                u"Draw an open path that does not cross itself.".format(curves))
+            elif len(free_ends) == 2 and len(odd) == 2:
+                problems.append(u"{0} make a path that crosses itself at a corner, so the way through is unclear. "
+                                u"Redraw it or split it into two paths.".format(curves))
+            else:
+                problems.append(u"{0} branch at a shared point. A path has to be one unbroken line, "
+                                u"so split the selection or delete the branch.".format(curves))
+            continue
+
+        if not free_ends:
+            if len(component) == 1:
+                problems.append(u"Curve {0} is a closed loop, so it has no clear start. "
+                                u"Use an open path.".format(segments[component[0]]["id"]))
+            else:
+                problems.append(u"{0} make a closed loop, so there is no clear start. "
+                                u"Use an open path.".format(curves))
+            continue
+
+        chain = _walk(ends, incident, member, min(free_ends))
+        # Either end could be the start. Take the one that walks the first-picked curve the way
+        # it was drawn, the one thing the user controls; Reverse in the review covers the rest.
+        first = min(component)
+        for link in chain:
+            if link["index"] == first and link["reversed"]:
+                chain = [{"index": item["index"], "reversed": not item["reversed"]}
+                         for item in reversed(chain)]
+                break
+        chains.append([{"id": segments[link["index"]]["id"], "reversed": link["reversed"]} for link in chain])
+    return chains, problems
+
+
+def _walk(ends, incident, member, start_key):
+    chain = []
+    used = set()
+    vertex = start_key
+    while True:
+        step = None
+        for index in incident.get(vertex, []):
+            if index in member and index not in used:
+                step = index
+                break
+        if step is None:
+            return chain
+        used.add(step)
+        start_key_of, end_key_of = ends[step]
+        reversed_step = start_key_of != vertex
+        chain.append({"index": step, "reversed": reversed_step})
+        vertex = start_key_of if reversed_step else end_key_of
+
+
+def chain_vertices(segments):
+    """The corner points of a chain in walking order, the polyline's answer to control points.
+
+    `segments` is [{"start", "end", "reversed"}] as walked.
+    """
+    points = []
+    for segment in segments or []:
+        first = segment["end"] if segment.get("reversed") else segment["start"]
+        if not points or points[-1] != first:
+            points.append(first)
+    if segments:
+        last = segments[-1]
+        points.append(last["start"] if last.get("reversed") else last["end"])
+    return points
+
+
+# -- points to viewports -----------------------------------------------------------------------
+
+def _inside(point, extent, pad):
+    return (extent[0] - pad <= point[0] <= extent[2] + pad
+            and extent[1] - pad <= point[1] <= extent[3] + pad)
+
+
+def resolve_point(point, boxes, pad=WAYPOINT_PAD):
+    """Which viewport a sheet point means: (key, candidates, reason).
+
+    Inside one box beats near another: the pad is there so a point just short of a viewport
+    still counts. A clean hit is (key, [], None) and a miss (None, [], None). Inside two or more
+    boxes ("overlap"), or near two or more and inside none ("gap"), is (None, candidates, reason),
+    because a guess would number a view nobody chose.
+    """
+    inside = [key for key, extent in boxes if _inside(point, extent, 0.0)]
+    if len(inside) == 1:
+        return inside[0], [], None
+    if len(inside) > 1:
+        return None, inside, "overlap"
+    near = [key for key, extent in boxes if _inside(point, extent, pad)]
+    if len(near) == 1:
+        return near[0], [], None
+    if len(near) > 1:
+        return None, near, "gap"
+    return None, [], None
+
+
+def match_runs_to_viewports(runs, boxes, pad=WAYPOINT_PAD):
+    """Which viewports each sheet path numbers, and what it could not number.
+
+    `runs` is [{"kind", "points"}] in pick order. "waypoints" are control points or corners, and
+    one that lands nowhere only steers the path. "crossings" are samples along the drawn path in
+    walking order. `boxes` is [(key, (left, bottom, right, top))], the viewport boxes as they are.
+
+    Returns:
+      runs            [[{"key", "waypoint"}]] for each path, in numbering order
+      steering_count  waypoints that landed in no viewport
+      shared          [{"key", "runs"}] viewports more than one path reached; the first numbers it
+      unresolved      [{"keys", "near", "reason", "runs"}] viewports skipped because a point could
+                      not tell them apart from each other or from "near"
+      empty_runs      numbers of the paths that came near no viewport
+
+    The first hit wins, within a path and across paths.
+    """
+    order = dict((key, index) for index, (key, _extent) in enumerate(boxes))
+    claimed = {}
+    shared = []
+    shared_by_key = {}
+    ambiguous_sets = []
+    ambiguous_by_set = {}
+    steering_count = 0
+    per_run = []
+    touched = []
+
+    for run_index, run in enumerate(runs or []):
+        run_number = run_index + 1
+        is_waypoints = run.get("kind") == "waypoints"
+        hits = []
+        seen_here = set()
+        contact = False
+        for point_index, point in enumerate(run.get("points") or []):
+            key, candidates, reason = resolve_point(point, boxes, pad)
+            if candidates:
+                contact = True
+                set_key = tuple(sorted(candidates, key=lambda k: order[k]))
+                entry = ambiguous_by_set.get(set_key)
+                if entry is None:
+                    entry = {"keys": list(set_key), "reason": reason, "runs": []}
+                    ambiguous_by_set[set_key] = entry
+                    ambiguous_sets.append(entry)
+                if reason == "overlap":
+                    entry["reason"] = "overlap"      # the shared band around an overlap is its symptom
+                if run_number not in entry["runs"]:
+                    entry["runs"].append(run_number)
+                continue
+            if key is None:
+                if is_waypoints:
+                    steering_count += 1
+                continue
+            contact = True
+            if key in seen_here:
+                continue
+            seen_here.add(key)
+            if key in claimed:
+                entry = shared_by_key.get(key)
+                if entry is None:
+                    entry = {"key": key, "runs": [claimed[key]]}
+                    shared_by_key[key] = entry
+                    shared.append(entry)
+                if run_number not in entry["runs"]:
+                    entry["runs"].append(run_number)
+                continue
+            claimed[key] = run_number
+            waypoint = point_index + 1 if is_waypoints else len(hits) + 1
+            hits.append({"key": key, "waypoint": waypoint})
+        per_run.append(hits)
+        touched.append(contact)
+
+    unresolved = []
+    reported = set()
+    for entry in ambiguous_sets:
+        skipped = [key for key in entry["keys"] if key not in claimed and key not in reported]
+        if not skipped:
+            continue
+        reported.update(skipped)
+        unresolved.append({
+            "keys": skipped,
+            "near": [key for key in entry["keys"] if key in claimed],
+            "reason": entry["reason"],
+            "runs": entry["runs"],
+        })
+
+    return {
+        "runs": per_run,
+        "steering_count": steering_count,
+        "shared": shared,
+        "unresolved": unresolved,
+        "empty_runs": [index + 1 for index, contact in enumerate(touched) if not contact],
+    }
+
+
+# -- messages ----------------------------------------------------------------------------------
+
+def _join(words):
+    words = [u"{0}".format(word) for word in words]
+    if len(words) <= 1:
+        return u"".join(words)
+    if len(words) == 2:
+        return u"{0} and {1}".format(words[0], words[1])
+    return u"{0}, and {1}".format(u", ".join(words[:-1]), words[-1])
+
+
+def _paths_phrase(runs):
+    noun = "path" if len(runs) == 1 else "paths"
+    return u"{0} {1}".format(noun, _join(runs))
+
+
+def path_findings_messages(findings, labels):
+    """One sentence for each thing the review should say about the paths.
+
+    `findings` has the `shared` and `unresolved` of match_runs_to_viewports; `labels` maps a
+    viewport's key to what the review calls it.
+    """
+    def name(key):
+        return labels.get(key) or u"{0}".format(key)
+
+    messages = []
+    for entry in findings.get("shared") or []:
+        runs = entry["runs"]
+        messages.append(u"{0} is reached by {1}; it is numbered with path {2}.".format(
+            name(entry["key"]), _paths_phrase(runs), runs[0]))
+    for entry in findings.get("unresolved") or []:
+        keys = entry["keys"]
+        skipped = _join([name(key) for key in keys])
+        verb = "was" if len(keys) == 1 else "were"
+        paths = _paths_phrase(entry["runs"])
+        near = [name(key) for key in entry.get("near") or []]
+        if entry["reason"] == "overlap":
+            # One viewport on its own overlaps one that is already in an earlier message.
+            others = _join(near) if near else u"another viewport" if len(keys) == 1 else u""
+            subject = u"it overlaps" if len(keys) == 1 else u"they overlap"
+            cause = u" ".join(part for part in (subject, others) if part) + u" on the sheet"
+            messages.append(u"{0} {1} skipped because {2}, so {3} cannot tell them apart.".format(
+                skipped, verb, cause, paths))
+        else:
+            sides = near + [name(key) for key in keys]
+            between = _join(sides) if len(sides) > 1 else u"{0} and another viewport".format(sides[0])
+            runs_word = "runs" if len(entry["runs"]) == 1 else "run"
+            messages.append(u"{0} {1} skipped because {2} {3} between {4}, within 1/4\" of each, so it is unclear "
+                            u"which one is meant.".format(skipped, verb, paths, runs_word, between))
+    return messages
+
+
+# -- the two rules -----------------------------------------------------------------------------
+
+def default_waypoint_rule(kinds):
+    """The rule a run opens on: "points" when every path is a spline, else "crossings".
+
+    With curve types mixed, one rule covers them all: follow what was drawn.
+    """
+    kinds = list(kinds or [])
+    if kinds and all(kind == "waypoints" for kind in kinds):
+        return "points"
+    return "crossings"
+
+
+def rule_is_choosable(kinds):
+    """True whenever there is a path, straight ones included.
+
+    A line between two corners can cross a viewport on its way, so a polyline clicked through A,
+    C, B can number in that order only by its corners.
+    """
+    return bool(list(kinds or []))
