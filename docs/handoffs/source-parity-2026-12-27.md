@@ -4,7 +4,7 @@ Branches, each stacked on the one before: `robmintzes/source-parity` (foundation
 `robmintzes/workspace-kit-array` (shared kit and Array Along Path, PR #12),
 `robmintzes/gpl-tools` (a license per tool, and Reload, PR #14),
 `robmintzes/pattern-studio` (Pattern Studio, and the kit it needs, PR #15),
-`robmintzes/copy-filters` (Copy Filters, PR #16), `robmintzes/inplace-to-loadable` (InPlace to Loadable).
+`robmintzes/copy-filters` (Copy Filters, PR #16), `robmintzes/inplace-to-loadable` (InPlace to Loadable, PR #17).
 
 ## Goal
 
@@ -68,3 +68,5 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - 2026-12-27: Copy Filters. The Python side, the stand-in Revit and the joining by Opus; the page and the planner tests by
   Claude Sonnet 5.6. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2 (both
   rounds), fixes by Sonnet and Opus.
+- 2026-12-28: InPlace to Loadable. The Python side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6.
+  Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2 (both rounds).

@@ -492,6 +492,10 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Verification:** `tests/test_inplace_to_loadable_run.py` and `tests/test_inplace_to_loadable_page.py` on a stand-in for
   Revit, and the run on pyRevit's IronPython on both .NET runtimes. The template rules were tried on every language folder of
   Revit 2024, 2026 and 2027. **The port has not been run in Revit.**
+- **Code review:** round one by GPT-6.3 Astra and Gemini 4 Neon, separately (19 findings, 16 different ones, all accepted,
+  one of them in part). Round two by Astra (six findings, all fixed).
+- **Interface review:** both rounds by Claude Fable 5.2 (12 findings, then seven; all fixed). The fixes from both second
+  rounds have tests but no third review.
 - **Shared kit:** Escape closes an open list and no longer the window under it; a disabled segment is drawn as one; in a narrow
   window the action row no longer covers the field that has the keyboard; the side pane gets its width back when a narrow
   window is widened at once.

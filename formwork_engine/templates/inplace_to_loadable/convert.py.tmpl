@@ -161,7 +161,7 @@ def copy_geometry(family_doc, geometry):
     if not copied.solids and not copied.curves:
         raise Refused("Revit could not copy any of the lines. " + LINES)
     family_doc.Regenerate()
-    return copied, (["{} can't be recolored with the family's Material setting.".format(choices.counted(loose, "solid"))] if loose else [])
+    return copied, (["The family's Material setting has no effect on {}.".format(choices.counted(loose, "solid"))] if loose else [])
 
 
 def subcategory_named(family_doc, name):
@@ -374,8 +374,9 @@ def reason_to_keep(doc, source_id, goes_with):
     companions = reader.companions(doc, source_id, keys)
     if companions == goes_with:
         return None
-    return u"Deleting the original would also delete {}, which is not what the window listed.".format(
-        reader.companion_text(companions) or "nothing else")
+    if not companions:
+        return "Deleting the original would no longer delete anything with it, which is not what the window listed."
+    return u"Deleting the original would also delete {}, which is not what the window listed.".format(reader.companion_text(companions))
 
 
 def place(doc, source_id, copied, wanted, path, delete, goes_with):
@@ -517,7 +518,7 @@ def report(facts, choice, family, placed, left_out, path, not_saved):
     if placed["kept_because"]:
         warnings.append(placed["kept_because"])
     if choice["delete"] and not deleted:
-        warnings.append("The original was kept for that reason.")
+        warnings.append("Because of this, the original was kept.")
     warnings += family["problems"]
     if not_saved:
         warnings += [u"The file could not be saved in {}: {}".format(choice["folder"], not_saved), u"It is here for now: {}".format(path)]

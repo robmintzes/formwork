@@ -12,7 +12,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var ELLIPSIS = "…";
   var CHECK_DELAY_MS = 200;
-  var NEVER_COPIED = "Never copied: parameter values, joins with other elements, and cuts its voids make in other elements.";
+  var NEVER_COPIED = "Never copied: parameter values, joins with other elements, and the cuts that its voids make in other elements.";
   var BROKEN = "This page stopped working, so nothing can be made. Close this window and run the tool again.";
   var REPLACE_NOTE = "A file with this name is there already. You'll be asked before it is replaced.";
   var FOLDER_NOTE = "This folder isn't there yet. It will be made.";
@@ -161,7 +161,7 @@
     if (!chosen) return state.templates.length ? "Choose a family template." : "No family template was found. Choose one with Browse.";
     return (chosen.suits ? "Keeps the category: " + state.source.category + "."
       : "The new family takes this template's category instead of " + state.source.category + ".") +
-      (chosen.stands_alone ? "" : " This looks like a template for a family that can't stand on its own. If it is, nothing will be converted.");
+      (chosen.stands_alone ? "" : " This looks like a template for a family that needs a host, a line, two levels or a view. If it is, nothing will be converted.");
   }
   function paintTemplate() { $("template-note").textContent = categoryLine(); }
 
@@ -232,9 +232,16 @@
     $("original").style.setProperty("--i", state.remove ? "1" : "0");
     lock(remove, !!problem);
     $("original-note").textContent = problem ? "Delete isn't available. " + problem
-      : state.remove ? "The new family takes the original's place." : "The new family is placed on top of the original.";
+      : state.remove ? "The new family takes the original's place." : "The new family goes in the same place, so both will be there.";
     $("goes").hidden = !goes;
-    describedBy(remove, problem ? ["original-note"] : goes ? ["goes"] : []);
+    describedBy(keep, ["original-note"]);
+    describedBy(remove, goes ? ["original-note", "goes"] : ["original-note"]);
+  }
+  // What Delete takes along is brought into view and said, when it is chosen and when a new original follows.
+  function showGoes() {
+    if (!state.remove || !state.source.goes_with.length) return;
+    $("goes").scrollIntoView({ block: "nearest" });
+    say("Also deletes: " + state.source.goes_with.map(function (entry) { return entry.name + " " + entry.count; }).join("; ") + ".");
   }
   // Unavailable, not disabled: Delete keeps the keyboard and its reason, and paintOriginal puts the choice back.
   function chooseOriginal(event) {
@@ -242,10 +249,7 @@
     state.failure = "";
     paintOriginal();
     paintFooter();
-    if (state.remove && state.source.goes_with.length) {
-      $("goes").scrollIntoView({ block: "nearest" });
-      say("Also deletes: " + state.source.goes_with.map(function (entry) { return entry.name + " " + entry.count; }).join("; ") + ".");
-    }
+    showGoes();
   }
 
   /* ---- the footer ---- */
@@ -298,7 +302,7 @@
   function setBusy(busy) {
     state.busy = busy;
     state.note = "";                            // what it said belongs to the moment before
-    $("wb").inert = busy === "picking" || busy === "running" || busy === "stuck";
+    $("wb").inert = !!state.broken || busy === "picking" || busy === "running" || busy === "stuck";
     ui.setState(busy === "picking" ? "waiting" : busy === "running" ? "submitting" : "ready");
     paintFooter();
   }
@@ -338,13 +342,15 @@
       $("btn-pick").focus();
     }
     call("change_source").then(function (reply) {
-      back();
       if (reply && !reply.canceled) {
-        state.holding = ["The original is now " + reply.source.name + "."];
+        state.holding = ["The original is now " + reply.source.name + "."];     // first, so that nothing about the old one is said
         state.heard = {};
         takeSource(reply);
-      } else if (state.pending) {
-        askCheck(0);
+        showGoes();
+        back();
+      } else {
+        back();
+        if (state.pending) askCheck(0);
       }
     }, function (error) {
       state.failure = reasonOf(error);
