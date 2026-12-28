@@ -46,6 +46,9 @@ class ToolCase(unittest.TestCase):
     def lines(self):
         return [element for element in self.doc.all() if isinstance(element, revit.CurveElement)]
 
+    def connected(self, *picked):
+        return self.script.curves.connected(self.doc, list(picked), self.script.curves.in_view(self.doc, self.drawing.view))
+
     def run_it(self, **settings):
         self.window.pending = None      # a new window, to the user
         model = self.window.preview(settings)
@@ -85,7 +88,7 @@ class SliceTests(ToolCase):
         self.assertEqual((left[:2], len(left)), (blades, 56))
         self.assertEqual({line.LineStyle._name for line in left[2:]}, {"Medium Lines"})
         self.assertEqual(sorted(shape(line) for line in left[2:5]), [(0, 0, 4, 0), (4, 0, 8, 0), (8, 0, 12, 0)])
-        self.assertEqual([event for event in self.doc.events if "delete" not in event], ["start Segment Slicer", "commit Segment Slicer"])
+        self.assertEqual([event for event in self.doc.events if "delete" not in event], ["start Segment Slicer", "commit Segment Slicer", "one step: Segment Slicer"])
 
     def test_every_kind_of_curve_is_cut_along_itself(self):
         blade = self.drawing.line(0, -20, 0, 20)
@@ -113,9 +116,21 @@ class SliceTests(ToolCase):
         self.open([self.drawing.line(0, 0, 10, 0)], [self.drawing.line(5, -5, 5, 5), self.drawing.line(0, -5, 10, 5), self.drawing.line(5.0004, -5, 5.0004, 5)])
         self.assertEqual(self.window.preview()["counts"]["cuts"], 1)
 
+    def test_two_cuts_that_are_close_but_far_apart_along_the_curve(self):
+        flat = self.drawing.ellipse(0, 0, 1000, 0.01, -90, 90)          # it comes back 0.0009 feet from where it was, two feet on
+        target = self.open([flat], self.drawing.box(999, -10, 1010, 10)).preview({"mode": "outside"})
+        self.assertEqual([segment["state"] for segment in target["segments"]], ["delete", "keep", "delete"])
+        ring, almost = self.drawing.arc(0, 0, 5), self.drawing.arc(0, 0, 5, 0.005, 359.995)
+        self.assertRegex(self.why(ring, [almost, self.drawing.line(-6, 0, -4, 0)]), "cut in only one place")
+        self.assertRegex(self.why(ring, [self.drawing.arc(0, 0, 5), self.drawing.line(-6, 0, -4, 0)]), "cut in only one place")
+
+    def test_a_cutting_curve_that_runs_along_an_arc_past_its_start_does_not_cut(self):
+        ring, blade = self.drawing.arc(0, 0, 5), self.drawing.arc(0, 0, 5, 200, 560 - 0.001)
+        self.assertRegex(self.why(ring, [blade, self.drawing.line(4, 0, 6, 0)]), "cut in only one place")
+
     def test_a_cutting_curve_that_ends_on_a_curve_cuts_it(self):
-        self.open([self.drawing.line(0, 0, 10, 0)], [self.drawing.line(4, 0, 4, 9)])
-        self.assertEqual(self.window.preview()["cuts"], [[4, 0]])
+        self.open([self.drawing.line(0, 0, 10, 0)], [self.drawing.line(4, 9, 4, 0)])
+        self.assertEqual(self.window.preview()["cuts"], [[0, -9]])        # from the start of the first cutting curve
 
     def test_which_curves_stay_whole_and_why(self):
         draw = self.drawing
@@ -130,8 +145,36 @@ class SliceTests(ToolCase):
                               (draw.line(4.998, 0, 10, 0), "too short for Revit"),
                               (draw.arc(0, 0, 5), "cut in only one place")):
             self.assertRegex(self.why(target), words)
+        locked = draw.line(0, 7, 10, 7)
+        locked.tangent_locks = False, True
+        self.assertRegex(self.why(locked), "^One of its ends is locked to stay tangent")
+        self.doc.IsWorkshared, self.doc.borrowed = True, [locked.Id]
+        self.assertEqual(self.why(locked), "Someone else is editing it.")
         with mock.patch.object(revit.Line, "Intersect", side_effect=revit.InvalidOperationException("No solution.")):
             self.assertEqual(self.why(draw.line(0, 0, 10, 0)), "Revit could not work out where the cutting curves cross it (No solution.).")
+        with mock.patch.object(self.script.curves, "meet", lambda first, second: ([(5.0, 5.0)], False)), \
+                mock.patch.object(revit.Line, "Evaluate", side_effect=revit.ArgumentException("Not on the curve.")):
+            entry = self.script.reviews.Target.__new__(self.script.reviews.Target)
+            with self.assertRaises(revit.ArgumentException):
+                entry._cut(self.window.selection, draw.line(0, 0, 10, 0), revit.Line(XYZ(), XYZ(10)), [None])
+
+    def test_a_curve_that_revit_will_not_cut_does_not_stop_the_others(self):
+        bound = revit.Line.MakeBound
+
+        def strict(curve, start, end):
+            if end - start < revit.SHORT:
+                raise revit.ArgumentException("Curve length is too small for Revit's tolerance.")
+            return bound(curve, start, end)
+        with mock.patch.object(revit.Line, "MakeBound", strict):
+            model = self.open([self.drawing.line(4.998, 0, 10, 0), self.drawing.line(0, 1, 10, 1)], [self.drawing.line(5, -5, 5, 5)]).preview()
+        self.assertEqual((model["counts"]["new"], model["unchanged"][0]["reason"]), (2, "One of its segments would be too short for Revit."))
+        weird = self.drawing.line(0, 0, 10, 0)
+        with mock.patch.object(revit.Line, "Tessellate", side_effect=revit.InvalidOperationException("No.")):
+            self.assertEqual(self.why(weird), "Revit could not cut it (No.).")
+
+    def test_a_place_that_is_no_number_is_no_place(self):
+        with mock.patch.object(revit, "meeting", lambda first, second: ([(float("nan"), XYZ(5))], [])):
+            self.assertEqual(self.why(self.drawing.line(0, 0, 10, 0)), "Revit could not say where the cutting curves cross it.")
 
     def test_the_others_are_sliced_and_the_result_says_which_were_not(self):
         rows = [self.drawing.line(0, row, 10, row) for row in range(4)]
@@ -176,12 +219,24 @@ class ModelTests(ToolCase):
         side = self.drawing.draw(revit.Line(XYZ(0, 10, 3), XYZ(0, 0, 3)), above)
         self.assertIn("not all on one plane", self.open([target], box[:3] + [side]).preview()["boundary"]["reason"])
 
+    def test_a_curve_that_stands_upright_is_not_sliced_unseen(self):
+        upright = self.drawing.draw(revit.Line(XYZ(0, 0, -5), XYZ(0, 0, 5)))
+        self.assertRegex(self.why(upright, [self.drawing.line(-5, 0, 5, 0)]), "^It stands upright on the plane")
+        steep = self.drawing.draw(revit.Line(XYZ(0, 0, -5), XYZ(2, 0, 5)))
+        self.assertTrue(self.open([steep], [self.drawing.line(1, -5, 1, 5)]).preview()["segments"])
+
+    def test_chains_stay_in_their_design_option(self):
+        first, second = self.drawing.line(0, 0, 5, 0), self.drawing.line(5, 0, 9, 0)
+        second.DesignOption = Thing(self.doc, "Option 1", None)
+        self.assertEqual(self.connected(first), ([first], 0))
+        self.assertRegex(self.why(second, [self.drawing.line(7, -5, 7, 5)]), "^It is in the design option Option 1")
+
     def test_chains_go_on_across_planes_that_are_one(self):
         first = self.drawing.line(0, 0, 5, 0)
         same = self.drawing.draw(revit.Line(XYZ(5, 0), XYZ(9, 0)), SketchPlane(self.doc, XYZ(40, 7), XYZ(0, 1), XYZ(1)))
         tilted = SketchPlane(self.doc, XYZ(9, 0), XYZ(1), XYZ(0, 0.8, 0.6))
         self.drawing.draw(revit.Line(XYZ(9, 0), XYZ(12, 0)), tilted)
-        found, stopped = self.script.curves.connected(self.doc, self.drawing.view, [first])
+        found, stopped = self.connected(first)
         self.assertEqual((found, stopped), ([first, same], 0))
 
 
@@ -196,15 +251,22 @@ class FamilyTests(ToolCase):
         made = self.lines()[1:]
         self.assertEqual([(line.Subcategory, line.visibility, line.IsDrawnInForeground) for line in made], [("Hidden Lines", "plan only", True)] * 2)
 
+    def test_a_family_parameter_drives_the_new_lines_or_nothing_changes(self):
+        target, driver = self.drawing.line(0, 0, 10, 0), types.SimpleNamespace(Definition=types.SimpleNamespace(Name="Show Front"))
+        target.Parameters = [revit.Parameter("Visible", 1)]
+        self.doc.FamilyManager.drives.append((target.Parameters[0], driver))
+        self.open([target], [self.drawing.line(5, -5, 5, 5)])
+        self.undone(r"^Visible of curve \d+ is driven by the family parameter Show Front, and Revit would not let it drive the new lines\.$")
+
     def test_reference_lines_stay_reference_lines(self):
         plane = self.drawing.plane
         target = revit.ModelCurve(self.doc, revit.Line(XYZ(), XYZ(10)), plane=plane)
         target.ChangeToReferenceLine()
-        target.Subcategory = "Reference Lines"
+        target.Subcategory, target.LineStyle = "Reference Lines", self.doc.styles[1]
         self.open([target], [self.drawing.line(5, -5, 5, 5)])
         self.assertEqual(self.run_it()["status"], "success")
         made = [line for line in self.lines() if type(line) is revit.ModelCurve]
-        self.assertEqual([(line.IsReferenceLine, line.Subcategory) for line in made], [(True, None)] * 2)
+        self.assertEqual([(line.IsReferenceLine, line.Subcategory, line.LineStyle) for line in made], [(True, None, self.doc.styles[0])] * 2)
 
 
 class BoundaryTests(ToolCase):
@@ -266,6 +328,19 @@ class BoundaryTests(ToolCase):
             self.assertRegex(self.open([target], box).preview()["boundary"]["reason"], r"could not check .*\(No solution\.\)")
 
 
+    def test_a_boundary_that_crosses_itself_close_to_a_corner(self):
+        start = -math.degrees(math.acos(0.999))
+        flat = self.drawing.ellipse(0, 0, 1000, 0.01, start, 90)
+        corner = flat.GeometryCurve.GetEndPoint(0)
+        sides = [self.drawing.line(*ends) for ends in ((corner.X, corner.Y, corner.X, 5), (corner.X, 5, 0, 5), (0, 5, 0, 0.01))]
+        model = self.open([self.drawing.line(500, -5, 500, 8)], [flat] + sides).preview({"mode": "outside"})
+        self.assertRegex(model["boundary"]["reason"], "cross each other")
+
+    def test_a_corner_that_is_slightly_open_or_overshot_is_a_corner(self):
+        box = [self.drawing.line(*ends) for ends in ((0, 0, 10.0004, 0), (10, -0.0004, 10, 10), (10, 10, 0, 10), (0, 10.0004, 0, 0))]
+        self.assertEqual(self.open([self.drawing.line(-5, 5, 15, 5)], box).preview()["boundary"]["reason"], "")
+
+
 class OlderBoundaryTests(BoundaryTests):
     OVERLAPS = False
 
@@ -290,7 +365,7 @@ class ChainTests(ToolCase):
     def test_a_chain_stops_where_more_than_two_meet(self):
         first, second = self.drawing.line(0, 0, 5, 0), self.drawing.line(5, 0, 9, 0)
         self.drawing.line(9, 0, 12, 3), self.drawing.line(9, 0, 12, -3)
-        self.assertEqual(self.script.curves.connected(self.doc, self.drawing.view, [first]), ([first, second], 1))
+        self.assertEqual(self.connected(first), ([first, second], 1))
 
 
 class WindowTests(ToolCase):
@@ -326,7 +401,16 @@ class WindowTests(ToolCase):
         view.RightDirection, view.UpDirection = XYZ(0, 1), XYZ(-1)
         view.ViewDirection = XYZ(0, 0, 1)
         self.open([self.drawing.line(0, 0, 10, 0)], [self.drawing.line(4, -5, 4, 5)])
-        self.assertEqual([[round(value, 9) for value in point] for point in self.window.preview()["cuts"]], [[0, -4]])
+        self.assertEqual([[round(value, 9) for value in point] for point in self.window.preview()["cuts"]], [[5, 0]])
+
+    def test_picking_again_is_over_once_a_run_has_started(self):
+        target, box = self.square()
+        self.open([target], box)
+        self.window.execute(self.window.preview()["revision"])
+        self.window.changed = True
+        with self.assertRaisesRegex(ValueError, "already been started"):
+            self.window.pick_again()
+        self.assertTrue(self.window.changed)
 
     def test_picking_again(self):
         target, box = self.square()
@@ -362,6 +446,12 @@ class RunTests(ToolCase):
         self.doc.failures = []
         with mock.patch.object(self.doc, "Delete", side_effect=RuntimeError("broken")):
             self.undone("Revit stopped the change: broken")
+
+    def test_lines_that_change_while_revit_saves_them_undo_everything(self):
+        def erase(name):
+            self.lines()[-1].IsValidObject = False
+        self.doc.at_commit = erase
+        self.undone("changed or deleted while Revit saved them")
 
     def test_something_that_goes_unannounced_undoes_everything(self):
         self.doc.goes_too = [Thing(self.doc, "Tag", "OST_DetailComponentTags")]
@@ -418,8 +508,13 @@ class CommandTests(ToolCase):
         def changed(window):
             window.execute(window.preview()["revision"])
             self.doc.Application.DocumentChanged.fire(self.doc)
-        self.command(picks=[[target], box], while_open=changed)
-        self.assertEqual((self.results, self.doc.events, self.alerts), ([], [], [self.script.CHANGED]))
+
+        def another_option(window):
+            window.execute(window.preview()["revision"])
+            self.doc.edited_option = self.doc.ActiveView.Id
+        for meanwhile in (changed, another_option):
+            self.command(picks=[[target], box], while_open=meanwhile)
+        self.assertEqual((self.results, self.doc.events, self.alerts), ([], [], [self.script.CHANGED] * 2))
 
 
 if __name__ == "__main__":

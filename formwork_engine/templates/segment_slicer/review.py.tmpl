@@ -31,9 +31,9 @@ class Selection(object):
     def __init__(self, doc, view, targets, cutters):
         self.doc, self.frame = doc, curves.Frame(doc, cutters[0], view)
         self.picked = {"targets": list(targets), "cutters": list(cutters)}
-        self.connected, self.stopped = {}, {}
+        self.connected, self.stopped, around = {}, {}, curves.in_view(doc, view)
         for role in ROLES:
-            self.connected[role], self.stopped[role] = curves.connected(doc, view, self.picked[role])
+            self.connected[role], self.stopped[role] = curves.connected(doc, self.picked[role], around)
         self.sliced = {}                # {(with connected targets, with connected cutters): Slices}
 
     def slices(self, settings):

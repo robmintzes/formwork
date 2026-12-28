@@ -9,9 +9,9 @@ import math
 
 from pyrevit import DB
 
-from {{ package }}.changes import Refused
+from {{ package }}.changes import Refused, refused
 from {{ package }}.compat import eid_int
-from {{ package }}.line_elements import attached_to, in_words, kind_of, option_problem
+from {{ package }}.line_elements import attached_to, in_words, kind_of, out_of_reach
 from {{ package }}.preview_frame import view_axes
 import {{ ns }}_slice_geometry as geometry
 
@@ -36,9 +36,9 @@ def why_unchanged(doc, element):
         return "It is pinned. Unpin it first."
     if element.GroupId != DB.ElementId.InvalidElementId:
         return "It is in a group or an array. Ungroup it first."
-    elsewhere = option_problem(doc, element, "It")
-    if elsewhere:
-        return elsewhere
+    reason = out_of_reach(doc, element, "It")
+    if reason:
+        return reason
     if element.SupportsTangentLocks and (element.HasTangentLocks(0) or element.HasTangentLocks(1)):
         return "One of its ends is locked to stay tangent to its neighbor. Unlock it first."
     hanging = in_words(attached_to(doc, element))
@@ -50,13 +50,14 @@ def why_unchanged(doc, element):
 # -- the plane ---------------------------------------------------------------------------------
 
 def _plane_of(doc, element):
-    """(origin, x, y, normal) of the plane a curve is drawn on, or None."""
-    sketch = element.SketchPlane
+    """(origin, x, y, normal) of the plane a curve is drawn on, or None. The origin is on the curve: numbers stay small, and a
+    plan view's own origin says nothing."""
+    curve, sketch, view = element.GeometryCurve, element.SketchPlane, doc.GetElement(element.OwnerViewId)
+    origin = curve.GetEndPoint(0) if curve.IsBound else curve.Center
     if sketch is not None:
         plane = sketch.GetPlane()
-        return plane.Origin, plane.XVec, plane.YVec, plane.Normal
-    view = doc.GetElement(element.OwnerViewId)
-    return None if view is None else (view.Origin, view.RightDirection, view.UpDirection, view.ViewDirection)
+        return origin, plane.XVec, plane.YVec, plane.Normal
+    return None if view is None else (origin, view.RightDirection, view.UpDirection, view.ViewDirection)
 
 
 def _same_plane(first, second):
@@ -113,34 +114,54 @@ def flat(curve, frame):
 
 # -- curves that touch end to end --------------------------------------------------------------
 
-def connected(doc, view, picked):
-    """(the picked curves and those that go on from them end to end, at how many places it stopped because more than two
-    curves meet). Only curves of the same kind and category count, in the same view, or on the same plane and in the same
-    design option."""
-    groups, rows = [], []       # [(kind, category, view or design option)], with the plane of each when it has no view
-    elements = dict((eid_int(element.Id), element) for element in DB.FilteredElementCollector(doc, view.Id).OfClass(DB.CurveElement))
-    elements.update((eid_int(element.Id), element) for element in picked)
+def in_view(doc, view):
+    """The curves that a view shows, as Revit collects them: some may be outside its crop."""
+    return [element for element in DB.FilteredElementCollector(doc, view.Id).OfClass(DB.CurveElement) if is_curve(element)]
+
+
+def _scope_of(element):
+    """What two curves have to share to be connected, before their planes: the kind, the category, and the view or the design
+    option."""
+    kind = kind_of(element)
+    home = element.OwnerViewId if kind == "detail" else None if element.DesignOption is None else element.DesignOption.Id
+    return kind, None if element.Category is None else eid_int(element.Category.Id), None if home is None else eid_int(home)
+
+
+def connected(doc, picked, others):
+    """(the picked curves and those of ``others`` that go on from them end to end, at how many places it stopped because more
+    than two curves meet). Only curves of one kind and category count, in one view, or on one plane and in one design option."""
     seeds = [eid_int(element.Id) for element in picked]
-    for key in seeds + sorted(set(elements) - set(seeds)):
-        element = elements[key]
-        if not is_curve(element):
-            continue
-        curve, kind = element.GeometryCurve, kind_of(element)
+    elements = dict((eid_int(element.Id), element) for element in others + picked)
+    groups, rows, planes = [], [], {}       # [(what they share, their plane when they have no view)]
+
+    def plane_of(element):
+        key = eid_int(element.SketchPlane.Id) if element.SketchPlane is not None else None
+        if key is None or key not in planes:
+            planes[key] = _plane_of(doc, element)
+        return planes[key]
+
+    def add(key, is_seed):
+        element, scope = elements[key], _scope_of(elements[key])
+        if not is_seed and all(scope != other for other, _ in groups):
+            return                          # most curves in a full view: no need to read their geometry
+        curve = element.GeometryCurve
         if curve is None or not curve.IsBound or curve.IsClosed:
-            continue
-        home = element.OwnerViewId if kind == "detail" else None if element.DesignOption is None else element.DesignOption.Id
-        scope = kind, None if element.Category is None else eid_int(element.Category.Id), None if home is None else eid_int(home)
-        plane = None if kind == "detail" else _plane_of(doc, element)
-        if kind != "detail" and plane is None:
-            continue
-        at = [index for index, (other, on) in enumerate(groups) if other == scope and (kind == "detail" or _same_plane(plane, on))]
+            return
+        plane = None if scope[0] == "detail" else plane_of(element)
+        if plane is None and scope[0] != "detail":
+            return
+        at = [index for index, (other, on) in enumerate(groups) if other == scope and (plane is None or _same_plane(plane, on))]
         if not at:
-            if key not in seeds:
-                continue
+            if not is_seed:
+                return
             at = [len(groups)]
             groups.append((scope, plane))
         ends = [curve.GetEndPoint(end) for end in (0, 1)]
         rows.append({"id": key, "scope": at[0], "ends": [[point.X, point.Y, point.Z] for point in ends]})
+    for key in seeds:
+        add(key, True)
+    for key in sorted(set(elements) - set(seeds)):
+        refused(lambda: add(key, False))    # a curve that Revit can't read is not a neighbor
     found, stopped = geometry.expand_chains(rows, seeds)
     return [elements[key] for key in seeds + sorted(set(found) - set(seeds))], stopped
 
@@ -171,25 +192,32 @@ def meet(first, second):
         import clr
         box = clr.StrongBox[DB.IntersectionResultArray]()
         relation = first.Intersect(second, box)
-        nothing = relation == DB.SetComparisonResult.Equal or box.Value is None
-        found = [] if nothing else [(each.UVPoint.U, each.UVPoint.V) for each in box.Value]
-        along = nothing and relation != DB.SetComparisonResult.Disjoint
+        points = [] if box.Value is None or relation == DB.SetComparisonResult.Equal else list(box.Value)
+        found = [(each.UVPoint.U, each.UVPoint.V) for each in points]
+        along = not found and relation != DB.SetComparisonResult.Disjoint
+    if any(value - value != 0 for pair in found for value in pair):         # neither endless nor "not a number"
+        raise Refused("Revit could not say where the cutting curves cross it.")
     return [(_within(first, one), _within(second, two)) for one, two in found], along
 
 
 def _overlaps(first, result):
     """The same from what Revit gives from 2026 on: single points, and stretches with a start and an end. A stretch without
     any length is where two curves touch end to end."""
-    found, along, start = [], result.Result == DB.SetComparisonResult.Equal, None
-    if result.Result == DB.SetComparisonResult.Disjoint:
-        return found, along
+    if result.Result in (DB.SetComparisonResult.Equal, DB.SetComparisonResult.Disjoint):
+        return [], result.Result == DB.SetComparisonResult.Equal
+    found, along, start = [], False, None
     for each in result.GetOverlaps():
         if each.Type == DB.CurveOverlapPointType.IntervalStart:
-            start = each
-        elif each.Type == DB.CurveOverlapPointType.IntervalEnd and not one_place(first, start.FirstParameter, each.FirstParameter):
-            along = True
-        else:
-            found.append((each.FirstParameter, each.SecondParameter))
+            start = each.FirstParameter
+            continue
+        if each.Type == DB.CurveOverlapPointType.IntervalEnd:
+            end = each.FirstParameter
+            if first.IsCyclic and end < start - 1e-9:           # the stretch goes past the end of a turn
+                end += first.Period
+            if not one_place(first, start, end):
+                along = True
+                continue
+        found.append((each.FirstParameter, each.SecondParameter))
     return found, along
 
 

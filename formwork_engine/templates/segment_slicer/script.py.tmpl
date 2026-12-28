@@ -12,6 +12,7 @@ from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCancel
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 from {{ package }}.changes import Refused
 from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.line_elements import edited_option
 from {{ package }}.bridge import expose
 from {{ package }}.log import log
 from {{ ui_package }}.selection_guide import SelectionGuide
@@ -78,7 +79,7 @@ class SegmentSlicerWindow(WebToolWindow):
         self.MinWidth, self.MinHeight = 390, 560
 
     def _read(self, picked):
-        self.selection = reviews.Selection(self.doc, self.doc.ActiveView, *picked)
+        self.selection, self.option = reviews.Selection(self.doc, self.doc.ActiveView, *picked), edited_option(self.doc)
 
     def project_changed(self, sender, args):
         """Revit's DocumentChanged, while the window is open."""
@@ -167,7 +168,7 @@ def show_result(result):
 
 def is_as_it_was(doc, window):
     return (not window.changed and doc.IsValidObject and revit.doc is not None and revit.doc.Equals(doc) and not doc.IsReadOnly
-            and not doc.IsModifiable)
+            and not doc.IsModifiable and window.option == edited_option(doc))
 
 
 def main():
