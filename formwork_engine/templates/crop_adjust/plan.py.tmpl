@@ -583,10 +583,10 @@ class Plan(object):
 
 # -- a project that has changed ----------------------------------------------------------------
 
-def _alike(one, other):
+def alike(one, other):
     """Whether two values are the same, numbers as exactly as a crop has to read back."""
     if isinstance(one, (list, tuple)) and isinstance(other, (list, tuple)):
-        return len(one) == len(other) and all(_alike(a, b) for a, b in zip(one, other))
+        return len(one) == len(other) and all(alike(a, b) for a, b in zip(one, other))
     if isinstance(one, (int, float)) and isinstance(other, (int, float)):
         return abs(one - other) <= SAME_PLACE
     return one == other
@@ -602,10 +602,10 @@ def _planned_from(facts):
 def _difference(shown, now, before, facts):
     """What is different for a view of which one plan knows ``before`` and the other ``facts``, in a sentence, or None."""
     for (name, one), (_, other) in zip(_planned_from(before), _planned_from(facts)):
-        if not _alike(one, other):
+        if not alike(one, other):
             return name + " is not what it was."
     one, other = [[plan.decisions[facts["view"]][name] for name in ("box", "by", "outline", "offsets", "detach")] for plan in (shown, now)]
-    return None if _alike(one, other) else "It would come out differently."
+    return None if alike(one, other) else "It would come out differently."
 
 
 def surprises(shown, now):

@@ -557,6 +557,54 @@ class RunTests(ToolCase):
         self.assertEqual([view["reason"] for view in done["views"]], ["", "Revit would not change it (The view is locked).", "Its crop did not come out as it was drawn."])
         self.assertEqual(self.views["Level 1"].on_paper(), (108, 88))
 
+    def test_what_changes_a_view_again_after_it_was_done(self):
+        """Another add-in can do that when a later view is committed. Then nothing is kept."""
+        wing = [(-2, -2), (42, -2), (42, 16), (24, 16), (24, 32), (-2, 32)]
+        crop, annotation = "Its crop did not come out as it was drawn.", "Its annotation crop did not come out as it was drawn."
+        for name, changes, reason in (
+                ("Level 1", dict(box=(-14, -14, 94, 74.001)), crop), ("Level 1", dict(offsets=(INCH, INCH, INCH, 2 * INCH)), annotation),
+                ("Level 1", dict(annotates=False), annotation), ("Level 1", dict(Scale=48), "Its scale would have changed."),
+                ("Level 1", dict(scope_box="Core"), "Its scope box would have changed."),
+                ("Section 1", dict(depth=(-10.001, 0.0)), "How far the view sees would have changed."),
+                ("Wing - Enlarged", dict(shape=wing[:2] + [(42, 16.001), (24, 16.001)] + wing[4:]), crop), ("Wing - Enlarged", dict(shape=None), crop),
+                ("Level 1", dict(CropBoxActive=False), "Its crop is off. Turn on Crop View, then come back.")):
+            self.setUp()
+            view, last, commits = self.views[name], self.views["East"], []
+            before = view.box, view.offsets, view.shape, last.box
+            if "scope_box" in changes:
+                changes = dict(scope_box=self.views["Level 2"].scope_box)
+
+            def updater(transaction):
+                commits.append(transaction)
+                if len(commits) == 2:
+                    view.__dict__.update(changes)
+            self.doc.at_commit = updater
+            done = self.apply(name, "East", sides='1/2"')["done"]
+            self.assertEqual((done["status"], done["summary"], done["warnings"]),
+                             ("failed", "Nothing was changed", ["Everything was put back, because {} did not stay as it was drawn. {}".format(name, reason)]), changes)
+            self.assertEqual((view.box, view.offsets, view.shape, last.box), before)
+            self.assertEqual(self.doc.events[-2:], ["taken back: Bulk Crop Adjust", "repaint"])
+
+    def test_a_view_that_is_gone_after_it_was_done(self):
+        commits = []
+        self.doc.at_commit = lambda name: (commits.append(name), len(commits) == 2 and self.delete("Level 1"))
+        done = self.apply("Level 1", "East", sides='1/2"')["done"]
+        self.assertEqual(done["warnings"], ["Everything was put back, because Level 1 did not stay as it was drawn. It is no longer in the project."])
+
+    def test_what_was_to_stay_is_looked_at_in_every_view(self):
+        """What changes along with a view costs only that view."""
+        view, regenerate = self.views["Level 1"], self.doc.Regenerate
+        self.doc.Regenerate = lambda: (regenerate(), view.box != (-10, -10, 90, 70) and setattr(view, "offsets", (INCH, INCH, INCH, 2 * INCH)))
+        done = self.apply("Level 1", "East", sides='1/2"')["done"]
+        self.assertEqual([each["reason"] for each in done["views"]], ["Its annotation crop did not come out as it was drawn.", ""])
+
+    def test_a_shaped_outline_is_compared_with_the_planned_one(self):
+        """And not with the one that Revit makes during the run."""
+        model = self.preview("Wing - Enlarged", sides="2'", measured="model")
+        offset = self.script.reader.offset_loop
+        with mock.patch.object(self.script.reader, "offset_loop", lambda view, by: offset(view, by + (0.001 if self.doc.IsModifiable else 0))):
+            self.assertEqual(self.window.apply(model["revision"])["done"]["views"][0]["reason"], "Its crop did not come out as it was drawn.")
+
     def test_a_view_that_loses_its_crop_on_the_way(self):
         view, regenerate = self.views["Level 1"], self.doc.Regenerate
         self.doc.Regenerate = lambda: (regenerate(), setattr(view, "CropBoxActive", not view.waiting and view.box == (-10, -10, 90, 70)))
