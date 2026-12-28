@@ -101,12 +101,10 @@ def leftover_text(path):
     if beside["conflict"]:
         said.append(u"Somebody saved {0} during a run, so there are two versions. {0} has what they saved, and {1} what the run wrote. Open both in "
                     u"Excel and put what is missing into {0}, the Marks first. Then delete {1} and press Reload.".format(name, in_a_row(beside["conflict"])))
-    if beside["temp"]:
-        said.append(u"Beside {} is a file that may be unfinished: {}. Use it only if this tool told you that the new version is there. "
-                    u"Otherwise delete it, then press Reload.".format(name, in_a_row(beside["temp"])))
-    if beside["backup"]:
-        said.append(u"Beside {0} is an earlier version: {1}. Keep it until you know that {0} is right. Then delete it and press Reload.".format(
-            name, in_a_row(beside["backup"])))
+    others = beside["temp"] + beside["backup"]
+    if others:
+        said.append(u"Beside {0} is what a run left when it was cut off: {1}. It can be a newer version, an older one, or an unfinished one. Compare it "
+                    u"with {0} in Excel before you delete it, then press Reload.".format(name, in_a_row(others)))
     return u" ".join(said)
 
 
@@ -119,10 +117,10 @@ def result(status, message, **more):
     message     what happened, in sentences
     applied     [row's key], skipped [{"key", "reason"}], altered [{"key", "reason", "lost"}] and warnings [sentence]: as writer.run has them
     undo        whether Revit can take it back
-    marks, names    {row's key: text}: the edits that are in the library now
-    unconfirmed     [row's key] of those among them that the project doesn't have"""
-    return dict({"status": status, "message": message, "applied": [], "skipped": [], "altered": [], "warnings": [], "undo": True, "marks": {}, "names": {},
-                 "unconfirmed": []}, **more)
+    written     {row's key: its material's uid} of what is applied
+    marks, names    {row's key: text}: the edits that are in the library now"""
+    return dict({"status": status, "message": message, "applied": [], "skipped": [], "altered": [], "warnings": [], "written": {}, "undo": True,
+                 "marks": {}, "names": {}}, **more)
 
 
 class Run(object):
@@ -133,11 +131,16 @@ class Run(object):
     def __init__(self, look, session, marks=None, names=None):
         self.look, self.session, self.marks, self.names = look, session, dict(marks or {}), dict(names or {})
         self.library = look["library"]
-        self.path, self.title = self.library["path"], library.display_name(self.library["path"])
-        self.origin, self.made = None, []           # the files of this run, and nobody else's
+        self._aim(self.library["path"], self.library["fingerprint"])
+
+    def _aim(self, path, there):
+        """``there`` is the fingerprint of the file that is at the path, or None."""
+        self.path, self.title, self.there = path, library.display_name(path), there
+        self.origin = library.origin_path_for(path)
+        self.made = set()           # the files of this run that nothing depends on
 
     def _alone(self, work):
-        """Do it while nobody else writes into this library, and leave no file behind that isn't needed."""
+        """Do it while nobody else writes there, and leave no file behind that isn't needed."""
         lease = library.Lease(self.path)
         try:
             lease.take()
@@ -151,27 +154,36 @@ class Run(object):
             lease.release()
 
     def _write(self, temp, applied=True, without=()):
-        """Make a new version from the copy. ``without`` are keys of rows that stay as they are in the library."""
-        look, self.made = self.look, self.made + [temp]
+        """Make a new version from the copy, and look whether it has become what it should. ``without`` are keys of rows that stay as they are
+        in the library."""
+        look = self.look
+        self.made.add(temp)
+        if not library.is_as_read(self.library, self.origin):
+            raise ValueError(u"Somebody has changed {}.".format(library.display_name(self.origin)))
+        names, marks = [dict([(key, text) for key, text in edits.items() if key not in without]) for edits in (self.names, self.marks)]
         writes = workbook_writes([row for row in look["rows"] if row["key"] not in without], look["resolutions"], look["mode"])
-        plan = library.plan_writes(self.library, writes, *[
-            dict([(key, text) for key, text in edits.items() if key not in without]) for edits in (self.names, self.marks)])
-        plan["lists"] = look["context"]["lists"]
+        plan = dict(library.plan_writes(self.library, writes, names, marks, complete=True), lists=look["context"]["lists"])
         excel.write_version(self.library, plan, build_metadata(look["mode"], look["naming"], look["context"], self.library["metadata"], applied),
                             self.origin, temp, self.session())
+        # A formula can go by what was written, and Excel works it out again.
+        made = dict([(row["row_number"], (row["mark"], row["name"])) for row in library.read_library(temp)["rows"]])
+        for row in self.library["rows"]:
+            if made.get(row["row_number"]) != (marks.get(row["key"], row["mark"]), names.get(row["key"], row["name"])):
+                raise ValueError(u"Excel gives row {} another Mark or Name than it should have. If it is a formula, change it in Excel.".format(row["row_number"]))
         return temp
 
     def _prepare(self, applied):
         """(the new version, None), or (None, why not, as a result). Everything is made from a copy of what was read, so that nothing of
         what somebody saves meanwhile is mixed with it, or lost."""
         try:
-            free, reason = library.is_writable(self.path)
+            if self.path != self.library["path"]:
+                library.check_target(self.path, self.there)
+            free, reason = library.is_writable(self.path) if self.there else (True, "")
             if free:
                 reason = leftover_text(self.path)
             if not reason:
-                self.made.append(library.origin_path_for(self.path))
-                self.origin = library.take_copy(self.library)
-                reason = "" if self.origin else library.stale_text(self.path)
+                self.made.add(self.origin)
+                reason = "" if library.take_copy(self.library, self.origin) else library.stale_text(self.library["path"])
             if reason:
                 return None, result("blocked", reason)
             return self._write(library.temp_path_for(self.path), applied), None
@@ -188,7 +200,7 @@ class Run(object):
             changed = True
         if changed and not lead:
             return result("blocked", library.stale_text(self.path))
-        self.made.remove(new)               # from here on it can be the only version that goes with the project
+        self.made.discard(new)              # from here on it can be the only version that goes with the project
         if changed:
             told = u"{} changed during the run, so it was not replaced. {}".format(self.title, library.put_aside(new, self.path, conflict=True))
         else:
@@ -197,11 +209,20 @@ class Run(object):
                 return result("ok", message, marks=self.marks, names=self.names, **more)
         return result("swap_failed", u" ".join([part for part in (lead, told) if part]), **more)
 
-    def save(self):
-        """Write the library alone."""
+    def save(self, target=None, there=None):
+        """Write the library alone, or, with ``target``, make a library there of a file that stays as it is."""
         def work():
             new, failure = self._prepare(False)
-            return failure or self._swap(new, "", u"Saved to {}.".format(self.title))
+            if failure or target is None:
+                return failure or self._swap(new, "", u"Saved to {}.".format(self.title))
+            try:
+                library.publish(new, target, there)
+            except Exception as error:
+                log(u"Materials Batch: {} can't be saved: {}", target, error)
+                return result("write_failed", sentence(error))
+            return result("ok", "")
+        if target is not None:
+            self._aim(target, there)
         return self._alone(work)
 
     def apply(self, revit):
@@ -223,19 +244,15 @@ class Run(object):
                           undo=self.look["undo"])
         if not done["applied"]:
             return result("revit_failed", u"{} was not changed.".format(self.title), **done)
-        # The project has changed from here on, so every way leads to _swap.
+        # The project has changed from here on.
         held = self._held(set([each["key"] for each in done["skipped"]] + [each["key"] for each in done["altered"] if each["lost"]]))
-        unconfirmed, note = [], ""
         if held:
-            second = self._write_again(held)
-            if second:
-                new = second
-                self.marks, self.names = [dict([(key, text) for key, text in edits.items() if key not in held]) for edits in (self.marks, self.names)]
-            else:
-                unconfirmed = sorted(held)
-                note = (u"{} has changes that Revit skipped, because Excel could not write it again without them. Apply again before you close "
-                        u"this window. Otherwise these rows can come back as new materials.").format(self.title)
-        return self._swap(new, "The project has changed.", note, unconfirmed=unconfirmed, **done)
+            new = self._write_again(held)
+            if new is None:
+                return result("swap_failed", u"The project has changed. {} has not, because Excel could not write it. Your edits are still here, so apply them "
+                              u"again before you close this window. Otherwise the library takes the project back the next time.".format(self.title), **done)
+            self.marks, self.names = [dict([(key, text) for key, text in edits.items() if key not in held]) for edits in (self.marks, self.names)]
+        return self._swap(new, "The project has changed.", "", **done)
 
     def _held(self, keys):
         """Which of these rows the new version has something new for. What Revit doesn't take isn't written into the library either: a row
@@ -251,8 +268,8 @@ class Run(object):
 
     def _write_again(self, without):
         """A second new version that leaves these rows alone, or None. Tried twice, because Excel can have trouble of its own."""
+        temp = library.second_temp_path_for(self.path)
         for _ in range(2):
-            temp = library.second_temp_path_for(self.path)
             try:
                 library.remove_quietly(temp)
                 return self._write(temp, without=without)

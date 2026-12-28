@@ -135,11 +135,12 @@ class MaterialRun(object):
             if material.Name.strip() != name:
                 self._rename(material, name)
         self.written[row["key"]] = material.UniqueId
-        # An empty Mark is only written where there is one to clear.
-        if row["mark"] or reader.text_of(material, reader.MARK):
+        # Only what the review calls different: a Mark in other letters is the same one, and empty Comments leave the material's alone.
+        if reader.text_of(material, reader.MARK).upper() != row["mark"].upper():
             self._set(material, reader.MARK, row["mark"], "Mark")
-        if self.comments.get(row["key"]):
-            self._set(material, reader.COMMENTS, self.comments[row["key"]], "Comments")
+        comments = self.comments.get(row["key"])
+        if comments and reader.text_of(material, reader.COMMENTS) != comments:
+            self._set(material, reader.COMMENTS, comments, "Comments")
         values = self.values.get(row["key"])
         if values:
             _, reason = refused(lambda: self._look(material, values))
@@ -213,7 +214,7 @@ class MaterialRun(object):
         name, mark = material.Name.strip(), reader.text_of(material, reader.MARK)
         if name != row["material_name"]:
             return u"Its name is {} now.".format(name)
-        if mark != row["mark"]:
+        if mark.upper() != row["mark"].upper():
             return u"Its Mark is {} now.".format(mark or "empty")
         comments = self.comments.get(row["key"])
         if comments and reader.text_of(material, reader.COMMENTS) != comments:
@@ -286,14 +287,15 @@ class MaterialRun(object):
             elif material is None:
                 wrong = "The material is no longer in the project."
             else:
-                name = material.Name.strip()
-                wrong = u"Its name is {} now.".format(name) if name != review.retired_name(row["model_name"]) else ""
+                name, mark = material.Name.strip(), reader.text_of(material, reader.MARK)
+                wrong = u"Its name is {} now.".format(name) if name != review.retired_name(row["model_name"]) else (
+                    u"Its Mark is {} now.".format(mark or "empty") if mark != row["mark"] else "")
             if wrong:
                 self.altered.append({"key": row["key"], "reason": u"{} {}".format(wrong, CHANGED_BY_ANOTHER), "lost": listed and not self._can_be_found(row, material)})
 
     def _can_be_found(self, row, material):
         """Whether the library's row would find its material the next time: by the Mark, or by the name when it has none."""
-        if material is None or reader.text_of(material, reader.MARK) != row["mark"]:
+        if material is None or reader.text_of(material, reader.MARK).upper() != row["mark"].upper():
             return False
         return bool(row["mark"]) or material.Name.strip() == row["material_name"]
 
@@ -305,6 +307,7 @@ def run(doc, rows, comments, values, patterns):
     applied     [row's key] of what Revit has taken
     skipped     [{"key", "reason"}] of what it hasn't
     altered     [{"key", "reason", "lost": whether the row would no longer find its material}] of what is applied, and not as it was written
+    written     {row's key: its material's uid} of the rows of the library that are applied
     warnings    [sentence] that Revit had
     undo        whether Revit can take it back. After borrowing a material from the central model it often can't."""
     blocked, borrowed = _check_out(doc, rows)
@@ -336,5 +339,6 @@ def run(doc, rows, comments, values, patterns):
         pass
     warnings = work.warnings
     return {"applied": work.applied, "skipped": work.skipped, "altered": work.altered, "undo": not borrowed,
+            "written": dict([(key, uid) for key, uid in work.written.items() if key in work.applied]),
             "warnings": [u"Revit warns: {}{}".format(text, " ({} times)".format(warnings.count(text)) if warnings.count(text) > 1 else "")
                          for text in sorted(set(warnings))]}

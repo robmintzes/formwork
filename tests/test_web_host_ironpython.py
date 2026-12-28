@@ -713,7 +713,7 @@ def files(library, found):
     found["plan"] = [len(plan["new_columns"]), sorted(plan["snapshot"]), library.has_changed(lib)[0]]
     found["check"] = library.inspect_import(case["csv"])["count"]
 
-    temp = at(u"Old.materialsbatch-tmp.xlsx")
+    temp = at(u"Old.materialsbatch-new.xlsx")
     write(temp, b"x")
     library.put_away(temp)
     try:
@@ -754,7 +754,8 @@ def files(library, found):
     File.SetAttributes(dest, FileAttributes.Normal)
 
 def write_new(library, excel, session, lib, plan, metadata, temp=None):
-    origin, temp = library.take_copy(lib), temp or library.temp_path_for(lib["path"])
+    origin, temp = library.origin_path_for(lib["path"]), temp or library.temp_path_for(lib["path"])
+    assert library.take_copy(lib, origin)
     excel.write_version(lib, plan, metadata, origin, temp, session)
     library.put_away(origin)
     return temp
@@ -790,7 +791,9 @@ def hidden_excel(library, excel, found):
     values = dict(graphics.blank_values(), SurfaceFgPattern="Sand", SurfaceFgColor="10,20,30", ShadingTransparency="5")
     session = excel.ExcelSession()
     try:
-        path = excel.import_table(case["csv"], at(u"Library \u00e4.xlsx"), session, lists, {"mode": "custom"})
+        path = at(u"Library \u00e4.xlsx")
+        excel.import_table(case["csv"], library.temp_path_for(path), session, lists, {"mode": "custom"})
+        library.publish(library.temp_path_for(path), path, None)
         found["pid"], found["new_problems"] = session.pid, session.dress_problems
         lib = library.read_library(path)
         found["new"] = shown(lib)
@@ -824,7 +827,8 @@ def hidden_excel(library, excel, found):
 
         origin = at("Plain.source.xlsx")
         make_plain(excel, session, origin)
-        adopted = library.copy_workbook(origin, at("Adopted.xlsx"))
+        adopted = at("Adopted.xlsx")
+        File.Copy(origin, adopted)
         lib = library.read_library(adopted)
         plan = library.plan_writes(lib, {"XX-01": ("Standard", values)})
         lib = saved(library, excel, session, lib, dict(plan, lists=lists), {"mode": "standard"}, found)

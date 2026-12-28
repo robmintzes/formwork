@@ -99,12 +99,12 @@ class Control(object):
         return self.state()
 
     def edits(self):
-        """The keys of the rows with something that isn't done yet. One that a run could not take out of the library again is among them."""
+        """The keys of the rows with something that isn't in the library yet, also what only the project has."""
         return sorted(set(self.open.edited()) | set(self.open.carried))
 
     def _no_edits(self):
-        if self.open is not None and self.open.edited():
-            raise Refusal("Apply or discard your edits first.")
+        if self.open is not None and (self.open.edited() or self.open.carried):
+            raise Refusal("Apply or discard your edits first." if self.open.edited() else "The library doesn't have what is in the project yet. Apply it first.")
 
     def read(self, path):
         """The library at ``path``, against the project as it is now. Raises a Refusal, with what is open as it was."""
@@ -297,6 +297,8 @@ class Control(object):
         if found:
             return self.state(changed=found)
         now = self.open
+        if not self._primary()[1]:
+            raise Refusal("There is nothing to apply.")
         names = dict([(row["key"], row) for row in now.rows])
         values = dict([(key, graphics.effective_values(each, now.mode)) for key, each in now.resolutions.items()])
         comments = dict([(row["key"], row["comments"]) for row in now.library["rows"]])
@@ -310,7 +312,7 @@ class Control(object):
         report = self._report(done, names)
         if done["status"] == "ok":
             self.about_format(library.display_name(now.library["path"]))
-            now.after_run(done)
+        now.after_run(done)
         self._after(now, done)
         return self.state(done=report)
 
@@ -364,11 +366,17 @@ class Control(object):
 
     def _undo_note(self, done, names):
         """A row is found by its Mark, or by its Name when it has none. An Undo gives the material the old one back, but not the row."""
-        changed = list(done["marks"]) + [key for key in done["names"] if key not in done["marks"] and not names[key]["mark"]]
-        if not changed or not done["undo"]:
+        fields = dict([(key, dict([(each["field"], each["model"]) for each in names[key]["diffs"]])) for key in done["applied"]])
+        changed = [key for key in done["applied"] if fields[key].get("Mark") or "Name" in fields[key] and not names[key]["mark"]
+                   and names[key]["name"] != self._name_before(key)]
+        if not changed or not done["undo"] or done["status"] != "ok":
             return ""
         return u"If you undo this in Revit, give {} the old Mark or Name back in the library, too. Otherwise the tool makes {} again.".format(
             runs.in_a_row([names[key]["mark"] or names[key]["name"] for key in changed]), "this material" if len(changed) == 1 else "these materials")
+
+    def _name_before(self, key):
+        """What the library called a row before this run."""
+        return self.open.by_key().get(key, {}).get("name")
 
     def _did(self, row):
         """What a run did with a row, in a sentence."""
@@ -452,6 +460,8 @@ class Control(object):
         """All that the page shows. script.py says what is in it."""
         self.revision += 1
         notices, self.notices = self.notices, []
+        if self.open is not None:
+            notices, self.open.notices = notices + self.open.notices, []
         state = {"revision": self.revision, "title": self.outside.title(), "opening": library.display_name(self.opening) if self.opening else "", "error": self.error,
                  "notices": notices, "importing": self.importing.for_page() if self.importing else None,
                  "standards": {"there": bool(self.standards), "why": "" if self.standards else self.standards_problem or NO_STANDARDS},

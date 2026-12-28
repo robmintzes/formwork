@@ -1118,40 +1118,26 @@ def _end_poisoned(session, ours):
     return u"asked that Excel to quit"
 
 
-def write_new_library(rows, dest, session, lists, metadata, replace=False):
-    """Write a new .xlsx library with Marks, Names, Comments and the tool's columns, and return dest.
-
-    Goes through Excel: one sheet named Materials, every column as text, dressed by the formatting pass. The file is written
-    beside dest first and moved there, so a failure never leaves half a library. Only with ``replace`` over a file that is there.
-    """
-    if library.is_working_file(dest):
-        raise ValueError(library.working_name_message(dest))
-    kind = os.path.splitext(dest)[1].lower()
-    if kind != ".xlsx":
-        raise ValueError(u"A new library is saved as .xlsx, not {0}.".format(kind or "a file without an extension"))
-    temp = library.temp_path_for(dest)
+def write_new_library(rows, temp, session, lists, metadata):
+    """Write a new .xlsx library with Marks, Names, Comments and the tool's columns to temp: one sheet named Materials, every column as
+    text, dressed by the formatting pass."""
     grid = [["Mark", "Name", "Comments"]] + [[r["mark"], r.get("name") or "", r.get("comments") or ""] for r in rows]
     _write_new_xlsx(_with_columns(grid, 1), temp, session, lists=lists, metadata=metadata)
-    library.place_new(temp, dest, replace)
-    return dest
 
 
-def import_table(origin, dest, session, lists, metadata, replace=False):
-    """Save a CSV, or an Excel file's material sheet, as a new .xlsx library at dest, with the tool's columns.
+def import_table(origin, temp, session, lists, metadata):
+    """Write a CSV, or an Excel file's material sheet, as a new .xlsx library with the tool's columns to temp.
 
     Every cell comes across as text, exactly as written (leading and trailing spaces included; an empty cell stays empty). A
     library's own data comes along to the new one. Title rows above the header come across too, and the formatting pass works
-    from the detected header row. An Excel file brings its material sheet only, as values. The origin is never changed. A CSV is
-    refused when working files sit beside it, because the project may then be ahead of it.
+    from the detected header row. An Excel file brings its material sheet only, as values. The origin is never changed.
     """
-    grid, loaded = library.import_grid(origin, dest)
-    temp, header_row = library.temp_path_for(dest), loaded["header_row_number"]
+    grid, loaded = library.import_grid(origin)
+    header_row = loaded["header_row_number"]
     if not loaded["has_tool_columns"]:
         grid = _with_columns(grid, header_row)
     _write_new_xlsx(grid, temp, session, lists=lists, metadata=loaded["metadata"] or metadata, snapshot=loaded["snapshot"] or None,
                     header_row=header_row)
-    library.place_new(temp, dest, replace)
-    return dest
 
 
 def _with_columns(grid, header_row):

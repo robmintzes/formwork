@@ -377,8 +377,12 @@ def _pick_by_name(materials, match_mark, name, match_name, namings):
 
 
 def build_review(library_rows, resolutions, model_materials, mode,
-                 naming=None, pattern_index=None, finish_codes=None, load_namings=None, has_standards=True):
+                 naming=None, pattern_index=None, finish_codes=None, load_namings=None, has_standards=True,
+                 pinned=None):
     """The review rows in library order, then the project's leftovers.
+
+    ``pinned`` is {row key: a material's uid}: which material a row is, when that was found before its Mark or its Name was edited. An
+    edit never makes a row another material's.
 
     resolutions is {row key: resolution}, from graphics.resolve_library. A review row's "key" is its library row's
     identity (its "key", else source.row_key): its Mark, or name:<name> for a row without one. pattern_index is
@@ -470,15 +474,25 @@ def build_review(library_rows, resolutions, model_materials, mode,
                 if each_key in by_key or pick >= len(names):
                     continue
                 unmarked = by_unmarked.get(names[pick])
-                if unmarked is not None and unmarked["id"] not in reserved:
+                if unmarked is not None and unmarked["id"] not in reserved and unmarked["id"] not in claimed:
                     reserved[unmarked["id"]] = each_key
                     by_key[each_key] = unmarked
+
+    by_uid = dict([(material["uid"], material) for material in model_materials if material.get("uid")])
+    pins, claimed = {}, {}              # {row key: its material}, {material id: the key of the row that it belongs to}
+    for each_key, uid in sorted((pinned or {}).items()):
+        if uid in by_uid and by_uid[uid]["id"] not in claimed:
+            pins[each_key] = by_uid[uid]
+            claimed[by_uid[uid]["id"]] = each_key
+    numbers = dict([(lib.get("key"), lib.get("row_number")) for lib in library_rows])
 
     mark_less = []
     marked = []
     for lib in library_rows:
         mark, name = source.text(lib.get("mark")), source.text(lib.get("name"))
         key = lib.get("key") or source.row_key(mark, name)
+        if key in pins:
+            continue
         match_mark = source.text(lib.get("match_mark", mark))
         match_name = source.text(lib.get("match_name", name))
         if not match_mark and match_name:
@@ -492,7 +506,6 @@ def build_review(library_rows, resolutions, model_materials, mode,
             marked.append((key, _full_names(marks, name, match_name, naming, load_namings)))
     reserve(mark_less)
     reserve(marked)
-    claimed = {}            # {unmarked material id: the key of the row that matched it}
     for lib in library_rows:
         mark = source.text(lib.get("mark"))
         name = source.text(lib.get("name"))
@@ -518,6 +531,16 @@ def build_review(library_rows, resolutions, model_materials, mode,
         for problem in value_problems(values, pattern_index) if values else []:
             attention.append({"text": problem, "blocking": True})
         matches = holders(match_mark, name, match_name)
+        if key in pins:
+            for other in matches:
+                if other["id"] != pins[key]["id"]:
+                    shares.setdefault(other["id"], (match_mark, ALSO_HAS_MARK_NOTE.format(match_mark)))
+            matches = [pins[key]]
+        elif [m for m in matches if m["id"] in claimed]:
+            row_of = [claimed[m["id"]] for m in matches if m["id"] in claimed][0]
+            matches = [m for m in matches if m["id"] not in claimed]
+            if not matches:
+                attention.append({"text": "The material with Mark {0} belongs to row {1}.".format(match_mark, numbers.get(row_of)), "blocking": True})
         if len(matches) > 1:
             # Several materials hold the row's Mark: the one named as the row expects is its own, and every other holder
             # is a leftover. With no such name, every holder is.
@@ -532,7 +555,6 @@ def build_review(library_rows, resolutions, model_materials, mode,
         mine = by_key.get(key)
         if not matches and mine is not None and mine["id"] not in claimed:
             matches = [mine]
-            claimed[mine["id"]] = key
         if not matches and match_name:
             # The name without the Mark, from what no row reserved or matched.
             for candidate in _unmarked_names(match_name, naming, load_namings, not match_mark):
@@ -540,8 +562,9 @@ def build_review(library_rows, resolutions, model_materials, mode,
                 if (unmarked is not None and unmarked["id"] not in claimed
                         and reserved.get(unmarked["id"], key) == key):
                     matches = [unmarked]
-                    claimed[unmarked["id"]] = key
                     break
+        if len(matches) == 1:
+            claimed.setdefault(matches[0]["id"], key)
         if len(matches) > 1:
             # No name broke the tie: one reason that names the materials.
             row["ambiguous"] = True

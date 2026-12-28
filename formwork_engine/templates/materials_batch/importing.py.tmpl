@@ -72,16 +72,17 @@ class Import(object):
 
     def __init__(self, control, path, kind):
         self.control, self.path, self.name = control, path, library.display_name(path)
+        self.looked_at = library.fingerprint(path)
         self.kind = "spec_export" if kind == "spec_export" else "csv" if path.lower().endswith(".csv") else "workbook"
         info = library.inspect_spec_export(path) if self.kind == "spec_export" else library.inspect_import(path)
-        self.findings = findings(info, self.name, runs.leftover_text(path) if self.kind != "spec_export" else "")
-        self.saved, self.failure, self.copied = None, "", None
+        self.findings = findings(info, self.name, runs.leftover_text(path) if self.kind == "workbook" else "")
+        self.saved, self.failure = None, ""
         self.extension = ".xlsm" if path.lower().endswith(".xlsm") and self.kind == "workbook" else ".xlsx"         # it keeps its macros
         self._aim(path if self.kind == "workbook" else self._free(), True)
 
     def _aim(self, target, is_default):
         """Save it there, over what is there now, if anything. Something else can be there by the time it is saved."""
-        self.target, self.is_default, self.there = target, is_default, self._looks_like(target)
+        self.target, self.is_default, self.there = target, is_default, library.fingerprint(target)
 
     def _free(self):
         """A name for the library that nothing has yet."""
@@ -102,7 +103,9 @@ class Import(object):
             raise Refusal(u"Choose another name. {} is the file that you are importing.".format(self.name))
         if target != picked and not library.same_path(target, self.path) and os.path.exists(target):
             raise Refusal(u"There is a file {} already. Choose another name.".format(library.display_name(target)))
-        self.failure, self.copied = "", None
+        if library.is_working_file(target):
+            raise Refusal(library.working_name_message(target))
+        self.failure = ""
         self._aim(target, False)
 
     def for_page(self):
@@ -131,6 +134,8 @@ class Import(object):
             return
         self.failure = ""
         try:
+            if library.fingerprint(self.path) != self.looked_at:
+                raise Refusal(u"{} has changed since the tool looked at it. Choose it again.".format(self.name))
             if self.kind == "workbook":
                 self._adopt()
             else:
@@ -146,66 +151,47 @@ class Import(object):
             self.saved = self._saved()
 
     def _make(self):
-        """A new Excel file from a CSV or an export."""
-        control = self.control
-        self._alone(self._write)
-        control.about_format(library.display_name(self.target))
-        control.show(self.target)
-
-    def _alone(self, work):
-        """Write a new file at the target, unless somebody else is, or something is in the way."""
-        lease = library.Lease(self.target)
+        """A new Excel file from a CSV or an export. It is written beside the target, and only goes there once it is complete."""
+        control, project = self.control, self.control.project_now()
+        temp, lease = library.temp_path_for(self.target), library.Lease(self.target)
         lease.take()
         try:
             beside = runs.leftover_text(self.target)
             if beside:                      # one of them can be the only new version of a library
                 raise Refusal(beside)
-            if self._looks_like(self.target) != self.there:
-                raise Refusal(u"Somebody has just saved {}. Choose another name, or choose it again to replace it.".format(library.display_name(self.target)))
-            if self.there:
-                free, reason = library.is_writable(self.target)
-                if not free:
-                    raise Refusal(reason)
+            library.check_target(self.target, self.there)
             try:
-                work()
+                more = control.excel(), library.pattern_lists(project["pattern_shapes"]), control.new_metadata(project)
+                if self.kind == "csv":
+                    excel.import_table(self.path, temp, *more)
+                else:
+                    marks = [row["mark"] for row in library.spec_export_rows(self.path)["rows"]]
+                    export = library.spec_export_rows(self.path, source.finish_codes(marks, control.standards))
+                    excel.write_new_library(export["rows"], temp, *more)
+                    control.notices += export["warnings"]
+                library.read_library(temp)              # or it says why it is none
+                library.publish(temp, self.target, self.there)
             finally:
-                library.remove_quietly(library.temp_path_for(self.target))      # of this import, if it failed: there was none before
+                library.remove_quietly(temp)            # of this import, if it is still there: there was none before
         finally:
             lease.release()
-
-    def _write(self):
-        control = self.control
-        project = control.project_now()
-        more = {"session": control.excel(), "lists": library.pattern_lists(project["pattern_shapes"]), "metadata": control.new_metadata(project),
-                "replace": bool(self.there)}
-        if self.kind == "csv":
-            excel.import_table(self.path, self.target, **more)
-        else:
-            marks = [row["mark"] for row in library.spec_export_rows(self.path)["rows"]]
-            export = library.spec_export_rows(self.path, source.finish_codes(marks, control.standards))
-            excel.write_new_library(export["rows"], self.target, **more)
-            control.notices += export["warnings"]
+        self._open()
 
     def _adopt(self):
         """Add the tool's columns to an Excel file, or to a copy of it that has everything the file has."""
         control = self.control
-        if not self.in_place():
-            if self.copied and library.same_path(self.copied[0], self.target) and os.path.exists(self.target):
-                if self.copied[1] != self._looks_like(self.target):
-                    raise Refusal(u"{} has changed since the copy was made. Choose another name.".format(library.display_name(self.target)))
-            else:
-                self._alone(lambda: library.copy_workbook(self.path, self.target, replace=bool(self.there)))
-                self.copied = self.target, self._looks_like(self.target)
-        read = control.read(self.target)
-        done = runs.Run(control.look(read), control.excel).save()
+        read = control.read(self.path)
+        if read.library["fingerprint"] != self.looked_at:
+            raise Refusal(u"{} has changed since the tool looked at it. Choose it again.".format(self.name))
+        run = runs.Run(control.look(read), control.excel)
+        done = run.save() if self.in_place() else run.save(self.target, self.there)
         if done["status"] != "ok":
             raise Refusal(done["message"])
-        control.about_format(library.display_name(self.target))
-        control.show(self.target)
+        self._open()
 
-    def _looks_like(self, path):
-        """What tells whether somebody has worked in a file since, or None when there is none."""
-        return library.fingerprint(path)
+    def _open(self):
+        self.control.about_format(library.display_name(self.target))
+        self.control.show(self.target)
 
     def _saved(self):
         """What there is now, as [sentence]."""
