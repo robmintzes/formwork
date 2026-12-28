@@ -17,10 +17,10 @@ PROFILE = profile("bimxbert")
 
 
 class Bumped(NurbSpline):
-    """Straight, but for a bump between two of the 17 places where a piece as long as all of it is measured."""
+    """Straight, but for a bump between two of the 17 places where a piece is measured."""
 
     def Evaluate(self, raw, normalized):
-        return NurbSpline.Evaluate(self, raw, normalized) + XYZ(0, 2 * max(0.0, 1 - abs(raw / 3.0 - 1 / 32) / 0.02))
+        return NurbSpline.Evaluate(self, raw, normalized) + XYZ(0, 2 * max(0.0, 1 - abs(raw / 3.0 - 3 / 128) / 0.02))
 
 
 def refuse(*args):
@@ -122,7 +122,7 @@ class FitTests(ToolCase):
         self.assertTrue(all(segment["invalid"] or segment["deviation_in"] <= 0.5 for segment in model["segments"]))
         coarse = self.window.preview(fit={"enforce_tangency": False, "min_length_in": 120})
         worst = max(coarse["segments"], key=lambda segment: segment["deviation_in"])
-        self.assertAlmostEqual(worst["max_deviation_point"][0], 30 / 32, places=1)
+        self.assertAlmostEqual(worst["max_deviation_point"][0], 30 * 3 / 128)
         self.assertAlmostEqual(max(abs(place["deviation_in"]) for place in worst["profile"]), worst["deviation_in"], places=6)
 
     def test_no_piece_is_shorter_than_asked_where_the_spline_runs_unevenly(self):
