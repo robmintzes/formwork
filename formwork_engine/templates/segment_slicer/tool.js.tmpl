@@ -6,7 +6,7 @@
   var bridge = window.{{ ns }}, ui = window.{{ ns }}ui;
   var $ = function (id) { return document.getElementById(id); };
 
-  var SLOW_MS = 400, SAY_MS = 500, MOVE_MS = 280, FADE_MS = 220, PAD = 32, REACH = 10;
+  var SLOW_MS = 400, SAY_MS = 500, MOVE_MS = 280, FADE_MS = 220, PAD = 32, REACH = 10, DOCK = 8;
   var BROKEN = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
   var MODE_NAMES = { inside: "Delete inside", outside: "Delete outside" };
   var MODE_WORDS = { all: "Every segment stays.", inside: "Segments inside the boundary are deleted.",
@@ -25,7 +25,6 @@
   function reasonOf(error) { return (error && error.message) || String(error); }
   function sentence(words) { return /[.!?]$/.test(words) ? words : words + "."; }
   function count(number, one, many) { return number + " " + (number === 1 ? one : many || one + "s"); }
-  function capital(words) { return words.charAt(0).toUpperCase() + words.slice(1); }
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
   function text(id, words) { if ($(id).textContent !== words) $(id).textContent = words; }
   function show(id, on) { $(id).hidden = !on; }
@@ -53,6 +52,7 @@
     text("tool-state", "Stopped");
     lock($("btn-apply"), true);
     lock($("btn-close"), false);
+    $("action-note").classList.remove("ss-says");
     ui.announce(message);
     $("btn-close").focus();
   }
@@ -112,12 +112,12 @@
      The drawing. Everything is drawn once per model, in feet, under one transform that the
      camera moves. Strokes don't scale with it, so panning and zooming stay quick.
      ================================================================ */
-  function createDrawing(canvas) {
+  function createDrawing(canvas, legend) {
     var drawing = canvas.querySelector("svg"), space = drawing.namespaceURI;
     var camera = { scale: 1, tx: 0, ty: 0 };
     var D = {
       model: null, items: [], keys: {}, origin: [0, 0], layers: { legend: true, deleted: true, connected: true },
-      size: [0, 0], legendHeight: 0, fitted: true, framed: false, easing: null, request: null, ghost: null,
+      size: [0, 0], fitted: true, framed: false, easing: null, request: null, ghost: null,
       pinned: null, hot: null, hover: null, marked: [], clicks: 1
     };
 
@@ -140,7 +140,6 @@
     var world = el("g", null, drawing);
     var shadeGroup = el("g", null, world), markGroup = el("g", null, world), steady = el("g", null, world),
       arriving = el("g", null, world), leaving = el("g", { "aria-hidden": "true" }, world), cutGroup = el("g", null, world);
-    var legend = html("div", "ss-legend", canvas);
     var note = html("div", "ws-inspector ss-note", canvas);
 
     /* -- paths ------------------------------------------------------------------ */
@@ -288,11 +287,11 @@
     function fitCamera() {
       var curves = D.items.filter(function (item) { return item.kind !== "left" || D.layers.connected; })
         .map(function (item) { return item.curve; });
-      var box = bounds(curves), width = D.size[0] || 800, height = D.size[1] || 500, top = D.legendHeight;
+      var box = bounds(curves), width = D.size[0] || 800, height = D.size[1] || 500;
       var scale = Math.min(Math.max(1, width - 2 * PAD) / Math.max(box[2] - box[0], 0.01),
-        Math.max(1, height - top - 2 * PAD) / Math.max(box[3] - box[1], 0.01));
+        Math.max(1, height - 2 * PAD) / Math.max(box[3] - box[1], 0.01));
       return { scale: scale, tx: width / 2 - ((box[0] + box[2]) / 2 - D.origin[0]) * scale,
-        ty: top + (height - top) / 2 + ((box[1] + box[3]) / 2 - D.origin[1]) * scale };
+        ty: height / 2 + ((box[1] + box[3]) / 2 - D.origin[1]) * scale };
     }
     function setCamera(to) { camera.scale = to.scale; camera.tx = to.tx; camera.ty = to.ty; }
     function render() {
@@ -333,13 +332,20 @@
 
     /* -- the legend ------------------------------------------------------------------ */
 
+    // Whether any curve that is drawn is one of these.
+    function drawn(test) {
+      return function () { return D.items.some(function (item) { return visible(item) && test(item); }); };
+    }
+    // What the legend can show. What is most often absent comes last.
     var SAMPLES = [
-      ["ss-keep", "New segment", function (i) { return i.look.indexOf("ss-keep") === 0; }],
-      ["ss-cutter", "Cutting curve", function (i) { return i.kind === "cutter"; }],
-      ["ss-delete", "Deleted", function (i) { return i.state === "delete"; }],
-      ["ss-same", "Stays as it is", function (i) { return i.state === "same"; }],
-      ["ss-keep ss-joined", "Added as connected", function (i) { return i.joined; }],
-      ["ss-out", "Not included", function (i) { return i.kind === "left"; }]
+      ["ss-keep", "New segment", drawn(function (i) { return i.look.indexOf("ss-keep") === 0; })],
+      ["ss-cutter", "Cutting curve", drawn(function (i) { return i.kind === "cutter"; })],
+      ["ss-cuts", "Cut", function () { return D.model.cuts.length > 0; }],
+      ["ss-same", "Stays as it is", drawn(function (i) { return i.state === "same"; })],
+      ["ss-out", "Not included", drawn(function (i) { return i.kind === "left"; })],
+      ["ss-keep ss-joined", "Added as connected", drawn(function (i) { return i.joined; })],
+      ["ss-delete", "Deleted", drawn(function (i) { return i.state === "delete"; })],
+      ["ss-shaded", "Side that is deleted", function () { return !!shadeGroup.firstChild; }]
     ];
 
     function legendItem(look, words) {
@@ -358,20 +364,15 @@
         if (look.indexOf("ss-joined") >= 0) el("path", { "class": "ss-core", d: "M2 6H26" }, icon);
       }
       html("span", "", item).textContent = words;
+      return item;
     }
 
-    function buildLegend() {
-      clear(legend);
-      legend.hidden = !D.layers.legend || !D.model;
-      D.legendHeight = 0;
-      if (legend.hidden) return;
-      SAMPLES.forEach(function (row) {
-        if (D.items.some(function (item) { return visible(item) && row[2](item); })) legendItem(row[0], row[1]);
-      });
-      if (D.model.cuts.length) legendItem("ss-cuts", "Cut");
-      if (shadeGroup.firstChild) legendItem("ss-shaded", "Side that is deleted");
-      D.legendHeight = legend.offsetHeight || 0;
+    var entries = SAMPLES.map(function (row) { return legendItem(row[0], row[1]); });
+    function paintLegend() {
+      legend.hidden = !D.layers.legend;
+      SAMPLES.forEach(function (row, index) { toggleClass(entries[index], "ss-absent", !(D.model && row[2]())); });
     }
+    paintLegend();
 
     /* -- hover notes -------------------------------------------------------------------- */
 
@@ -389,7 +390,7 @@
         lines.push("Segment " + item.part + " of " + item.of);
         lines.push(item.state === "delete" ? "Will be deleted" : "Kept as a new segment");
       }
-      if (item.joined) lines.push("Added because it touches a curve you picked");
+      if (item.joined) lines.push("Added as connected");
       lines.push("Curve " + item.id);
       return lines.join("\n");
     }
@@ -397,14 +398,28 @@
       var points = item.points, half = (points.length - 1) / 2, a = points[Math.floor(half)], b = points[Math.ceil(half)];
       return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
     }
+    // The corner of the canvas farthest from the curve, so that the note stays off it; never outside the canvas.
+    function dock(item) {
+      note.style.left = note.style.top = "0px";       // measured with all the width there is
+      var width = note.offsetWidth || 0, height = note.offsetHeight || 0;
+      var right = canvas.clientWidth - width, bottom = canvas.clientHeight - height;
+      var points = item.points.map(toScreen), best = [0, 0], far = -1;
+      [[DOCK, DOCK], [right - DOCK, DOCK], [DOCK, bottom - DOCK], [right - DOCK, bottom - DOCK]].forEach(function (corner) {
+        var left = Math.max(0, Math.min(corner[0], right)), top = Math.max(0, Math.min(corner[1], bottom));
+        var middle = [left + width / 2, top + height / 2], near = Infinity;
+        for (var i = 1; i < points.length; i++) near = Math.min(near, toSegment(middle, points[i - 1], points[i]));
+        if (near > far + 0.5) { far = near; best = [left, top]; }
+      });
+      note.style.left = best[0] + "px";
+      note.style.top = best[1] + "px";
+    }
     function paintNote() {
-      var item = D.hover ? D.hover.item : D.pinned;
+      var item = D.hover || D.pinned;
       if (!item) { note.classList.remove("visible"); note.textContent = ""; return; }
-      var spot = D.hover ? D.hover.at : toScreen(middleOf(item));
       var words = describeItem(item);
       if (note.textContent !== words) note.textContent = words;
       note.classList.add("visible");
-      ui.placeBeside(note, canvas, spot[0], spot[1]);
+      dock(item);
     }
 
     /* -- hover, pin and keys ----------------------------------------------------------------- */
@@ -439,7 +454,7 @@
     }
     function hover(x, y) {
       var item = under(x, y);
-      D.hover = item && item !== D.pinned ? { item: item, at: [x, y] } : null;
+      D.hover = item && item !== D.pinned ? item : null;
       setHot(item);
       toggleClass(canvas, "ss-over", !!item);
       paintNote();
@@ -538,7 +553,7 @@
         paintShade(before);
         paintCuts();
         paintMarks();
-        buildLegend();
+        paintLegend();
         if (pinned) {
           var again = D.items.filter(function (item) { return item.key === pinned.key && visible(item); })[0];
           if (again) pin(again);
@@ -554,7 +569,7 @@
         D.hover = null;
         setHot(null);
         D.items.forEach(showItem);
-        buildLegend();
+        paintLegend();
         if (D.fitted) { D.easing = null; setCamera(fitCamera()); }
         render();
       },
@@ -566,7 +581,6 @@
         D.size = now;
         if (!D.model) return;
         D.easing = null;
-        buildLegend();
         if (D.fitted || !old[0]) setCamera(fitCamera());
         else { camera.tx += (now[0] - old[0]) / 2; camera.ty += (now[1] - old[1]) / 2; }
         render();
@@ -592,17 +606,20 @@
     if (!sliced) return "Delete " + count(deleted, "segment");
     return "Slice " + count(sliced, "curve") + (deleted ? " and delete " + count(deleted, "segment") : "");
   }
-  // Everything the button does besides what its label says, in one sentence.
+  // What a run does, in sentences, what is lost first.
   function description() {
-    var c = S.model.counts, parts = [], replaced = c.changed - c.gone;
-    if (c["new"]) {
-      parts.push(count(c["new"], "new segment") + (c["new"] === 1 ? " replaces " : " replace ") +
-        (replaced === 1 ? "the sliced curve" : "the sliced curves"));
+    var c = S.model.counts, said = [];
+    if (c.deleted) {
+      said.push("Deletes " + count(c.deleted, "segment") + " " + S.model.settings.mode + " the boundary" +
+        (c.gone ? ", " + count(c.gone, "curve") + " completely" : "") + ".");
+      if (c["new"]) said.push("Draws " + count(c["new"], "new segment") + ".");
+    } else {
+      said.push("Replaces " + count(c.changed, "curve") + " with " + count(c["new"], "new segment") + ".");
     }
-    if (c.gone) parts.push(count(c.gone, "curve") + (c.gone === 1 ? " is" : " are") + " deleted completely");
-    parts.push(c.cutters === 1 ? "the cutting curve stays" : "the cutting curves stay");
-    if (c.unchanged) parts.push(count(c.unchanged, "curve") + (c.unchanged === 1 ? " stays as it is" : " stay as they are"));
-    return capital(parts.join(", ")) + ", and one Undo takes it all back.";
+    said.push(c.cutters === 1 ? "The cutting curve stays." : "The cutting curves stay.");
+    if (c.unchanged) said.push(count(c.unchanged, "curve") + (c.unchanged === 1 ? " stays as it is." : " stay as they are."));
+    said.push("One Undo takes it all back.");
+    return said.join(" ");
   }
   function nothingWords() {
     var m = S.model;
@@ -652,12 +669,12 @@
       }
       var kind = role === "targets" ? "curves to slice" : "cutting curves";
       show("stopped-" + role, stopped > 0);
-      text("stopped-" + role, stopped ? "A chain of " + kind + " stopped where more than two curves meet. " +
-        "To choose which way it goes, use Pick again." : "");
+      text("stopped-" + role, stopped ? "Connected " + kind + " stop where more than two curves meet. " +
+        "To choose which way they go, use Pick again." : "");
     });
     show("both-note", model.both > 0);
-    text("both-note", model.both ? (model.both === 1 ? "1 curve is in both sets. It only cuts."
-      : model.both + " curves are in both sets. They only cut.") : "");
+    text("both-note", model.both ? (model.both === 1 ? "1 curve is both a curve to slice and a cutting curve. It only cuts."
+      : model.both + " curves are both curves to slice and cutting curves. They only cut.") : "");
   }
   function paintBoundary(model) {
     var valid = model.boundary.valid, found = model.connected.cutters.found;
@@ -669,6 +686,8 @@
     show("close-hint", hint);
     text("close-words", hint ? (found === 1 ? "1 connected cutting curve is not added yet. It may close the boundary."
       : found + " connected cutting curves are not added yet. They may close the boundary.") : "");
+    // A description is read even while it is hidden, so the choices point only at what shows.
+    $("modes").setAttribute("aria-describedby", "mode-words" + (valid ? "" : " boundary-reason" + (hint ? " close-words" : "")));
   }
   function paintReasons(model) {
     var list = $("reasons");
@@ -762,15 +781,19 @@
       stopWaiting();
       report("preview failed: " + reasonOf(error), error.stack);
       if (!S.model) {
-        stop("The curves could not be read: " + sentence(reasonOf(error)) + " Close this window and run the tool again.");
+        S.failure = "The curves could not be read: " + sentence(reasonOf(error));
+        paint();
+        sayNote();
+        $("btn-apply").focus();
         return;
       }
       if (S.fresh) {
         S.failure = "The new curves could not be previewed: " + sentence(reasonOf(error)) + " The drawing still shows the old ones.";
       } else {
         // The controls go back to what is on screen.
+        var chosen = JSON.stringify(asked) !== JSON.stringify(S.model.settings);
         S.settings = copy(S.model.settings);
-        S.failure = "The preview could not be made: " + sentence(reasonOf(error)) + " Your choice was not applied.";
+        S.failure = "The preview could not be made: " + sentence(reasonOf(error)) + (chosen ? " Your choice was not applied." : "");
       }
       paintControls();
       paint();
@@ -816,29 +839,33 @@
   /* ================================================================
      The header and the foot
      ================================================================ */
-  // [what the foot says, whether it is a problem], or null to leave it as it is while an answer is on its way.
+  // [what the foot says, whether it is a problem, whether it says what a run does], or null to leave it as it is while
+  // an answer is on its way.
   function footNote() {
     if (S.executing) {
       return S.stuck ? ["The window did not close by itself. Close it to make the change.", true]
         : ["Closing this window to make the change in Revit.", false];
     }
-    if (!S.model) return ["Reading the curves…", false];
-    var about = S.model.can_run ? description() : nothingWords();
+    if (!S.model) {
+      return S.failure ? [S.failure + " Press the button to try again, or close this window and run the tool again.", true]
+        : ["Reading the curves…", false];
+    }
+    var runs = S.model.can_run, about = runs ? description() : nothingWords();
+    if (S.failure) return [(S.refused ? S.refused + " " : "") + S.failure + " Press the button to try again.", true];
     if (S.refused) return [S.refused + " " + about, true];
-    if (S.failure) return [S.failure + " Press the button to try again.", true];
     if (S.shown !== S.seq && S.early) return ["The preview is updating. Check it, then press the button again.", false];
     if (S.pickProblem) return [S.pickProblem + " " + about, true];
     if (S.shown !== S.seq) return null;
     if (S.undone) about = undoneWords() + " " + about;
-    return [(S.early && S.model.can_run ? "Check the preview, then press again. " : "") + about, false];
+    return [(S.early && runs ? "Check the preview, then press again. " : "") + about, false, runs];
   }
   function stateWords() {
-    if (S.executing) return "Submitting";
+    if (S.executing) return "Closing…";
     if (S.picking) return "Picking in Revit";
-    if (!S.model) return "Reading the curves…";
+    if (!S.model) return S.failure ? "Curves not read" : "Reading the curves…";
     if (S.slow) return "Updating the preview…";
     if (S.failure) return "Preview not current";
-    return S.model.can_run ? "Nothing changed yet" : "Nothing to slice";
+    return S.model.can_run ? "Ready · nothing changed yet" : "Nothing to slice";
   }
   function paint() {
     if (S.broken) return;
@@ -846,11 +873,13 @@
     if (note) {
       text("action-note", note[0]);
       toggleClass($("action-note"), "problem", note[1]);
+      toggleClass($("action-note"), "ss-says", !!note[2]);
     }
-    text("apply-label", buttonLabel());
-    if (S.executing || S.picking || !S.model) lock(button, true);
-    else if (S.shown === S.seq) lock(button, !S.model.can_run);
+    text("apply-label", S.failure && !S.executing ? "Try again" : buttonLabel());
+    if (S.executing || S.picking) lock(button, true);
     else if (S.failure) lock(button, false);        // pressing asks again, and runs nothing
+    else if (!S.model) lock(button, true);
+    else if (S.shown === S.seq) lock(button, !S.model.can_run);
     lock($("btn-pick"), S.executing || S.picking);
     lock($("btn-close"), S.executing && !S.stuck);
     text("tool-state", stateWords());
@@ -861,7 +890,15 @@
      ================================================================ */
   function sayNote() { ui.announce($("action-note").textContent); }
   function press() {
-    if (S.broken || S.executing || S.picking || !S.model) return;
+    if (S.broken || S.executing || S.picking) return;
+    if (!S.model) {                                 // the first preview: only one that failed is asked for again
+      if (!S.failure) return;
+      S.failure = "";
+      send();
+      paint();
+      sayNote();
+      return;
+    }
     // What runs is what the user has seen: a change not yet shown is waited for, and not run.
     if (S.shown !== S.seq) {
       var again = S.sent !== S.seq || !!S.failure;
@@ -879,9 +916,11 @@
     S.executing = true;
     S.early = false;
     S.refused = "";
+    clearTimeout(S.sayTimer);
     $("main-body").inert = true;
     ui.setState("submitting");
     paint();
+    sayNote();
     bridge.call("execute", { revision: S.model.revision }).then(function (result) {
       if (!result || !result.accepted) throw new Error("Revit did not accept the change.");
       return bridge.close().catch(function (error) {
@@ -967,6 +1006,13 @@
     on("btn-pick", "click", pickAgain);
     on("btn-apply", "click", press);
     on("btn-close", "click", close);
+    // The foot stays over the page in a narrow window, so what gets the keyboard has to clear all of it.
+    var foot = $("actions");
+    if (window.ResizeObserver) {
+      new window.ResizeObserver(function () {
+        document.documentElement.style.setProperty("--ss-foot", foot.offsetHeight + "px");
+      }).observe(foot);
+    }
     var box = $("canvas-wrap");
     function measure() { S.drawing.resize(); }
     if (window.ResizeObserver) new window.ResizeObserver(measure).observe(box);
@@ -986,7 +1032,7 @@
   ui.wireResizablePane($("pane-divider"), { layout: $("main-body"), pane: $("control-rail"), property: "--ws-rail",
     storageKey: "{{ ns }}.segmentSlicer.rail", initial: 340, min: 290, max: 520, mainMin: 420 });
   ui.wireSegments();
-  S.drawing = createDrawing($("canvas-wrap"));
+  S.drawing = createDrawing($("canvas-wrap"), $("legend"));
   S.drawing.resize();
   wire();
   $("main-body").inert = true;
