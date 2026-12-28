@@ -229,6 +229,8 @@ class Review(object):
             corner = layout.nearest_start_corner(zone, settings["direction"], self.start_point)
         inner = layout.inset_rectangle(zone, inset)
         packed = layout.pack_rectangles(items, inner, settings["direction"], settings["spacing"], gap, start_corner=corner)
+        for place, record in zip(packed["placements"], moving):
+            place.update(id=record["id"], number=record["layout_value"], numbered=record["numbered"])
         obstacles = reader.obstacles(self.doc, self.view, moving)
         hit = []
         for collision in layout.find_collisions(packed["placements"], obstacles):

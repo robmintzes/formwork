@@ -209,7 +209,11 @@ class ArrangeTests(SheetCase):
 
     def test_what_is_not_on_the_path_moves_along_or_stands_in_the_way(self):
         self.start(self.spline)
-        self.assertEqual(self.show(arrange=True, inset=0)["layout"]["preview"]["viewport_count"], 6)
+        shown = self.show(arrange=True, inset=0)["layout"]["preview"]
+        self.assertEqual([(place["number"], place["label"], place["numbered"]) for place in shown["placements"]], [
+            ("1", "Reading Room - North", True), ("2", "Lobby - East", True), ("3", "Lobby - North", False), ("4", "Möbel - Detail", True),
+            ("5", "Reading Room - East", False), ("6", "Lobby - South", False)])
+        self.assertEqual((shown["viewport_count"], shown["shelf_count"], shown["shelf_word"]), (6, 2, "rows"))
         model = self.show(arrange=True, include_untouched=False, inset=0)
         # Three stay where they are and lie inside the footprint of the three that move.
         self.assertRegex(model["layout"]["error"], "would cover .*Lobby|would cover .*Reading")

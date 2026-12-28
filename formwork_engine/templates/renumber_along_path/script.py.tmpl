@@ -161,7 +161,8 @@ class RenumberWindow(WebToolWindow):
         room_derived     in a view, {"convention", "phase", "skipped": [{"label", "reason"}], "available": doors of the picked
                          rooms that were not picked, "pulled_in"}
         paths            {"total", "deletable", "kept": [why each other curve stays]}
-        layout           {"enabled", "valid", "error", "preview"}; "preview" has rectangles in feet on the sheet
+        layout           {"enabled", "valid", "error", "preview"}; "preview" has rectangles in feet on the sheet, and
+                         a placement has the viewport's "id", its "number" and whether this run gives it that number
         notice           {"kind": "info" or "warn", "message"} or None
         numbering_error  a sentence, or None
         changes          how many numbers would change
