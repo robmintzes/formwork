@@ -470,7 +470,7 @@ remembered.FOLDER = case["folder"]
 words, sheets = reader.Words(doc), reader.sheets_of(doc)
 views = [view for view in doc.all() if isinstance(view, revit_crops.View) and view.Name in ("Level 1", "Level 2", "Wing - Enlarged", "Section 1", "Key")]
 views[0].Name = u"M\u00f6bel"
-facts = [reader.read(doc, view, sheets) for view in views]
+facts = [reader.read(doc, view, sheets.get(view.UniqueId, reader.OFF_SHEETS)) for view in views]
 settings = plans.settings_from({"sides": {"top": "1/2\""}, "annotation": True, "offsets": {"top": "1/4\""}, "detach": True})
 request, errors = plans.request_from(settings, words.read)
 plan = plans.Plan(facts, request, [], lambda facts, by: reader.reshaped([view for view in views if view.Id.Value == facts["view"]][0], facts, by), words)

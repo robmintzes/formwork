@@ -7,13 +7,14 @@ offsets of its annotation crop on the sheet.
 
 What is known about a view, from reader.py:
 
-    {"view": its id, "name", "kind", "sheet": number or "", "scale",
+    {"view": what the page calls it, "unique": its unique id, "name", "kind", "scale",
+     "sheet": number or "", and "on": the unique ids of its sheet and its viewport, or None,
      "why_not": why its crop can't change at all, in a sentence, or "",
      "frame": [origin, right, up] of the crop in the project, each [x, y, z],
      "box": [left, bottom, right, top] in that frame, and "depth": how far it goes back and forth,
      "shaped": whether the crop is something else than a rectangle, "corners": [[x, y, z]] as Revit gives them then, and
                "outline": [[x, y]] in that frame, or None when Revit doesn't say where it is,
-     "scope_box": name or "", and "fixed": whether Revit keeps the view on it,
+     "scope_box": name or "", "scope_id": its unique id or "", and "fixed": whether Revit keeps the view on it,
      "offsets": [top, bottom, left, right] of the annotation crop, on the sheet, or None, and "why_no_offsets",
      "primary": name or "", "dependents": how many, "looks_down": whether grids belong behind the crop, or levels,
      "plan": whether it is a plan of any kind, for which Revit gives a depth that means nothing}
@@ -389,8 +390,8 @@ def decide(facts, request, reshape, metric=False):
 # -- all of them -------------------------------------------------------------------------------
 
 class Plan(object):
-    """``views`` is what is known about each, ``left_out`` the ids of those the user doesn't want changed, and ``words`` puts
-    lengths and scales the project's way."""
+    """``views`` is what is known about each, ``left_out`` those that the user doesn't want changed, as the page calls them, and
+    ``words`` puts lengths and scales the project's way."""
 
     def __init__(self, views, request, left_out, reshape, words):
         self.views, self.request, self.left_out, self.words = views, request, set(left_out), words
@@ -555,26 +556,43 @@ class Plan(object):
 
 # -- a project that has changed ----------------------------------------------------------------
 
-def _comes_out_the_same(shown, now, before, facts):
-    """Whether two plans do the same to a view, of which one knows ``before`` and the other ``facts``."""
-    one, other = shown.decisions[facts["view"]], now.decisions[facts["view"]]
-    offsets, others = one["offsets"] or before["offsets"], other["offsets"] or facts["offsets"]
-    if one["detach"] != other["detach"] or (one["detach"] and before["scope_box"] != facts["scope_box"]) or not same_way(before["frame"], facts["frame"]):
-        return False
-    if (offsets is None) != (others is None) or (offsets is not None and max(abs(a - b) for a, b in zip(offsets, others)) > NOTHING):
-        return False
-    if before["shaped"] != facts["shaped"] or (before["shaped"] and not same_loop(before["corners"], facts["corners"])):
-        return False
-    return same_loop(shown.outline(before), from_frame(now.outline(facts), facts["frame"], before["frame"]))
+def _alike(one, other):
+    """Whether two values are the same, numbers as exactly as a crop has to read back."""
+    if isinstance(one, (list, tuple)) and isinstance(other, (list, tuple)):
+        return len(one) == len(other) and all(_alike(a, b) for a, b in zip(one, other))
+    if isinstance(one, (int, float)) and isinstance(other, (int, float)):
+        return abs(one - other) <= SAME_PLACE
+    return one == other
+
+
+def _planned_from(facts):
+    """[(its name, value)] of all that a view's change comes from."""
+    return [("Its place on a sheet", facts["on"]), ("Its scope box", facts["scope_id"]), ("Its scale", facts["scale"]),
+            ("Its crop", [facts["frame"], facts["box"], facts["corners"]]), ("Its annotation crop", facts["offsets"]),
+            ("How far it sees", None if facts["plan"] else depth_in_project(facts["frame"], facts["depth"]))]
+
+
+def _difference(shown, now, before, facts):
+    """What is different for a view of which one plan knows ``before`` and the other ``facts``, in a sentence, or None."""
+    for (name, one), (_, other) in zip(_planned_from(before), _planned_from(facts)):
+        if not _alike(one, other):
+            return name + " is not what it was."
+    one, other = [[plan.decisions[facts["view"]][name] for name in ("box", "by", "outline", "offsets", "detach")] for plan in (shown, now)]
+    return None if _alike(one, other) else "It would come out differently."
 
 
 def surprises(shown, now):
-    """[{"view": name, "what"}]: where a fresh plan for the same views does something else than the one on screen."""
+    """[{"view": name, "what"}]: where a fresh plan for the same views does something else than the one on screen, or does it to
+    something else."""
     found, later = [], dict((facts["view"], facts) for facts in now.changing())
     for facts in shown.changing():
         other = later.get(facts["view"])
-        if other is None:
-            found.append({"view": facts["name"], "what": u"It would no longer change. {}".format(now.decisions[facts["view"]]["why"])})
-        elif not _comes_out_the_same(shown, now, facts, other):
-            found.append({"view": facts["name"], "what": "Its crop is not what it was, so it would come out differently."})
+        what = _difference(shown, now, facts, other) if other else u"It would no longer change. {}".format(now.decisions[facts["view"]]["why"])
+        if what:
+            found.append({"view": facts["name"], "what": what})
     return found
+
+
+def same_run(one, other):
+    """Whether two plans change the same views, in the same way."""
+    return [facts["view"] for facts in one.changing()] == [facts["view"] for facts in other.changing()] and not surprises(one, other)

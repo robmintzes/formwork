@@ -54,13 +54,16 @@ class Words(object):
 
 # -- which views -------------------------------------------------------------------------------
 
+OFF_SHEETS = {"sheet": "", "on": None}
+
+
 def sheets_of(doc):
-    """{view's id: the number of the sheet it is on}."""
+    """{view's unique id: {"sheet": number, "on"}} of the views on sheets, as plan.py describes them. OFF_SHEETS is for the others."""
     found = {}
     for port in DB.FilteredElementCollector(doc).OfClass(DB.Viewport):
-        sheet = doc.GetElement(port.SheetId)
-        if sheet is not None:
-            found.setdefault(eid_int(port.ViewId), sheet.SheetNumber)
+        sheet, view = doc.GetElement(port.SheetId), doc.GetElement(port.ViewId)
+        if sheet is not None and view is not None:
+            found.setdefault(view.UniqueId, {"sheet": sheet.SheetNumber, "on": [sheet.UniqueId, port.UniqueId]})
     return found
 
 
@@ -69,8 +72,8 @@ def kind_of(view):
     return KINDS.get(kind) or OTHERS.get(kind, (kind, ""))[0]
 
 
-def for_page(view, sheets):
-    return {"id": eid_int(view.Id), "name": view.Name, "kind": kind_of(view), "sheet": sheets.get(eid_int(view.Id), "")}
+def for_page(view, placed):
+    return {"name": view.Name, "kind": kind_of(view), "sheet": placed["sheet"]}
 
 
 def views_with_crops(doc):
@@ -82,7 +85,7 @@ def views_with_crops(doc):
 
 def views_on(doc, sheet):
     ports = [doc.GetElement(key) for key in sheet.GetAllViewports()]
-    return [eid_int(port.ViewId) for port in ports if port is not None]
+    return [view for view in [doc.GetElement(port.ViewId) for port in ports if port is not None] if view is not None]
 
 
 def is_sheet(view):
@@ -90,27 +93,27 @@ def is_sheet(view):
 
 
 def sheet_of(doc, active):
-    """{"name", "views": [id]} of the active sheet, or the one the active view is on, or None."""
+    """The active sheet, or the one the active view is on, or None."""
     sheet = active if active is not None and is_sheet(active) else None
     if sheet is None and active is not None:
         on = [port.SheetId for port in DB.FilteredElementCollector(doc).OfClass(DB.Viewport) if port.ViewId == active.Id]
         sheet = doc.GetElement(on[0]) if on else None
-    return None if sheet is None else {"name": u"{} - {}".format(sheet.SheetNumber, sheet.Name), "views": views_on(doc, sheet)}
+    return sheet
 
 
 def views_in(doc, elements):
-    """([id] of the views that some views, viewports and sheets stand for, how many elements were something else)."""
-    found, others = [], 0
+    """(the views that some views, viewports and sheets stand for, how many elements were something else)."""
+    found, others, seen = [], 0, set()
     for element in elements:
         if is_sheet(element):
             found += views_on(doc, element)
         elif isinstance(element, DB.Viewport):
-            found.append(eid_int(element.ViewId))
+            found.append(doc.GetElement(element.ViewId))
         elif isinstance(element, DB.View) and not element.IsTemplate:
-            found.append(eid_int(element.Id))
+            found.append(element)
         else:
             others += 1
-    return [view for index, view in enumerate(found) if view not in found[:index]], others
+    return [view for view in found if view is not None and not (view.UniqueId in seen or seen.add(view.UniqueId))], others
 
 
 # -- one view ----------------------------------------------------------------------------------
@@ -138,17 +141,38 @@ def _in_crop(points, frame, box):
     return None
 
 
-def _element_named(doc, parameter):
-    element = None if parameter is None else doc.GetElement(parameter.AsElementId())
-    return "" if element is None else element.Name
+def _asked(view, question):
+    """(what Revit answers, None), or ("", why it doesn't). One view that breaks costs the others nothing."""
+    try:
+        return refused(question)
+    except Exception as error:
+        log(u"Bulk Crop Adjust: {} can't be read: {}", view.Name, error)
+        return "", "it stopped with an error"
 
 
-def read(doc, view, sheets, changing=False):
-    """What is known about a view, as plan.py describes it. While it is ``changing``, nobody else's rights are looked up: Revit
-    doesn't answer that reliably then."""
+def held(doc, view):
+    """Why nobody but someone else can change a view, as far as this copy of the project knows, or "". Nothing says so when that
+    changes, so it is asked every time, and not during a transaction, when Revit has no dependable answer."""
+    def others():
+        if edited_by_another(doc, view):
+            return "Someone else is editing it."
+        if doc.IsWorkshared and not doc.IsDetached:
+            status = DB.WorksharingUtils.GetModelUpdatesStatus(doc, view.Id)
+            if status == DB.ModelUpdatesStatus.UpdatedInCentral:
+                return "The central model has a newer version of it. Use Reload Latest, then come back."
+            if status == DB.ModelUpdatesStatus.DeletedInCentral:
+                return "Someone else has deleted it in the central model."
+        return ""
+    why, reason = _asked(view, others)
+    return why if reason is None else u"Revit did not say whether someone else has it ({}).".format(reason.rstrip("."))
+
+
+def read(doc, view, placed):
+    """What is known about a view, as plan.py describes it, but for what others do with it. ``placed`` is its entry in sheets_of."""
     kind = "{}".format(view.ViewType)
-    found = {"view": eid_int(view.Id), "name": view.Name, "kind": kind_of(view), "sheet": sheets.get(eid_int(view.Id), ""), "scale": 0,
-             "why_not": "", "frame": None, "box": None, "depth": None, "shaped": False, "corners": None, "outline": None, "scope_box": "", "fixed": False,
+    found = {"view": eid_int(view.Id), "unique": view.UniqueId, "name": view.Name, "kind": kind_of(view), "sheet": placed["sheet"], "on": placed["on"],
+             "scale": 0, "why_not": "", "frame": None, "box": None, "depth": None, "shaped": False, "corners": None, "outline": None,
+             "scope_box": "", "scope_id": "", "fixed": False,
              "offsets": None, "why_no_offsets": "", "primary": "", "dependents": 0, "looks_down": True, "plan": isinstance(view, DB.ViewPlan)}
 
     def crop():
@@ -182,7 +206,10 @@ def read(doc, view, sheets, changing=False):
             place = _in_crop(found["corners"], found["frame"], found["box"])
             found["outline"] = [place(point) for point in found["corners"]] if place else None
         on = view.get_Parameter(DB.BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP)
-        found["scope_box"], found["fixed"] = _element_named(doc, on), on is not None and bool(on.IsReadOnly)
+        scope_box = None if on is None else doc.GetElement(on.AsElementId())
+        if scope_box is not None:
+            found["scope_box"], found["scope_id"] = scope_box.Name, scope_box.UniqueId
+        found["fixed"] = on is not None and bool(on.IsReadOnly)
         active = view.get_Parameter(DB.BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)
         if not manager.CanHaveAnnotationCrop:
             found["why_no_offsets"] = "It can't have an annotation crop."
@@ -191,12 +218,8 @@ def read(doc, view, sheets, changing=False):
         else:
             found["offsets"] = [manager.TopAnnotationCropOffset, manager.BottomAnnotationCropOffset, manager.LeftAnnotationCropOffset,
                                 manager.RightAnnotationCropOffset]
-        return "Someone else is editing it." if not changing and edited_by_another(doc, view) else ""
-    try:
-        why_not, reason = refused(crop)
-    except Exception as error:          # one view that breaks costs the others nothing
-        log(u"Bulk Crop Adjust: {} can't be read: {}", view.Name, error)
-        why_not, reason = "", "it stopped with an error"
+        return ""
+    why_not, reason = _asked(view, crop)
     found["why_not"] = why_not if reason is None else u"Revit did not give its crop ({}).".format(reason.rstrip("."))
     return found
 

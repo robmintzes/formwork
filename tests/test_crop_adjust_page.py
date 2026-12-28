@@ -58,7 +58,14 @@ def activate(host, name):
 def select(host, *names):
     """What is selected when the window opens: views and sheets by name, and "grid" for something that is no view."""
     grid = next(element for element in host.doc.all() if isinstance(element, revit_crops.Grid))
-    host.window.selected = [grid if name == "grid" else _views(host)[name] for name in names]
+    host.window.selected = [(grid if name == "grid" else _views(host)[name]).UniqueId for name in names]
+
+
+def show_instead(host, name, other):
+    """Another view in this one's viewport."""
+    views = _views(host)
+    next(port for port in host.doc.all() if isinstance(port, revit_crops.Viewport) and port.ViewId == views[name].Id).ViewId = views[other].Id
+    host.window.forget()
 
 
 def away(host, yes):
@@ -75,7 +82,8 @@ def set_crop_on(host, name):
     host.window.forget()
 
 
-CONTROLS = {"set_crop_on": set_crop_on, "set_crop": set_crop, "delete_view": delete_view, "activate": activate, "select": select, "away": away}
+CONTROLS = {"set_crop_on": set_crop_on, "set_crop": set_crop, "delete_view": delete_view, "activate": activate, "select": select, "away": away,
+            "show_instead": show_instead}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -1343,6 +1351,48 @@ assert.equal(sent("apply").length, 1, "something else would happen now, so it ha
 assert.match(note(), /^Check the preview, then press again\./);
 type($("sides-top"), "2\""); tap(run()); await serve();
 assert.equal(sent("apply").length, 1, "what was just typed has not been seen yet");
+''')
+
+    def test_a_press_on_coming_back_when_a_view_that_is_not_drawn_has_moved(self):
+        self.run_page(r'''
+await flush();
+await control("select", "Level 1", "Section 1");
+window.ToolMotion.toggle();
+await serve("init_data"); await serve();
+await enter("sides-top", "1/2\"");
+assert.equal(model.drawing.name, "Level 1");
+windowEvent("blur"); await control("set_crop", "Section 1", [4, -4, 98, 46]); windowEvent("focus"); tap(run());
+await serve("preview");
+assert.equal(sent("apply").length, 0, "as large as it was, and in another place");
+assert.match(note(), /^Check the preview, then press again\./);
+tap(run()); assert.equal(sent("apply").length, 1);
+''')
+
+    def test_a_sheet_that_shows_other_views_now(self):
+        self.run_page(r'''
+await open();
+await act($("scope-sheet"));
+assert.equal(asked().scope, "sheet");
+await enter("sides-top", "1/2\"");
+windowEvent("blur"); await control("show_instead", "Level 2", "East"); windowEvent("focus"); tap(run());
+await serve("preview");
+assert.equal(sent("apply").length, 0);
+const words = "The sheet shows other views now. New: East. No longer there: Level 2.";
+assert.equal($("preview-problem").textContent, words); assert.ok(spoken.includes(words));
+assert.deepEqual($("scope-names").children.map(c => c.textContent), ["Level 1", "Key · stays as it is", "East"]);
+assert.deepEqual(allRows().map(li => nameIn(li).textContent), ["East", "Key", "Level 1"]);
+windowEvent("blur"); windowEvent("focus"); tap(run());
+assert.deepEqual(asked().views, [idOf("Level 1"), idOf("Key"), idOf("East")]);
+await serve("preview");
+assert.equal(sent("apply").length, 1, "the new list has been seen");
+await control("show_instead", "Level 1", "Level 2");
+await serve("apply");
+assert.equal($("result-title").textContent, "Nothing was written");
+assert.match($("result-list").textContent, /Level 1.*It is no longer on the sheet\..*Level 2.*It is on the sheet now\./);
+await serve();
+assert.equal($("preview-problem").textContent, "The sheet shows other views now. New: Level 2. No longer there: Level 1.");
+await serve();
+assert.notEqual($("view-shown").value, String(idOf("Level 1")), "the view that was drawn is not there any more");
 ''')
 
     def test_a_note_of_the_browser_about_sizes_is_no_error(self):

@@ -9,7 +9,6 @@ from __future__ import absolute_import, division, print_function
 from pyrevit import DB
 
 from {{ package }}.changes import Refused, Unsure, one_by_one, refused
-from {{ package }}.compat import eid
 from {{ package }}.log import log
 from {{ package }}.words import counted
 import {{ ns }}_crop_plan as plans
@@ -22,7 +21,7 @@ UNDO = "Bulk Crop Adjust"
 
 class ViewChange(object):
     def __init__(self, doc, plan, facts):
-        self.doc, self.plan, self.facts, self.view = doc, plan, facts, doc.GetElement(eid(facts["view"]))
+        self.doc, self.plan, self.facts, self.view = doc, plan, facts, doc.GetElement(facts["unique"])
         self.decision, self.corners, self.box = plan.decisions[facts["view"]], None, None
 
     def run(self):
@@ -61,7 +60,7 @@ class ViewChange(object):
             raise Refused(u"The view would turn when it comes off scope box {}.".format(self.facts["scope_box"]))
 
     def _check(self):
-        now, wanted = reader.read(self.doc, self.view, {}, changing=True), self.decision["offsets"]
+        now, wanted = reader.read(self.doc, self.view, self.facts), self.decision["offsets"]
         if now["why_not"]:
             raise Refused(now["why_not"])
         if now["scope_box"] and self.decision["detach"]:

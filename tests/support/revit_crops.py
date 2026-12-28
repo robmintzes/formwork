@@ -46,11 +46,16 @@ class Document(revit_curves.Document):
         return found[0] if found else None
 
     def renumber(self, element):
-        """What a sync can do: another id for the same element. Returns the one it had."""
-        old = element.Id
-        del self.elements[old.Value]
-        self.last_id += 1
-        self.elements[self.last_id], element.Id = element, ElementId(self.last_id)
+        """What a sync can do: another id for the same element, and for whatever refers to it. Returns the one it had."""
+        old, new = element.Id, ElementId(self.last_id + 1)
+        self.last_id = new.Value
+        self.elements[new.Value] = self.elements.pop(old.Value)
+        for each in self.all():
+            for name, value in list(each.__dict__.items()):
+                if isinstance(value, ElementId) and value == old:
+                    each.__dict__[name] = new
+                elif isinstance(value, list) and old in value:
+                    each.__dict__[name] = [new if key == old else key for key in value]
         return old
 
     def Regenerate(self):
