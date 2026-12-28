@@ -517,7 +517,7 @@ assert.equal(said(), "");
 clickAt(middle(arc(2)));
 assert.deepEqual(pins, [2]);
 assert.ok(arcs()[2].classList.contains("sa-pinned"));
-assert.match(said(), /^Segment 3 of \d+ \(pinned\)\nArc\nRadius  /);
+assert.match(said(), /^Piece 3 of \d+ \(pinned\)\nArc\nRadius  /);
 assert.ok(said().includes("Length  " + D.formatLength(model.segments[2].length_ft)));
 assert.ok(said().includes("Off the spline  " + D.formatDeviation(model.segments[2].deviation_in)));
 assert.ok(said().includes("Angle to the next  " + D.formatAngle(model.segments[2].joint_angle_deg)));
@@ -560,9 +560,9 @@ key("["); assert.deepEqual(pins.length, 5, "the first is the first");
 key("End"); key("Home"); assert.deepEqual(pins.slice(5), [last, 0]);
 before = spot(); key("ArrowUp"); assert.notEqual(spot(), before, "up and down still pan");
 before = spot(); key("ArrowRight", {shiftKey: true}); assert.notEqual(spot(), before); assert.equal(pins.length, 7, "Shift pans");
-assert.match(said(), /^Segment 1 of \d+ \(pinned\)/);
+assert.match(said(), /^Piece 1 of \d+ \(pinned\)/);
 assert.equal(document.body.querySelectorAll("[aria-live]").length, 1);
-assert.match(document.body.querySelector("[aria-live]").textContent, /^Segment 1 of \d+ \(pinned\), Arc, Radius/);
+assert.match(document.body.querySelector("[aria-live]").textContent, /^Piece 1 of \d+ \(pinned\), Arc, Radius/);
 
 assert.ok(key("Escape").defaultPrevented); assert.equal(pins[pins.length - 1], null);
 assert.ok(!key("Escape").defaultPrevented, "with nothing pinned, Escape is for the window");
@@ -605,7 +605,7 @@ assert.ok(!offer());
 const model = open("base");
 D.pin(3); D.pin(3);
 assert.deepEqual(pins, [3], "told once");
-assert.match(D.describe(), /segment 4 pinned\.$/i);
+assert.match(D.describe(), /piece 4 pinned\.$/i);
 D.pin(99); assert.deepEqual(pins, [3, null]);
 const wide = camera("base").scale;
 D.frame(1); await wait(400);
@@ -645,13 +645,13 @@ find("path.sa-comb").forEach(path => { const p = points(d(path));
 hover(best.tip);
 assert.match(said(), /^Spline 0\.\d{3} in (left|right) of the fit\nAlong the chain  /);
 hover(middle(arc(5)));
-assert.match(said(), /^Segment 6 of \d+\nArc\n/);
+assert.match(said(), /^Piece 6 of \d+\nArc\n/);
 assert.ok(arcs()[5].classList.contains("sa-hot") && canvas.classList.contains("sa-over"));
 dispatch(canvas, "mouseleave", {});
 assert.equal(said(), "");
 assert.ok(!arcs()[5].classList.contains("sa-hot"));
-D.pin(0); hover(middle(arc(5))); assert.match(said(), /^Segment 6 of \d+\nArc/);
-dispatch(canvas, "mouseleave", {}); assert.match(said(), /^Segment 1 of \d+ \(pinned\)/, "back to the pinned one");
+D.pin(0); hover(middle(arc(5))); assert.match(said(), /^Piece 6 of \d+\nArc/);
+dispatch(canvas, "mouseleave", {}); assert.match(said(), /^Piece 1 of \d+ \(pinned\)/, "back to the pinned one");
 ''')
 
     def test_the_strip_frames_a_place_by_click_and_keys(self):
@@ -712,13 +712,26 @@ await wait(400);
 assert.deepEqual(ends(), done);
 ''')
 
+    def test_dimensions_that_come_in_during_a_move_are_there_from_the_start(self):
+        self.run_drawing(r'''
+const plain = clone(F.dims.model);
+plain.dimension_plan = {radial: [], arc_length: [], skipped: {}};
+open("dims"); D.show(plain);
+assert.equal(find("text.sa-tag").length, 0);
+D.show(F.dims.model, {move: true});
+const placed = () => find("path.sa-leader").filter(n => n.getAttribute("d")).length, first = placed();
+assert.ok(first > 0);
+await wait(400);
+assert.equal(placed(), first);
+''')
+
     def test_a_fit_with_other_segments_cross_fades(self):
         self.run_drawing(r'''
 open("base", {strip: true});
 D.pin(1);
 moves.length = 0;
 D.show(F.tight.model, {move: true});
-assert.deepEqual(pins, [1, null], "segment 2 is another piece now");
+assert.deepEqual(pins, [1, null], "piece 2 is another one now");
 assert.equal(arcs().length, F.base.model.segments.length + F.tight.model.segments.length);
 const ghosts = find("g.sa-ghost");
 assert.equal(ghosts.length, 2);
@@ -800,9 +813,9 @@ const model = F.base.model;
 D.show(model, {move: false});
 const worst = model.segments.reduce((a, b) => b.deviation_in > a.deviation_in ? b : a);
 assert.equal(D.describe(), model.segments.length + " arcs, " + D.formatLength(model.chain_length_ft) + " from start to end, at most " +
-  D.formatDeviation(worst.deviation_in) + " from the spline, on segment " + (worst.index + 1) + ". All within the limits.");
+  D.formatDeviation(worst.deviation_in) + " from the spline, on piece " + (worst.index + 1) + ". All within the limits.");
 D.show(F.bad.model, {move: false});
-assert.match(D.describe(), /\. 5 segments are outside the limits\.$/);
+assert.match(D.describe(), /\. 5 pieces are outside the limits\.$/);
 D.show(F.faces.model, {move: false});
 const plan = F.faces.model.dimension_plan;
 assert.ok(D.describe().includes(F.faces.model.walls.walls.length + " walls with the exterior on the left"));

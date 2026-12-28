@@ -239,7 +239,7 @@ class Fit(object):
         self.segments, self.settings, self.source_length, self.unit = segments, settings, source_length, unit
         self.valid, self.message, self.diagnosis = True, "Ready to replace the spline.", None
         if len(segments) > MAX_SEGMENTS:
-            self.valid, self.message = False, "This fit needs more than {} segments.".format(MAX_SEGMENTS)
+            self.valid, self.message = False, "This fit needs more than {} pieces.".format(MAX_SEGMENTS)
         elif any(segment.invalid for segment in segments):
             self.diagnosis = self._diagnose()
             self.valid, self.message = False, self.diagnosis["summary"]
@@ -272,7 +272,7 @@ class Fit(object):
                        if left.joint_angle > self.settings["max_angle_deg"]]
         issues.sort(key=lambda issue: -issue["severity"])
         worst = issues[0]["segment_index"]
-        return {"summary": "{} The worst is segment {}.".format(
+        return {"summary": "{} The worst is piece {}.".format(
                     "1 place is outside the limits." if len(issues) == 1 else "{} places are outside the limits.".format(len(issues)), worst + 1),
                 "issues": issues, "primary_segment": worst}
 

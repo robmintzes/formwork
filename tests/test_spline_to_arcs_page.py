@@ -767,7 +767,7 @@ await open();
 tap($("preset-fewer")); await reply("preview", D.blocked.model);
 tap($("btn-next-issue")); tap($("btn-next-issue"));
 const angle = $("issue-fixes").children[1];
-assert.equal(angle.textContent, "Use 18 deg max kink");
+assert.equal(angle.textContent, "Allow 18 degrees at a joint");
 tap(angle);
 assert.equal(asked().fit.max_angle_deg, 18); assert.equal(asked().fit.enforce_tangency, true); assert.equal(value("in-angle"), "18");
 ''')
@@ -776,7 +776,7 @@ assert.equal(asked().fit.max_angle_deg, 18); assert.equal(asked().fit.enforce_ta
         self.run_page(r'''
 await open();
 const model = clone(D.first.model); model.revision = 9; model.valid = false; model.can_run = false; model.diagnosis = null;
-model.message = "This fit needs more than 512 segments.";
+model.message = "This fit needs more than 512 pieces.";
 tap($("preset-tight")); await reply("preview", model);
 assert.equal($("issue-summary").textContent, model.message);
 assert.ok(shown("dock") && !shown("issue-actions"));

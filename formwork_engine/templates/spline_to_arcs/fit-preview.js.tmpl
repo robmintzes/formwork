@@ -1019,7 +1019,7 @@
     }
 
     function segmentNote(index) {
-      var segment = S.model.segments[index], lines = ["Segment " + (index + 1) + " of " + count() + (S.pinned === index ? " (pinned)" : "")];
+      var segment = S.model.segments[index], lines = ["Piece " + (index + 1) + " of " + count() + (S.pinned === index ? " (pinned)" : "")];
       lines.push(segment.kind === "arc" ? "Arc" : segment.kind === "line" ? "Straight line" : "No arc or line could be made");
       if (isNumber(segment.radius_ft)) lines.push("Radius  " + formatLength(segment.radius_ft, unitKey));
       lines.push("Length  " + formatLength(segment.length_ft, unitKey));
@@ -1297,7 +1297,7 @@
       S.model = model;
       S.target = buildPose(model, unitKey);
       S.tween = moving && same ? { from: before, start: performance.now() } : null;
-      S.shown = S.tween ? before : S.target;
+      S.shown = S.tween ? blend(before, S.target, 0) : S.target;     // what is new is where it ends up
       S.hover = null;
       S.hot = null;
       S.cursor = S.cursor === null ? null : Math.min(S.cursor, S.target.length);
@@ -1380,8 +1380,8 @@
       });
       var first = plural(count() - lines, "arc") + (lines ? " and " + plural(lines, "straight line") : "") + ", " +
         formatLength(S.model.chain_length_ft, unitKey) + " from start to end" +
-        (worst < 0 ? "" : ", at most " + formatDeviation(segments[worst].deviation_in, unitKey) + " from the spline, on segment " + (worst + 1));
-      var rest = [bad.length ? (bad.length === 1 ? "segment " + bad[0] + " is" : plural(bad.length, "segment") + " are") + " outside the limits"
+        (worst < 0 ? "" : ", at most " + formatDeviation(segments[worst].deviation_in, unitKey) + " from the spline, on piece " + (worst + 1));
+      var rest = [bad.length ? (bad.length === 1 ? "piece " + bad[0] + " is" : plural(bad.length, "piece") + " are") + " outside the limits"
         : "all within the limits"];
       var walls = S.model.walls;
       if (walls && walls.walls.length) {
@@ -1390,7 +1390,7 @@
       }
       var plan = S.model.dimension_plan, tags = plan ? plan.radial.length + plan.arc_length.length : 0;
       if (tags) rest.push(plural(tags, "dimension"));
-      if (S.pinned !== null) rest.push("segment " + (S.pinned + 1) + " pinned");
+      if (S.pinned !== null) rest.push("piece " + (S.pinned + 1) + " pinned");
       var second = rest.join("; ");
       return first + ". " + second.charAt(0).toUpperCase() + second.slice(1) + ".";
     }

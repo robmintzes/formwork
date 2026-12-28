@@ -263,10 +263,10 @@ class ProblemTests(unittest.TestCase):
             ({"code": "too_tight", "index": 2, "radius_ft": 0.3, "reach_ft": 0.375}, "ft",
              "Wall 3: the arc's radius is 0'-3 5/8\", but the wall reaches 0'-4 1/2\" toward its center."),
             ({"code": "cannot_meet", "index": 0, "kink_deg": 150.0}, "ft",
-             "Joint 1: the arcs kink 150.0 deg, too sharp for these walls to meet."),
+             "Joint 1: the arcs bend 150.0 deg, too sharp for these walls to meet."),
             ({"code": "too_short", "index": 1, "length_ft": 0.0}, "mm",
              "Wall 2: trimmed to 0 mm on its centerline where it meets its neighbors."),
-            ({"code": "invalid_segment", "index": 4}, "ft", "Segment 5 did not fit, so no wall can be built on it."),
+            ({"code": "invalid_segment", "index": 4}, "ft", "Piece 5 is outside the limits, so no wall can be built on it."),
             ({"code": "height"}, "ft", "The unconnected height must be more than 0 and at most 30000'-0\"."),
             ({"code": "top_below_base"}, "ft",
              "The top level plus its offset must be above the base level plus its offset."),
@@ -366,7 +366,7 @@ class LogTests(unittest.TestCase):
             "Joins: off; the walls do not join at their ends.",
             "Arcs: deleted after the walls were built and checked.",
             "Measured along the walls' centerlines:",
-            "No joints: the fit is one segment."])
+            "No joints: it is one piece."])
 
 
 class ParityTests(unittest.TestCase):

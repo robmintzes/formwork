@@ -205,7 +205,7 @@ def report(plan_, done):
         said.append("Dimensions: {} of {} placed.".format(
             len(placed.dimensions), len(plan_["dimensions"]["radial"]) + len(plan_["dimensions"]["arc_length"])))
     said.append("Undo brings the spline back in one step.")
-    items = [{"id": eid_int(line.Id), "label": "Segment {}".format(index + 1), "status": "ok"} for index, line in enumerate(done["lines"])]
+    items = [{"id": eid_int(line.Id), "label": "Piece {}".format(index + 1), "status": "ok"} for index, line in enumerate(done["lines"])]
     items += [{"id": eid_int(wall.Id), "label": u"Wall {}: {}".format(index + 1, job["type_name"]), "status": "ok"}
               for index, wall in enumerate(done["walls"])]
     items += [{"id": eid_int(each.Id), "label": "Dimension", "status": "ok"} for each in placed.dimensions]

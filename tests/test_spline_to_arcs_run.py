@@ -100,10 +100,10 @@ class FitTests(ToolCase):
     def test_a_fit_that_is_too_coarse_says_where_and_what_to_try(self):
         model = self.window.preview(fit={"tolerance_in": 0.05, "min_length_in": 120, "max_angle_deg": 1})
         self.assertFalse(model["valid"] or model["can_run"])
-        self.assertEqual(model["message"], "3 places are outside the limits. The worst is segment 1.")
+        self.assertEqual(model["message"], "3 places are outside the limits. The worst is piece 1.")
         worst = model["diagnosis"]["issues"][0]
         self.assertEqual((worst["kind"], worst["segment_index"], model["diagnosis"]["primary_segment"]), ("deviation", 0, 0))
-        self.assertIn("off the spline", worst["title"])
+        self.assertIn("from the spline", worst["title"])
         tried = self.window.preview(fit={"tolerance_in": 0.05, "enforce_tangency": False, worst["actions"][0]["setting"]: worst["actions"][0]["value"]})
         self.assertGreater(tried["metrics"]["segment_count"], model["metrics"]["segment_count"])
         with self.assertRaisesRegex(ValueError, "preview has changed"):
@@ -475,7 +475,7 @@ class DimensionTests(ToolCase):
         self.doc.refuses_dimensions = "The reference can't be dimensioned."
         result = self.run_it(dimensions=self.dimensions())
         self.assertEqual((result["status"], result["summary"]), ("partial", "The spline is now 8 arcs"))
-        self.assertEqual(result["log"][0], "Segment 1: Revit made no radius dimension (The reference can't be dimensioned.).")
+        self.assertEqual(result["log"][0], "Piece 1: Revit made no radius dimension (The reference can't be dimensioned.).")
 
     def test_dimensions_that_revit_takes_back_leave_the_walls(self):
         self.doc.failures = [("Dimension the walls", ("Error", "Dimension references are invalid."))]
