@@ -291,6 +291,7 @@ class LeftoverTests(ToolCase):
         self.assertEqual((done["status"], len(done["applied"])), ("partial", 5), "the library's rows stay")
         self.assertIn("1 other element", done["skipped"][0]["reason"])
         self.assertIsNotNone(self.material("_PT-07_Paint, sage"))
+        self.assertEqual((self.row(self.sage)["status"], bool(self.row(self.sage)["skipped"])), ("keep", True), "the next run doesn't try that by itself")
 
     def test_leftovers_that_revit_takes_back_cost_the_library_nothing(self):
         self.call("choose_action", [self.sage], "retire")
