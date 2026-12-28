@@ -19,7 +19,7 @@
     data: null, chosen: [], own: {}, prefix: "", suffix: "", workset: null, newName: "", touched: false,
     query: "", open: {}, shut: {},
     model: null, seq: 0, sent: -1, answered: -1, slow: false, slowTimer: null, laterTimer: null, sayTimer: null, foundTimer: null,
-    said: "", found: "", quiet: false, early: false, reading: false, applying: false, failure: "", unread: false,
+    said: "", found: "", quiet: false, counted: false, early: false, reading: false, applying: false, failure: "", unread: false,
     refused: {}, again: false, made: false, after: "", gone: "", away: false, asking: false, broken: "", report: "",
     recheck: false, held: null,     // checking only because the window came back, and what was on screen at a press meanwhile
     current: "", reveal: false      // the row of the table that Tab stops in, and a reason that just appeared
@@ -690,17 +690,24 @@
       ui.announce("Ready. " + said);
       return;
     }
-    if (S.quiet) { S.quiet = false; S.said = said; return; }
+    var problem = S.counted && said !== S.said && $("foot").classList.contains("problem");
+    S.counted = false;
+    if (S.quiet) {
+      S.quiet = false;
+      S.said = said;
+      if (problem) ui.announce(said);
+      return;
+    }
     S.sayTimer = setTimeout(function () {
       var words = $("action-note").textContent;
       if (words !== S.said) ui.announce(words);
       S.said = words;
     }, SAY_MS);
   }
-  // A box was checked or unchecked: the count is said, and not the whole foot.
+  // A box was checked or unchecked: the count is said, and of the foot only a new problem.
   function checked() {
     change();
-    S.quiet = true;
+    S.quiet = S.counted = true;
     clearTimeout(S.sayTimer);
     ui.announce(S.chosen.length + " chosen");
   }

@@ -583,7 +583,7 @@ tap($("btn-clear")); await serve();
 assert.equal(rows().length, 0); assert.ok(!box(ST, "Level 2").checked); assert.ok(locked($("btn-clear")));
 ''')
 
-    def test_each_check_says_the_count_and_not_the_whole_foot(self):
+    def test_each_check_says_the_count_and_a_new_problem_but_not_the_whole_foot(self):
         self.run_page(r'''
 await open();
 const from = spoken.length;
@@ -591,7 +591,7 @@ await pick([ST, "Level 2"], [ST, "Level 3"]);
 await wait(500);
 await act(all(ST)); await wait(500);
 tap(rows()[0].querySelector(".cs-remove")); await serve(); await wait(500);
-assert.deepEqual(spoken.slice(from), ["1 chosen", "2 chosen", "5 chosen", "4 chosen"]);
+assert.deepEqual(spoken.slice(from), ["1 chosen", "2 chosen", "5 chosen", "1 copy needs another name.", "4 chosen"]);
 ''')
 
     def test_uncheck_all_asks_first_when_a_name_was_typed(self):
@@ -620,7 +620,7 @@ moveFocus(found()); await act(found());
 assert.deepEqual(links(), ["Tower (North)", "Tower (South)"]);
 assert.ok(found().hidden, "all of them are checked");
 assert.equal(document.activeElement, $("box-search"), "not left on a button that is gone");
-assert.equal(spoken[spoken.length - 1], "2 chosen");
+assert.deepEqual(spoken.slice(-2), ["2 chosen", "2 copies need another name."]);
 type($("box-search"), "zebra"); assert.ok(found().hidden);
 await wait(500);
 assert.equal(spoken[spoken.length - 1], $("no-found").textContent);
