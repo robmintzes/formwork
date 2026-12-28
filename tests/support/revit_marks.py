@@ -108,7 +108,7 @@ class Kind(Element):
             if doc.refuses_marks:
                 raise Refusal(doc.refuses_marks)
             return write(doc.mark_comes_out(value) if doc.mark_comes_out else value)
-        return plain(AsString=found.AsString, Set=staticmethod(written), IsReadOnly=self.locked)
+        return plain(AsString=staticmethod(lambda: found.AsString()), Set=staticmethod(written), IsReadOnly=self.locked)
 
 
 class Layered(Kind):
