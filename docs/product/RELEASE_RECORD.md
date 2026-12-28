@@ -545,9 +545,43 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   Revit; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run
   in Revit.**
 
+## R16 - Spline to Arcs (2026-12-28)
+
+- **Authorization:** Rob, 2026-12-27; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R16). SHA-256:
+  - `script.py`: `caad35d7d72f58679e0a2535159b9fd9759e86e0017f2c5dcd552b5b09669b50`
+  - `family_lines.py`: `d9d8fc548f0b8646fdc84f8195e1b865e29d48480965ba7c37e0b1a7d24774fc`
+  - `revit_errors.py`: `3a3dd4fefc4e958f973f3c1927eaeb1f16c33159fcc98ed207821df8da687275`
+  - `fit_profile.py`: `9f8bd8ff9921e2b70e5a53b5495b6cf8d8a899872651f9d1dadaee90725058f8`
+  - `sta_walls.py`: `a8e80dee8ae718d7779d199b1ecea2b17d6edd62b377f10be6652784f81a3606`
+  - `dimension_plan.py`: `525bfbcb95dc1737c362c10567deb27e608f3be320cde8e9e1e76c195e0c350f`
+  - `sta_settings.py`: `20ea8301a5104686ed288e0a7a2643b835006fdd65e5f7b86c0daa281ab3c3f0`
+  - `spline_to_arcs_ui.html`: `6a9132b8758914fd9ab633166977b7cbe315bb31194fdbb7d048dc32ee24d5e5`
+  - `sta-motion.js`: `8a46bbd7f9c94873d22f21d940e8082d5134a1aafc93b5ac7f09e374ec202f36`
+  - `sta-motion.css`: `d6e11eda14bb3da90877dc5fbcb671a7936b8a71a8040380021dbd7403e62581`
+- **Kept:** the fit, value for value (halving, Revit's own deviation at 17 points, softened joints, lines where the spline is
+  straight), what a fit outside its limits suggests, walls by location line and side with every wall measured against its
+  arc, dimensions on arcs or on a wall's face, families, and the remembered settings.
+- **Changed, because it could lose work or make the wrong thing:**
+  - Only the preview that is on screen can run, walls and dimensions included. The source took the wall settings again when
+    the button was pressed.
+  - The window says what goes with the spline in a project too. The source said so in families only.
+  - Pinned and grouped splines are refused in projects too, where the source replaced them with loose lines.
+  - A Revit error at commit takes the arcs back as well. The source did that only when there were walls, and otherwise left it
+    to Revit's own dialog.
+  - Nothing is converted if the project changed while the window was open. The source compared the spline alone.
+- **Simpler:** the page draws the walls that Python planned; the source had a second copy of that math in the page.
+- **Left out:** nothing a user sees.
+- **Verification:** `tests/test_spline_arcs_profile.py`, `tests/test_spline_arcs_walls.py` and
+  `tests/test_spline_arcs_preferences.py` for the rules, side by side with the source's; `tests/test_spline_to_arcs_run.py`,
+  `tests/test_spline_to_arcs_drawing.py` and `tests/test_spline_to_arcs_page.py` on a stand-in for Revit; the whole of its
+  Python but the window on pyRevit's IronPython on both .NET runtimes. The source passed its own checks in Revit 2022 to
+  2027. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R15, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R16, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.
