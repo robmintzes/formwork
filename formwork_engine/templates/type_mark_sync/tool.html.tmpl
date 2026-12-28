@@ -47,14 +47,14 @@
         <h2 id="title-types"><span class="ws-step__index" aria-hidden="true">01</span> Which types</h2>
         <div class="tm-choices" id="scopes" role="radiogroup" aria-labelledby="title-types">
           <label class="tm-choice"><input type="radio" name="tm-scope" id="scope-whole" value="whole" checked><span>Whole project</span></label>
-          <label class="tm-choice"><input type="radio" name="tm-scope" id="scope-view" value="view" aria-describedby="view-note"><span id="scope-view-words">In view</span></label>
+          <label class="tm-choice"><input type="radio" name="tm-scope" id="scope-view" value="view" aria-describedby="view-note"><span id="scope-view-words">In this view</span></label>
           <p class="ws-note tm-choice__note" id="view-note" hidden></p>
           <label class="tm-choice"><input type="radio" name="tm-scope" id="scope-selected" value="selected" aria-describedby="selected-note"><span>Selected in Revit</span></label>
           <p class="ws-note tm-choice__note" id="selected-note" hidden>Select floors, ceilings, roofs or Generic Models in Revit, then press Read again.</p>
         </div>
         <div class="tm-categories" id="categories" role="group" aria-label="Categories"></div>
         <p class="ws-note" id="generic-note" hidden></p>
-        <label class="ws-check tm-check"><input type="checkbox" id="chk-placed" aria-describedby="placed-note"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Only types that are in use</span></label>
+        <label class="ws-check tm-check"><input type="checkbox" id="chk-placed" aria-describedby="placed-note"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Only types that are placed</span></label>
         <p class="ws-note" id="placed-note" hidden>A view or a selection lists only types that are placed in it.</p>
         <button class="ws-tool tm-link" id="btn-read" type="button">Read again</button>
       </section>
@@ -78,7 +78,7 @@
         <svg class="ws-search__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
         <input class="ws-search__input" id="type-search" type="search" placeholder="Search name, mark or material" aria-label="Search types by name, mark or material" autocomplete="off" spellcheck="false">
       </div>
-      <button class="ws-tool tm-link" id="btn-missing" type="button" aria-disabled="true">Check missing</button>
+      <button class="ws-tool tm-link" id="btn-missing" type="button" aria-disabled="true">Check those without a Type Mark</button>
       <button class="ws-tool tm-link" id="btn-uncheck" type="button" aria-disabled="true">Uncheck all</button>
       <button class="ws-tool tm-link" id="btn-export" type="button" aria-disabled="true">Export to Excel</button>
     </div>
@@ -86,7 +86,7 @@
     <p class="tm-said" id="shared-note" hidden>A shared mark can be right: the same finish on two build-ups.</p>
     <p class="tm-said" id="list-note" hidden></p>
     <p class="ws-problem" id="preview-problem" hidden></p>
-    <p class="tm-keys" id="list-keys" hidden>Up and Down go from type to type, Home and End to the first and last. Space checks a type, Enter opens it, and Tab goes on into what is open.</p>
+    <p class="tm-keys" id="list-keys" hidden>Up and Down move between types. Space checks one, Enter opens it.</p>
     <div class="tm-list" id="type-list" role="group" aria-label="Types" aria-describedby="list-keys" hidden>
       <div class="tm-head" id="list-head">
         <span class="tm-head__check"></span>
@@ -108,8 +108,8 @@
 <footer class="ws-actions">
   <div class="ws-actions__note tm-foot" id="foot">
     <span id="action-note">Reading the types…</span>
-    <span id="hidden-part" hidden><span id="hidden-words"></span> <button class="ws-tool tm-link" id="btn-hidden" type="button">Show them</button></span>
-    <button class="ws-tool tm-link" id="btn-goto" type="button" hidden>Show it</button>
+    <button class="ws-tool tm-link" id="btn-goto" type="button" aria-describedby="action-note" hidden>Show it</button>
+    <span id="hidden-part" hidden><span id="hidden-words"></span> <button class="ws-tool tm-link" id="btn-hidden" type="button" aria-describedby="hidden-words">Show them</button></span>
   </div>
   <button class="btn btn--secondary" id="btn-close" type="button">Close</button>
   <button class="btn btn--primary ws-primary" id="btn-apply" type="button" aria-disabled="true" aria-describedby="action-note"><span class="ws-primary__icon" aria-hidden="true">↗</span><span id="apply-label">Write Type Marks</span></button>

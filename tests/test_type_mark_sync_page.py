@@ -382,6 +382,20 @@ class RenderTests(unittest.TestCase):
                 self.assertRegex(css, r"@media \(min-width: 761px\) and \(max-height: 800px\) \{[^@]*flex-direction: row-reverse")
                 self.assertRegex(css, r"\.tm-row \{[^}]*content-visibility: auto")
 
+    def test_a_small_window_has_more_than_one_type_in_view(self):
+        for name in PROFILES:
+            css = rendered(name)["tool.css"]
+            narrow = css[css.index("@container (max-width: 500px)"):css.index("/* The foot")]
+            short = css[css.index("@media (max-height: 560px) {"):css.index("@media (max-width: 760px) {")]
+            with self.subTest(profile=name):
+                self.assertRegex(narrow, r"\.tm-what \{ display: contents; \}")               # the status beside the name
+                self.assertRegex(narrow, r"\.tm-pill \{ grid-area: 1 / 3")
+                self.assertRegex(css, r"\.tm-material \{ grid-area: material; display: flex;")   # the material with its mark
+                self.assertRegex(short, r"\.tm-row:not\(\[data-open\]\) \.tm-kind \{ display: none; \}")
+                # Without room for one line, the hint at the keys is still there for screen readers.
+                self.assertRegex(short, r"\.tm-keys \{ position: absolute;")
+                self.assertNotRegex(css, r"\.tm-keys \{ display: none")
+
     @unittest.skipUnless(NODE, "Node required")
     def test_the_script_parses_for_both_profiles(self):
         for name in PROFILES:
@@ -405,20 +419,24 @@ assert.ok(!$("main-body").inert); nothingWaits("preview");
 assert.deepEqual(names(), ["CPT-03 Carpet tile", "Polished concrete", "Raised floor", "WD-01 Oak on sleepers", "WD-05 Walnut",
   "Painted gypsum", "Skylight", "Zinc over oak soffit"], "to do, and only types in use: TL-01 Porcelain has none");
 assert.deepEqual(headings(), ["Floors", "Ceilings", "Roofs"]);
-assert.deepEqual(showCounts(), ["To do 8", "Missing 3", "Mismatch 3", "Needs a decision 2", "No mark 2", "In sync 2", "Shared marks 0", "All 12"]);
+assert.deepEqual(showCounts(), ["To do 8", "No Type Mark yet 3", "Mismatch 3", "Needs a decision 2", "No Material Mark 2", "In sync 2",
+  "Shared marks 0", "All 12"]);
 assert.ok(showChoice("To do").querySelector("input").checked);
 assert.equal(categoryCount("Floors"), "7"); assert.equal(categoryCount("Ceilings"), "3"); assert.equal(categoryCount("Roofs"), "2");
 assert.equal(categoryCount("Generic Models"), "", "not read yet");
 assert.ok(categoryBox("Floors").checked); assert.ok(!categoryBox("Generic Models").checked);
-assert.equal($("scope-view-words").textContent, "In view: Level 1"); assert.ok(!$("scope-view").disabled);
+assert.equal($("scope-view-words").textContent, "In this view: Level 1"); assert.ok(!$("scope-view").disabled);
+assert.equal($("chk-placed").parentNode.textContent.trim(), "Only types that are placed");
+assert.equal($("list-keys").textContent, "Up and Down move between types. Space checks one, Enter opens it.");
 assert.ok($("scope-whole").checked); assert.ok($("scope-selected").disabled); assert.ok(shown("selected-note"));
 assert.match($("selected-note").textContent, /Select .* in Revit, then press Read again\./);
 assert.ok($("chk-placed").checked); assert.ok(!$("chk-rename").checked);
 assert.equal($("rename-words").textContent, "In this project, CPT-03 Carpet tile would become CPT-01 Carpet tile.");
-assert.equal(note(), "Check the types you want to change."); assert.ok(locked(run()) && !problem());
+assert.equal(note(), "Check the types to change. Each gets the Mark of its finish material as its Type Mark.");
+assert.ok(locked(run()) && !problem());
 assert.equal(label(), "Write Type Marks"); assert.equal(state(), "Nothing checked");
 assert.ok(!shown("result")); assert.ok(!shown("only-bar")); assert.ok(shown("list-keys"));
-assert.equal(pill("CPT-03 Carpet tile"), "Mismatch"); assert.equal(pill("WD-01 Oak on sleepers"), "Missing");
+assert.equal(pill("CPT-03 Carpet tile"), "Mismatch"); assert.equal(pill("WD-01 Oak on sleepers"), "No Type Mark yet");
 assert.equal(mark("WD-01 Oak on sleepers").value, "WD-01");
 assert.equal(row("WD-01 Oak on sleepers").querySelector(".tm-now").textContent, "empty");
 assert.equal(row("CPT-03 Carpet tile").querySelector(".tm-now").textContent, "CPT-03");
@@ -431,13 +449,13 @@ assert.equal(why("Zinc over oak soffit"), "Open the row to pick the layer.");
 assert.ok(box("Polished concrete").disabled, "nothing to write yet");
 assert.ok(!box("WD-01 Oak on sleepers").disabled && !box("WD-01 Oak on sleepers").checked);
 assert.equal(newName("CPT-03 Carpet tile"), "", "names are off");
-assert.equal($("btn-missing").textContent, "Check missing (3)");
+assert.equal($("btn-missing").textContent, "Check those without a Type Mark (2)", "not the one with a warning");
 assert.ok(locked($("btn-uncheck")) && !locked($("btn-export")));
 assert.match(nameButton("CPT-03 Carpet tile").getAttribute("aria-label"),
   /^CPT-03 Carpet tile, Compound floor\. Status Mismatch\. Type Mark CPT-03, new one CPT-01\./);
 assert.equal(box("CPT-03 Carpet tile").getAttribute("aria-label"), "Check CPT-03 Carpet tile");
 assert.equal(mark("CPT-03 Carpet tile").getAttribute("aria-label"), "New Type Mark of CPT-03 Carpet tile");
-assert.equal(spoken[spoken.length - 1], "Ready. 8 types shown. Check the types you want to change.");
+assert.equal(spoken[spoken.length - 1], "Ready. 8 types shown. " + note());
 assert.equal(rows().filter(r => r.querySelector(".tm-name").getAttribute("tabindex") === "0").length, 1, "one tab stop");
 ''')
 
@@ -456,7 +474,7 @@ assert.equal(categoryCount("Generic Models"), "1");
         self.run_page(r'''
 await open();
 assert.ok($("scope-view").disabled); assert.equal($("view-note").textContent, "This view shows no floors, ceilings, roofs or Generic Models.");
-assert.equal($("scope-view-words").textContent, "In view: Plans");
+assert.equal($("scope-view-words").textContent, "In this view: Plans");
 assert.ok($("scope-whole").checked);
 ''', "sheet")
         self.run_page(r'''
@@ -594,7 +612,7 @@ assert.deepEqual(headings(), []); assert.equal(names()[0], "ACT-01 2x4 grid");
 assert.match($("sort-name").getAttribute("aria-label"), /ascending/); assert.equal($("sort-name").getAttribute("data-way"), "up");
 tap($("sort-name")); assert.equal(names()[0], "Zinc over oak soffit");
 tap($("sort-name")); assert.equal(headings()[0], "Floors", "back to the grouped list");
-tap($("sort-status")); assert.equal(pill(names()[0]), "Missing"); assert.equal(pill(names()[names().length - 1]), "In sync");
+tap($("sort-status")); assert.equal(pill(names()[0]), "No Type Mark yet"); assert.equal(pill(names()[names().length - 1]), "In sync");
 tap($("sort-mark"));
 const marks = names().map(n => mark(n).value);
 assert.equal(marks[0], "ACT-01"); assert.equal(marks[marks.length - 1], "", "blank marks last");
@@ -644,31 +662,35 @@ assert.equal(sent("preview").length, before + 1, "at once"); assert.ok(locked(ru
 assert.deepEqual(asked().checked, [keyOf("CPT-03 Carpet tile")]); assert.equal(asked().rename, false);
 assert.equal(spoken[spoken.length - 1], "1 checked");
 await settle();
-assert.equal(note(), "1 Type Mark changes in 1 type. One Undo takes it all back.");
+assert.equal(note(), "1 Type Mark changes in 1 type; it replaces another mark. One Undo takes it all back.");
 assert.equal(label(), "Write 1 Type Mark"); assert.ok(!locked(run()) && !problem());
 assert.equal(state(), "Nothing written yet");
 await act(box("WD-01 Oak on sleepers"));
-assert.equal(note(), "2 Type Marks change in 2 types. One Undo takes it all back.");
+assert.equal(note(), "2 Type Marks change in 2 types; 1 of them replaces another mark. One Undo takes it all back.");
 assert.equal(label(), "Write 2 Type Marks");
 await act(box("WD-01 Oak on sleepers")); await wait(500);
 assert.equal(label(), "Write 1 Type Mark");
 assert.ok(!spoken.slice(-1)[0].includes("Undo"), "after a check, the count is what changed");
 assert.ok(!locked($("btn-uncheck")));
 await act($("btn-uncheck"));
-assert.ok(!box("CPT-03 Carpet tile").checked); assert.equal(note(), "Check the types you want to change."); assert.ok(locked(run()));
+assert.ok(!box("CPT-03 Carpet tile").checked); assert.match(note(), /^Check the types to change\./); assert.ok(locked(run()));
+await act(box("WD-01 Oak on sleepers"));
+assert.equal(note(), "1 Type Mark changes in 1 type. One Undo takes it all back.", "nothing is replaced");
 ''')
 
-    def test_check_missing_leaves_out_what_isnt_plain_and_generic_models(self):
+    def test_one_button_checks_those_without_a_mark_that_leave_no_doubt(self):
         self.run_page(r'''
 await open();
 await act(categoryBox("Generic Models"));
-assert.equal($("btn-missing").textContent, "Check missing (3)", "the planter is missing, too, but isn't counted");
+assert.equal($("btn-missing").textContent, "Check those without a Type Mark (2)", "the planter has none, too, but isn't counted");
 await act($("btn-missing"));
 assert.deepEqual(asked().checked.map(k => rows().find(r => r.getAttribute("data-key") === k)).map(nameOf),
-  ["Raised floor", "WD-01 Oak on sleepers", "Skylight"]);
-assert.ok(box("Raised floor").checked); assert.ok(!box("Reception counter : ST-01 Stone top").checked);
-assert.ok(locked($("btn-missing"))); assert.equal($("btn-missing").textContent, "Check missing");
-assert.equal(label(), "Write 3 Type Marks");
+  ["WD-01 Oak on sleepers", "Skylight"]);
+assert.ok(!box("Raised floor").checked, "it has a warning"); assert.ok(!box("Reception counter : ST-01 Stone top").checked);
+assert.equal($("list-note").textContent, "1 type with a warning was left unchecked."); assert.ok(shown("list-note"));
+assert.ok(spoken.includes("2 checked. 1 type with a warning was left unchecked."));
+assert.ok(locked($("btn-missing"))); assert.equal($("btn-missing").textContent, "Check those without a Type Mark");
+assert.equal(label(), "Write 2 Type Marks");
 ''')
 
     def test_checked_types_that_go_off_screen_stay(self):
@@ -678,19 +700,24 @@ await act(box("CPT-03 Carpet tile")); await act(box("Skylight"));
 assert.ok(!shown("hidden-part"));
 await scope("view");
 assert.deepEqual(asked().checked, [keyOf("CPT-03 Carpet tile")], "only what is on screen");
-assert.equal($("hidden-words").textContent, "1 checked type isn't on screen and stays as it is.");
+assert.equal($("hidden-words").textContent, "1 checked type is filtered out and stays as it is.");
+assert.equal($("btn-hidden").textContent, "Show it");
 assert.equal(label(), "Write 1 Type Mark"); assert.ok(shown("hidden-part"));
 type($("type-search"), "gyp"); await settle();
-assert.equal($("hidden-words").textContent, "2 checked types aren't on screen and stay as they are.");
-assert.equal(note(), "Nothing on screen is checked."); assert.ok(locked(run())); assert.equal(state(), "Nothing checked on screen");
+assert.equal($("hidden-words").textContent, "2 checked types are filtered out and stay as they are.");
+assert.equal($("btn-hidden").textContent, "Show them");
+assert.equal(note(), "Nothing in the list is checked."); assert.ok(locked(run())); assert.equal(state(), "Nothing in the list is checked");
 await act($("btn-hidden"));
 assert.deepEqual(names(), ["CPT-03 Carpet tile", "Skylight"]); assert.ok(shown("only-bar"));
 assert.match($("only-words").textContent, /^Checked types · 2\./);
 assert.ok(box("CPT-03 Carpet tile").checked && box("Skylight").checked);
 assert.ok(!shown("hidden-part")); assert.equal(label(), "Write 2 Type Marks");
 assert.equal(document.activeElement, nameButton("CPT-03 Carpet tile"));
+assert.equal($("type-search").value, "", "the search steps aside, so that it agrees with the list");
+assert.equal(categoryCount("Floors"), "3", "and so do the counts");
 await act($("btn-only-off"));
-assert.ok(!shown("only-bar")); assert.deepEqual(names(), ["Painted gypsum"], "the search is still there");
+assert.equal($("type-search").value, "gyp");
+assert.ok(!shown("only-bar")); assert.deepEqual(names(), ["Painted gypsum"], "the search is back");
 type($("type-search"), ""); await settle();
 assert.equal(names().length, 3);
 ''')
@@ -698,10 +725,31 @@ assert.equal(names().length, 3);
     def test_someone_else_has_a_type(self):
         self.run_page(r'''
 await open();
+const owner = name => { const p = row(name).querySelector(".tm-owner"); return p.hidden ? "" : p.textContent; };
+assert.equal(owner("CPT-03 Carpet tile"), "ana.reyes is editing this type.", "before it is checked");
+assert.equal(owner("WD-05 Walnut"), "");
+assert.match(nameButton("CPT-03 Carpet tile").getAttribute("aria-label"), /ana\.reyes is editing it\./);
 await act(box("CPT-03 Carpet tile"));
-assert.equal(note(), "1 Type Mark changes in 1 type. In this workshared project, Revit may not be able to undo it. The report keeps the old marks and names. Someone else is editing CPT-03 Carpet tile. It will be left as it is.");
+assert.equal(note(), "ana.reyes is editing the only type that is checked. Press the button to ask the central model again.");
+assert.ok(!locked(run())); assert.equal(owner("CPT-03 Carpet tile"), "ana.reyes is editing this type.");
 await act(box("WD-05 Walnut"));
-assert.equal(note(), "2 Type Marks change in 2 types. In this workshared project, Revit may not be able to undo it. The report keeps the old marks and names. Someone else is editing CPT-03 Carpet tile. It will be left as it is.");
+assert.equal(note(), "1 Type Mark changes in 1 type; it replaces another mark. In this workshared project, Revit may not be able to undo it. " +
+  "The report keeps the old marks and names. ana.reyes is editing CPT-03 Carpet tile, so it will be left as it is.");
+''', "shared")
+
+    def test_several_types_that_others_have(self):
+        self.run_page(r'''
+await open();
+const again = async () => { tap($("btn-read")); await serve("init_data"); await settle(); };
+await control("take", "WD-05 Walnut", "ana.reyes"); await again();
+await act(box("CPT-03 Carpet tile")); await act(box("WD-05 Walnut"));
+assert.equal(note(), "ana.reyes is editing both types that are checked. Press the button to ask the central model again.");
+await act(box("Skylight"));
+assert.match(note(), / ana\.reyes is editing CPT-03 Carpet tile and WD-05 Walnut, so they will be left as they are\.$/);
+await control("take", "WD-05 Walnut", "ben.k"); await again();
+assert.match(note(), / ana\.reyes is editing CPT-03 Carpet tile and ben\.k is editing WD-05 Walnut, so they will be left as they are\.$/);
+await control("take", "Painted gypsum", "ben.k"); await again(); await act(box("Painted gypsum"));
+assert.match(note(), / Other people are editing 3 of the checked types, so they will be left as they are\.$/);
 ''', "shared")
 
 
@@ -713,6 +761,7 @@ await open();
 await openRow("Polished concrete");
 assert.deepEqual(row("Polished concrete").scrolled, {block: "nearest"}, "what opened is brought into view");
 assert.match(detail("Polished concrete").textContent, /Clear sealer, which has no Material Mark/);
+assert.equal(why("Polished concrete"), "", "an open row doesn't say to open it");
 assert.equal(detail("Polished concrete").querySelector("legend").textContent, "Which layer sets the Type Mark?");
 assert.deepEqual(radios("Polished concrete").map(r => [r.disabled, r.checked]), [[true, false], [false, false]]);
 assert.match(partWords("Polished concrete")[0], /has no Material Mark/);
@@ -721,7 +770,7 @@ await act(radios("Polished concrete")[1]); await wait(500);
 assert.deepEqual(Object.values(asked().picks), ["layer:1"]);
 assert.deepEqual(asked().checked, [keyOf("Polished concrete")]);
 assert.ok(box("Polished concrete").checked); assert.equal(mark("Polished concrete").value, "CN-01");
-assert.equal(pill("Polished concrete"), "Missing", "the row stays until the list is asked for again");
+assert.equal(pill("Polished concrete"), "No Type Mark yet", "the row stays until the list is asked for again");
 assert.equal(label(), "Write 1 Type Mark");
 assert.ok(radios("Polished concrete")[1].checked); assert.match(tagOf(parts("Polished concrete")[1]), /Sets the Type Mark/);
 assert.ok(spoken.includes("Polished concrete: new Type Mark CN-01."));
@@ -774,6 +823,10 @@ assert.ok(field().classList.contains("tm-typed-mark"));
 const typed = row("WD-01 Oak on sleepers").querySelector(".tm-typed");
 assert.ok(!typed.hidden); assert.match(typed.textContent, /Typed/);
 assert.equal(row("WD-01 Oak on sleepers").querySelector(".tm-matname").textContent, "Your own mark");
+assert.match(nameButton("WD-01 Oak on sleepers").getAttribute("aria-label"), / Typed\. Checked\./);
+await openRow("WD-01 Oak on sleepers");
+assert.match(detail("WD-01 Oak on sleepers").textContent, /You typed this Type Mark\. It is used instead of the material's\./);
+await openRow("WD-01 Oak on sleepers");
 const reset = typed.querySelector("button");
 assert.equal(reset.getAttribute("aria-label"), "Use the material's mark for WD-01 Oak on sleepers");
 await act(reset);
@@ -866,7 +919,7 @@ await act($("chk-rename"));
 assert.equal(asked().rename, true);
 assert.equal(newName("CPT-03 Carpet tile"), "New name: CPT-01 Carpet tile");
 assert.equal(label(), "Write 1 Type Mark and 1 type name");
-assert.equal(note(), "1 Type Mark and 1 name change in 1 type. One Undo takes it all back.");
+assert.equal(note(), "1 Type Mark and 1 name change in 1 type; the Type Mark replaces another mark. One Undo takes it all back.");
 const field = () => nameField("CPT-03 Carpet tile");
 const [keep, use] = nameButtonsIn("CPT-03 Carpet tile");
 assert.equal(keep.textContent, "Keep the name"); assert.equal(use.textContent, "Use the suggestion");
@@ -906,7 +959,7 @@ assert.ok(row("CPT-03 Carpet tile").querySelector(".tm-why").classList.contains(
 await openRow("CPT-03 Carpet tile");
 assert.ok(spoken.some(w => w.includes("Another type already uses the name")));
 assert.equal(label(), "Write 1 Type Mark", "the mark still goes"); assert.ok(!problem());
-assert.match(note(), /1 checked type has a Type Mark or a name that needs a change\./);
+assert.match(note(), / 1 checked type gets its Type Mark but not its new name, because the name can't be used\.$/);
 assert.ok(shown("btn-goto"));
 await openRow("WD-05 Walnut");
 tap($("btn-goto")); assert.ok(detail("CPT-03 Carpet tile")); assert.equal(document.activeElement, nameButton("CPT-03 Carpet tile"));
@@ -915,6 +968,41 @@ await act(box("CPT-03 Carpet tile")); await act(box("CPT-03 Carpet tile"));
 type(mark("CPT-03 Carpet tile"), "CPT-03"); await wait(250); await settle();
 assert.equal(note(), "1 checked type has a Type Mark or a name that needs a change."); assert.ok(problem() && locked(run()));
 assert.ok(box("CPT-03 Carpet tile").checked && !box("CPT-03 Carpet tile").disabled, "it can be taken back");
+''')
+
+    def test_a_run_says_which_names_stayed(self):
+        self.run_page(r'''
+await open();
+await act($("chk-rename"));
+await act(box("CPT-03 Carpet tile"));
+await openRow("CPT-03 Carpet tile");
+type(nameField("CPT-03 Carpet tile"), "WD-05 Walnut"); await wait(250); await settle();
+await run_();
+assert.equal($("result-title").textContent, "Done, but not all of it");
+assert.equal($("result-summary").textContent, "1 Type Mark written.");
+const stayed = /Name: not changed\. Another type already uses the name "WD-05 Walnut"\./;
+assert.match($("result-lists").textContent, new RegExp("Problems.*CPT-03 Carpet tile.*" + stayed.source));
+assert.equal(document.body.getAttribute("data-state"), "partial"); assert.equal(state(), "Partly written");
+tap($("btn-copy")); await flush();
+assert.match(copied, /\nProblems\nCPT-03 Carpet tile: Name: not changed\. Another type already uses the name "WD-05 Walnut"\.\n/);
+''')
+
+    def test_a_name_that_cant_be_used_is_only_a_note_until_its_type_is_checked(self):
+        self.run_page(r'''
+await open();
+await act($("chk-rename"));
+await openRow("CPT-03 Carpet tile");
+type(nameField("CPT-03 Carpet tile"), "WD-05 Walnut"); await wait(250); await settle();
+const said = () => detail("CPT-03 Carpet tile").querySelectorAll("p").find(p => /already uses/.test(p.textContent));
+assert.ok(said().classList.contains("ws-problem")); assert.equal(nameField("CPT-03 Carpet tile").getAttribute("aria-invalid"), "true");
+await act(box("CPT-03 Carpet tile"));
+assert.ok(!said().classList.contains("ws-problem")); assert.ok(!nameField("CPT-03 Carpet tile").getAttribute("aria-invalid"));
+await openRow("CPT-03 Carpet tile");
+const note_ = row("CPT-03 Carpet tile").querySelector(".tm-why");
+assert.match(why("CPT-03 Carpet tile"), /^Name: Another type/);
+assert.ok(note_.classList.contains("tm-quiet") && !note_.classList.contains("tm-bad"));
+await act(box("CPT-03 Carpet tile"));
+assert.ok(note_.classList.contains("tm-bad") && !note_.classList.contains("tm-quiet"));
 ''')
 
     def test_a_name_that_revit_would_not_take(self):
@@ -998,7 +1086,7 @@ assert.deepEqual(detail("Painted gypsum").querySelectorAll(".tm-side").map(p => 
 assert.match(partWords("Painted gypsum")[2], /0\.01"/);
 assert.equal(parts("Painted gypsum")[2].querySelector(".tm-bar-cell").style.minHeight, "34px");
 await openRow("Zinc over oak soffit");
-assert.deepEqual(detail("Zinc over oak soffit").querySelectorAll(".tm-side").map(p => p.textContent), ["Top", "Underside, the room side"]);
+assert.deepEqual(detail("Zinc over oak soffit").querySelectorAll(".tm-side").map(p => p.textContent), ["Top", "Underside"]);
 assert.ok(parts("Zinc over oak soffit")[1].querySelector(".tm-fill").classList.contains("tm-nocolor"), "no color");
 ''')
 
@@ -1027,9 +1115,11 @@ await open();
 await choose("All");
 const flag = row("Limestone 3/4\"").querySelector(".tm-flag");
 assert.equal(flag.textContent, "1 warning, open to read");
+assert.match(nameButton("Limestone 3/4\"").getAttribute("aria-label"), / 1 warning\./);
 assert.equal(why("Concrete slab 6\""), "Open the row to see why.");
 await openRow("Limestone 3/4\"");
 assert.match(detail("Limestone 3/4\"").textContent, /painted faces/);
+assert.equal(flag.textContent, "1 warning", "it is open");
 await openRow("Plain");
 assert.match(detail("Plain").textContent, /A Basic ceiling has no layers/);
 ''')
@@ -1050,14 +1140,18 @@ await choose("Shared marks"); assert.deepEqual(names(), ["CPT-03 Carpet tile", "
 await choose("To do");
 assert.ok(!shown("shared-note"));
 await act(box("Skylight"));
+assert.match(nameButton("WD-05 Walnut").getAttribute("aria-label"), / Shares its mark with 1 other type\./);
+type($("type-search"), "cpt-01"); await settle();
 await act(badge("WD-05 Walnut"));
+assert.equal($("type-search").value, "");
 assert.deepEqual(names(), ["CPT-03 Carpet tile", "WD-05 Walnut"]);
 assert.equal($("only-words").textContent, "Shared mark CPT-01 · Floors · 2 types.");
 assert.ok(shown("shared-note")); assert.equal($("shared-note").textContent, "A shared mark can be right: the same finish on two build-ups.");
 assert.equal(document.activeElement, badge("WD-05 Walnut"));
-assert.equal($("hidden-words").textContent, "1 checked type isn't on screen and stays as it is.");
+assert.equal($("hidden-words").textContent, "1 checked type is filtered out and stays as it is.");
 assert.ok(escape().defaultPrevented); await settle();
-assert.ok(!shown("only-bar")); assert.equal(names().length, 8); assert.ok(box("Skylight").checked);
+assert.equal($("type-search").value, "cpt-01", "back as it was");
+assert.ok(!shown("only-bar")); assert.deepEqual(names(), ["CPT-03 Carpet tile", "WD-05 Walnut"]);
 nothingWaits("close_window");
 ''')
 
@@ -1078,7 +1172,7 @@ tap(run()); tap($("btn-close")); assert.equal(sent("apply").length, 1);
 windowEvent(NS + ":close-request", {cancelable: true}); nothingWaits("close_window");
 assert.ok(escape().defaultPrevented, "Escape waits for Revit"); nothingWaits("close_window");
 await serve("apply");
-assert.ok(shown("result")); assert.equal($("result-title").textContent, "Done");
+assert.ok(shown("result")); assert.equal($("result-title").textContent, "Done, but not all of it", "WD-05 Walnut keeps its name");
 assert.equal($("result-summary").textContent, "3 Type Marks and 2 type names written.");
 assert.equal(document.activeElement, $("result")); assert.ok(!shown("result-undo"));
 assert.ok(shown("result-written")); assert.ok(!$("result-written").open, "folded when Revit can undo");
@@ -1086,13 +1180,13 @@ const written = $("result-written-list").textContent;
 assert.match(written, /CPT-03 Carpet tile: CPT-03 to CPT-01, now called CPT-01 Carpet tile/);
 assert.match(written, /WD-05 Walnut: WD-05 to WD-02, now called WD-02 Walnut \(2\)|WD-05 Walnut: WD-05 to WD-02/);
 assert.match(written, /WD-01 Oak on sleepers: empty to OAK-1/);
-assert.equal($("result-next").textContent, "Check more types to write them.");
+assert.equal($("result-next").textContent, "A name that was not taken can be typed again.");
 await settle();
 assert.ok(!names().includes("CPT-03 Carpet tile"), "done with");
-assert.equal(state(), "Written"); assert.ok(locked(run()));
-assert.equal(note(), "Check the types you want to change.", "the foot says what comes, not what was");
+assert.equal(state(), "Partly written"); assert.ok(locked(run()));
+assert.match(note(), /^Check the types to change\./, "the foot says what comes, not what was");
 tap($("btn-copy")); await flush();
-assert.match(copied, /^Type Mark Sync\nHarbor Library\nDone\n3 Type Marks and 2 type names written\./);
+assert.match(copied, /^Type Mark Sync\nHarbor Library\nDone, but not all of it\n3 Type Marks and 2 type names written\./);
 assert.match(copied, /What was written\nCPT-03 Carpet tile: CPT-03 to CPT-01, now called CPT-01 Carpet tile/);
 assert.ok(spoken.includes("Report copied."));
 tap($("btn-dismiss")); assert.ok(!shown("result")); assert.notEqual(document.activeElement, run());
@@ -1107,7 +1201,9 @@ await act(box("Raised floor"));
 await run_();
 assert.equal($("result-title").textContent, "Done");
 assert.ok(shown("result-undo"));
-assert.equal($("result-undo").textContent, "Revit can't be counted on to undo this. Here is what it was.");
+const undo = "Revit may not be able to undo this. The old marks and names are under What was written. Copy the report to keep them.";
+assert.equal($("result-undo").textContent, undo);
+assert.ok(spoken.some(words => words.includes(undo)), "said, too");
 assert.ok($("result-written").open, "open when it can't");
 assert.match($("result-lists").textContent, /Shared marks now.*Floors: 2 types have the Type Mark MT-02\..*the same finish on two build-ups/);
 ''', "shared")
@@ -1118,14 +1214,41 @@ await open();
 await act(box("CPT-03 Carpet tile")); await act(box("WD-01 Oak on sleepers"));
 tap(run()); await serve("apply");
 assert.equal($("result-title").textContent, "Nothing was changed");
-assert.equal($("result-summary").textContent, "Revit would not make the change.");
+assert.equal($("result-summary").textContent, "Nothing was changed."); assert.ok(!shown("result-summary"), "the title has said it");
+assert.equal(spoken[spoken.length - 1], "Nothing was changed. 2 types were not changed. They are still checked.");
 assert.match($("result-lists").textContent, /Problems.*CPT-03 Carpet tile.*Type Mark: Revit would not take the Type Mark CPT-01 \(The parameter is locked by another add-in\)\./);
 assert.equal($("result-next").textContent, "2 types were not changed. They are still checked.");
 assert.equal(document.activeElement, $("result")); assert.equal(document.body.getAttribute("data-state"), "failure");
 await settle();
 assert.ok(box("CPT-03 Carpet tile").checked); assert.equal(state(), "Not written");
-assert.match(note(), /^Tries the 2 types that Revit would not change again\. 2 Type Marks change in 2 types\./);
+assert.match(note(), /^Pressing again tries the 2 types that were not changed\. 2 Type Marks change in 2 types/);
 ''', "refuses")
+
+    def test_types_with_the_same_reason_are_one_entry(self):
+        self.run_page(r'''
+await open();
+await act(box("CPT-03 Carpet tile")); await act(box("Skylight"));
+await run_();
+assert.equal($("result-title").textContent, "Nothing was changed"); assert.ok(!shown("result-undo"), "there is nothing to keep");
+const entries = $("result-lists").querySelectorAll("li");
+assert.equal(entries.length, 1);
+const reason = "The central model did not answer, or someone is synchronizing. Try again in a minute.";
+assert.equal(entries[0].textContent, reason + "CPT-03 Carpet tileSkylight");
+tap($("btn-copy")); await flush();
+assert.ok(copied.includes("Nothing was changed\nProblems\n" + reason + "\n  CPT-03 Carpet tile\n  Skylight\n"), copied);
+''', "central")
+
+    def test_the_list_of_checked_types_ends_with_a_run(self):
+        self.run_page(r'''
+await open();
+await act(box("CPT-03 Carpet tile"));
+type($("type-search"), "gyp"); await settle();
+await act($("btn-hidden"));
+assert.ok(shown("only-bar"));
+await run_();
+assert.ok(!shown("only-bar")); assert.equal($("type-search").value, "gyp");
+assert.deepEqual(names(), ["Painted gypsum"]);
+''')
 
     def test_a_partial_run(self):
         self.run_page(r'''
@@ -1158,7 +1281,7 @@ assert.equal(document.activeElement, $("result"));
 await settle();
 assert.equal(row("CPT-03 Carpet tile").querySelector(".tm-now").textContent, "CPT-99", "the new list");
 assert.ok(box("CPT-03 Carpet tile").checked); assert.equal(state(), "Project changed");
-assert.match(note(), /^2 Type Marks change in 2 types\./);
+assert.match(note(), /^2 Type Marks change in 2 types; 1 of them replaces another mark\./);
 ''')
 
     def test_a_run_that_raises(self):
@@ -1259,7 +1382,7 @@ tap($("btn-export"));
 const kwargs = last("export").kwargs;
 assert.equal(kwargs.revision, model.revision);
 assert.deepEqual(kwargs.keys, [keyOf("CPT-03 Carpet tile")]);
-assert.deepEqual(kwargs.facts, [["Shown", "In view: Level 1"], ["Status", "To do"], ["Categories", "Floors, Ceilings, Roofs"], ["Search", "cpt"]]);
+assert.deepEqual(kwargs.facts, [["Shown", "In this view: Level 1"], ["Status", "To do"], ["Categories", "Floors, Ceilings, Roofs"], ["Search", "cpt"]]);
 await serve("export");
 assert.match($("list-note").textContent, /^Saved 1 type to Type Mark Sync - Harbor Library\.xlsx\.|^Saved 1 type to formwork-preview\.xlsx\./);
 tap($("btn-export")); await serve("export");

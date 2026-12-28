@@ -36,16 +36,20 @@
 .tm-result__actions { position: sticky; bottom: -10px; display: flex; gap: 18px; margin: 8px 0 -10px; border-top: {{ stroke_hairline }} solid var(--line); background: var(--card); }
 
 /* The list. */
-.tm .tm-pane { overflow: auto; padding: 12px 20px 14px; }
+.tm .tm-pane { overflow: auto; padding: 12px 20px 14px; container-type: inline-size; }
 .tm-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
 .tm .tm-search { flex: 1 1 220px; max-width: 360px; }
 .tm-only, .tm-said, .tm-keys { margin: 6px 0 0; font-size: var(--fs-mono); line-height: 1.45; color: var(--ink); overflow-wrap: anywhere; }
-.tm-keys { color: var(--muted); }
+.tm-keys { color: var(--muted); white-space: nowrap; }
+/* In view only where it has a line to itself. Elsewhere it is for screen readers. */
+@container (max-width: 430px) {
+  .tm-keys { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); }
+}
 .tm-said:empty { display: none; }
 .tm-said.tm-bad { padding-left: 8px; border-left: 3px solid {{ color_status_danger_fg }}; color: {{ color_status_danger_fg }}; }
 .tm-pane > .ws-problem { margin: 6px 0 0; }
 .tm-list { flex: 1 1 0; min-height: 220px; margin-top: 8px; overflow: auto; container-type: inline-size; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); }
-.tm-head, .tm-line { display: grid; grid-template-columns: 26px minmax(0, 1.6fr) 46px minmax(0, 1.2fr) minmax(200px, 1.1fr) 150px; column-gap: 10px; align-items: start; }
+.tm-head, .tm-line { display: grid; grid-template-columns: 26px minmax(0, 1.6fr) 46px minmax(0, 1.2fr) minmax(200px, 1.1fr) 164px; column-gap: 10px; align-items: start; }
 .tm-head { position: sticky; top: 0; z-index: 1; padding: 4px 10px; border-bottom: {{ stroke_control }} solid var(--line-strong); background: var(--card); color: var(--ink); font: {{ font_weight_label }} var(--fs-label)/1.4 var(--mono); }
 .tm-head > * { align-self: center; }
 .tm-head__placed { text-align: right; }
@@ -69,6 +73,7 @@
 .tm .tm-shared { min-height: 24px; padding: 0 6px; border: {{ stroke_hairline }} solid var(--line-strong); color: var(--ink); font: var(--fs-label)/1.4 var(--mono); }
 .tm-flag { padding-left: 6px; border-left: 3px solid {{ color_status_warning_fg }}; font-size: var(--fs-label); line-height: 1.4; color: var(--ink); }
 .tm-why { flex: 1 0 100%; margin: 3px 0 0; color: var(--ink); }
+.tm-why.tm-quiet { color: var(--muted); }
 .tm-why.tm-bad { padding-left: 8px; border-left: 3px solid {{ color_status_danger_fg }}; color: {{ color_status_danger_fg }}; }
 .tm-placed { text-align: right; font: var(--fs-mono)/1.5 var(--mono); font-variant-numeric: tabular-nums; }
 .tm-material { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; column-gap: 7px; min-width: 0; overflow-wrap: anywhere; }
@@ -151,17 +156,27 @@
   .tm-line .tm-rowcheck { grid-area: check; }
   .tm-what { grid-area: what; }
   .tm-pill { grid-area: pill; justify-self: end; }
-  .tm-material { grid-area: material; }
+  .tm-material { grid-area: material; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 7px; }
+  .tm-material .tm-swatch { align-self: center; margin: 0; }
   .tm-marks { grid-area: marks; max-width: 400px; }
   .tm-now { min-width: 0; text-align: left; }
   .tm-placed { grid-area: placed; align-self: center; justify-self: end; color: var(--muted); }
   .tm-placed::before { content: "Placed: "; }
   .tm-detail { padding-left: 12px; }
 }
-/* A narrow one: each row is a few lines, one under the other. */
+/* A narrow one: the status on the line of the name, the material on one line under them, and then the marks. */
 @container (max-width: 500px) {
-  .tm-line { grid-template-columns: 26px minmax(0, 1fr); grid-template-areas: "check what" ". pill" ". material" ". marks" ". placed"; }
-  .tm-pill, .tm-placed { justify-self: start; }
+  .tm-line { grid-template-columns: 22px minmax(0, 1fr) auto auto; grid-template-areas: none; column-gap: 8px; row-gap: 2px; }
+  /* The name's cell lets go of what it holds, so that the status can stand beside the name alone. */
+  .tm-what { display: contents; }
+  .tm-what > * { justify-self: start; }
+  .tm-what > :not(.tm-name), .tm-material { grid-area: auto; grid-column: 2 / -1; }
+  .tm-line > .tm-rowcheck { grid-area: 1 / 1; }
+  .tm-what > .tm-name { grid-area: 1 / 2; }
+  .tm-pill { grid-area: 1 / 3 / 2 / 5; align-self: start; }
+  .tm-material { order: 1; }
+  .tm-marks { grid-area: auto; grid-column: 2 / 4; order: 2; }
+  .tm-placed { grid-area: auto; grid-column: 4; order: 3; }
 }
 
 /* The foot: what the button does, in ink and in sentences. */
@@ -209,10 +224,21 @@
 }
 /* A short wide window: the pane scrolls, and the list keeps a few rows. */
 @media (min-width: 761px) and (max-height: 560px) {
-  .tm-keys { display: none; }
   .tm-bar { gap: 2px 12px; }
   .tm .tm-search { flex-basis: 150px; }
-  .tm-list { flex: 1 0 200px; min-height: 200px; }
+  /* Scrolled to, the list has all of the pane: the window less its header, its foot and the pane's edges. */
+  .tm-list { flex: 1 0 calc(100vh - 128px); min-height: 200px; }
+}
+/* A short window of any width: closed rows are tight, so that more than one type is in view. The kind of a type is in the
+   row once it is open. */
+@media (max-height: 560px) {
+  .tm-keys { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .tm-head { padding-top: 1px; padding-bottom: 1px; }
+  .tm .tm-sort { padding-top: 3px; padding-bottom: 3px; }
+  .tm-group { padding-top: 5px; padding-bottom: 3px; }
+  .tm-line { padding: 5px 8px; row-gap: 2px; }
+  .tm-row:not([data-open]) .tm-kind { display: none; }
+  .tm .tm-marks .tm-mark { min-height: 28px; height: 28px; padding-top: 0; padding-bottom: 0; }
 }
 
 /* A narrow window: the list, then the choices, on one page. The list scrolls by itself, so that the button isn't four
@@ -222,7 +248,8 @@
   .tm .ws-header { padding-top: 8px; padding-bottom: 6px; row-gap: 2px; }
   .tm .ws-header__tools { gap: 8px; }
   .tm .ws-status { flex: 1 1 auto; min-width: 0; }
-  .tm .ws-motion { min-width: 0; padding: 0; gap: 6px; }
+  /* The status wraps, so that a long one doesn't push the switch into what stands beside it. */
+  .tm .ws-motion { flex: 0 0 auto; min-width: 0; padding: 0; gap: 6px; }
   .tm .usage { padding-left: 4px; padding-right: 4px; white-space: nowrap; }
   .tm .ws-rail__scroll { padding: 12px 18px; }
   .tm .tm-pane { overflow: visible; min-height: 0; padding: 10px 14px; }
@@ -240,4 +267,5 @@
 @media (max-width: 760px) and (max-height: 560px) {
   html:has(body.tm) { scroll-padding-bottom: 0; }
   .tm .ws-actions { position: static; }
+  .tm-list { max-height: 76vh; }
 }
