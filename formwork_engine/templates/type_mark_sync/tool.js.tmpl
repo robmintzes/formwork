@@ -1,1 +1,1689 @@
-/* Type Mark Sync */
+"use strict";
+/* Type Mark Sync: the window (generated, managed file).
+   Python reads the types, says which material governs each, what its Type Mark and name would be and why not, and makes the
+   change. This file keeps what the user sets, sends it, shows the model that comes back and asks for the one change. No rule
+   about marks, materials or names is in here. The window stays open after a run, for the next one. */
+(function () {
+  var bridge = window.{{ ns }}, ui = window.{{ ns }}ui;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var SLOW_MS = 400, SAY_MS = 500, TYPE_MS = 250;
+  var TODO = ["missing", "mismatch", "decision"];
+  var SCOPES = ["whole", "view", "selected"];
+  var WHERE = { whole: "whole", view: "view", selected: "selection" };     // as select() takes it
+  var BROKEN = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
+  var BROKEN_MIDWAY = "The page stopped working while Revit was writing. Look at the project before you do anything else. " +
+    "Then close this window and run the tool again.";
+  var LOOKING = "Looking at the project again. If nothing has changed there, Revit makes the change.";
+  var CHECKING = "Updating the preview…";
+  var GENERIC = "Reading the Generic Models. This can take a while in a large project.";
+  var COLOR = /^#[0-9a-fA-F]{6}$/;      // a material's color is the project's, so it is checked before it is used
+  var NO_UNDO = "In this workshared project, Revit may not be able to undo it. The report keeps the old marks and names.";
+
+  var S = {
+    data: null, types: [], byKey: {}, genericRead: false, scope: "whole", cats: {}, placedOnly: true, show: "todo", query: "",
+    sort: null, only: null, rename: false, checked: {}, picks: {}, marks: {}, names: {}, byEdit: {}, auto: {}, example: null,
+    listed: [], relist: true, open: null, current: null,
+    model: null, seq: 0, sent: -1, sentChecked: [], answered: -1, peeked: false, slow: false, slowTimer: null, laterTimer: null,
+    sayTimer: null, foundTimer: null, saidWords: "", saidProblems: {}, lead: "", quiet: false, first: true,
+    applying: false, reading: false, failure: "", unread: false, early: false, recheck: false, held: null,
+    away: false, after: "", gone: "", note: "", exportFailure: "", refused: 0, asking: false, broken: "",
+    report: "", genericPending: false, editing: null
+  };
+  var rows = {}, groups = {}, categoryRows = {}, showRows = {};
+
+  function has(object, key) { return Object.prototype.hasOwnProperty.call(object, key); }
+  function copy(value) { return JSON.parse(JSON.stringify(value)); }
+  function reasonOf(error) { return (error && error.message) || String(error); }
+  function sentence(words) { return /[.!?]$/.test(words) ? words : words + "."; }
+  function count(number, one, many) { return number + " " + (number === 1 ? one : many || one + "s"); }
+  function join(words) { return words.length < 2 ? words.join("") : words.slice(0, -1).join(", ") + " and " + words[words.length - 1]; }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function text(node, words) { if (node.textContent !== words) node.textContent = words; }
+  function show(node, on) { if (node.hidden === on) node.hidden = !on; }
+  function lock(node, on) { if (on) node.setAttribute("aria-disabled", "true"); else node.removeAttribute("aria-disabled"); }
+  function isLocked(node) { return node.getAttribute("aria-disabled") === "true"; }
+  function toggleClass(node, name, on) { if (node.classList.contains(name) !== on) node.classList[on ? "add" : "remove"](name); }
+  function attribute(node, name, value) {
+    if (!value) node.removeAttribute(name);
+    else if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+  }
+  function make(tag, className, words, parent) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (words) node.textContent = words;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function button(className, words, parent) {
+    var node = make("button", "ws-tool " + className, words, parent);
+    node.type = "button";
+    return node;
+  }
+  var SVG = document.querySelector(".ws-search__icon").namespaceURI;
+  function checkBox(parent, className) {
+    var label = make("label", "ws-check tm-check " + className, "", parent);
+    var box = make("input", "", "", label);
+    box.type = "checkbox";
+    var mark = make("span", "ws-check__box", "", label);
+    mark.setAttribute("aria-hidden", "true");
+    var icon = document.createElementNS(SVG, "svg");
+    icon.setAttribute("viewBox", "0 0 20 20");
+    var tick = document.createElementNS(SVG, "polyline");
+    tick.setAttribute("points", "4,10 8,14 16,5");
+    icon.appendChild(tick);
+    mark.appendChild(icon);
+    return { label: label, box: box };
+  }
+  function radio(parent, group, value) {
+    var label = make("label", "tm-choice", "", parent);
+    var input = make("input", "", "", label);
+    input.type = "radio";
+    input.name = group;
+    input.value = value;
+    var words = make("span", "tm-choice__words", "", label);
+    var number = make("span", "tm-choice__count", "", label);
+    return { label: label, input: input, words: words, number: number };
+  }
+  // Puts exactly these nodes in a list, moving none that is in place, so that focus stays where it is.
+  function arrange(list, nodes) {
+    var focused = document.activeElement, held = focused && list.contains(focused);
+    Array.prototype.slice.call(list.children).forEach(function (child) { if (nodes.indexOf(child) < 0) list.removeChild(child); });
+    nodes.forEach(function (node, index) { if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null); });
+    // A row that moved lost the keyboard on the way.
+    if (held && document.activeElement !== focused && list.contains(focused)) focused.focus({ preventScroll: true });
+  }
+  function paintColor(node, color) {
+    var good = typeof color === "string" && COLOR.test(color);
+    var value = good ? color : "";
+    if (node.getAttribute("data-color") === value) return;
+    node.setAttribute("data-color", value);
+    node.style.background = value;
+    toggleClass(node, "tm-nocolor", !good);
+  }
+
+  /* ================================================================
+     Errors
+     ================================================================ */
+  function report(message, stack) {
+    if (!bridge || !bridge.hosted) { console.error("client_error:", message, stack); return; }
+    bridge.call("client_error", { message: String(message), stack: String(stack || "") }).catch(function () {});
+  }
+  // Nothing on the page can be trusted now, so only Close is left.
+  function stop(message) {
+    if (S.broken) return;
+    if (S.applying && message === BROKEN) message = BROKEN_MIDWAY;
+    S.broken = message;
+    S.seq += 1;                       // whatever is still on its way is out of date
+    clearTimeout(S.sayTimer);
+    clearTimeout(S.laterTimer);
+    clearTimeout(S.foundTimer);
+    stopWaiting();
+    $("main-body").inert = true;
+    foot(message, true);
+    text($("tool-state"), "Stopped");
+    lock($("btn-apply"), true);
+    lock($("btn-close"), false);
+    ui.announce(message);
+    $("btn-close").focus();
+  }
+  function foot(words, problem) {
+    text($("action-note"), words);
+    toggleClass($("foot"), "problem", problem);
+    show($("hidden-part"), false);
+    show($("btn-goto"), false);
+  }
+  function breakDown(error) {
+    report(reasonOf(error), error && error.stack);
+    stop(BROKEN);
+  }
+  window.addEventListener("error", function (event) {
+    report(event.message, event.error && event.error.stack);
+    stop(BROKEN);
+  });
+  window.addEventListener("unhandledrejection", function (event) { breakDown(event.reason); });
+
+  /* ================================================================
+     Types, and what the last model says of them
+     ================================================================ */
+  function modelRow(key) { return S.model && has(S.model.rows, key) ? S.model.rows[key] : null; }
+  function statusOf(key) { var row = modelRow(key); return row ? row.status : ""; }
+  function writes(key) {
+    var row = modelRow(key);
+    return !!row && (row.writes.mark || (S.rename && row.writes.name));
+  }
+  function problemsOf(key) {
+    var row = modelRow(key), found = [];
+    if (!row) return found;
+    if (row.mark_problem) found.push("Type Mark: " + sentence(row.mark_problem));
+    if (S.rename && row.name_problem) found.push("Name: " + sentence(row.name_problem));
+    return found;
+  }
+  function governing(key) {
+    var row = modelRow(key);
+    if (!row || !row.source) return null;
+    var parts = S.byKey[key].parts;
+    for (var i = 0; i < parts.length; i++) if (parts[i].key === row.source) return parts[i];
+    return null;
+  }
+  function newMark(key) { var row = modelRow(key); return row ? row.mark : ""; }
+  function statusLabel(status) {
+    var found = S.data.statuses.filter(function (each) { return each.key === status; })[0];
+    return found ? found.label : "";
+  }
+
+  /* ================================================================
+     The list: what is in it, and in what order
+     ================================================================ */
+  function inScope(type) {
+    if (S.scope === "view") return type.in_view > 0;
+    if (S.scope === "selected") return type.in_selection > 0;
+    return !S.placedOnly || type.placed > 0;
+  }
+  function placedOf(type) { return S.scope === "view" ? type.in_view : S.scope === "selected" ? type.in_selection : type.placed; }
+  function words() { return S.query.trim().toLowerCase().split(/\s+/).filter(Boolean); }
+  // What the row shows of a type, which is what a search looks through.
+  function found(type) {
+    var looked = words();
+    if (!looked.length) return true;
+    var key = type.key, part = governing(key);
+    var parts = part ? [part] : type.parts.filter(function (each) { return each.can_govern; });
+    var content = [type.name, type.mark, newMark(key)];
+    parts.forEach(function (each) { content.push(each.material, each.mark); });
+    var all = content.join(" ").toLowerCase();
+    return looked.every(function (word) { return all.indexOf(word) >= 0; });
+  }
+  function sharedKeys() {
+    var keys = {};
+    ((S.model && S.model.duplicates) || []).forEach(function (shared) {
+      shared.keys.forEach(function (key) { keys[key] = true; });
+    });
+    return keys;
+  }
+  function showsStatus(status, key, shared) {
+    if (S.show === "all") return true;
+    if (S.show === "todo") return TODO.indexOf(status) >= 0;
+    if (S.show === "shared") return has(shared, key);
+    return status === S.show;
+  }
+  function categoryAt(type) {
+    var order = S.data.categories.map(function (each) { return each.key; });
+    return order.indexOf(type.category);
+  }
+  function compareWords(a, b) { return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }); }
+  function markOf(type) { return newMark(type.key) || type.mark; }
+  // Blank marks go last, whichever way the list is sorted.
+  function sortKeys(list) {
+    var sort = S.sort, byMark = sort ? sort.by === "mark" : S.show === "shared";
+    if (!sort && S.show !== "shared") return list;
+    var statuses = S.data.statuses.map(function (each) { return each.key; });
+    var way = sort ? sort.way : 1;
+    return list.map(function (type, index) { return { type: type, index: index }; }).sort(function (a, b) {
+      var found = 0;
+      if (!sort) found = categoryAt(a.type) - categoryAt(b.type);
+      if (!found && byMark) {
+        var one = markOf(a.type), two = markOf(b.type);
+        if (!one !== !two) return one ? -1 : 1;
+        found = compareWords(one, two) * way;
+      } else if (!found && sort.by === "name") {
+        found = compareWords(a.type.name, b.type.name) * way;
+      } else if (!found) {
+        found = (statuses.indexOf(statusOf(a.type.key)) - statuses.indexOf(statusOf(b.type.key))) * way;
+      }
+      return found || a.index - b.index;
+    }).map(function (each) { return each.type; });
+  }
+  // Which rows are listed. It changes when what is asked for changes, not while a row is being worked on, so that no row
+  // moves or goes away under the cursor.
+  function relist() {
+    var list;
+    if (S.only) {
+      list = S.types.filter(function (type) { return has(S.only.keys, type.key); });
+    } else {
+      var shared = sharedKeys();
+      list = S.types.filter(function (type) {
+        return inScope(type) && S.cats[type.category] && found(type) && showsStatus(statusOf(type.key), type.key, shared);
+      });
+    }
+    S.listed = sortKeys(list).map(function (type) { return type.key; });
+    S.relist = false;
+    if (S.open !== null && S.listed.indexOf(S.open) < 0) S.open = null;
+  }
+  function onScreen() { var there = {}; S.listed.forEach(function (key) { there[key] = true; }); return there; }
+  function checkedOnScreen() { return S.listed.filter(function (key) { return S.checked[key]; }); }
+  function offScreen() {
+    var there = onScreen();
+    return Object.keys(S.checked).filter(function (key) { return has(S.byKey, key) && !there[key]; });
+  }
+  function sameSet(one, two) {
+    if (one.length !== two.length) return false;
+    var there = {};
+    one.forEach(function (key) { there[key] = true; });
+    return two.every(function (key) { return there[key]; });
+  }
+  // The list after what is asked for has changed. Python is only asked when the checked types on screen are others.
+  function refilter(announce) {
+    if (!S.data) return;
+    relist();
+    if (!sameSet(checkedOnScreen(), S.sentChecked)) change();
+    else paint();
+    if (announce) sayCount(S.listed.length + (announce === "found" ? " found" : S.listed.length === 1 ? " type shown" : " types shown"));
+  }
+  function sayCount(words) {
+    clearTimeout(S.foundTimer);
+    S.foundTimer = setTimeout(function () { ui.announce(words); }, SAY_MS);
+  }
+  // Another filter is another list, so the one of a badge or of the foot is over.
+  function filtered(announce) {
+    S.only = null;
+    S.exportFailure = S.note = "";
+    refilter(announce);
+  }
+
+  /* ================================================================
+     Checking, picking and typing
+     ================================================================ */
+  function check(key, on) {
+    if (on) S.checked[key] = true;
+    else delete S.checked[key];
+    delete S.byEdit[key];               // a check by hand is its own
+  }
+  function checkByEdit(key) {
+    if (!S.checked[key]) S.byEdit[key] = true;
+    S.checked[key] = true;
+  }
+  // What was checked only because of an edit goes with it.
+  function editUndone(key) {
+    if (!S.byEdit[key] || has(S.marks, key) || has(S.picks, key) || has(S.names, key)) return;
+    delete S.byEdit[key];
+    delete S.checked[key];
+  }
+  function toggle(key) {
+    var type = S.byKey[key];
+    if (type.blocked) { ui.announce(type.name + " can't be checked. " + sentence(type.reason)); return; }
+    if (!S.checked[key] && !writes(key) && !problemsOf(key).length) { ui.announce("There is nothing to write for " + type.name + " yet."); return; }
+    check(key, !S.checked[key]);
+    checked();
+  }
+  // Checking is said as a count. Of the foot, only a new problem is said after it.
+  function checked() {
+    change();
+    S.quiet = true;
+    clearTimeout(S.sayTimer);
+    ui.announce(Object.keys(S.checked).length + " checked");
+  }
+  function pick(key, part) {
+    if (S.broken || S.applying || S.byKey[key].blocked) return;
+    delete S.marks[key];                // a typed mark would go before the material's
+    if (S.auto[key] === part) {
+      var had = has(S.picks, key);
+      delete S.picks[key];
+      if (had) editUndone(key);
+      else checkByEdit(key);
+    } else {
+      S.picks[key] = part;
+      checkByEdit(key);
+    }
+    S.lead = key;
+    change();
+  }
+  function typeMark(key, value) {
+    if (value.trim()) {
+      S.marks[key] = value;
+      checkByEdit(key);
+    } else {
+      delete S.marks[key];
+      editUndone(key);
+    }
+    later();
+  }
+  function resetMark(key) {
+    delete S.marks[key];
+    editUndone(key);
+    change();
+  }
+  function typeName(key, value) {
+    S.names[key] = value;
+    checkByEdit(key);
+    later();
+  }
+
+  /* ================================================================
+     How settings travel
+     ================================================================ */
+  function wantsGeneric() {
+    if (S.cats.generic) return true;
+    return [S.checked, S.picks, S.marks, S.names].some(function (kept) {
+      return Object.keys(kept).some(function (key) { return has(S.byKey, key) && S.byKey[key].category === "generic"; });
+    });
+  }
+  function stopWaiting() {
+    clearTimeout(S.slowTimer);
+    S.slowTimer = null;
+    S.slow = false;
+  }
+  function moveOn() {
+    S.seq += 1;
+    S.failure = "";
+    S.unread = S.early = S.recheck = false;
+    S.held = null;
+  }
+  // Only the answer to the newest question is shown.
+  function send() {
+    if (S.broken || S.reading || !S.data) return;
+    clearTimeout(S.laterTimer);
+    var seq = S.seq, checkedNow = checkedOnScreen(), generic = wantsGeneric();
+    // The first answer also has the names that would change, for an example of what the choice in 03 does.
+    var peek = !S.peeked && !S.rename && !checkedNow.length;
+    S.sent = seq;
+    S.sentChecked = checkedNow;
+    var state = { generic: generic, picks: copy(S.picks), marks: copy(S.marks), rename: S.rename || peek, names: copy(S.names), checked: checkedNow };
+    if (!S.slowTimer && !S.slow) S.slowTimer = setTimeout(function () { S.slow = true; paint(); }, SLOW_MS);
+    bridge.call("preview", { state: state }).then(function (model) {
+      if (seq !== S.seq) return;
+      stopWaiting();
+      take(model, generic);
+    }, function (error) {
+      if (seq !== S.seq) return;
+      stopWaiting();
+      report("preview failed: " + reasonOf(error), error.stack);
+      S.failure = reasonOf(error);
+      S.genericPending = false;
+      S.held = null;
+      paint();
+      sayNote();
+    }).catch(breakDown);
+  }
+  // A change the user made.
+  function change() {
+    if (S.broken || S.applying || !S.data) return;
+    S.after = S.gone = S.exportFailure = S.note = "";
+    S.refused = 0;
+    moveOn();
+    send();
+    paint();
+  }
+  // Typing is sent once it rests.
+  function later() {
+    if (S.broken || S.applying || !S.data) return;
+    S.after = S.gone = S.exportFailure = S.note = "";
+    S.refused = 0;
+    moveOn();
+    paint();
+    clearTimeout(S.laterTimer);
+    S.laterTimer = setTimeout(send, TYPE_MS);
+  }
+
+  /* ----- the answers ----- */
+  function takeTypes(types) {
+    var were = S.byKey, lost = {};
+    S.types = types;
+    S.byKey = {};
+    types.forEach(function (type) { S.byKey[type.key] = type; });
+    [S.checked, S.picks, S.marks, S.names].forEach(function (kept) {
+      Object.keys(kept).forEach(function (key) {
+        if (has(S.byKey, key)) return;
+        if (has(were, key)) lost[key] = were[key].name;
+        delete kept[key];
+      });
+    });
+    Object.keys(S.byEdit).forEach(function (key) { if (!has(S.byKey, key)) delete S.byEdit[key]; });
+    // Which material the tool chose is only known where nothing about the type has changed.
+    Object.keys(S.auto).forEach(function (key) {
+      if (!has(S.byKey, key) || JSON.stringify(were[key]) !== JSON.stringify(S.byKey[key])) delete S.auto[key];
+    });
+    var names = Object.keys(lost).map(function (key) { return lost[key]; });
+    if (names.length) {
+      S.gone = names.length === 1 ? names[0] + " is no longer in the project." : names.length + " types you set up are no longer in the project.";
+      ui.announce(S.gone);
+    }
+    if (S.scope === "selected" && !types.some(function (type) { return type.in_selection > 0; })) S.scope = "whole";
+    if (S.only) {
+      Object.keys(S.only.keys).forEach(function (key) { if (!has(S.byKey, key)) delete S.only.keys[key]; });
+      if (!Object.keys(S.only.keys).length) S.only = null;
+    }
+    if (S.current !== null && !has(S.byKey, S.current)) S.current = null;
+    S.relist = true;
+  }
+  // What two models show, to tell whether a press on the one can be carried out on the other.
+  function seen() {
+    var model = S.model;
+    var shown = Object.keys(model.rows).map(function (key) {
+      var row = model.rows[key];
+      return [key, row.status, row.mark, row.source, row.mark_problem, row.writes.mark, S.rename ? [row.name, row.name_problem] : null];
+    });
+    return JSON.stringify([S.types, shown, model.will_change, model.duplicates, model.taken, model.undo, model.primary]);
+  }
+  function take(model, generic) {
+    var held = S.held;
+    S.held = null;
+    S.answered = S.seq;
+    S.peeked = true;
+    if (model.types) {
+      takeTypes(model.types);
+      S.genericRead = generic || model.types.some(function (type) { return type.category === "generic"; });
+    } else if (generic) S.genericRead = true;
+    S.genericPending = false;
+    S.model = model;
+    learn();
+    if (S.relist) relist();
+    prune();
+    // A type that left the list, or came back into it, changes what is sent.
+    var meant = checkedOnScreen().filter(writes);
+    if (!sameSet(meant, model.will_change)) {
+      moveOn();
+      S.held = held;
+      send();
+      paint();
+      return;
+    }
+    $("main-body").inert = false;
+    var run = !!held && model.primary.enabled && seen() === held;
+    if (run) S.early = false;
+    else if (held) S.early = true;
+    paint();
+    if (run) apply();
+    else say();
+  }
+  function learn() {
+    Object.keys(S.model.rows).forEach(function (key) {
+      var row = S.model.rows[key], type = S.byKey[key];
+      if (!type) return;
+      if (type.clear && row.source && !has(S.picks, key) && !has(S.marks, key)) S.auto[key] = row.source;
+    });
+    var example = S.example;
+    if (example && !has(S.byKey, example.key)) example = null;
+    for (var i = 0; i < S.types.length; i++) {
+      var key = S.types[i].key, row = modelRow(key);
+      if (row && row.suggested && row.suggested !== S.types[i].type_name) {
+        example = { key: key, from: S.types[i].type_name, to: row.suggested };
+        break;
+      }
+    }
+    S.example = example;
+  }
+  // A check that has nothing to write is dropped, or it would come back by itself later. One with a problem stays, to be seen.
+  function prune() {
+    checkedOnScreen().forEach(function (key) {
+      if (writes(key) || problemsOf(key).length) return;
+      delete S.checked[key];
+      delete S.byEdit[key];
+    });
+  }
+
+  /* ----- what is said after an answer ----- */
+  function changeWords() {
+    var counts = S.model.counts, what = [];
+    if (!counts.types) return "";
+    if (counts.marks) what.push(count(counts.marks, "Type Mark"));
+    if (counts.names) what.push(count(counts.names, "name"));
+    var changes = counts.marks + counts.names === 1 ? "changes" : "change";
+    return join(what) + " " + changes + " in " + count(counts.types, "type") + ".";
+  }
+  function problemKeys() { return checkedOnScreen().filter(function (key) { return problemsOf(key).length; }); }
+  function newProblems() {
+    var now = {}, news = [];
+    problemKeys().forEach(function (key) {
+      var words = problemsOf(key).join(" ");
+      now[key] = words;
+      if (S.saidProblems[key] !== words) news.push(S.byKey[key].name + ". " + words);
+    });
+    S.saidProblems = now;
+    return news;
+  }
+  function sayNote() { ui.announce($("action-note").textContent); }
+  function say() {
+    clearTimeout(S.sayTimer);
+    if (S.first) {
+      S.first = false;
+      S.quiet = false;
+      S.lead = "";
+      S.saidWords = changeWords();
+      newProblems();
+      ui.announce("Ready. " + count(S.listed.length, "type") + " shown. " + $("action-note").textContent);
+      return;
+    }
+    var news = newProblems(), now = changeWords(), lead = S.lead, quiet = S.quiet, parts = news;
+    S.lead = "";
+    S.quiet = false;
+    if (quiet) {
+      S.saidWords = now;
+      if (parts.length) S.sayTimer = setTimeout(function () { ui.announce(parts.join(" ")); }, SAY_MS);
+      return;
+    }
+    if (lead && has(S.byKey, lead)) {
+      parts.push(S.byKey[lead].name + ": " + (newMark(lead) ? "new Type Mark " + newMark(lead) + "." : "no new Type Mark."));
+    } else if (now !== S.saidWords && now) parts.push(now);
+    S.saidWords = now;
+    if (parts.length) S.sayTimer = setTimeout(function () { ui.announce(parts.join(" ")); }, SAY_MS);
+  }
+
+  /* ================================================================
+     The rail
+     ================================================================ */
+  function buildRail() {
+    var box = $("categories");
+    clear(box);
+    categoryRows = {};
+    S.data.categories.forEach(function (category) {
+      var made = checkBox(box, "tm-category");
+      made.box.value = category.key;
+      make("span", "tm-choice__words", category.label, made.label);
+      var number = make("span", "tm-choice__count", "", made.label);
+      made.box.addEventListener("change", function () { setCategory(category.key, made.box.checked); });
+      categoryRows[category.key] = { box: made.box, number: number };
+    });
+    var list = $("show-list");
+    clear(list);
+    showRows = {};
+    [{ key: "todo", label: "To do" }].concat(S.data.statuses, [{ key: "shared", label: "Shared marks" }, { key: "all", label: "All" }])
+      .forEach(function (each) {
+        var made = radio(list, "tm-show", each.key);
+        made.words.textContent = each.label;
+        made.input.addEventListener("change", function () {
+          S.show = each.key;
+          filtered(true);
+        });
+        showRows[each.key] = made;
+      });
+  }
+  function setCategory(key, on) {
+    if (S.broken || S.applying || !S.data) return;
+    S.cats[key] = on;
+    if (key === "generic" && on && !S.genericRead) {
+      S.genericPending = true;
+      ui.announce(GENERIC);
+      S.only = null;
+      relist();
+      change();
+      return;
+    }
+    filtered(true);
+  }
+  // The counts go by the scope, the categories and the search.
+  function counts() {
+    var shared = sharedKeys(), result = { categories: {}, show: { todo: 0, shared: 0, all: 0 } };
+    S.data.categories.forEach(function (each) { result.categories[each.key] = 0; });
+    S.data.statuses.forEach(function (each) { result.show[each.key] = 0; });
+    S.types.forEach(function (type) {
+      if (!inScope(type) || !found(type)) return;
+      result.categories[type.category] += 1;
+      if (!S.cats[type.category]) return;
+      var status = statusOf(type.key);
+      result.show.all += 1;
+      if (has(result.show, status)) result.show[status] += 1;
+      if (TODO.indexOf(status) >= 0) result.show.todo += 1;
+      if (has(shared, type.key)) result.show.shared += 1;
+    });
+    return result;
+  }
+  function paintRail() {
+    var view = S.data.view, selected = S.types.some(function (type) { return type.in_selection > 0; });
+    SCOPES.forEach(function (name) { $("scope-" + name).checked = name === S.scope; });
+    text($("scope-view-words"), view.name ? "In view: " + view.name : "In view");
+    $("scope-view").disabled = !!view.note;
+    text($("view-note"), view.note);
+    show($("view-note"), !!view.note);
+    $("scope-selected").disabled = !selected;
+    show($("selected-note"), !selected);
+
+    var number = counts();
+    S.data.categories.forEach(function (each) {
+      var row = categoryRows[each.key], unread = each.key === "generic" && !S.genericRead;
+      row.box.checked = !!S.cats[each.key];
+      text(row.number, unread ? "" : String(number.categories[each.key]));
+    });
+    text($("generic-note"), S.genericPending ? GENERIC : "");
+    show($("generic-note"), S.genericPending);
+    Object.keys(showRows).forEach(function (key) {
+      var row = showRows[key];
+      row.input.checked = key === S.show;
+      text(row.number, S.model ? String(number.show[key]) : "");
+    });
+    var whole = S.scope === "whole";
+    $("chk-placed").checked = S.placedOnly;
+    $("chk-placed").disabled = !whole;
+    show($("placed-note"), !whole);
+    $("chk-rename").checked = S.rename;
+    var example = S.example;
+    text($("rename-words"), example ? "In this project, " + example.from + " would become " + example.to + "."
+      : "A code in a name changes with the Type Mark: CPT-03 Carpet tile becomes CPT-01 Carpet tile, for example.");
+  }
+
+  /* ================================================================
+     Rows
+     ================================================================ */
+  function buildRow(key) {
+    var item = make("li", "tm-row");
+    item.setAttribute("data-key", key);
+    var line = make("div", "tm-line", "", item);
+    var made = checkBox(line, "tm-rowcheck");
+    var what = make("div", "tm-what", "", line);
+    var name = button("tm-name", "", what);
+    var kind = make("span", "tm-kind", "", what);
+    var newName = make("span", "tm-newname", "", what);
+    var shared = button("tm-shared", "", what);
+    var flag = make("span", "tm-flag", "", what);
+    var why = make("p", "tm-why", "", what);
+    var placed = make("span", "tm-placed", "", line);
+    var material = make("div", "tm-material", "", line);
+    var swatch = make("span", "tm-swatch", "", material);
+    swatch.setAttribute("aria-hidden", "true");
+    var materialName = make("span", "tm-matname", "", material);
+    var materialMark = make("span", "tm-matmark", "", material);
+    var marks = make("div", "tm-marks", "", line);
+    var now = make("span", "tm-now", "", marks);
+    make("span", "tm-arrow", "→", marks).setAttribute("aria-hidden", "true");
+    var input = make("input", "tm-mark", "", marks);
+    input.type = "text";
+    input.setAttribute("maxlength", "255");
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("spellcheck", "false");
+    var typed = make("span", "tm-typed", "", marks);
+    make("span", "", "Typed", typed);
+    var reset = button("tm-link tm-reset", "Reset", typed);
+    var pill = make("span", "tm-pill", "", line);
+    var row = { item: item, box: made.box, label: made.label, name: name, kind: kind, newName: newName, shared: shared, flag: flag,
+      why: why, placed: placed, swatch: swatch, materialName: materialName, materialMark: materialMark, now: now, input: input,
+      typed: typed, reset: reset, pill: pill, detail: null };
+
+    made.box.addEventListener("change", function () {
+      check(key, made.box.checked);
+      checked();
+    });
+    name.addEventListener("click", function () { toggleOpen(key); });
+    shared.addEventListener("click", function () { showShared(key); });
+    input.addEventListener("input", function () {
+      S.editing = input;
+      typeMark(key, input.value);
+    });
+    input.addEventListener("blur", leave);
+    reset.addEventListener("click", function () {
+      input.focus();
+      resetMark(key);
+    });
+    item.addEventListener("focusin", function () {
+      if (S.current === key) return;
+      S.current = key;
+      rove();
+    });
+    // A click on the row, clear of its controls and of what is open under it, opens and closes it.
+    line.addEventListener("click", function (event) {
+      if (event.target.closest("button, input, label")) return;
+      toggleOpen(key);
+    });
+    item.addEventListener("keydown", function (event) { rowKey(key, event); });
+    // A button is pressed by Space as the key comes up.
+    name.addEventListener("keyup", function (event) { if (event.key === " ") event.preventDefault(); });
+    return row;
+  }
+  // A field that was left shows what Python made of it: emptied, it takes the material's again.
+  function leave() {
+    S.editing = null;
+    paint();
+  }
+  // What is being typed is never written over.
+  function fill(field, value) {
+    if (field.value !== value && !(S.editing === field && document.activeElement === field)) field.value = value;
+  }
+  // Up and Down go through the rows, Home and End to the first and last, Space checks and Enter opens.
+  function rowKey(key, event) {
+    var row = rows[key], target = event.target;
+    if (event.altKey || event.ctrlKey || event.metaKey || (row.detail && row.detail.node.contains(target))) return;
+    var at = S.listed.indexOf(key), to;
+    if (target === row.input) {                     // Left, Right, Home and End are the field's own
+      if (event.key === "Enter") {
+        event.preventDefault();
+        row.name.focus();
+        return;
+      }
+      to = { ArrowUp: at - 1, ArrowDown: at + 1 }[event.key];
+      if (to === undefined || !rows[S.listed[to]]) return;
+      event.preventDefault();
+      rows[S.listed[to]].input.focus();
+      return;
+    }
+    to = { ArrowUp: at - 1, ArrowDown: at + 1, Home: 0, End: S.listed.length - 1 }[event.key];
+    if (to !== undefined && target !== row.shared && target !== row.reset) {
+      event.preventDefault();
+      rows[S.listed[Math.max(0, Math.min(S.listed.length - 1, to))]].name.focus();
+    } else if (event.key === " " && target === row.name) {
+      event.preventDefault();
+      if (!event.repeat) toggle(key);
+    }
+  }
+  // The list is one stop for Tab: the current row. Tab goes on into it when it is open.
+  function rove() {
+    if (S.current === null || S.listed.indexOf(S.current) < 0) S.current = S.listed.length ? S.listed[0] : null;
+    S.listed.forEach(function (key) {
+      var row = rows[key];
+      if (!row) return;
+      var isCurrent = key === S.current, inside = isCurrent && key === S.open;
+      attribute(row.name, "tabindex", isCurrent ? "0" : "-1");
+      [row.box, row.shared, row.input, row.reset].forEach(function (control) { attribute(control, "tabindex", inside ? "0" : "-1"); });
+      if (row.detail) {
+        row.detail.node.querySelectorAll("input, button").forEach(function (control) { attribute(control, "tabindex", inside ? "0" : "-1"); });
+      }
+    });
+  }
+  function materialWords(type) {
+    var key = type.key, part = governing(key), row = modelRow(key);
+    if (part) return { name: part.material, mark: part.mark || "no mark", color: part.color, swatch: true };
+    if (!row) return { name: "", mark: "" };
+    if (row.typed) return { name: "Your own mark", mark: "" };
+    var can = type.parts.filter(function (each) { return each.can_govern; });
+    if (row.status === "decision") {
+      return { name: can.length ? "Needs a pick" : "No material to pick", mark: can.length ? count(can.length, "material") + " with a mark" : "" };
+    }
+    return { name: "No mark to copy", mark: "" };
+  }
+  function whyWords(type) {
+    var key = type.key, row = modelRow(key);
+    if (type.blocked) return { words: "Can't be checked: open the row to see why.", bad: false };
+    // A mistake is said once: that of a name in an open row is under its field.
+    var problems = problemsOf(key).filter(function (words) { return !(S.open === key && words.indexOf("Name: ") === 0); });
+    if (problems.length) return { words: problems.join(" "), bad: true };
+    if (!row) return { words: "", bad: false };
+    if (row.status === "decision") {
+      var layers = type.parts.some(function (each) { return each.layer && each.can_govern; });
+      var parts = type.parts.some(function (each) { return each.can_govern; });
+      return { words: layers ? "Open the row to pick the layer." : parts ? "Open the row to pick the material." : "Open the row to see why.", bad: false };
+    }
+    if (row.status === "nomark") return { words: "Open the row to see why.", bad: false };
+    return { words: "", bad: false };
+  }
+  function newNameWords(key) {
+    if (!S.rename) return "";
+    var row = modelRow(key);
+    if (row && row.writes.name && row.name) return "New name: " + row.name;
+    if (has(S.names, key) && !S.names[key].trim()) return "Keeps its name";
+    return "";
+  }
+  function sharedOf(key) {
+    var found = ((S.model && S.model.duplicates) || []).filter(function (shared) { return shared.keys.indexOf(key) >= 0; });
+    return found.length ? found[0] : null;
+  }
+  function paintRow(key) {
+    var row = rows[key] || (rows[key] = buildRow(key)), type = S.byKey[key], found = modelRow(key);
+    var status = statusOf(key), open = S.open === key, problems = problemsOf(key);
+    attribute(row.item, "data-status", status);
+    attribute(row.item, "data-open", open ? "true" : "");
+    var on = !!S.checked[key], can = writes(key) || problems.length > 0;
+    row.box.checked = on;
+    row.box.disabled = type.blocked || (!on && !can);
+    attribute(row.box, "aria-label", "Check " + type.name);
+    text(row.name, type.name);
+    attribute(row.name, "aria-expanded", String(open));
+    text(row.kind, type.kind);
+    var fresh = newNameWords(key);
+    text(row.newName, fresh);
+    show(row.newName, !!fresh);
+    var shared = sharedOf(key);
+    text(row.shared, shared ? "Shared by " + shared.keys.length : "");
+    show(row.shared, !!shared);
+    if (shared) attribute(row.shared, "aria-label", "Show the " + shared.keys.length + " types with the Type Mark " + shared.mark);
+    var warnings = type.warnings.length;
+    text(row.flag, warnings ? count(warnings, "warning") + ", open to read" : "");
+    show(row.flag, !!warnings);
+    var why = whyWords(type);
+    text(row.why, why.words);
+    show(row.why, !!why.words);
+    toggleClass(row.why, "tm-bad", why.bad);
+    var placed = placedOf(type);
+    text(row.placed, String(placed));
+    attribute(row.placed, "title", count(placed, "element") + " placed");
+
+    var material = materialWords(type);
+    text(row.materialName, material.name);
+    text(row.materialMark, material.mark);
+    show(row.swatch, !!material.swatch);
+    if (material.swatch) paintColor(row.swatch, material.color);
+
+    text(row.now, type.mark || "empty");
+    toggleClass(row.now, "tm-empty-mark", !type.mark);
+    var typed = has(S.marks, key);
+    var value = typed ? S.marks[key] : found ? found.mark : "";
+    fill(row.input, value);
+    row.input.disabled = type.blocked;
+    attribute(row.input, "placeholder", type.blocked ? "" : "Type a mark");
+    attribute(row.input, "aria-label", "New Type Mark of " + type.name);
+    attribute(row.input, "aria-invalid", found && found.mark_problem ? "true" : "");
+    toggleClass(row.input, "tm-typed-mark", typed);
+    show(row.typed, typed);
+    attribute(row.reset, "aria-label", "Use the material's mark for " + type.name);
+    var label = statusLabel(status);
+    text(row.pill, label);
+    show(row.pill, !!label);
+    attribute(row.pill, "data-status", status);
+
+    var said = [type.name + ", " + type.kind + ".", "Status " + label + ".", "Type Mark " + (type.mark || "empty") +
+      (value && value !== type.mark ? ", new one " + value : "") + "."];
+    if (on) said.push("Checked.");
+    if (why.words) said.push(why.words);
+    if (fresh) said.push(sentence(fresh));
+    attribute(row.name, "aria-label", said.join(" "));
+
+    if (open) {
+      if (!row.detail || row.detail.sign !== signature(key)) buildDetail(key);
+      row.detail.paint();
+    } else if (row.detail) {
+      row.item.removeChild(row.detail.node);
+      row.detail = null;
+    }
+    return row.item;
+  }
+
+  /* ================================================================
+     An open row
+     ================================================================ */
+  function signature(key) { return JSON.stringify([S.byKey[key], S.rename, S.auto[key] || ""]); }
+  function sideWords(type) {
+    var faces = type.parts.map(function (each) { return each.face; }).join(" ");
+    var top = /TOP/.test(faces) ? "Top" : "";
+    var bottom = /BOTTOM/.test(faces) ? "Underside, the room side" : /RCP/.test(faces) ? "Room side" : "";
+    return { top: top, bottom: bottom };
+  }
+  // To scale as far as it stays readable: a thin finish still shows and a thick slab doesn't fill the panel.
+  function barHeight(width) { return Math.round(Math.max(34, Math.min(96, width * 12 * 14))); }
+  function buildPart(key, type, part, list) {
+    var item = make("li", "tm-part", "", list);
+    item.setAttribute("data-part", part.key);
+    var bar = null;
+    if (part.layer) {
+      bar = make("div", "tm-bar-cell" + (part.core ? " tm-core" : "") + (part.membrane ? " tm-membrane" : ""), "", item);
+      bar.setAttribute("aria-hidden", "true");
+      bar.style.minHeight = part.membrane ? "" : barHeight(part.width) + "px";
+      if (!part.membrane) paintColor(make("span", "tm-fill", "", bar), part.color);
+      else make("span", "tm-membrane-line", "", bar);
+      if (part.can_govern && !type.blocked) {
+        toggleClass(bar, "tm-pickable", true);
+        bar.addEventListener("click", function () { pick(key, part.key); });
+      }
+    }
+    var label = make("label", "tm-choice tm-part__choice", "", item);
+    var input = make("input", "", "", label);
+    input.type = "radio";
+    input.name = "tm-pick-" + key;
+    input.value = part.key;
+    input.disabled = !part.can_govern || type.blocked;
+    input.setAttribute("data-at", "pick-" + part.key);
+    input.addEventListener("click", function () { pick(key, part.key); });
+    var words = make("span", "tm-part__words", "", label);
+    if (!part.layer) {
+      var swatch = make("span", "tm-swatch", "", words);
+      swatch.setAttribute("aria-hidden", "true");
+      paintColor(swatch, part.color);
+    }
+    var head = [part.label];
+    if (part.thick) head.push(part.thick);
+    if (part.core) head.push("core");
+    make("span", "tm-part__head", head.join(" · "), words);
+    make("span", "tm-part__material", part.material + (part.mark ? " · " + part.mark : " · has no Material Mark"), words);
+    var tag = make("span", "tm-part__tag", "", words);
+    return { item: item, input: input, tag: tag };
+  }
+  function buildDetail(key) {
+    var row = rows[key], type = S.byKey[key];
+    var had = row.detail && row.detail.node.contains(document.activeElement) ? document.activeElement.getAttribute("data-at") : null;
+    if (row.detail) row.item.removeChild(row.detail.node);
+    var node = make("div", "tm-detail", "", row.item);
+    node.id = "detail-" + key;
+    var detail = row.detail = { node: node, sign: signature(key), parts: {} };
+
+    var why = make("div", "tm-why-block", "", node);
+    make("p", "tm-reason", type.reason, why);
+    var said = make("p", "tm-saidby", "", why);
+    if (type.warnings.length) {
+      var warnings = make("ul", "tm-warnings", "", node);
+      type.warnings.forEach(function (words) { make("li", "", words, warnings); });
+    }
+
+    if (type.parts.length) {
+      var layers = type.parts[0].layer;
+      var fieldset = make("fieldset", "tm-parts" + (layers ? " tm-section" : ""), "", node);
+      make("legend", "", layers ? "Which layer sets the Type Mark?" : "Which material sets the Type Mark?", fieldset);
+      var side = layers ? sideWords(type) : { top: "", bottom: "" };
+      if (side.top) make("p", "tm-side", side.top, fieldset);
+      var list = make("ul", "tm-layers", "", fieldset);
+      type.parts.forEach(function (part) { detail.parts[part.key] = buildPart(key, type, part, list); });
+      // The two lines around the core.
+      var core = type.parts.filter(function (part) { return part.core; });
+      if (core.length) {
+        toggleClass(detail.parts[core[0].key].item, "tm-core-first", true);
+        toggleClass(detail.parts[core[core.length - 1].key].item, "tm-core-last", true);
+      }
+      if (side.bottom) make("p", "tm-side", side.bottom, fieldset);
+    }
+
+    var names = null;
+    if (S.rename && !type.blocked) {
+      names = make("div", "tm-names", "", node);
+      if (!type.can_rename) {
+        make("p", "tm-said", "The tool leaves this type's name as it is.", names);
+        names = null;
+      } else {
+        var label = make("label", "tm-names__label", "New name", names);
+        var field = make("input", "tm-name-field", "", names);
+        field.type = "text";
+        field.id = "name-" + key;
+        field.setAttribute("maxlength", "255");
+        field.setAttribute("autocomplete", "off");
+        field.setAttribute("spellcheck", "false");
+        field.setAttribute("data-at", "name");
+        field.setAttribute("aria-label", "New name of " + type.name);
+        label.setAttribute("for", field.id);
+        var actions = make("div", "tm-names__actions", "", names);
+        var keep = button("tm-link", "Keep the name", actions);
+        var use = button("tm-link", "Use the suggestion", actions);
+        keep.setAttribute("data-at", "keep");
+        use.setAttribute("data-at", "use");
+        var hint = make("p", "tm-said", "", names);
+        var problem = make("p", "ws-problem", "", names);
+        problem.id = "name-problem-" + key;
+        field.addEventListener("input", function () {
+          S.editing = field;
+          typeName(key, field.value);
+        });
+        field.addEventListener("blur", leave);
+        field.addEventListener("keydown", function (event) {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          rows[key].name.focus();
+        });
+        keep.addEventListener("click", function () {
+          if (isLocked(keep)) return;
+          S.names[key] = "";
+          change();
+        });
+        use.addEventListener("click", function () {
+          if (isLocked(use)) return;
+          delete S.names[key];
+          checkByEdit(key);
+          change();
+        });
+        names = { field: field, keep: keep, use: use, hint: hint, problem: problem };
+      }
+    }
+
+    var selecting = make("div", "tm-select", "", node);
+    var select = button("tm-link", "", selecting);
+    select.setAttribute("data-at", "select");
+    var outcome = make("p", "tm-said", "", selecting);
+    select.addEventListener("click", function () { selectType(key, outcome, select); });
+
+    detail.paint = function () {
+      var found = modelRow(key), source = has(S.picks, key) ? S.picks[key] : found && !found.typed ? found.source : null;
+      var auto = S.auto[key];
+      text(said, has(S.marks, key) ? "You typed this Type Mark. It goes before the material's." :
+        has(S.picks, key) ? "You picked the " + (type.parts.some(function (part) { return part.layer; }) ? "layer." : "material.") : "");
+      show(said, !!said.textContent);
+      type.parts.forEach(function (part) {
+        var made = detail.parts[part.key], governs = !has(S.marks, key) && source === part.key;
+        made.input.checked = governs;
+        toggleClass(made.item, "tm-governs", governs);
+        var tags = [];
+        if (auto === part.key) tags.push("Chosen by the tool");
+        if (governs) tags.push("Sets the Type Mark");
+        text(made.tag, tags.join(" · "));
+        show(made.tag, !!tags.length);
+      });
+      if (names) {
+        var typedName = has(S.names, key);
+        fill(names.field, typedName ? S.names[key] || type.type_name : (found && found.name) || type.type_name);
+        var suggested = found ? found.suggested : "";
+        text(names.hint, typedName && !S.names[key].trim() ? "It keeps the name it has." :
+          suggested ? "Suggested: " + suggested : "No suggestion for this name.");
+        lock(names.keep, typedName && !S.names[key].trim());
+        lock(names.use, !typedName || !suggested);
+        var wrong = found && S.rename ? found.name_problem : "";
+        text(names.problem, wrong);
+        show(names.problem, !!wrong);
+        attribute(names.field, "aria-invalid", wrong ? "true" : "");
+        attribute(names.field, "aria-describedby", wrong ? names.problem.id : "");
+      }
+      var placed = placedOf(type);
+      text(select, "Select in Revit (" + placed + ")");
+      lock(select, !placed);
+    };
+    if (had) {
+      var again = node.querySelector('[data-at="' + had + '"]');
+      if (again) again.focus();
+    }
+  }
+  function toggleOpen(key) {
+    if (S.broken || S.applying) return;
+    S.open = S.open === key ? null : key;
+    S.current = key;
+    paint();
+    if (S.open === key) rows[key].item.scrollIntoView({ block: "nearest" });     // what opened is not left below the fold
+  }
+  function closeOpen() {
+    var key = S.open;
+    S.open = null;
+    paint();
+    if (rows[key]) rows[key].name.focus();
+  }
+  function selectType(key, outcome, control) {
+    if (isLocked(control) || S.broken || S.applying) return;
+    text(outcome, "Selecting…");
+    bridge.call("select", { key: key, where: WHERE[S.scope] }).then(function (result) {
+      var words = result.selected ? result.selected + " selected in Revit." : "There is nothing to select.";
+      text(outcome, words);
+      ui.announce(words);
+    }, function (error) {
+      report("select failed: " + reasonOf(error), error.stack);
+      text(outcome, sentence(reasonOf(error)));
+      ui.announce(sentence(reasonOf(error)));
+      moveOn();                     // the project has changed, so look at it again
+      send();
+      paint();
+    }).catch(breakDown);
+  }
+
+  /* ================================================================
+     Shared marks
+     ================================================================ */
+  function showShared(key) {
+    var shared = sharedOf(key);
+    if (!shared) return;
+    var keys = {};
+    shared.keys.forEach(function (each) { keys[each] = true; });
+    S.only = { kind: "shared", keys: keys, words: "Shared mark " + shared.mark + " · " + shared.category + " · " + count(shared.keys.length, "type") };
+    S.current = key;
+    refilter(true);
+    if (rows[key]) rows[key].shared.focus();
+  }
+  function showChecked() {
+    var keys = {};
+    Object.keys(S.checked).forEach(function (key) { keys[key] = true; });
+    S.only = { kind: "checked", keys: keys, words: "Checked types · " + Object.keys(keys).length };
+    refilter(true);
+    if (S.listed.length) rows[S.listed[0]].name.focus();
+  }
+  function showList() {
+    S.only = null;
+    refilter(true);
+    var row = rows[S.current];
+    if (row && S.listed.indexOf(S.current) >= 0) row.name.focus();
+    else $("type-search").focus();
+  }
+
+  /* ================================================================
+     The list and what surrounds it
+     ================================================================ */
+  function groupHead(category) {
+    if (!groups[category]) {
+      var label = S.data.categories.filter(function (each) { return each.key === category; })[0];
+      groups[category] = make("li", "tm-group", label ? label.label : category);
+    }
+    return groups[category];
+  }
+  function paintList() {
+    var nodes = [], category = null, grouped = !S.sort, held = $("type-rows").contains(document.activeElement);
+    S.listed.forEach(function (key) {
+      var type = S.byKey[key];
+      if (grouped && type.category !== category) {
+        category = type.category;
+        nodes.push(groupHead(category));
+      }
+      nodes.push(paintRow(key));
+    });
+    arrange($("type-rows"), nodes);
+    rove();
+    // The row with the keyboard is gone from the list, so the search takes it.
+    if (held && !$("type-rows").contains(document.activeElement)) $("type-search").focus();
+    var any = S.listed.length > 0;
+    show($("type-list"), any);
+    show($("list-keys"), any);
+    ["name", "mark", "status"].forEach(function (by) {
+      var head = $("sort-" + by), on = !!S.sort && S.sort.by === by;
+      attribute(head, "data-way", on ? (S.sort.way > 0 ? "up" : "down") : "");
+      var words = { name: "Type", mark: "Type Mark", status: "Status" }[by];
+      attribute(head, "aria-label", "Sort by " + words + (on ? ", now " + (S.sort.way > 0 ? "ascending" : "descending") : ""));
+    });
+    paintEmpty();
+    var missing = missingToCheck();
+    text($("btn-missing"), missing.length ? "Check missing (" + missing.length + ")" : "Check missing");
+    lock($("btn-missing"), !missing.length || S.applying || S.reading);
+    lock($("btn-uncheck"), !Object.keys(S.checked).length || S.applying || S.reading);
+    lock($("btn-export"), !S.listed.length || S.answered !== S.seq || S.applying || S.reading || !!S.failure);
+    show($("only-bar"), !!S.only);
+    text($("only-words"), S.only ? S.only.words + "." : "");
+    show($("shared-note"), S.show === "shared" || (!!S.only && S.only.kind === "shared"));
+    var note = S.exportFailure || S.note;
+    text($("list-note"), note);
+    show($("list-note"), !!note);
+    toggleClass($("list-note"), "tm-bad", !!S.exportFailure);
+  }
+  function paintEmpty() {
+    var box = $("empty"), title = "", say = "", all = false;
+    if (S.data && S.model && !S.listed.length) {
+      var scoped = S.types.filter(inScope), cats = scoped.filter(function (type) { return S.cats[type.category]; });
+      if (!S.types.length) {
+        title = "No types to show";
+        say = "This project has no floor, ceiling or roof types." + (S.cats.generic ? "" : " Generic Models are off under Categories.");
+      } else if (!scoped.length) {
+        title = "Nothing here";
+        say = S.scope === "view" ? "No floor, ceiling, roof or Generic Model type is placed in this view." :
+          S.scope === "selected" ? "Nothing selected is a floor, ceiling, roof or Generic Model type." :
+          "No type is in use. Uncheck \"Only types that are in use\" to see them all.";
+      } else if (!cats.length) {
+        title = "No category checked";
+        say = "Check a category to list its types.";
+      } else if (words().length && !cats.some(found)) {
+        title = "Nothing found";
+        say = "No type matches your search. Try fewer letters.";
+      } else if (S.show === "todo") {
+        title = "Nothing to do";
+        say = "Every type here has the mark of its material." + (cats.some(function (type) { return statusOf(type.key) === "nomark"; }) ?
+          " Some have no mark to copy." : "");
+        all = true;
+      } else {
+        title = "Nothing here";
+        say = "No type here is in this group.";
+        all = true;
+      }
+    }
+    show(box, !!title);
+    text($("empty-title"), title);
+    text($("empty-words"), say);
+    show($("btn-show-all"), all);
+  }
+  function missingToCheck() {
+    if (!S.model) return [];
+    return S.listed.filter(function (key) {
+      var type = S.byKey[key];
+      return statusOf(key) === "missing" && type.clear && type.category !== "generic" && !type.blocked && !S.checked[key] && writes(key);
+    });
+  }
+
+  /* ================================================================
+     The header and the foot
+     ================================================================ */
+  function takenWords(taken) {
+    if (!taken.length) return "";
+    if (taken.length === 1) return " Someone else is editing " + taken[0] + ". It will be left as it is.";
+    if (taken.length === 2) return " Someone else is editing " + taken[0] + " and " + taken[1] + ". They will be left as they are.";
+    return " Someone else is editing " + taken.length + " of these types, such as " + taken[0] + ". They will be left as they are.";
+  }
+  function runWords() {
+    var model = S.model, words = changeWords();
+    words += model.undo ? " One Undo takes it all back." : " " + NO_UNDO;
+    words += takenWords(model.taken);
+    if (S.refused) words = "Tries the " + count(S.refused, "type") + " that Revit would not change again. " + words;
+    return words;
+  }
+  function idleWords() {
+    if (!S.types.length) return "This project has no floor, ceiling or roof types to change.";
+    var todo = S.types.some(function (type) { return inScope(type) && S.cats[type.category] && TODO.indexOf(statusOf(type.key)) >= 0; });
+    if (Object.keys(S.checked).length && !checkedOnScreen().length) return "Nothing on screen is checked.";
+    return todo ? "Check the types you want to change." : "Nothing here needs a change. You can still type a Type Mark.";
+  }
+  // {words, problem, goto} of the foot, or null to leave it as it is while an answer is on its way.
+  function footNote() {
+    if (S.applying) return { words: "Revit is writing the Type Marks…" };
+    if (S.reading) return { words: S.data ? "Reading the types again…" : "Reading the types…" };
+    if (S.genericPending) return { words: GENERIC };
+    if (S.failure) {
+      var what = S.unread ? "The types can't be read: " : "The preview can't be made: ";
+      return { words: what + sentence(S.failure) + " Press Try again.", problem: true };
+    }
+    if (!S.data || !S.model) return { words: "Reading the types…" };
+    if (S.answered !== S.seq) {
+      if (S.held) return { words: LOOKING };
+      if (S.early) return { words: "The preview is updating. Check it, then press the button again." };
+      return S.slow ? { words: CHECKING } : null;
+    }
+    var model = S.model, bad = problemKeys(), found = { words: model.primary.enabled ? runWords() : idleWords() };
+    if (bad.length) {
+      var words = count(bad.length, "checked type has", "checked types have") + " a Type Mark or a name that needs a change.";
+      if (!model.primary.enabled) found = { words: words, problem: true, goto: bad[0] };
+      else found = { words: found.words + " " + words, goto: bad[0] };
+    }
+    if (S.early && model.primary.enabled) found.words = "Check the preview, then press again. " + found.words;
+    found.hidden = offScreen().length;
+    if (S.exportFailure) found.words += " The list could not be exported.";
+    return found;
+  }
+  function stateWords() {
+    if (S.applying) return "Writing in Revit…";
+    if (S.reading || (!S.data && !S.failure)) return "Reading the types…";
+    if (S.genericPending) return "Reading Generic Models…";
+    if (S.slow) return CHECKING;
+    if (S.failure) return S.unread ? "Types not read" : "Preview not current";
+    if (S.after) return S.after;
+    if (!S.types.length) return "No types";
+    if (S.answered !== S.seq || !S.model) return null;
+    if (!checkedOnScreen().length) return offScreen().length ? "Nothing checked on screen" : "Nothing checked";
+    return S.model.primary.enabled ? "Nothing written yet" : "Needs a change";
+  }
+  function paintFoot() {
+    var note = footNote(), control = $("btn-apply");
+    if (note) {
+      text($("action-note"), note.words);
+      toggleClass($("foot"), "problem", !!note.problem);
+      var hidden = note.hidden || 0;
+      show($("hidden-part"), hidden > 0);
+      text($("hidden-words"), hidden ? count(hidden, "checked type isn't", "checked types aren't") + " on screen and " +
+        (hidden === 1 ? "stays as it is." : "stay as they are.") : "");
+      show($("btn-goto"), note.goto !== undefined);
+      if (note.goto !== undefined) $("btn-goto").setAttribute("data-key", note.goto);
+    }
+    var model = S.model && S.answered === S.seq ? S.model : null;
+    text($("apply-label"), S.failure ? "Try again" : model ? model.primary.label : $("apply-label").textContent);
+    if (S.applying || S.reading) lock(control, true);
+    else if (S.failure) lock(control, false);                 // pressing asks again, and changes nothing
+    else lock(control, !(model && model.primary.enabled));
+    lock($("btn-close"), S.applying);
+    lock($("btn-read"), S.applying || S.reading);
+  }
+  function paint() {
+    if (S.broken) return;
+    if (S.data) {
+      paintRail();
+      paintList();
+    }
+    paintFoot();
+    var state = stateWords();
+    if (state) text($("tool-state"), state);
+    var problem = S.failure && !S.unread ? "The list is not current." : S.gone;
+    show($("preview-problem"), !!problem);
+    text($("preview-problem"), problem);
+  }
+
+  /* ================================================================
+     Reading the project
+     ================================================================ */
+  function takeData(data) {
+    var first = !S.data;
+    S.data = data;
+    if (first) {
+      data.categories.forEach(function (each) { S.cats[each.key] = each.key !== "generic" || data.generic; });
+      S.placedOnly = data.placed_only;
+      buildRail();
+      if (data.types.some(function (type) { return type.in_selection > 0; })) S.scope = "selected";
+    }
+    takeTypes(data.types);
+    S.genericRead = data.generic;
+    if (data.view.note && S.scope === "view") S.scope = "whole";
+  }
+  function read() {
+    if (S.broken) return;
+    clearTimeout(S.laterTimer);
+    moveOn();
+    stopWaiting();
+    S.reading = true;
+    paint();
+    var ask = S.data && S.cats.generic ? { generic: true } : undefined;
+    bridge.call("init_data", ask).then(function (data) {
+      S.reading = false;
+      takeData(data);
+      send();
+      paint();
+    }, function (error) {
+      report("init_data failed: " + reasonOf(error), error.stack);
+      S.reading = S.quiet = false;
+      S.failure = reasonOf(error);
+      S.unread = true;
+      paint();
+      sayNote();
+    }).catch(breakDown);
+  }
+  // The user was away, so the same is asked again. A press meanwhile is meant for what is on screen: see take().
+  function refresh() {
+    if (S.broken || S.applying || S.reading || S.unread || !S.data) return;
+    var settled = S.recheck || S.answered === S.seq;
+    moveOn();
+    S.recheck = settled;
+    send();
+    paint();
+  }
+
+  /* ================================================================
+     The run
+     ================================================================ */
+  function press() {
+    if (S.broken || S.applying || S.reading) return;
+    if (S.failure) {
+      if (S.unread) { read(); return; }
+      moveOn();
+      send();
+      paint();
+      return;
+    }
+    if (!S.data) return;
+    // What runs is what the user has seen: a change not yet shown is waited for, and not run.
+    if (S.answered !== S.seq) {
+      var unsent = S.sent !== S.seq;
+      if (S.recheck && !S.held && S.model) S.held = seen();
+      S.early = true;
+      if (unsent) send();
+      paint();
+      sayNote();
+      return;
+    }
+    if (!S.model.primary.enabled) { sayNote(); return; }
+    apply();
+  }
+  function apply() {
+    var meant = S.model.will_change.slice();
+    S.applying = true;
+    S.early = false;
+    S.after = S.gone = S.report = S.note = S.exportFailure = "";
+    show($("result"), false);               // it is about the run before
+    $("main-body").inert = true;
+    ui.setState("submitting");
+    paint();
+    clearTimeout(S.sayTimer);
+    ui.announce("Revit is writing the Type Marks.");
+    bridge.call("apply", { revision: S.model.revision }).then(function (result) {
+      if (S.broken) { said(result); return; }
+      if (result && result.changed) showChanged(result.changed);
+      else if (result && result.done) showDone(result.done, meant);
+      else throw new Error("Revit did not say what happened.");
+      finish();
+    }, function (error) {
+      report("apply failed: " + reasonOf(error), error.stack);
+      if (S.broken) { foot("Revit did not make the change: " + sentence(reasonOf(error)) + " Close this window.", true); return; }
+      showFailed(reasonOf(error));
+      finish();
+    }).catch(breakDown);
+  }
+  // A page that stopped meanwhile stays as it is, but says what Revit did.
+  function said(result) {
+    var words = result && result.done ? "Revit has finished: " + sentence(result.done.summary) :
+      result && result.changed ? "Revit wrote nothing, because the project had changed." : "Revit has finished.";
+    words += " Close this window and run the tool again.";
+    foot(words, true);
+    ui.announce(words);
+  }
+  // Whatever Revit said, the list is old now, so there is nothing to press until Python has looked again.
+  function finish() {
+    S.applying = false;
+    $("main-body").inert = false;
+    S.quiet = true;
+    S.relist = true;
+    moveOn();
+    send();
+    paint();
+    $("result").scrollIntoView({ block: "nearest" });
+    $("result").focus({ preventScroll: true });
+  }
+
+  /* ----- the report ----- */
+  var reportLines = [];
+  function resultSection(title, items) {
+    var box = make("div", "tm-result__section", "", $("result-lists"));
+    if (title) {
+      make("h3", "", title, box);
+      reportLines.push(title);
+    }
+    var list = make("ul", "tm-result__list", "", box);
+    items.forEach(function (item) {
+      var entry = make("li", "", "", list);
+      if (item.name) make("strong", "", item.name, entry);
+      item.said.forEach(function (words) {
+        make("span", "tm-result__said", words, entry);
+        reportLines.push((item.name ? item.name + ": " : "") + words);
+      });
+    });
+  }
+  function showResult(title, summary, parts) {
+    var more = parts || {};
+    show($("result"), true);
+    text($("result-title"), title);
+    text($("result-summary"), summary);
+    text($("result-undo"), more.undo || "");
+    show($("result-undo"), !!more.undo);
+    clear($("result-lists"));
+    clear($("result-written-list"));
+    reportLines = [];
+    if (more.problems && more.problems.length) resultSection("Problems", more.problems);
+    if (more.shared && more.shared.length) resultSection("Shared marks now", [{ name: "", said: more.shared }]);
+    if (more.warnings && more.warnings.length) resultSection("Revit's warnings", [{ name: "", said: more.warnings }]);
+    var written = more.written || [];
+    written.forEach(function (words) { make("li", "", words, $("result-written-list")); });
+    show($("result-written"), written.length > 0);
+    $("result-written").open = !!more.open;
+    text($("result-written-head"), "What was written (" + count(written.length, "type") + ")");
+    text($("result-next"), more.next || "");
+    show($("result-next"), !!more.next);
+    var lines = ["Type Mark Sync", S.data.title, title, summary];
+    if (more.undo) lines.push(more.undo);
+    lines = lines.concat(reportLines);
+    if (written.length) lines = lines.concat("What was written", written);
+    if (more.next) lines.push(more.next);
+    S.report = lines.join("\n");
+    text($("btn-copy"), "Copy report");
+  }
+  function writtenWords(each) {
+    var parts = [];
+    if (each["new"] !== null) parts.push((each.old || "empty") + " to " + each["new"]);
+    if (each.new_name !== null) parts.push("now called " + each.new_name);
+    return each.name + ": " + parts.join(", ");
+  }
+  function problemList(problems) {
+    var whats = { mark: "Type Mark: ", name: "Name: ", type: "" }, byName = {}, list = [];
+    problems.forEach(function (problem) {
+      if (!has(byName, problem.name)) list.push(byName[problem.name] = { name: problem.name, said: [] });
+      byName[problem.name].said.push(whats[problem.what] + sentence(problem.reason));
+    });
+    return list;
+  }
+  function forget(key) {
+    delete S.checked[key];
+    delete S.picks[key];
+    delete S.marks[key];
+    delete S.names[key];
+    delete S.byEdit[key];
+  }
+  function showDone(done, meant) {
+    var status = done.status, written = done.written || [], wrote = {};
+    written.forEach(function (each) { wrote[each.key] = true; forget(each.key); });
+    var refused = meant.filter(function (key) { return !wrote[key]; }).length;
+    var nothing = status === "failed" && done.summary === "Nothing was changed";
+    var title = status === "success" ? "Done" : status === "partial" ? "Done, but not all of it" : done.summary;
+    var summary = nothing ? "Revit would not make the change." : sentence(done.summary);
+    var shared = (done.duplicates || []).map(function (each) {
+      return each.category + ": " + count(each.types, "type has", "types have") + " the Type Mark " + each.mark + ".";
+    });
+    if (shared.length) shared.push("That can be right: the same finish on two build-ups.");
+    var next = "";
+    if (refused) next = count(refused, "type was", "types were") + " not changed. " + (refused === 1 ? "It is" : "They are") + " still checked.";
+    else if (status === "partial") next = "A name that was not taken can be typed again.";
+    else if (status === "success") next = "Check more types to write them.";
+    showResult(title, summary, {
+      undo: done.undo ? "" : "Revit can't be counted on to undo this. Here is what it was.",
+      problems: problemList(done.problems || []), shared: shared, warnings: done.warnings || [],
+      written: written.map(writtenWords), open: !done.undo, next: next
+    });
+    S.refused = refused;
+    S.after = status === "success" ? "Written" : status === "partial" ? "Partly written" : "Not written";
+    ui.setState(status === "success" ? "done" : status === "partial" ? "partial" : "failure");
+    ui.announce(title + ". " + summary + (next ? " " + next : ""));
+  }
+  function showChanged(changes) {
+    var summary = "The project changed since the preview, so nothing was written. Look at the new list, then press the button again.";
+    showResult("Nothing was written", summary, {
+      problems: problemList(changes.map(function (change) { return { name: change.name, what: "type", reason: change.what }; }))
+    });
+    S.after = "Project changed";
+    ui.setState("ready");
+    ui.announce("Nothing was written. The project changed since the preview. " + count(changes.length, "difference") + " listed in the report.");
+  }
+  function showFailed(reason) {
+    showResult("Nothing was changed", sentence(reason), {});
+    S.after = "Not written";
+    ui.setState("failure");
+    ui.announce("Nothing was changed. " + sentence(reason));
+  }
+
+  /* ================================================================
+     Export
+     ================================================================ */
+  function facts() {
+    var shown = S.scope === "view" ? "In view: " + S.data.view.name : S.scope === "selected" ? "Selected in Revit" :
+      "Whole project" + (S.placedOnly ? ", types in use" : "");
+    var status = S.only ? S.only.words : showRows[S.show].words.textContent;
+    var categories = S.data.categories.filter(function (each) { return S.cats[each.key]; }).map(function (each) { return each.label; });
+    var list = [["Shown", shown], ["Status", status], ["Categories", categories.join(", ") || "None"]];
+    if (S.query.trim() && !S.only) list.push(["Search", S.query.trim()]);
+    return list;
+  }
+  function exportList() {
+    if (isLocked($("btn-export")) || S.broken) return;
+    var revision = S.model.revision;
+    S.exportFailure = "";
+    S.note = "Choosing where to save…";
+    paint();
+    bridge.call("export", { revision: revision, keys: S.listed.slice(), facts: facts() }).then(function (saved) {
+      S.note = saved ? "Saved " + count(saved.types, "type") + " to " + saved.file + "." : "Nothing was saved.";
+      ui.announce(S.note);
+      paint();
+    }, function (error) {
+      report("export failed: " + reasonOf(error), error.stack);
+      S.note = "";
+      S.exportFailure = sentence(reasonOf(error));
+      ui.announce(S.exportFailure);
+      paint();
+    }).catch(breakDown);
+  }
+
+  /* ================================================================
+     Buttons and keys
+     ================================================================ */
+  function close() {
+    if (isLocked($("btn-close"))) return;
+    bridge.close().catch(function (error) { report("close failed: " + reasonOf(error), error.stack); });
+  }
+  function closeReport() {
+    show($("result"), false);
+    S.report = "";
+    $("type-search").focus();
+  }
+  function copyReport() {
+    ui.copyText(S.report).then(function (ok) {
+      ui.flashLabel($("btn-copy"), ok ? "Copied" : "Copy failed");
+      ui.announce(ok ? "Report copied." : "The report could not be copied.");
+    });
+  }
+  function hasWork() {
+    return [S.checked, S.picks, S.marks, S.names].some(function (kept) { return Object.keys(kept).length > 0; });
+  }
+  // What was set up is lost with the window, so an Escape that nothing else takes asks first.
+  function askToClose() {
+    if (S.asking) return;
+    S.asking = true;
+    S.held = null;
+    ui.ask({ title: "Close Type Mark Sync?", body: "What you checked, picked and typed isn't kept.", confirm: "Close", cancel: "Keep working" })
+      .then(function (yes) {
+        S.asking = false;
+        if (yes) close();
+      }).catch(breakDown);
+  }
+  // Escape lets go of one thing at a time, and closes the window when there is nothing left to let go of.
+  function escape(event) {
+    if (event.defaultPrevented || S.broken) return;
+    event.preventDefault();
+    if (S.applying) return;
+    var active = document.activeElement;
+    if (active === $("type-search") && active.value) {
+      active.value = "";
+      search();
+    } else if (!$("result").hidden && $("result").contains(active)) closeReport();
+    else if (S.open !== null) closeOpen();
+    else if (S.only) showList();
+    else if (hasWork()) askToClose();
+    else close();
+  }
+  function search() {
+    S.query = $("type-search").value;
+    if (S.data) filtered(words().length ? "found" : "shown");
+  }
+  function sortBy(by) {
+    var sort = S.sort;
+    S.sort = !sort || sort.by !== by ? { by: by, way: 1 } : sort.way > 0 ? { by: by, way: -1 } : null;
+    refilter(false);
+    ui.announce(S.sort ? "Sorted by " + { name: "type", mark: "Type Mark", status: "status" }[by] + ", " +
+      (S.sort.way > 0 ? "ascending" : "descending") + "." : "Grouped by category.");
+  }
+
+  function on(id, name, handler) { $(id).addEventListener(name, handler); }
+  function wire() {
+    SCOPES.forEach(function (name) {
+      on("scope-" + name, "change", function () {
+        S.scope = name;
+        filtered("shown");
+      });
+    });
+    on("chk-placed", "change", function () {
+      S.placedOnly = $("chk-placed").checked;
+      bridge.call("remember", { placed_only: S.placedOnly }).catch(function (error) { report("remember failed: " + reasonOf(error), error.stack); });
+      filtered("shown");
+    });
+    on("chk-rename", "change", function () {
+      if (!S.data) return;
+      S.rename = $("chk-rename").checked;
+      change();
+    });
+    on("btn-read", "click", function () { if (!isLocked($("btn-read"))) { S.after = S.gone = ""; read(); } });
+    on("type-search", "input", search);
+    on("btn-missing", "click", function () {
+      if (isLocked($("btn-missing"))) return;
+      missingToCheck().forEach(function (key) { check(key, true); });
+      checked();
+    });
+    on("btn-uncheck", "click", function () {
+      if (isLocked($("btn-uncheck"))) return;
+      S.checked = {};
+      S.byEdit = {};
+      checked();
+    });
+    on("btn-export", "click", exportList);
+    on("btn-only-off", "click", showList);
+    on("btn-show-all", "click", function () {
+      S.show = "all";
+      filtered("shown");
+      $("type-search").focus();
+    });
+    ["name", "mark", "status"].forEach(function (by) { on("sort-" + by, "click", function () { sortBy(by); }); });
+    on("btn-hidden", "click", showChecked);
+    on("btn-goto", "click", function () {
+      var key = $("btn-goto").getAttribute("data-key");
+      if (S.listed.indexOf(key) < 0) return;
+      S.current = key;
+      S.open = key;
+      paint();
+      rows[key].name.scrollIntoView({ block: "nearest" });
+      rows[key].name.focus();
+    });
+    on("btn-apply", "click", press);
+    // A held Enter, the tail of the one that brought the focus here, presses nothing.
+    on("btn-apply", "keydown", function (event) { if (event.key === "Enter" && event.repeat) event.preventDefault(); });
+    on("btn-close", "click", close);
+    on("btn-copy", "click", copyReport);
+    on("btn-dismiss", "click", closeReport);
+    bridge.onCloseRequest(function () { if (!S.applying || S.broken) close(); });
+    // In Revit, Escape reaches the page as this event and not as a key.
+    window.addEventListener("{{ ns }}:escape", escape);
+    window.addEventListener("keydown", function (event) { if (event.key === "Escape") escape(event); });
+    window.addEventListener("blur", function () { S.away = true; });
+    window.addEventListener("focus", function () {
+      if (!S.away) return;
+      S.away = false;
+      refresh();
+    });
+  }
+
+  ui.keepWorkspaceOrder($("main-body"));
+  ui.wireResizablePane($("pane-divider"), { layout: $("main-body"), pane: $("control-rail"), property: "--ws-rail",
+    storageKey: "{{ ns }}.typeMarkSync.rail", initial: 300, min: 280, max: 460, mainMin: 440 });
+  wire();
+  $("main-body").inert = true;
+  if (!bridge.hosted) {
+    stop("This window needs Revit. Run Type Mark Sync from its button.");
+    return;
+  }
+  ui.announce("Reading the types.");       // also makes the announcer before the first result
+  read();
+}());
