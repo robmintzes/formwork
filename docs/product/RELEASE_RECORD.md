@@ -751,9 +751,44 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Code review:** round one by Claude Fable 5.2 and Gemini 4 Neon, separately (13 findings, 11 different ones; nine accepted, two in
   part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit.
 
+## R21 - Material Legend (2026-12-28)
+
+- **Authorization:** Rob, 2026-12-27; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R21). SHA-256:
+  - `script.py`: `1897fd8cb87a369d967015e7e219dd723223b3fbf803a964f9c076df95d895f0`
+  - `material_legend_core.py`: `8fbc39d54ea3d5589bd49d6edac0e6c4ff536736f9307557673cbec484faa7fd`
+  - `material_legend_planner.py`: `663541f51d352b2e7c71d393b19fbc36f6deb47228420c748a3cd1680998b011`
+  - `MaterialLegend_UI.html`: `55d44f2593c342925c47b28e2834240f598235eccb87df24bb7c703ce626131f`
+  - `rg_fill_patterns.py`: `c019407f4cb6fa952a1fced336a45d4b64a059387aeb32089e9514bc3479c4d2`
+  - `rgdt-fill-pattern.js`: `830d2cc91dff56e49172235285245fc0dc23abe58e2d78eb0f54419b5652f106`
+- **Kept:** a legend in a new drafting view, in a new legend view (a copy of one that is there, emptied) or in a view that is there;
+  the materials in use, in the view or on the sheet the tool was started from, or all of them; labels from the last legend, or
+  from Mark, Description and name; their order; sizes as printed; border and hatch line weight; one filled-region type for each
+  material; a second run that brings the legend up to date in place; and following a legend that was dragged.
+- **Changed, for other firms:** sizes are in millimeters in a metric project. The types start with `Legend_`, which each legend can
+  change. A type that somebody else made is never taken over because of its name; the source did that for its older version's.
+- **Changed, because it could do something else than it showed:**
+  - Only the preview that is on screen can run, and nothing is written when the project has changed since in a way that matters.
+    The source planned again when the button was pressed, and wrote whatever came out.
+  - A material that looks different now is a change. The source said "Unchanged" and "Up to date", and changed its type all the same.
+  - Every swatch, label and type is read back before the change is kept. The source looked at nothing after writing it.
+- **Changed, because it could lose or miss something:**
+  - A label that was edited in Revit is kept. The source wrote the old one over it when anything else about its row changed.
+  - Swatches and labels are found by the marks on them. The source went by their element ids, which can change when a workshared
+    project is synchronized; it would then have drawn the legend a second time over the first.
+  - Only what has the tool's own mark is changed or deleted. The source trusted the ids in its record.
+  - A swatch that was given another type gets its own back.
+  - A legend in a group, or one that someone else is editing, says so before the run.
+  - A sheet that is called Finish Legend no longer takes that name from a new view.
+- **Simpler:** one transaction for everything. The source had three, in a group.
+- **Verification:** `tests/test_material_legend_rules.py` for the rules, side by side with the source's; `tests/test_material_legend_run.py`
+  on a stand-in for Revit; `tests/test_material_legend_page.py`; the whole of its Python but the window on pyRevit's IronPython on
+  both .NET runtimes. The source's guide has no recorded run of this version in Revit. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R20, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R21, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

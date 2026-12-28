@@ -1,5 +1,60 @@
 # -*- coding: utf-8 -*-
-"""Material Legend: what it marks as its own."""
+"""Material Legend: the marks on what it makes, kept in the project (Extensible Storage).
+
+A mark says what an element is: the filled-region "type" of a material, a "swatch", a "label", or the "legend" itself, which is a
+view with the record of what is in it. The tool changes and deletes nothing without a mark of its own.
+
+Revit copies a mark along with its element. So a mark holds the UniqueId of the element that it was written for: a type that
+somebody duplicated, or one that came along from another project, isn't the tool's. The material goes by its UniqueId, too. The
+id of a new element can change when a workshared project is synchronized, and its UniqueId doesn't.
+
+Every toolbar made with Formwork uses this same schema, so that two firms can work on one legend. Revit doesn't let a schema
+change under its id: other fields need a new SCHEMA.
+"""
 from __future__ import absolute_import, division, print_function
 
+from pyrevit import DB
+from Autodesk.Revit.DB.ExtensibleStorage import AccessLevel, Entity, Schema, SchemaBuilder
+from System import Guid, String
+
+from {{ package }}.compat import eid_int
+
 __author__ = {{ author_literal }}
+
+SCHEMA = "1f8de505-fc76-4dd1-82c0-ab946e816f29"
+NAME = "FormworkMaterialLegend"
+FIELDS = "role", "uid", "material", "record"
+
+
+def schema():
+    found = Schema.Lookup(Guid(SCHEMA))
+    if found is not None:
+        return found
+    # Everybody may read and write: Revit would check a vendor against the add-in that asks, and that is pyRevit.
+    builder = SchemaBuilder(Guid(SCHEMA))
+    builder.SetSchemaName(NAME)
+    builder.SetReadAccessLevel(AccessLevel.Public)
+    builder.SetWriteAccessLevel(AccessLevel.Public)
+    for name in FIELDS:
+        builder.AddSimpleField(name, String)
+    return builder.Finish()
+
+
+def write(element, role, material=None, record=""):
+    """Mark an element, in a transaction."""
+    entity = Entity(schema())
+    for name, value in (("role", role), ("uid", element.UniqueId), ("material", "" if material is None else material.UniqueId), ("record", record)):
+        entity.Set[String](name, value)
+    element.SetEntity(entity)
+
+
+def read(doc, element):
+    """(role, the id of the material, None when it has none or it is gone, record), or None for an element that isn't the tool's."""
+    entity = element.GetEntity(schema())
+    if not entity.IsValid():
+        return None
+    role, uid, material, record = [entity.Get[String](name) or "" for name in FIELDS]
+    if uid != element.UniqueId:
+        return None
+    found = doc.GetElement(material) if material else None
+    return role, eid_int(found.Id) if isinstance(found, DB.Material) else None, record

@@ -1,5 +1,203 @@
 # -*- coding: utf-8 -*-
-"""Material Legend: draw a finish legend, or bring one up to date."""
-from __future__ import absolute_import, division, print_function
+"""Material Legend: draw a legend with a swatch and a label for each material, or bring one up to date.
+
+Generated, managed file. The window stays open: the page asks for a plan, draws it, and has it carried out, as often as the user
+likes. Each run is one step to undo.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
+from pyrevit import forms, revit
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.compat import eid
+from {{ package }}.log import log
+from {{ ui_package }}.selection_guide import SelectionGuide
+import {{ ns }}_legend_plan as plans
+import {{ ns }}_legend_reader as reader
+import {{ ns }}_legend_rules as rules
+import {{ ns }}_legend_writer as writer
 
 __author__ = {{ author_literal }}
+__title__ = "Material Legend"
+TITLE = "Material Legend"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class MaterialLegendWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes an open list first
+
+    def __init__(self, doc, uidoc):
+        self.doc, self.uidoc = doc, uidoc
+        self.started_from = doc.ActiveView      # placing a legend opens another view
+        self.snapshot = None
+        self.revision = 0           # which model the page got last
+        self.plan = None            # what that model showed
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1240, 800
+        self.MinWidth, self.MinHeight = 390, 560
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
+        if self.doc.IsValidObject and args.GetDocument().Equals(self.doc):
+            self.snapshot = None
+
+    def _away(self):
+        """Why the window can't work with its project now, or None."""
+        if not self.doc.IsValidObject:
+            return "The project this window was opened from is closed. Close this window, too."
+        if revit.doc is None or not revit.doc.Equals(self.doc):
+            return u"Another project is active in Revit. Go back to {} to go on.".format(self.doc.Title)
+        if self.doc.IsReadOnly or self.doc.IsModifiable:
+            return "Revit is busy with this project. Finish what you are doing there, then try again."
+        return None
+
+    def _at_home(self):
+        away = self._away()
+        if away:
+            raise ValueError(away)
+
+    def _project(self, view=None):
+        """The snapshot, with what there is of the legend in one view."""
+        if self.snapshot is None:
+            self.snapshot = reader.project(self.doc, self.doc.ActiveView)
+            self.seen = set()
+        if view is not None and view not in self.seen:
+            reader.look_at(self.doc, self.snapshot, view)
+            self.seen.add(view)
+        return self.snapshot
+
+    def _plan(self, state):
+        target = state.get("target")
+        return plans.build_plan(self._project(None if target in (None, "") + plans.NEW_TARGETS else int(target)), state)
+
+    @expose
+    def init_data(self):
+        """What the page starts with: see init_payload in plan.py. It asks again when the user wants to see the project as it is now."""
+        self._at_home()
+        self.snapshot, self.plan = None, None
+        active = self._project()["active_view_id"]
+        return dict(plans.init_payload(self._project(active), self.doc.Title, reader.scope(self.doc, self.started_from)), metric=self.snapshot["metric"])
+
+    @expose
+    def scope_materials(self, key=""):
+        """The materials in the view or on the sheet that the tool was started from: see scope_result in plan.py. Read when the page
+        asks for it, because Revit may have to draw the views first."""
+        self._at_home()
+        scope = reader.scope(self.doc, self.started_from)
+        if scope is None or scope["key"] != key:
+            return plans.scope_result(None, [])
+        used, skipped = reader.in_views(self.doc, reader.model_views(self.doc, self.started_from))
+        return plans.scope_result(scope, used, skipped)
+
+    @expose
+    def target_defaults(self, view=None):
+        """The rows and settings of the legend in a view, as they go in the page's state, or None when it has none."""
+        self._at_home()
+        facts = self._project(int(view))["views"].get(int(view))
+        record = rules.as_drawn(rules.load_record(facts["record_text"]), facts["notes"]) if facts else None
+        return plans.state_from_record(record, self.snapshot["metric"]) if record else None
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Material Legend client error: {}", message or "(no message)")
+        if stack:
+            log("Material Legend client stack: {}", stack)
+        return {"logged": True}
+
+    @expose
+    def preview(self, state=None):
+        """What the page's state would do: the plan, as build_plan in plan.py describes it, and "revision", the number to send to
+        ``apply``."""
+        self._at_home()
+        self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
+        self.state = dict(state or {})
+        self.plan = self._plan(self.state)
+        return dict((key, value) for key, value in dict(self.plan, revision=self.revision).items() if key not in ("actions", "types", "layout", "settings"))
+
+    @expose
+    def place(self, view=None):
+        """Open the view and let the user click where the top left corner of the legend goes. {"anchor": [x, y, z]}, to go in the
+        page's state, or None after Escape."""
+        self._at_home()
+        element = self.doc.GetElement(eid(int(view)))
+        if element is None or reader.kind_of(element) is None:
+            raise ValueError("That view is no longer in the project.")
+        try:
+            if self.uidoc.ActiveView.Id != element.Id:
+                self.uidoc.ActiveView = element
+            with self.step_aside():
+                with SelectionGuide(TITLE, uidoc=self.uidoc) as guide:
+                    guide.step(1, "Click where the top left corner of the legend goes", hint="Esc to go back")
+                    point = self.uidoc.Selection.PickPoint("Click where the top left corner of the legend goes")
+        except OperationCanceledException:
+            return {"anchor": None}
+        except InvalidOperationException as error:
+            log(u"Material Legend: no point picked in {}: {}", element.Name, error)
+            raise ValueError(u"Revit can't pick a point in {}.".format(element.Name))
+        return {"anchor": [point.X, point.Y, point.Z]}
+
+    @expose
+    def apply(self, revision=None):
+        """Carry out what the model with this revision showed. {"changed": [{"name", "what"}]} with nothing written, when the project
+        has changed so that something else would happen, or {"done": what writer.run returns, and after a success "views", the list
+        as it is now, and "state", what the page's state becomes: the legend that is there now}. Ask for a new ``preview`` after
+        either. Raises unless it was the last model."""
+        self._at_home()
+        if self.plan is None or revision != self.revision or not self.plan["primary"]["enabled"]:
+            raise ValueError("The preview has changed. Look at it again, then press the button.")
+        shown, self.plan, self.snapshot = self.plan, None, None
+        now = self._plan(self.state)
+        found = plans.surprises(shown, now)
+        if found:
+            return {"changed": found}
+        log("Material Legend: {} {}", now["mode"], now["counts"])
+        try:
+            done = writer.run(self.doc, self.snapshot, now)
+        finally:
+            self.snapshot = None
+        if done["status"] == "success":
+            self._after(done, now)
+        return {"done": done}
+
+    def _after(self, done, plan):
+        """What the page goes on with. The legend is drawn, whatever comes now."""
+        done["state"], done["views"] = dict(self.state, anchor=None), None
+        if done["view"] is not None:
+            done["state"]["target"] = done["view"]
+        try:
+            if plan["mode"] == "draw" and plan["target"]["view_id"] is None:
+                self.uidoc.ActiveView = self.doc.GetElement(eid(done["view"]))
+            else:
+                self.uidoc.RefreshActiveView()      # Revit doesn't repaint by itself while this window is open
+        except Exception as error:
+            log(u"Material Legend: the view was not shown: {}", error)
+        try:
+            project = self._project()
+            done["views"], done["state"]["new_name"] = plans.views_payload(project), plans.default_new_name(project)
+        except Exception as error:
+            log(u"Material Legend: the project was not read again: {}", error)
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. A family has no legends.", title=TITLE)
+        return
+    try:
+        window = MaterialLegendWindow(doc, uidoc)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()
