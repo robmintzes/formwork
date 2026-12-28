@@ -21,6 +21,9 @@ import {{ ns }}_tags_tally as tally
 __author__ = {{ author_literal }}
 
 
+SAME = 1e-6                 # feet
+
+
 class _Nothing(Refused):
     """There is nothing to keep of a view."""
 
@@ -55,8 +58,8 @@ def _find(doc, key):
 def _make(doc, view, item, rule, kind, frame, scale):
     """A tag without a leader, where it goes if it were nothing but a point. Its size isn't known before Revit has drawn it."""
     row, (element, link) = categories.BY_HOST[item["host"]], _find(doc, item["element"])
-    if element is None:
-        raise Refused("It is no longer there.")
+    if element is None or kind is None:
+        raise Refused("It is no longer there." if element is None else "The tag type is no longer there.")
     if not kind.IsActive:
         kind.Activate()
     # A tag of a room starts in the room. It can only leave it once it has a leader.
@@ -92,9 +95,11 @@ def _place(tag, view, item, rule, frame, scale):
     ink = reader.box_of(tag, frame, None, view)[0] or (at[0], at[1], at[0], at[1])       # one that shows nothing has no box
     goal = placement.target(item["box"], rule["position"], rule["offset"], scale, item["inside"])
     head = placement.head(rule["position"], goal, ink, at)
-    if rules.leader_of(categories.BY_HOST[item["host"]], rule)[0]:
+    leader = rules.leader_of(categories.BY_HOST[item["host"]], rule)[0]
+    if leader:
         tag.HasLeader = True
-    tag.TagHeadPosition = DB.XYZ(*placement.in_model(head, frame))
+    if leader or max(abs(head[0] - at[0]), abs(head[1] - at[1])) > SAME:
+        tag.TagHeadPosition = DB.XYZ(*placement.in_model(head, frame))
     return placement.shifted(ink, at, head)
 
 

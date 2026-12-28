@@ -37,6 +37,10 @@ for _place, _name in enumerate(HOSTS + [tag_of(_host) for _host in HOSTS] + ["OS
     NUMBERS.setdefault(_name, -2900000 - _place)
 
 
+class Name(str):
+    """What db.BuiltInCategory is: a class, for a .NET list of them, with each as an attribute."""
+
+
 class Id(ElementId):
     """Also of a built-in category."""
 
@@ -589,8 +593,9 @@ def modules(doc, alerts=None, links=True, columns=True):
     for kind in (ViewPlan, ViewSheet, RevitLinkInstance, IndependentTag, SpatialElementTag, LinkElementId, Reference, CurveElement, TextElement, FilledRegion, Sketch,
                  AnnotationSymbol, InstanceBinding, Line):
         setattr(db, kind.__name__, kind)
-    names = [name for name in NUMBERS if columns or name != "OST_ColumnTags"]
-    db.BuiltInCategory = plain(**dict([(name, name) for name in names]))
+    for name in NUMBERS:
+        setattr(Name, name, Name(name) if columns or name != "OST_ColumnTags" else None)
+    db.BuiltInCategory = Name
     db.ElementId, db.XYZ, db.UV, db.FilteredElementCollector = Id, XYZ, revit_curves.UV, Collector
     if links:
         ViewPlan.GetLinkOverrides = _overrides

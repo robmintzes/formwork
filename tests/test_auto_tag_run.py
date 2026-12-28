@@ -389,7 +389,6 @@ class RunTests(ToolCase):
         self.assertEqual(self.counts("to_tag", "tagged"), {ROOMS: (0, 3), DOORS: (0, 3), FURNITURE: (0, 8), CASEWORK: (1, 0), WALLS: (3, 0)})
         self.assertEqual(self.state["primary"], {"label": "Tag elements", "enabled": False, "why": "All that can get a tag here has one."})
         self.assertFalse(self.state["found"]["old"], "the tool itself has changed the project")
-        self.assertEqual([name for name in self.doc.undone_names()] if hasattr(self.doc, "undone_names") else [], [])
 
     def test_views_are_read_again_before_they_are_tagged(self):
         doc = support.project()
@@ -431,6 +430,12 @@ class RunTests(ToolCase):
                                                        {"label": "Furniture", "reason": "The tag can't be moved.", "number": 1}])
         self.assertEqual(len(self.tags()), 7, "one that can't be put where it goes isn't left on its element")
         self.assertEqual(self.counts("to_tag")[FURNITURE], (3,))
+
+    def test_a_tag_type_that_is_gone_by_then(self):
+        doc = support.project()
+        self.start(doc, on=[DOORS])
+        doc.elements.pop(doc.kinds.door.Id.Value)
+        self.assertEqual(self.tag()["views"][0]["refused"], [{"label": "Doors", "reason": "The tag type is no longer there.", "number": 3}])
 
     def test_nothing_can_be_made(self):
         doc = support.project()

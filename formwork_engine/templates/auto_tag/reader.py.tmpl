@@ -8,6 +8,7 @@ from __future__ import absolute_import, division, print_function
 from pyrevit import DB
 from System.Collections.Generic import List
 
+from {{ package }}.changes import refused
 from {{ package }}.compat import eid, eid_int
 from {{ package }}.log import log
 from {{ package }}.words import natural
@@ -289,7 +290,7 @@ class _View(object):
         self.crop = crop_of(view, self.frame)
         self.rows = [row for row in rows() if self.kind in row["kinds"]]
         none = view.AreAnnotationCategoriesHidden
-        self.hidden = set([row["host"] for row in self.rows if none or view.GetCategoryHidden(eid(number_of(row["tag"])))])
+        self.hidden = set([row["host"] for row in self.rows if none or refused(lambda: view.GetCategoryHidden(eid(number_of(row["tag"]))))[0]])
         self.items, self.counts, self.links = [], {}, []
 
     def take(self, elements, which, link=None, its_tags=()):

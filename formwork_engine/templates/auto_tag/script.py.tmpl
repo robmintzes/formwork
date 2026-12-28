@@ -46,9 +46,13 @@ class Outside(object):
         if self.doc.IsReadOnly or self.doc.IsModifiable:
             raise control.Stop("Revit is busy with this project. Finish what you are doing there, then try again.")
 
+    def _active(self):
+        """The active view: the drawing, also when the project browser was clicked last."""
+        return getattr(self.uidoc, "ActiveGraphicalView", None) or self.doc.ActiveView
+
     def project(self):
         self.check()
-        view = self.doc.ActiveView
+        view = self._active()
         there = view is not None and reader.kind_of(view) is not None
         sheet = view if view is not None and reader.is_sheet(view) else None
         return {"title": self.doc.Title, "metric": reader.is_metric(self.doc), "links": reader.can_read_links(),
@@ -61,11 +65,11 @@ class Outside(object):
         self.check()
         what = scope["what"]
         if what == control.VIEW:
-            found = [self.doc.ActiveView]
+            found = [self._active()]
         elif what == control.VIEWS:
             found = [self.doc.GetElement(eid(key)) for key in scope["views"]]
         else:
-            sheets = reader.all_sheets(self.doc) if what == control.ON_SHEETS else [self.doc.ActiveView] if what == control.SHEET else [
+            sheets = reader.all_sheets(self.doc) if what == control.ON_SHEETS else [self._active()] if what == control.SHEET else [
                 self.doc.GetElement(eid(key)) for key in scope["sheets"]]
             found = reader.views_on(self.doc, [sheet for sheet in sheets if sheet is not None and reader.is_sheet(sheet)])
         there = [view for view in found if view is not None]
