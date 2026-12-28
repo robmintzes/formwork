@@ -537,6 +537,9 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - A number that is right already is not written again, and the result lists what the project holds after the change, not
     what was asked for: numbers, places, deleted lines, and titles that now overlap something.
   - A category's own start that is no whole number is refused. The source quietly used 1.
+  - Without a Number or Mark to write to, the user chooses. The source took the first text parameter there was.
+  - Where an element falls along a path in a view is measured as the view shows it. The source measured in 3D, so lines at
+    another height could change the order.
 - **Changed, for other firms:** rooms, doors, and the Number and Mark parameters are found in any of Revit's languages; a
   metric project gets its gap and inset in millimeters, starting at 12.
 - **Left out:** the WPF window the source kept for computers without WebView2. The web kit explains how to install it.
@@ -544,6 +547,11 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   the source's; `tests/test_renumber_along_path_run.py` and `tests/test_renumber_along_path_page.py` on a stand-in for
   Revit; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run
   in Revit.**
+- **Code review:** round one by GPT-6.3 Astra and Gemini 4 Neon, separately (29 findings, 22 different ones; 19 accepted, three
+  in part or decided otherwise). Round two by Astra (11 findings, nine accepted, two in part).
+- **Interface review:** both rounds by Claude Fable 5.2 (14 findings, then 11; one of them, on a way of loading the kit that no
+  tool uses, not taken). The fixes from both second rounds have tests but no third review.
+- **Shared kit:** the region that screen readers listen to is there from the start; the primary button fits a window at 200%.
 
 ## R16 - Spline to Arcs (2026-12-28)
 

@@ -130,6 +130,14 @@ def build_runs(curves, on_sheet, view=None):
     return sorted(runs, key=lambda run: min(place[eid_int(link["element"].Id)] for link in run["links"]))
 
 
+def _walk(link, seen):
+    """A curve as points joined by straight pieces, in the order the run walks it."""
+    curve = link["element"].GeometryCurve
+    steps = 1 if isinstance(curve, DB.Line) else CURVE_STEPS
+    places = [float(index) / steps for index in range(steps + 1)]
+    return [seen(curve.Evaluate(1.0 - at if link["reversed"] else at, True)) for at in places]
+
+
 # -- elements in a view ------------------------------------------------------------------------
 
 def reference_point(element, view):
@@ -148,10 +156,12 @@ def records_along(doc, view, runs, elements, places=None):
     lends it a place when it has none of its own. Raises ValueError naming the ones that have no place."""
     # A number is left out between two runs, so that the end of one is not the start of the next.
     links = [dict(link, run=index + 1) for index, run in enumerate(runs) for link in run["links"]]
-    links = [dict(link, segment=index + link["run"]) for index, link in enumerate(links)]
+    seen = _as_seen(view)
+    links = [dict(link, segment=index + link["run"], points=_walk(link, seen)) for index, link in enumerate(links)]
     records, lost = [], []
     for element in elements:
-        best, lender = _closest(links, reference_point(element, view)), (places or {}).get(eid_int(element.Id))
+        point, lender = reference_point(element, view), (places or {}).get(eid_int(element.Id))
+        best = _closest(links, None if point is None else seen(point))
         if best is None and lender is None:
             lost.append(label_of(doc, element))
             continue
@@ -162,30 +172,21 @@ def records_along(doc, view, runs, elements, places=None):
             record.update(run=best["run"], station=paths.chain_station(best["segment"], best["parameter"]), distance=best["distance"])
         records.append(record)
     if lost:
-        raise ValueError(u"These have no place along the path: {}{}".format(
+        raise ValueError(u"These have no clear place along the path: {}{}".format(
             u"; ".join(lost[:8]), u"; and {} more".format(len(lost) - 8) if len(lost) > 8 else ""))
     return paths.sort_records(records)
 
 
 def _closest(links, point):
+    """The place along the links nearest to ``point``, as seen in the view, or None when there isn't one."""
     if point is None:
         return None
-    found, unplaced = [], []
+    found = []
     for link in links:
-        curve = link["element"].GeometryCurve
-        try:
-            projected = curve.Project(point)
-        except Exception as error:      # Revit refuses the center of an arc, which is as near to all of it
-            log("Renumber Along Path: no projection on curve {}: {}", eid_int(link["element"].Id), error)
-            unplaced.append(point.DistanceTo(curve.GetEndPoint(0)))
-            continue
-        if projected is not None:
-            parameter = curve.ComputeNormalizedParameter(projected.Parameter)
-            found.append({"segment": link["segment"], "run": link["run"], "distance": projected.Distance,
-                          "parameter": 1.0 - parameter if link["reversed"] else parameter})
+        distance, place = paths.nearest_on(point, link["points"])
+        found.append({"segment": link["segment"], "run": link["run"], "distance": distance, "parameter": place})
     best = paths.best_chain_projection(found)
-    # A curve that is nearer but gives no place on it doesn't leave the element to one that is farther.
-    return best if best is not None and all(best["distance"] < distance for distance in unplaced) else None
+    return None if best["parameter"] is None else best
 
 
 # -- viewports on a sheet ----------------------------------------------------------------------
@@ -209,18 +210,6 @@ def _rect(outline):
     return {"min_x": low.X, "min_y": low.Y, "max_x": high.X, "max_y": high.Y}
 
 
-def _drawn(run):
-    """The whole run as points joined by straight pieces, in walking order."""
-    points = []
-    for link in run["links"]:
-        curve = link["element"].GeometryCurve
-        steps = 1 if isinstance(curve, DB.Line) else CURVE_STEPS
-        for index in range(steps + 1):
-            at = float(index) / steps
-            points.append(_flat(curve.Evaluate(1.0 - at if link["reversed"] else at, True)))
-    return points
-
-
 def _placed_points(run):
     """The points the user put down: a spline's control points, or a chain's corners."""
     curve = run["links"][0]["element"].GeometryCurve
@@ -240,7 +229,7 @@ def viewport_records(doc, runs, viewports, rule):
     boxes = [(eid_int(viewport.Id), _rect(viewport.GetBoxOutline())) for viewport in viewports]
     boxes = [(key, (box["min_x"], box["min_y"], box["max_x"], box["max_y"])) for key, box in boxes if box is not None]
     match = paths.match_runs_to_viewports(
-        [{"kind": "waypoints", "points": _placed_points(run)} if rule == "points" else {"kind": "crossings", "points": _drawn(run)}
+        [{"kind": "waypoints", "points": _placed_points(run)} if rule == "points" else {"kind": "crossings", "points": [point for link in run["links"] for point in _walk(link, _flat)]}
          for run in runs], boxes)
     messages = paths.path_findings_messages(match, dict((key, label_of(doc, viewport)) for key, viewport in by_id.items()))
     if match["empty_runs"]:
@@ -277,7 +266,7 @@ def layout_items(doc, records):
     items = []
     for record in records:
         center, rect = record["element"].GetBoxCenter(), envelope(doc, record["element"])
-        items.append({"id": record["id"], "label": record["label"], "rect": rect, "z": center.Z,
+        items.append({"id": record["id"], "label": record["label"], "rect": rect, "z": center.Z, "center": _flat(center),
                       "width": rect["max_x"] - rect["min_x"], "height": rect["max_y"] - rect["min_y"],
                       "left": rect["min_x"] - center.X, "bottom": rect["min_y"] - center.Y})
     return items
@@ -336,13 +325,12 @@ def shared_text_parameters(elements):
     return sorted(names, key=lambda name: name.lower())
 
 
-def value_of(element, name):
-    parameter = text_parameter(element, name) if name else None
-    return "" if parameter is None else parameter.AsString() or ""
+def shown_value(element, name):
+    return (values_held(element, name) or [""])[0] if name else ""
 
 
 def values_held(element, name):
-    """What an element that stays as it is has in every parameter with this name, writable or not."""
+    """What an element has in every text parameter with this name, writable or not."""
     return [parameter.AsString() for parameter in element.GetParameters(name)
             if parameter.StorageType == DB.StorageType.String and parameter.AsString()]
 
@@ -357,10 +345,10 @@ def phase_of(doc, view):
 
 
 def door_sides(door, phase):
-    """(the room it opens into, the room it opens from), each {"id", "number", "area"} or None."""
+    """(the room it opens into, the room it opens from), each {"id", "number", "area", "element"} or None."""
     if not isinstance(door, DB.FamilyInstance):         # filed under Doors, but nothing that opens
         return None, None
-    return tuple(None if room is None else {"id": eid_int(room.Id), "number": room.Number or "", "area": float(room.Area or 0)}
+    return tuple(None if room is None else {"id": eid_int(room.Id), "number": room.Number or "", "area": float(room.Area or 0), "element": room}
                  for room in (door.get_ToRoom(phase), door.get_FromRoom(phase)))
 
 
@@ -377,30 +365,41 @@ def all_doors(doc, phase):
 
 # -- what stands in the way of a change --------------------------------------------------------
 
-def out_of_reach(doc, elements):
-    """Why Revit would refuse to change these elements of a workshared project, in a sentence, or None. It goes by what
-    this computer knows of the central model; Revit asks the central model itself when the change is made."""
-    counts, behind = {}, 0
+def _changed_in_central(doc, element):
+    return DB.WorksharingUtils.GetModelUpdatesStatus(doc, element.Id) in (
+        DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral)
+
+
+def out_of_reach(doc, elements, sources=()):
+    """Why these elements of a workshared project can't be changed now, in a sentence, or None. ``sources`` are only read:
+    their numbers have to be the latest. It goes by what this computer knows of the central model; Revit asks the central
+    model itself when the change is made."""
+    counts, behind, stale = {}, 0, 0
     if doc.IsWorkshared:
-        for element in dict((eid_int(element.Id), element) for element in elements).values():
+        elements = dict((eid_int(element.Id), element) for element in elements)
+        sources = dict((eid_int(element.Id), element) for element in sources)
+        stale = len([1 for key, element in sources.items() if key not in elements and _changed_in_central(doc, element)])
+        for element in elements.values():
             if DB.WorksharingUtils.GetCheckoutStatus(doc, element.Id) == DB.CheckoutStatus.OwnedByOtherUser:
                 owner = DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, element.Id).Owner or "Someone else"
                 counts[owner] = counts.get(owner, 0) + 1
-            elif DB.WorksharingUtils.GetModelUpdatesStatus(doc, element.Id) in (
-                    DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+            elif _changed_in_central(doc, element):
                 behind += 1
     reasons = [u"{} is editing {} of the elements this would change.".format(*entry) for entry in sorted(counts.items())]
     if behind:
         reasons.append("{} of the elements this would change {} changed in the central model. Use Reload Latest first.".format(
             behind, "has" if behind == 1 else "have"))
+    if stale:
+        reasons.append("{} of the rooms and doors these numbers depend on {} changed in the central model. Use Reload Latest first.".format(
+            stale, "has" if stale == 1 else "have"))
     return u" ".join(reasons) or None
 
 
 def curves_to_delete(doc, curves):
-    """(the curves that can be deleted, [why each other one stays]). Room and area boundaries, clouds and the like are lines
+    """(the curves that can be deleted, [why each other one stays], the ids that go with them). Room and area boundaries, clouds and the like are lines
     too, and more than a path. Revit's versions disagree about a pinned element, one in a group can't be deleted from outside
     it, and whatever depends on a curve would go with it."""
-    free, reasons = [], []
+    free, reasons, known = [], [], set()
     for curve in curves:
         attached = [doc.GetElement(key) for key in curve.GetDependentElements(None) if key != curve.Id]
         if curve.CurveElementType not in (DB.CurveElementType.DetailCurve, DB.CurveElementType.ModelCurve):
@@ -415,4 +414,6 @@ def curves_to_delete(doc, curves):
             reasons.append("used by something else")
         else:
             free.append(curve)
-    return free, reasons
+            known.update(eid_int(key) for key in curve.GetDependentElements(None))
+            known.add(eid_int(curve.Id))
+    return free, reasons, known

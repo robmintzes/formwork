@@ -13,7 +13,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var TYPING_MS = 150, SAY_MS = 700;
   var BROKEN = "This page stopped working, so nothing can be renumbered. Close this window and run the tool again.";
-  var IDLE_NOTE = "Nothing changes until you press the button. One Undo takes it all back.";
+  var UNDO_NOTE = " One Undo takes it all back.", CHECK_NOTE = " Check the note above the list first.";
   var SAME_NOTE = "Every number is right already, so there is nothing to change.";
   var AGAIN_NOTE = "The list has changed. Check it, then press the button again.";
   var BUSY_WORDS = {
@@ -22,6 +22,7 @@
     running: "Closing this window. Revit makes the changes next.",
     stuck: "Close this window to make the changes."
   };
+  var SLOW_MS = 400;        // an answer that takes longer than this is worth a word
   var STATE_WORDS = { loading: "Reading the path…", picking: "Picking in Revit…", running: "Starting…", stuck: "Starting…" };
   var STEPS = ["order", "numbers", "rooms", "layout", "path"];
 
@@ -30,11 +31,13 @@
     settings: null,       // the settings on screen, sent whole
     seq: 0,               // goes up with every change
     shown: 0,             // the change the model on screen answers
-    timer: null, sayTimer: null, said: "",
+    timer: null, sayTimer: null, said: "", warned: "",
+    sent: -1,             // the change that was last asked about
     busy: "loading",      // then null, "picking", "running" or "stuck"
     failure: "",          // why Python raised, until the next change
     broken: "",           // nothing more can be done in this window
     early: false,         // the button was pressed before the last change had been checked
+    slow: null,           // the timer that says the list is being updated, or true once it does
     preview: null         // the layout last drawn
   };
 
@@ -129,9 +132,12 @@
   }
   function breakDown(message, stack) {
     report(message, stack);
+    if (state.broken) return;
     state.broken = BROKEN;
     $("wb").inert = true;
     paintFooter();
+    $("btn-close").focus();
+    ui.announce(BROKEN);
   }
   window.addEventListener("error", function (event) { breakDown(event.message, event.error && event.error.stack); });
   window.addEventListener("unhandledrejection", function (event) {
@@ -156,40 +162,76 @@
     var seq = state.seq;
     clearTimeout(state.timer);
     state.timer = null;
+    state.sent = seq;
+    if (!state.slow) state.slow = setTimeout(function () { state.slow = true; paintFooter(); }, SLOW_MS);
     call("preview", { state: copy(state.settings) }).then(function (model) {
       if (seq !== state.seq) return;
+      answered();
       state.shown = seq;
       state.failure = "";
       show(model, true);
-      saySoon();
+      if (state.early) {
+        clearTimeout(state.sayTimer);
+        state.early = !!model.apply_enabled && !wrong();
+        say(state.early ? AGAIN_NOTE : summary());
+        paintFooter();
+      } else saySoon();
     }, function (error) {
       if (seq !== state.seq) return;
+      answered();
       state.failure = reasonOf(error);
       report("preview failed: " + state.failure, error.stack);
       paintList();
       paintFooter();
-      ui.announce(state.failure);
+      say(state.failure);
     });
+  }
+  // Whatever is said in between, the next summary is worth saying again.
+  function say(text) {
+    state.said = "";
+    ui.announce(text);
+  }
+  function answered() {
+    if (state.slow !== true) clearTimeout(state.slow);
+    state.slow = null;
+  }
+  // The model in words: what is wrong or missing, or what to check, once, and what the button does.
+  function summary() {
+    var model = state.model, notice = model.notice;
+    var warning = notice && notice.kind === "warn" ? "Check: " + notice.message + " " : "";
+    if (wrong() || nextStep()) return wrong() || nextStep();
+    if (warning === state.warned) warning = "";
+    else state.warned = warning;
+    return warning + (model.apply_enabled ? whatHappens() : SAME_NOTE);
   }
   // The result of a change, once, after the user has stopped.
   function saySoon() {
     clearTimeout(state.sayTimer);
     state.sayTimer = setTimeout(function () {
-      var text = wrong() || (state.model.apply_enabled ? buttonLabel() + "." : SAME_NOTE);
+      var text = summary();
       if (text !== state.said) ui.announce(text);
       state.said = text;
     }, SAY_MS);
   }
 
   /* ---- what a model says ---- */
+  // A parameter or an area that is still to be chosen is a next step and not a mistake.
+  function nextStep() {
+    var model = state.model;
+    if (!model) return "";
+    if (!model.numbering_error) return model.layout.field === "bounds" ? model.layout.error : "";
+    var lost = model.categories.some(function (category) { return !!category.parameter_problem; });
+    return model.numbering_field === "parameter" && !lost ? model.numbering_error : "";
+  }
+  function waitingForArea() { return !!nextStep() && !state.model.numbering_error; }
   function wrong() {
     var model = state.model;
-    return model ? model.numbering_error || model.layout.error || "" : "";
+    return model && !nextStep() ? model.numbering_error || model.layout.error || "" : "";
   }
   // Takes an answer and paints it. move: the drawing may show viewports traveling.
   function show(model, move) {
     state.model = model;
-    if (model.layout.preview || !wrong()) state.preview = model.layout.preview;     // while something is wrong, the last one stays
+    if (model.layout.preview || !(wrong() || nextStep())) state.preview = model.layout.preview;   // else the last one stays
     paintAll(move);
   }
   // A model whose settings are Python's: the first one, and a pick.
@@ -238,6 +280,10 @@
 
     var target = el("select", "");
     block.appendChild(field(id + "-parameter", "Write to", target));
+    var lost = el("p", "ws-problem");
+    lost.id = id + "-lost";
+    lost.hidden = true;
+    block.appendChild(lost);
     target.addEventListener("change", function () { categoryChange(name, "parameter", target.value); });
     var rest = el("div", "rn-category__rest");
     var source = null;
@@ -264,7 +310,7 @@
     prefix.addEventListener("input", function () { categoryChange(name, "prefix", prefix.value, TYPING_MS); });
     format.addEventListener("change", function () { categoryChange(name, "padding", Number(format.value)); });
     block.parts = { target: target, source: source, rest: rest, counter: counter, start: start, prefix: prefix, format: format,
-      problem: wrongStart };
+      problem: wrongStart, lost: lost };
     return block;
   }
   // The blocks are kept while the categories are the same, so that typing is never interrupted.
@@ -278,21 +324,23 @@
     }
     list.forEach(function (category, index) {
       var parts = host.children[index].parts, groups = [];
-      if (list.length > 1) groups.push({ items: [["", "Leave as they are"]] });
+      var names = [""], parameter = chosenOf(category, "parameter", category.parameter || "");
+      category.option_groups.forEach(function (group) { names = names.concat(group.names); });
+      if (names.indexOf(parameter) < 0) parameter = "";         // it isn't on all of them any more
+      if (list.length > 1 || !parameter) groups.push({ items: [["", list.length > 1 ? "Leave as they are" : "Choose a parameter"]] });
       category.option_groups.forEach(function (group) {
         groups.push({ label: group.label, items: group.names.map(function (name) { return [name, name]; }) });
       });
-      if (!groups.length) groups.push({ items: [["", "Nothing can be written to"]] });
-      var parameter = chosenOf(category, "parameter", category.parameter || "");
       options(parts.target, groups, parameter);
+      fieldProblem(parts.target, parts.lost, parameter ? "" : category.parameter_problem || "");
       var source = chosenOf(category, "source", category.source);
       if (parts.source) parts.source.value = source;
-      parts.rest.hidden = list.length > 1 && parameter === "";
+      parts.rest.hidden = parameter === "";
       parts.counter.hidden = source === "room";
       var start = chosenOf(category, "start", category.start);
       put(parts.start, start);
       put(parts.prefix, chosenOf(category, "prefix", category.prefix));
-      startProblem(parts.start, parts.problem, parts.rest.hidden || parts.counter.hidden ? "" : category.start_problem || "");
+      fieldProblem(parts.start, parts.problem, parts.rest.hidden || parts.counter.hidden ? "" : category.start_problem || "");
       options(parts.format, formats(category.format_options), chosenOf(category, "padding", category.padding));
     });
   }
@@ -319,7 +367,7 @@
     $("left-out-list").textContent = "";
     skipped.forEach(function (entry) {
       var item = el("li", "");
-      item.appendChild(el("span", "rn-what", entry.label));
+      item.appendChild(el("span", "rn-what", plainName(entry.label, state.model.categories.map(function (each) { return each.name; }))));
       item.appendChild(document.createTextNode(" "));
       item.appendChild(el("span", "rn-why", entry.reason));
       $("left-out-list").appendChild(item);
@@ -359,10 +407,16 @@
     $("inset-label").textContent = "Edge inset (" + unit + ")";
     put($("gap"), settings.gap);
     put($("inset"), settings.inset);
+    var others = state.model.meta.other_count;
     $("others").checked = settings.include_untouched;
-    $("others-field").hidden = !state.model.meta.other_count;
+    $("others-field").hidden = !others;
+    $("others-label").textContent = others === 1 ? "Also move the viewport that isn't on the path"
+      : "Also move the " + others + " viewports that aren't on the path";
+    $("usual-corner").hidden = settings.corner !== "picked";
+    $("area-note").hidden = settings.bounds !== "picked";
+    $("area-note").textContent = (waitingForArea() ? state.model.layout.error + " " : "") + "The title block isn't checked, so keep the area inside it.";
   }
-  function startProblem(input, note, reason) {
+  function fieldProblem(input, note, reason) {
     note.textContent = reason;
     note.hidden = !reason;
     flag(input, reason ? note.id : "");
@@ -373,17 +427,15 @@
     var model = state.model, settings = state.settings;
     var numbers = model.numbering_error || "", layout = settings.arrange ? model.layout.error || "" : "";
     var rule = model.numbering_field === "waypoint_rule", start = model.numbering_field === "start";
-    problem("order-problem", rule ? numbers : "", [$("rule-points"), $("rule-crossings")]);
-    startProblem($("start"), $("start-problem"), start && onSheet() ? numbers : "");
-    problem("numbers-problem", rule || start ? "" : numbers);
+    problem("order-problem", rule ? numbers : "", [$("rule")]);
+    fieldProblem($("start"), $("start-problem"), start && onSheet() ? numbers : "");
+    problem("numbers-problem", rule || start || model.numbering_field === "parameter" ? "" : numbers);
 
     var badGap = !!layout && model.layout.field === "gap", badInset = !!layout && model.layout.field === "inset";
-    var area = !!layout && model.layout.field === "bounds";
     problem("size-problem", badGap || badInset ? layout : "");
     flag($("gap"), badGap ? "size-problem" : "");
     flag($("inset"), badInset ? "size-problem" : "");
-    problem("area-problem", area ? layout : "", [$("bounds-current"), $("bounds-picked")]);
-    problem("layout-problem", layout && !badGap && !badInset && !area ? layout : "");
+    problem("layout-problem", layout && !badGap && !badInset && !waitingForArea() ? layout : "");
   }
   function paintControls() {
     if (!state.model) return;
@@ -397,7 +449,8 @@
     $("skipped-points").hidden = !skipped;
     $("skipped-points").textContent = skipped === 1 ? "1 point isn't in a viewport. It only shapes the line."
       : skipped + " points aren't in a viewport. They only shape the line.";
-    $("reverse").setAttribute("aria-pressed", String(settings.reversed));
+    $("reverse").checked = settings.reversed;
+    $("btn-motion").hidden = !onSheet();            // nothing travels in a list
     $("sheet-numbers").hidden = !onSheet();
     if (onSheet()) {
       put($("start"), settings.start);
@@ -418,25 +471,29 @@
 
   /* ---- the list ---- */
   function changes(row) { return !!row.proposed && row.proposed !== row.current; }
-  function heading() {
-    var rows = state.model.rows, what;
-    // What was picked comes first, however the path ran.
+  // "5 rooms and 8 doors": what was picked comes first, however the path ran.
+  function counted(rows) {
+    if (onSheet()) return several(rows.length, "viewport");
     var present = unique(rows.map(function (row) { return row.category; }));
     var names = unique(state.model.categories.map(function (category) { return category.name; }).concat(present))
       .filter(function (name) { return present.indexOf(name) >= 0; });
-    if (onSheet()) what = several(rows.length, "viewport");
-    else if (names.length === 1 || names.length === 2) {
-      what = names.map(function (name) {
-        var count = rows.filter(function (row) { return row.category === name; }).length;
-        return count + " " + noun(name, count);
-      }).join(" and ");
-    } else what = several(rows.length, "element");
-    return what + " along " + several(state.model.meta.path_count, "path");
+    if (names.length > 2) return several(rows.length, "element");
+    return names.map(function (name) {
+      var count = rows.filter(function (row) { return row.category === name; }).length;
+      return count + " " + noun(name, count);
+    }).join(" and ");
+  }
+  function heading() { return counted(state.model.rows) + " along " + several(state.model.meta.path_count, "path"); }
+  // The heading, the band or the room above already says what kind of thing this is.
+  function plainName(label, categories) {
+    var lead = categories.filter(function (name) { return label.indexOf(name + ": ") === 0; })[0];
+    return lead ? label.slice(lead.length + 2) : label;
   }
   // Both of a door's rooms. The one not used says so in words, so that a wrong guess can be seen.
   function sides(cell, row) {
     var list = row.room_sides || [], used = list.some(function (side) { return side.chosen; });
     if (!list.length) { cell.textContent = row.cause || ""; return; }
+    list = list.slice().sort(function (a, b) { return Number(b.chosen) - Number(a.chosen); });      // the one it took first
     list.forEach(function (side, index) {
       var number = side.number || "?";
       var text = side.chosen ? row.cause || "Room " + number : used ? "not Room " + number : "Room " + number + " (not used)";
@@ -444,19 +501,19 @@
       cell.appendChild(el("span", side.chosen ? "rn-side rn-side--chosen" : "rn-side", text));
     });
   }
-  function rowOf(row, rooms) {
+  function rowOf(row, rooms, check) {
     var line = el("tr", row.nested ? "rn-nested" : "");
     var order = el("td", "rn-col-order", row.order === null || row.order === undefined ? "" : String(row.order));
     if (row.nested) order.appendChild(el("span", "sr-only", "Door of the room above"));
+    if (check) order.appendChild(el("span", "rn-tag", "Check"));
     line.appendChild(order);
     line.appendChild(el("td", row.current ? "rn-col-now" : "rn-col-now rn-quiet", row.current || "blank"));
     var next = row.proposed;
     var text = next === null || next === undefined ? "—" : next === "" ? "stays" : next;
     line.appendChild(el("td", changes(row) ? "rn-col-new rn-changed" : "rn-col-new rn-quiet", text));
-    var label = row.label, lead = row.category + ": ";
-    // The heading, the band or the room above already says what kind of thing this is.
-    if (label.indexOf(lead) === 0) label = label.slice(lead.length);
-    line.appendChild(el("td", "rn-col-name", label));
+    var name = el("th", "rn-col-name", plainName(row.label, [row.category]));
+    name.setAttribute("scope", "row");
+    line.appendChild(name);
     if (rooms) {
       var cell = el("td", "rn-col-room");
       sides(cell, row);
@@ -467,14 +524,15 @@
   function band(text, width) {
     var line = el("tr", "rn-band"), cell = el("th", "", text);
     cell.setAttribute("colspan", String(width));
-    cell.setAttribute("scope", "colgroup");
+    cell.setAttribute("scope", "rowgroup");
     line.appendChild(cell);
     return line;
   }
   function paintList() {
     var model = state.model;
     if (!model) return;
-    var body = $("rows"), wrap = $("list-wrap"), top = wrap.scrollTop;
+    var table = $("list"), wrap = $("list-wrap"), top = wrap.scrollTop, body = null;
+    var check = model.notice && model.notice.kind === "warn" ? model.notice.check : [];
     var rows = model.rows.slice();
     var rooms = rows.some(function (row) { return !!row.cause || !!(row.room_sides && row.room_sides.length); });
     var runs = unique(rows.map(function (row) { return row.run; }).filter(function (run) { return run !== null && run !== undefined; }));
@@ -490,24 +548,30 @@
     }
     var width = rooms ? 5 : 4, run = null, category = null;
     $("heading").textContent = heading();
+    $("list-caption").textContent = onSheet() ? "Detail numbers, current and new, in path order" : "Current and new numbers, in path order";
     $("room-head").hidden = !rooms;
-    body.textContent = "";
+    Array.prototype.slice.call(table.querySelectorAll("tbody")).forEach(function (old) { table.removeChild(old); });
+    function group(title) {
+      body = table.appendChild(el("tbody", ""));
+      if (title) body.appendChild(band(title, width));
+    }
+    if (!byPath && !byCategory) group("");
     rows.forEach(function (row) {
       if (byPath && !row.nested && row.run !== run) {
         run = row.run;
-        body.appendChild(band("Path " + run, width));
+        group("Path " + run);
       }
       if (byCategory && row.category !== category) {
         category = row.category;
-        body.appendChild(band(category, width));
+        group(category);
       }
-      body.appendChild(rowOf(row, rooms));
+      body.appendChild(rowOf(row, rooms, check.indexOf(row.id) >= 0));
     });
     wrap.hidden = false;
     wrap.scrollTop = top;
     // A pick that failed leaves the list as good as it was. A change that couldn't be checked, or a run, doesn't.
     var why = (state.shown !== state.seq && state.failure) || wrong();
-    $("stale").textContent = why ? "Not final. " + why : "";
+    $("stale").textContent = why ? "This list can't run yet. " + why : "";
     $("stale").hidden = !why;
   }
   function paintNotice() {
@@ -524,9 +588,11 @@
     $("diagram").hidden = !on;
     if (!on) return;
     var unit = state.model.meta.unit;
-    $("diagram").setAttribute("data-stale", wrong() ? "true" : "false");
+    var old = !state.model.layout.preview;
+    $("diagram").setAttribute("data-stale", old ? "true" : "false");
     diagram.show($("layout-svg"), state.preview, unit, move && was);
-    $("diagram-caption").textContent = diagram.caption(state.preview, unit);
+    $("diagram-caption").textContent = (old ? waitingForArea() ? "The layout before: " : "The last layout that worked: " : "") + diagram.caption(state.preview, unit);
+    $("diagram-key").textContent = diagram.key(state.preview);
   }
   function paintAll(move) {
     paintControls();
@@ -538,19 +604,36 @@
   }
 
   /* ---- the footer ---- */
+  // What the button does: {numbers: "4 viewports", count, arranged, deleted}.
+  function doing() {
+    var model = state.model, preview = model.layout.preview;
+    return { count: model.changes || 0, numbers: counted(model.rows.filter(changes)),
+      arranged: model.state.arrange && preview ? preview.viewport_count : 0,
+      deleted: model.state.delete_paths ? model.paths.deletable : 0 };
+  }
+  function theLines(count) {
+    return count > 1 ? "the " + count + " lines" : state.model.paths.total === 1 ? "the line" : "1 line";
+  }
   function buttonLabel() {
-    var model = state.model;
-    if (!model || !model.apply_enabled) return "Renumber";
-    var count = model.changes || 0, preview = model.layout.preview;
-    var arranged = model.state.arrange && preview ? preview.viewport_count : 0;
-    if (onSheet()) {
-      if (count && arranged) return "Renumber " + count + " and arrange " + arranged;
-      if (count) return "Renumber " + several(count, "viewport");
-      return arranged ? "Arrange " + several(arranged, "viewport") : "Renumber";
-    }
-    if (!count) return "Renumber";
-    var names = unique(model.rows.filter(changes).map(function (row) { return row.category; }));
-    return "Renumber " + (names.length === 1 ? count + " " + noun(names[0], count) : several(count, "element"));
+    if (!state.model || !state.model.apply_enabled) return "Renumber";
+    var does = doing();
+    if (does.count && does.arranged) return "Renumber " + does.count + " and arrange " + does.arranged;
+    if (does.count) return "Renumber " + does.numbers;
+    return does.arranged ? "Arrange " + several(does.arranged, "viewport") : "Delete " + theLines(does.deleted);
+  }
+  // The same in a sentence, with the lines it deletes.
+  function whatHappens() {
+    var does = doing(), parts = [];
+    if (does.count) parts.push("Renumbers " + does.numbers);
+    if (does.arranged) parts.push((parts.length ? "moves " : "Moves ") + (does.count ? does.arranged : several(does.arranged, "viewport")));
+    if (does.deleted) parts.push((parts.length ? "deletes " : "Deletes ") + theLines(does.deleted));
+    var last = parts.pop(), before = parts.join(", ");
+    return (before ? before + (before.indexOf(" and ") >= 0 ? ", and " : " and ") : "") + last + ".";
+  }
+  // In the footer, with how to go back and what to look at first.
+  function wholeStory() {
+    var notice = state.model.notice;
+    return whatHappens() + UNDO_NOTE + (notice && notice.kind === "warn" ? CHECK_NOTE : "");
   }
   // The note's sentence and whether it is a fault. null leaves what is there, so typing doesn't make it flicker.
   function footerNote() {
@@ -559,14 +642,16 @@
     if (state.failure) return [state.failure, true];
     if (state.shown !== state.seq) return null;
     if (wrong()) return [wrong(), true];
+    if (nextStep()) return [nextStep(), false];
     if (!state.model.apply_enabled) return [SAME_NOTE, false];
-    return [state.early ? AGAIN_NOTE : IDLE_NOTE, false];
+    return [state.early ? AGAIN_NOTE : wholeStory(), false];
   }
   function paintFooter() {
     var note = footerNote(), status = $("status"), run = $("btn-run");
     if (note) {
       if (status.textContent !== note[0]) status.textContent = note[0];
       status.classList[note[1] ? "add" : "remove"]("problem");
+      status.classList[note[0] === AGAIN_NOTE ? "add" : "remove"]("rn-attention");
     }
     var label = buttonLabel();
     if (run.textContent !== label) run.textContent = label;
@@ -576,7 +661,10 @@
     lock($("btn-close"), state.busy === "running");
     lock($("pick-area"), !!state.busy || !!state.broken);
     lock($("pick-corner"), !!state.busy || !!state.broken);
-    $("tool-state").textContent = state.broken ? "Stopped" : STATE_WORDS[state.busy] || "Nothing changed yet";
+    lock($("usual-corner"), !!state.busy || !!state.broken);
+    $("list-wrap").setAttribute("aria-busy", String(state.shown !== state.seq && !state.failure));
+    $("tool-state").textContent = state.broken ? "Stopped" : STATE_WORDS[state.busy] ||
+      (state.slow === true ? "Updating the list…" : "Ready · nothing changed yet");
   }
   function setBusy(busy) {
     state.busy = busy;
@@ -592,6 +680,7 @@
     var waiting = state.shown !== state.seq;
     clearTimeout(state.timer);
     state.seq += 1;                 // an answer still on its way is out of date
+    answered();
     state.failure = "";
     state.early = false;
     setBusy("picking");
@@ -602,13 +691,14 @@
     call(method, { state: copy(state.settings) }).then(function (model) {
       adopt(model);
       back();
-      ui.announce(wrong() || (model.apply_enabled ? buttonLabel() + "." : SAME_NOTE));
+      var corner = method === "pick_start_corner" && model.layout.preview;
+      say((corner ? "Starts " + corner.start_corner_name.toLowerCase() + ". " : "") + summary());
     }, function (error) {
       state.failure = reasonOf(error);
       if (!waiting) state.shown = state.seq;
       back();
       paintList();
-      ui.announce(state.failure);
+      say(state.failure);
       if (waiting) send();
     });
   }
@@ -629,7 +719,7 @@
       setBusy(null);
       run.focus();
       paintList();
-      ui.announce(state.failure);
+      say(state.failure);
     });
   }
   function press() {
@@ -637,12 +727,14 @@
     // What runs is what the user has seen: a change not yet checked is checked first, and not run.
     if (state.shown !== state.seq) {
       state.early = true;
-      state.failure = "";
-      send();
+      if (state.sent !== state.seq || state.failure) {
+        state.failure = "";
+        send();
+      }
       return;
     }
     if (!state.model.apply_enabled) {
-      ui.announce($("status").textContent);
+      say($("status").textContent);
       return;
     }
     execute();
@@ -673,8 +765,14 @@
     setting("arrange", "change", "arrange", checkedOf);
     setting("others", "change", "include_untouched", checkedOf);
     setting("delete", "change", "delete_paths", checkedOf);
-    $("reverse").addEventListener("click", function () {
-      change(function (settings) { settings.reversed = !settings.reversed; });
+    setting("reverse", "change", "reversed", checkedOf);
+    $("arrange").addEventListener("change", function () {
+      if ($("arrange").checked) $("layout-step").scrollIntoView({ block: "start" });      // its settings are below the fold
+    });
+    $("usual-corner").addEventListener("click", function () {
+      if (isLocked($("usual-corner"))) return;
+      change(function (settings) { settings.corner = "auto"; });
+      $("pick-corner").focus();
     });
     $("pick-area").addEventListener("click", function () { pick("pick_layout_area", $("pick-area")); });
     $("pick-corner").addEventListener("click", function () { pick("pick_start_corner", $("pick-corner")); });
@@ -703,10 +801,12 @@
       state.busy = null;
       adopt(model);
       setBusy(null);
+      ui.announce(heading() + ". " + summary());
     }, function (error) {
       state.broken = hosted ? "Couldn't read the path. " + reasonOf(error) : "No Revit connection.";
       $("heading").textContent = hosted ? "Couldn't read the path" : "No Revit connection";
       paintFooter();
+      ui.announce(state.broken);
     });
   }
 

@@ -74,8 +74,7 @@ def write(doc, plan):
     for move in plan["moves"]:
         move["element"].SetBoxCenter(DB.XYZ(move["x"], move["y"], move["z"]))
     for curve in plan["delete"]:            # last, so that nothing is gone if any of the above fails
-        known = set(eid_int(key) for key in curve.GetDependentElements(None)) | set([eid_int(curve.Id)])
-        if not known.issuperset(eid_int(key) for key in doc.Delete(curve.Id)):
+        if not plan["goes"].issuperset(eid_int(key) for key in doc.Delete(curve.Id)):
             raise Refused("Revit would delete something else along with the line. Run the tool again and keep the line.")
 
 
@@ -85,9 +84,10 @@ def failed(reason):
 
 def run(doc, plan):
     """Write the plan. Returns a result for the result dialog."""
-    reason = reader.out_of_reach(doc, plans.elements_of(plan))
+    reason = reader.out_of_reach(doc, plans.elements_of(plan), plans.sources_of(plan))
     if reason:
         return failed(reason)
+    overlapped = reader.overlaps(doc, plan["view"], plans.viewports_of(plan))
     try:
         in_transaction(doc, UNDO, lambda: write(doc, plan))
     except Refused as reason:
@@ -96,22 +96,24 @@ def run(doc, plan):
     except Exception as error:
         log("Renumber Along Path: failed: {}", error)
         return failed(u"Revit stopped the change: {}".format(error))
-    return report(doc, plan)
+    return report(doc, plan, overlapped)
 
 
-def in_place(move):
+def is_at(move, x, y):
     center = move["element"].GetBoxCenter()
-    return abs(center.X - move["x"]) < reader.SHIFT and abs(center.Y - move["y"]) < reader.SHIFT
+    return abs(center.X - x) < reader.SHIFT and abs(center.Y - y) < reader.SHIFT
 
 
-def report(doc, plan):
-    """What the project holds now, which is what Revit kept and not what it was asked for."""
+def report(doc, plan, overlapped=()):
+    """What the project holds now, which is what Revit kept and not what it was asked for. ``overlapped`` are the overlaps
+    there were before."""
     before = dict((record["id"], old) for record, old in zip(plan["records"], plan["old_values"]))
-    lines, wrong, changed = [], [], 0
+    lines, wrong, changed, touched = [], [], 0, False
     for group in plan["groups"]:
         for record, value in zip(group["records"], group["values"]):
             parameter = parameter_of(record["element"], group["parameter"]) if record["element"].IsValidObject else None
             now = None if parameter is None else parameter.AsString() or ""
+            touched = touched or now != before[record["id"]]
             if now != value:
                 wrong.append(u"{} has {} and not {}.".format(record["label"], now or "no number", value))
             elif before[record["id"]] != value:
@@ -120,21 +122,25 @@ def report(doc, plan):
     same = len([1 for group in plan["groups"] for _ in group["records"]]) - changed - len(wrong)
     if same:
         lines.append("Had the right number already: {}".format(same))
-    there = [move for move in plan["moves"] if move["element"].IsValidObject and in_place(move)]
-    wrong += [u"{} is not where the preview showed it.".format(move["label"]) for move in plan["moves"] if move not in there]
+    left = [move for move in plan["moves"] if move["element"].IsValidObject]
+    there = [move for move in left if is_at(move, move["x"], move["y"])]
+    touched = touched or len(left) < len(plan["moves"]) or any(not is_at(move, *move["was"]) for move in left)
+    wrong += [u"{} is not where the layout drawing showed it.".format(move["label"]) for move in plan["moves"] if move not in there]
     if plan["moves"]:
         lines.append("Viewports arranged: {}".format(len(there)))
-        wrong += [u"{} now overlaps {}.".format(*pair) for pair in reader.overlaps(doc, plan["view"], there)]
+    watched = [entry for entry in plans.viewports_of(plan) if entry["element"].IsValidObject]
+    wrong += [u"{} now overlaps {}.".format(*pair) for pair in reader.overlaps(doc, plan["view"], watched) if pair not in overlapped]
     gone = len([1 for curve in plan["delete"] if not curve.IsValidObject])
     if plan["delete"]:
         lines.append("Lines deleted: {}".format(gone))
     if gone < len(plan["delete"]):
         wrong.append("Not every line was deleted.")
     lines.append("Undo takes all of it back in one step.")
-    done = ["renumbered {}".format(changed)] if changed or not plan["moves"] else []
+    done = ["renumbered {}".format(changed)] if changed or not (plan["moves"] or gone) else []
     done += ["arranged {}".format(len(there))] if plan["moves"] else []
-    summary = " and ".join(done)
-    if wrong and not (changed or there or gone):
+    done += ["deleted {}".format("1 line" if gone == 1 else "{} lines".format(gone))] if gone else []
+    summary = done[0] if len(done) == 1 else ", ".join(done[:-1]) + " and " + done[-1]
+    if wrong and not (touched or gone):
         return dict(failed(""), summary="Revit kept none of the changes", log=wrong)
     return {"status": "partial" if wrong else "success", "summary": summary[0].upper() + summary[1:],
             "counts": {"ok": changed, "warn": len(wrong), "fail": 0}, "items": [], "log": wrong + lines}

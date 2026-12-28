@@ -12,8 +12,9 @@ rooms, doors or any other elements in a view, and shows every change before it i
 2. Click the button, pick the path and press **Finish**. You can pick more than one path: they run in the order
    you pick them.
 3. Check the list: the number each viewport has now and the one it will get.
-4. Set the start, the format and a prefix. **Reverse** turns the whole order around.
-5. To lay the viewports out as well, turn on **Arrange the viewports** and check the diagram.
+4. Set the start, the format and a prefix. **Reverse the order** turns all of it around.
+5. To lay the viewports out as well, turn on **Arrange the viewports too** and check the layout drawing. It also moves
+   the viewports that aren't on the path, unless you turn that off.
 6. Press the button at the bottom right. The window closes, and a result says what was done.
 
 **Which viewports count** depends on the path, and you can change it. **The points you placed** takes the viewports
@@ -22,10 +23,11 @@ A spline starts with the first, lines and arcs with the second.
 
 ## Use it in a view
 
-1. Draw lines or a spline through the elements: model lines or detail lines.
+1. Draw lines, arcs or a spline through the elements: model lines or detail lines.
 2. Click the button, pick the path and press **Finish**, then pick the elements and press **Finish**. Press Esc at
    the second pick to choose a category first, so that nothing else can be picked.
-3. Choose the parameter to write to. Rooms start with their Number, everything else with its Mark.
+3. Choose the parameter to write to. Rooms start with their Number, everything else with its Mark. When not all of the
+   elements have one to write to, you choose another.
 4. Check the list and press the button at the bottom right.
 
 **Doors can take their room's number.** Room 101 gives its door 101, or 101A and 101B when it has more. When you
@@ -44,14 +46,14 @@ unless you choose the room it opens into or out of.
 - **A number on a door outside the run** can come up again, for instance on another floor. The window points it out.
 - **Elements in a group** can take their Number or Mark, and parameters whose values can vary by group instance.
   Others would change in every copy of the group, so they aren't offered.
-- **Arranging** moves viewports with their titles. A layout that would cover a schedule, or a viewport that isn't
+- **Arrange** moves viewports with their titles. A layout that would cover a schedule, or a viewport that isn't
   moving, can't be run, and neither can one with a pinned viewport. The title block isn't checked, so pick an area
   inside it.
 - **The path** can be deleted afterward. A line stays if it is pinned, in a group, dimensioned or tagged, or more than
   a plain detail or model line, such as a room boundary.
 - **Undo** takes back the numbers, the layout and the deleted lines in one step.
-- **If someone else is editing** one of the elements, if one changed in the central model, or if the project changed
-  while the window was open, nothing is written.
+- **If someone else is editing** one of the elements, if one is known to have changed in the central model, or if the
+  project changed while the window was open, nothing is written.
 
 ## For developers
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 from pathlib import Path
 import tempfile
 import types
@@ -187,6 +188,10 @@ class ViewportTests(unittest.TestCase):
                                [vbox("A", 0, 0, 4, 3), vbox("B", 6, 0, 10, 3), vbox("C", 12, 0, 16, 3)])
                 self.assertEqual((keys(result), result["unresolved"]), ([expected], []))
 
+    def test_a_viewport_whose_edge_a_line_only_touches_is_not_crossed(self):
+        boxes = [vbox("A", 0, 0, 1, 1), vbox("B", 1.5, 0.5, 2.5, 1.5), vbox("C", 3, 0, 4, 1)]
+        self.assertEqual(keys(match([crossing((-1, 0.5), (5, 0.5))], boxes)), [["A", "C"]])
+
     def test_no_corner_is_too_small_to_be_crossed(self):
         for reach in (0.001, 100.0):
             self.assertEqual(keys(match([crossing((-reach, 2.999 - reach), (0.0005 + reach, 2.9995 + reach))],
@@ -229,6 +234,25 @@ class ViewportTests(unittest.TestCase):
     def test_only_a_path_that_came_near_nothing_is_empty(self):
         result = match([crossing((2, 1.5), (8, 1.5)), spline((8, 2), (8, 9)), crossing((0, 9), (16, 9))])
         self.assertEqual((keys(result), result["empty_runs"]), ([["A", "B"], [], []], [3]))
+
+
+class NearestTests(unittest.TestCase):
+    def test_the_nearest_place_on_a_line_and_how_far_along_it_is(self):
+        bend = [(0, 0), (10, 0), (10, 10)]
+        for point, expected in (((2, 3), (3, 0.1)), ((13, 5), (3, 0.75)), ((-4, -3), (5, 0)), ((12, -1), (math.sqrt(5), 0.5))):
+            found = paths.nearest_on(point, bend)
+            self.assertAlmostEqual(found[0], expected[0])
+            self.assertAlmostEqual(found[1], expected[1])
+        self.assertEqual(paths.nearest_on((3, 4), [(0, 0), (0, 0)]), (5, 0))
+
+    def test_the_center_of_an_arc_is_nowhere_along_it_and_an_ellipses_focus_is(self):
+        turns = [math.pi * index / 200 for index in range(201)]
+        distance, place = paths.nearest_on((0, 0), [(4 * math.cos(turn), 4 * math.sin(turn)) for turn in turns])
+        self.assertAlmostEqual(distance, 4, places=3)
+        self.assertIsNone(place)
+        distance, place = paths.nearest_on((4, 0), [(-5 * math.cos(turn), 3 * math.sin(turn)) for turn in turns])
+        self.assertAlmostEqual(distance, 1, places=3)
+        self.assertAlmostEqual(place, 1, places=1)
 
 
 class MessageTests(unittest.TestCase):
