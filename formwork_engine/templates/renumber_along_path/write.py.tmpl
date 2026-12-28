@@ -68,7 +68,7 @@ def write(doc, plan):
         if group["parameter"] is None:
             # A sheet takes no number twice, not even for a moment, so two that swap go by way of numbers nobody has.
             for record, parameter, _ in changes:
-                _set(parameter, "~" + uuid.uuid4().hex[:12], record)
+                _set(parameter, "x" + uuid.uuid4().hex[:12], record)
     for record, parameter, value in changes:
         _set(parameter, value, record)
     for move in plan["moves"]:
@@ -85,9 +85,9 @@ def failed(reason):
 
 def run(doc, plan):
     """Write the plan. Returns a result for the result dialog."""
-    busy = reader.held_by_others(doc, plans.elements_of(plan))
-    if busy:
-        return failed(u" ".join(u"{} is editing {} of these elements.".format(owner, count) for owner, count in busy))
+    reason = reader.out_of_reach(doc, plans.elements_of(plan))
+    if reason:
+        return failed(reason)
     try:
         in_transaction(doc, UNDO, lambda: write(doc, plan))
     except Refused as reason:
@@ -134,5 +134,7 @@ def report(doc, plan):
     done = ["renumbered {}".format(changed)] if changed or not plan["moves"] else []
     done += ["arranged {}".format(len(there))] if plan["moves"] else []
     summary = " and ".join(done)
+    if wrong and not (changed or there or gone):
+        return dict(failed(""), summary="Revit kept none of the changes", log=wrong)
     return {"status": "partial" if wrong else "success", "summary": summary[0].upper() + summary[1:],
             "counts": {"ok": changed, "warn": len(wrong), "fail": 0}, "items": [], "log": wrong + lines}

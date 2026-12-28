@@ -153,7 +153,8 @@ class RenumberWindow(WebToolWindow):
         """What these settings would do. The model: plain values, and "state" is the settings as they were understood.
 
         revision         the number to send to ``execute``
-        meta             {"viewport_mode", "unit": "in" or "mm", "path_count", "target_count", "phase"}
+        meta             {"viewport_mode", "unit": "in" or "mm", "path_count", "target_count", "other_count": viewports not on
+                         the path, "phase"}
         state            plan.Review.settings has every setting and its default
         rows             [{"id", "order", "run", "label", "category", "current", "proposed", "cause", "room_sides", "parent_id", "nested"}].
                          "proposed" is "" for one that stays as it is and None while something is wrong. A nested row is a door
@@ -165,10 +166,11 @@ class RenumberWindow(WebToolWindow):
         room_derived     in a view, {"convention", "phase", "skipped": [{"label", "reason"}], "available": doors of the picked
                          rooms that were not picked, "pulled_in"}
         paths            {"total", "deletable", "kept": [why each other curve stays, to follow "it is"]}
-        layout           {"enabled", "valid", "error", "preview"}; "preview" has rectangles in feet on the sheet, and
-                         a placement has the viewport's "id", its "number" and whether this run gives it that number
+        layout           {"enabled", "valid", "error", "field": the setting the error is about, or None, "preview"}. "preview" has
+                         rectangles in feet on the sheet, and a placement has the viewport's "id", its "number" and whether
+                         this run gives it that number
         notice           {"kind": "info" or "warn", "message"} or None
-        numbering_error  a sentence, or None
+        numbering_error  a sentence, or None. "numbering_field" is the setting it is about, when it is about one
         changes          how many numbers would change
         apply_enabled    whether it can run
         """
@@ -236,7 +238,7 @@ def start(doc, uidoc):
     view = doc.ActiveView
     sheet = view if isinstance(view, DB.ViewSheet) else None
     if sheet is not None:
-        viewports = reader.viewports_on(doc, sheet)
+        viewports = [viewport for viewport in reader.viewports_on(doc, sheet) if reader.has_number(viewport)]
         if not viewports:
             raise ValueError("This sheet has no viewports to number.")
         curves, elements = pick_for_sheet(doc, uidoc), None
@@ -277,12 +279,12 @@ def main():
         if review is None:
             return
         window = RenumberWindow(review, uidoc)
-        watch = window.project_changed
-        doc.Application.DocumentChanged += watch
+        watch, application = window.project_changed, doc.Application
+        application.DocumentChanged += watch
         try:
             window.show()
         finally:
-            doc.Application.DocumentChanged -= watch
+            application.DocumentChanged -= watch
     except InvalidOperationException as error:
         log("Renumber Along Path: picking failed: {}", error)
         forms.alert(PICK_NOWHERE, title=TITLE)

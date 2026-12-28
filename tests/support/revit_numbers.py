@@ -29,7 +29,7 @@ NUMBERS = {"OST_Doors": -2000023, "OST_Rooms": -2000160, "OST_Walls": -2000011, 
 class Measured(object):
     """What the tool asks of a curve beyond its points: ends, length, and the nearest point on it, by sampling."""
 
-    IsClosed = IsCyclic = False
+    IsClosed, IsBound = False, True
 
     def GetEndPoint(self, index):
         return self.Evaluate(float(index), True)
@@ -64,9 +64,12 @@ class Line(Measured, revit_families.Line):
 class Arc(Measured, revit_families.Arc):
     """From angle 0, counterclockwise. ``sweep`` in radians; a whole circle is closed."""
 
+    IsCyclic = True         # so is every arc in Revit, open or not
+
     def __init__(self, center, radius, sweep):
         revit_families.Arc.__init__(self, center, radius, sweep)
         self.IsClosed = sweep >= 2 * math.pi
+        self.IsBound = not self.IsClosed
 
     def Project(self, point):
         if point.DistanceTo(self.center) < 1e-9:
@@ -175,7 +178,7 @@ class CurveElement(Thing):
 
 
 class FamilyInstance(Thing):
-    pass
+    SuperComponent = None
 
 
 class Room(Thing):

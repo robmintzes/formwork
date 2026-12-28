@@ -529,6 +529,10 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - "Everything it crosses" is exactly that. The source sampled the path, which could step over a corner, and counted a
     viewport up to 1/4 inch away.
   - In a section or an elevation, lines join as they look. The source ignored their height, and refused a vertical line.
+  - An open arc is a path. The source refused every arc: it asked whether the arc's circle is cyclic, not whether the arc is
+    closed.
+  - An element past the end of one path no longer comes after one at the start of the next.
+  - A legend on the path is passed over and stays where it is. The source refused the whole run.
   - Panel schedules are in the way of a layout, too.
   - A number that is right already is not written again, and the result lists what the project holds after the change, not
     what was asked for: numbers, places, deleted lines, and titles that now overlap something.

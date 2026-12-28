@@ -26,14 +26,14 @@ def build_values(count, start, prefix="", padding=0):
 
 
 def build_available_values(count, start, prefix="", padding=0, reserved_values=None):
-    """(values, skipped): a sequence that steps over values held by untouched targets."""
-    reserved = set(reserved_values or [])
+    """(values, skipped): a sequence that steps over values held by untouched targets, in capitals or not."""
+    reserved = set(value.lower() for value in reserved_values or [])
     values = []
     skipped = []
     number = start
     while len(values) < count:
         value = format_value(prefix, number, padding)
-        if value in reserved:
+        if value.lower() in reserved:
             skipped.append(value)
         else:
             values.append(value)

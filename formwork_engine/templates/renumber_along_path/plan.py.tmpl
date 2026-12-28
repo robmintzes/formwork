@@ -35,23 +35,35 @@ MOST_DIGITS = 8
 START = "Start at a whole number, zero or more."
 
 
-def whole_number(text, words):
+class Wrong(ValueError):
+    """What is wrong, in a sentence, and the setting it is about."""
+
+    def __init__(self, field, words):
+        ValueError.__init__(self, words)
+        self.field = field
+
+
+def field_of(error):
+    return getattr(error, "field", None)
+
+
+def whole_number(text, field, words):
     try:
-        number = int("{}".format(text).strip())
+        number = int(u"{}".format(text).strip())
     except ValueError:
-        raise ValueError(words)
+        raise Wrong(field, words)
     if number < 0:
-        raise ValueError(words)
+        raise Wrong(field, words)
     return number
 
 
-def distance(text, words):
+def distance(text, field, words):
     try:
-        number = float("{}".format(text).strip().replace(",", "."))
+        number = float(u"{}".format(text).strip().replace(u",", u"."))
     except ValueError:
-        raise ValueError(words)
+        raise Wrong(field, words)
     if not 0 <= number < 1e6:           # which "nan" is not, either
-        raise ValueError(words)
+        raise Wrong(field, words)
     return number
 
 
@@ -96,30 +108,31 @@ class Review(object):
                 settings[key] = {"waypoint_rule": self.default_rule, "room_convention": "smaller"}.get(key, allowed[0])
         for key in SWITCHES:
             settings[key] = settings[key] is True
-        if not isinstance(settings["categories"], dict):
-            settings["categories"] = {}
+        entries = settings["categories"] if isinstance(settings["categories"], dict) else {}
+        settings["categories"] = dict((category, entry) for category, entry in entries.items() if isinstance(entry, dict))
         return settings
 
     def _numbering(self, settings):
-        return {"start": whole_number(settings["start"], START),
+        return {"start": whole_number(settings["start"], "start", START),
                 "prefix": settings["prefix"] or "",
-                "padding": min(MOST_DIGITS, whole_number(settings["padding"], "Choose a number format."))}
+                "padding": min(MOST_DIGITS, whole_number(settings["padding"], "padding", "Choose a number format."))}
 
     # -- what is numbered ----------------------------------------------------------------------
     def _records(self, settings):
-        """(records in path order, ids of the doors that came along with their rooms, a problem with the path or None)."""
+        """(records in path order, ids of the doors that came along with their rooms, a Wrong about the path or None)."""
         problem = None
         if self.on_sheet and settings["waypoint_rule"] != self._rule:
             try:
                 self._picked, self._info = reader.viewport_records(self.doc, self.runs, self.viewports, settings["waypoint_rule"])
                 self._rule = settings["waypoint_rule"]
             except ValueError as error:         # a polyline with no corner in a viewport: an ordinary mistake
-                problem = u"{}".format(error)
+                problem = Wrong("waypoint_rule", u"{}".format(error))
         found, came_along = self._picked, []
         if settings["pull_in_doors"]:
-            came_along = self._doors_of_picked_rooms(settings["room_convention"])
-            if came_along:
-                found = reader.records_along(self.doc, self.view, self.runs, [record["element"] for record in self._picked] + came_along)
+            places = self._doors_of_picked_rooms(settings["room_convention"])
+            came_along = [door for door, _ in places]
+            found = self._picked + reader.records_along(
+                self.doc, self.view, self.runs, came_along, dict((eid_int(door.Id), room) for door, room in places))
         # Copies: what a build adds to a record must not show up in the next one.
         records = paths.sort_records([dict(record) for record in found], reverse=settings["reversed"])
         return records, set(eid_int(door.Id) for door in came_along), problem
@@ -143,10 +156,11 @@ class Review(object):
         return found
 
     def _doors_of_picked_rooms(self, convention):
-        """The doors of the picked rooms. A run numbers what was picked of one category, so none of them were picked."""
-        ours = [record["id"] for record in self._picked if record["category"] == self.rooms]
+        """[(door, its room's record)] for the picked rooms. A run numbers what was picked of one category, so none of
+        these doors were."""
+        ours = [record for record in self._picked if record["category"] == self.rooms]
         by_room = self._doors_by_room(convention) if ours else {}
-        return [door for room_id in ours for door in by_room.get(room_id, [])]
+        return [(door, record) for record in ours for door in by_room.get(record["id"], [])]
 
     def _number_from_rooms(self, written, settings, convention, came_along):
         """Give the doors in ``written`` their room's number, where the settings say so. A room this run renumbers lends
@@ -213,8 +227,8 @@ class Review(object):
     def _arrangement(self, records, values, settings):
         """(what to move, the page's "layout"). Raises ValueError with what is wrong."""
         per_foot = UNITS[self.unit]["per_foot"]
-        gap = distance(settings["gap"], "Type a gap of zero or more.") / per_foot if settings["spacing"] == "fixed" else 0.0
-        inset = distance(settings["inset"], "Type an edge inset of zero or more.") / per_foot
+        gap = distance(settings["gap"], "gap", "Type a gap of zero or more.") / per_foot if settings["spacing"] == "fixed" else 0.0
+        inset = distance(settings["inset"], "inset", "Type an edge inset of zero or more.") / per_foot
         numbered = set(record["id"] for record in records)
         others = [viewport for viewport in self.viewports if eid_int(viewport.Id) not in numbered] if settings["include_untouched"] else []
         moving = layout.merge_arrangement_records(records, values, [
@@ -228,11 +242,14 @@ class Review(object):
         if settings["bounds"] == "picked":
             zone = self.zone
             if zone is None:
-                raise ValueError("Pick the layout area first.")
+                raise Wrong("bounds", "Pick the layout area first.")
         corner = layout.default_start_corner(settings["direction"])
         if self.start_point is not None:
             corner = layout.nearest_start_corner(zone, settings["direction"], self.start_point)
-        inner = layout.inset_rectangle(zone, inset)
+        try:
+            inner = layout.inset_rectangle(zone, inset)
+        except ValueError as error:
+            raise Wrong("inset", "{}".format(error))
         packed = layout.pack_rectangles(items, inner, settings["direction"], settings["spacing"], gap, start_corner=corner)
         for place, record in zip(packed["placements"], moving):
             place.update(id=record["id"], number=record["layout_value"], numbered=record["numbered"])
@@ -247,7 +264,7 @@ class Review(object):
                  for record, place, item in zip(moving, packed["placements"], items)]
         word = "row" if packed["horizontal"] else "column"
         return moves, {
-            "enabled": True, "valid": True, "error": None,
+            "enabled": True, "valid": True, "error": None, "field": None,
             "preview": {
                 "zone": zone, "packing_zone": inner, "placements": packed["placements"], "obstacles": obstacles,
                 "start_corner": corner, "start_corner_name": CORNERS[corner], "start_is_auto": self.start_point is None,
@@ -262,8 +279,9 @@ class Review(object):
         settings = self.settings(sent)
         records, came_along, problem = self._records(settings)
         model = {
-            "state": settings, "rows": [], "values": [], "categories": [], "notice": None, "numbering_error": problem,
-            "layout": {"enabled": settings["arrange"], "valid": True, "error": None, "preview": None},
+            "state": settings, "rows": [], "values": [], "categories": [], "notice": None,
+            "numbering_error": problem and u"{}".format(problem), "numbering_field": field_of(problem),
+            "layout": {"enabled": settings["arrange"], "valid": True, "error": None, "field": None, "preview": None},
             "format_options": categories.format_options(1),
             "waypoints": {"rule": self._rule, "default": self.default_rule, "path_count": len(self.runs),
                           "choosable": paths.rule_is_choosable([run["kind"] for run in self.runs]),
@@ -288,14 +306,14 @@ class Review(object):
             values = [new_values.get(record["id"], "") for record in records]       # "" stays as it is
             model["notice"] = self._notice([record for record in records if record["id"] not in came_along], skipped, doubles)
         except ValueError as error:
-            model["numbering_error"] = u"{}".format(error)
+            model["numbering_error"], model["numbering_field"] = u"{}".format(error), field_of(error)
             values = []
         moves = None
         if self.on_sheet and settings["arrange"] and values:
             try:
                 moves, model["layout"] = self._arrangement(records, values, settings)
             except ValueError as error:
-                model["layout"].update(valid=False, error=u"{}".format(error))
+                model["layout"].update(valid=False, error=u"{}".format(error), field=field_of(error))
         model["values"] = [value for value in values if value]
         model["rows"] = rooms.nest_rows([
             {"id": record["id"], "order": index + 1, "run": record.get("run"), "label": record["label"], "category": record["category"],
@@ -303,15 +321,13 @@ class Review(object):
              "room_sides": record.get("room_sides", []), "parent_id": record.get("parent_id")}
             for index, record in enumerate(records)])
         model["meta"] = {"viewport_mode": self.on_sheet, "unit": self.unit, "path_count": len(self.runs), "target_count": len(records),
-                         "phase": self.phase_name}
+                         "other_count": len(self.viewports) - len(records) if self.on_sheet else 0, "phase": self.phase_name}
         if model["numbering_error"] or not model["layout"]["valid"]:
             return model, None
         plan = {"groups": groups, "moves": moves or [], "delete": self.free_curves if settings["delete_paths"] else [],
                 "records": records, "old_values": old_values, "values": values, "view": self.view}
-        busy = reader.held_by_others(self.doc, elements_of(plan))
-        if busy:
-            model["numbering_error"] = u" ".join(
-                u"{} is editing {} of the elements this would change.".format(owner, count) for owner, count in busy)
+        model["numbering_error"] = reader.out_of_reach(self.doc, elements_of(plan))
+        if model["numbering_error"]:
             return model, None
         model["changes"] = len([1 for old, new in zip(old_values, values) if new and new != old])
         model["apply_enabled"] = bool(model["changes"] or moves)
@@ -334,6 +350,7 @@ class Review(object):
         chosen = categories.resolve_all_category_settings(
             groups, names, settings, own, pulled_in=set([self.doors]) if came_along else set())
         for category, choice in chosen.items():
+            choice["padding"] = max(0, min(MOST_DIGITS, choice["padding"]))
             if category != self.doors:
                 choice["source"] = "sequential"
         for category, members in sorted(groups, key=lambda group: bool(came_along) and group[0] == self.doors):     # what was picked, first
@@ -341,7 +358,7 @@ class Review(object):
             problem = None
             if typed is not None and choice["parameter"] and choice["source"] == "sequential":
                 try:
-                    whole_number(typed, START)
+                    whole_number(typed, "start", START)
                 except ValueError as error:
                     problem = "{}".format(error)
             model["categories"].append(dict(

@@ -35,11 +35,7 @@
     failure: "",          // why Python raised, until the next change
     broken: "",           // nothing more can be done in this window
     early: false,         // the button was pressed before the last change had been checked
-    current: {},          // the number each element has, by id
-    categories: [],       // what Python last said of each category
-    rooms: null,          // and of doors and rooms
-    preview: null,        // the layout last drawn
-    others: null          // how many viewports on the sheet aren't on the path
+    preview: null         // the layout last drawn
   };
 
   /* ---- small helpers ---- */
@@ -70,11 +66,6 @@
     if (count !== 1) return word;
     if (/ies$/.test(word)) return word.slice(0, -3) + "y";
     return /[^s]s$/.test(word) ? word.slice(0, -1) : word;
-  }
-  function isWhole(value) { return /^\s*\+?\d+\s*$/.test(String(value)); }
-  function isDistance(value) {
-    var text = String(value).trim(), number = Number(text.replace(",", "."));
-    return text !== "" && number >= 0 && number < 1e6;
   }
   function unique(list) { return list.filter(function (item, index) { return list.indexOf(item) === index; }); }
   function onSheet() { return !!state.model.meta.viewport_mode; }
@@ -198,23 +189,10 @@
   // Takes an answer and paints it. move: the drawing may show viewports traveling.
   function show(model, move) {
     state.model = model;
-    // While something is wrong Python has no numbers to give, so the list keeps the ones it knew.
-    model.rows.forEach(function (row) {
-      if (!model.numbering_error) state.current[row.id] = row.current;
-      else if (!row.current && has(state.current, row.id)) row.current = state.current[row.id];
-    });
-    if (model.categories.length || !model.numbering_error) state.categories = model.categories;
-    if (model.room_derived || !model.numbering_error) state.rooms = model.room_derived;
-    var preview = model.layout.preview;
-    if (preview) {
-      state.preview = preview;
-      if (state.settings.include_untouched) state.others = preview.viewport_count - model.meta.target_count;
-    } else if (!wrong()) {
-      state.preview = null;
-    }
+    if (model.layout.preview || !wrong()) state.preview = model.layout.preview;     // while something is wrong, the last one stays
     paintAll(move);
   }
-  // A model whose settings are Python's: the first one, a pick, and a run that was refused.
+  // A model whose settings are Python's: the first one, and a pick.
   function adopt(model) {
     state.settings = copy(model.state);
     state.shown = state.seq;
@@ -291,7 +269,7 @@
   }
   // The blocks are kept while the categories are the same, so that typing is never interrupted.
   function paintCategories() {
-    var host = $("categories"), list = onSheet() ? [] : state.categories;
+    var host = $("categories"), list = state.model.categories;
     var signature = JSON.stringify(list.map(function (category) { return [category.name, category.count, category.can_derive]; }));
     if (host.getAttribute("data-signature") !== signature) {
       host.setAttribute("data-signature", signature);
@@ -314,18 +292,19 @@
       var start = chosenOf(category, "start", category.start);
       put(parts.start, start);
       put(parts.prefix, chosenOf(category, "prefix", category.prefix));
+      startProblem(parts.start, parts.problem, parts.rest.hidden || parts.counter.hidden ? "" : category.start_problem || "");
       options(parts.format, formats(category.format_options), chosenOf(category, "padding", category.padding));
     });
   }
   function lending() {
-    var rooms = state.rooms;
-    if (onSheet() || !rooms) return false;
-    return !!rooms.pulled_in || state.categories.some(function (category) {
+    var rooms = state.model.room_derived;
+    if (!rooms) return false;
+    return !!rooms.pulled_in || state.model.categories.some(function (category) {
       return chosenOf(category, "source", category.source) === "room";
     });
   }
   function paintRooms() {
-    var rooms = state.rooms, available = !onSheet() && rooms ? rooms.available : 0, lends = lending();
+    var rooms = state.model.room_derived, available = rooms ? rooms.available : 0, lends = lending();
     $("rooms-step").hidden = !(available || lends);
     $("pull-field").hidden = !available;
     $("pull").checked = state.settings.pull_in_doors;
@@ -381,39 +360,25 @@
     put($("gap"), settings.gap);
     put($("inset"), settings.inset);
     $("others").checked = settings.include_untouched;
-    // Shown when there are others or that can't be told, and always while it is off, so that it can go back on.
-    $("others-field").hidden = settings.include_untouched && state.others === 0;
+    $("others-field").hidden = !state.model.meta.other_count;
   }
   function startProblem(input, note, reason) {
     note.textContent = reason;
     note.hidden = !reason;
     flag(input, reason ? note.id : "");
-    return !!reason;
   }
-  function startProblems(reason) {
-    if (onSheet()) return startProblem($("start"), $("start-problem"), isWhole(state.settings.start) ? "" : reason);
-    var placed = false;
-    Array.prototype.forEach.call($("categories").children, function (block) {
-      var parts = block.parts;
-      var used = !parts.rest.hidden && !parts.counter.hidden;
-      placed = startProblem(parts.start, parts.problem, used && !isWhole(parts.start.value) ? reason : "") || placed;
-    });
-    return placed;
-  }
-  // Each reason goes beside the field it is about when that is clear, and at the end of its step when not.
+  // Each reason goes beside the field it is about when it is about one, and at the end of its step when not. A category's
+  // start has its own, under paintCategories.
   function paintProblems() {
     var model = state.model, settings = state.settings;
     var numbers = model.numbering_error || "", layout = settings.arrange ? model.layout.error || "" : "";
-    // A rule that reaches nothing: Python goes back to the rule in force and says why.
-    var rule = !!numbers && model.state.waypoint_rule !== settings.waypoint_rule;
+    var rule = model.numbering_field === "waypoint_rule", start = model.numbering_field === "start";
     problem("order-problem", rule ? numbers : "", [$("rule-points"), $("rule-crossings")]);
-    // A start that isn't a whole number gets the reason under it. Anything else goes at the end of the step.
-    var placed = startProblems(rule ? "" : numbers);
-    problem("numbers-problem", rule || placed ? "" : numbers);
+    startProblem($("start"), $("start-problem"), start && onSheet() ? numbers : "");
+    problem("numbers-problem", rule || start ? "" : numbers);
 
-    var badGap = !!layout && settings.spacing === "fixed" && !isDistance(settings.gap);
-    var badInset = !!layout && !badGap && (!isDistance(settings.inset) || /edge inset/i.test(layout));
-    var area = !!layout && !badGap && !badInset && /layout area first/i.test(layout);
+    var badGap = !!layout && model.layout.field === "gap", badInset = !!layout && model.layout.field === "inset";
+    var area = !!layout && model.layout.field === "bounds";
     problem("size-problem", badGap || badInset ? layout : "");
     flag($("gap"), badGap ? "size-problem" : "");
     flag($("inset"), badInset ? "size-problem" : "");
@@ -457,7 +422,7 @@
     var rows = state.model.rows, what;
     // What was picked comes first, however the path ran.
     var present = unique(rows.map(function (row) { return row.category; }));
-    var names = unique(state.categories.map(function (category) { return category.name; }).concat(present))
+    var names = unique(state.model.categories.map(function (category) { return category.name; }).concat(present))
       .filter(function (name) { return present.indexOf(name) >= 0; });
     if (onSheet()) what = several(rows.length, "viewport");
     else if (names.length === 1 || names.length === 2) {
@@ -518,7 +483,7 @@
     var byPath = runs.length > 1, byCategory = !byPath && present.length > 1 && !nested;
     if (byCategory) {
       // The categories in the order the rail has them; path order inside each.
-      var names = unique(state.categories.map(function (category) { return category.name; }).concat(present));
+      var names = unique(model.categories.map(function (category) { return category.name; }).concat(present));
       rows = rows.map(function (row, index) { return { place: names.indexOf(row.category), index: index, row: row }; })
         .sort(function (a, b) { return a.place - b.place || a.index - b.index; })
         .map(function (entry) { return entry.row; });
@@ -528,7 +493,7 @@
     $("room-head").hidden = !rooms;
     body.textContent = "";
     rows.forEach(function (row) {
-      if (byPath && row.run !== run) {
+      if (byPath && !row.nested && row.run !== run) {
         run = row.run;
         body.appendChild(band("Path " + run, width));
       }
@@ -540,7 +505,7 @@
     });
     wrap.hidden = false;
     wrap.scrollTop = top;
-    // A pick or a run that failed leaves the list as good as it was. A change that couldn't be checked doesn't.
+    // A pick that failed leaves the list as good as it was. A change that couldn't be checked, or a run, doesn't.
     var why = (state.shown !== state.seq && state.failure) || wrong();
     $("stale").textContent = why ? "Not final. " + why : "";
     $("stale").hidden = !why;
@@ -652,28 +617,20 @@
     state.failure = "";
     state.early = false;
     setBusy("running");
-    function back() {
+    // The list that is on screen, and no other, is what runs.
+    call("execute", { revision: state.model.revision }).then(function () {
+      bridge.close().then(null, function (error) {
+        console.error("Renumber Along Path: close failed", error);
+        setBusy("stuck");
+      });
+    }, function (error) {
+      state.failure = reasonOf(error);
+      state.shown = -1;                 // the next press makes a new list
       setBusy(null);
       run.focus();
-    }
-    function failed(error) {
-      state.failure = reasonOf(error);
-      back();
       paintList();
       ui.announce(state.failure);
-    }
-    call("execute", { state: copy(state.settings) }).then(function (reply) {
-      if (reply && reply.accepted) {
-        bridge.close().then(null, function (error) {
-          console.error("Renumber Along Path: close failed", error);
-          setBusy("stuck");
-        });
-        return;
-      }
-      adopt(reply.model);
-      back();
-      ui.announce(wrong() || "Nothing was changed. Check the list.");
-    }, failed);
+    });
   }
   function press() {
     if (state.busy || state.broken || !state.model) return;

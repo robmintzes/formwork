@@ -4,7 +4,7 @@
 
 Curves become runs, and what they reach becomes records, in the order of the path:
 
-    record  {"element", "id", "label", "category", "station", "distance"}, and on a sheet "run" and "waypoint"
+    record  {"element", "id", "label", "category", "run", "station", "distance"}, and on a sheet "waypoint"
 
 Adapted from pyChilizer's Renumber by Spline and Renumber Viewports by Deyan Nenov.
 """
@@ -87,7 +87,8 @@ def path_problem(curves, sheet):
     if not curves:
         return "Pick at least one line, arc or spline."
     for curve in curves:
-        if curve.GeometryCurve.IsClosed or curve.GeometryCurve.IsCyclic:
+        # Not IsCyclic, which is true of every arc: it is about the circle the arc is a part of.
+        if curve.GeometryCurve.IsClosed or not curve.GeometryCurve.IsBound:
             return "A closed curve has no start. Use an open one."
         if sheet is not None and not (curve.ViewSpecific and curve.OwnerViewId == sheet.Id):
             return "To number viewports, draw detail lines on the sheet itself and pick those."
@@ -142,18 +143,24 @@ def reference_point(element, view):
     return None if box is None else (box.Min + box.Max) * 0.5
 
 
-def records_along(doc, view, runs, elements):
-    """A record for each element, by where it falls along the runs. Raises ValueError naming the ones that have no place."""
-    links = [link for run in runs for link in run["links"]]
+def records_along(doc, view, runs, elements, places=None):
+    """A record for each element, by where it falls along the runs. ``places`` maps an element's id to the record that
+    lends it a place when it has none of its own. Raises ValueError naming the ones that have no place."""
+    # A number is left out between two runs, so that the end of one is not the start of the next.
+    links = [dict(link, run=index + 1) for index, run in enumerate(runs) for link in run["links"]]
+    links = [dict(link, segment=index + link["run"]) for index, link in enumerate(links)]
     records, lost = [], []
     for element in elements:
-        best = _closest(links, reference_point(element, view))
-        if best is None:
+        best, lender = _closest(links, reference_point(element, view)), (places or {}).get(eid_int(element.Id))
+        if best is None and lender is None:
             lost.append(label_of(doc, element))
             continue
-        records.append({
-            "element": element, "id": eid_int(element.Id), "label": label_of(doc, element), "category": category_name(element),
-            "station": paths.chain_station(best["segment"], best["parameter"]), "distance": best["distance"]})
+        record = {"element": element, "id": eid_int(element.Id), "label": label_of(doc, element), "category": category_name(element)}
+        if best is None:
+            record.update(run=lender["run"], station=lender["station"], distance=0.0)
+        else:
+            record.update(run=best["run"], station=paths.chain_station(best["segment"], best["parameter"]), distance=best["distance"])
+        records.append(record)
     if lost:
         raise ValueError(u"These have no place along the path: {}{}".format(
             u"; ".join(lost[:8]), u"; and {} more".format(len(lost) - 8) if len(lost) > 8 else ""))
@@ -164,7 +171,7 @@ def _closest(links, point):
     if point is None:
         return None
     found, unplaced = [], []
-    for index, link in enumerate(links):
+    for link in links:
         curve = link["element"].GeometryCurve
         try:
             projected = curve.Project(point)
@@ -174,7 +181,7 @@ def _closest(links, point):
             continue
         if projected is not None:
             parameter = curve.ComputeNormalizedParameter(projected.Parameter)
-            found.append({"segment": index, "distance": projected.Distance,
+            found.append({"segment": link["segment"], "run": link["run"], "distance": projected.Distance,
                           "parameter": 1.0 - parameter if link["reversed"] else parameter})
     best = paths.best_chain_projection(found)
     # A curve that is nearer but gives no place on it doesn't leave the element to one that is farther.
@@ -187,10 +194,18 @@ def viewports_on(doc, sheet):
     return [viewport for viewport in (doc.GetElement(key) for key in sheet.GetAllViewports()) if viewport is not None]
 
 
+def has_number(viewport):
+    """Whether the viewport can have a detail number. A legend can't."""
+    parameter = viewport.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
+    return parameter is not None and not parameter.IsReadOnly
+
+
 def _rect(outline):
     if outline is None or outline.IsEmpty:
         return None
     low, high = outline.MinimumPoint, outline.MaximumPoint
+    if low.DistanceTo(high) < SHIFT:        # no title: a point, and not always one near the viewport
+        return None
     return {"min_x": low.X, "min_y": low.Y, "max_x": high.X, "max_y": high.Y}
 
 
@@ -343,16 +358,18 @@ def phase_of(doc, view):
 
 def door_sides(door, phase):
     """(the room it opens into, the room it opens from), each {"id", "number", "area"} or None."""
+    if not isinstance(door, DB.FamilyInstance):         # filed under Doors, but nothing that opens
+        return None, None
     return tuple(None if room is None else {"id": eid_int(room.Id), "number": room.Number or "", "area": float(room.Area or 0)}
                  for room in (door.get_ToRoom(phase), door.get_FromRoom(phase)))
 
 
 def all_doors(doc, phase):
-    """[(door, its two sides)] for every door that stands in this phase, in the main model or a primary option. It has to
-    be every one: a door that was not picked still counts toward its room's letters."""
+    """[(door, its two sides)] for every door that stands in this phase, in the main model or a primary option, and is not a
+    part of another door. It has to be every one: a door that was not picked still counts toward its room's letters."""
     standing, found = (DB.ElementOnPhaseStatus.New, DB.ElementOnPhaseStatus.Existing), []
     for door in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_Doors).WhereElementIsNotElementType():
-        if isinstance(door, DB.FamilyInstance) and door.GetPhaseStatus(phase.Id) in standing and (
+        if isinstance(door, DB.FamilyInstance) and door.SuperComponent is None and door.GetPhaseStatus(phase.Id) in standing and (
                 door.DesignOption is None or door.DesignOption.IsPrimary):
             found.append((door, door_sides(door, phase)))
     return found
@@ -360,15 +377,23 @@ def all_doors(doc, phase):
 
 # -- what stands in the way of a change --------------------------------------------------------
 
-def held_by_others(doc, elements):
-    """[(owner, count)] of the elements that someone else is editing in a workshared project."""
-    counts = {}
+def out_of_reach(doc, elements):
+    """Why Revit would refuse to change these elements of a workshared project, in a sentence, or None. It goes by what
+    this computer knows of the central model; Revit asks the central model itself when the change is made."""
+    counts, behind = {}, 0
     if doc.IsWorkshared:
         for element in dict((eid_int(element.Id), element) for element in elements).values():
             if DB.WorksharingUtils.GetCheckoutStatus(doc, element.Id) == DB.CheckoutStatus.OwnedByOtherUser:
                 owner = DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, element.Id).Owner or "Someone else"
                 counts[owner] = counts.get(owner, 0) + 1
-    return sorted(counts.items())
+            elif DB.WorksharingUtils.GetModelUpdatesStatus(doc, element.Id) in (
+                    DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+                behind += 1
+    reasons = [u"{} is editing {} of the elements this would change.".format(*entry) for entry in sorted(counts.items())]
+    if behind:
+        reasons.append("{} of the elements this would change {} changed in the central model. Use Reload Latest first.".format(
+            behind, "has" if behind == 1 else "have"))
+    return u" ".join(reasons) or None
 
 
 def curves_to_delete(doc, curves):

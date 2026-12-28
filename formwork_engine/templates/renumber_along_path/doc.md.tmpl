@@ -36,6 +36,7 @@ unless you choose the room it opens into or out of.
 
 - **A number that another viewport has** is skipped, because a sheet can't have the same detail number twice. The
   window says which. Viewports on the path can swap numbers freely.
+- **Legends** have no detail number, so the path passes over them. **Arrange** leaves them where they are.
 - **Two elements at nearly the same place** along the path are pointed out, because either could come first.
 - **A door without a room,** or with an unnumbered one, keeps its number. The window says which doors and why.
 - **Rooms are read in the view's phase.** Doors you didn't pick keep their numbers, and their letters aren't given
@@ -49,8 +50,8 @@ unless you choose the room it opens into or out of.
 - **The path** can be deleted afterward. A line stays if it is pinned, in a group, dimensioned or tagged, or more than
   a plain detail or model line, such as a room boundary.
 - **Undo** takes back the numbers, the layout and the deleted lines in one step.
-- **If someone else is editing** one of the elements, or the project changed while the window was open, nothing is
-  written.
+- **If someone else is editing** one of the elements, if one changed in the central model, or if the project changed
+  while the window was open, nothing is written.
 
 ## For developers
 

@@ -44,6 +44,7 @@ def _opening(query, asks):
         found = {"init": call("init_data")}
         for name, method, changes in asks:
             found[name] = call(method, state=dict(found["init"]["state"], **changes))
+        found["accepted"] = call("execute", revision=found[name]["revision"]) if asks else None
     finally:
         host.close()
     return found
@@ -66,8 +67,6 @@ def fixtures():
             ("prefixed", "preview", {"prefix": "A"}),
             ("picked", "pick_layout_area", on),
             ("cornered", "pick_start_corner", on),
-            ("refused", "execute", {"start": "x"}),
-            ("accepted", "execute", {}),
         )),
         "spline": _opening("spline", ()),
         "plan": _opening("plan", (
@@ -75,7 +74,7 @@ def fixtures():
             ("two", "preview", {"pull_in_doors": True, "categories": {"Rooms": {"start": "101"}, "Doors": {"parameter": "Comments"}}}),
             ("doors_left", "preview", {"pull_in_doors": True, "categories": {"Doors": {"parameter": ""}}}),
             ("bad_start", "preview", {"pull_in_doors": True, "categories": {"Rooms": {"start": "x"}}}),
-            ("accepted", "execute", {"pull_in_doors": True, "categories": {"Rooms": {"start": "101"}, "Doors": {"parameter": "Comments"}}}),
+            ("last", "preview", {}),
         )),
         "doors": _opening("doors", (
             ("lent", "preview", doors_from),
@@ -407,7 +406,7 @@ assert.equal(part("Rooms", "start").value, "101");
 assert.equal(part("Doors", "target").value, "Comments");
 assert.equal(label(), "Renumber " + P.two.changes + " elements");
 tap(run()); await flush();
-assert.deepEqual(clone(last("execute").kwargs.state), P.two.state);
+assert.deepEqual(last("execute").kwargs, {revision: P.two.revision});
 await reply("execute", P.accepted);
 assert.equal(sent("close_window").length, 1);
 ''')
@@ -531,7 +530,7 @@ assert.equal(status(), "Pick the layout area first.");
 await open();
 tap($("rule-points"));
 const why = "The path doesn't single out any viewport.";
-await reply("preview", Object.assign(clone(S.init), {numbering_error: why, apply_enabled: false}));
+await reply("preview", Object.assign(clone(S.init), {numbering_error: why, numbering_field: "waypoint_rule", apply_enabled: false}));
 assert.ok($("rule-points").checked, "what was chosen stays");
 assert.equal($("order-problem").textContent, why); assert.ok(!shown("numbers-problem"));
 ''')
@@ -581,9 +580,13 @@ tap(run()); await flush();
 await fail("execute", "This run has already been started.");
 assert.equal(status(), "This run has already been started.");
 assert.ok(!$("wb").inert && !locked($("btn-close")) && !locked(run()));
-assert.ok(!shown("stale"), "the list is as good as it was");
+assert.equal($("stale").textContent, "Not final. This run has already been started.");
 assert.equal(sent("close_window").length, 0);
 assert.ok(spoken.includes("This run has already been started."));
+tap(run()); await flush();
+assert.equal(sent("execute").length, 1, "a new list comes first");
+await reply("preview", S.init);
+assert.ok(!shown("stale")); assert.equal(status(), "The list has changed. Check it, then press the button again.");
 ''')
 
     def test_a_model_that_cannot_be_read_says_so(self):
@@ -613,7 +616,7 @@ class RunTests(NodeCase):
         self.run_page(r'''
 await open();
 tap(run()); await flush();
-assert.deepEqual(clone(last("execute").kwargs.state), S.init.state);
+assert.deepEqual(last("execute").kwargs, {revision: S.init.revision});
 assert.ok($("wb").inert && locked(run()) && locked($("btn-close")));
 assert.equal($("tool-state").textContent, "Starting…");
 assert.equal(status(), "Closing this window. Revit makes the changes next.");
@@ -636,20 +639,8 @@ const asked = sent("preview");
 await answer(asked[0], clone(S.from_five)); await answer(asked[1], clone(S.from_five));
 assert.equal(status(), "The list has changed. Check it, then press the button again.");
 tap(run()); await flush();
-assert.deepEqual(clone(last("execute").kwargs.state), S.from_five.state);
+assert.deepEqual(last("execute").kwargs, {revision: S.from_five.revision});
 await wait(500); assert.equal(sent("preview").length, 2, "the pause was called off");
-''')
-
-    def test_a_refused_run_shows_the_model_that_says_why(self):
-        self.run_page(r'''
-await open();
-tap(run()); await flush();
-await reply("execute", S.refused);
-assert.ok(!$("wb").inert && !locked($("btn-close")));
-assert.equal(status(), S.refused.model.numbering_error);
-assert.equal($("start").value, "x");
-assert.ok(locked(run()));
-assert.equal(sent("close_window").length, 0);
 ''')
 
     def test_every_form_of_the_button(self):
@@ -702,7 +693,7 @@ assert.ok($("bounds-picked").checked);
 assert.ok($("diagram-caption").textContent.startsWith("The area you picked, "));
 assert.equal(document.activeElement, $("pick-area"));
 tap(run()); await flush();
-assert.deepEqual(clone(last("execute").kwargs.state), S.picked.state);
+assert.deepEqual(last("execute").kwargs, {revision: S.picked.revision});
 ''')
 
     def test_a_picked_corner_moves_the_start(self):
