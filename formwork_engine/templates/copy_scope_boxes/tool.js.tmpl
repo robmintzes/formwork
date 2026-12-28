@@ -105,11 +105,16 @@
     S.data.links.forEach(function (link) { link.boxes.forEach(function (box) { if (isChosen(box.key)) keys.push(box.key); }); });
     S.chosen = keys;
   }
+  // A name that was typed comes back when its box is checked again.
   function drop(key) {
     var at = S.chosen.indexOf(key);
     if (at >= 0) S.chosen.splice(at, 1);
-    delete S.own[key];
     delete S.refused[key];
+  }
+  // What is copied, or isn't in the links any more, starts afresh.
+  function forget(key) {
+    drop(key);
+    delete S.own[key];
   }
   // What the copy is called as far as the page knows. Python trims it the same way.
   function nameOf(key) {
@@ -244,7 +249,7 @@
       left += matching.filter(function (box) { return !isChosen(box.key); }).length;
       show(row.item, !searching || matching.length > 0);
       var size = link.boxes.length;
-      text(row.count, !size ? "No scope boxes" : (searching ? matching.length + " of " + size : String(size)) +
+      text(row.count, !size ? "No scope boxes" : (searching ? matching.length + " of " : "") + scopeBoxes(size) +
         (picked ? " · " + picked + " chosen" : ""));
       if (!size) return;
       var opened = searching ? !S.shut[link.id] : !!S.open[link.id];
@@ -369,8 +374,9 @@
     return { fields: ["prefix", "suffix"].filter(function (name) { return fields[name]; }), rows: rows };
   }
   function paintAffixes() {
+    var wrong = wrongs().fields;
     ["prefix", "suffix"].forEach(function (name) {
-      var words = S.model ? S.model.affixes[name] : "", note = $(name + "-problem");
+      var words = wrong.indexOf(name) >= 0 ? S.model.affixes[name] : "", note = $(name + "-problem");
       text(note, words);
       show(note, !!words);
       attribute($(name), "aria-invalid", words ? "true" : "");
@@ -435,9 +441,9 @@
       S.current = key;
       rove();
     });
-    // Up and Down go to the same field in the next row.
+    // Up and Down go to the same field in the next row, and so does Enter in a name.
     item.addEventListener("keydown", function (event) {
-      var step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+      var step = event.key === "ArrowDown" || (event.key === "Enter" && event.target === input) ? 1 : event.key === "ArrowUp" ? -1 : 0;
       if (!step || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
       var next = tableRows[S.chosen[S.chosen.indexOf(key) + step]];
       var to = next && (event.target === input ? next.input : event.target === remove ? next.remove :
@@ -494,6 +500,7 @@
     rove();
     var empty = emptyState();
     show($("table-wrap"), nodes.length > 0);
+    show($("table-keys"), nodes.length > 1);
     show($("affixes"), !empty);
     show($("copies-empty"), !nodes.length);
     text($("copies-empty"), empty ? "Nothing to copy yet." : "The scope boxes you check are listed here, with the names of their copies.");
@@ -745,7 +752,7 @@
     var missing = S.chosen.filter(function (key) { return !has(boxes, key); });
     if (missing.length) {
       var names = missing.map(function (key) { return were[key].box.name; });
-      missing.forEach(drop);
+      missing.forEach(forget);
       lost(names);
     }
     sortChosen();
@@ -827,7 +834,8 @@
   function apply() {
     S.applying = true;
     S.early = false;
-    S.after = S.gone = "";
+    S.after = S.gone = S.report = "";
+    show($("result"), false);               // it is about the run before
     $("main-body").inert = true;
     ui.setState("submitting");
     paint();
@@ -835,22 +843,24 @@
     ui.announce("Revit is copying.");
     bridge.call("apply", { revision: S.model.revision }).then(function (result) {
       if (S.broken) return;                   // what was said then stands
-      if (result && result.changed) finish(showChanged(result.changed));
-      else if (result && result.done) finish(showDone(result.done));
+      if (result && result.changed) showChanged(result.changed);
+      else if (result && result.done) showDone(result.done);
       else throw new Error("Revit did not say what happened.");
+      finish();
     }, function (error) {
       report("apply failed: " + reasonOf(error), error.stack);
       if (S.broken) return;
-      finish(showFailed(reasonOf(error)));
+      showFailed(reasonOf(error));
+      finish();
     }).catch(breakDown);
   }
-  // Whatever Revit said, the list and the names are old now. ``look``: not all went well, so the report gets the focus.
-  function finish(look) {
+  // Whatever Revit said, the list and the names are old now, and there is nothing to press until they are read again.
+  function finish() {
     S.applying = false;
     $("main-body").inert = false;
     S.quiet = true;
     read();
-    if (look) $("result").focus();
+    $("result").focus();
   }
 
   // ``rows`` is [{"name", "said": [line]}], and a row without lines is a line of its own. ``more``: {"kept": a sentence under
@@ -881,7 +891,7 @@
     S.refused = {};
     rows.forEach(function (row) {
       if (row.reason) S.refused[row.key] = row.reason;
-      else if (!failed) drop(row.key);
+      else if (!failed) forget(row.key);
     });
     S.again = failed && !rows.length;
     S.made = !failed && isNew();
@@ -896,8 +906,9 @@
     // What was refused first, as it is what there is left to do.
     var refused = rows.filter(function (row) { return row.reason; }).map(entry);
     var copied = rows.filter(function (row) { return !row.reason; }).map(entry);
-    var listed = refused.concat(copied.slice(0, MOST_NAMED)), all = refused.concat(copied);
-    if (copied.length > MOST_NAMED) listed.push({ name: (copied.length - MOST_NAMED) + " more copied", said: [] });
+    // When all went well, the sentence says it, and the copied report has the names.
+    var listed = refused.length ? refused.concat(copied.slice(0, MOST_NAMED)) : [], all = refused.concat(copied);
+    if (refused.length && copied.length > MOST_NAMED) listed.push({ name: (copied.length - MOST_NAMED) + " more copied", said: [] });
     if (done.warnings.length) {
       var warnings = { name: failed ? "Why" : "Revit also says", said: done.warnings };
       listed.push(warnings);
@@ -909,7 +920,6 @@
     S.after = status === "success" ? "Copied" : status === "partial" ? "Partly copied" : "Not copied";
     ui.setState(status === "success" ? "done" : status === "partial" ? "partial" : "failure");
     ui.announce(title + ". " + words + (kept && " " + kept));
-    return status !== "success";
   }
   function showChanged(changes) {
     var words = "The project or a link changed after the names were checked. Check the list and the names, then press the button again.";
@@ -919,14 +929,12 @@
     S.after = "Project changed";
     ui.setState("ready");
     ui.announce("Nothing was copied. The project or a link changed. " + count(changes.length, "difference") + " listed in the report.");
-    return true;
   }
   function showFailed(reason) {
     showResult("Nothing was copied", sentence(reason), []);
     S.after = "Not copied";
     ui.setState("failure");
     ui.announce("Nothing was copied. " + sentence(reason));
-    return true;
   }
 
   /* ================================================================
@@ -941,25 +949,9 @@
     if ($("step-workset").contains(target) && !$("workset-problem").hidden) $("workset-problem").scrollIntoView({ block: "nearest" });
   }
   function uncheckAll() {
+    if (isLocked($("btn-clear"))) return;
     S.chosen.slice().forEach(drop);
     checked();
-  }
-  // Names that were typed are lost with their rows, so those ask first.
-  function askToUncheck() {
-    if (isLocked($("btn-clear")) || S.asking) return;
-    if (!S.chosen.some(function (key) { return has(S.own, key); })) { uncheckAll(); return; }
-    S.asking = true;
-    S.held = null;
-    var one = S.chosen.length === 1;
-    ui.ask({
-      title: one ? "Uncheck it?" : "Uncheck all " + S.chosen.length + "?",
-      body: one ? "The name you typed isn't kept." : "The names you typed aren't kept.",
-      confirm: one ? "Uncheck" : "Uncheck all",
-      cancel: "Cancel"
-    }).then(function (yes) {
-      S.asking = false;
-      if (yes) uncheckAll();
-    });
   }
   function close() {
     if (isLocked($("btn-close"))) return;
@@ -1011,7 +1003,7 @@
   function on(id, name, handler) { $(id).addEventListener(name, handler); }
   function wire() {
     on("box-search", "input", search);
-    on("btn-clear", "click", askToUncheck);
+    on("btn-clear", "click", uncheckAll);
     on("btn-found", "click", function () {
       S.data.links.forEach(function (link) {
         if (!link.note) foundIn(link).forEach(function (box) { add(box.key); });

@@ -368,7 +368,7 @@ class RenderTests(unittest.TestCase):
             with self.subTest(profile=name):
                 self.assertRegex(narrow, r"\.cs-table-wrap \{[^}]*max-height: 60vh;[^}]*\}")
                 self.assertNotRegex(narrow, r"\.cs-table-wrap \{[^}]*overflow: visible")
-                self.assertRegex(css, r"\.cs-result \{ max-height: 216px;[^}]*overflow: auto;")
+                self.assertRegex(css, r"\.cs-result \{ max-height: min\(216px, 40vh\);[^}]*overflow: auto;")
                 self.assertRegex(css, r"\.cs-links \{[^}]*min-height: 120px;")
 
     @unittest.skipUnless(NODE, "Node required")
@@ -394,7 +394,7 @@ await serve();
 assert.ok(!$("main-body").inert);
 assert.deepEqual(groups().map(g => g.querySelector(".cs-link__name").textContent),
   [ST, "Site", "Tower (North)", "Tower (South)"]);
-assert.equal(group(ST).querySelector(".cs-link__count").textContent, "5");
+assert.equal(group(ST).querySelector(".cs-link__count").textContent, "5 scope boxes");
 assert.equal(group("Site").querySelector(".cs-link__count").textContent, "No scope boxes");
 assert.equal(fold(ST).getAttribute("aria-expanded"), "true", "a small project starts open");
 assert.deepEqual(boxNames(ST), ["Level 1", "Level 2", "Level 3", "Level 10", "Möbellager"]);
@@ -472,7 +472,7 @@ tap(fold("Building 01"));
 assert.equal(fold("Building 01").getAttribute("aria-expanded"), "true"); assert.ok(!boxesOf("Building 01").hidden);
 tap(all("Building 02")); await serve();
 assert.equal(rows().length, 25); assert.equal(label(), "Copy 25 scope boxes");
-assert.equal(group("Building 02").querySelector(".cs-link__count").textContent, "25 · 25 chosen");
+assert.equal(group("Building 02").querySelector(".cs-link__count").textContent, "25 scope boxes · 25 chosen");
 ''', "campus")
 
     def test_the_workset_used_last_that_is_gone_is_only_a_first_idea_for_a_new_one(self):
@@ -594,19 +594,20 @@ tap(rows()[0].querySelector(".cs-remove")); await serve(); await wait(500);
 assert.deepEqual(spoken.slice(from), ["1 chosen", "2 chosen", "5 chosen", "1 copy needs another name.", "4 chosen"]);
 ''')
 
-    def test_uncheck_all_asks_first_when_a_name_was_typed(self):
+    def test_a_typed_name_comes_back_with_its_box(self):
         self.run_page(r'''
 await open();
 assert.equal($("btn-clear").textContent, "Uncheck all");
 await pick([ST, "Level 2"], [ST, "Level 3"]);
 type(field(rows()[0]), "Roof"); await wait(250); await serve();
-tap($("btn-clear"));
-assert.match(dialog().textContent, /Uncheck all 2\?.*The names you typed aren't kept\./);
-assert.equal(document.activeElement, dialogButtons()[0], "Enter alone doesn't uncheck");
-tap(dialogButtons()[0]); await flush();
-assert.ok(!dialog()); assert.deepEqual(names(), ["Roof", "Level 3"]); nothingWaits("preview");
-tap($("btn-clear")); tap(dialogButtons()[1]); await flush(); await serve();
+tap($("btn-clear")); await serve();
+assert.ok(!dialog(), "nothing is lost, so nothing is asked");
 assert.equal(rows().length, 0); assert.ok(!box(ST, "Level 2").checked);
+await pick([ST, "Level 2"], [ST, "Level 3"]);
+assert.deepEqual(names(), ["Roof", "Level 3"]);
+tap(run()); await serve("apply"); await serve("init_data"); await serve();
+await pick([ST, "Level 2"]);
+assert.deepEqual(names(), ["Level 2"], "after its copy it starts afresh");
 ''')
 
     def test_a_search_checks_everything_it_found_in_all_links(self):
@@ -703,7 +704,7 @@ assert.ok(own().hidden); assert.equal(document.activeElement, field(rows()[0]));
 await open();
 await pick([ST, "Level 2"], [ST, "Level 1"], ["Tower (North)", "Podium"]);
 assert.deepEqual(froms(), ["Level 1", "Level 2", "Podium"], "the order of the list, not of the checks");
-assert.equal(problemIn(rows()[0]), "This project has a scope box with this name.");
+assert.equal(problemIn(rows()[0]), "This project has a scope box with this name. If it is the same one, press Remove.");
 assert.equal(field(rows()[0]).getAttribute("aria-invalid"), "true");
 const described = field(rows()[0]).getAttribute("aria-describedby").split(" ");
 assert.ok(described.includes(rows()[0].querySelector(".cs-problem").id));
@@ -766,7 +767,9 @@ const stops = () => rows().map(row => [field(row), again(row), remove(row)].map(
 assert.deepEqual(stops(), ["000", "-1-1-1", "-1-1-1"]);
 assert.match(field(rows()[0]).getAttribute("aria-describedby"), /table-keys/);
 assert.doesNotMatch(field(rows()[1]).getAttribute("aria-describedby") || "", /table-keys/);
-assert.equal($("table-keys").textContent, "Up and Down go to the same field in the next row.");
+assert.equal($("table-keys").textContent, "Tab leaves the table. Enter, Up and Down go from row to row.");
+assert.ok(shown("table-keys"));
+moveFocus(field(rows()[0])); key(field(rows()[0]), "Enter"); assert.equal(document.activeElement, field(rows()[1]), "Enter, too"); nothingWaits("apply");
 moveFocus(field(rows()[0]));
 assert.ok(key(field(rows()[0]), "ArrowDown").defaultPrevented);
 assert.equal(document.activeElement, field(rows()[1])); assert.deepEqual(stops(), ["-1-1-1", "000", "-1-1-1"]);
@@ -1009,9 +1012,9 @@ nothingWaits("close_window");
 await serve("apply");
 assert.ok(shown("result")); assert.equal($("result-title").textContent, "Done");
 assert.equal($("result-summary").textContent, "Copied 2 scope boxes to the workset Shared Levels and Grids.");
-assert.match($("result-list").textContent, /Level 2.*Copied/); assert.match($("result-list").textContent, /Upper \(from Level 3\)/);
+assert.equal($("result-list").textContent, "", "the sentence says it all");
 assert.equal(rows().length, 0); assert.ok(!$("main-body").inert && !locked($("btn-close")));
-assert.notEqual(document.activeElement, $("result"), "all went well");
+assert.equal(document.activeElement, $("result"), "not on a button that can't be pressed now");
 assert.equal(sent("init_data").length, reads + 1);
 await serve("init_data"); await serve();
 assert.equal(state(), "Copied"); assert.ok(locked(run()));
@@ -1023,6 +1026,19 @@ tap($("btn-copy")); await flush();
 assert.match(copied, /^Copy Scope Boxes\nDone\nCopied 2 scope boxes/);
 assert.match(copied, /Upper \(from Level 3\): Copied/);
 tap($("btn-dismiss")); assert.ok(!shown("result")); assert.notEqual(document.activeElement, run());
+''')
+
+    def test_the_report_of_the_last_run_goes_when_the_next_one_starts(self):
+        self.run_page(r'''
+await open();
+await pick([ST, "Level 2"]);
+tap(run()); await serve("apply"); await serve("init_data"); await serve();
+assert.ok(shown("result"));
+await pick([ST, "Level 3"]);
+assert.ok(shown("result"));
+tap(run()); assert.ok(!shown("result"));
+windowEvent("error", {message: "boom", error: new Error("boom")});
+assert.ok(!shown("result")); assert.match(note(), /while Revit was copying/);
 ''')
 
     def test_a_partial_run_keeps_what_was_refused_and_says_so_before_the_next_press(self):

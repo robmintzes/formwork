@@ -53,7 +53,7 @@
 .cs-new { margin-top: 10px; }
 
 /* What the last press did. It stays until it is closed, and scrolls by itself so that the list stays in reach. */
-.cs-result { max-height: 216px; margin-bottom: 14px; padding: 10px 12px; overflow: auto; border: {{ stroke_hairline }} solid var(--accent); background: var(--card); font-size: var(--fs-mono); line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
+.cs-result { max-height: min(216px, 40vh); margin-bottom: 14px; padding: 10px 12px; overflow: auto; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); font-size: var(--fs-mono); line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
 .cs-result h2 { margin: 0 0 4px; padding: 0; border: 0; font: {{ font_weight_display }} {{ font_size_title }}/1.15 var(--display); color: var(--ink); }
 .cs-result__summary { margin: 0 0 4px; }
 .cs-result__list { margin: 0; padding: 0; list-style: none; }

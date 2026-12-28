@@ -101,17 +101,17 @@ class PlanTests(ToolCase):
     def test_names_that_are_taken_or_that_two_copies_would_have(self):
         model = self.preview("Level 1", "Level 2", ("Tower (North)", "Podium"), ("Tower (South)", "Podium"))
         self.assertEqual([(row["name"], row["problem"]) for row in model["rows"]], [
-            ("Level 1", "This project has a scope box with this name."), ("Level 2", ""), ("Podium", "Another copy has this name."), ("Podium", "Another copy has this name.")])
+            ("Level 1", "This project has a scope box with this name. If it is the same one, press Remove."), ("Level 2", ""), ("Podium", "Another copy has this name."), ("Podium", "Another copy has this name.")])
         self.assertEqual((model["can_run"], model["counts"]), (False, {"chosen": 4, "wrong": 3}))
         model = self.preview("Level 1", ("Tower (North)", "Podium"), ("Tower (South)", "Podium"), prefix="S - ", own={("Tower (South)", "Podium"): " Podium south "})
         self.assertEqual([(row["name"], row["own"], row["problem"]) for row in model["rows"]], [("S - Level 1", False, ""), ("S - Podium", False, ""), ("Podium south", True, "")])
         self.assertTrue(model["can_run"])
-        self.assertEqual(self.preview("Level 2", own={"Level 2": "CORE"})["rows"][0]["problem"], "This project has a scope box with this name.", "Revit doesn't care about case")
+        self.assertEqual(self.preview("Level 2", own={"Level 2": "CORE"})["rows"][0]["problem"], "This project has a scope box with this name. If it is the same one, press Remove.", "Revit doesn't care about case")
         self.assertEqual(self.preview("Level 2", suffix=" (link)")["rows"][0]["name"], "Level 2 (link)")
         self.assertEqual(self.preview("Level 2", prefix="x" * 200)["rows"][0]["problem"], "Enter a shorter name.")
         ScopeBox(self.doc, "Level 3 ", (0, 0, 0))
         self.window.project = None
-        self.assertEqual(self.preview("Level 3")["rows"][0]["problem"], "This project has a scope box with this name.", "a space at the end is not another name")
+        self.assertEqual(self.preview("Level 3")["rows"][0]["problem"], "This project has a scope box with this name. If it is the same one, press Remove.", "a space at the end is not another name")
 
     def test_names_that_revit_does_not_take(self):
         for name, problem in (("", "Enter a name."), ("  ", "Enter a name."), ("a:b", "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~"), ("x" * 201, "Enter a shorter name.")):
@@ -282,7 +282,7 @@ class WindowTests(ToolCase):
         self.assertEqual(meanwhile(put(structure, source=None), put(structure, source=source)),
                          [{"box": "Level 2", "what": "It is no longer in Harbor Library - Structure, or the link isn't loaded."}])
         core = self.boxes()["Core"]
-        self.assertEqual(meanwhile(put(core, _name="Level 2"), put(core, _name="Core")), [{"box": "Level 2", "what": "This project has a scope box with this name."}])
+        self.assertEqual(meanwhile(put(core, _name="Level 2"), put(core, _name="Core")), [{"box": "Level 2", "what": "This project has a scope box with this name. If it is the same one, press Remove."}])
         shared = self.doc.worksets[1]
         self.assertEqual(meanwhile(put(shared, Name="Grids"), put(shared, Name="Shared Levels and Grids")), [{"box": "", "what": "The workset Shared Levels and Grids is not what it was."}])
         self.assertEqual(meanwhile(put(shared, IsOpen=False), put(shared, IsOpen=True)),

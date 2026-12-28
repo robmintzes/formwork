@@ -120,7 +120,7 @@ class Plan(object):
         for row in self.rows:
             name = same_name(row["name"])
             row["problem"] = wrong_with(row["name"], is_valid) or (
-                "This project has a scope box with this name." if name in taken else "Another copy has this name." if times[name] > 1 else "")
+                "This project has a scope box with this name. If it is the same one, press Remove." if name in taken else "Another copy has this name." if times[name] > 1 else "")
 
     def can_run(self):
         return bool(self.rows) and not any(row["problem"] for row in self.rows) and not (self.workset and self.workset["problem"])
