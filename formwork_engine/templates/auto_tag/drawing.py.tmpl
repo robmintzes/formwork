@@ -1,0 +1,127 @@
+# -*- coding: utf-8 -*-
+"""Auto Tag: what the preview draws, a tag with its sample text and an element beside it. Nothing here knows Revit.
+
+A drawing is {"lines": [points], "fills": [{"loops": [points], "masks": whether it hides what is under it}], "texts": [text], "box"}, in
+inches on paper around the head of the tag, with y up. A text is {"text", "at", "along", "up", "width", "height", "h", "v", "font", "size",
+"bold", "italic", "underline", "narrow", "wraps"}: ``along`` and ``up`` are the ways it runs, ``h`` and ``v`` say which point of its frame is
+``at``, and ``narrow`` is its width factor.
+"""
+from __future__ import absolute_import, division, print_function
+import math
+
+import {{ ns }}_tags_placement as placement
+
+__author__ = {{ author_literal }}
+
+LETTER = 0.6                # how wide a letter is, for its size. A family doesn't say how wide its text is.
+H = {"Left": (0.0, 1.0), "Center": (-0.5, 0.5), "Right": (-1.0, 0.0)}
+V = {"Top": (-1.0, 0.0), "Middle": (-0.5, 0.5), "Bottom": (0.0, 1.0)}
+
+
+# -- a tag ---------------------------------------------------------------------------------------
+
+def _frame_box(text, width):
+    """The box of a text that is so wide."""
+    return placement.extents([[text["at"][axis] + across * width * text["along"][axis] + high * text["height"] * text["up"][axis] for axis in (0, 1)]
+                              for across in H[text["h"]] for high in V[text["v"]]])
+
+
+def text_box(text):
+    """About what a text covers. Its frame can be much wider: 2" around 0.7" of text in one tag that was measured."""
+    longest = max([len(line.strip()) for line in text["text"].replace("\r", "\n").replace("\v", "\n").split("\n")])
+    return _frame_box(text, min(text["width"], longest * text["size"] * text["narrow"] * LETTER) if longest and text["size"] else text["width"])
+
+
+def drawing(lines=(), fills=(), texts=()):
+    points = [point for line in lines for point in line] + [point for fill in fills for loop in fill["loops"] for point in loop]
+    for text in texts:
+        left, bottom, right, top = text_box(text)
+        points += [(left, bottom), (right, top)]
+    return {"lines": list(lines), "fills": list(fills), "texts": list(texts), "box": list(placement.extents(points)) if points else None}
+
+
+def joined(drawings):
+    """One drawing of several, in this order."""
+    return drawing(*[[item for each in drawings for item in each[part]] for part in ("lines", "fills", "texts")])
+
+
+def placed(found, at, along, up):
+    """A drawing that is part of another one: ``at`` a point, with its x and y going these ways."""
+    def way(point):
+        return [along[axis] * point[0] + up[axis] * point[1] for axis in (0, 1)]
+
+    def there(points):
+        return [[at[axis] + way(point)[axis] for axis in (0, 1)] for point in points]
+    return drawing([there(line) for line in found["lines"]], [dict(fill, loops=[there(loop) for loop in fill["loops"]]) for fill in found["fills"]],
+                   [dict(text, at=there([text["at"]])[0], along=way(text["along"]), up=way(text["up"])) for text in found["texts"]])
+
+
+def turned(found):
+    """A tag that reads from the bottom up."""
+    return placed(found, (0, 0), (0, 1), (-1, 0))
+
+
+def stand_in(words):
+    """A box with a name in it, for a tag that hasn't been read."""
+    wide, high = max(0.5, 0.075 * len(words) + 0.1), 0.25
+    text = {"text": words, "at": (0, 0), "along": (1, 0), "up": (0, 1), "width": wide, "height": high, "h": "Center", "v": "Middle", "font": "", "size": 0.09,
+            "bold": False, "italic": False, "underline": False, "narrow": 1.0, "wraps": False}
+    around = placement.extents([(-wide / 2, -high / 2), (wide / 2, high / 2)])
+    return dict(drawing([_rectangle(*around)], [], [text]), box=list(around))
+
+
+# -- what it is a tag of -------------------------------------------------------------------------
+
+def _rectangle(left, bottom, right, top):
+    return [(left, bottom), (right, bottom), (right, top), (left, top), (left, bottom)]
+
+
+def _around(u, v, radius, start=0, end=360):
+    steps = max(2, int(abs(end - start) / 7.5))
+    return [(u + radius * math.cos(math.radians(start + (end - start) * step / steps)), v + radius * math.sin(math.radians(start + (end - start) * step / steps)))
+            for step in range(steps + 1)]
+
+
+# {glyph: (the box that Revit has for the element, [lines])}, in feet, with the middle of the box at (0, 0).
+ELEMENTS = {
+    "door": ((-1.5, -0.25, 1.5, 0.25), [_rectangle(-3.5, -0.25, -1.5, 0.25), _rectangle(1.5, -0.25, 3.5, 0.25), _rectangle(-1.5, 0.25, -1.38, 3.25), _around(-1.5, 0.25, 3, 0, 90)]),
+    "window": ((-2, -0.25, 2, 0.25), [_rectangle(-4, -0.25, 4, 0.25), _rectangle(-2, -0.25, 2, 0.25), [(-2, 0), (2, 0)]]),
+    "furniture": ((-1.1, -1.1, 1.1, 1.1), [_rectangle(-0.8, -1.1, 0.8, 0.7), _rectangle(-1.1, 0.7, 1.1, 1.1), _rectangle(-1.1, -0.8, -0.8, 0.7), _rectangle(0.8, -0.8, 1.1, 0.7)]),
+    "casework": ((-3, -1, 3, 1), [_rectangle(-3, -1, 3, 1), [(-3, -0.8), (3, -0.8)], [(-1, -0.8), (-1, 1)], [(1, -0.8), (1, 1)]]),
+    "light": ((-1, -1, 1, 1), [_around(0, 0, 1), [(-0.7, -0.7), (0.7, 0.7)], [(-0.7, 0.7), (0.7, -0.7)]]),
+    "plumbing": ((-0.85, -1.2, 0.85, 1.2), [_rectangle(-0.85, 0.6, 0.85, 1.2), _around(0, -0.45, 0.75)]),
+    "wall": ((-6, -0.25, 6, 0.25), [_rectangle(-6, -0.25, 6, 0.25)]),
+    "ceiling": ((-4, -4, 4, 4), [_rectangle(-4, -4, 4, 4), [(-4, 0), (4, 0)], [(0, -4), (0, 4)]]),
+    "generic": ((-1.5, -1.5, 1.5, 1.5), [_rectangle(-1.5, -1.5, 1.5, 1.5), [(-1.5, -1.5), (1.5, 1.5)]]),
+}
+# {name: (its words, the outline, the point that Revit has for the room)}. The middle of the last two is not in them.
+ROOMS = {
+    "rectangle": ("Rectangle", [(-10, -7), (10, -7), (10, 7), (-10, 7)], (-6, -3)),
+    "l": ("L-shaped", [(-10, -7), (10, -7), (10, -2), (-4, -2), (-4, 7), (-10, 7)], (-7, 2)),
+    "u": ("U-shaped", [(-10, -7), (10, -7), (10, 7), (5, 7), (5, -2), (-5, -2), (-5, 7), (-10, 7)], (-7, 2)),
+}
+
+
+def element(glyph, room="rectangle"):
+    """(the box of an element, its lines, the point inside as reader.py has it)"""
+    if glyph != "room":
+        return ELEMENTS[glyph] + (None,)
+    _, outline, point = ROOMS[room]
+    return placement.extents(outline), [outline + outline[:1]], None if placement.is_inside((0, 0), [outline]) else point
+
+
+def scene(tag, glyph, position, offset, scale, leader, room="rectangle"):
+    """What the page draws, in inches on paper, with the middle of the element at (0, 0): {"element": [lines], "head": where the tag's drawing goes,
+    "from", "to": where the offset is measured, or None, "leader": [points] or None}."""
+    box, lines, inside = element(glyph, room)
+    inches = 12.0 / scale
+    ink = tag["box"] or (0, 0, 0, 0)
+
+    def paper(point):
+        return [round(point[0] * inches, 5), round(point[1] * inches, 5)]
+    goal = placement.target(box, position, offset, scale, inside)
+    head = placement.head(position, goal, [side / inches for side in ink], (0, 0))
+    start = placement.target(box, position, 0, scale, inside)
+    end = [goal[axis] if way else head[axis] for axis, way in enumerate(placement.POSITIONS[position])]
+    return {"element": [[paper(point) for point in line] for line in lines], "head": paper(head), "from": paper(start) if offset else None, "to": paper(goal) if offset else None,
+            "leader": [paper(start), paper(end)] if leader else None}

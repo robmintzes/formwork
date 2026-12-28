@@ -28,6 +28,7 @@ def _registry() -> dict[str, Adapter]:
     from formwork_engine.adapters import (
         common,
         array_along_path,
+        auto_tag,
         copy_filters,
         copy_scope_boxes,
         crop_adjust,
@@ -74,6 +75,7 @@ def _registry() -> dict[str, Adapter]:
         "material-legend": material_legend.render,
         "type-mark-sync": type_mark_sync.render,
         "materials-batch": materials_batch.render,
+        "auto-tag": auto_tag.render,
         "pattern-studio": pattern_studio.render,
         "reload-pyrevit": reload_pyrevit.render,
         "revit-addin": revit_addin.render,

@@ -1,0 +1,48 @@
+# -*- coding: utf-8 -*-
+"""Auto Tag: which kind of tag goes on which kind of element. Revit has no call that says so, so it is a list.
+
+The names are Revit's built-in categories. A Revit that doesn't have both of a pair leaves the pair out: OST_ColumnTags came with 2023.
+"""
+from __future__ import absolute_import, print_function
+
+__author__ = {{ author_literal }}
+
+PLANS = ("FloorPlan", "CeilingPlan")
+KINDS = {"FloorPlan": "Floor plan", "CeilingPlan": "Ceiling plan", "AreaPlan": "Area plan"}
+SPATIAL = ("room", "space", "area")
+# A tag of this category can be on any element, so it counts as a tag of every category.
+ANY_CATEGORY = "OST_MultiCategoryTags"
+
+
+def _row(host, tag, label, glyph, creator="element", kinds=PLANS):
+    return {"host": host, "tag": tag, "label": label, "glyph": glyph, "creator": creator, "kinds": kinds}
+
+
+# In the order of the page. ``glyph`` is what the preview draws for it, and ``creator`` how Revit makes the tag.
+ROWS = (
+    _row("OST_Rooms", "OST_RoomTags", "Rooms", "room", "room"),
+    _row("OST_MEPSpaces", "OST_MEPSpaceTags", "Spaces", "room", "space"),
+    _row("OST_Areas", "OST_AreaTags", "Areas", "room", "area", ("AreaPlan",)),
+    _row("OST_Doors", "OST_DoorTags", "Doors", "door"),
+    _row("OST_Windows", "OST_WindowTags", "Windows", "window"),
+    _row("OST_Furniture", "OST_FurnitureTags", "Furniture", "furniture"),
+    _row("OST_FurnitureSystems", "OST_FurnitureSystemTags", "Furniture Systems", "furniture"),
+    _row("OST_Casework", "OST_CaseworkTags", "Casework", "casework"),
+    _row("OST_Columns", "OST_ColumnTags", "Columns", "generic"),
+    _row("OST_StructuralColumns", "OST_StructuralColumnTags", "Structural Columns", "generic"),
+    _row("OST_Planting", "OST_PlantingTags", "Planting", "generic"),
+    _row("OST_LightingFixtures", "OST_LightingFixtureTags", "Lighting Fixtures", "light"),
+    _row("OST_PlumbingFixtures", "OST_PlumbingFixtureTags", "Plumbing Fixtures", "plumbing"),
+    _row("OST_SpecialityEquipment", "OST_SpecialityEquipmentTags", "Specialty Equipment", "generic"),
+    _row("OST_GenericModel", "OST_GenericModelTags", "Generic Models", "generic"),
+    _row("OST_ElectricalFixtures", "OST_ElectricalFixtureTags", "Electrical Fixtures", "generic"),
+    _row("OST_MechanicalEquipment", "OST_MechanicalEquipmentTags", "Mechanical Equipment", "generic"),
+    _row("OST_Walls", "OST_WallTags", "Walls", "wall"),
+    _row("OST_Ceilings", "OST_CeilingTags", "Ceilings", "ceiling"),
+    _row("OST_Floors", "OST_FloorTags", "Floors", "generic"),
+)
+BY_HOST = dict([(row["host"], row) for row in ROWS])
+
+
+def is_spatial(row):
+    return row["creator"] in SPATIAL

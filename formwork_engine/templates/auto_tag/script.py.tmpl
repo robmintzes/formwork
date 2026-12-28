@@ -1,0 +1,297 @@
+# -*- coding: utf-8 -*-
+"""Auto Tag: put tags on what has none, in one view or in many.
+
+Generated, managed file. The window stays open. The page asks what is in the views, sets a rule for each category, and has the tags made, one view
+at a time. control.py has what the window knows, and this file what it needs from Revit and Windows for that.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+import System
+from System.Collections.Generic import List
+from System.Windows.Threading import DispatcherPriority
+from pyrevit import DB, forms, revit
+from {{ package }} import remembered
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.changes import Unsure
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+import {{ ns }}_tags_control as control
+import {{ ns }}_tags_family as family
+import {{ ns }}_tags_reader as reader
+import {{ ns }}_tags_writer as writer
+
+__author__ = {{ author_literal }}
+__title__ = "Auto Tag"
+TITLE = "Auto Tag"
+STORE = "auto-tag"
+HERE = os.path.dirname(os.path.abspath(__file__))
+EVENT_PROGRESS, EVENT_FINISHED = "tag_progress", "tag_finished"
+
+
+class Outside(object):
+    """What control.py needs of Revit, for one project."""
+    room = remembered.LONGEST - 8 * 1024        # for presets, in letters. The rest is for the rules that were used last.
+
+    def __init__(self, uidoc):
+        self.uidoc, self.doc = uidoc, uidoc.Document
+
+    def check(self):
+        """Raise when the window can't work with its project now."""
+        if not self.doc.IsValidObject:
+            raise control.Stop("The project this window was opened from is closed. Close this window, too.")
+        if revit.doc is None or not revit.doc.Equals(self.doc):
+            raise control.Stop(u"Another project is active in Revit. Go back to {} to go on.".format(self.doc.Title))
+        if self.doc.IsReadOnly or self.doc.IsModifiable:
+            raise control.Stop("Revit is busy with this project. Finish what you are doing there, then try again.")
+
+    def project(self):
+        self.check()
+        view = self.doc.ActiveView
+        there = view is not None and reader.kind_of(view) is not None
+        sheet = view if view is not None and reader.is_sheet(view) else None
+        return {"title": self.doc.Title, "metric": reader.is_metric(self.doc), "links": reader.can_read_links(),
+                "active": {"id": eid_int(view.Id) if view is not None else 0, "name": view.Name if view is not None else "",
+                           "why": "" if there else "Only floor, ceiling and area plans can be tagged here."},
+                "sheet": {"id": eid_int(sheet.Id), "name": u"{} {}".format(sheet.SheetNumber, sheet.Name)} if sheet is not None else None}
+
+    def views(self, scope):
+        """([(id, name)] of the views to look at, how many others there are)"""
+        self.check()
+        what = scope["what"]
+        if what == control.VIEW:
+            found = [self.doc.ActiveView]
+        elif what == control.VIEWS:
+            found = [self.doc.GetElement(eid(key)) for key in scope["views"]]
+        else:
+            sheets = reader.all_sheets(self.doc) if what == control.ON_SHEETS else [self.doc.ActiveView] if what == control.SHEET else [
+                self.doc.GetElement(eid(key)) for key in scope["sheets"]]
+            found = reader.views_on(self.doc, [sheet for sheet in sheets if sheet is not None and reader.is_sheet(sheet)])
+        there = [view for view in found if view is not None]
+        mine = [view for view in there if reader.kind_of(view) is not None]
+        return [(eid_int(view.Id), view.Name) for view in mine], len(there) - len(mine)
+
+    def types(self):
+        return reader.tag_types(self.doc)
+
+    def tagged(self):
+        self.check()
+        return reader.tagged(self.doc)
+
+    def read(self, key, tags, with_links, links_read):
+        """A record of a view, or None when the view is gone."""
+        self.check()
+        view = self.doc.GetElement(eid(key))
+        return reader.read_view(self.doc, view, tags, with_links, links_read) if view is not None else None
+
+    def tag(self, record, chosen, types, tags):
+        try:
+            return writer.tag_view(self.doc, self.doc.GetElement(eid(record["view"])), record, chosen, types, tags)
+        except Unsure as reason:
+            raise control.Stop(u"{}".format(reason))
+
+    def take_back(self, made):
+        self.check()
+        number, warnings = writer.take_back(self.doc, made)
+        for words in warnings:
+            log(u"Auto Tag: Revit said while the tags were taken back: {}", words)
+        return number
+
+    def family(self, kind):
+        self.check()
+        return family.read(self.doc, self.doc.GetElement(eid(kind)).Family)
+
+    def show(self, key, made=()):
+        """Open a view, and select these tags in it."""
+        self.check()
+        view = self.doc.GetElement(eid(key))
+        if view is None:
+            raise ValueError("This view is no longer there.")
+        self.uidoc.ActiveView = view
+        if made:
+            self.uidoc.Selection.SetElementIds(List[DB.ElementId]([tag.Id for tag in writer.tags_of(self.doc, made)]))
+            self.uidoc.RefreshActiveView()          # Revit doesn't repaint by itself while this window is open
+
+    def remembered(self):
+        return remembered.read(STORE)
+
+    def remember(self, values):
+        remembered.write(STORE, values)
+
+
+class AutoTagWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes what is open first, and the page asks while tags are being made
+
+    def __init__(self, uidoc):
+        self.outside, self.steps = Outside(uidoc), None
+        self.control = control.Control(self.outside)
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1280, 820
+        self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
+        doc = self.outside.doc
+        if doc.IsValidObject and args.GetDocument().Equals(doc):
+            self.control.is_old = True
+
+    # -- in steps: each runs when the window has nothing else to do, so that Stop and the progress get through
+
+    def _queue(self):
+        self.Dispatcher.BeginInvoke(DispatcherPriority.Background, System.Action(self._step))
+
+    def _step(self):
+        """Do one step, and queue the next. Never raises: it would reach Revit's own message loop."""
+        try:
+            if self._disposed:              # closed without being asked, as when Revit shuts it
+                self.control.stop()
+            try:
+                progress = next(self.steps)
+            except StopIteration:
+                self.steps = None
+                self.post_event(EVENT_FINISHED, self.control.state())
+            else:
+                self.post_event(EVENT_PROGRESS, progress)
+                self._queue()
+        except Exception as error:
+            log(u"Auto Tag: a step failed: {}", error)
+
+    def _start(self, what):
+        self.steps = self.control.start(what)
+        self._queue()
+        return {"started": what}
+
+    # -- the page's calls. Each returns the state, unless it says something else, or raises with a sentence for the user.
+
+    @expose
+    def init_data(self):
+        """The state:
+
+        revision    it counts up
+        title       of the project. metric: whether it uses millimeters
+        busy        "find" or "tag" while that is being done, or "". Only stop, and preview without ``read``, can be called then
+        error       why what was being done has ended, or ""
+        notices     [sentence], each said once
+        scope       {"what": "view", "sheet", "views", "sheets" or "on_sheets", "views": [id], "sheets": [id], "linked"}
+        active      the active view: {"id", "name", "why": why it can't be tagged, or ""}
+        sheet       the active sheet: {"id", "name"}, or None when the active view is not a sheet. Then "sheet" can't be chosen.
+        links_why   why linked models can't be looked at, or ""
+        found       None before anything was found, or {"views": how many, "names": the first three, "others": how many views of the scope can't be
+                    tagged, "broken": [{"name", "why"}] of those that couldn't be read, "links": [{"name", "to_tag", "by_view": in how many views it is
+                    shown by one of its own views, which brings its own tags}], "unread": how many tags Revit couldn't tell about, "current": whether it is
+                    of the scope as it is now, "old": whether the project has changed since. A run looks at each view again, so it can be done all the same}
+        categories  what was found, in this order: [{"host": to send, "label", "glyph", "to_tag", "tagged", "outside": outside the crop, "hidden": in views that
+                    have their tags turned off, "off": how many views have, "linked": how many of all are in linked models, "types": [[family, type]], "on", "type":
+                    [family, type] or None, "missing": the "Family: Type" that the rule wants and this project doesn't have, or "", "why": why it can't be turned
+                    on, or "", "position": "NW", "N", ... "C" ... "SE", "offset": as it is written, "leader", "leader_why": why the user has no choice about it, or "",
+                    "turned": whether the tags read from the bottom up}]
+        primary     {"label", "enabled", "why": why not, in a sentence}
+        result      None, or what the last run did: tally.report. made: how many tags of it can be taken back
+        presets     [name]"""
+        return self.control.state()
+
+    @expose
+    def look_again(self):
+        """When the window has the focus again: another view may be the active one."""
+        return self.control.look_again()
+
+    @expose
+    def views_to_pick(self):
+        """Not the state: reader.views_to_pick. It can take a moment in a large project."""
+        self.outside.check()
+        return reader.views_to_pick(self.outside.doc)
+
+    @expose
+    def set_scope(self, what="", views=None, sheets=None, linked=False):
+        return self.control.set_scope(what, views or [], sheets or [], linked)
+
+    @expose
+    def find(self):
+        """Look what is in the views. Returns {"started"} at once, then sends "tag_progress" {"what", "done", "total", "name"} for each view and
+        "tag_finished" with the state."""
+        return self._start("find")
+
+    @expose
+    def tag(self):
+        """Make the tags. Like ``find``."""
+        return self._start("tag")
+
+    @expose
+    def stop(self):
+        """Stop after the view that is being done."""
+        self.control.stop()
+        return {"stopping": True}
+
+    @expose
+    def set_rule(self, host="", changes=None):
+        """Change some of {"on", "type", "position", "offset", "leader", "turned"} of a category."""
+        return self.control.set_rule(host, changes or {})
+
+    @expose
+    def choose(self, hosts=None, on=True):
+        return self.control.choose(hosts or [], on)
+
+    @expose
+    def preview(self, host="", room="rectangle", read=False):
+        """Not the state: what control.preview returns. "tag" is a drawing as drawing.py has it, and "scene" says where it goes."""
+        return self.control.preview(host, room, bool(read))
+
+    @expose
+    def save_preset(self, name=""):
+        return self.control.save_preset(name)
+
+    @expose
+    def use_preset(self, name=""):
+        return self.control.use_preset(name)
+
+    @expose
+    def delete_preset(self, name=""):
+        return self.control.delete_preset(name)
+
+    @expose
+    def take_back(self):
+        return self.control.take_back()
+
+    @expose
+    def show_view(self, view=0, tags=False):
+        """Open a view in Revit, and with ``tags`` select those that the last run made in it."""
+        self.control.idle()
+        self.outside.show(view, self.control.made_in(view) if tags else ())
+        return self.control.look_again()
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Auto Tag client error: {}", message or "(no message)")
+        if stack:
+            log("Auto Tag client stack: {}", stack)
+        return {"logged": True}
+
+
+def main():
+    doc = revit.doc
+    if doc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. This tool tags the views of a project, not of a family.", title=TITLE)
+        return
+    window = None
+    try:
+        window = AutoTagWindow(revit.uidoc)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except control.Refusal as reason:
+        forms.alert(u"{}".format(reason), title=TITLE)
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+    finally:
+        if window is not None:
+            window.control.close()
+
+
+if __name__ == "__main__":
+    main()

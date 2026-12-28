@@ -95,6 +95,7 @@ none has had its live Revit check.
 | `material-legend` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `type-mark-sync` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `materials-batch` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
+| `auto-tag` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `pattern-studio` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `reload-pyrevit` | Support | `pyrevit-sample` | GPL-3.0-only |
 

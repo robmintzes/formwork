@@ -1007,6 +1007,7 @@ const SURFACES = [
   ['material-legend', 'Material Legend', 'Draws a finish legend with a swatch for each material, and keeps it up to date. Requires the web tool host and the tool UI kit.'],
   ['type-mark-sync', 'Type Mark Sync', 'Writes the mark of the finish material into the Type Mark of floor, ceiling and roof types. Requires the web tool host and the tool UI kit.'],
   ['materials-batch', 'Materials Batch', 'Keeps the materials of a project in step with an Excel file: names, marks, patterns and colors. Needs Excel on the computer. Requires the web tool host and the tool UI kit.'],
+  ['auto-tag', 'Auto Tag', 'Puts tags on what has none, in one plan or in every plan on the sheets, with a tag type and a place for each category. Requires the web tool host and the tool UI kit.'],
   ['pattern-studio', 'Pattern Studio', 'Draws, checks and creates Revit fill patterns. Uses the pattern engine from pyRevit, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['reload-pyrevit', 'Reload', 'Reloads pyRevit so changed tools appear. Adapted from pyRevit, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the pyRevit sample.'],
   ['revit-addin', 'Revit add-in starter', 'C# add-in project (Revit 2025-2027) with a ribbon button and a read-only command that uses the same theme. Builds with the .NET SDK; no NuGet packages.'],

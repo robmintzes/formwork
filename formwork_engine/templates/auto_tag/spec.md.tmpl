@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-auto-tag] {{ tab_display }} Auto Tag
+
+## [TB-{{ tab_id }}-auto-tag-annotation] Annotation Panel
+
+```yaml
+tools:
+  - id: auto-tag
+    display_name: Auto Tag
+    type: PushButton
+    category: annotation
+    risk: Medium
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Tag what has no tag yet in floor, ceiling and area plans, in one view, on chosen sheets or on all of them, with a tag type and a place for each category. Shows how a tag will look first, and can take back what the last run made.
+    source_path: {{ button_path }}
+```
