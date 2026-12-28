@@ -1,3 +1,268 @@
 # -*- coding: utf-8 -*-
-"""Spline to Arcs: placeholder."""
+"""Spline to Arcs: walls on the new arcs.
+
+``for_page`` reads what the page offers. ``check`` turns the page's choices into a job, planned from the fit this window
+made, or says why no walls can be built. ``build`` makes them inside a transaction that run.py has open, and measures each
+one against its arc: a wall that isn't where the preview shows it undoes the run.
+"""
+from __future__ import absolute_import, division, print_function
+import math
+
+from pyrevit import DB
+
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+import {{ ns }}_arcs_lines as lines
+import {{ ns }}_arcs_walls as walls
+
 __author__ = {{ author_literal }}
+
+LOCATION_LINES = (          # in the order of their values
+    DB.WallLocationLine.WallCenterline, DB.WallLocationLine.CoreCenterline, DB.WallLocationLine.FinishFaceExterior,
+    DB.WallLocationLine.FinishFaceInterior, DB.WallLocationLine.CoreExterior, DB.WallLocationLine.CoreInterior)
+IN_FAMILY = "Walls can only be built in a project, not in a family."
+NO_LEVEL = "This view has no level, so walls cannot be placed from it."
+NOT_HORIZONTAL = "This spline is not on a horizontal plane, so walls cannot be placed on it."
+NO_TYPES = "This project has no basic wall types."
+FIRST_HEIGHT = 10.0                     # feet, for a wall whose top then goes to a level
+MEASURED_AT = (0.5, 0.3, 0.7)           # along each wall, away from its ends, where neighbors are mitered
+
+
+class Problems(lines.Refused):
+    """Why no walls can be built, one sentence each."""
+
+    def __init__(self, sentences):
+        lines.Refused.__init__(self, u" ".join(sentences))
+        self.sentences = list(sentences)
+
+
+def name_of(element):
+    return DB.Element.Name.__get__(element)     # a type's own Name can't be read from IronPython
+
+
+# -- what the project has ----------------------------------------------------------------------
+
+def _location_offsets(wall_type):
+    """How far each location line is from the wall's center, toward the exterior, or None for a type without layers."""
+    structure = wall_type.GetCompoundStructure()
+    if structure is None:
+        return None
+    offsets = dict((value, structure.GetOffsetForLocationLine(line)) for value, line in enumerate(LOCATION_LINES))
+    return walls.location_offsets(offsets, wall_type.Width)
+
+
+def wall_types(doc):
+    """[{"id", "name", "width_ft", "location_ft"}] for the basic walls, by name."""
+    found = []
+    for wall_type in DB.FilteredElementCollector(doc).OfClass(DB.WallType):
+        if wall_type.Kind == DB.WallKind.Basic:
+            offsets = _location_offsets(wall_type)
+            if offsets is None:
+                log(u"Spline to Arcs: the wall type {} has no layers and is left out", name_of(wall_type))
+            else:
+                found.append({"id": eid_int(wall_type.Id), "name": name_of(wall_type), "width_ft": wall_type.Width, "location_ft": offsets})
+    return sorted(found, key=lambda entry: entry["name"].lower())
+
+
+def levels(doc):
+    """[{"id", "name", "elevation_ft"}], from the lowest up, by the height that geometry is measured from."""
+    found = [{"id": eid_int(level.Id), "name": name_of(level), "elevation_ft": level.ProjectElevation}
+             for level in DB.FilteredElementCollector(doc).OfClass(DB.Level)]
+    return sorted(found, key=lambda entry: (entry["elevation_ft"], entry["name"].lower()))
+
+
+def _level_of_view(doc, source):
+    view = doc.GetElement(source.OwnerViewId)
+    return None if view is None else view.GenLevel          # None in a section, an elevation or a drafting view
+
+
+def why_not(doc, source, plane, types):
+    """Why no walls can be placed from this spline, or ""."""
+    if doc.IsFamilyDocument:
+        return IN_FAMILY
+    if lines.kind_of(source) == "detail":
+        if _level_of_view(doc, source) is None:
+            return NO_LEVEL
+    elif abs(abs(plane.normal.Z) - 1.0) > 1e-6:
+        return NOT_HORIZONTAL
+    return "" if types else NO_TYPES
+
+
+def _first_level(doc, source, plane, found):
+    """The level the walls start on: the view's, or for a model line the nearest one."""
+    if lines.kind_of(source) == "detail":
+        level = _level_of_view(doc, source)
+        return None if level is None else eid_int(level.Id)
+    return min(found, key=lambda level: abs(level["elevation_ft"] - plane.origin.Z))["id"] if found else None
+
+
+def _first_type(doc, types):
+    """The project's default wall type when it is a basic one, or the first by name."""
+    ids = [entry["id"] for entry in types]
+    usual = eid_int(doc.GetDefaultElementTypeId(DB.ElementTypeGroup.WallType))
+    return usual if usual in ids else ids[0] if ids else None
+
+
+def for_page(doc, source, plane, unit):
+    """What the page's walls step offers and starts with."""
+    data = {"available": False, "reason": IN_FAMILY, "types": [], "levels": [], "default_type_id": None, "default_level_id": None,
+            "plan_mirrored": plane.mirrored, "short_curve_ft": doc.Application.ShortCurveTolerance, "defaults": walls.default_walls(unit)}
+    if not doc.IsFamilyDocument:
+        types, found = wall_types(doc), levels(doc)
+        reason = why_not(doc, source, plane, types)
+        data.update(available=not reason, reason=reason, types=types, levels=found, default_type_id=_first_type(doc, types),
+                    default_level_id=_first_level(doc, source, plane, found))
+    return data
+
+
+# -- the plan ----------------------------------------------------------------------------------
+
+def _plan(doc, fit, wall_type, location_line, side):
+    offsets = _location_offsets(wall_type)
+    if offsets is None:
+        raise Problems(["The chosen wall type has no layers to place a location line on."])
+    rows = fit.rows(lambda point: (point.X, point.Y))
+    return offsets[location_line], walls.plan_walls(rows, wall_type.Width, offsets[location_line], side, doc.Application.ShortCurveTolerance)
+
+
+def _basic_type(doc, key):
+    wall_type = doc.GetElement(eid(key))
+    if not isinstance(wall_type, DB.WallType) or wall_type.Kind != DB.WallKind.Basic:
+        raise Problems(["The chosen wall type is no longer in the project, or is not a basic wall."])
+    return wall_type
+
+
+def _level(doc, key, which):
+    level = doc.GetElement(eid(key))
+    if not isinstance(level, DB.Level):
+        raise Problems(["The chosen {} level is no longer in the project.".format(which)])
+    return level
+
+
+def faces(doc, fit, sent, face):
+    """The segments to dimension, measured on the walls' chosen face, or None when the dimensions go on the arcs."""
+    request = walls.wall_dimensions_request(sent)
+    if request is None:
+        return None
+    wall_type = _basic_type(doc, request["type_id"])
+    _, plan = _plan(doc, fit, wall_type, request["location_line"], request["side"])
+    return walls.wall_face_segments(fit.for_dimensions(), plan, wall_type.Width, request["side"], face)
+
+
+def check(doc, source, plane, fit, sent, unit):
+    """The job for ``build``, or None when no walls are wanted. Raises Problems."""
+    try:
+        request = walls.walls_request(sent)
+    except ValueError as error:
+        raise Problems(["The wall settings could not be read: {}.".format(error)])
+    if request is None:
+        return None
+    reason = why_not(doc, source, plane, [True])
+    if reason:
+        raise Problems([reason])
+    wall_type, base = _basic_type(doc, request["type_id"]), _level(doc, request["base_level_id"], "base")
+    top = _level(doc, request["top_level_id"], "top") if request["top_mode"] == "level" else None
+    location, plan = _plan(doc, fit, wall_type, request["location_line"], request["side"])
+    problems = list(plan["problems"])
+    too_low = walls.top_problem(base.ProjectElevation, request["base_offset_ft"], request["top_mode"], request["height_ft"],
+                                None if top is None else top.ProjectElevation, request["top_offset_ft"])
+    if too_low:
+        problems.append(too_low)
+    if problems:
+        raise Problems([walls.problem_text(problem, unit, doc.Application.ShortCurveTolerance) for problem in problems])
+    return dict(request, wall_type=wall_type, type_name=name_of(wall_type), width_ft=wall_type.Width, location_ft=location, base_level=base,
+                top_level=top, plan=plan, arcs=[segment.curve for segment in fit.segments], unit=unit)
+
+
+# -- the walls ---------------------------------------------------------------------------------
+
+def _set(wall, built_in, value, what):
+    parameter = wall.get_Parameter(built_in)
+    if parameter is None or parameter.IsReadOnly or not parameter.Set(value):
+        raise lines.Refused("Revit would not set the {} of a new wall.".format(what))
+
+
+def build(doc, job):
+    """The walls, in the order of the arcs."""
+    height = job["height_ft"] if job["top_level"] is None else FIRST_HEIGHT
+    z, built = job["base_level"].ProjectElevation, []
+    for entry in job["plan"]["walls"]:
+        start, middle, end = [DB.XYZ(point[0], point[1], z) for point in (entry["a"], entry["m"], entry["b"])]
+        curve = DB.Arc.Create(start, end, middle) if entry["kind"] == "arc" else DB.Line.CreateBound(start, end)
+        wall = DB.Wall.Create(doc, curve, job["wall_type"].Id, job["base_level"].Id, height, job["base_offset_ft"], False, False)
+        if wall is None:
+            raise lines.Refused("Revit did not make wall {}.".format(entry["index"] + 1))
+        # On its centerline while it may be turned around, so that its faces change places and it stays put.
+        _set(wall, DB.BuiltInParameter.WALL_KEY_REF_PARAM, walls.LOC_WALL_CENTER, "location line")
+        built.append((wall, curve))
+    doc.Regenerate()
+    for wall, curve in built:
+        if _exterior_is_wrong(wall, curve, job["side"]):
+            wall.Flip()
+    for wall, _ in built:
+        _set(wall, DB.BuiltInParameter.WALL_KEY_REF_PARAM, job["location_line"], "location line")
+        if job["top_level"] is not None:
+            _set(wall, DB.BuiltInParameter.WALL_HEIGHT_TYPE, job["top_level"].Id, "top")
+            _set(wall, DB.BuiltInParameter.WALL_TOP_OFFSET, job["top_offset_ft"], "top offset")
+        if not job["join"]:
+            DB.WallUtils.DisallowWallJoinAtEnd(wall, 0)
+            DB.WallUtils.DisallowWallJoinAtEnd(wall, 1)
+    doc.Regenerate()
+    for index, (wall, _) in enumerate(built):
+        problem = _misplaced(wall, job["arcs"][index], job)
+        if problem is not None:
+            problem = dict(problem, index=index, location_line=job["location_line"])
+            raise lines.Refused(walls.problem_text(problem, job["unit"], doc.Application.ShortCurveTolerance))
+    return [wall for wall, _ in built]
+
+
+def _exterior_is_wrong(wall, curve, side):
+    """Orientation points out of the wall at its own start, and that can be either end of the curve it was made from."""
+    def flat(vector):
+        return vector.X, vector.Y
+    start = wall.Location.Curve.GetEndPoint(0)
+    ends = [(flat(curve.GetEndPoint(end)), flat(curve.ComputeDerivatives(float(end), True).BasisX)) for end in (0, 1)]
+    tangent = walls.chain_tangent_at(flat(start), ends[0][0], ends[0][1], ends[1][0], ends[1][1])
+    return walls.flip_needed(flat(wall.Orientation), tangent, side)
+
+
+# -- measuring them ----------------------------------------------------------------------------
+
+def side_faces(wall, side):
+    """[(reference, face)] of one side of a wall."""
+    found, _ = lines.refused(lambda: list(DB.HostObjectUtils.GetSideFaces(wall, side)))
+    pairs = [(reference, lines.refused(lambda: wall.GetGeometryObjectFromReference(reference))[0]) for reference in found or []]
+    return [(reference, face) for reference, face in pairs if face is not None]
+
+
+def _offset(faces_, point, direction):
+    """How far the nearest of these faces is from ``point``, measured along ``direction``, or None."""
+    hits = [hit for hit in (face.Project(point) for _, face in faces_) if hit is not None]
+    if not hits:
+        return None
+    way = min(hits, key=lambda hit: hit.Distance).XYZPoint - point
+    return way.X * direction[0] + way.Y * direction[1]
+
+
+def _misplaced(wall, arc, job):
+    """What is wrong with where the wall is, as walls.problem_text takes it, or None. Measured halfway up, from its arc."""
+    exterior, interior = side_faces(wall, DB.ShellLayerType.Exterior), side_faces(wall, DB.ShellLayerType.Interior)
+    box = wall.get_BoundingBox(None)
+    unreadable = {"code": "faces_unreadable"}
+    if box is None:
+        return unreadable
+    found, measured = [], False
+    for place in MEASURED_AT:
+        frame = arc.ComputeDerivatives(place, True)
+        length = math.hypot(frame.BasisX.X, frame.BasisX.Y)
+        out = -frame.BasisX.Y / length * job["side"], frame.BasisX.X / length * job["side"]
+        point = DB.XYZ(frame.Origin.X, frame.Origin.Y, (box.Min.Z + box.Max.Z) / 2.0)
+        offsets = _offset(exterior, point, out), _offset(interior, point, out)
+        if None not in offsets:
+            measured = True
+            problem = walls.face_check(offsets[0], offsets[1], job["width_ft"], job["location_ft"])
+            if problem is not None:
+                found.append(problem)
+    if not measured:
+        return unreadable
+    return max(found, key=lambda problem: problem["distance_ft"]) if found else None

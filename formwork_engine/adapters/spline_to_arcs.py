@@ -13,7 +13,7 @@ from formwork_engine.adapters.tool_port import ToolPort, render_tool
 from formwork_engine.png import Canvas, circle
 from formwork_engine.profile import Profile
 
-MODULES = ("build", "dimensions", "fitter", "lines", "preferences", "profile", "walls")
+MODULES = ("annotate", "build", "dimensions", "fitter", "lines", "preferences", "profile", "run", "walls")
 
 
 def icon(profile: Profile, dark: bool) -> bytes:

@@ -1,0 +1,208 @@
+# -*- coding: utf-8 -*-
+"""Spline to Arcs: the run. The only place that opens transactions.
+
+The arcs, the deleted spline and the walls go in together or not at all. Dimensions on walls need the walls committed
+first, because Revit miters joined walls only then, so they get a transaction of their own, and a group makes it all one
+step to undo. Dimensions that Revit takes back again cost nothing else.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from System.Collections.Generic import List
+
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_arcs_annotate as annotate
+import {{ ns }}_arcs_build as build
+import {{ ns }}_arcs_dimensions as dimensions
+import {{ ns }}_arcs_fitter as fitter
+import {{ ns }}_arcs_lines as lines
+import {{ ns }}_arcs_profile as profile
+import {{ ns }}_arcs_walls as walls
+
+__author__ = {{ author_literal }}
+
+UNDO = "Spline to Arcs"
+STARTED, COMMITTED = DB.TransactionStatus.Started, DB.TransactionStatus.Committed
+
+
+class Verdict(DB.IFailuresPreprocessor):
+    """Takes a transaction back when Revit reports an error, where its dialog would offer to delete part of the work instead.
+    Warnings are kept for the result and taken off the dialog."""
+
+    def __init__(self):
+        self.warnings, self.errors = [], []
+
+    def PreprocessFailures(self, accessor):
+        for message in list(accessor.GetFailureMessages()):
+            text = message.GetDescriptionText()
+            if message.GetSeverity() == DB.FailureSeverity.Warning:
+                self.warnings.append(text)
+                accessor.DeleteWarning(message)
+            else:
+                self.errors.append(text)
+        return DB.FailureProcessingResult.ProceedWithRollBack if self.errors else DB.FailureProcessingResult.Continue
+
+
+def in_transaction(doc, name, work, warnings):
+    """What ``work`` returns, once Revit has committed it. Anything else raises, with nothing kept."""
+    transaction, verdict = DB.Transaction(doc, name), Verdict()
+    try:
+        if transaction.Start() != STARTED:
+            raise lines.Refused("Revit did not start the change.")
+        options = transaction.GetFailureHandlingOptions()
+        options.SetFailuresPreprocessor(verdict)
+        options.SetForcedModalHandling(True)            # so that Commit has the last word
+        options.SetClearAfterRollback(True)
+        transaction.SetFailureHandlingOptions(options)
+        made = work()
+        if transaction.Commit() != COMMITTED:
+            raise lines.Refused(u"Revit took the change back: {}".format(u" ".join(verdict.errors) or "it gave no reason."))
+        return made
+    finally:
+        warnings += verdict.warnings
+        if transaction.HasStarted() and not transaction.HasEnded():
+            transaction.RollBack()
+        transaction.Dispose()
+
+
+def in_one_step(doc, work):
+    """What ``work`` returns. The transactions in it become one step to undo, and are all taken back when it raises."""
+    group = DB.TransactionGroup(doc, UNDO)
+    try:
+        group.IsFailureHandlingForcedModal = True
+        if group.Start() != STARTED:
+            raise lines.Refused("Revit did not start the change.")
+        made = work()
+        if group.Assimilate() != COMMITTED:
+            raise lines.Refused("Revit did not finish the change.")
+        return made
+    finally:
+        if group.HasStarted() and not group.HasEnded():
+            group.RollBack()
+        group.Dispose()
+
+
+# -- the plan ----------------------------------------------------------------------------------
+
+def plan(doc, source, plane, fit, choice, unit):
+    """Everything a run needs, checked before anything changes. Raises lines.Refused. ``choice`` is the page's
+    {"walls", "dimensions"}."""
+    job = build.check(doc, source, plane, fit, choice.get("walls"), unit)
+    settings = dimensions.normalize_settings(choice.get("dimensions"))
+    if annotate.why_not(doc):
+        settings["place_dimensions"] = False
+    on_walls = job is not None and job["delete_arcs"]
+    segments = fit.for_dimensions()
+    if on_walls:
+        segments = walls.wall_face_segments(segments, job["plan"], job["width_ft"], job["side"], settings["wall_face"])
+    detail = lines.kind_of(source) == "detail"
+    return {"source": source, "fit": fit, "walls": job, "on_walls": on_walls, "settings": settings,
+            "dimensions": dimensions.plan_dimensions(segments, settings),
+            "view": doc.GetElement(source.OwnerViewId) if detail else doc.ActiveView, "unit": unit}
+
+
+# -- the run -----------------------------------------------------------------------------------
+
+def failed(reasons, summary="Nothing was changed"):
+    return {"status": "failed", "summary": summary, "counts": {"ok": 0, "warn": 0, "fail": 1}, "items": [], "log": list(reasons), "select": []}
+
+
+def run(doc, plan_):
+    """Make the change. Returns a result for the result dialog, with "select": what to leave selected."""
+    try:
+        done = _convert(doc, plan_)
+    except build.Problems as reason:
+        return failed(reason.sentences)
+    except lines.Refused as reason:
+        log(u"Spline to Arcs: refused: {}", reason)
+        return failed([u"{}".format(reason)])
+    except Exception as error:
+        log(u"Spline to Arcs: failed: {}", error)
+        return failed([u"Revit stopped the change: {}".format(error)])
+    return report(plan_, done)
+
+
+def _convert(doc, plan_):
+    """{"lines", "walls", "placed", "warnings", "replacement"}, all of it in the project."""
+    job, fit = plan_["walls"], plan_["fit"]
+    replacement = lines.Replacement(doc, plan_["source"])
+    done = {"replacement": replacement, "warnings": [], "walls": [], "placed": annotate.Placed()}
+    wanted = plan_["dimensions"]["radial"] or plan_["dimensions"]["arc_length"]
+
+    def draw():
+        done["lines"] = [replacement.draw(segment.curve) for segment in fit.segments]
+        replacement.delete_source()
+        if job is not None:
+            done["walls"] = build.build(doc, job)
+        if plan_["on_walls"]:
+            doc.Delete(List[DB.ElementId]([line.Id for line in done["lines"]]))
+            done["lines"] = []
+        elif wanted:
+            doc.Regenerate()            # a new line has nothing to refer to before this
+            done["placed"] = annotate.place(doc, plan_["view"], plan_["dimensions"], plan_["settings"],
+                                            lambda index: annotate.of_line(index, done["lines"][index]))
+
+    def dimension_the_walls():
+        done["placed"] = annotate.place(doc, plan_["view"], plan_["dimensions"], plan_["settings"], lambda index: annotate.of_wall(
+            index, done["walls"][index], plan_["settings"]["wall_face"], plan_["view"]))
+
+    def both():
+        in_transaction(doc, UNDO, draw, done["warnings"])
+        try:
+            in_transaction(doc, "Dimension the walls", dimension_the_walls, done["warnings"])
+        except lines.Refused as reason:
+            done["placed"] = annotate.Placed()
+            done["placed"].notes.append(u"The walls have no dimensions. {}".format(reason))
+
+    if plan_["on_walls"] and wanted:
+        in_one_step(doc, both)
+    else:
+        in_transaction(doc, UNDO, draw, done["warnings"])
+    return done
+
+
+# -- the result --------------------------------------------------------------------------------
+
+def _count(number, one, many=None):
+    return "{} {}".format(number, one if number == 1 else many or one + "s")
+
+
+def report(plan_, done):
+    """What is in the project now."""
+    fit, job, unit, settings = plan_["fit"], plan_["walls"], plan_["unit"], plan_["settings"]
+    metrics, placed = fit.metrics(), done["placed"]
+    notes = placed.notes + done["replacement"].notes
+    arcs, straight = _count(metrics["arc_count"], "arc"), _count(metrics["line_count"], "straight line")
+    made = arcs + (" and " + straight if metrics["line_count"] else "")
+    parts = [_count(len(done["walls"]), "wall") if plan_["on_walls"] else made]
+    if done["walls"] and not plan_["on_walls"]:
+        parts.append(_count(len(done["walls"]), "wall"))
+    if placed.dimensions:
+        parts.append(_count(len(placed.dimensions), "dimension"))
+    said = notes + [u"Revit warns: {}".format(text) for text in done["warnings"]]
+    said += ["Made: {}.".format(made),
+             "Farthest from the spline: {}.".format(profile.format_deviation(metrics["max_deviation_in"], unit)),
+             "Shortest piece: {}.".format(profile.format_length(metrics["shortest_segment_ft"], unit))]
+    layout = profile.chain_layout(fit.rows(lambda point: (point.X, point.Y)))
+    said.append(profile.joint_stations_line([joint["station_ft"] for joint in layout["joints"]], unit))
+    if done["replacement"].attached["text"]:
+        said.append(u"Deleted with the spline: {}.".format(done["replacement"].attached["text"]))
+    if job is not None:
+        names = {"base": build.name_of(job["base_level"]), "top": None if job["top_level"] is None else build.name_of(job["top_level"])}
+        said += walls.walls_log_lines(job, job["type_name"], job["width_ft"], names, job["plan"], unit, [])
+    if settings["place_dimensions"]:
+        said.append("Dimensions: {} of {} placed.".format(
+            len(placed.dimensions), len(plan_["dimensions"]["radial"]) + len(plan_["dimensions"]["arc_length"])))
+    said.append("Undo brings the spline back in one step.")
+    items = [{"id": eid_int(line.Id), "label": "Segment {}".format(index + 1), "status": "ok"} for index, line in enumerate(done["lines"])]
+    items += [{"id": eid_int(wall.Id), "label": u"Wall {}: {}".format(index + 1, job["type_name"]), "status": "ok"}
+              for index, wall in enumerate(done["walls"])]
+    items += [{"id": eid_int(each.Id), "label": "Dimension", "status": "ok"} for each in placed.dimensions]
+    return {"status": "partial" if notes else "success", "summary": "The spline is now " + _list(parts),
+            "counts": {"ok": len(items), "warn": len(notes) + len(done["warnings"]), "fail": 0}, "items": items, "log": said,
+            "select": [element.Id for element in done["walls"] or done["lines"]]}
+
+
+def _list(parts):
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
