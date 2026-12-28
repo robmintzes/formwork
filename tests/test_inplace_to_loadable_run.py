@@ -17,6 +17,7 @@ from tests.test_tool_ports import profile
 PROFILE = profile("bimxbert")
 
 
+@unittest.skipUnless(os.name == "nt", "The tool saves files by Windows' rules, and Revit runs nowhere else")
 class ToolCase(unittest.TestCase):
     def setUp(self):
         self.doc, self.alerts = revit.project(), []

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -158,6 +159,7 @@ async function pick(data, check) {
 '''
 
 
+@unittest.skipUnless(os.name == "nt", "The answers come from the tool's own Python, which has Windows' rules for files")
 class NodeCase(unittest.TestCase):
     def run_page(self, body, name="bimxbert"):
         files = rendered(name)
