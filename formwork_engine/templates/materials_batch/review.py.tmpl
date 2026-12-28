@@ -372,7 +372,7 @@ def _pick_by_name(materials, match_mark, name, match_name, namings):
 
 
 def build_review(library_rows, resolutions, model_materials, mode,
-                 naming=None, pattern_index=None, finish_codes=None, load_namings=None):
+                 naming=None, pattern_index=None, finish_codes=None, load_namings=None, has_standards=True):
     """The review rows in library order, then the project's leftovers.
 
     resolutions is {row key: resolution}, from graphics.resolve_library. A review row's "key" is its library row's
@@ -505,8 +505,9 @@ def build_review(library_rows, resolutions, model_materials, mode,
         values = graphics.effective_values(resolution, mode) if resolution else None
         attention = []
         # Values are blank for lack of a standard: a row without one in any graphics mode, or any row in Standard
-        # mode (custom or edited too). A row without a Mark gets no such note; its own warning says enough.
-        if mark and values is not None and resolution.get("standard_values") is None and (
+        # mode (custom or edited too). A row without a Mark gets no such note; its own warning says enough. In a firm that
+        # has no standards at all, nobody has to hear that of every material.
+        if has_standards and mark and values is not None and resolution.get("standard_values") is None and (
                 mode == graphics.MODE_STANDARD or resolution.get("state") == graphics.STATE_NO_STANDARD):
             attention.append({"text": graphics.no_standard_note(mark, finish_codes), "blocking": False})
         for problem in value_problems(values, pattern_index) if values else []:

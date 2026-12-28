@@ -41,7 +41,8 @@ HOSTS: dict[str, str] = {"copy-filters": "tests.support.copy_filters", "inplace-
                          "renumber-along-path": "tests.support.renumber_along_path", "spline-to-arcs": "tests.support.spline_to_arcs",
                          "segment-slicer": "tests.support.segment_slicer", "grid-bubbles": "tests.support.grid_bubbles",
                          "crop-adjust": "tests.support.crop_adjust", "copy-scope-boxes": "tests.support.copy_scope_boxes",
-                         "material-legend": "tests.support.material_legend", "type-mark-sync": "tests.support.type_mark_sync"}
+                         "material-legend": "tests.support.material_legend", "type-mark-sync": "tests.support.type_mark_sync",
+                         "materials-batch": "tests.support.materials_batch"}
 # Stands where WebView2 stands, so the page and its bridge can't tell the difference. The steps are
 # the window's idle moments: slow enough to watch a run, and to stop it.
 HOST_SCRIPT = """(function () {

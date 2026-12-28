@@ -20,6 +20,7 @@ plain, ElementId, NONE = revit_curves.plain, revit_curves.ElementId, revit_curve
 Refusal, BadArgument = revit_curves.InvalidOperationException, revit_curves.ArgumentException
 Element, Color, FillPatternElement, named = revit_legends.Element, revit_legends.Color, revit_legends.FillPatternElement, revit_legends.named
 PROHIBITED = revit_legends.PROHIBITED
+MATERIALS = -2000700
 
 
 class Document(revit_marks.Document):
@@ -31,10 +32,13 @@ class Document(revit_marks.Document):
         revit_marks.Document.__init__(self, title)
         self.unused_breaks, self.meddles, self.takes_along = None, None, []
 
+    def GetWorksharingCentralModelPath(self):
+        return plain(Empty=not self.central_path, path=self.central_path)
+
     def GetUnusedElements(self, kinds):
         if self.unused_breaks is not None:
             raise self.unused_breaks
-        assert list(kinds) == [ElementId("OST_Materials")] or [key.Value for key in kinds] == ["OST_Materials"], "ask for materials only"
+        assert [key.Value for key in kinds] == [MATERIALS], "ask for materials only"
         used = [key.Value for each in self.all() if isinstance(each, Layers) for key in each.keys]
         return [each.Id for each in self.all() if isinstance(each, Material) and each.Id.Value not in used]
 
@@ -157,6 +161,7 @@ def modules(doc, alerts=None):
     found = revit_marks.modules(doc, alerts)
     db = found["Autodesk.Revit.DB"]
     db.Material, db.FillPatternElement, db.Transaction, db.Color = Material, FillPatternElement, Transaction, Color
+    db.BuiltInCategory.OST_Materials = MATERIALS
     db.FillPatternTarget = plain(Drafting="Drafting", Model="Model")
     db.ModelPathUtils = plain(ConvertModelPathToUserVisiblePath=staticmethod(lambda path: path.path))
     return found

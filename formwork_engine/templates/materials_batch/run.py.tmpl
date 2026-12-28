@@ -199,15 +199,10 @@ class Run(object):
             self._discard(pairs)
             return result("revit_failed", u"{} {} was not changed.".format(sentence(error), self.title))
         # The project may have changed from here on, so every way leads to _swap.
-        skipped = self._held() + done["skipped"]
+        skipped = done["skipped"]
         pairs, unconfirmed, note = self._hold_back(pairs, set([each["key"] for each in skipped]))
         return self._swap(pairs, "The project has changed.", note, applied=done["applied"], skipped=skipped, unconfirmed=unconfirmed,
                           warnings=done["warnings"], undo=done["undo"])
-
-    def _held(self):
-        """The rows of the library that a run leaves out until something is fixed."""
-        held = [row for row in self.look["rows"] if row["action"] == review.ACTION_ATTENTION and not row["not_in_file"]]
-        return [{"key": row["key"], "reason": [each["text"] for each in row["attention"] if each["blocking"]][0]} for row in held]
 
     def _hold_back(self, pairs, skipped):
         """(pairs, [row's key] of edits that couldn't be held back, what to say about them)

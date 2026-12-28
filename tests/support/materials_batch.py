@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import functools
 import importlib
@@ -24,9 +25,12 @@ COLUMNS = ("Graphics", "Surface FG Pattern", "Surface FG Color", "Surface BG Pat
            "Cut BG Pattern", "Cut BG Color", "Shading Color", "Shading Uses Render Appearance", "Transparency")
 
 
-def look(marker="Custom", surface="", surface_color="", cut="", cut_color="", shading="", render="No", transparency="0"):
-    """The tool's columns of a row."""
+def look(surface="", surface_color="", cut="", cut_color="", shading="", render="No", transparency="0", marker="Custom"):
+    """The tool's columns of a row with graphics of its own."""
     return [marker, surface, surface_color, "", "", cut, cut_color, "", "", shading, render, transparency]
+
+
+PLAIN = ["Standard"] + [""] * 11
 
 
 # A library that goes with revit_materials.project.
@@ -35,24 +39,31 @@ ROWS = [
     ["WD-01", "Oak, white", "Rift cut", "Any", *look(surface="Wood grain [Model]", surface_color="0,0,0", shading="205,172,125")],              # as it is
     ["WD-02", "Walnut, oiled", "", "Any", *look(surface="Wood grain [Model]", surface_color="0,0,0", shading="96,66,48")],                       # another name and color
     ["CP-01", "Carpet tile", "", "", *look(cut="Concrete", cut_color="60,60,60", shading="88,96,110")],                                           # another pattern
-    ["ST-01", "Limestone, honed", "", "", *look("Standard", shading="")],                                                                          # its Mark was cleared in Revit
+    ["ST-01", "Limestone, honed", "", "", *PLAIN],                                                                          # its Mark was cleared in Revit
     ["TL-01", "Porcelain tile", "12 x 24, stacked", "", *look(surface="Tile 12x24", surface_color="150,150,150", shading="196,200,202")],        # new
-    ["GL-01", "Glass: laminated", "", "", *look("Standard")],                                                                                      # a letter that Revit refuses
+    ["GL-01", "Glass: laminated", "", "", *PLAIN],                                                                                      # a letter that Revit refuses
     ["MT-01", "Zinc", "", "", *look(surface="Zinc seams", surface_color="0,0,0")],                                                                 # a pattern that isn't there
-    ["", "Sealant, clear", "", "", *look("Standard")],                                                                                             # no Mark
+    ["", "Sealant, clear", "", "", *PLAIN],                                                                                             # no Mark
 ]
 NAMING = {"prefix": "_", "separator": "_", "include_mark": "Yes", "include_item_name": "Yes", "item_name_case": "source"}
 
 
 @functools.lru_cache(maxsize=None)
-def python_files(name: str) -> tuple[tuple[str, bytes], ...]:
-    """The generated Python of this profile's web kit and of the tool, by where it goes on the path, and the standards."""
+def python_folder(name: str) -> str:
+    """A folder with the generated Python of this profile's web kit and of the tool, and the standards. One for all tests, so that Python
+    compiles eight thousand lines only once."""
     profile = made[name]
     library = layout.web_host_dir(profile.config.technical).rsplit("/", 1)[0] + "/"
     folder = TOOL.button_dir(profile) + "/"
-    return tuple((file.path[len(prefix):].replace("script.py", "materials_script.py"), file.content)
-                 for file in web_host.render(profile).files + render_tool(profile, TOOL).files
-                 for prefix in (library, folder) if file.path.startswith(prefix) and file.path.endswith((".py", ".csv")))
+    kept = tempfile.TemporaryDirectory(prefix="formwork-materials-python-")
+    atexit.register(kept.cleanup)
+    for file in web_host.render(profile).files + render_tool(profile, TOOL).files:
+        for prefix in (library, folder):
+            if file.path.startswith(prefix) and file.path.endswith((".py", ".csv")):
+                target = Path(kept.name, file.path[len(prefix):].replace("script.py", "materials_script.py"))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(file.content)
+    return kept.name
 
 
 def save_library(path, rows=None, mode="custom", **more) -> str:
@@ -75,17 +86,12 @@ def loaded(profile: Profile, doc, alerts: list | None = None, standards: str | N
     before = dict(sys.modules)
     with tempfile.TemporaryDirectory(prefix="formwork-materials-") as directory:
         made[technical.namespace] = profile
-        for path, content in python_files(technical.namespace):
-            target = Path(directory, "tool", path)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(content)
-        if standards is not None:
-            Path(directory, "tool", "standards.csv").write_text(standards, encoding="utf-8")
+        python = python_folder(technical.namespace)
         for name in list(sys.modules):
             if name.split(".")[0] == package or name.startswith((prefix, "materials_script")):
                 del sys.modules[name]
         sys.modules.update(stubs)
-        sys.path.insert(0, str(Path(directory, "tool")))
+        sys.path.insert(0, python)
         try:
             script = importlib.import_module("materials_script")
             script.said = []
@@ -94,12 +100,15 @@ def loaded(profile: Profile, doc, alerts: list | None = None, standards: str | N
                     module.log = lambda text, *args: script.said.append(text.format(*args))
             script.remembered.FOLDER, script.folder = str(Path(directory, "remembered")), Path(directory, "project")
             script.folder.mkdir()
+            if standards is not None:
+                script.Outside.standards = str(Path(directory, "standards.csv"))
+                Path(directory, "standards.csv").write_text(standards, encoding="utf-8")
             script.files, script.held = stubs["System.IO"], stubs["System.IO"].held
             workbooks.stand_in(script.excel, sys.modules[prefix + "_source"], sys.modules[prefix + "_library"])
             script.excel.ExcelSession = workbooks.Session
             yield script
         finally:
-            sys.path.remove(str(Path(directory, "tool")))
+            sys.path.remove(python)
             for name in set(sys.modules) - set(before):
                 del sys.modules[name]
             sys.modules.update(before)

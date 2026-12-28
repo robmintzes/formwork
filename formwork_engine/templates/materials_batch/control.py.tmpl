@@ -325,6 +325,7 @@ class Control(object):
         summary     a few words
         message     sentences about the library, or ""
         applied     [{"name", "what"}], skipped [{"name", "reason"}], warnings [sentence]
+        held        how many rows of the library were left out because they can't be applied, as the list says
         undo        whether Revit can take it back
         marks       whether Marks were edited here: after an Undo the library still has the new ones"""
         applied = [{"name": names[key]["material_name"], "what": self._did(names[key])} for key in done["applied"]]
@@ -335,7 +336,8 @@ class Control(object):
         summary = u"{} changed".format(counted(len(applied), "material")) if applied else "Nothing in the project was changed"
         if done["status"] == "ok" and not applied and not skipped:
             summary = "The library is saved"
-        return {"status": status, "summary": summary, "message": done["message"], "applied": applied, "skipped": skipped, "warnings": done["warnings"],
+        held = len([row for row in names.values() if row["action"] == review.ACTION_ATTENTION and not row["not_in_file"]])
+        return {"status": status, "summary": summary, "message": done["message"], "applied": applied, "skipped": skipped, "held": held, "warnings": done["warnings"],
                 "undo": done["undo"], "marks": bool(done["marks"])}
 
     def _did(self, row):

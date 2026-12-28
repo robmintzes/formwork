@@ -99,7 +99,7 @@ class Open(object):
     def compare(self):
         namings = [runs.naming_from_metadata(self.library["metadata"])] + runs.previous_namings(self.library["metadata"])
         rows = review.build_review(self.rows_now(), self.resolutions, self.project["materials"], self.mode, self.naming,
-                                   self.project["pattern_index"], self.codes(), load_namings=namings)
+                                   self.project["pattern_index"], self.codes(), load_namings=namings, has_standards=bool(self.standards))
         self.rows, self.choices = review.apply_choices(rows, self.choices)
 
     def take_over(self, other):
