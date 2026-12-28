@@ -14,6 +14,7 @@ from tests.support.revit_links import ScopeBox
 from tests.test_tool_ports import profile
 
 PROFILE = profile("bimxbert")
+OTHER_SHAPE = "The copy did not have the size of the original, or it was turned."
 
 
 def refuse(*args):
@@ -212,7 +213,7 @@ class RunTests(ToolCase):
         for change, back, reason in ((dict(shifts=revit.XYZ(0, 0, 1)), dict(shifts=None), "The copy was not in the same place as the original."),
                                      (dict(brings=2), dict(brings=1), "Revit copied something else along for it."), (dict(brings=0), dict(brings=1), "Revit copied nothing for it."),
                                      (dict(stuck=True), dict(stuck=False), "Revit did not put the copy on the workset Shared Levels and Grids."),
-                                     (dict(stretches=(110, 91, 12)), dict(stretches=None), "The copy did not have the size of the original."),
+                                     (dict(stretches=(110, 91, 12)), dict(stretches=None), OTHER_SHAPE), (dict(turns=0.1), dict(turns=0.0), OTHER_SHAPE),
                                      (dict(without=("ELEM_PARTITION_PARAM",)), dict(without=()), "Revit would not set the workset of the copy."),
                                      (dict(locked=("VOLUME_OF_INTEREST_NAME",)), dict(locked=()), "Revit would not set the name of the copy.")):
             self.doc.__dict__.update(change)
@@ -221,10 +222,34 @@ class RunTests(ToolCase):
             self.assertEqual(set(self.boxes()), {"Level 1", "Core"})
         self.doc.keeps_names = True
         self.assertEqual(self.apply("Level 2", own={"Level 2": "Second"})["done"]["rows"][0]["reason"], "Revit called the copy Level 2.")
-        self.doc.keeps_names, self.doc.stretches = False, (61, 60, 80)
-        self.assertEqual(self.apply(("Tower (North)", "Podium"))["done"]["status"], "success", "in a turned link only the height can be compared")
-        self.doc.stretches = (60, 60, 81)
-        self.assertEqual(self.apply(("Tower (North)", "Tower - Low"))["done"]["rows"][0]["reason"], "The copy did not have the size of the original.")
+
+    def test_a_copy_is_compared_by_its_corners_in_a_turned_link_too(self):
+        podium, lager = ("Tower (North)", "Podium"), "Möbellager"
+        for change in (dict(stretches=(61, 60, 80)), dict(stretches=(60, 60, 81)), dict(stretches=None, turns=0.1)):
+            self.doc.__dict__.update(change)
+            self.assertEqual(self.apply(podium)["done"]["rows"][0]["reason"], OTHER_SHAPE, change)
+        self.doc.turns = -0.8               # from 0.4 to -0.4, which a box along the axes doesn't show
+        self.assertEqual(self.apply(lager)["done"]["rows"][0]["reason"], OTHER_SHAPE)
+        self.doc.turns = 0.0
+        self.assertEqual(self.apply(podium, lager)["done"]["status"], "success")
+
+    def test_a_copy_without_edges_is_compared_by_the_box_around_it(self):
+        for edges in (None, []):
+            with mock.patch.object(ScopeBox, "get_Geometry", lambda box, options: edges):
+                self.use(revit.project())
+                self.doc.stretches = (110, 91, 12)
+                self.assertEqual(self.apply("Level 2")["done"]["rows"][0]["reason"], OTHER_SHAPE)
+                self.doc.stretches = (61, 60, 80)
+                self.assertEqual(self.apply(("Tower (North)", "Podium"))["done"]["status"], "success", "in a turned link only the height can be compared")
+                self.doc.stretches = (60, 60, 81)
+                self.assertEqual(self.apply(("Tower (North)", "Tower - Low"))["done"]["rows"][0]["reason"], OTHER_SHAPE)
+
+    def test_corners_have_no_order(self):
+        same, square = self.script.plans.same_corners, [[0, 0, 0], [4, 0, 0], [4, 3, 0], [0, 3, 0]]
+        self.assertTrue(same(square, [[4, 3, 0.009], [0, 0, 0], [0, 3, 0], [4, 0, 0]], 0.01))
+        self.assertFalse(same(square, [[4, 3, 0.011], [0, 0, 0], [0, 3, 0], [4, 0, 0]], 0.01))
+        self.assertFalse(same(square, square[:3], 0.01))
+        self.assertFalse(same(square, square[:3] + [[0, 0, 0]], 0.01), "each of both has one in the other")
 
     def test_a_link_that_goes_while_it_is_copied(self):
         with mock.patch.object(self.script.plans, "surprises", return_value=[]):
@@ -264,8 +289,8 @@ class WindowTests(ToolCase):
         structure = self.link("Harbor Library - Structure : 1")
         box = next(each for each in structure.source.all() if each._name == "Level 2")
 
-        def meanwhile(change, back, **how):
-            model = self.preview("Level 2", **how)
+        def meanwhile(change, back, box="Level 2", **how):
+            model = self.preview(box, **how)
             change()
             events = list(self.doc.events)
             found = self.window.apply(model["revision"])
@@ -282,6 +307,8 @@ class WindowTests(ToolCase):
         self.assertEqual(meanwhile(put(box, size=(110, 90.004, 12)), put(box, size=(110, 90, 12))), moved, "less than the units show")
         self.assertEqual(meanwhile(put(structure, place=revit.Place(0, 1, 0)), put(structure, place=revit.Place())), moved)
         self.assertEqual(meanwhile(put(box, size=(10, 10, 10)), put(box, size=(110, 90, 12))), moved)
+        lager = next(each for each in structure.source.all() if each._name == "Möbellager")
+        self.assertEqual(meanwhile(put(lager, turned=-0.4), put(lager, turned=0.4), box="Möbellager"), [{"box": "Möbellager", "what": moved[0]["what"]}], "the box around it is the same")
         self.assertEqual(meanwhile(put(box, _name="Second"), put(box, _name="Level 2")), [{"box": "Level 2", "what": "It is called Second now."}])
         self.assertEqual(meanwhile(put(box, _name="Second", size=(10, 10, 10)), put(box, _name="Level 2", size=(110, 90, 12)), own={"Level 2": "Mine"}), moved)
         source = structure.source

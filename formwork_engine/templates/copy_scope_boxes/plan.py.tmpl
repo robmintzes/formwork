@@ -6,8 +6,8 @@
     {"names": [name] of its own scope boxes, "workshared", "worksets": [{"id", "name", "open", "owner": who else has it, or ""}],
      "active": id of the active one,
      "used": [id] of the worksets its scope boxes are on, one for each box,
-     "links": [{"id", "name", "turned": the way it lies in the project, as six numbers, "boxes": [{"id", "name", "workset", "size": text,
-                "reach": [x, y, z] of its size, "middle": [x, y, z] in the project}]}],
+     "links": [{"id", "name", "turned": the way it lies in the project, as six numbers, "boxes": [{"id", "name", "workset", "size": text, and what
+                reader.place_of says of it in the project}]}],
      "unloaded": [name of a link that isn't loaded]}
 """
 from __future__ import absolute_import, division, print_function
@@ -146,8 +146,19 @@ def text_of_affix(value):
     return value if isinstance(value, TEXT) else u""
 
 
-def _far(one, other):
+def far(one, other):
     return max(abs(a - b) for a, b in zip(one, other))
+
+
+def same_corners(one, other, within):
+    """Whether two boxes have the same corners, in whatever order Revit gives them."""
+    return len(one) == len(other) and all(any(far(a, b) <= within for b in there) for here, there in ((one, other), (other, one)) for a in here)
+
+
+def _same_place(one, other):
+    if one["corners"] and other["corners"]:
+        return same_corners(one["corners"], other["corners"], SAME_PLACE)
+    return far(one["middle"], other["middle"]) <= SAME_PLACE and far(one["reach"], other["reach"]) <= SAME_PLACE
 
 
 def surprises(shown, now):
@@ -161,8 +172,7 @@ def surprises(shown, now):
             found.append({"box": name, "what": other["problem"]})
         elif other["name"] != row["name"]:
             found.append({"box": name, "what": u"It is called {} now.".format(other["box"]["name"])})
-        elif (_far(other["box"]["middle"], row["box"]["middle"]) > SAME_PLACE or _far(other["box"]["reach"], row["box"]["reach"]) > SAME_PLACE
-              or _far(other["link"]["turned"], row["link"]["turned"]) > 1e-6):
+        elif not _same_place(other["box"], row["box"]) or far(other["link"]["turned"], row["link"]["turned"]) > 1e-6:
             found.append({"box": name, "what": "It has moved or turned, or it has another size."})
     before, after = shown.workset, now.workset
     if before is None and after is not None:

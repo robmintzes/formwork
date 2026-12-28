@@ -44,13 +44,14 @@ class Workset(object):
 
 
 class Document(revit_curves.Document):
-    """``worksets`` make it workshared. ``refuses_copies`` are the names of scope boxes that Revit won't copy, and ``shifts`` moves
-    every copy."""
+    """``worksets`` make it workshared. ``refuses_copies`` are the names of scope boxes that Revit won't copy. ``shifts`` moves
+    every copy, and ``turns`` turns it."""
 
     def __init__(self, title, worksets=(), unit="feetFractionalInches"):
         revit_curves.Document.__init__(self, title, unit=unit)
         self.worksets = [Workset(index + 1, name) for index, name in enumerate(worksets)]
         self.IsWorkshared, self.refuses_worksets, self.refuses_copies, self.shifts, self.brings = bool(worksets), None, (), None, 1
+        self.turns = 0.0
 
     def must_be_open(self):
         if not self.IsModifiable:
@@ -110,6 +111,20 @@ class ScopeBox(Element):
         half = XYZ((wide * cos + deep * sin) / 2.0, (wide * sin + deep * cos) / 2.0, high / 2.0)
         return plain(Min=self.middle - half, Max=self.middle + half)
 
+    def get_Geometry(self, options):
+        """Its twelve edges. Nothing says which one comes first."""
+        if options is None:
+            raise BadArgument("A non-optional argument was null")
+        cos, sin, (wide, deep, high) = math.cos(self.turned), math.sin(self.turned), [side / 2.0 for side in self.size]
+        across, along, up = XYZ(cos, sin) * wide, XYZ(-sin, cos) * deep, XYZ(0, 0, 1) * high
+        edges = []
+        for way, one, other in ((across, along, up), (along, up, across), (up, across, along)):
+            for a, b in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+                side = self.middle + one * a + other * b
+                edges.append(revit_curves.Line(side - way, side + way))
+        first = self.Id.Value % len(edges)
+        return edges[first:] + edges[:first]
+
     def get_Parameter(self, which):
         if which in self.Document.without:
             return None
@@ -168,7 +183,7 @@ def copy_elements(source, keys, doc, place, options):
         middle = place.OfPoint(box.middle)
         middle = middle + doc.shifts if doc.shifts is not None else middle
         for _ in range(doc.brings):
-            made.append(ScopeBox(doc, box.Name, (middle.X, middle.Y, middle.Z), doc.stretches or box.size, doc.active_workset, box.turned + place.turned).Id)
+            made.append(ScopeBox(doc, box.Name, (middle.X, middle.Y, middle.Z), doc.stretches or box.size, doc.active_workset, box.turned + place.turned + doc.turns).Id)
     return made
 
 

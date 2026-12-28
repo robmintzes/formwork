@@ -29,6 +29,19 @@ class KeepTheProjects(DB.IDuplicateTypeNamesHandler):
         return DB.DuplicateTypeAction.UseDestinationTypes
 
 
+def _misplaced(place, row):
+    """Why a copy isn't where the link shows the original, in a sentence, or "". ``place`` is what reader.place_of says of it."""
+    wanted = row["box"]
+    if place is None or plans.far(place["middle"], wanted["middle"]) > PLACE:
+        return "The copy was not in the same place as the original."
+    if place["corners"] and wanted["corners"]:
+        same = plans.same_corners(place["corners"], wanted["corners"], PLACE)
+    else:           # the box around it: in a turned link, only its height can be compared
+        first = 0 if plans.far(row["link"]["turned"], STRAIGHT) <= 1e-6 else 2
+        same = plans.far(place["reach"][first:], wanted["reach"][first:]) <= PLACE
+    return "" if same else "The copy did not have the size of the original, or it was turned."
+
+
 class Copying(object):
     """``workset`` is the id of the one the copies go to, once there is one."""
 
@@ -76,12 +89,9 @@ class Copying(object):
         self.doc.Regenerate()
         if box.Name != row["name"]:
             raise Refused(u"Revit called the copy {}.".format(box.Name))
-        middle, reach = reader.middle_of(box)
-        if middle is None or max(abs(a - b) for a, b in zip(middle, row["box"]["middle"])) > PLACE:
-            raise Refused("The copy was not in the same place as the original.")
-        straight = max(abs(a - b) for a, b in zip(row["link"]["turned"], STRAIGHT)) <= 1e-6
-        if max(abs(a - b) for a, b in list(zip(reach, row["box"]["reach"]))[0 if straight else 2:]) > PLACE:       # turned, only its height can be compared
-            raise Refused("The copy did not have the size of the original.")
+        reason = _misplaced(reader.place_of(box), row)
+        if reason:
+            raise Refused(reason)
         if self.workset is not None and box.WorksetId.IntegerValue != self.workset:         # last: Revit may say less about a copy once it is on a closed workset
             self._set(box, DB.BuiltInParameter.ELEM_PARTITION_PARAM, self.workset, "workset")
             if box.WorksetId.IntegerValue != self.workset:
