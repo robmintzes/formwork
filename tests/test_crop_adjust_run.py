@@ -38,15 +38,24 @@ class ToolCase(unittest.TestCase):
         self.window = self.script.CropAdjustWindow(self.doc, uidoc(self.doc, *[self.views[name] for name in selected]))
 
     def id(self, *names):
-        return [self.views[name].Id.Value for name in names]
+        """What the page calls these views."""
+        return [self.window.number_of(self.views[name]) for name in names]
 
-    def preview(self, *names, left_out=(), shown=None, **settings):
-        """The model for these views, with the first one drawn. A text in ``sides`` or ``offsets`` goes for all four."""
+    def delete(self, name):
+        self.doc.elements.pop(self.views[name].Id.Value)
+
+    def show_instead(self, name, other):
+        """Another view in this one's viewport, as Revit lets a user choose."""
+        next(port for port in self.doc.all() if isinstance(port, revit.Viewport) and port.ViewId == self.views[name].Id).ViewId = self.views[other].Id
+
+    def preview(self, *names, left_out=(), shown=None, scope=None, **settings):
+        """The model for these views, with the first one drawn. A text in ``sides`` or ``offsets`` goes for all four. The sheet, when
+        that is the scope, is A-101."""
         for group in ("sides", "offsets"):
             if isinstance(settings.get(group), str):
                 settings[group] = {"top": settings[group]}
         names = names or ("Level 1",)
-        return self.window.preview(self.id(*names), self.id(shown or names[0])[0], settings, self.id(*left_out))
+        return self.window.preview(self.id(*names), self.id(shown or names[0])[0], settings, self.id(*left_out), scope, self.id("Floor plans")[0] if scope == "sheet" else None)
 
     def apply(self, *names, **settings):
         return self.window.apply(self.preview(*names, **settings)["revision"])
@@ -62,7 +71,7 @@ class StartTests(ToolCase):
             ("East", "Elevation", ""), ("Level 1", "Floor plan", "A-101"), ("Level 1 - East half", "Floor plan", ""), ("Level 1 - Split", "Floor plan", ""),
             ("Level 2", "Floor plan", "A-101"), ("Section 1", "Section", "A-102"), ("Wing - Enlarged", "Floor plan", "A-102")])
         self.assertEqual((init["start"], init["active"]["name"]), ({"views": self.id("Level 1"), "from": "view", "ignored": 0}, "Level 1"))
-        self.assertEqual(init["sheet"], {"name": "A-101 - Floor plans", "views": self.id("Level 1", "Level 2", "Key")})
+        self.assertEqual(init["sheet"], {"id": self.id("Floor plans")[0], "name": "A-101 - Floor plans", "views": self.id("Level 1", "Level 2", "Key")})
         self.assertEqual([(view["name"], view["kind"]) for view in init["more"]], [("Key", "Legend")])
         self.assertEqual((init["settings"]["mode"], init["settings"]["measured"], init["settings"]["linked"], init["metric"]), ("expand", "sheet", True, False))
         self.assertEqual((init["here"], init["one"]), (None, "1'-0\""))
@@ -71,9 +80,9 @@ class StartTests(ToolCase):
         grid = next(element for element in self.doc.all() if isinstance(element, revit.Grid))
         port = next(element for element in self.doc.all() if isinstance(element, revit.Viewport) and element.Name == "Level 2")
         gone = View(self.doc, "Gone", box=(0, 0, 1, 1))
-        gone.IsValidObject = False
-        window = self.script.CropAdjustWindow(self.doc, uidoc(self.doc, self.views["Details"], port, self.views["Level 2"], grid, self.views["Working plans"], gone))
-        start = window.init_data()["start"]
+        self.window = self.script.CropAdjustWindow(self.doc, uidoc(self.doc, self.views["Details"], port, self.views["Level 2"], grid, self.views["Working plans"], gone))
+        self.doc.elements.pop(gone.Id.Value)
+        start = self.window.init_data()["start"]
         self.assertEqual(start, {"views": self.id("Wing - Enlarged", "Section 1", "Notes", "Level 2"), "from": "selection", "ignored": 2})
 
     def test_on_a_sheet_it_starts_with_its_views_and_without_a_crop_with_nothing(self):
@@ -205,6 +214,35 @@ class ViewTests(ToolCase):
         self.assertEqual(self.preview("Wing - Enlarged", sides="1'")["views"][0]["why"], "Its crop has a curved side, which can't be moved here.")
         self.assertIsNone(self.preview("Key", sides="1'")["drawing"])
 
+    def test_who_has_a_view_is_asked_every_time(self):
+        level = self.views["Level 1"].Id
+        self.doc.IsWorkshared, self.doc.newer = True, {}
+
+        def why():
+            return self.row(self.preview("Level 1", "Section 1", sides="1'"), "Level 1")["why"]
+        self.assertEqual(why(), "")
+        self.doc.borrowed = [level]             # nothing that Revit's DocumentChanged tells
+        self.assertEqual(why(), "Someone else is editing it.")
+        self.doc.borrowed = []
+        self.assertEqual(why(), "")
+        for status, words in (("UpdatedInCentral", "The central model has a newer version of it. Use Reload Latest, then come back."),
+                              ("DeletedInCentral", "Someone else has deleted it in the central model."), ("NotYetInCentral", "")):
+            self.doc.newer = {level: status}
+            self.assertEqual(why(), words)
+        self.doc.newer, self.doc.IsDetached = {level: "UpdatedInCentral"}, True
+        self.assertEqual(why(), "", "a detached copy has no central model")
+        with mock.patch.object(self.script.reader.DB.WorksharingUtils, "GetCheckoutStatus", refuse):
+            self.assertEqual(why(), "Revit did not say whether someone else has it (Not now).")
+        self.doc.IsWorkshared, self.doc.borrowed = False, [level]
+        self.assertEqual(why(), "", "nobody else has a project that isn't shared")
+
+    def test_a_view_that_someone_took_since_stops_the_run_once(self):
+        self.doc.IsWorkshared = True
+        model = self.preview("Level 1", "Section 1", sides="1'")
+        self.doc.borrowed = [self.views["Level 1"].Id]
+        self.assertEqual(self.window.apply(model["revision"])["changed"], [{"view": "Level 1", "what": "It would no longer change. Someone else is editing it."}])
+        self.assertEqual([view["name"] for view in self.apply("Level 1", "Section 1", sides="1'")["done"]["views"]], ["Section 1"])
+
     def test_a_view_that_breaks_costs_the_others_nothing(self):
         self.views["Section 1"].GetDependentViewIds = lambda: 1 / 0
         model = self.preview("Level 1", "Section 1", sides="1'")
@@ -213,6 +251,7 @@ class ViewTests(ToolCase):
     def test_loops_are_the_same_wherever_they_start(self):
         same, box = self.script.plans.same_loop, [[0, 0], [4, 0], [4, 2], [0, 2]]
         for other, found in ((box[2:] + box[:2], True), (box[::-1], True), ([[0, 0], [1, 0], [4, 0], [4, 2], [0, 2]], True), ([[0, 0], [4, 0], [4, 2], [0, 2.01]], False),
+                             ([[0, 0], [2, 0.0001], [4, 0], [4, 2], [0, 2]], False),
                              ([box[0], box[2], box[1], box[3]], False), (box[:3], False), (box[:3] + [[9, 9], [0, 2]], False)):
             self.assertIs(same(box, other), found, other)
 
@@ -251,20 +290,81 @@ class ViewTests(ToolCase):
         view = self.views["Wing - Enlarged"]
         view.outline_in = "view"
         self.assertEqual(self.preview("Wing - Enlarged", sides='1/2"')["drawing"]["after"][0], [-2, -2])
-        view.box = (0, 0, 44, 30)                       # Revit's box doesn't fit the outline
-        self.window.forget()
-        model = self.preview("Wing - Enlarged", sides='1/2"')
-        self.assertEqual((model["drawing"]["after"], model["drawing"]["note"]), ([[-2, -2], [46, -2], [46, 32], [-2, 32]], "Drawn as a rectangle, because Revit doesn't say where its outline is."))
-        done = self.window.apply(model["revision"])["done"]
-        self.assertEqual((done["status"], done["views"][0]["said"]), ("success", ["44'-0\" × 34'-0\", was 44'-0\" × 30'-0\""]), "the size it has, not the one that was expected")
-        self.assertEqual((view.box, view.shape[0]), ((-2, -2, 42, 32), (42, -2)))
-        view.box, view.shifts_shape = (0, 0, 60, 30), 0.1
-        self.assertEqual(self.apply("Wing - Enlarged", sides='1/2"')["done"]["views"][0]["reason"], "Its crop did not come out as it was drawn.", "checked all the same")
+        view.shifts_shape = 0.1
+        self.assertEqual(self.apply("Wing - Enlarged", sides='1/2"')["done"]["views"][0]["reason"], "Its crop did not come out as it was drawn.")
+
+    def test_an_outline_that_is_nowhere_stays(self):
+        view = self.views["Wing - Enlarged"]
+        view.box, before = (0, 0, 44, 30), view.shape           # Revit's box doesn't fit the outline
+        for settings in (dict(sides='1/2"'), dict(mode="size", size={"width": "10'"})):
+            model = self.preview("Wing - Enlarged", **settings)
+            self.assertEqual((model["can_run"], model["views"][0]["state"], model["views"][0]["after"], model["views"][0]["why"]),
+                             (False, "stays", None, "Revit doesn't say where the outline of its crop is."))
+        self.assertEqual((model["drawing"]["after"], model["drawing"]["note"]), (None, "Drawn as a rectangle, because Revit doesn't say where its outline is."))
+        done = self.apply("Wing - Enlarged", sides='1/2"', annotation=True, offsets='1/2"')["done"]
+        self.assertEqual((done["status"], done["views"][0]["said"], view.shape), ("success", ["annotation crop changed"], before), "its annotation crop is a distance from it")
 
     def test_which_way_out_is_is_found_by_the_area(self):
         offset = revit.CurveLoop.CreateViaOffset
         with mock.patch.object(revit.CurveLoop, "CreateViaOffset", staticmethod(lambda loop, distance, normal: offset(loop, -distance, normal))):
             self.assertEqual(self.preview("Wing - Enlarged", sides='1/2"')["views"][0]["after"], ["44'-0\"", "34'-0\""])
+
+    def turn(self, name, way):
+        """A view's viewport, turned on its sheet."""
+        next(port for port in self.doc.all() if isinstance(port, revit.Viewport) and port.ViewId == self.views[name].Id).Rotation = way
+        self.window.forget()
+
+    def test_a_view_that_is_turned_on_its_sheet(self):
+        """Turned clockwise, its top is at the right of the sheet, and its left side at the top."""
+        view = self.views["Level 1"]            # (-10, -10, 90, 70)
+        view.offsets = (1 * INCH, 2 * INCH, 3 * INCH, 4 * INCH)
+        for way, box, offsets in (("Clockwise", (-14, -10, 90, 70), (3, 4, 2, 1)), ("Counterclockwise", (-10, -10, 94, 70), (4, 3, 1, 2))):
+            self.turn("Level 1", way)
+            model = self.preview(linked=False, sides={"top": "4'"}, measured="model")
+            self.assertEqual((model["views"][0]["now"], model["views"][0]["after"]), (["80'-0\"", "100'-0\""], ["80'-0\"", "104'-0\""]), way)
+            self.assertEqual([(move["side"], move["by"]) for move in model["drawing"]["moves"]], [("top", 4)])
+            left, bottom, right, top = self.script.plans.extents(model["drawing"]["now"])
+            self.assertEqual((right - left, top - bottom, self.script.plans.extents(model["drawing"]["after"])), (80, 100, [left, bottom, right, top + 4]))
+            self.assertEqual(self.script.plans.extents(model["drawing"]["annotation"]), [left - offsets[2] * 8, bottom - offsets[1] * 8, right + offsets[3] * 8, top + offsets[0] * 8])
+            self.assertIn("It is turned {} on its sheet. Its sides, its width and its height are those on the sheet.".format(way.lower()), model["views"][0]["notes"])
+            self.assertEqual(self.window.apply(model["revision"])["done"]["views"][0]["said"], ["80'-0\" × 104'-0\", was 80'-0\" × 100'-0\""])
+            self.assertEqual((view.box, view.offsets), (box, (1 * INCH, 2 * INCH, 3 * INCH, 4 * INCH)))
+            view.box = (-10, -10, 90, 70)
+        self.turn("Level 1", "None")
+        self.assertEqual(self.preview()["views"][0]["notes"], ["Its dependent view keeps its own crop."])
+
+    def test_the_size_and_the_annotation_crop_of_a_turned_view(self):
+        view = self.views["Level 1"]
+        self.turn("Level 1", "Clockwise")
+        self.apply(mode="size", measured="model", size={"width": "60'"}, annotation=True, annotation_linked=False, offsets={"top": '1/2"', "right": '1/4"'})
+        self.assertEqual((view.box, view.offsets), ((-10, 0, 90, 60), (INCH / 4, INCH, INCH / 2, INCH)), "its width on the sheet is its height")
+
+    def test_a_turned_outline_section_and_scope_box(self):
+        self.turn("Wing - Enlarged", "Clockwise")
+        for outline_in in ("project", "view"):
+            wing = self.views["Wing - Enlarged"]
+            wing.outline_in, before = outline_in, wing.shape
+            model = self.preview("Wing - Enlarged", sides="2'", measured="model")
+            now = {(round(x, 6) + 0.0, round(y, 6) + 0.0) for x, y in model["drawing"]["now"]}
+            self.assertEqual(now, {(y, -x) for x, y in before}, outline_in)
+            self.assertEqual(self.window.apply(model["revision"])["done"]["status"], "success")
+            self.assertEqual({(round(x, 6) + 0.0, round(y, 6) + 0.0) for x, y in wing.shape}, {(-2, -2), (42, -2), (42, 16), (24, 16), (24, 32), (-2, 32)})
+            wing.shape, wing.box = before, (0, 0, 40, 30)
+            self.window.forget()
+        for way, place in (("Clockwise", 14), ("Counterclockwise", -14)):
+            self.turn("Section 1", way)
+            level = next(line for line in self.preview("Section 1")["drawing"]["behind"] if line["name"] == "Level 2")
+            self.assertEqual([x for x, _ in level["lines"][0]], [place, place], "a level is upright on the sheet")
+        self.assertEqual(self.apply("Section 1", linked=False, sides={"left": "2'"}, measured="model")["done"]["status"], "success")
+        self.assertEqual(self.views["Section 1"].box, (-6, -4, 88, 48))
+        self.turn("Level 2", "Clockwise")
+        self.assertEqual(self.apply("Level 2", linked=False, sides={"top": "2'"}, measured="model", detach=True)["done"]["status"], "success")
+        self.assertEqual(self.views["Level 2"].box, (-12, -10, 90, 70))
+
+    def test_a_viewport_that_was_turned_since(self):
+        model = self.preview(linked=False, sides={"top": "1'"})
+        self.turn("Level 1", "Clockwise")
+        self.assertEqual(self.window.apply(model["revision"])["changed"], [{"view": "Level 1", "what": "Its place on a sheet is not what it was."}])
 
     def test_the_annotation_crop(self):
         model = self.preview(annotation=True, offsets='1/2"')
@@ -340,7 +440,15 @@ class ViewTests(ToolCase):
         plans = self.script.plans
         self.assertEqual([plans.sheet_length(inches / 12, False) for inches in (0.125, 0.5, 1, 1.5, 11.984375, 12, 30.75, 0)],
                          ['1/8"', '1/2"', '1"', '1 1/2"', '11 63/64"', "1'-0\"", "2'-6 3/4\"", '0"'])
+        self.assertEqual([plans.sheet_length(feet, metric) for feet, metric in ((0.005 / 12, False), (0.00012 / 12, False), (0.02 / 304.8, True), (1e-12, False), (0, True))],
+                         ['0.005"', '0.00012"', "0.02 mm", '0"', "0 mm"], "what isn't zero is never shown as zero")
         self.assertEqual([plans.scale_name(scale, False) for scale in (96, 128, 8, 100)], ["1/8\" = 1'-0\"", "3/32\" = 1'-0\"", "1 1/2\" = 1'-0\"", "1:100"])
+
+    def test_a_small_distance_is_not_shown_as_nothing(self):
+        for metric, shown in ((False, '0.005"'), (True, "0.02 mm")):
+            self.use(revit.project(metric=metric))
+            model = self.preview(sides=shown, measured="model")
+            self.assertEqual((model["asked"]["crop"]["top"], model["drawing"]["moves"][0]["text"], model["cards"][0]["value"]), (shown, "+" + shown, shown + " out"))
 
     def test_a_large_project(self):
         self.use(tower())
@@ -407,6 +515,22 @@ class RunTests(ToolCase):
             done = self.apply(name, sides="1'")["done"]
             self.assertEqual((done["status"], done["views"][0]["reason"]), (status, "" if status == "success" else "How far the view sees would have changed."))
 
+    def test_how_far_a_detail_sees_that_looks_down(self):
+        view = View(self.doc, "Stair - Detail", "Detail", box=(0, 0, 10, 10), scale=12)
+        self.views[view.Name], view.shifts_depth = view, 1.0
+        self.assertEqual(self.apply(view.Name, sides="1'")["done"]["views"][0]["reason"], "How far the view sees would have changed.", "it is no plan")
+
+    def test_a_small_change_that_revit_does_not_make(self):
+        view = self.views["Level 1"]
+        view.sticks = True
+        done = self.apply(sides='0.005"', measured="model")["done"]
+        self.assertEqual((done["status"], done["views"][0]["reason"]), ("failed", "Its crop did not come out as it was drawn."))
+        view.sticks = False
+        self.assertEqual(self.apply(sides='0.005"', measured="model")["done"]["status"], "success")
+        for name in ("Level 1", "Wing - Enlarged"):
+            model = self.preview(name, sides="0.0000001", measured="model")
+            self.assertEqual((model["can_run"], model["views"][0]["why"]), (False, "That is too small to change its crop."), "nobody could tell whether it was made")
+
     def test_an_annotation_crop_alone_leaves_the_scope_box(self):
         done = self.apply("Level 2", annotation=True, offsets='1/2"', detach=True)["done"]
         self.assertEqual((done["views"][0]["said"], self.views["Level 2"].scope_box == revit.NONE), (["annotation crop changed"], False))
@@ -432,6 +556,54 @@ class RunTests(ToolCase):
         self.assertEqual((done["status"], done["summary"]), ("partial", "Changed 1 view; 2 stay as they were"))
         self.assertEqual([view["reason"] for view in done["views"]], ["", "Revit would not change it (The view is locked).", "Its crop did not come out as it was drawn."])
         self.assertEqual(self.views["Level 1"].on_paper(), (108, 88))
+
+    def test_what_changes_a_view_again_after_it_was_done(self):
+        """Another add-in can do that when a later view is committed. Then nothing is kept."""
+        wing = [(-2, -2), (42, -2), (42, 16), (24, 16), (24, 32), (-2, 32)]
+        crop, annotation = "Its crop did not come out as it was drawn.", "Its annotation crop did not come out as it was drawn."
+        for name, changes, reason in (
+                ("Level 1", dict(box=(-14, -14, 94, 74.001)), crop), ("Level 1", dict(offsets=(INCH, INCH, INCH, 2 * INCH)), annotation),
+                ("Level 1", dict(annotates=False), annotation), ("Level 1", dict(Scale=48), "Its scale would have changed."),
+                ("Level 1", dict(scope_box="Core"), "Its scope box would have changed."),
+                ("Section 1", dict(depth=(-10.001, 0.0)), "How far the view sees would have changed."),
+                ("Wing - Enlarged", dict(shape=wing[:2] + [(42, 16.001), (24, 16.001)] + wing[4:]), crop), ("Wing - Enlarged", dict(shape=None), crop),
+                ("Level 1", dict(CropBoxActive=False), "Its crop is off. Turn on Crop View, then come back.")):
+            self.setUp()
+            view, last, commits = self.views[name], self.views["East"], []
+            before = view.box, view.offsets, view.shape, last.box
+            if "scope_box" in changes:
+                changes = dict(scope_box=self.views["Level 2"].scope_box)
+
+            def updater(transaction):
+                commits.append(transaction)
+                if len(commits) == 2:
+                    view.__dict__.update(changes)
+            self.doc.at_commit = updater
+            done = self.apply(name, "East", sides='1/2"')["done"]
+            self.assertEqual((done["status"], done["summary"], done["warnings"]),
+                             ("failed", "Nothing was changed", ["Everything was put back, because {} did not stay as it was drawn. {}".format(name, reason)]), changes)
+            self.assertEqual((view.box, view.offsets, view.shape, last.box), before)
+            self.assertEqual(self.doc.events[-2:], ["taken back: Bulk Crop Adjust", "repaint"])
+
+    def test_a_view_that_is_gone_after_it_was_done(self):
+        commits = []
+        self.doc.at_commit = lambda name: (commits.append(name), len(commits) == 2 and self.delete("Level 1"))
+        done = self.apply("Level 1", "East", sides='1/2"')["done"]
+        self.assertEqual(done["warnings"], ["Everything was put back, because Level 1 did not stay as it was drawn. It is no longer in the project."])
+
+    def test_what_was_to_stay_is_looked_at_in_every_view(self):
+        """What changes along with a view costs only that view."""
+        view, regenerate = self.views["Level 1"], self.doc.Regenerate
+        self.doc.Regenerate = lambda: (regenerate(), view.box != (-10, -10, 90, 70) and setattr(view, "offsets", (INCH, INCH, INCH, 2 * INCH)))
+        done = self.apply("Level 1", "East", sides='1/2"')["done"]
+        self.assertEqual([each["reason"] for each in done["views"]], ["Its annotation crop did not come out as it was drawn.", ""])
+
+    def test_a_shaped_outline_is_compared_with_the_planned_one(self):
+        """And not with the one that Revit makes during the run."""
+        model = self.preview("Wing - Enlarged", sides="2'", measured="model")
+        offset = self.script.reader.offset_loop
+        with mock.patch.object(self.script.reader, "offset_loop", lambda view, by: offset(view, by + (0.001 if self.doc.IsModifiable else 0))):
+            self.assertEqual(self.window.apply(model["revision"])["done"]["views"][0]["reason"], "Its crop did not come out as it was drawn.")
 
     def test_a_view_that_loses_its_crop_on_the_way(self):
         view, regenerate = self.views["Level 1"], self.doc.Regenerate
@@ -492,29 +664,114 @@ class WindowTests(ToolCase):
             self.assertEqual(self.doc.events, before)
             self.window.forget()
             return found["changed"]
-        other = "Its crop is not what it was, so it would come out differently."
+        other = "Its crop is not what it was."
         self.assertEqual(meanwhile(lambda: setattr(view, "box", (-10, -10, 95, 70))), [{"view": "Level 1", "what": other}])
-        self.assertEqual(meanwhile(lambda: setattr(view, "Scale", 48)), [{"view": "Level 1", "what": other}])
-        self.assertEqual(meanwhile(lambda: setattr(view, "offsets", (INCH, INCH, INCH, 0.2))), [{"view": "Level 1", "what": other}])
-        self.assertEqual(meanwhile(lambda: setattr(view, "annotates", False)), [{"view": "Level 1", "what": other}])
-        self.assertEqual(meanwhile(lambda: setattr(view, "scope_box", self.views["Level 2"].scope_box), detach=True), [{"view": "Level 1", "what": other}])
+        self.assertEqual(meanwhile(lambda: setattr(view, "Scale", 48)), [{"view": "Level 1", "what": "Its scale is not what it was."}])
+        self.assertEqual(meanwhile(lambda: setattr(view, "offsets", (INCH, INCH, INCH, 0.2))), [{"view": "Level 1", "what": "Its annotation crop is not what it was."}])
+        self.assertEqual(meanwhile(lambda: setattr(view, "annotates", False)), [{"view": "Level 1", "what": "Its annotation crop is not what it was."}])
+        self.assertEqual(meanwhile(lambda: setattr(view, "scope_box", self.views["Level 2"].scope_box), detach=True), [{"view": "Level 1", "what": "Its scope box is not what it was."}])
         self.assertEqual(meanwhile(lambda: setattr(view, "CropBoxActive", False), detach=True),
                          [{"view": "Level 1", "what": "It would no longer change. Its crop is off. Turn on Crop View, then come back."}])
         self.assertEqual(meanwhile(lambda: setattr(self.views["Wing - Enlarged"], "shape", [(0, 0), (40, 0), (40, 15), (22, 15), (22, 30), (0, 30)]), "Wing - Enlarged"),
                          [{"view": "Wing - Enlarged", "what": other}])
         self.views["Wing - Enlarged"].box = (0, 0, 44, 30)      # Revit doesn't say where the outline is, but it is another one
-        self.assertEqual(meanwhile(lambda: setattr(self.views["Wing - Enlarged"], "shape", [(0, 0), (40, 0), (40, 16), (22, 16), (22, 30), (0, 30)]), "Wing - Enlarged"),
+        self.assertEqual(meanwhile(lambda: setattr(self.views["Wing - Enlarged"], "shape", [(0, 0), (40, 0), (40, 16), (22, 16), (22, 30), (0, 30)]), "Wing - Enlarged",
+                                   sides="", annotation=True, offsets='1/2"'),
                          [{"view": "Wing - Enlarged", "what": other}])
         view.CropBoxActive, view.scope_box = True, revit.NONE
         self.assertEqual(meanwhile(lambda: setattr(view, "frame", revit.revit_curves.revit_families.Transform(revit.XYZ(), revit.XYZ(0, 1), revit.XYZ(-1, 0)))), [{"view": "Level 1", "what": other}])
-        self.assertEqual(meanwhile(lambda: self.doc.elements.pop(self.id("Section 1")[0]), "Section 1"), [{"view": "Section 1", "what": "It is no longer in the project."}])
+        self.assertEqual(meanwhile(lambda: self.delete("Section 1"), "Section 1"), [{"view": "Section 1", "what": "It is no longer in the project."}])
         self.assertEqual(self.window.preview([self.id("Level 1")[0], 4711, "4711"], None, {})["gone"], [4711])
+
+    def test_it_is_what_a_view_was_planned_from_that_counts(self):
+        """Not only where it ends up."""
+        view, section = self.views["Level 1"], self.views["Section 1"]
+
+        def meanwhile(change, *names, **settings):
+            model = self.preview(*names, **settings)
+            self.assertTrue(model["can_run"])
+            change()
+            return self.window.apply(model["revision"]).get("changed")
+        size = dict(mode="size", measured="model", size={"width": "100'"}, annotation=True, offsets='1/2"')
+        self.assertEqual(meanwhile(lambda: setattr(view, "box", (-15, -10, 95, 70)), "Level 1", **size), [{"view": "Level 1", "what": "Its crop is not what it was."}], "its crop was to stay")
+        self.assertEqual(view.box, (-15, -10, 95, 70))
+        self.assertEqual(meanwhile(lambda: setattr(view, "Scale", 48), "Level 1", sides="1'", measured="model"), [{"view": "Level 1", "what": "Its scale is not what it was."}])
+        self.assertEqual(meanwhile(lambda: setattr(section, "depth", (-20.0, 0.0)), "Section 1", sides="1'"), [{"view": "Section 1", "what": "How far it sees is not what it was."}])
+        self.assertIsNone(meanwhile(lambda: setattr(view, "depth", (-20.0, 0.0)), "Level 1", sides="1'"), "a plan's depth means nothing")
+
+    def test_another_view_or_scope_box_in_the_place_of_one(self):
+        """Revit gives an element another id at a sync, and its old one to another element."""
+        view, other = self.views["Level 1"], View(self.doc, "New", box=(-10, -10, 90, 70), offsets=(INCH,) * 4)
+        model = self.preview("Level 1", "Section 1", sides="1'")
+        del self.doc.elements[other.Id.Value]
+        other.Id = self.doc.renumber(view)
+        self.doc.elements[other.Id.Value] = other
+        self.assertEqual(self.window.apply(model["revision"])["done"]["status"], "success")
+        self.assertNotEqual(view.box, (-10, -10, 90, 70))
+        self.assertEqual(other.box, (-10, -10, 90, 70), "it has the id that the page was given")
+        model = self.preview("Level 1", sides="1'")
+        self.delete("Level 1")
+        self.assertEqual(self.window.apply(model["revision"])["changed"], [{"view": "Level 1", "what": "It is no longer in the project."}])
+        self.assertEqual(self.preview("Level 1")["gone"], self.id("Level 1"))
+        model = self.preview("Level 2", sides="1'", detach=True)
+        self.views["Level 2"].scope_box = revit.ScopeBox(self.doc, "Core").Id
+        self.assertEqual(self.window.apply(model["revision"])["changed"], [{"view": "Level 2", "what": "Its scope box is not what it was."}], "another one of the same name")
+        model = self.preview("Section 1", sides="1'")
+        port = next(element for element in self.doc.all() if isinstance(element, revit.Viewport) and element.Name == "Section 1")
+        port.SheetId = self.views["Floor plans"].Id
+        self.assertEqual(self.window.apply(model["revision"])["changed"], [{"view": "Section 1", "what": "Its place on a sheet is not what it was."}])
+
+    def test_a_sheet_that_shows_other_views_now(self):
+        on_sheet, before = ("Level 1", "Level 2", "Key"), self.views["Level 1"].box
+        model = self.preview(*on_sheet, scope="sheet", sides="1'")
+        self.assertEqual((model["on"], model["off"]), ([], []))
+        self.show_instead("Level 1", "East")
+        self.assertEqual(self.window.apply(model["revision"]), {"changed": [{"view": "Level 1", "what": "It is no longer on the sheet."}, {"view": "East", "what": "It is on the sheet now."}]})
+        self.assertEqual((self.views["Level 1"].box, self.doc.events), (before, []))
+        model = self.preview(*on_sheet, scope="sheet", sides="1'")          # the page still has its old list
+        self.assertEqual((model["on"], model["off"], model["gone"]), ([{"id": self.id("East")[0], "name": "East", "kind": "Elevation", "sheet": "A-101"}], self.id("Level 1"), []))
+        self.assertEqual([row["name"] for row in model["views"]], ["East", "Key", "Level 2"])
+        self.assertEqual([view["name"] for view in self.window.apply(model["revision"])["done"]["views"]], ["East"])
+        self.assertEqual(self.preview(*on_sheet, sides="1'")["off"], [], "views that were picked stay picked")
+        self.delete("Level 2")
+        self.doc.elements.pop(next(port.Id.Value for port in self.doc.all() if isinstance(port, revit.Viewport) and port.Name == "Level 2"))
+        model = self.preview("East", "Level 2", "Key", scope="sheet", sides="1'")
+        self.assertEqual((model["gone"], model["off"]), (self.id("Level 2"), []))
+        self.doc.elements.pop(self.views["Floor plans"].Id.Value)
+        self.assertEqual(self.window.apply(model["revision"])["changed"][0], {"view": "East", "what": "It is no longer on the sheet."})
+
+    def test_a_selected_viewport_that_shows_another_view_now(self):
+        port = next(element for element in self.doc.all() if isinstance(element, revit.Viewport) and element.Name == "Level 1")
+        self.window = self.script.CropAdjustWindow(self.doc, uidoc(self.doc, port, self.views["Section 1"]))
+        self.assertEqual(self.window.init_data()["start"]["views"], self.id("Level 1", "Section 1"))
+        model = self.preview("Level 1", "Section 1", scope="selected", sides="1'")
+        self.show_instead("Level 1", "East")
+        self.assertEqual(self.window.apply(model["revision"])["changed"], [
+            {"view": "Level 1", "what": "What you selected no longer shows it."}, {"view": "East", "what": "What you selected shows it now."}])
+        self.assertEqual(self.preview("Level 1", "Section 1", scope="selected", sides="1'")["off"], self.id("Level 1"))
+
+    def test_what_a_run_would_do_has_a_number(self):
+        """The page sees by it that a run would do something else, also in a view that isn't drawn."""
+        def work(**settings):
+            self.window.forget()
+            return self.preview("Level 1", "Section 1", "Site", **dict({"sides": "1'"}, **settings))["work"]
+        first, section = work(), self.views["Section 1"]
+        self.assertEqual(work(), first)
+        for change in (dict(box=(4, -4, 98, 46)), dict(Scale=24, box=(4, -4, 98, 46)), dict(depth=(-9.0, 0.0)), dict(offsets=(INCH,) * 4, annotates=True)):
+            section.__dict__.update(change)
+            after = work()
+            self.assertGreater(after, first, change)
+            self.assertEqual(work(), after)
+            first = after
+        self.views["Site"].box = (0, 0, 1, 1)
+        self.assertEqual(work(), first, "it doesn't change")
+        self.assertGreater(work(annotation=True, offsets='1/2"'), first)
 
     def test_a_view_of_no_interest_may_change(self):
         model = self.preview("Level 1", "Section 1", "Site", left_out=("Section 1",), sides='1/2"')
         self.views["Section 1"].box = (0, 0, 1, 1)
         self.views["Site"].CropBoxActive = True
-        self.doc.elements.pop(self.id("Section 1")[0])
+        self.delete("Section 1")
         self.assertEqual(self.window.apply(model["revision"])["done"]["summary"], "Changed 1 view")
 
     def test_what_was_read_is_old_after_a_change(self):

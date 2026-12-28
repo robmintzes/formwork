@@ -65,6 +65,14 @@ def move_grid(host, number, top):
     _changed(host)
 
 
+def hide_bubbles(host, name, *numbers):
+    """In one view, of these grids and of no others."""
+    view = next(element for element in host.doc.all() if element.Name == name)
+    for index, grid in enumerate(host.grids[:3]):
+        grid._set(view, bubbles=(False, index not in numbers))
+    _changed(host)
+
+
 def away(host, yes):
     revit = sys.modules["bubbles_script"].revit
     if yes:
@@ -74,7 +82,7 @@ def away(host, yes):
         revit.doc = host.was
 
 
-CONTROLS = {"delete_view": delete_view, "turn_view": turn_view, "move_grid": move_grid, "away": away}
+CONTROLS = {"delete_view": delete_view, "turn_view": turn_view, "move_grid": move_grid, "away": away, "hide_bubbles": hide_bubbles}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -1247,6 +1255,18 @@ windowEvent("blur"); await control("move_grid", 1, 60); windowEvent("focus");
 assert.equal(sent("preview").length, before + 1);
 await serve();
 windowEvent("focus"); assert.equal(sent("preview").length, before + 1);
+''')
+
+    def test_a_press_on_coming_back_when_a_view_that_is_not_drawn_has_changed(self):
+        self.run_page(r'''
+await open();
+await control("hide_bubbles", "Level 2", 0);
+await act($("scope-sheet"));
+await act($("btn-all-off"));
+windowEvent("blur"); await control("hide_bubbles", "Level 2", 2); windowEvent("focus"); tap(run());
+await serve("preview");
+assert.equal(sent("apply").length, 0, "as many bubbles as before, and other ones");
+assert.match(note(), /^Check the preview, then press again\./);
 ''')
 
     def test_a_press_on_coming_back_from_revit(self):

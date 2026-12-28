@@ -724,7 +724,8 @@
     var seq = S.seq, views = scoped(), shown = drawn(views);
     S.sent = seq;
     if (!S.slowTimer && !S.slow) S.slowTimer = setTimeout(function () { S.slow = true; paint(); }, SLOW_MS);
-    bridge.call("preview", { views: views, shown: shown, settings: copy(S.settings), left_out: leftOutOf(views).map(Number) }).then(function (model) {
+    bridge.call("preview", { views: views, shown: shown, settings: copy(S.settings), left_out: leftOutOf(views).map(Number),
+      scope: S.scope, sheet: S.data.sheet && S.data.sheet.id }).then(function (model) {
       if (seq !== S.seq) return;
       stopWaiting();
       take(model);
@@ -780,9 +781,22 @@
     S.gone = count(gone.length, "view is", "views are") + " no longer in the project.";
     ui.announce(S.gone);
   }
+  // The sheet, or what was selected, shows other views than when its list was read: this is the new list.
+  function newList(model) {
+    var list = S.scope === "sheet" ? S.data.sheet : S.data.start, off = model.off.map(nameOf);
+    list.views = list.views.filter(function (id) { return model.off.indexOf(id) < 0; }).concat(model.on.map(function (view) { return view.id; }));
+    S.data.more = (S.data.more || []).concat(model.on.filter(function (view) { return !byId[view.id]; }));
+    buildViews();
+    var words = (S.scope === "sheet" ? "The sheet" : "What you selected") + " shows other views now." +
+      (model.on.length ? " New: " + join(model.on.map(function (view) { return view.name; })) + "." : "") + (off.length ? " No longer there: " + join(off) + "." : "");
+    S.gone = (model.gone.length ? S.gone + " " : "") + words;
+    ui.announce(words);
+  }
   function asText(model) {
     var all = copy(model);
     delete all.revision;
+    delete all.on;                    // the views themselves are in the list
+    delete all.off;
     return JSON.stringify(all);
   }
   function take(model) {
@@ -790,8 +804,9 @@
     S.model = model;
     S.answered = S.seq;
     if (model.gone.length) dropGone(model.gone);
+    if (model.on.length || model.off.length) newList(model);
     var views = scoped();
-    if (model.gone.length && views.length && (!model.drawing || views.indexOf(model.drawing.view) < 0)) {
+    if ((model.gone.length || model.off.length) && views.length && (!model.drawing || views.indexOf(model.drawing.view) < 0)) {
       S.view = null;
       moveOn();
       send();
