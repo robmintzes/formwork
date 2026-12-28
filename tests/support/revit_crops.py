@@ -73,6 +73,8 @@ class CropManager(object):
     def GetCropShape(self):
         left, bottom, right, top = self.view.box
         points = self.view.shape or [(left, bottom), (right, bottom), (right, top), (left, top)]
+        if self.view.curved:
+            return [CurveLoop(list(self._loop(points))[:-1] + [revit_curves.Arc(XYZ(), 1, 0, 1, XYZ(1), XYZ(0, 1))])]
         return [self._loop(points)] * (self.view.outlines if self.view.shape else 1)
 
     def IsCropRegionShapeValid(self, loop):
@@ -86,7 +88,7 @@ class CropManager(object):
             if self.view.outline_in == "project":
                 way = point - frame.Origin
                 point = XYZ(way.DotProduct(frame.BasisX), way.DotProduct(frame.BasisY))
-            points.append((point.X, point.Y))
+            points.append((point.X + self.view.shifts_shape * len(points), point.Y))
         points = points[1:] + points[:1]            # Revit may start anywhere
         self.view.waiting = dict(self.view.waiting, shape=points, box=(
             min(x for x, _ in points), min(y for _, y in points), max(x for x, _ in points), max(y for _, y in points)))
@@ -124,8 +126,9 @@ class View(Element):
         self.frame = revit_curves.revit_families.Transform(origin or XYZ(), right, up, self.ViewDirection)
         self.box, self.depth, self.shape, self.split, self.outline_in, self.outlines = box or (0, 0, 10, 10), (-10.0, 0.0), shape, False, "project", 1
         self.annotates, self.offsets, self.can_annotate = offsets is not None, offsets or (1.0 / 12,) * 4, True
-        self.scope_box, self.primary, self.dependents = NONE, NONE, []
+        self.scope_box, self.primary, self.dependents, self.without_box = NONE, NONE, [], None
         self.IsValidObject = True
+        self.curved, self.shifts_shape, self.shifts_depth = False, 0.0, 0.0
         self.refuses, self.refuses_shape, self.refuses_detach, self.sticks, self.waiting = None, False, False, False, {}
 
     def _change(self):
@@ -142,7 +145,7 @@ class View(Element):
     def CropBox(self, box):
         self._change()
         if self.shape is None and self.scope_box == NONE and not self.sticks:
-            self.waiting = dict(self.waiting, box=(box.Min.X, box.Min.Y, box.Max.X, box.Max.Y), depth=(box.Min.Z, box.Max.Z))
+            self.waiting = dict(self.waiting, box=(box.Min.X, box.Min.Y, box.Max.X, box.Max.Y), depth=(box.Min.Z + self.shifts_depth, box.Max.Z))
 
     def GetCropRegionShapeManager(self):
         if self.refuses == "unreadable":
@@ -157,6 +160,8 @@ class View(Element):
     def _attach(self, key):
         self._change()
         self.scope_box = key
+        if key == NONE and self.without_box:            # the frame it has on its own, and its crop there
+            self.waiting = dict(self.waiting, frame=self.without_box[0], box=self.without_box[1])
         return True
 
     def GetPrimaryViewId(self):

@@ -694,8 +694,9 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Changed, because it could do something else than it showed:**
   - Only the preview that is on screen can run, and nothing is written when a crop has changed since. The source planned
     again when the button was pressed, and wrote whatever came out.
-  - A crop reads back only after Revit has regenerated, and it is compared as a whole, in the project's coordinates. The
-    source could report a crop that had turned with its scope box as done.
+  - Every crop is read back after Revit has regenerated, and compared as a whole: its corners, the way the view looks, and how
+    far a section sees. The source looked at the size of a rectangle alone, and at nothing after moving another outline.
+  - A view that would turn when it comes off its scope box stays on it.
   - Whether Revit can move an outline that isn't a rectangle is known before the run. The source found out during it.
   - An outline that would lose or turn a side is refused. The source went by its area alone.
   - A view that Revit takes back at commit doesn't take the others along: each has a transaction of its own, in one step to

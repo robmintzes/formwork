@@ -110,7 +110,11 @@ def _plain(point):
     return [point.X, point.Y, point.Z]
 
 
-def _corners(loop):
+def frame_of(box):
+    return [_plain(way) for way in (box.Transform.Origin, box.Transform.BasisX, box.Transform.BasisY)]
+
+
+def corners_of(loop):
     return [_plain(curve.GetEndPoint(0)) for curve in loop]
 
 
@@ -130,14 +134,17 @@ def _element_named(doc, parameter):
     return "" if element is None else element.Name
 
 
-def read(doc, view, sheets):
-    """What is known about a view, as plan.py describes it."""
+def read(doc, view, sheets, changing=False):
+    """What is known about a view, as plan.py describes it. While it is ``changing``, nobody else's rights are looked up: Revit
+    doesn't answer that reliably then."""
     kind = "{}".format(view.ViewType)
     found = {"view": eid_int(view.Id), "name": view.Name, "kind": kind_of(view), "sheet": sheets.get(eid_int(view.Id), ""), "scale": 0,
-             "why_not": "", "frame": None, "box": None, "shaped": False, "outline": None, "scope_box": "", "offsets": None, "why_no_offsets": "",
-             "primary": "", "dependents": 0, "looks_down": True}
+             "why_not": "", "frame": None, "box": None, "depth": None, "shaped": False, "corners": None, "outline": None, "scope_box": "", "fixed": False,
+             "offsets": None, "why_no_offsets": "", "primary": "", "dependents": 0, "looks_down": True}
 
     def crop():
+        if view.IsTemplate:
+            return "A view template has no crop of its own."
         if kind not in KINDS:
             return OTHERS.get(kind, ("", "A view like this has no crop that can be changed here."))[1]
         found["scale"], found["looks_down"] = int(view.Scale), abs(view.ViewDirection.Z) > 0.9
@@ -151,8 +158,8 @@ def read(doc, view, sheets):
         manager, box = view.GetCropRegionShapeManager(), view.CropBox
         if manager is None or box is None:
             return "Revit did not give its crop."
-        found["frame"] = [_plain(way) for way in (box.Transform.Origin, box.Transform.BasisX, box.Transform.BasisY)]
-        found["box"] = [box.Min.X, box.Min.Y, box.Max.X, box.Max.Y]
+        found["frame"] = frame_of(box)
+        found["box"], found["depth"] = [box.Min.X, box.Min.Y, box.Max.X, box.Max.Y], [box.Min.Z, box.Max.Z]
         if manager.Split:
             return "Its crop is split into parts, which can't be moved together."
         found["shaped"] = bool(manager.ShapeSet)
@@ -160,9 +167,13 @@ def read(doc, view, sheets):
             loops = list(manager.GetCropShape())
             if len(loops) != 1:
                 return "Its crop has more than one outline."
-            place = _in_crop(_corners(loops[0]), found["frame"], found["box"])
-            found["outline"] = [place(point) for point in _corners(loops[0])] if place else None
-        found["scope_box"] = _element_named(doc, view.get_Parameter(DB.BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP))
+            if not all(isinstance(curve, DB.Line) for curve in loops[0]):
+                return "Its crop has a curved side, which can't be moved here."
+            found["corners"] = corners_of(loops[0])
+            place = _in_crop(found["corners"], found["frame"], found["box"])
+            found["outline"] = [place(point) for point in found["corners"]] if place else None
+        on = view.get_Parameter(DB.BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP)
+        found["scope_box"], found["fixed"] = _element_named(doc, on), on is not None and bool(on.IsReadOnly)
         active = view.get_Parameter(DB.BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)
         if not manager.CanHaveAnnotationCrop:
             found["why_no_offsets"] = "It can't have an annotation crop."
@@ -171,8 +182,12 @@ def read(doc, view, sheets):
         else:
             found["offsets"] = [manager.TopAnnotationCropOffset, manager.BottomAnnotationCropOffset, manager.LeftAnnotationCropOffset,
                                 manager.RightAnnotationCropOffset]
-        return "Someone else is editing it." if edited_by_another(doc, view) else ""
-    why_not, reason = refused(crop)
+        return "Someone else is editing it." if not changing and edited_by_another(doc, view) else ""
+    try:
+        why_not, reason = refused(crop)
+    except Exception as error:          # one view that breaks costs the others nothing
+        log(u"Bulk Crop Adjust: {} can't be read: {}", view.Name, error)
+        why_not, reason = "", "it stopped with an error"
     found["why_not"] = why_not if reason is None else u"Revit did not give its crop ({}).".format(reason.rstrip("."))
     return found
 
@@ -182,13 +197,13 @@ def offset_loop(view, by):
     CurveLoop. Raises Refused."""
     manager = view.GetCropRegionShapeManager()
     before = list(manager.GetCropShape())[0]
-    normal, area = plans.around(_corners(before))
+    normal, area = plans.around(corners_of(before))
     if normal is not None:
         for way in (by, -by):       # Autodesk says that the first one goes out, and the area shows whether it did
             loop, _ = refused(lambda: DB.CurveLoop.CreateViaOffset(before, way, DB.XYZ(*normal)))
-            if loop is None or (plans.around(_corners(loop))[1] > area) != (by > 0):
+            if loop is None or (plans.around(corners_of(loop))[1] > area) != (by > 0):
                 continue
-            if plans.same_sides(_corners(before), _corners(loop)) and manager.IsCropRegionShapeValid(loop):
+            if plans.same_sides(corners_of(before), corners_of(loop)) and manager.IsCropRegionShapeValid(loop):
                 return loop
     raise Refused("Revit can't move the outline of its crop that far.")
 
@@ -204,8 +219,8 @@ def reshaped(view, facts, by):
     loop, why = answer if reason is None else (None, u"Revit can't move the outline of its crop ({}).".format(reason.rstrip(".")))
     if why or not facts["outline"]:
         return None, why
-    place = _in_crop(_corners(list(view.GetCropRegionShapeManager().GetCropShape())[0]), facts["frame"], facts["box"])
-    return [place(point) for point in _corners(loop)], None
+    place = _in_crop(facts["corners"], facts["frame"], facts["box"])
+    return [place(point) for point in corners_of(loop)], None
 
 
 # -- what is behind the crops ------------------------------------------------------------------
@@ -216,7 +231,8 @@ def behind(doc):
         return {"grids": [{"name": grid.Name, "points": [_plain(point) for point in grid.Curve.Tessellate()]}
                           for grid in DB.FilteredElementCollector(doc).OfClass(DB.Grid)],
                 "levels": [{"name": level.Name, "height": level.ProjectElevation} for level in DB.FilteredElementCollector(doc).OfClass(DB.Level)]}
-    found, reason = refused(read_them)
-    if reason is not None:
-        log(u"Bulk Crop Adjust: no grids or levels behind the crops: {}", reason)
-    return found or {"grids": [], "levels": []}
+    try:
+        return read_them()
+    except Exception as error:          # the crops are right without them
+        log(u"Bulk Crop Adjust: no grids or levels behind the crops: {}", error)
+        return {"grids": [], "levels": []}

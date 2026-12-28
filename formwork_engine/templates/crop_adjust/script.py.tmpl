@@ -11,7 +11,6 @@ from pyrevit import forms, revit
 from {{ package }} import remembered
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.bridge import expose
-from {{ package }}.changes import refused
 from {{ package }}.compat import eid, eid_int
 from {{ package }}.log import log
 import {{ ns }}_crop_plan as plans
@@ -115,9 +114,9 @@ class CropAdjustWindow(WebToolWindow):
             start = {"views": sheet["views"], "from": "sheet"}
         else:
             start = {"views": [here["id"]] if here else [], "from": "view" if here else "none"}
-        more = [self.doc.GetElement(eid(view)) for view in start["views"] + (sheet["views"] if sheet else []) if view not in known]
+        more = sorted(set(start["views"] + (sheet["views"] if sheet else [])) - set(known))
         return {"views": listed, "start": dict(start, ignored=others if chosen else 0), "active": here, "sheet": sheet,
-                "more": [reader.for_page(view, self._sheets()) for index, view in enumerate(more) if view is not None and view not in more[:index]],
+                "more": [reader.for_page(self.doc.GetElement(eid(view)), self._sheets()) for view in more],
                 "settings": dict(plans.settings_from(remembered.read(STORE)), detach=False), "metric": reader.Words(self.doc).metric}
 
     @expose
@@ -191,7 +190,10 @@ class CropAdjustWindow(WebToolWindow):
         finally:
             self.forget()
         remembered.write(STORE, self.settings)
-        refused(self.uidoc.RefreshActiveView)           # Revit doesn't repaint by itself while this window is open
+        try:
+            self.uidoc.RefreshActiveView()      # Revit doesn't repaint by itself while this window is open
+        except Exception as error:              # the crops are changed, whatever comes now
+            log(u"Bulk Crop Adjust: the active view was not repainted: {}", error)
         return {"done": done}
 
 
