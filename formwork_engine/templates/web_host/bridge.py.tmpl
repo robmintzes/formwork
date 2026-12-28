@@ -74,21 +74,18 @@ def _prepare_text_for_json(value):
 
     pyRevit's IronPython 2.7 runtime aliases ``str`` and ``unicode`` even though
     its JSON encoder still assumes every non-ASCII ``str`` holds UTF-8 bytes and
-    calls ``decode("utf-8")``. Revit API text with a degree or ordinal sign
-    therefore fails inside the encoder unless it is represented as UTF-8 code
-    units first. Already-valid UTF-8 is left alone so repeated normalization is
-    idempotent. CPython 3 receives ordinary ``str`` values.
+    calls ``decode("utf-8")``. Text is therefore always represented as UTF-8 code
+    units first, also when its letters could be such units already: nothing tells
+    the two apart, and a name like that would reach the page as another name.
+    Bytes are decoded before they get here. CPython 3 receives ordinary ``str``
+    values.
     """
     if not _PY2:
         return value
     try:
-        value.decode("utf-8")
-        return value
-    except (UnicodeError, LookupError, AttributeError):
-        try:
-            return value.encode("utf-8")
-        except UnicodeEncodeError:
-            return value.encode("utf-8", "replace")
+        return value.encode("utf-8")
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "replace")
 
 
 def _json_safe(value):

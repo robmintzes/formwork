@@ -535,6 +535,34 @@ except Exception:
 result = {"said": said}
 """
 
+# What the bridge does with text. pyRevit's engine has one type for text and for a string of bytes, and its JSON encoder takes the
+# one for the other.
+BRIDGE_SCRIPT = r"""import sys
+
+sys.path.insert(0, case["lib"])
+from bimxbert_web.bridge import Bridge, dumps, expose
+
+class Tool(object):
+    @expose
+    def echo(self, value=None):
+        return value
+
+    @expose
+    def lengths(self, value=None):
+        return [len(each) for each in value]
+
+    @expose
+    def fail(self, value=None):
+        raise ValueError(value)
+
+names, bridge = case["names"], Bridge(Tool())
+result = {"echoed": bridge.dispatch_json(json.dumps({"id": 1, "method": "echo", "kwargs": {"value": case["ascii"]}})),
+          "sent": [bridge.dispatch_json(message) for message in case["messages"]],
+          "keys": dumps(dict((name, [name, (name,)]) for name in names)),
+          "bytes": dumps([bytes(bytearray(case["utf8"])), bytearray(case["utf8"]), bytes(bytearray([77, 0xf6, 98, 101, 108]))]),
+          "other": dumps([None, True, 7, 0.5, "", "plain", u"a" + case["half"], {"n": 1}])}
+"""
+
 # Spline to Arcs' whole Python but the window, on the stand-in Revit: division, .NET lists, a class that Revit
 # would call back, and names that aren't ASCII.
 SPLINE_SCRIPT = r"""import sys
@@ -1081,6 +1109,27 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_grid_bubbles_on_netcore(self) -> None:
         self._bubbles_run(ironpython.NETCORE)
+
+    def test_text_goes_through_the_bridge_as_it_is(self) -> None:
+        # The first two are genuine names whose letters are also the bytes of other text.
+        names = ["Tower 90Â°", "MÃ¶bel", "90°", "Möbel", "Ångström – №5 “x”", "柱 1", "Roof 😀 é", "Plain"]
+        messages = [json.dumps({"id": index, "method": method, "kwargs": {"value": names}}, ensure_ascii=ascii_only)
+                    for index, (method, ascii_only) in enumerate((("echo", True), ("echo", False), ("lengths", True)))]
+        messages += [json.dumps({"id": 9, "method": "fail", "args": [name]}) for name in names]
+        case = {"names": names, "ascii": ["a", 1], "messages": messages, "utf8": list("Möbel".encode()), "half": chr(0xD800)}
+        for runtime in (ironpython.NETFX, ironpython.NETCORE):
+            with self.subTest(runtime=runtime):
+                self._engine(runtime)
+                self._prepare_workspace()
+                result, details = self._run(runtime, BRIDGE_SCRIPT, dict(case, lib=str(self.lib)))
+                echoed, raw, lengths, *errors = [json.loads(reply) for reply in result["sent"]]
+                self.assertEqual((echoed["result"], raw["result"]), (names, names), details)
+                self.assertEqual(lengths["result"], [len(name.encode("utf-16-le")) // 2 for name in names], details)     # Python got them whole, too
+                self.assertEqual([reply["error"] for reply in errors], names, details)
+                self.assertEqual(json.loads(result["keys"]), {name: [name, [name]] for name in names}, details)
+                self.assertEqual(json.loads(result["bytes"]), ["Möbel"] * 3, details)
+                self.assertEqual(json.loads(result["other"]), [None, True, 7, 0.5, "", "plain", "a?", {"n": 1}], details)
+                self.assertEqual(json.loads(result["echoed"]), {"id": 1, "ok": True, "result": ["a", 1]}, details)
 
     def test_a_refusal_is_one_sentence(self) -> None:
         for runtime in (ironpython.NETFX, ironpython.NETCORE):
