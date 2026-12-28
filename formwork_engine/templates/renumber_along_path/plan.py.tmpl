@@ -33,6 +33,7 @@ SWITCHES = ("reversed", "pull_in_doors", "delete_paths", "arrange", "include_unt
 CORNERS = {"tl": "Top left", "tr": "Top right", "bl": "Bottom left", "br": "Bottom right"}
 UNITS = {"in": {"per_foot": 12.0, "gap": 0.5}, "mm": {"per_foot": 304.8, "gap": 12}}
 MOST_DIGITS = 8
+START = "Start at a whole number, zero or more."
 
 
 def whole_number(text, words):
@@ -100,7 +101,7 @@ class Review(object):
         return settings
 
     def _numbering(self, settings):
-        return {"start": whole_number(settings["start"], "Start at a whole number, zero or more."),
+        return {"start": whole_number(settings["start"], START),
                 "prefix": settings["prefix"] or "",
                 "padding": min(MOST_DIGITS, whole_number(settings["padding"], "Choose a number format."))}
 
@@ -323,9 +324,12 @@ class Review(object):
         names = dict((category, self._parameters(category, members)) for category, members in groups)
         chosen = categories.resolve_all_category_settings(
             groups, names, settings, numbering, pulled_in=set([self.doors]) if came_along else set())
-        for category in chosen:
+        for category, choice in chosen.items():
             if category != self.doors:
-                chosen[category]["source"] = "sequential"
+                choice["source"] = "sequential"
+            typed = (settings["categories"].get(category) or {}).get("start")
+            if typed is not None and choice["source"] == "sequential":
+                whole_number(typed, START)
         written, left_out = categories.plan_category_values(groups, chosen)
         skipped = self._number_from_rooms(written, chosen, settings["room_convention"], came_along)
         without = set(entry["category"] for entry in left_out)
