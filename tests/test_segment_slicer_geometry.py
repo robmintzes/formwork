@@ -31,9 +31,10 @@ AMBIGUOUS = "Some ends of the cutting curves are too close together to tell whic
 NOTHING = "Select cutting curves that form one closed boundary."
 SEPARATE = "The cutting curves form more than one boundary. Only one works, without holes."
 TOO_SHORT = "A cutting curve is too short, or both of its ends are at one point."
-NOT_CLOSED = "The cutting curves do not form a closed boundary. There is a gap or a branch."
+NOT_CLOSED = "Delete inside and Delete outside need cutting curves that meet end to end in one closed loop. These have a gap, a branch, or curves that cross instead of ending at a corner."
 EDGE_ON = "A cutting curve is an arc or ellipse seen edge-on in this plane."
-UNSURE = "A segment is too close to the boundary to tell which side it is on."
+UNSURE = ("A curve is too close to the boundary to tell which side it is on. "
+          "Move it, or use Pick again and leave it out.")
 
 
 def line(a, b):

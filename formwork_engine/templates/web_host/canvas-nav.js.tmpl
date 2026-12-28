@@ -113,7 +113,9 @@
     });
     surface.addEventListener("mouseleave", function () { if (options.leave) options.leave(); });
     surface.addEventListener("keydown", function (event) {
-      if (event.ctrlKey || event.altKey || event.metaKey) return;
+      // On many keyboards [ and ] are typed with AltGr, which looks like Ctrl and Alt together.
+      var typed = event.getModifierState && event.getModifierState("AltGraph");
+      if (!typed && (event.ctrlKey || event.altKey || event.metaKey)) return;
       var moves = { ArrowLeft: [24, 0], ArrowRight: [-24, 0], ArrowUp: [0, 24], ArrowDown: [0, -24] };
       var x = surface.clientWidth / 2, y = surface.clientHeight / 2;
       if (options.key && options.key(event)) { /* the tool took it */ }

@@ -497,13 +497,16 @@
   function description() {
     var losses = S.init.source.losses, walls = wallsAsked(), placed = dimensionsPlaced(), gone = walls && walls.delete_arcs;
     var words = "Deletes the spline" + (losses ? " and the " + losses + " on it." : ".");
-    if (gone) words += " Deletes the arcs once the walls are built.";
+    words += gone ? " Deletes the arcs once the walls are built." : " The arcs are " + S.init.source.kind + " lines in its line style.";
     if (placed) words += " Places " + placed + (gone ? " on the walls." : ".");
     return words + " One Undo takes it all back.";
   }
   function summary() {
     var m = S.model, issue = currentIssue(), problems = wallProblems();
-    if (!m.valid) return m.diagnosis ? m.diagnosis.summary + (issue ? " " + issue.title : "") : m.message;
+    if (!m.valid) {
+      if (!m.diagnosis) return m.message;
+      return m.diagnosis.summary + (issue ? " " + issue.title + (issue.actions.length ? " Suggested: " + issue.actions[0].label + "." : "") : "");
+    }
     if (problems.length) return "The walls can't be built. " + problems.join(" ");
     var words = buttonLabel() + ". Farthest from the spline: " + deviationWords(m.metrics.max_deviation_in) + ".";
     var placed = dimensionsPlaced();
@@ -524,6 +527,7 @@
     text("m-shortest", lengthWords(walls ? walls.shortest_ft : metrics.shortest_segment_ft));
     text("m-shortest-note", walls ? "on its centerline" : "");
     text("m-radius", metrics.min_radius_ft === null ? "no arcs" : S.drawing.formatLength(metrics.min_radius_ft));
+    text("m-radius-note", walls && metrics.min_radius_ft !== null ? "on the location line" : "");
   }
 
   // How many get a dimension, how many are left out and why.
@@ -535,7 +539,7 @@
     function gets(number, kind) {
       lines.push(number + " of " + total + " " + what + (number === 1 ? " gets " : " get ") + kind + where + ".");
     }
-    function turns(number) { return number + (number === 1 ? " turns" : " turn") + " less than " + sweep; }
+    function turns(number) { return count(number, gone ? "curved wall" : "arc") + (number === 1 ? " turns" : " turn") + " less than " + sweep; }
     sweep = S.drawing.formatAngle(dims.min_sweep_deg);
     if (dims.radial) {
       var why = [];
@@ -594,8 +598,8 @@
     var held = $("dock").contains(document.activeElement) ? document.activeElement : null;
     show("dock", on);
     if (!on) {
-      // To the drawing, never to the button that runs: a second Enter must not.
-      if (held) $("canvas-wrap").focus({ preventScroll: true });
+      // To the drawing, or to the note when that is out of view, never to the button that runs: a second Enter must not.
+      if (held) (inView("canvas-wrap") ? $("canvas-wrap") : $("action-note")).focus({ preventScroll: true });
       return;
     }
     text("issue-summary", !m.valid ? (m.diagnosis ? m.diagnosis.summary : m.message)
@@ -695,6 +699,8 @@
     if (!S.model.can_run) return ["Fix the walls, or turn off Build walls on the arcs, to go on.", ""];
     return [(S.early ? "Check the preview, then press again. " : "") + description(), "does"];
   }
+  // Not while the bar it repeats is in view.
+  function paintShort() { show("short-note", !!$("short-note").textContent && !S.barSeen); }
   function stateWords(stale) {
     if (S.executing) return "Closing…";
     if (!S.model) return S.failure ? "Preview not loaded" : "Reading the spline…";
@@ -720,6 +726,9 @@
     lock($("btn-close"), S.executing && !S.stuck);
     lock($("btn-restore"), S.executing);
     text("tool-state", stateWords(stale));
+    var bar = !$("dock").hidden, wrong = bar ? $("issue-summary").textContent : note && note[1] === "problem" ? note[0] : note ? "" : $("short-note").textContent;
+    text("short-note", wrong);
+    paintShort();
     show("stale-mark", stale);
     if (stale) document.body.classList.add("sa-stale"); else document.body.classList.remove("sa-stale");
     paintCounts();
@@ -852,6 +861,10 @@
     });
   }
   function intoView(id) { $(id).scrollIntoView({ block: "nearest" }); }
+  function inView(id) {
+    var box = $(id).getBoundingClientRect();
+    return box.bottom > 0 && box.top < window.innerHeight;
+  }
   function wireFields() {
     NUMBERS.forEach(function (field) {
       function typed() {
@@ -942,6 +955,22 @@
     });
   }
 
+  // In a small window the foot isn't in view with the drawing: what needs a change sits right under the drawing there.
+  function wireSmall() {
+    var small = window.matchMedia("(max-width: 760px) and (max-height: 560px)");
+    function place() {
+      var held = $("dock").contains(document.activeElement) ? document.activeElement : null;
+      if (small.matches) $("strip").parentNode.insertBefore($("dock"), $("strip"));
+      else $("foot").insertBefore($("dock"), $("foot").firstChild);
+      if (held) held.focus({ preventScroll: true });
+    }
+    small.addEventListener("change", place);
+    place();
+    if (window.IntersectionObserver) {
+      new window.IntersectionObserver(function (seen) { S.barSeen = seen[seen.length - 1].isIntersecting; paintShort(); }).observe($("dock"));
+    }
+  }
+
   // The foot lies over the page in a narrow window: a field that gets the keyboard has to clear all of it.
   function wireFoot() {
     function measure() { document.documentElement.style.setProperty("--sa-foot", ($("foot").offsetHeight || 0) + "px"); }
@@ -999,6 +1028,7 @@
   wireFields();
   wireDrawing();
   wireDock();
+  wireSmall();
   wireFoot();
   on("btn-apply", "click", press);
   on("btn-close", "click", close);

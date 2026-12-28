@@ -65,6 +65,7 @@ span.sa-stale { margin-left: auto; margin-right: 8px; padding: 2px 8px; border: 
    number is lost under the foot. A short window is set closer, so that it rarely has to. */
 @media (min-width: 761px) {
   .sa .ws-preview { overflow-y: auto; }
+  .sa .ws-canvas { min-height: 220px; }
 }
 @media (min-width: 761px) and (max-height: 820px) {
   .sa .ws-preview { padding-top: 12px; padding-bottom: 10px; }
@@ -87,6 +88,17 @@ span.sa-stale { margin-left: auto; margin-right: 8px; padding: 2px 8px; border: 
   /* What needs a change already says why the button waits; the note is still read out with the button. */
   .sa-dock:not([hidden]) + .ws-actions .ws-actions__note:not(.problem) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .sa-stats { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* A small window: what needs a change is under the drawing, and one line of it stays in view wherever the page is. */
+.sa-short { display: none; }
+.sa .ws-caption #canvas-keys { display: inline; }
+@media (max-width: 760px) and (max-height: 560px) {
+  .sa-short:not([hidden]) { position: sticky; bottom: 0; z-index: 4; display: block; margin: 0; padding: 6px 18px; border-top: {{ stroke_hairline }} solid var(--line-strong); background: {{ color_status_danger_bg }}; color: {{ color_status_danger_fg }}; font-weight: {{ font_weight_strong }}; }
+  .sa .ws-preview .sa-dock { margin: 0 -18px; }
+}
+@media (max-width: 760px) and (max-height: 460px) {
+  .sa .ws-canvas { height: 190px; }
 }
 
 /* The note, the buttons and what needs a change stay in view over the page, when there is height left beside

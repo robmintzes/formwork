@@ -155,7 +155,8 @@ def order_boundary(curves, tolerance=TOLERANCE):
     if any(a == b for a, b in edges):
         raise ValueError('A cutting curve is too short, or both of its ends are at one point.')
     if any(len(adjacent) != 2 for adjacent in adjacency.values()):
-        raise ValueError('The cutting curves do not form a closed boundary. There is a gap or a branch.')
+        raise ValueError('Delete inside and Delete outside need cutting curves that meet end to end in one closed loop. '
+                         'These have a gap, a branch, or curves that cross instead of ending at a corner.')
     # Two curves at every vertex, so a walk can only stop back where it began.
     ordered, used, current = [], set(), edges[0][0]
     while len(used) < len(curves):
@@ -352,7 +353,8 @@ def classify_piece(curve, boundary, tolerance=TOLERANCE):
     on the boundary, or when the piece passes through a gap at a corner, where
     there was nothing to cut it.
     """
-    refusal = 'A segment is too close to the boundary to tell which side it is on.'
+    refusal = ('A curve is too close to the boundary to tell which side it is on. '
+               'Move it, or use Pick again and leave it out.')
     if curve['type'] == 'line':
         first, last = 0.0, 1.0
     else:
