@@ -69,7 +69,7 @@ class Target(object):
         self.cuts = [selection.frame.point(curve.Evaluate(parameter, False)) for parameter in at]
         if not all(segment.get("points", True) for segment in [curves.flat(segment, selection.frame) for segment in self.segments]):
             raise Refused("Revit gives nothing to draw.")
-        self.replacement = Replacement(selection.doc, element, "curve {}".format(self.id))
+        self.replacement = Replacement(selection.doc, element, "ID {}".format(self.id))
 
 
 class Slices(object):
@@ -103,7 +103,7 @@ class Slices(object):
                 if target.why is not None:
                     continue
                 if any(curve["type"] == "polyline" for curve in target.drawn):
-                    return "Curve {} is a spline. Only lines, arcs and ellipses can be told to be inside or outside.".format(target.id)
+                    return "Curve {} is a spline. Deleting a side works only with lines, arcs and ellipses.".format(target.id)
                 if max(curve["off"] for curve in target.drawn) > curves.ON_PLANE:
                     return "Curve {} is not on the plane of the cutting curves, so it is neither inside nor outside.".format(target.id)
                 self.sides[target.id] = [geometry.classify_piece(curve, boundary) for curve in target.drawn]

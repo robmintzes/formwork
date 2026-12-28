@@ -86,8 +86,8 @@ class SliceTests(ToolCase):
         self.assertEqual(model["counts"], {"targets": 18, "cutters": 2, "changed": 18, "cuts": 36, "new": 54, "deleted": 0, "gone": 0, "unchanged": 0})
         self.assertEqual((len(model["segments"]), len(model["cuts"])), (54, 36))
         result = self.run_it()
-        self.assertEqual((result["status"], result["summary"]), ("success", "Sliced 18 curves into 54 segments"))
-        self.assertEqual(result["log"], ["Cuts: 36.", "New segments: 54.", "Undo brings the curves back in one step."])
+        self.assertEqual((result["status"], result["summary"]), ("success", "Sliced 18 curves and drew 54 new segments"))
+        self.assertEqual(result["log"], ["Cuts: 36.", "New segments: 54.", "One Undo takes it all back."])
         left = self.lines()
         self.assertEqual((left[:2], len(left)), (blades, 56))
         self.assertEqual({line.LineStyle._name for line in left[2:]}, {"Medium Lines"})
@@ -204,8 +204,10 @@ class SliceTests(ToolCase):
             {"reason": "Pinned. Unpin first.", "uncut": False, "ids": [rows[1].Id.Value, rows[2].Id.Value]},
             {"reason": "Not crossed by a cutting curve.", "uncut": True, "ids": [rows[3].Id.Value]}])
         result = self.run_it()
-        self.assertEqual((result["status"], result["summary"], result["counts"]), ("partial", "Sliced 1 curve into 2 segments", {"ok": 1, "warn": 3, "fail": 0}))
-        self.assertIn("2 curves unchanged: Pinned. Unpin first. ({}, {})".format(rows[1].Id.Value, rows[2].Id.Value), result["log"])
+        self.assertEqual((result["status"], result["summary"], result["counts"]), ("partial", "Sliced 1 curve and drew 2 new segments", {"ok": 1, "warn": 3, "fail": 0}))
+        self.assertIn("2 curves stay as they are: Pinned. Unpin first. (IDs {}, {})".format(rows[1].Id.Value, rows[2].Id.Value), result["log"])
+        self.assertIn("1 curve stays as it is: Not crossed by a cutting curve. (ID {})".format(rows[3].Id.Value), result["log"])
+        self.assertEqual([item["label"] for item in result["items"]], ["Segment of ID {}".format(rows[0].Id.Value)] * 2)
 
     def test_a_curve_in_both_sets_only_cuts(self):
         across, down = self.drawing.line(-5, 0, 5, 0), self.drawing.line(0, -5, 0, 5)
@@ -284,7 +286,7 @@ class FamilyTests(ToolCase):
         target.Parameters = [revit.Parameter("Visible", 1)]
         self.doc.FamilyManager.drives.append((target.Parameters[0], driver))
         self.open([target], [self.drawing.line(5, -5, 5, 5)])
-        self.undone(r"^Visible of curve \d+ is driven by the family parameter Show Front, and Revit would not let it drive the new lines\.$")
+        self.undone(r"^Visible of ID \d+ is driven by the family parameter Show Front, and Revit would not let it drive the new lines\.$")
 
     def test_reference_lines_stay_reference_lines(self):
         plane = self.drawing.plane
@@ -307,8 +309,8 @@ class BoundaryTests(ToolCase):
             self.assertEqual([segment["state"] for segment in model["segments"]], states)
             self.assertEqual((model["boundary"]["valid"], len(model["boundary"]["curves"])), (True, 4))
             result = self.run_it(mode=mode)
-            gone = "1 segment" if mode == "inside" else "2 segments"
-            self.assertEqual((result["status"], result["summary"]), ("success", "Sliced 1 curve into 3 segments and deleted {} {} the boundary".format(gone, mode)))
+            drawn, gone = ("2 new segments", "1 segment") if mode == "inside" else ("1 new segment", "2 segments")
+            self.assertEqual((result["status"], result["summary"]), ("success", "Sliced 1 curve, drew {} and deleted {} {} the boundary".format(drawn, gone, mode)))
             self.assertEqual((self.lines()[:4], [shape(line) for line in self.lines()[4:]]), (box, kept))
 
     def test_a_curve_all_on_that_side_goes_whole(self):
@@ -319,7 +321,7 @@ class BoundaryTests(ToolCase):
         self.assertEqual((model["counts"]["gone"], model["counts"]["cuts"], model["counts"]["unchanged"]), (1, 0, 1))
         result = self.run_it(mode="inside")
         self.assertEqual(result["summary"], "Deleted 1 segment inside the boundary")
-        self.assertIn("Curves of which nothing is left: 1.", result["log"])
+        self.assertIn("Curves deleted whole: 1.", result["log"])
         self.assertFalse(inside in self.lines() or outside not in self.lines())
 
     def test_a_curve_that_has_to_stay_stays_on_either_side(self):
@@ -351,8 +353,8 @@ class BoundaryTests(ToolCase):
         closing = self.drawing.draw(NurbSpline(XYZ(0, 10), XYZ(-1, 7), XYZ(-1, 3), XYZ(0, 0)))
         bow = [self.drawing.line(*ends) for ends in ((0, 0, 10, 10), (10, 10, 10, 0), (10, 0, 0, 10), (0, 10, 0, 0))]
         twice = [self.drawing.arc(0, 0, 5, 0, 200), self.drawing.arc(0, 0, 5, 0, 200)]
-        for targets, cutters, words in (([target], box[:3], "a gap or a branch"), ([target], box + self.drawing.box(20, 0, 30, 10), "more than one boundary"),
-                                        ([target], box[:3] + [closing], "One of the cutting curves is a spline"), ([spline], box, "is a spline. Only lines"),
+        for targets, cutters, words in (([target], box[:3], "need cutting curves that close one loop. These have a gap or a branch"), ([target], box + self.drawing.box(20, 0, 30, 10), "more than one boundary"),
+                                        ([target], box[:3] + [closing], "One of the cutting curves is a spline"), ([spline], box, "is a spline. Deleting a side works only with lines, arcs and ellipses"),
                                         ([target], bow, "cross each other"), ([target], twice, "run along each other"),
                                         ([target, self.drawing.line(2, 10, 8, 10)], box, "too close to the boundary")):
             model = self.open(targets, cutters).preview({"mode": "outside"})
@@ -525,7 +527,7 @@ class RunTests(ToolCase):
 
     def test_something_that_goes_unannounced_undoes_everything(self):
         self.doc.goes_too = [Thing(self.doc, "Tag", "OST_DetailComponentTags")]
-        self.undone(r"^Revit would delete another element along with curve \d+\.$")
+        self.undone(r"^Revit would delete another element along with ID \d+\.$")
 
     def test_a_warning_is_told_and_keeps_the_work(self):
         self.doc.failures = [("Segment Slicer", ("Warning", "Line is slightly off axis."))]
@@ -547,7 +549,7 @@ class CommandTests(ToolCase):
     def test_what_is_selected_already_is_what_to_slice(self):
         target, box = self.square()
         self.command(selected=[target], picks=[box])
-        self.assertEqual([result["summary"] for result in self.results], ["Sliced 1 curve into 3 segments"])
+        self.assertEqual([result["summary"] for result in self.results], ["Sliced 1 curve and drew 3 new segments"])
         target, box = self.square()
         self.command(selected=[target, self.doc.ActiveView], picks=[[target], box])
         self.assertEqual(len(self.results), 1)

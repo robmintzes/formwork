@@ -29,31 +29,33 @@
 .ss .ss-layers .ws-check__box { flex-basis: 16px; width: 16px; height: 16px; }
 
 /* The drawing. Every line keeps its width on screen at any zoom. Curves to slice are solid and
-   heavy, cutting curves dash-dot, what is deleted short dashes, what stays thin, and what is left
-   out dotted. A curve that joined in as connected is a double line. */
+   heavy, cutting curves thin dash-dot, what is deleted short dashes, what stays thin and gray, and
+   what is left out dotted. A curve that joined in as connected is a double line. The rings at the
+   cuts part the new segments. */
 .ss-over { cursor: pointer; }
 .ss-over.panning { cursor: grabbing; }
 .ss-line, .ss-core, .ss-mark { fill: none; stroke-linejoin: round; }
 .ss-core { stroke: var(--card); stroke-width: 2; }
 .ss-keep .ss-line { stroke: var(--ink); stroke-width: 3.5; }
-.ss-keep.ss-alt .ss-line, .ss-keep .ss-line.ss-next { stroke: color-mix(in srgb, var(--ink) 52%, var(--card)); }
 .ss-cutter path { stroke-dasharray: 14 4 3 4; }
-.ss-cutter .ss-line { stroke: var(--accent); stroke-width: 2; }
+.ss-cutter .ss-line { stroke: var(--ink); stroke-width: 1.5; }
 .ss-delete path { stroke-dasharray: 4 4; }
 .ss-delete .ss-line { stroke: {{ color_status_danger_fg }}; stroke-width: 2.5; }
 .ss-same .ss-line { stroke: var(--muted); stroke-width: 1.5; }
+/* Beside the hatch and the dashes of what goes, what stays takes more weight. */
+.ss-deleting .ss-same:not(.ss-hot, .ss-selected, .ss-joined) .ss-line { stroke-width: 2.5; }
 .ss-out .ss-line { stroke: var(--muted); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 0 7; }
 .ss-joined .ss-line { stroke-width: 6; }
 .ss-hot .ss-line { stroke-width: 6; }
-.ss-pinned .ss-line { stroke-width: 7; }
-.ss-joined:is(.ss-hot, .ss-pinned) .ss-line { stroke-width: 9; }
+.ss-selected .ss-line { stroke-width: 7; }
+.ss-joined:is(.ss-hot, .ss-selected) .ss-line { stroke-width: 9; }
 .ss-mark { stroke: var(--accent); stroke-width: 14; stroke-linecap: round; opacity: .4; }
 /* A cut: a ring, so that the segments on its two sides are seen to part. */
 .ss-cut { fill: none; stroke: var(--ink); stroke-width: 10; stroke-linecap: round; }
 .ss-cut-core { fill: none; stroke: var(--card); stroke-width: 5; stroke-linecap: round; }
 /* A big selection. */
-.ss-dense .ss-item:not(.ss-hot, .ss-pinned) .ss-line { stroke-width: 1.25; }
-.ss-dense .ss-item.ss-joined:not(.ss-hot, .ss-pinned) .ss-line { stroke-width: 3; }
+.ss-dense .ss-item:not(.ss-hot, .ss-selected) .ss-line { stroke-width: 1.25; }
+.ss-dense .ss-item.ss-joined:not(.ss-hot, .ss-selected) .ss-line { stroke-width: 3; }
 .ss-dense .ss-item.ss-joined .ss-core { stroke-width: 1; }
 .ss-dense .ss-cut { stroke-width: 5; }
 .ss-dense .ss-cut-core { stroke-width: 2; }
@@ -61,11 +63,14 @@
 .ss-shade { fill: {{ color_status_danger_bg }}; stroke: none; }
 .ss-hatch { fill: none; stroke: {{ color_status_danger_fg }}; stroke-width: 1; opacity: .35; }
 
-/* What is on screen, in a row of its own above the drawing. An entry that does not apply keeps its
-   place, so that the drawing does not move when one comes or goes. */
+/* The preview is slow to come: what is drawn is the old one. */
+.ss-stale > svg { opacity: .45; }
+
+/* What is on screen, in a row of its own above the drawing. An entry that does not apply goes to the
+   end, where its room keeps the row's height without a hole between the others. */
 .ss-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin: 0 0 8px; color: var(--muted); font: var(--fs-label)/1.5 var(--mono); }
 .ss-legend__item { display: inline-flex; align-items: center; gap: 6px; }
-.ss-legend__item.ss-absent { visibility: hidden; }
+.ss-legend__item.ss-absent { order: 1; visibility: hidden; }
 /* A note on a curve docks in a corner of the canvas, and is never wider than it. */
 .ss .ss-note { box-sizing: border-box; max-width: min(360px, calc(100% - 16px)); max-height: 100%; overflow: hidden; line-height: 1.5; white-space: pre-wrap; }
 
@@ -75,6 +80,8 @@
 .ss .ws-actions__note { min-width: 0; }
 /* What a run does, and what is lost by it. */
 .ss .ws-actions__note.ss-says { color: var(--ink); }
+/* The end of the foot's sentence, which goes to the reasons. */
+.ss-why { margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .ss .ws-primary { justify-content: center; }
 /* Unavailable, not disabled: it keeps focus, and the note beside it says why. */
 .ss .btn--primary[aria-disabled="true"] { border-color: var(--line-strong); background: var(--sunken); color: color-mix(in srgb, {{ color_text_secondary }} 75%, {{ color_text_primary }}); opacity: 1; cursor: not-allowed; }
@@ -85,7 +92,6 @@
 /* System colors only: the drawing keeps its shapes, dashes and weights. */
 @media (forced-colors: active) {
   .ss-keep .ss-line { stroke: CanvasText; }
-  .ss-keep.ss-alt .ss-line, .ss-keep .ss-line.ss-next { stroke: LinkText; }
   .ss-cutter .ss-line { stroke: Highlight; }
   .ss-delete .ss-line, .ss-cut, .ss-hatch { stroke: CanvasText; }
   .ss-same .ss-line, .ss-out .ss-line { stroke: GrayText; }
@@ -98,8 +104,25 @@
 /* A wide window with little height: the preview scrolls, so that nothing under the drawing is cut off,
    and the canvas keeps room for a note beside its curve. */
 @media (min-width: 761px) {
-  .ss .ws-preview { overflow-y: auto; }
+  .ss .ws-preview { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--muted) var(--sunken); }
   .ss .ws-canvas { flex-shrink: 0; min-height: 240px; }
+}
+/* Too short for that: less above the drawing, the legend under it, and 200 px for the canvas. */
+@media (min-width: 761px) and (max-height: 560px) {
+  .ss .ws-header { padding-top: 6px; padding-bottom: 6px; }
+  .ss .ws-header .ws-kicker { display: none; }
+  .ss .ws-title { margin-top: 0; font-size: 24px; white-space: nowrap; }
+  .ss .ws-wordmark { height: 36px; }
+  .ss .ws-preview { padding: 6px 14px 10px; }
+  .ss .ws-preview__head { gap: 2px 10px; margin-bottom: 4px; }
+  .ss .ws-preview__head .ws-kicker { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .ss .ss-layers { gap: 2px 10px; }
+  .ss .ws-tool { padding-top: 3px; padding-bottom: 3px; }
+  .ss .ws-canvas { min-height: 200px; }
+  .ss .ss-legend { order: 1; margin: 6px 0 0; }
+  .ss .ws-caption { order: 2; }
+  .ss .ws-stats { order: 3; }
+  .ss .ws-actions { padding-top: 8px; padding-bottom: 8px; }
 }
 
 /* A narrow window. The choices come first: they decide what the button does. */
