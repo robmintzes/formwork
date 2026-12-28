@@ -1,5 +1,328 @@
 # -*- coding: utf-8 -*-
-"""Materials Batch: the patterns and colors of each row, and where they come from (to be ported)."""
+"""Materials Batch: the patterns and colors of each row, and where they come from.
+
+No pyRevit or Autodesk imports. The cells follow one convention, in the library and in the firm's standards file: a
+pattern name can end with " [Model]" or " [Drafting]", "None" means no pattern, a color is "R,G,B" with an optional
+name, and a blank cell leaves that setting alone.
+"""
 from __future__ import absolute_import, division, print_function
 
+import csv
+import hashlib
+import io
+import os
+import re
+import zipfile
+
+import {{ ns }}_materials_source as source
+
 __author__ = {{ author_literal }}
+
+GRAPHICS_FIELDS = (
+    "SurfaceFgPattern", "SurfaceFgColor", "SurfaceBgPattern", "SurfaceBgColor",
+    "CutFgPattern", "CutFgColor", "CutBgPattern", "CutBgColor",
+    "ShadingColor", "ShadingUseRenderAppearance", "ShadingTransparency",
+)
+PATTERN_FIELDS = ("SurfaceFgPattern", "SurfaceBgPattern", "CutFgPattern", "CutBgPattern")
+# Revit takes a model pattern in the surface foreground only. The surface background and both cut patterns must be
+# drafting patterns (Material.SurfaceBackgroundPatternId, CutForegroundPatternId, CutBackgroundPatternId).
+DRAFTING_ONLY_FIELDS = ("SurfaceBgPattern", "CutFgPattern", "CutBgPattern")
+COLOR_FIELDS = ("SurfaceFgColor", "SurfaceBgColor", "CutFgColor", "CutBgColor", "ShadingColor")
+COLUMN_HEADERS = (
+    ("SurfaceFgPattern", "Surface FG Pattern"),
+    ("SurfaceFgColor", "Surface FG Color"),
+    ("SurfaceBgPattern", "Surface BG Pattern"),
+    ("SurfaceBgColor", "Surface BG Color"),
+    ("CutFgPattern", "Cut FG Pattern"),
+    ("CutFgColor", "Cut FG Color"),
+    ("CutBgPattern", "Cut BG Pattern"),
+    ("CutBgColor", "Cut BG Color"),
+    ("ShadingColor", "Shading Color"),
+    ("ShadingUseRenderAppearance", "Shading Uses Render Appearance"),
+    ("ShadingTransparency", "Transparency"),
+)
+MARKER_HEADER = "Graphics"
+MARKER_STANDARD = "Standard"
+MARKER_CUSTOM = "Custom"
+NONE_TOKEN = "None"
+
+STATE_STANDARD = "standard"
+STATE_CUSTOM = "custom"
+STATE_EDITED_IN_EXCEL = "edited_in_excel"
+STATE_NO_STANDARD = "no_standard"
+CUSTOM_STATES = (STATE_CUSTOM, STATE_EDITED_IN_EXCEL)
+
+MODE_STANDARD = "standard"
+MODE_CUSTOM = "custom"
+MODE_NONE = "no_graphics"
+MODES = (MODE_STANDARD, MODE_CUSTOM, MODE_NONE)
+# What earlier libraries saved for the standard mode.
+_EARLIER_MODE_STANDARD = "rg_standard"
+
+_TARGET_SUFFIX = {"model": " [Model]", "drafting": " [Drafting]"}
+_HAS_SUFFIX = re.compile(r"\[(Model|Drafting)\]\s*$", re.IGNORECASE)
+
+# The column names that the standards file can use for each field, so that older files keep loading.
+_MAP_ALIASES = (
+    ("SurfaceFgPattern", ("SurfaceFgPattern", "SurfacePattern", "Surface Pattern")),
+    ("SurfaceFgPatternTarget", ("SurfaceFgPatternTarget", "SurfacePatternTarget", "Surface Pattern Target")),
+    ("SurfaceFgColor", ("SurfaceFgColor", "SurfacePatternColor", "Surface Pattern Color")),
+    ("SurfaceBgPattern", ("SurfaceBgPattern", "Surface Background Pattern")),
+    ("SurfaceBgPatternTarget", ("SurfaceBgPatternTarget", "Surface Background Pattern Target")),
+    ("SurfaceBgColor", ("SurfaceBgColor", "Surface Background Color")),
+    ("CutFgPattern", ("CutFgPattern", "CutPattern", "Cut Pattern")),
+    ("CutFgColor", ("CutFgColor", "CutPatternColor", "Cut Pattern Color")),
+    ("CutBgPattern", ("CutBgPattern", "Cut Background Pattern")),
+    ("CutBgColor", ("CutBgColor", "Cut Background Color")),
+    ("ShadingColor", ("ShadingColor", "Shading Color", "ShadingColour")),
+    ("ShadingUseRenderAppearance", (
+        "ShadingUseRenderAppearance", "Shading Use Render Appearance",
+        "UseRenderAppearance", "Use Render Appearance", "ShadingRender", "Shading Render",
+    )),
+    ("ShadingTransparency", ("ShadingTransparency", "Shading Transparency")),
+)
+_KEY_ALIASES = ("Key", "Finish Code", "Code")
+
+
+def blank_values():
+    return dict((field, "") for field in GRAPHICS_FIELDS)
+
+
+def normalize_values(values):
+    values = values or {}
+    return dict((field, source.text(values.get(field))) for field in GRAPHICS_FIELDS)
+
+
+def _map_rows(path):
+    extension = os.path.splitext(path)[1].lower()
+    if extension in (".xlsx", ".xlsm"):
+        with zipfile.ZipFile(path, "r") as archive:
+            shared = source.read_shared_strings(archive)
+            sheets = source.workbook_sheets(archive)
+            if not sheets:
+                return []
+            return source.read_xlsx_sheet_rows(archive, sheets[0][1], shared)
+    with io.open(path, "rb") as handle:
+        content = source.decode_csv_bytes(handle.read(), path)
+    rows = []
+    for index, values in enumerate(csv.reader(io.StringIO(content)), start=1):
+        rows.append({
+            "row_number": index,
+            "values": dict((str(i + 1), value) for i, value in enumerate(values)),
+        })
+    return rows
+
+
+def load_standards(path):
+    """Read the firm's standards file into {KEY: {field: text}}. A head row without rows gives {}."""
+    rows = _map_rows(path)
+    header_index = None
+    key_names = [source.normalize_header(alias) for alias in _KEY_ALIASES]
+    for index, row in enumerate(rows[:10]):
+        normalized = set(source.normalize_header(v) for v in row["values"].values())
+        if [name for name in key_names if name in normalized]:
+            header_index = index
+            break
+    if header_index is None:
+        raise ValueError(
+            "{0} has no Finish Code column. Name that column Finish Code, Key, or Code.".format(os.path.basename(path))
+        )
+    lookup = {}
+    for column, value in rows[header_index]["values"].items():
+        if source.text(value):
+            lookup[source.normalize_header(value)] = column
+
+    def column_for(aliases):
+        for alias in aliases:
+            column = lookup.get(source.normalize_header(alias))
+            if column is not None:
+                return column
+        return None
+
+    key_column = column_for(_KEY_ALIASES)
+    columns = [(field, column_for(aliases)) for field, aliases in _MAP_ALIASES]
+    result = {}
+    for row in rows[header_index + 1:]:
+        key = source.text(row["values"].get(key_column)).upper()
+        if not key:
+            continue
+        entry = {}
+        for field, column in columns:
+            value = source.text(row["values"].get(column)) if column else ""
+            entry[field] = value.lower() if field.endswith("Target") else value
+        result[key] = entry
+    return result
+
+
+def standards_version(path):
+    with io.open(path, "rb") as handle:
+        return hashlib.sha1(handle.read()).hexdigest()[:12]
+
+
+def standard_values_for_mark(mark, standards, finish_codes=None):
+    """(key, values) from the firm's standards, or (key, None) without one."""
+    standards = standards or {}
+    key, entry = source.select_mapping_for_mark(mark, standards, finish_codes)
+    if not key or key not in standards:
+        return key or "", None
+    values = blank_values()
+    for field in GRAPHICS_FIELDS:
+        value = source.text(entry.get(field))
+        if field in PATTERN_FIELDS and value and value.lower() != NONE_TOKEN.lower():
+            target = source.text(entry.get(field + "Target")).lower()
+            if target in _TARGET_SUFFIX and not _HAS_SUFFIX.search(value):
+                value += _TARGET_SUFFIX[target]
+        values[field] = value
+    return key, values
+
+
+def _is_custom_marker(marker):
+    return source.normalize_header(marker) == source.normalize_header(MARKER_CUSTOM)
+
+
+def no_standard_note(mark, finish_codes=None):
+    """The warning for a Mark that the firm has no standard for."""
+    finish = source.parse_material_mark(mark, finish_codes)["finish_code"]
+    if finish:
+        return "There is no standard for {0}.".format(finish)
+    return "No finish code is recognized in {0}.".format(mark)
+
+
+def resolve_row(mark, marker, cells, snapshot, standards, finish_codes=None):
+    """Decide a library row's graphics state and values.
+
+    Any marker but Custom, a blank one included, is a row that follows the standard. snapshot is what the tool last
+    wrote into the row, so that a cell changed in Excel since then is kept.
+    """
+    cells = normalize_values(cells)
+    key, standard = standard_values_for_mark(mark, standards, finish_codes)
+    result = {
+        "mark": mark,
+        "state": None,
+        "values": None,
+        "standard_key": key,
+        "standard_values": standard,
+        "note": "",
+    }
+    if _is_custom_marker(marker):
+        result["state"] = STATE_CUSTOM
+        result["values"] = cells
+        return result
+    # A blank cell leaves the setting alone, so it never counts as an edit.
+    if snapshot is not None:
+        baseline = normalize_values(snapshot)
+    else:
+        baseline = standard or blank_values()
+    edited = any(
+        cells[field] and cells[field] != baseline[field] for field in GRAPHICS_FIELDS
+    )
+    if edited:
+        result["state"] = STATE_EDITED_IN_EXCEL
+        result["values"] = cells
+        result["note"] = "Edited in Excel."
+        return result
+    if standard is None:
+        result["state"] = STATE_NO_STANDARD
+        result["values"] = blank_values()
+        # A row without a Mark has no finish code to name; its "No Mark" warning says enough.
+        result["note"] = no_standard_note(mark, finish_codes) if source.text(mark) else ""
+        return result
+    result["state"] = STATE_STANDARD
+    result["values"] = dict(standard)
+    return result
+
+
+def resolve_library(library, standards, finish_codes=None):
+    """Resolve every row of a library that was read: {row key: resolution}.
+
+    The key is the row's identity (its "key", else source.row_key): its Mark, or name:<name> for a row without one.
+    Each row's marker and cells go with the library's snapshot entry for its key. A row without a Mark resolves with
+    an empty Mark, so it has no standard.
+    """
+    snapshot = library.get("snapshot") or {}
+    resolutions = {}
+    for row in library.get("rows") or []:
+        key = row.get("key") or source.row_key(row.get("mark"), row.get("name"))
+        resolutions[key] = resolve_row(
+            row.get("mark"), row.get("marker"), row.get("cells"), snapshot.get(key),
+            standards, finish_codes)
+    return resolutions
+
+
+def _check_mode(mode):
+    if mode not in MODES:
+        raise ValueError("Unknown graphics mode: {0!r}".format(mode))
+
+
+def effective_values(resolution, mode):
+    """The values that a run uses for a row, or None when graphics are left alone."""
+    _check_mode(mode)
+    if mode == MODE_NONE:
+        return None
+    if mode == MODE_STANDARD:
+        return dict(resolution.get("standard_values") or blank_values())
+    return dict(resolution.get("values") or blank_values())
+
+
+def cells_to_write(resolution, mode):
+    """(marker, values) that the tool writes for a row, or None in No Graphics."""
+    _check_mode(mode)
+    if mode == MODE_NONE:
+        return None
+    standard = dict(resolution.get("standard_values") or blank_values())
+    if mode == MODE_CUSTOM and resolution.get("state") in CUSTOM_STATES:
+        return MARKER_CUSTOM, normalize_values(resolution.get("values"))
+    return MARKER_STANDARD, standard
+
+
+def edit_base(resolution):
+    """The values that an edit starts from: a custom row's own, otherwise the standard."""
+    if resolution.get("state") in CUSTOM_STATES:
+        return normalize_values(resolution.get("values"))
+    return normalize_values(resolution.get("standard_values") or blank_values())
+
+
+def apply_edits(resolutions, edits=None, reverts=None):
+    """The resolutions with a session's unsaved edits laid over them.
+
+    edits: {row key: {field: value}}, the changed fields. reverts: row keys returned to Standard; a row with no
+    standard is left as it is. A row with neither is returned as the same object.
+    """
+    edits, reverts = edits or {}, reverts or set()
+    out = {}
+    for key, resolution in resolutions.items():
+        if key in reverts and resolution.get("standard_values") is not None:
+            out[key] = dict(resolution, state=STATE_STANDARD, values=dict(resolution["standard_values"]),
+                            note="", edited=True)
+        elif key in edits:
+            values = edit_base(resolution)
+            values.update(edits[key])
+            out[key] = dict(resolution, state=STATE_CUSTOM, values=values, note="", edited=True)
+        else:
+            out[key] = resolution
+    return out
+
+
+def custom_marks(resolutions):
+    return sorted(r["mark"] for r in resolutions if r.get("state") in CUSTOM_STATES)
+
+
+def initial_mode(metadata, resolutions, has_standards):
+    """The graphics mode that a library opens in.
+
+    Custom when any row is custom or edited in Excel, whatever the file says, so an edit made in Excel is never
+    silently undone. Otherwise the saved mode when it is valid, else Standard. Without standards, Standard is never
+    opened: it is Custom instead, where blank cells leave the project alone. resolutions is a {row key: resolution}
+    dict or a list of resolutions.
+    """
+    resolutions = resolutions or []
+    if isinstance(resolutions, dict):
+        resolutions = list(resolutions.values())
+    if custom_marks(resolutions):
+        return MODE_CUSTOM
+    mode = (metadata or {}).get("mode")
+    if mode == _EARLIER_MODE_STANDARD or mode not in MODES:
+        mode = MODE_STANDARD
+    if mode == MODE_STANDARD and not has_standards:
+        return MODE_CUSTOM
+    return mode

@@ -1,5 +1,631 @@
 # -*- coding: utf-8 -*-
-"""Materials Batch: read a CSV or an Excel file, and what a Mark says (to be ported)."""
+"""Materials Batch: read a CSV or an Excel file, and what a Mark says.
+
+No pyRevit or Autodesk imports, so the reading and the Mark rules run outside Revit.
+"""
 from __future__ import absolute_import, division, print_function
 
+import csv
+import io
+import os
+import re
+import zipfile
+import xml.etree.ElementTree as ET
+
+from {{ package }}.words import counted
+
 __author__ = {{ author_literal }}
+
+# Sheets that the tool writes itself. Neither is ever read as the library.
+TOOL_SHEETS = ("_MaterialsBatch", "_MaterialsBatchLists")
+
+
+class NoMarkColumn(ValueError):
+    """The file was read but no head row has a Mark column, or one of its other names."""
+
+
+# Where finish_codes starts. A firm's own codes come from its standards file and its Marks.
+DEFAULT_FINISH_CODES = frozenset([
+    "AP", "AT", "CP", "CO", "EQ", "F", "FRP", "GL", "HD",
+    "MT", "P", "PL", "PT", "RF", "SP", "SPF", "ST", "TL",
+    "TZ", "WB", "WC", "WD", "WF", "UPG",
+])
+
+MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+DOC_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+_RGB = re.compile(r"(\d{1,3})\s*[,;]\s*(\d{1,3})\s*[,;]\s*(\d{1,3})")
+
+
+def _q(namespace, name):
+    return "{%s}%s" % (namespace, name)
+
+
+def text(value):
+    if value is None:
+        return ""
+    try:
+        return value.strip()
+    except AttributeError:
+        return str(value).strip()
+
+
+NAME_KEY_PREFIX = u"name:"
+
+
+def row_key(mark, name):
+    """A library row's identity: its Mark, or its Name when it has no Mark.
+
+    A Mark is upper-cased. A row without a Mark has the key "name:" plus its Name, lower-cased. A row with neither has
+    the empty key.
+    """
+    mark = text(mark)
+    if mark:
+        return mark.upper()
+    name = text(name)
+    return NAME_KEY_PREFIX + name.lower() if name else u""
+
+
+def normalize_key(value):
+    """A stored key in its one form: name: keys lower-cased, Marks upper-cased."""
+    value = text(value)
+    if value.lower().startswith(NAME_KEY_PREFIX):
+        return NAME_KEY_PREFIX + value[len(NAME_KEY_PREFIX):].lower()
+    return value.upper()
+
+
+def normalize_header(value):
+    """A column label in the form that the aliases are matched in."""
+    return re.sub(r"[^A-Z0-9]+", "", text(value).upper())
+
+
+HEADER_ALIASES = {
+    "Mark": set([
+        "MARK",
+        "MATERIALMARK",
+        "CONTROL",
+        "CONTROLNUMBER",
+        "CONTROLNO",
+        "SPECIFICATIONCODE",
+        "SPECCODE",
+        "MATERIALCODE",
+        "ITEMCODE",
+    ]),
+    "Name": set([
+        "NAME",
+        "ITEMNAME",
+        "MATERIALNAME",
+        "DESCRIPTION",
+        "ITEMDESCRIPTION",
+        "MATERIALDESCRIPTION",
+    ]),
+    "Comments": set([
+        "COMMENTS",
+        "COMMENT",
+        "NOTES",
+        "NOTE",
+        "REMARKS",
+    ]),
+    "Revision Date": set([
+        "REVISIONDATE",
+        "REVISEDDATE",
+        "LASTREVISED",
+        "UPDATEDATE",
+    ]),
+}
+
+
+def canonical_header(value):
+    normalized = normalize_header(value)
+    for canonical, aliases in HEADER_ALIASES.items():
+        if normalized in aliases:
+            return canonical
+    return None
+
+
+def _mark_tokens(mark):
+    return [
+        token for token in re.split(r"[-_\s]+", text(mark).upper())
+        if token
+    ]
+
+
+def _looks_like_item_token(token):
+    token = text(token).upper()
+    return bool(
+        token == "XX"
+        or re.match(r"^\d+[A-Z0-9]*$", token)
+    )
+
+
+def finish_codes(marks, standards=()):
+    """The finish codes of a firm: the defaults, the standards file's codes, and the codes that the Marks use.
+
+    A key of the standards file such as "LOBBY:TL" counts as TL. A Mark in which no known code is followed by an item
+    number (or XX) teaches the word right before its first item number: LAM-01 and L2-LAM-01 give LAM. XX stands for a
+    number not given yet, so it is never a code.
+    """
+    known = set(DEFAULT_FINISH_CODES)
+    for key in standards:
+        code = text(key).upper().split(":")[-1].strip()
+        if code and code != "XX":
+            known.add(code)
+    found = set(known)
+    for mark in marks or ():
+        tokens = _mark_tokens(mark)
+        items = [index for index, token in enumerate(tokens) if _looks_like_item_token(token)]
+        if not items or [index for index in items if index and tokens[index - 1] in known]:
+            continue
+        if items[0] and tokens[items[0] - 1].isalpha():
+            found.add(tokens[items[0] - 1])
+    return frozenset(found)
+
+
+def parse_material_mark(mark, finish_codes=None):
+    """Read a whole Mark without throwing away the prefixes that give it context.
+
+    The finish code is picked from right to left and should be followed by a numbered or XX item. This stops a prefix
+    that happens to be a finish code from being taken for it.
+    """
+    finish_codes = set(finish_codes or DEFAULT_FINISH_CODES)
+    tokens = _mark_tokens(mark)
+    result = {
+        "mark": text(mark),
+        "tokens": tokens,
+        "scope_prefix": "",
+        "finish_code": "",
+        "item_code": "",
+        "mapping_candidates": [],
+        "is_numbered": False,
+        "is_placeholder": False,
+        "issues": [],
+    }
+    if not tokens:
+        result["issues"].append("The Mark is missing.")
+        return result
+
+    candidates = []
+    for index, token in enumerate(tokens):
+        if token not in finish_codes:
+            continue
+        following = tokens[index + 1:]
+        score = 0
+        if following and _looks_like_item_token(following[0]):
+            score = 2
+        elif following:
+            score = 1
+        candidates.append((score, index, token))
+
+    if not candidates:
+        result["issues"].append("No finish code is recognized in {0}.".format(result["mark"]))
+        return result
+
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    score, finish_index, finish_code = candidates[0]
+    if score == 0:
+        result["issues"].append("The finish code {0} has no item number.".format(finish_code))
+
+    prefix_tokens = tokens[:finish_index]
+    item_tokens = tokens[finish_index + 1:]
+    scope_prefix = "-".join(prefix_tokens)
+    item_code = "-".join(item_tokens)
+
+    result["scope_prefix"] = scope_prefix
+    result["finish_code"] = finish_code
+    result["item_code"] = item_code
+    result["is_numbered"] = bool(
+        item_tokens and re.match(r"^\d+", item_tokens[0])
+    )
+    result["is_placeholder"] = bool(
+        item_tokens and item_tokens[0] == "XX"
+    )
+    if scope_prefix:
+        result["mapping_candidates"].append(
+            "{0}:{1}".format(scope_prefix, finish_code)
+        )
+    result["mapping_candidates"].append(finish_code)
+    return result
+
+
+def deprecation_scope(marks, finish_codes=None):
+    """Which Mark prefixes a batch covers."""
+    scopes = set()
+    include_unscoped = False
+    for mark in marks or []:
+        parsed = parse_material_mark(mark, finish_codes)
+        if not parsed["finish_code"]:
+            continue
+        if parsed["scope_prefix"]:
+            scopes.add(parsed["scope_prefix"])
+        else:
+            include_unscoped = True
+    return {
+        "scopes": sorted(scopes),
+        "include_unscoped": include_unscoped,
+    }
+
+
+def mark_is_in_deprecation_scope(mark, scope, finish_codes=None):
+    """Whether an existing Mark belongs to the prefixes that the library covers."""
+    parsed = parse_material_mark(mark, finish_codes)
+    if not parsed["finish_code"]:
+        return False
+    prefix = parsed["scope_prefix"]
+    loaded_scopes = set((scope or {}).get("scopes") or [])
+    include_unscoped = bool((scope or {}).get("include_unscoped"))
+    if prefix:
+        return prefix in loaded_scopes
+    return include_unscoped
+
+
+def placeholder_mark_candidates(mark, finish_codes=None):
+    """The placeholder Marks for a numbered Mark: with the same prefix first, then without one."""
+    parsed = parse_material_mark(mark, finish_codes)
+    finish_code = parsed["finish_code"]
+    if not finish_code:
+        return []
+    candidates = []
+    if parsed["scope_prefix"]:
+        candidates.append(
+            "{0}-{1}-XX".format(parsed["scope_prefix"], finish_code)
+        )
+    candidates.append("{0}-XX".format(finish_code))
+    return candidates
+
+
+def select_mapping_for_mark(mark, defaults, finish_codes=None):
+    """The entry for the Mark's prefix and code when there is one, else the entry for its code."""
+    parsed = parse_material_mark(mark, finish_codes)
+    defaults = defaults or {}
+    for key in parsed["mapping_candidates"]:
+        if key in defaults:
+            return key, defaults.get(key) or {}
+    return parsed["finish_code"], {}
+
+
+def _cell_text(node):
+    if node is None:
+        return ""
+    return "".join(
+        child.text or ""
+        for child in node.iter(_q(MAIN_NS, "t"))
+    )
+
+
+def zip_member(archive, name):
+    """One part of an .xlsx, with its file handle closed at once.
+
+    IronPython 2.7's ZipFile.read opens a second handle on the workbook for each part and leaves closing it to the
+    garbage collector, so Revit kept the library open after a load and the lock check said it was open in Excel when
+    it wasn't.
+    """
+    member = archive.open(name)
+    try:
+        return member.read()
+    finally:
+        member.close()
+
+
+def read_shared_strings(archive):
+    name = "xl/sharedStrings.xml"
+    if name not in archive.namelist():
+        return []
+    root = ET.fromstring(zip_member(archive, name))
+    return [
+        _cell_text(item)
+        for item in root.findall(_q(MAIN_NS, "si"))
+    ]
+
+
+def workbook_sheets(archive):
+    workbook_path = "xl/workbook.xml"
+    rels_path = "xl/_rels/workbook.xml.rels"
+    if workbook_path not in archive.namelist() or rels_path not in archive.namelist():
+        return [
+            (os.path.basename(path), path)
+            for path in sorted(archive.namelist())
+            if path.startswith("xl/worksheets/") and path.endswith(".xml")
+        ]
+
+    rels_root = ET.fromstring(zip_member(archive, rels_path))
+    targets = dict(
+        (rel.get("Id"), rel.get("Target", ""))
+        for rel in rels_root.findall(_q(PKG_REL_NS, "Relationship"))
+    )
+    workbook_root = ET.fromstring(zip_member(archive, workbook_path))
+    sheets = []
+    for sheet in workbook_root.findall(".//" + _q(MAIN_NS, "sheet")):
+        rel_id = sheet.get(_q(DOC_REL_NS, "id"))
+        target = targets.get(rel_id, "")
+        if target.startswith("/"):
+            target = target.lstrip("/")
+        elif not target.startswith("xl/"):
+            target = "xl/" + target.lstrip("/")
+        if target in archive.namelist():
+            sheets.append((sheet.get("name", ""), target))
+    return sheets
+
+
+def _cell_value(cell, shared_strings):
+    cell_type = cell.get("t", "")
+    if cell_type == "inlineStr":
+        return _cell_text(cell.find(_q(MAIN_NS, "is")))
+    value_node = cell.find(_q(MAIN_NS, "v"))
+    raw = (
+        value_node.text
+        if value_node is not None and value_node.text is not None
+        else ""
+    )
+    if cell_type == "s" and raw:
+        try:
+            index = int(raw)
+        except (TypeError, ValueError):
+            return ""
+        return shared_strings[index] if index < len(shared_strings) else ""
+    if cell_type == "b":
+        return "TRUE" if raw == "1" else "FALSE"
+    return raw
+
+
+def _row_number(row_node, cells, fallback):
+    raw = row_node.get("r", "")
+    if raw:
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            pass
+    for cell in cells:
+        match = re.search(r"(\d+)$", cell.get("r", ""))
+        if match:
+            return int(match.group(1))
+    return fallback
+
+
+def read_xlsx_sheet_rows(archive, sheet_path, shared_strings):
+    root = ET.fromstring(zip_member(archive, sheet_path))
+    rows = []
+    fallback_row = 1
+    for row_node in root.findall(".//" + _q(MAIN_NS, "row")):
+        cells = row_node.findall(_q(MAIN_NS, "c"))
+        row_values = {}
+        for cell in cells:
+            ref = cell.get("r", "")
+            match = re.match(r"^([A-Z]+)", ref)
+            if not match:
+                continue
+            row_values[match.group(1)] = _cell_value(cell, shared_strings)
+        rows.append({
+            "row_number": _row_number(row_node, cells, fallback_row),
+            "values": row_values,
+        })
+        fallback_row += 1
+    return rows
+
+
+def column_number(column):
+    if str(column).isdigit():
+        return int(column)
+    result = 0
+    for char in column.upper():
+        if "A" <= char <= "Z":
+            result = result * 26 + (ord(char) - ord("A") + 1)
+    return result
+
+
+def sorted_columns(row_values):
+    return sorted(row_values, key=column_number)
+
+
+def _find_header(rows):
+    best = None
+    for index, row in enumerate(rows[:50]):
+        mapping = {}
+        for column, value in row["values"].items():
+            canonical = canonical_header(value)
+            if canonical:
+                mapping[column] = canonical
+        if "Mark" not in mapping.values():
+            continue
+        score = len(set(mapping.values()))
+        candidate = (score, -index, index, mapping)
+        if best is None or candidate > best:
+            best = candidate
+    if best is None:
+        return None, None
+    return best[2], best[3]
+
+
+def _no_mark_column(path):
+    return NoMarkColumn(
+        "{0} has no Mark column. Name one column Mark, Control #, Material Code, or Spec Code.".format(
+            os.path.basename(path)
+        )
+    )
+
+
+def _xlsx_table(path, exclude_sheets=()):
+    if not zipfile.is_zipfile(path):
+        raise ValueError(
+            "{0} is not an Excel file that can be read. Save it again in Excel, then load it again.".format(
+                os.path.basename(path)
+            )
+        )
+    excluded = set(name.lower() for name in exclude_sheets or ())
+    with zipfile.ZipFile(path, "r") as archive:
+        shared_strings = read_shared_strings(archive)
+        candidates = []
+        for sheet_name, sheet_path in workbook_sheets(archive):
+            if sheet_name.lower() in excluded:
+                continue
+            rows = read_xlsx_sheet_rows(archive, sheet_path, shared_strings)
+            header_index, header_mapping = _find_header(rows)
+            if header_index is None:
+                continue
+            score = len(set(header_mapping.values()))
+            candidates.append(
+                (score, -header_index, sheet_name, rows, header_index, header_mapping)
+            )
+    if not candidates:
+        raise _no_mark_column(path)
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    _, _, sheet_name, rows, header_index, header_mapping = candidates[0]
+    return sheet_name, rows, header_index, header_mapping
+
+
+def _csv_table(path):
+    with io.open(path, "rb") as handle:
+        content = decode_csv_bytes(handle.read(), path)
+    raw_rows = list(csv.reader(io.StringIO(content)))
+    rows = []
+    for row_index, values in enumerate(raw_rows, start=1):
+        rows.append({
+            "row_number": row_index,
+            "values": dict(
+                (str(index + 1), value) for index, value in enumerate(values)
+            ),
+        })
+    header_index, header_mapping = _find_header(rows)
+    if header_index is None:
+        raise _no_mark_column(path)
+    return "CSV", rows, header_index, header_mapping
+
+
+def read_raw_table(path, exclude_sheets=()):
+    """The raw table behind a CSV or an Excel file, with its head row found."""
+    extension = os.path.splitext(path)[1].lower()
+    if extension in (".xlsx", ".xlsm"):
+        sheet, rows, header_index, header_mapping = _xlsx_table(path, exclude_sheets)
+    elif extension == ".csv":
+        sheet, rows, header_index, header_mapping = _csv_table(path)
+    else:
+        raise ValueError(
+            "{0} can't be read. Use a .csv, .xlsx, or .xlsm file.".format(os.path.basename(path))
+        )
+    return {
+        "path": path,
+        "sheet": sheet,
+        "rows": rows,
+        "header_index": header_index,
+        "header_mapping": header_mapping,
+    }
+
+
+def _first_values(rows):
+    """The first row with a non-blank cell: its non-blank cell texts, stripped, in column order."""
+    for row in rows:
+        values = row["values"]
+        stripped = [text(values[column]) for column in sorted_columns(values)]
+        filled = [each for each in stripped if each]
+        if filled:
+            return filled
+    return []
+
+
+def first_row_values(path):
+    """The column names that a file shows when it has no Mark column; [] on any error.
+
+    The non-blank cells of the first non-blank row: of the first sheet that is not one of the tool's for a workbook,
+    or of the CSV.
+    """
+    try:
+        extension = os.path.splitext(path)[1].lower()
+        if extension == ".csv":
+            with io.open(path, "rb") as handle:
+                content = decode_csv_bytes(handle.read(), path)
+            rows = [{"values": dict((str(index + 1), value) for index, value in enumerate(values))}
+                    for values in csv.reader(io.StringIO(content))]
+            return _first_values(rows)
+        if extension in (".xlsx", ".xlsm"):
+            excluded = set(name.lower() for name in TOOL_SHEETS)
+            with zipfile.ZipFile(path, "r") as archive:
+                sheets = [(name, sheet_path) for name, sheet_path in workbook_sheets(archive)
+                          if name.lower() not in excluded]
+                if not sheets:
+                    return []
+                rows = read_xlsx_sheet_rows(archive, sheets[0][1], read_shared_strings(archive))
+            return _first_values(rows)
+    except Exception:
+        return []
+    return []
+
+
+def read_material_source(path, finish_codes=None):
+    """Read a CSV or an Excel file into {"rows": [{"mark", "name", "comments", "row_number"}], "warnings": [text]}."""
+    table = read_raw_table(path, exclude_sheets=TOOL_SHEETS)
+    rows = []
+    prefixes = set()
+    unknown = 0
+    for row in table["rows"][table["header_index"] + 1:]:
+        canonical = {}
+        for column, canonical_name in table["header_mapping"].items():
+            canonical[canonical_name] = text(row["values"].get(column, ""))
+        if not any(canonical.values()):
+            continue
+        mark = canonical.get("Mark", "")
+        parsed = parse_material_mark(mark, finish_codes)
+        if parsed["scope_prefix"]:
+            prefixes.add(parsed["scope_prefix"])
+        if mark and not parsed["finish_code"]:
+            unknown += 1
+        rows.append({
+            "mark": mark,
+            "name": canonical.get("Name", ""),
+            "comments": canonical.get("Comments", ""),
+            "row_number": row["row_number"],
+        })
+    name = os.path.basename(path)
+    warnings = []
+    if len(prefixes) > 1:
+        warnings.append("{0} has Marks with different prefixes: {1}.".format(name, ", ".join(sorted(prefixes))))
+    if unknown:
+        warnings.append("{0}: {1} a Mark with no finish code that is recognized.".format(
+            name, counted(unknown, "row has", "rows have")))
+    return {"rows": rows, "warnings": warnings}
+
+
+# Excel's "CSV UTF-8" save writes UTF-8 with a BOM. Its plain "CSV (Comma delimited)" save writes Windows-1252, where
+# an accented letter is one byte that is not valid UTF-8. UTF-8 is tried first (strict, so real UTF-8 is never
+# misread), then Windows-1252. pyRevit's IronPython decodes the bytes that Windows-1252 leaves undefined instead of
+# raising.
+CSV_ENCODINGS = ("utf-8-sig", "cp1252")
+
+
+def decode_csv_bytes(data, path):
+    for encoding in CSV_ENCODINGS:
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError(
+        "{0} is not UTF-8 or Windows-1252 text. In Excel, use Save As and choose CSV UTF-8 (Comma delimited). "
+        "Then load it again.".format(os.path.basename(path))
+    )
+
+
+def parse_color(raw_value):
+    """Read "R,G,B" or "Name = R,G,B". Returns ((r, g, b), None), or (None, warning), or (None, None) for blank."""
+    if not raw_value:
+        return None, None
+
+    # "Name = R,G,B": read what is after the "=".
+    if "=" in raw_value:
+        parts = raw_value.split("=")
+        if len(parts) > 1:
+            return parse_color(parts[1].strip())
+
+    match = _RGB.search(raw_value)
+    if match:
+        try:
+            r = int(match.group(1))
+            g = int(match.group(2))
+            b = int(match.group(3))
+
+            if 0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255:
+                return (r, g, b), None
+            else:
+                return None, "\"{0}\" is out of range. Each number must be 0 to 255.".format(raw_value)
+        except Exception:
+            pass
+
+    return None, "\"{0}\" is not a color. Write it as R,G,B, such as 128,128,128.".format(raw_value)
