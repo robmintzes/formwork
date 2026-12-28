@@ -681,11 +681,15 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - When every view fails, there is nothing to undo. The source left an empty step.
 - **Simpler:** Python joins the wings of several views, finds the places a line catches at, and keeps the plan that is on
   screen; the source's page did all three, and sent the plan back.
-- **Different:** a curved grid is drawn curved.
+- **Different:** a curved grid is drawn curved, and wings are named by their grids.
 - **Verification:** `tests/test_grid_bubbles_rules.py` for the rules, side by side with the source's on 20,000 cases for each
   function on three seeds; `tests/test_grid_bubbles_run.py` on a stand-in for Revit; `tests/test_grid_bubbles_page.py`; the
   whole of its Python but the window on pyRevit's IronPython on both .NET runtimes. The source passed its own checks in Revit
   2024, 2026 and 2027. **The port has not been run in Revit.**
+- **Code review:** round one by GPT-6.3 Astra and Gemini 4 Neon, separately (21 findings, 16 different ones; 14 accepted, two
+  declined). Round two by Neon, because Astra was at its usage limit (two small findings, both left as they are).
+- **Interface review:** both rounds by Claude Fable 5.2 (13 findings, 11 accepted and two in part, then eight, all accepted). The
+  fixes from the second round have tests but no third review.
 
 ## R19 - Bulk Crop Adjust (2026-12-28)
 

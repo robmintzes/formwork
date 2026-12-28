@@ -111,6 +111,7 @@
 .gb-key-gone { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 3 3; }
 .gb-key-cut { stroke: var(--ink); stroke-width: 3.5; }
 .gb-key-ghost { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.gb-key-moved { fill: var(--accent); stroke: var(--ink); stroke-width: 1.5; }
 .gb-key-stay { stroke: {{ color_status_warning_fg }}; stroke-width: 1.6; }
 .gb .ws-caption { margin-top: 4px; }
 .gb .ws-caption span:first-child, .gb .ws-caption span:last-child { display: inline; white-space: normal; }
@@ -136,6 +137,7 @@
   .gb .gb-boxed[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .gb-wing__glyph, .gb-key-ring, .gb-key-cap, .gb-key-cut, .gb-key-ghost, .gb-key-stay { stroke: CanvasText; }
   .gb-key-flip, .gb-key-gone { stroke: Highlight; }
+  .gb-key-moved { fill: Highlight; stroke: CanvasText; }
   .gb-result__problems { border-left-color: CanvasText; }
 }
 

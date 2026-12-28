@@ -651,6 +651,8 @@
     }
 
     return {
+      /* To the next head that changes or stays, or back. */
+      step: function (way) { if (D.ends.length) walk(way); },
       /* The model's drawing of one view. ``align`` are the edges and wing ends that are lined up. */
       show: function (data, align) {
         var fresh = !D.data || D.data.view !== data.view, old = {}, oldLooks = {}, drag = D.drag;

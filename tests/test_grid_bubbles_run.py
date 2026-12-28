@@ -56,6 +56,18 @@ class ToolCase(unittest.TestCase):
 
 
 class ReadTests(ToolCase):
+    def test_a_refusal_is_one_line_and_never_empty(self):
+        def fail(words):
+            raise revit_curves.ArgumentException(words)
+        refused = self.script.reader.refused
+        self.assertEqual([refused(lambda: fail(words))[1] for words in ("Too short.\r\n   at Autodesk.Revit.DB", "")], ["Too short.", "ArgumentException"])
+
+    def test_templates_and_sheets_are_no_views_to_pick(self):
+        with mock.patch.object(Grid, "CanBeVisibleInView", lambda self, view: True):
+            names = [view["name"] for view in self.window.init_data()["views"]]
+        self.assertIn("Level 1", names)
+        self.assertEqual([view.Name for view in self.doc.all() if isinstance(view, View) and (view.IsTemplate or isinstance(view, revit.ViewSheet)) and view.Name in names], [])
+
     def test_what_the_window_starts_with(self):
         init = self.window.init_data()
         self.assertEqual([(view["name"], view["kind"]) for view in init["views"]], [
@@ -127,6 +139,9 @@ class ReadTests(ToolCase):
         view.GetCropRegionShapeManager = lambda: revit_curves.plain(Split=False, CanHaveAnnotationCrop=False, GetCropShape=staticmethod(lambda: None))
         self.window.scans = {}
         self.assertEqual(self.preview()["drawing"]["crop"], {"loops": [], "annotation": None, "split": False, "note": ""})
+        view.GetCropRegionShapeManager = lambda: None
+        self.window.scans = {}
+        self.assertEqual(self.preview()["drawing"]["crop"], {"loops": [], "annotation": None, "split": False, "note": ""})
 
 
 class PlanTests(ToolCase):
@@ -185,6 +200,8 @@ class PlanTests(ToolCase):
         self.assertEqual(alone["wings"][0]["angle"], 30.5)
         self.assertEqual((alone["settings"]["bubbles"], alone["settings"]["align"]), ({"wing:30.5:upper": False}, ["wing:30.5:lower"]))
         self.assertEqual(alone["counts"]["bubbles_hidden"], 3)
+        both = self.preview("Level 2", bubbles={"wing:30.0:upper": True, "wing:30.5:upper": False})
+        self.assertEqual(both["settings"]["bubbles"], {"wing:30.5:upper": False}, "the name that is right now counts, not the old one")
         gone = self.preview("Section 1", **alone["settings"])
         self.assertEqual((gone["settings"]["bubbles"], gone["settings"]["align"], gone["wings"]), ({}, [], []))
 

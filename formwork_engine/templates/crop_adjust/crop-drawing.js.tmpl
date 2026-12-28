@@ -4,7 +4,7 @@
    moves less than a few pixels is drawn as moved by that many, so that it can be seen, and the page says "Not to scale".
    Everything is drawn in screen pixels, so lines keep their width at any zoom. */
 (function () {
-  var MOVE_MS = 260, LEAST = 3, REACH = 56, EDGE = 4, CHAR = 7.2, LINE = 14;
+  var MOVE_MS = 260, LEAST = 7, REACH = 56, EDGE = 4, CHAR = 7.2, LINE = 14;
 
   window.CropDrawing = function (canvas, hooks) {
     var svg = canvas.querySelector("svg"), space = svg.namespaceURI;
@@ -130,27 +130,90 @@
       } else y += way[1] < 0 ? -8 : 16;
       return { x: x, y: y, anchor: anchor, box: room(x, y, label, anchor) };
     }
-    /* A dimension from one point to another, with its words. ``at(along)`` is {from, to, past, way} for a place along the
-       side: the words go past ``past``, in the screen direction ``way``. The dimension slides along its side until its words
-       lie on no name and on no other words. */
-    function dimension(parent, taken, label, side, kind, places, at) {
-      var found = null, words = null;
-      for (var i = 0; i < places.length; i++) {
-        var each = at(places[i]), spot = wording(each.past, each.way, label);
-        var free = !taken.some(function (other) { return overlap(spot.box, other); });
-        if (!found || free) { found = each; words = spot; }
-        if (free) break;
+
+    // Whether the line from ``a`` to ``b`` goes through a box.
+    function crosses(a, b, box) { return clip([a, b], box).length > 0; }
+    // Whether a dimension from ``a`` to ``b`` would lie along a grid or a level, and so be lost in it.
+    function along(a, b, lines) {
+      var axis = Math.abs(b[0] - a[0]) < Math.abs(b[1] - a[1]) ? 0 : 1, other = 1 - axis;
+      return lines.some(function (line) {
+        return Math.abs(line[1][axis] - line[0][axis]) < 1 && Math.abs(line[0][axis] - a[axis]) < 5 &&
+          Math.min(line[0][other], line[1][other]) < Math.max(a[other], b[other]) &&
+          Math.max(line[0][other], line[1][other]) > Math.min(a[other], b[other]);
+      });
+    }
+    function free(box, taken) {
+      return box[0] >= 0 && box[1] >= 0 && box[2] <= D.size[0] && box[3] <= D.size[1] &&
+        !taken.some(function (other) { return overlap(box, other); });
+    }
+    function crossed(box, lines) { return lines.some(function (line) { return crosses(line[0], line[1], box); }) ? 1 : 0; }
+
+    // Words that found no room beside their dimension go outside the annotation crop, at the nearest free place on the
+    // same side of the drawing, with a short line to the dimension.
+    function outside(found, label, ground) {
+      var from = screen(found.past), axis = Math.abs(found.way[0]) > Math.abs(found.way[1]) ? 0 : 1, way = found.way[axis] < 0 ? -1 : 1;
+      var middle = (ground.round[axis] + ground.round[axis + 2]) / 2, width = label.length * CHAR + 4, spots = [];
+      for (var dy = -140; dy <= 140; dy += 7) {
+        for (var dx = -168; dx <= 168; dx += 12) {
+          var box = room(from[0] + dx, from[1] + dy, label, "middle");
+          if (overlap(box, ground.round) || ((box[axis] + box[axis + 2]) / 2 - middle) * way <= 0) continue;
+          var end = [Math.max(box[0], Math.min(box[2], from[0])), Math.max(box[1], Math.min(box[3], from[1]))];
+          spots.push({ x: box[0] + width / 2, y: box[3] - 3, anchor: "middle", box: box, end: end,
+            far: Math.hypot(end[0] - from[0], end[1] - from[1]) });
+        }
       }
-      var a = screen(found.from), b = screen(found.to);
+      spots.sort(function (a, b) { return a.far - b.far; });
+      var best = null;
+      for (var i = 0; i < spots.length && !(best && spots[i].far > best.far + 60); i++) {
+        var spot = spots[i];
+        if (!free(spot.box, ground.taken)) continue;
+        // Words beyond their own edge read as that side's. A line to them that runs through other words, or along a grid or
+        // a level, is worse than a longer one.
+        var beyond = way < 0 ? spot.box[axis + 2] <= ground.round[axis] : spot.box[axis] >= ground.round[axis + 2];
+        var cost = spot.far + (beyond ? 0 : 30) + 40 * ground.words.filter(function (other) { return crosses(from, spot.end, other); }).length +
+          12 * (crossed(spot.box, ground.lines) + (spot.far > 6 && along(from, spot.end, ground.lines) ? 1 : 0));
+        if (!best || cost < best.cost) best = { x: spot.x, y: spot.y, anchor: spot.anchor, box: spot.box, far: spot.far, cost: cost, from: from, end: spot.end };
+      }
+      return best;
+    }
+
+    /* A dimension from one point to another, with its words. ``at(place)`` is {from, to, past, way} for a place along the
+       side: the words go past ``past``, in the screen direction ``way``. The dimension slides along its side until its words
+       lie on no name and on no other words or dimension, and if it can until neither lies on a grid or a level. With no such
+       place, its words go outside the annotation crop. ``ground`` is what is drawn already: {taken, words, lines, round}. */
+    function dimension(parent, ground, label, side, kind, places, at) {
+      // How bad it is to have the dimension itself here: through other words, or on a grid or a level.
+      function lineCost(each) {
+        var from = screen(each.from), to = screen(each.to);
+        return (along(from, to, ground.lines) ? 2 : 0) + (ground.words.some(function (other) { return crosses(from, to, other); }) ? 4 : 0);
+      }
+      var best = null, bare = null;
+      for (var i = 0; i < places.length && !(best && !best.cost); i++) {
+        var each = at(places[i]), spot = wording(each.past, each.way, label), line = lineCost(each);
+        if (!bare || line < bare.cost) bare = { found: each, cost: line };
+        if (!free(spot.box, ground.taken)) continue;
+        var cost = line + crossed(spot.box, ground.lines);
+        if (!best || cost < best.cost) best = { found: each, words: spot, cost: cost };
+      }
+      if (!best) {
+        var away = outside(bare.found, label, ground);
+        best = { found: bare.found, words: away || wording(bare.found.past, bare.found.way, label), leader: away };
+      }
+      var a = screen(best.found.from), b = screen(best.found.to), words = best.words;
       var dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy) || 1, across = [-dy / length * 5, dx / length * 5];
       var group = el("g", { "class": "ca-dim" + (kind ? " ca-dim--" + kind : ""), "data-side": side }, parent);
       el("path", { d: "M" + fixed(a[0]) + " " + fixed(a[1]) + "L" + fixed(b[0]) + " " + fixed(b[1]) }, group);
       [a, b].forEach(function (p) {
         el("path", { d: "M" + fixed(p[0] - across[0]) + " " + fixed(p[1] - across[1]) + "L" + fixed(p[0] + across[0]) + " " + fixed(p[1] + across[1]) }, group);
       });
+      if (best.leader) {
+        el("path", { "class": "ca-leader", d: "M" + fixed(best.leader.from[0]) + " " + fixed(best.leader.from[1]) +
+          "L" + fixed(best.leader.end[0]) + " " + fixed(best.leader.end[1]) }, group);
+      }
       el("text", { "class": "ca-dim-text" + (kind ? " ca-dim-text--" + kind : ""), x: fixed(words.x), y: fixed(words.y), "text-anchor": words.anchor }, group)
         .textContent = label;
-      taken.push(words.box);
+      ground.words.push(words.box);
+      ground.taken.push(words.box, [Math.min(a[0], b[0]) - 2, Math.min(a[1], b[1]) - 2, Math.max(a[0], b[0]) + 2, Math.max(a[1], b[1]) + 2]);
     }
 
     // Each side of a box: which way is out, and which coordinate it moves.
@@ -162,9 +225,17 @@
       return info.axis ? [other, value] : [value, other];
     }
     function screenWay(side) { return { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] }[side]; }
-    var MIDDLE = [0.5, 0.36, 0.64, 0.22, 0.78], QUARTER = [0.22, 0.78, 0.1, 0.9, 0.36];
+    // Places along a side to try, the nearest to ``first`` first.
+    function spread(first) {
+      var found = [first];
+      for (var k = 1; k <= 16; k++) {
+        [first - k * 0.05, first + k * 0.05].forEach(function (place) { if (place > 0.07 && place < 0.93) found.push(place); });
+      }
+      return found;
+    }
+    var MIDDLE = spread(0.5), QUARTER = spread(0.22);
 
-    function paintDimensions(parent, taken, after, ann, annAfter, t) {
+    function paintDimensions(parent, ground, after, ann, annAfter, t) {
       var d = D.data;
       if (after && d.moves.length) {
         var all = moveOf(d.moves, "all");
@@ -176,8 +247,8 @@
             if (normal[1] > 0.5 && mid > high) { high = mid; best = i; }
           });
           var a = d.now[best], b = d.now[(best + 1) % d.now.length], normal = outward(d.now, best, way), move = seen(all) * t;
-          dimension(parent, taken, d.moves[0].text, "all", "", MIDDLE, function (along) {
-            var from = [a[0] + (b[0] - a[0]) * along, a[1] + (b[1] - a[1]) * along], to = [from[0] + normal[0] * move, from[1] + normal[1] * move];
+          dimension(parent, ground, d.moves[0].text, "all", "", MIDDLE, function (place) {
+            var from = [a[0] + (b[0] - a[0]) * place, a[1] + (b[1] - a[1]) * place], to = [from[0] + normal[0] * move, from[1] + normal[1] * move];
             return { from: from, to: to, past: move > 0 ? to : from, way: [normal[0], -normal[1]] };
           });
         } else {
@@ -185,8 +256,8 @@
           d.moves.forEach(function (m) {
             var info = SIDE[m.side], old = box[info.edge], now = moved[info.edge];
             var outer = info.out > 0 ? Math.max(old, now) : Math.min(old, now);
-            dimension(parent, taken, m.text, m.side, "", MIDDLE, function (along) {
-              return { from: onSide(box, m.side, along, old), to: onSide(box, m.side, along, now), past: onSide(box, m.side, along, outer),
+            dimension(parent, ground, m.text, m.side, "", MIDDLE, function (place) {
+              return { from: onSide(box, m.side, place, old), to: onSide(box, m.side, place, now), past: onSide(box, m.side, place, outer),
                 way: screenWay(m.side) };
             });
           });
@@ -197,9 +268,9 @@
         d.offsets.forEach(function (m) {
           var info = SIDE[m.side], edge = later[info.edge], by = seen(m.by) * t;
           var outer = info.out > 0 ? Math.max(before[info.edge], edge) : Math.min(before[info.edge], edge);
-          dimension(parent, taken, m.text, m.side, "ann", QUARTER, function (along) {
-            return { from: onSide(later, m.side, along, edge - info.out * by), to: onSide(later, m.side, along, edge),
-              past: onSide(later, m.side, along, outer), way: screenWay(m.side) };
+          dimension(parent, ground, m.text, m.side, "ann", QUARTER, function (place) {
+            return { from: onSide(later, m.side, place, edge - info.out * by), to: onSide(later, m.side, place, edge),
+              past: onSide(later, m.side, place, outer), way: screenWay(m.side) };
           });
         });
       }
@@ -226,34 +297,58 @@
       return parts;
     }
 
-    function paintBehind(lines, names, reach, taken) {
+    // Names the lines behind the crop, at the top of an upright one and at the left of a level one, or at its right end when
+    // the left is taken. Names that find neither end free are joined. ``ground`` gets the names and the lines.
+    function paintBehind(lines, names, reach, ground) {
       var labels = [];
+      function worded(label) { return label.names[0] + (label.names.length > 1 ? " (+" + (label.names.length - 1) + " more)" : ""); }
+      function boxOf(label) { return room(label.spot.x, label.spot.y, worded(label), label.spot.anchor); }
+      function takenBy(spot, name) {
+        var box = room(spot.x, spot.y, name, spot.anchor);
+        return labels.filter(function (label) { return overlap(box, label.box); })[0];
+      }
       D.data.behind.forEach(function (item) {
         var named = false;
         item.lines.forEach(function (line) {
           clip(line.map(screen), reach).forEach(function (piece) {
             el("path", { "class": "ca-behind ca-behind--" + item.kind,
               d: "M" + piece.map(function (p) { return fixed(p[0]) + " " + fixed(p[1]); }).join("L") }, lines);
+            for (var i = 1; i < piece.length; i++) ground.lines.push([piece[i - 1], piece[i]]);
             if (named) return;
             named = true;
             var a = piece[0], b = piece[piece.length - 1];
             var upright = Math.abs(b[0] - a[0]) < Math.abs(b[1] - a[1]);
-            var end = (upright ? a[1] <= b[1] : a[0] <= b[0]) ? a : b;
-            var spot = upright ? { x: end[0], y: Math.max(12, Math.min(D.size[1] - 4, end[1] - 4)), anchor: "middle" }
-              : { x: end[0] + 2, y: Math.max(12, end[1] - 4), anchor: "start" };
-            var box = room(spot.x, spot.y, item.name, spot.anchor);
-            var near = labels.filter(function (label) { return overlap(box, label.box); })[0];
-            if (near) near.names.push(item.name);
-            else labels.push({ box: box, spot: spot, names: [item.name] });
+            var end = (upright ? a[1] <= b[1] : a[0] <= b[0]) ? a : b, other = end === a ? b : a;
+            var spots = upright ? [{ x: end[0], y: Math.max(12, Math.min(D.size[1] - 4, end[1] - 4)), anchor: "middle" }]
+              : [{ x: end[0] + 2, y: Math.max(12, end[1] - 4), anchor: "start" }, { x: other[0] - 2, y: Math.max(12, other[1] - 4), anchor: "end" }];
+            var open = spots.filter(function (spot) { return !takenBy(spot, item.name); })[0];
+            var label = open ? { spot: open, names: [item.name] } : takenBy(spots[0], item.name);
+            if (open) labels.push(label);
+            else label.names.push(item.name);
+            label.box = boxOf(label);
           });
         });
       });
+      // A joined name is longer, and may have reached its neighbor.
+      function joinOne() {
+        for (var i = 0; i < labels.length; i++) {
+          for (var j = i + 1; j < labels.length; j++) {
+            if (!overlap(labels[i].box, labels[j].box)) continue;
+            labels[i].names = labels[i].names.concat(labels[j].names);
+            labels[i].box = boxOf(labels[i]);
+            labels.splice(j, 1);
+            return true;
+          }
+        }
+        return false;
+      }
+      while (joinOne()) continue;
       labels.forEach(function (label) {
         var group = el("g", { "class": "ca-name" }, names);
         if (label.names.length > 1) el("title", {}, group).textContent = label.names.join(", ");
-        el("text", { x: fixed(label.spot.x), y: fixed(label.spot.y), "text-anchor": label.spot.anchor }, group).textContent =
-          label.names[0] + (label.names.length > 1 ? " +" + (label.names.length - 1) : "");
-        taken.push(label.box);
+        el("text", { x: fixed(label.spot.x), y: fixed(label.spot.y), "text-anchor": label.spot.anchor }, group).textContent = worded(label);
+        ground.taken.push(label.box);
+        ground.words.push(label.box);
       });
     }
 
@@ -265,17 +360,25 @@
       // From the bottom up: the tint of what changes, grids or levels, the crops, their names, the dimensions.
       function layer() { return el("g", { "aria-hidden": "true" }, svg); }
       var tint = layer(), lines = layer(), shapes = layer(), names = layer(), dims = layer();
-      var taken = [], target = cropAfter(), after = target && between(d.now, target, D.t);
+      var target = cropAfter(), after = target && between(d.now, target, D.t);
       var annTarget = annotationAfter(), annAfter = annTarget && between(d.annotation, annTarget, D.t);
-      if (after) el("path", { "class": "ca-band", "fill-rule": "evenodd", d: path(d.now, true) + path(after, true) }, tint);
+      if (after) {
+        var hatch = el("pattern", { id: "ca-hatch", width: 5, height: 5, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, tint);
+        el("rect", { "class": "ca-hatch-ground", width: 5, height: 5 }, hatch);
+        el("path", { "class": "ca-hatch", d: "M2.5 0V5" }, hatch);
+        el("path", { "class": "ca-band", "fill-rule": "evenodd", fill: "url(#ca-hatch)", d: path(d.now, true) + path(after, true) }, tint);
+      }
       if (d.annotation) el("path", { "class": "ca-ann", d: path(d.annotation, true) }, shapes);
       if (annAfter) el("path", { "class": "ca-ann-after", d: path(annAfter, true) }, shapes);
       el("path", { "class": "ca-now", d: path(d.now, true) }, shapes);
       if (after) el("path", { "class": "ca-after", d: path(after, true) }, shapes);
       var drawn = extents([].concat(d.now, target || [], d.annotation || [], annTarget || []).map(screen));
+      // What words must keep clear of, and the annotation crop that they go outside of when there is no room.
+      var round = d.annotation ? extents([].concat(d.annotation, annTarget || []).map(screen)) : drawn;
+      var ground = { taken: [], words: [], lines: [], round: round };
       paintBehind(lines, names, [Math.max(EDGE, drawn[0] - REACH), Math.max(EDGE + LINE, drawn[1] - REACH),
-        Math.min(D.size[0] - EDGE, drawn[2] + REACH), Math.min(D.size[1] - EDGE, drawn[3] + REACH)], taken);
-      paintDimensions(dims, taken, after, d.annotation, annAfter, D.t);
+        Math.min(D.size[0] - EDGE, drawn[2] + REACH), Math.min(D.size[1] - EDGE, drawn[3] + REACH)], ground);
+      paintDimensions(dims, ground, after, d.annotation, annAfter, D.t);
     }
 
     /* -- the camera ------------------------------------------------------------- */
