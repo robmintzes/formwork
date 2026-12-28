@@ -169,6 +169,13 @@ class FitTests(ToolCase):
         last = self.window.preview()["segments"][-1]["b"]
         self.assertEqual([round(value, 9) for value in last], [6, -28])
 
+    def test_a_view_without_directions_is_no_trouble(self):
+        self.use(*revit.project("model"))
+        with mock.patch.object(revit.ViewPlan, "RightDirection", property(lambda view: (_ for _ in ()).throw(revit.InvalidOperationException("No."))),
+                               create=True):
+            window = self.script.SplineToArcsWindow(self.doc, self.source)
+        self.assertEqual(window.preview()["segments"][-1]["b"], [28, 6])
+
     def test_a_view_that_sees_the_plan_from_below_swaps_left_and_right(self):
         view = self.doc.ActiveView = revit.ViewPlan(self.doc, "Reflected", self.doc.ActiveView.GenLevel, right=XYZ(-1, 0), up=XYZ(0, 1))
         self.use(self.doc, DetailCurve(self.doc, NurbSpline(XYZ(0, 0), XYZ(8, 14), XYZ(28, 6)), view=view))
@@ -279,6 +286,15 @@ class LineTests(ToolCase):
         self.doc.failures = [("Spline to Arcs", ("Error", "Can't keep elements joined."))]
         self.undone("Revit took the change back: Can't keep elements joined.")
         self.assertIn(self.source, self.doc.all())
+
+    def test_a_change_that_may_be_partly_there_is_not_called_undone(self):
+        for rolled_back in ({"return_value": "Pending"}, {"side_effect": RuntimeError("broken")}):
+            self.use(*revit.project())
+            with mock.patch.object(self.doc.Create, "NewDetailCurve", staticmethod(lambda view, curve: None)), \
+                    mock.patch.object(revit.Transaction, "RollBack", **rolled_back):
+                result = self.run_it()
+            self.assertEqual((result["status"], result["summary"]), ("failed", "The change may be partly there"))
+            self.assertRegex(result["log"][0], "^Revit did not confirm that it took everything back")
 
     def test_a_warning_is_told_and_keeps_the_work(self):
         self.doc.failures = [("Spline to Arcs", ("Warning", "Line is slightly off axis."))]
@@ -523,6 +539,12 @@ class DimensionTests(ToolCase):
         with mock.patch.object(Wall, "get_Geometry", refuse):
             self.assertEqual(self.run_it(**choice)["status"], "success")
         self.assertTrue(self.placed()[0])
+
+    def test_a_face_that_revit_cannot_read_costs_only_its_dimension(self):
+        with mock.patch.object(CylindricalFace, "GetBoundingBox", side_effect=revit.InvalidOperationException("No box.")):
+            result = self.run_it(walls=self.walls(delete_arcs=True), dimensions=self.dimensions())
+        self.assertEqual((result["status"], len(self.of(Wall)), self.placed()[0]), ("partial", 8, []))
+        self.assertRegex(result["log"][0], r"^Dimension \d: Revit gives nothing to measure \(No box\.\)\.$")
 
     def test_a_wall_that_the_view_cuts_is_measured_whole(self):
         def seen(part):

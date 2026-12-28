@@ -217,8 +217,11 @@ def place(doc, view, plan, settings, target_of):
         wanted = chosen if isinstance(chosen, DB.DimensionType) else None
         for entry in entries:
             if entry["index"] not in targets:
-                targets[entry["index"]] = target_of(entry["index"])
-            target = targets[entry["index"]]
+                targets[entry["index"]] = refused(lambda: target_of(entry["index"]))
+            target, reason = targets[entry["index"]]
+            if target is None:
+                placed.notes.append(u"Dimension {}: Revit gives nothing to measure ({}).".format(entry["index"] + 1, reason))
+                continue
             if target.radial is None:
                 placed.notes.append("{}: Revit gives no round face to measure.".format(target.label))
             elif what == "radius":

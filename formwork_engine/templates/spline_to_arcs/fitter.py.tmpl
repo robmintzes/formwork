@@ -41,7 +41,7 @@ def settings_from(sent):
         value = sent.get(key)
         try:
             value = DEFAULTS[key] if value is None else float(value)        # IronPython breaks down on float(None)
-        except (TypeError, ValueError):
+        except Exception:           # IronPython has more kinds for this than Python
             value = DEFAULTS[key]
         found[key] = min(high, max(low, value)) if value == value else DEFAULTS[key]        # "nan" is not itself
     return found
@@ -67,8 +67,9 @@ class Plane(object):
         self.y_axis = DB.XYZ.BasisY if plane is None else plane.YVec.Normalize()
         self.normal = DB.XYZ.BasisZ if plane is None else plane.Normal.Normalize()
         self.mirrored = self.normal.Z < 0       # the page sees the plan from below, so its left is the plan's right
-        axes = None if view is None else view_axes(*[
-            (vector.X, vector.Y, vector.Z) for vector in (view.RightDirection, view.UpDirection, self.normal)])
+        ways = None if view is None else refused(lambda: [          # a schedule, for one, has no directions
+            (vector.X, vector.Y, vector.Z) for vector in (view.RightDirection, view.UpDirection, self.normal)])[0]
+        axes = None if ways is None else view_axes(*ways)
         if axes is not None:
             frame = PreviewFrame(axes)
             self.x_axis = DB.XYZ.BasisX if frame.identity else DB.XYZ(*axes[0])

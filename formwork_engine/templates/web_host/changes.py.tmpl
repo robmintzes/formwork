@@ -2,12 +2,15 @@
 """Changing the project, all of it or nothing (generated, managed file).
 
 ``in_transaction`` and ``in_one_step`` do their work completely or raise, with the project as it was. Raise ``Refused`` with
-a sentence for the user to call a change off. ``refused`` tries one call that Revit may turn down.
+a sentence for the user to call a change off. ``Unsure`` means that something of it may be left. ``refused`` tries one call
+that Revit may turn down.
 """
 from __future__ import absolute_import, print_function
 
 from pyrevit import DB
 from Autodesk.Revit import Exceptions
+
+from .log import log
 
 STARTED, COMMITTED = DB.TransactionStatus.Started, DB.TransactionStatus.Committed
 
@@ -21,6 +24,10 @@ class Refused(Exception):
     """A reason, in a sentence, why nothing was changed."""
 
 
+class Unsure(Refused):
+    """A change was called off, and Revit didn't confirm that all of it is gone."""
+
+
 def refused(work):
     """(what ``work`` returns, None), or (None, why Revit turned it down)."""
     try:
@@ -28,7 +35,20 @@ def refused(work):
     except FATAL:
         raise
     except REFUSALS as error:
-        return None, u"{}".format(error).strip() or type(error).__name__
+        # Caught by Revit's own class, the error is .NET's, and as text it would bring its stack along.
+        lines = (getattr(error, "Message", None) or u"{}".format(error)).strip().splitlines()
+        return None, lines[0] if lines else type(error).__name__
+
+
+def _take_back(change):
+    """Roll back a transaction or a group, or raise Unsure."""
+    try:
+        gone = change.RollBack() == DB.TransactionStatus.RolledBack
+    except Exception as error:
+        log(u"changes: rolling back failed: {}", error)
+        gone = False
+    if not gone:
+        raise Unsure("Revit did not confirm that it took everything back. Look at the project, and undo what should not be there.")
 
 
 class Verdict(DB.IFailuresPreprocessor):
@@ -66,9 +86,11 @@ def in_transaction(doc, name, work, warnings):
         return made
     finally:
         warnings += verdict.warnings
-        if transaction.HasStarted() and not transaction.HasEnded():
-            transaction.RollBack()
-        transaction.Dispose()
+        try:
+            if transaction.HasStarted() and not transaction.HasEnded():
+                _take_back(transaction)
+        finally:
+            transaction.Dispose()
 
 
 def in_one_step(doc, name, work):
@@ -83,6 +105,8 @@ def in_one_step(doc, name, work):
             raise Refused("Revit did not finish the change.")
         return made
     finally:
-        if group.HasStarted() and not group.HasEnded():
-            group.RollBack()
-        group.Dispose()
+        try:
+            if group.HasStarted() and not group.HasEnded():
+                _take_back(group)
+        finally:
+            group.Dispose()
