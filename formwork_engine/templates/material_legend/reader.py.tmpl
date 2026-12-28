@@ -189,11 +189,11 @@ def project(doc, active):
     stamped, names, bases, looks, last = {}, {}, [], {}, {}
     for region_type in of_class(doc, DB.FilledRegionType):
         number, name, mark = eid_int(region_type.Id), type_name(region_type), stamps.read(doc, region_type)
-        owner = mark[1] if mark and mark[0] == "type" else None
+        owner = mark[1] if mark else None
         names[name] = [number, owner]
         if owner is None:
             bases.append({"id": number, "name": name, "masking": bool(region_type.IsMasking), "line_weight": int(region_type.LineWeight)})
-        elif owner not in stamped:
+        elif owner not in stamped:              # two users can have made one each before they synchronized; the first counts
             stamped[owner], looks[owner] = [number, name], look_of(region_type)
             last[owner] = text_of(region_type, DB.BuiltInParameter.ALL_MODEL_DESCRIPTION)
     used, materials, patterns = in_use(doc), {}, set()
@@ -207,7 +207,7 @@ def project(doc, active):
         if kind_of(view):
             mark = stamps.read(doc, view)
             views[eid_int(view.Id)] = {"id": eid_int(view.Id), "name": view.Name, "kind": kind_of(view), "scale": int(view.Scale),
-                                       "record_text": mark[2] if mark and mark[0] == "legend" else "", "alive_ids": [], "displaced_ids": [],
+                                       "record_text": mark[2] if mark else "", "alive_ids": [], "displaced_ids": [],
                                        "retyped_ids": [], "notes": {}, "moved_by": None, "why_not": ""}
     kind = text_type(doc)
     found = {"materials": materials, "views": views, "active_view_id": eid_int(active.Id) if active is not None and eid_int(active.Id) in views else None,
@@ -253,7 +253,7 @@ def drawn_in(doc, view):
     for kind, role in ((DB.FilledRegion, "swatch"), (DB.TextNote, "label")):
         for element in of_class(doc, kind).WherePasses(DB.ElementOwnerViewFilter(view.Id)):
             mark = stamps.read(doc, element)
-            if mark and mark[0] == role:
+            if mark:
                 found.setdefault((role, mark[1]), []).append(element)
     return found
 

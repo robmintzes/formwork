@@ -356,8 +356,24 @@ class UpdateTests(ToolCase):
         self.window.apply(model["revision"])
         self.assertEqual(self.swatches(self.view)[2].kind, self.types()["Legend_WD-1 White oak, rift cut"].Id)
 
+    def test_two_types_for_one_material(self):
+        """Two users can have made one each before they synchronized."""
+        paint = self.types()["Legend_PT-1 Eggshell, warm white"]
+        self.doc.IsModifiable = True
+        other = paint.Duplicate("Legend_PT-1 Eggshell, warm white 1")
+        self.script.reader.stamps.write(other, "type", named(self.doc, PAINT))
+        self.doc.IsModifiable = False
+        self.swatches(self.view)[0].kind = other.Id
+        self.changed()
+        self.assertEqual([pill for _, pill in self.actions(self.preview())], ["Changed", "Unchanged", "Unchanged"])
+        self.draw()
+        self.assertEqual(self.swatches(self.view)[0].kind, paint.Id)
+        self.assertEqual({pill for _, pill in self.actions(self.preview())}, {"Unchanged"})
+
     def test_ids_that_have_changed_since(self):
-        """As they can when a workshared project is synchronized."""
+        """As they can when a workshared project is synchronized. Another legend with the same materials isn't taken for this one."""
+        self.draw(PAINT, STONE, OAK, state={"target": "new", "new_name": "Another"})
+        self.state["target"] = self.view.Id.Value
         for region in self.swatches(self.view):
             self.doc.elements.pop(region.Id.Value)
             region.Id = self.doc.add(region)
@@ -535,8 +551,10 @@ class RefusalTests(ToolCase):
         self.changed()
         self.assertEqual(self.preview(PAINT)["errors"][0]["message"], "Finish notes was changed in the central model. Reload Latest, then come back.")
         self.doc.newer = []
-        self.doc.borrowed = [self.swatches(view)[0].Id]
-        self.changed()
+        for other in (view, self.swatches(view)[0]):
+            self.doc.borrowed = [other.Id]
+            self.changed()
+            self.assertFalse(self.preview(PAINT)["primary"]["enabled"])
         model = self.preview(PAINT, INK)
         self.assertEqual((model["primary"]["enabled"], model["errors"][0]["message"]), (False, "Someone else is editing Finish notes."))
 
