@@ -9,7 +9,7 @@ Branches, each stacked on the one before: `robmintzes/source-parity` (foundation
 `robmintzes/spline-to-arcs` (Spline to Arcs, PR #19), `robmintzes/segment-slicer` (Segment Slicer, PR #20),
 `robmintzes/grid-bubbles` (Grid Bubbles, PR #21), `robmintzes/crop-adjust` (Bulk Crop Adjust, PR #22),
 `robmintzes/copy-scope-boxes` (Copy Scope Boxes, PR #23), `robmintzes/material-legend` (Material Legend, PR #24),
-`robmintzes/type-mark-sync` (Type Mark Sync, PR #25), `robmintzes/materials-batch` (Materials Batch, in progress).
+`robmintzes/type-mark-sync` (Type Mark Sync, PR #25), `robmintzes/materials-batch` (Materials Batch, PR #26), `robmintzes/auto-tag` (in progress).
 
 ## Goal
 
@@ -43,12 +43,12 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 
 ## Open
 
-1. **Live runs, ready to do, on throwaway models.** `D:/Live Check/BIMxBert` holds the PR #25 version, and Rob's pyRevit
+1. **Live runs, ready to do, on throwaway models.** `D:/Live Check/BIMxBert` holds the PR #26 version, and Rob's pyRevit
    loads that folder (settings backed up beside the original as
    `pyRevit_config.ini.bak-2026-12-27-before-bimxbert-live-check`). In Revit 2024 to 2027: Web Tool
    Demo first, then Array Along Path, Copy Filters, InPlace to Loadable, Renumber Along Path,
-   Spline to Arcs, Segment Slicer, Grid Bubbles, Bulk Crop Adjust, Copy Scope Boxes, Material Legend, Type Mark Sync, Pattern
-   Studio and Reload. Each tool's list is at the end of its guide (`docs/toolbar/tools/` there). Nothing generated here has run
+   Spline to Arcs, Segment Slicer, Grid Bubbles, Bulk Crop Adjust, Copy Scope Boxes, Material Legend, Type Mark Sync, Materials
+   Batch, Pattern Studio and Reload. Each tool's list is at the end of its guide (`docs/toolbar/tools/` there). Nothing generated here has run
    in Revit yet. GPT's late reviews of the last four tools (2026-12-28) said yes to throwaway models and no to real projects; their
    findings are fixed, and no other model has seen those fixes.
 2. **Undo in a workshared project** is to be measured there, too. Once, on a Revit 2022 cloud model, a commit that borrowed an
@@ -56,12 +56,12 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    change that line if it is known to be wrong. It isn't yet, so it stays.
 3. Bugs that the source tools share are reported in design-technology: Array Along Path #874, Copy Filters #875, Segment Slicer
    #877, InPlace to Loadable #878, Renumber Along Path #879, Grid Bubbles #880, Bulk Crop Adjust #881, Copy Scope Boxes #882,
-   Spline to Arcs #883, Material Legend #885, Type Mark Sync #886. Rob gives #877 to an agent there: Revit 2027 has
+   Spline to Arcs #883, Material Legend #885, Type Mark Sync #886, Materials Batch #887. Rob gives #877 to an agent there: Revit 2027 has
    no `Curve.Intersect` that the source calls, and in any year it can delete on the wrong side of a boundary.
 4. The licensed tools: Reload, Pattern Studio, Copy Filters, InPlace to Loadable and Renumber Along Path are built. Left are
    Legend Labels and 3D by Workset, once they are cleared.
 5. The other review-table tools (Rob, 2026-12-28: once the reviews and their fixes are done, which they are).
-   **Materials Batch** is built and reviewed (`robmintzes/materials-batch`, on top of #25). A third code review is worth it before it runs on
+   **Materials Batch** is built and reviewed (#26, on top of #25). A third code review is worth it before it runs on
    a real project; a throwaway model and a copy of a library don't need one. **Auto Tag is in progress** on `robmintzes/auto-tag`, on top of
    Materials Batch: its Python side, tests and guide are there, the page is being built on `robmintzes/auto-tag-page`, and then come the
    reviews of code and interface. Tag Legend is Legend Labels under its old name, so it waits with the tools that credit
