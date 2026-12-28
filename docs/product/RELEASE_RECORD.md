@@ -647,9 +647,35 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   `tests/test_segment_slicer_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes.
   **The port has not been run in Revit.**
 
+## R18 - Grid Bubbles (2026-12-28)
+
+- **Authorization:** Rob, 2026-12-27; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R18). SHA-256:
+  - `script.py`: `907bcc4c599540e36d3f1778ab6729a13eec154dedf10ae87031d167506088c7`
+  - `grid_bubbles_core.py`: `b29734276af0b6c67a9628daa9fc92889390ae6c3b632325cfb26acb72c69052`
+  - `grid_bubbles_ui.html`: `8e2b3124adc425a51dc8d833d7d89e63099939c2ce2fe4f8c48a30e90a1c8ea4`
+  - `gb-motion.js`: `b153aff145d97cc1eaaea5a4e7a2d50bbeba73e2e07f54643ce82a52ef4126ff`
+  - `gb-motion.css`: `9a546126b24b186d61ce6f1dcf9c73c2760ec8605caa37118a952cb1f3f10fb3`
+- **Kept:** the views (the active one, its sheet's, or picked ones), bubbles by edge and by wing, exceptions for single grids,
+  lines where most heads are or placed by hand, with the crop to judge by, a head going to 2D only together with its move, a
+  transaction for each view, one Undo for a run, and the window staying open.
+- **Changed, because it was wrong:**
+  - Heads at both ends of a grid that move at once are judged by where both end up. The source held each against the place
+    the other was leaving, so one of them needed a second run.
+  - A run is also stopped when a bubble would change that the preview didn't show. The source compared the heads alone.
+  - When every view fails, there is nothing to undo. The source left an empty step.
+- **Simpler:** Python joins the wings of several views, finds the places a line catches at, and keeps the plan that is on
+  screen; the source's page did all three, and sent the plan back.
+- **Different:** a curved grid is drawn curved.
+- **Verification:** `tests/test_grid_bubbles_rules.py` for the rules, side by side with the source's on 20,000 cases for each
+  function on three seeds; `tests/test_grid_bubbles_run.py` on a stand-in for Revit; `tests/test_grid_bubbles_page.py`; the
+  whole of its Python but the window on pyRevit's IronPython on both .NET runtimes. The source passed its own checks in Revit
+  2024, 2026 and 2027. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R17, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R18, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.
