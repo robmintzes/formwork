@@ -380,7 +380,7 @@ class WindowTests(ToolCase):
         link = self.link("Harbor Library - Structure : 1")
         box, shared = next(each for each in link.source.all() if each._name == "Level 2"), self.doc.worksets[1]
         other = [{"box": "Level 2", "what": "Harbor Library - Structure is another link or another file now."}]
-        for thing, name, value, changed in ((link, "UniqueId", "x", other), (link.source, "PathName", "C:\Links\Copy.rvt", other), (link.source, "Title", "Copy", other),
+        for thing, name, value, changed in ((link, "UniqueId", "x", other), (link.source, "PathName", r"C:\Links\Copy.rvt", other), (link.source, "Title", "Copy", other),
                                             (box, "UniqueId", "x", [{"box": "Level 2", "what": "Another scope box has taken its place."}]),
                                             (shared, "UniqueId", "x", [{"box": "", "what": "The workset Shared Levels and Grids is not what it was."}])):
             model, was = self.preview("Level 2"), getattr(thing, name)
@@ -393,12 +393,12 @@ class WindowTests(ToolCase):
 
     def test_a_link_that_is_reloaded_is_the_same_one(self):
         link = self.link("Harbor Library - Structure : 1")
-        link.source.PathName = "C:\Links\Structure.rvt"
+        link.source.PathName = r"C:\Links\Structure.rvt"
         self.window.init_data()
         model = self.preview("Level 2")
         again = revit.project()
         fresh = next(each.source for each in again.all() if isinstance(each, revit.RevitLinkInstance) and each._name == link._name)
-        fresh.PathName = "c:\links\STRUCTURE.rvt"
+        fresh.PathName = r"c:\links\STRUCTURE.rvt"
         self.assertIsNot(fresh, link.source)
         link.source = fresh
         self.assertEqual(self.window.apply(model["revision"])["done"]["status"], "success")
