@@ -119,22 +119,22 @@ IDS = itertools.count(100)
 
 def layer(function, mark="", name=None, width=0.05):
     """A named material when it has a mark or a name, else <By Category>."""
-    assigned = bool(mark) or name is not None
+    number = next(IDS) if mark or name is not None else None
     return {"function": function, "width": width, "core": function == "Structure",
-            "material_id": next(IDS) if assigned else None,
+            "material_id": number, "material_uid": number,
             "material_name": name if name is not None else "Mat " + mark if mark else "<By Category>",
             "material_mark": mark, "color": None}
 
 
 def source(role, mark="", label="Body", **more):
     number = next(IDS)
-    return dict({"key": "%s:%d" % (role, number), "role": role, "label": label, "material_id": number,
+    return dict({"key": "%s:%d" % (role, number), "role": role, "label": label, "material_id": number, "material_uid": number,
                  "material_name": "Mat " + mark, "material_mark": mark, "color": None}, **more)
 
 
 def record(category, *layers, **more):
     number = next(IDS)
-    out = {"type_id": number, "category": category, "family_name": "Family", "type_name": "Type %d" % number,
+    out = {"type_id": number, "unique_id": "unique %d" % number, "category": category, "family_name": "Family", "type_name": "Type %d" % number,
            "rename_scope": "class:" + category, "type_mark": "", "type_mark_read_only": False,
            "placed_ids": [number * 10], "painted_count": 0, "painted_capped": False,
            "compound": category != "generic", "layers": [dict(item, index=i) for i, item in enumerate(layers)],
@@ -252,12 +252,15 @@ class AnalysisTests(unittest.TestCase):
             ("glass unmarked", glazing(source("panel"), source("mullion")), "nomark", None, []),
             ("panels differ", glazing(source("panel", "GL-01"), source("panel", "GL-02")), "decision", None, []),
             ("a panel without one", glazing(source("panel", "GL-01"), source("panel")), "decision", None, []),
-            ("a panel by category", glazing(source("panel", "GL-01"), dict(source("panel"), material_id=None, material_name="<By Category>")), "auto", 0, []),
+            ("a panel by category", glazing(source("panel", "GL-01"), dict(source("panel"), material_id=None, material_uid=None, material_name="<By Category>")), "auto", 0, []),
             ("mullions only", glazing(source("panel"), source("mullion", "MT-02")), "decision", None, []),
             ("parts differ", glazing(source("panel", "GL-01"), source("mullion", "MT-02")), "decision", None, []),
             ("one mark", generic(source("type_param", "WD-06"), source("geometry", "WD-06")), "auto", 0, []),
             ("two marks", generic(source("type_param", "WD-06"), source("geometry", "MT-02")), "decision", None, []),
             ("another on its instances", generic(source("type_param", "MT-02"), source("instance_param", "WD-01")), "decision", None, []),
+            ("a family in it", generic(source("type_param", "WD-01"), source("nested", "MT-02")), "decision", None, []),
+            ("only a family in it", generic(source("type_param"), source("nested", "MT-03")), "decision", None, []),
+            ("a family in it alike", generic(source("type_param", "WD-01"), source("nested", "WD-01"), source("nested")), "auto", 0, []),
             ("the same on its instances", generic(source("type_param", "WD-01"), source("instance_param", "WD-01")), "auto", 0, []),
             ("no material", generic(), "nomark", None, []),
             ("no mark", generic(source("type_param")), "nomark", None, []),
@@ -266,7 +269,7 @@ class AnalysisTests(unittest.TestCase):
             ("instance only", generic(source("type_param"), source("instance_param", "MT-01")), "nomark", None,
              ["instance"]),
         ])
-        self.assertEqual(len(set(sentences)), len(sentences) - 3)     # the three clean panel cases, and two with one mark
+        self.assertEqual(len(set(sentences)), len(sentences) - 4)     # the three clean panel cases, and three with one mark
         self.assertEqual(rules.analyze([glazing()])[0]["kind"], "Sloped glazing")
         bench = rules.analyze([generic(family_name="Bench", type_name="Long", in_place=True)])[0]
         self.assertEqual((bench["kind"], bench["display_name"], bench["rename_allowed"]),
@@ -347,12 +350,12 @@ class StateTests(unittest.TestCase):
     def test_rows_come_by_category_then_as_people_count(self):
         made = [record("generic", type_name="A", family_name="Z"), record("roofs", type_name="A"),
                 record("floors", type_name="Floor 10"), record("floors", type_name="floor 2", type_id=9),
-                record("floors", type_name="Floor 2", type_id=3, placed_ids=[1, 2]), record("ceilings", type_name="B")]
+                record("floors", type_name="Floor 2", type_id=3, unique_id="its own", placed_ids=[1, 2]), record("ceilings", type_name="B")]
         rows = rules.analyze(made)
         self.assertEqual([r["display_name"] for r in rows], ["Floor 2", "floor 2", "Floor 10", "B", "A", "Z : A"])
         first = rows[0]
         self.assertEqual((first["key"], first["type_id"], first["placed"], first["type_name"]),
-                         ("3", 3, [1, 2], "Floor 2"))
+                         ("its own", 3, [1, 2], "Floor 2"))
         self.assertFalse({"name", "placed_ids", "placed_total"} & set(first))
         self.assertEqual(row("floors", rename_scope="")["rename_scope"], "category:floors")
 
@@ -435,6 +438,12 @@ SUGGESTIONS = [
     ("Floor 3 Oak", "3", "4", "Floor 4 Oak"),
     ("Oak 3", "3", "4", "Oak 4"),
     ("Oak W3/B", "W3", "W4", "Oak W4/B"),
+    ("Roof U-0.25", "U-0", "MT-01", ""),
+    ("WD-01.5 Oak", "WD-01", "WD-02", ""),
+    ('Oak 1 1/2"', "1", "WD-01", ""),
+    ("Tile 12 x 24", "12", "TL-01", ""),
+    ("Tile 12\" x 24", "24", "TL-01", ""),
+    ("Tile 3, 12 mm", "3", "4", "Tile 4, 12 mm"),
 ]
 
 

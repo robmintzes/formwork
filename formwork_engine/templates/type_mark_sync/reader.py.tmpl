@@ -3,17 +3,17 @@
 
 ``project`` turns every floor, ceiling and roof type, and on request every Generic Model type, into a plain record for rules.py:
 
-    type_id, category ("floors", "ceilings", "roofs" or "generic"), family_name, type_name, type_mark, type_mark_read_only
+    type_id, unique_id, category ("floors", "ceilings", "roofs" or "generic"), family_name, type_name, type_mark, type_mark_read_only
     rename_scope         the types whose names must differ from this one's: see ``names``
     placed_ids           the elements that are made of it
     painted_count        how many of them have painted faces; painted_capped when only the first MOST_PAINTED were looked at
     compound, layers     [{index, function, width, core, material}] from the top down, for a type with layers
-    sources              [{key, role, label, origin, material}] for one without: "panel" and "mullion" of a sloped glazing;
-                         "type_param", "instance_param" and "geometry" of a Generic Model
+    sources              [{key, role, label, origin, from_id, material}] for one without: "panel" and "mullion" of a sloped glazing,
+                         and the type of these; "type_param", "instance_param", "geometry" and "nested" of a Generic Model
     in_place, instance_varies    a Generic Model's: [name] of the material parameters that differ between its elements
     scan_incomplete, evidence_incomplete     what could not be read, in words. rules.py proposes nothing for such a type.
 
-where a layer or a source has its material's ``material_id`` (None for <By Category>), ``material_name``, ``material_mark`` and
+where a layer or a source has its material's ``material_id`` and ``material_uid`` (None for <By Category>), ``material_name``, ``material_mark`` and
 ``color`` ("#rrggbb" or None) in it.
 """
 from __future__ import absolute_import, division, print_function
@@ -95,7 +95,7 @@ class Notes(object):
 # -- materials ---------------------------------------------------------------------------------
 
 class Materials(object):
-    BY_CATEGORY = {"material_id": None, "material_name": rules.BY_CATEGORY, "material_mark": u"", "color": None}
+    BY_CATEGORY = {"material_id": None, "material_uid": None, "material_name": rules.BY_CATEGORY, "material_mark": u"", "color": None}
 
     def __init__(self, doc):
         self.doc, self.known = doc, {}
@@ -108,13 +108,14 @@ class Materials(object):
         if number not in self.known:
             material = self.doc.GetElement(key)
             self.known[number] = self._facts(number, material) if isinstance(material, DB.Material) else dict(
-                self.BY_CATEGORY, material_id=number, material_name="a material that is gone")
+                self.BY_CATEGORY, material_id=number, material_uid=str(number), material_name="a material that is gone")
         return self.known[number]
 
     @staticmethod
     def _facts(number, material):
         color = material.Color
-        return {"material_id": number, "material_name": name_of(material), "material_mark": mark_of(material, DB.BuiltInParameter.ALL_MODEL_MARK),
+        return {"material_id": number, "material_uid": material.UniqueId, "material_name": name_of(material),
+                "material_mark": mark_of(material, DB.BuiltInParameter.ALL_MODEL_MARK),
                 "color": "#{:02x}{:02x}{:02x}".format(int(color.Red), int(color.Green), int(color.Blue)) if color is not None and color.IsValid else None}
 
 
@@ -159,11 +160,11 @@ class Glazing(object):
 
     def __init__(self, doc, materials, notes):
         self.doc, self.materials, self.notes, self.sources = doc, materials, notes, []
-        self.seen, self.found = {}, set()           # {type's id: whether it says a mark itself}, and [(type's id, material's id)] so far
+        self.seen, self.found = {}, set()           # {type's id: the materials with a mark that it says itself}, and [(type's id, material's id)] so far
 
     def add(self, role, key, label, origin, element=None):
         """The materials of a panel's or a mullion's type, and of the ``element`` in the roof, which can have another one. What has no
-        mark in its geometry, a gasket or a frame, only counts when the type doesn't say a mark itself."""
+        mark in its geometry, a gasket or a frame, doesn't count beside a material that the type says itself, and that is there."""
         part = self.doc.GetElement(key) if is_id(key) else None
         if part is None:
             if element is not None:
@@ -172,14 +173,17 @@ class Glazing(object):
         number, label = eid_int(key), u"{}, {}: ".format(label, name_of(part))
         if number not in self.seen:
             own = material_parameters(part, self.materials, role, self.notes, label, u"{}:{}:".format(origin, number), origin)
-            self.seen[number] = any([source["material_mark"] for source in own])
+            self.seen[number] = set([source["material_id"] for source in own if source["material_mark"]])
             self.found.update([(number, source["material_id"]) for source in own])
-            self.sources += own
-        for each in self.notes.read("the materials of a " + role, lambda: list(element.GetMaterialIds(False))) if element is not None else ():
+            self.sources += [dict(source, from_id=number) for source in own]
+        shapes = self.notes.read("the materials of a " + role, lambda: list(element.GetMaterialIds(False))) if element is not None else []
+        # Revit can have nothing to say of an element's geometry. Then what its type says has to do.
+        as_said = bool(self.seen[number]) and (not shapes or bool(self.seen[number].intersection([eid_int(each) for each in shapes])))
+        for each in shapes:
             material, same = self.materials.get(each), (number, eid_int(each))
-            if same not in self.found and (material["material_mark"] or not self.seen[number]):
+            if same not in self.found and (material["material_mark"] or not as_said):
                 self.found.add(same)
-                self.sources.append(dict(material, key=u"{}:{}".format(role, number), role=role, label=label + "its geometry", origin=origin))
+                self.sources.append(dict(material, key=u"{}:{}".format(role, number), role=role, label=label + "its geometry", origin=origin, from_id=number))
 
     def of(self, roof_type, roofs):
         for role, label, parameters in GLAZING:
@@ -235,8 +239,9 @@ def _generic(doc, symbol, elements, materials, notes):
             for key in notes.read("the materials of an element", lambda: list(each.GetMaterialIds(False))):
                 if eid_int(key) not in covered and is_id(key):
                     covered.add(eid_int(key))
-                    sources.append(dict(materials.get(key), key="geometry", role="geometry", origin="",
-                                        label="Its geometry" if each is element else "A family in it"))
+                    own = each is element
+                    sources.append(dict(materials.get(key), key="geometry" if own else "nested", role="geometry" if own else "nested", origin="",
+                                        label="Its geometry" if own else "A family in it", from_id=None if own else eid_int(each.GetTypeId())))
     if len(elements) > MOST_SHAPES:
         notes.add("there are more than {} of them".format(MOST_SHAPES))
     return sources, [first[same]["name"] for same in order if same in differ]
@@ -254,7 +259,8 @@ def record(doc, category, element_type, elements, materials, unread):
     """What rules.py needs to know of a type. One that Revit can't read in full stays in the list, without a proposal."""
     parameter = element_type.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_MARK)
     painted, capped = _painted(elements)
-    made = {"type_id": eid_int(element_type.Id), "category": category, "family_name": element_type.FamilyName or u"", "type_name": name_of(element_type),
+    made = {"type_id": eid_int(element_type.Id), "unique_id": element_type.UniqueId, "category": category,
+            "family_name": element_type.FamilyName or u"", "type_name": name_of(element_type),
             "type_mark": rules.text(parameter.AsString()) if parameter is not None else u"", "type_mark_read_only": parameter is None or bool(parameter.IsReadOnly),
             "rename_scope": scope_of(element_type), "placed_ids": [eid_int(element.Id) for element in elements], "painted_count": painted,
             "painted_capped": capped, "compound": False, "layers": [], "sources": [], "in_place": False, "instance_varies": []}

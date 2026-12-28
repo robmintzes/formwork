@@ -828,8 +828,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - When the layer that shows has a material without a mark, the user decides. The source took the mark of the next finish layer: an
     underlayment's for the oak on top of it. The same goes for a glazed roof in which some of the panels have a material without a
     mark, or are walls, and for a Generic Model with one mark on the type and another on its elements.
-  - The materials of a panel in the roof count beside those of its type, and so do those of shared families in a Generic Model. A layer
-    whose material is gone is not taken for `<By Category>`.
+  - The materials of a panel in the roof count beside those of its type. Shared families in a Generic Model make it a decision when they
+    have a mark of their own. A layer whose material is gone is not taken for `<By Category>`.
   - A layer that the user picked and that has another material since, or no mark, has to be picked again. The source went back to
     the one that it would have chosen itself.
   - A dimension or a rating in a name is no code. The source could turn `3" Slab` into `CN-01" Slab`, and `UL-D916` or `R-30` into `CN-01`.
@@ -845,6 +845,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   records before the changes above; `tests/test_type_mark_sync_run.py` on a stand-in for Revit; `tests/test_type_mark_sync_page.py`; the
   whole of its Python but the window, with pyRevit's own xlsxwriter, on pyRevit's IronPython on both .NET runtimes. The source has
   been run in Revit 2024, 2026 and 2027, but not in a workshared project. **The port has not been run in Revit.**
+- **Code review:** round one by Gemini 4 Neon (16 findings) and GPT-6.3 Astra (15), one after the other, all accepted, some in part.
+  Round two by Astra (11 findings, all accepted). The fixes from the second round have tests but no third review.
 
 ## Not imported (remaining material)
 

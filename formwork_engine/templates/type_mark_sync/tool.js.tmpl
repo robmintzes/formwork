@@ -487,6 +487,12 @@
     } else if (generic) S.genericRead = true;
     S.genericPending = false;
     S.model = model;
+    // What is nothing but white space to Python was not typed, whatever it is to this page.
+    Object.keys(S.marks).forEach(function (key) {
+      if (!has(model.rows, key) || model.rows[key].typed) return;
+      delete S.marks[key];
+      editUndone(key);
+    });
     if (S.relist) relist();
     prune();
     // A type that left the list, or came back into it, changes what is sent.
@@ -1563,20 +1569,23 @@
   function showDone(done, meant, unnamed) {
     var written = done.written || [], wrote = {};
     written.forEach(function (each) { wrote[each.key] = true; forget(each.key); });
-    var refused = meant.filter(function (key) { return !wrote[key]; }).length;
+    // When Revit doesn't say whether everything is as it was, nobody may read that it is.
+    var unsure = done.status === "unsure";
+    var refused = unsure ? 0 : meant.filter(function (key) { return !wrote[key]; }).length;
     var left = unnamed.filter(function (each) { return wrote[each.key]; });
     var status = done.status === "success" && left.length ? "partial" : done.status;
     var title = status === "success" ? "Done" : status === "partial" ? "Done, but not all of it" : done.summary;
     var summary = sentence(done.summary);
     // With nothing written there are no old marks to keep.
-    var undo = done.undo || !written.length ? "" :
+    var undo = unsure && !done.undo ? "Revit may not be able to undo it." : done.undo || !written.length ? "" :
       "Revit may not be able to undo this. The old marks and names are under What was written. Copy the report to keep them.";
     var shared = (done.duplicates || []).map(function (each) {
       return each.category + ": " + count(each.types, "type has", "types have") + " the Type Mark " + each.mark + ".";
     });
     if (shared.length) shared.push("That can be right: the same finish on two build-ups.");
     var next = "";
-    if (refused) next = count(refused, "type was", "types were") + " not changed. " + (refused === 1 ? "It is" : "They are") + " still checked.";
+    if (unsure) next = "Look at the checked types in Revit before you press the button again.";
+    else if (refused) next = count(refused, "type was", "types were") + " not changed. " + (refused === 1 ? "It is" : "They are") + " still checked.";
     else if (status === "partial") next = "A name that was not taken can be typed again.";
     else if (status === "success") next = "Check more types to write them.";
     showResult(title, summary, {
@@ -1585,7 +1594,7 @@
       written: written.map(writtenWords), open: !done.undo, next: next
     });
     S.refused = refused;
-    S.after = status === "success" ? "Written" : status === "partial" ? "Partly written" : "Not written";
+    S.after = unsure ? "Look at the project" : status === "success" ? "Written" : status === "partial" ? "Partly written" : "Not written";
     ui.setState(status === "success" ? "done" : status === "partial" ? "partial" : "failure");
     var aloud = [sentence(title)];
     if (summary !== aloud[0]) aloud.push(summary);

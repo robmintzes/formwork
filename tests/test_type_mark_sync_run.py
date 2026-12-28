@@ -45,7 +45,7 @@ class ToolCase(unittest.TestCase):
         return found
 
     def key(self, name):
-        return str(self.kind(name).Id.Value)
+        return self.kind(name).UniqueId
 
     def type(self, name, init=None):
         return {each["key"]: each for each in (init or self.init)["types"]}[self.key(name)]
@@ -131,7 +131,7 @@ class ReadingTests(ToolCase):
         steel = revit.Material(self.doc, "Steel, blackened", "MT-03")
         other = revit.Kind(self.doc, "Steel panel", "OST_CurtainWallPanels", parameters=[Parameter("Material", steel)])
         [roof] = [each for each in self.doc.second if each._name == SKYLIGHT]
-        roof.CurtainGrids = [revit.grid([Placed(self.doc, other, shape=[named(self.doc, "Plywood")]), Placed(self.doc, other)])]
+        roof.CurtainGrids = [revit.grid([Placed(self.doc, other, shape=[named(self.doc, "Plywood"), steel]), Placed(self.doc, other)])]
         self.changed()
         model = self.preview()
         self.assertEqual(self.row(SKYLIGHT, model)["status"], "decision")
@@ -164,10 +164,11 @@ class ReadingTests(ToolCase):
         """Its type says glass, and somebody has made this one of stone."""
         [roof] = [each for each in self.doc.second if each._name == SKYLIGHT]
         panel = self.kind("Laminated glass")
-        for shape, status in (([named(self.doc, "Limestone, honed")], "decision"), ([named(self.doc, "Glass, laminated"), named(self.doc, "Plywood")], "missing")):
+        for shape, status in (([named(self.doc, "Limestone, honed")], "decision"), ([named(self.doc, "Glass, laminated"), named(self.doc, "Plywood")], "missing"),
+                              ([named(self.doc, "Plywood")], "decision"), ([], "missing")):
             roof.CurtainGrids = [revit.grid([Placed(self.doc, panel, shape=shape)])]
             self.changed()
-            self.assertEqual(self.row(SKYLIGHT, self.preview())["status"], status, "a gasket has no mark, and is no matter")
+            self.assertEqual(self.row(SKYLIGHT, self.preview())["status"], status, "a gasket has no mark, and is no matter beside the glass")
 
     def test_a_family_in_a_family(self):
         """Revit doesn't count a shared one's materials as its host's."""
@@ -327,6 +328,25 @@ class ChoosingTests(ToolCase):
         self.changed()
         self.assertEqual(self.preview(CARPET, rename=True)["primary"]["label"], "Write 1 type name")
 
+    def test_a_type_that_has_the_id_of_another_one(self):
+        """What was set for the first one is not meant for it."""
+        oak = self.kind(OAK)
+        old = {"checked": [oak.UniqueId], "marks": {oak.UniqueId: "FOR-OAK"}}
+        new = revit.FloorType(self.doc, "Something else", oak.layers)
+        self.doc.elements.pop(new.Id.Value)
+        new.Id = oak.Id
+        self.doc.elements[oak.Id.Value] = new
+        self.changed()
+        model = self.window.preview(old)
+        self.assertEqual((model["will_change"], self.row("Something else", model)["mark"]), ([], "WD-01"))
+
+    def test_a_typed_mark_of_nothing_but_white_space(self):
+        """U+0085 is white space to Python, and none to the page."""
+        for typed, status in ((u"\u0085", "missing"), (u"\u2003", "missing"), (u"\x1c", "missing")):
+            row = self.row(OAK, self.preview(marks={OAK: typed}))
+            self.assertEqual((row["status"], row["typed"]), (status, typed == u"\x1c"))
+        self.assertTrue(row["mark_problem"], "a letter that nobody sees is no mark")
+
     def test_a_checked_type_that_is_gone(self):
         self.state = {"checked": ["12345", self.key(OAK)]}
         self.assertEqual(self.window.preview(self.state)["will_change"], [self.key(OAK)])
@@ -386,8 +406,8 @@ class RunTests(ToolCase):
         done = self.done(OAK, CARPET, rename=True)
         self.assertEqual((self.mark(oak), self.mark(carpet), carpet._name, oak._name), ("WD-01", "CPT-01", "CPT-01 Carpet tile", OAK))
         self.assertEqual(done, {"status": "success", "summary": "2 Type Marks and 1 type name written", "problems": [], "warnings": [], "undo": True, "duplicates": [],
-                                "written": [{"key": str(carpet.Id.Value), "name": CARPET, "old": "CPT-03", "new": "CPT-01", "old_name": CARPET, "new_name": "CPT-01 Carpet tile"},
-                                            {"key": str(oak.Id.Value), "name": OAK, "old": "", "new": "WD-01", "old_name": OAK, "new_name": None}]})
+                                "written": [{"key": carpet.UniqueId, "name": CARPET, "old": "CPT-03", "new": "CPT-01", "old_name": CARPET, "new_name": "CPT-01 Carpet tile"},
+                                            {"key": oak.UniqueId, "name": OAK, "old": "", "new": "WD-01", "old_name": OAK, "new_name": None}]})
         self.assertEqual({key for key, each in self.doc.elements.items() if getattr(each, "values", {}) != before[key]}, {oak.Id.Value, carpet.Id.Value}, "nothing else")
         self.assertEqual([event for event in self.doc.events if "Type Mark Sync" in event], ["start Type Mark Sync", "commit Type Mark Sync"])
 
@@ -442,7 +462,7 @@ class RunTests(ToolCase):
         self.doc.refuses_marks = "No."
         with mock.patch.object(self.script.writer.DB.SubTransaction, "RollBack", lambda part: "Pending"):
             done = self.done(OAK, CARPET)
-        self.assertEqual((done["status"], done["summary"]), ("failed", "The change may be partly there"))
+        self.assertEqual((done["status"], done["summary"]), ("unsure", "The change may be partly there"))
         self.assertEqual(self.doc.events[-1], "rollback Type Mark Sync")
 
     def test_another_add_in_has_the_last_word(self):
@@ -462,10 +482,22 @@ class RunTests(ToolCase):
         done = self.done(CARPET, rename=True)
         self.assertEqual((done["status"], done["written"][0]["new"], done["written"][0]["new_name"]), ("partial", None, "CPT-01 Carpet tile"))
         self.assertIn("It has CPT-01 in it, and the Type Mark is CPT-03.", [each["reason"] for each in done["problems"]])
+        carpet._name, carpet.values = CARPET, {"ALL_MODEL_TYPE_MARK": "CPT-01"}
+        self.changed()
+        done = self.done(CARPET, rename=True)
+        self.assertEqual((done["status"], [each["what"] for each in done["problems"]]), ("partial", ["name"]), "also when only the name was to change")
+        carpet._name, self.doc.at_commit = CARPET, None
+        self.changed()
+        self.assertEqual(self.done(CARPET, rename=True, names={CARPET: "Blue carpet"})["status"], "success", "a name of one's own says nothing")
 
     def test_a_mark_is_read_back_to_the_letter(self):
         self.doc.mark_comes_out = lambda mark: " " + mark
         self.assertEqual((self.done(OAK)["status"], self.mark(self.kind(OAK))), ("failed", ""))
+
+    def test_revit_stumbles_after_the_commit(self):
+        with mock.patch.object(self.script.writer.DB.Transaction, "Dispose", side_effect=RuntimeError("It is gone already.")):
+            done = self.done(OAK)
+        self.assertEqual((done["status"], self.mark(self.kind(OAK))), ("success", "WD-01"))
 
     def test_the_types_cannot_be_read_after_the_run(self):
         """They are written, and nobody may think that they aren't."""
@@ -479,6 +511,18 @@ class RunTests(ToolCase):
         self.kind("Ramp").values = {"ALL_MODEL_TYPE_MARK": "CPT-01"}
         done = self.done(CARPET)
         self.assertEqual((done["duplicates"], done["warnings"]), ([], ["Revit warns: Elements have duplicate \"Type Mark\" values."]))
+        self.kind(CARPET).values = {"ALL_MODEL_TYPE_MARK": ""}
+        self.kind(SLAB).values = {"ALL_MODEL_TYPE_MARK": "CPT-01"}
+        self.changed()
+        done = self.done(CARPET)
+        self.assertEqual((done["duplicates"][0]["types"], len(done["warnings"])), (2, 1), "there are three, and the report knows of two")
+
+    def test_a_warning_about_types_that_shared_a_mark_before(self):
+        """It is about something else that they share, so the report has no word of it."""
+        self.kind(SLAB).values = {"ALL_MODEL_TYPE_MARK": "ST-01"}
+        about = revit.About("Elements have duplicate \"Keynote\" values.", [self.kind(SLAB).Id, self.kind(STONE).Id])
+        self.doc.failures = [("Type Mark Sync", ("Warning", about))]
+        self.assertEqual(self.done(OAK)["warnings"], ["Revit warns: Elements have duplicate \"Keynote\" values."])
 
     def test_another_add_in_deletes_a_type(self):
         oak = self.kind(OAK)
@@ -548,7 +592,7 @@ class RunTests(ToolCase):
         oak = self.kind(OAK)
         self.doc.elements.pop(oak.Id.Value)
         self.changed()
-        self.state = {"checked": [str(oak.Id.Value), self.key(CARPET)]}
+        self.state = {"checked": [oak.UniqueId, self.key(CARPET)]}
         model = self.window.preview(self.state)
         self.doc.elements[oak.Id.Value] = oak
         self.assertEqual([each["name"] for each in self.window.apply(model["revision"])["changed"]], [OAK])
@@ -648,6 +692,8 @@ class WorksharedTests(ToolCase):
         self.assertEqual((done["status"], [each["name"] for each in done["written"]]), ("partial", [CARPET]))
         self.assertIn("the material Oak, white", done["problems"][0]["reason"])
         self.assertEqual(self.done(OAK, marks={OAK: "WD-01"})["status"], "success", "a typed one is nobody's")
+        self.doc.newer = [self.kind("Laminated glass").Id]
+        self.assertIn("the type that its mark comes from", self.done(SKYLIGHT)["problems"][0]["reason"])
 
     def test_whatever_was_borrowed_counts(self):
         self.doc.newer, self.doc.mine = [self.kind(CARPET).Id], set(self.ids(OAK))
@@ -742,8 +788,16 @@ class ListTests(ToolCase):
                 with self.assertRaisesRegex(ValueError, "can't be written"):
                     self.export(self.preview(), OAK, path=str(path))
             self.assertEqual(path.read_bytes(), b"the last one")
+            [left] = [each for each in Path(folder).iterdir() if each != path]
+            path.chmod(0o444)               # as if Excel had it open
+            with self.assertRaisesRegex(ValueError, "can't be written"):
+                self.export(self.preview(), OAK, path=str(path))
+            path.chmod(0o666)
+            self.assertEqual(len(list(Path(folder).iterdir())), 2, "it looks before it writes")
+            Path(folder, "marks.xlsx.new").write_bytes(b"somebody's")
             self.export(self.preview(), OAK, path=str(path))
-            self.assertEqual((path.read_bytes(), [each.name for each in Path(folder).iterdir()]), (b"workbook", ["marks.xlsx"]))
+            self.assertEqual((path.read_bytes(), Path(folder, "marks.xlsx.new").read_bytes()), (b"workbook", b"somebody's"))
+            self.assertEqual({each.name for each in Path(folder).iterdir()}, {"marks.xlsx", "marks.xlsx.new", left.name}, "nothing else is left")
 
 
 class LifeTests(ToolCase):

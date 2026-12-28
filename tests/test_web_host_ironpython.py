@@ -569,8 +569,8 @@ from bimxbert_web.bridge import dumps
 letters = reader.refused_letters()
 def planned(state):
     return plans.Plan(reader.project(doc, True), state, letters, reader.is_valid_name)
-state = {"generic": True, "rename": True, "checked": [row["key"] for row in reader.project(doc, True)["rows"]], "marks": {str(kind.Id.Value): u"M\u00d6-02"},
-         "names": {str(kind.Id.Value): u"F\u00fc\u00dfe neu"}}
+state = {"generic": True, "rename": True, "checked": [row["key"] for row in reader.project(doc, True)["rows"]], "marks": {kind.UniqueId: u"M\u00d6-02"},
+         "names": {kind.UniqueId: u"F\u00fc\u00dfe neu"}}
 plan = planned(state)
 page = plans.types_for_page(plan.project, reader.in_view(doc, doc.ActiveView)[0], reader.selected(doc, revit_marks.plain(Selection=revit_marks.Selection(doc.first)))[0],
                             lambda feet: reader.in_words(doc, feet))

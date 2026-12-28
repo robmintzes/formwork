@@ -68,8 +68,10 @@ def _in_the_way(doc, change, got):
         return u"{} is editing it.".format(reader.owner(doc, change["type_id"]))
     if _is_old(doc, change["type_id"]):
         return "Someone has changed it in the central model. Reload the latest, then try again."
-    if change["material_id"] is not None and _is_old(doc, change["material_id"]):
-        return u"Someone has changed the material {} in the central model. Reload the latest, then try again.".format(change["material"])
+    source = change["source"] or {}
+    for number, what in ((source.get("material_id"), u"the material {}".format(change["material"])), (source.get("from_id"), "the type that its mark comes from")):
+        if number is not None and _is_old(doc, number):
+            return u"Someone has changed {} in the central model. Reload the latest, then try again.".format(what)
     return ""
 
 
@@ -135,11 +137,11 @@ class TypeRun(object):
 
     def is_expected(self, message):
         """Whether a warning is Revit's that types share a Type Mark, and the report says it of all of them. It has the same one for
-        other parameters, and for types that aren't in the list."""
+        other parameters, for types that aren't in the list, and for marks that this run has no part in."""
         if message.GetFailureDefinitionId().Guid != DB.BuiltInFailures.GeneralFailures.DuplicateValue.Guid:
             return False
-        failing = set([eid_int(key) for key in message.GetFailingElementIds()])
-        return bool(failing) and any([failing.issubset(numbers) for numbers in self.shared])
+        failing = set([eid_int(key) for keys in (message.GetFailingElementIds(), message.GetAdditionalElementIds()) for key in keys])
+        return bool(failing) and any([failing.issubset(numbers) and bool(numbers.intersection(self.marks)) for numbers in self.shared])
 
     def look_again(self):
         """Revit has committed. Another add-in that hears of changes can have had its own idea of a mark or a name by then."""
@@ -156,15 +158,16 @@ class TypeRun(object):
                 if there == change[old]:
                     del kept[change["type_id"]]
         for change in self.changes:
-            there = self.marks.get(change["type_id"], change["old"])
-            if change["with_mark"] and change["type_id"] in self.names and there != change["new"]:
-                self.problems.append((change, "name", u"It has {} in it, and the Type Mark is {}.".format(change["new"], there or "empty")))
+            if change["type_id"] in self.names and change["says"] is not None:
+                there = self._there("mark", change)
+                if there != change["says"]:
+                    self.problems.append((change, "name", u"It has {} in it, and the Type Mark is {}.".format(change["says"], there or "empty")))
 
 
 def run(doc, plan):
     """Carry out a plan.Plan of the project as it is now. Returns
 
-    status      "success", "partial" or "failed"
+    status      "success", "partial", "failed", or "unsure" when Revit doesn't say whether everything is as it was
     summary     what is in the project now, in a few words
     written     [{"key", "name", "old", "new" or None, "old_name", "new_name" or None}] of the types that have another mark or name now
     problems    [{"name", "what": "mark", "name" or "type", "reason"}]
@@ -179,7 +182,7 @@ def run(doc, plan):
             raise Refused("")
         in_transaction(doc, UNDO, work.work, warnings, work.is_expected)
     except Unsure as reason:
-        return _failed(work, "The change may be partly there", u"{}".format(reason), not borrowed)
+        return dict(_failed(work, "The change may be partly there", u"{}".format(reason)), status="unsure", undo=not borrowed)
     except Refused as reason:
         return _failed(work, "Nothing was changed", u"{}".format(reason))
     except Exception as error:
@@ -198,13 +201,13 @@ def _problems(work):
     return [{"name": change["display"], "what": what, "reason": reason} for change, what, reason in work.problems]
 
 
-def _failed(work, summary, reason, undo=True):
-    return {"status": "failed", "summary": summary, "written": [], "problems": _problems(work), "warnings": [reason] if reason else [], "undo": undo}
+def _failed(work, summary, reason):
+    return {"status": "failed", "summary": summary, "written": [], "problems": _problems(work), "warnings": [reason] if reason else [], "undo": True}
 
 
 def _report(work, warnings, undo):
     marks, names = work.marks, work.names
-    written = [{"key": str(change["type_id"]), "name": change["display"], "old": change["old"], "new": marks.get(change["type_id"]),
+    written = [{"key": change["key"], "name": change["display"], "old": change["old"], "new": marks.get(change["type_id"]),
                 "old_name": change["old_name"], "new_name": names.get(change["type_id"])}
                for change in work.changes if change["type_id"] in marks or change["type_id"] in names]
     return {"status": "failed" if not written else "partial" if work.problems else "success",

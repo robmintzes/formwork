@@ -80,6 +80,12 @@ def refuses_marks(host, message):
     host.doc.refuses_marks = message
 
 
+def cannot_take_back(host):
+    """Revit refuses the mark, and doesn't say whether it is gone again."""
+    host.doc.refuses_marks = "The parameter is locked by another add-in."
+    sys.modules["typemark_script"].writer.DB.SubTransaction = type("Part", (revit_marks.revit_grids.SubTransaction,), {"RollBack": lambda part: "Pending"})
+
+
 def odd_names(host):
     host.doc.name_comes_out = lambda value: value + " (by an add-in)"
 
@@ -115,7 +121,7 @@ def saved_preference(host):
 
 
 CONTROLS = {function.__name__: function for function in
-            (rename, set_mark, set_type_mark, delete_type, select, refuses_marks, odd_names, take, away, export_fails, set_color, only_a_generic_model_in_view,
+            (rename, set_mark, set_type_mark, delete_type, select, refuses_marks, cannot_take_back, odd_names, take, away, export_fails, set_color, only_a_generic_model_in_view,
              saved_preference)}
 
 
@@ -751,6 +757,26 @@ await act(box("Skylight"));
 assert.ok(sent("preview").length > before); assert.equal(row("WD-01 Oak on sleepers").querySelector(".tm-now").textContent, "NEW-1");
 ''')
 
+    def test_revit_does_not_say_whether_it_took_everything_back(self):
+        self.run_page(r'''
+await open();
+await act(box("WD-01 Oak on sleepers"));
+await control("cannot_take_back");
+tap(run()); await serve("apply"); await settle();
+assert.equal($("result-title").textContent, "The change may be partly there");
+assert.match($("result-undo").textContent, /may not be able to undo it/);
+assert.match($("result-next").textContent, /^Look at the checked types in Revit before/);
+assert.doesNotMatch($("result").textContent, /not changed|Nothing was/); assert.equal(state(), "Look at the project");
+''', "shared")
+
+    def test_a_typed_mark_that_is_only_white_space_to_python(self):
+        self.run_page(r'''
+await open();
+type(mark("WD-01 Oak on sleepers"), "\u0085"); await wait(250); await serve(); await settle();
+dispatch(mark("WD-01 Oak on sleepers"), "blur");
+assert.deepEqual(asked().marks, {}); assert.ok(!box("WD-01 Oak on sleepers").checked);
+''')
+
     def test_a_pick_that_is_lost(self):
         self.run_page(r'''
 await open();
@@ -794,7 +820,7 @@ assert.deepEqual(radios("Polished concrete").map(r => [r.disabled, r.checked]), 
 assert.match(partWords("Polished concrete")[0], /has no Material Mark/);
 assert.match(partWords("Polished concrete")[1], /Concrete, polished · CN-01/);
 await act(radios("Polished concrete")[1]); await wait(500);
-assert.match(Object.values(asked().picks)[0], /^layer:1:\d+$/);
+assert.match(Object.values(asked().picks)[0], /^layer:1:[0-9a-f-]+$/);
 assert.deepEqual(asked().checked, [keyOf("Polished concrete")]);
 assert.ok(box("Polished concrete").checked); assert.equal(mark("Polished concrete").value, "CN-01");
 assert.equal(pill("Polished concrete"), "No Type Mark yet", "the row stays until the list is asked for again");

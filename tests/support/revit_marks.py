@@ -246,6 +246,7 @@ def _definition(message):
 
 revit_curves.Message.GetFailureDefinitionId = _definition
 revit_curves.Message.GetFailingElementIds = lambda message: getattr(message.text, "keys", [])
+revit_curves.Message.GetAdditionalElementIds = lambda message: getattr(message.text, "more", [])
 
 
 # -- the central model -------------------------------------------------------------------------

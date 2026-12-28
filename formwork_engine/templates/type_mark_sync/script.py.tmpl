@@ -6,6 +6,7 @@ often as the user likes. Each run is one step to undo.
 """
 from __future__ import absolute_import, print_function
 import os
+import uuid
 
 from pyrevit import forms, revit
 from System.Collections.Generic import List
@@ -34,7 +35,7 @@ def file_name(title):
 
 def save(path, made):
     """Write a file whole, or leave the one that is there as it was. Raises when Excel has it open."""
-    there, new = os.path.exists(path), path + ".new"
+    there, new = os.path.exists(path), u"{}.{}.new".format(path, uuid.uuid4().hex[:8])
     if there:
         open(path, "r+b").close()
     with open(new, "wb") as stream:

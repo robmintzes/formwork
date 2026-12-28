@@ -121,7 +121,7 @@ class PreviewHost:
         if json.loads(text).get("method") == "apply":
             self.asked += 1
             if self.asked % 3 == 0 and self.window.plan and self.window.plan.changes:
-                kind = self.doc.elements[int(next(iter(self.window.plan.changes)))]
+                kind = self.doc.elements[next(iter(self.window.plan.changes.values()))["type_id"]]
                 kind._name += " (old)"
         return [json.loads(self.bridge.dispatch_json(text))]
 

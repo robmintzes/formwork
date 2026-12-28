@@ -56,6 +56,14 @@ def _take_back(change):
         raise Unsure("Revit did not confirm that it took everything back. Look at the project, and undo what should not be there.")
 
 
+def _let_go(change):
+    """Dispose of a change. When that fails, what was committed is still there, so it is no reason to report a failure."""
+    try:
+        change.Dispose()
+    except Exception as error:
+        log(u"changes: disposing failed: {}", error)
+
+
 class _Nothing(Refused):
     """No work kept a change."""
 
@@ -101,7 +109,7 @@ def in_transaction(doc, name, work, warnings, expected=None):
             if transaction.HasStarted() and not transaction.HasEnded():
                 _take_back(transaction)
         finally:
-            transaction.Dispose()
+            _let_go(transaction)
 
 
 def in_part(doc, work):
@@ -119,7 +127,7 @@ def in_part(doc, work):
             if part.HasStarted() and not part.HasEnded():
                 _take_back(part)
         finally:
-            part.Dispose()
+            _let_go(part)
 
 
 def in_one_step(doc, name, work):
@@ -138,7 +146,7 @@ def in_one_step(doc, name, work):
             if group.HasStarted() and not group.HasEnded():
                 _take_back(group)
         finally:
-            group.Dispose()
+            _let_go(group)
 
 
 def one_by_one(doc, name, works, warnings):

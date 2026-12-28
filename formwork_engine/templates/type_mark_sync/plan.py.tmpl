@@ -4,7 +4,7 @@
 ``project`` is what reader.py makes of the project: {"rows": of rules.py, "names": {scope: names_by_key of rules.py}, "generic",
 "owners": {type's id: who else is editing it}}.
 
-``state`` is what the user has set on the page. A type goes by ``key``, its id as text:
+``state`` is what the user has set on the page. A type goes by ``key``, its UniqueId:
 
     generic   whether Generic Models are listed, too
     picks     {key: the key of the layer or part whose material governs}, where the user has said so
@@ -44,7 +44,7 @@ class Plan(object):
     def _becomes(self, row):
         """What a run would make of one type, before its name is compared with the others'."""
         key = row["key"]
-        pick, typed = self.picks.get(key), rules.text(self.marks.get(key))
+        pick, typed = self.picks.get(key), rules.trim_name(self.marks.get(key))
         status, source = rules.row_status(row, pick, typed), rules.effective_source(row, pick)
         # What was picked can have lost its mark, or have another material. That is no reason to take the next best.
         lost = pick is not None and not typed and not row["blocked"] and not (source is not None and source["key"] == pick)
@@ -89,8 +89,10 @@ class Plan(object):
 
     def _change(self, key):
         row, found, source = self.types[key], self.rows[key], self.source(key)
-        return {"type_id": row["type_id"], "display": row["display_name"], "old": row["current_mark"], "new": found["mark"] if found["writes"]["mark"] else None,
-                "material_id": source and source["material_id"], "material": source and source["material_name"],
+        return {"key": key, "type_id": row["type_id"], "display": row["display_name"], "old": row["current_mark"],
+                "new": found["mark"] if found["writes"]["mark"] else None,
+                "source": source, "material": source and source["material_name"],
+                "says": found["mark"] if found["name"] and found["name"] == found["suggested"] else None,       # what its new name says its mark is
                 "old_name": row["type_name"], "new_name": found["name"] if found["writes"]["name"] else None,
                 # A suggested name is one for its mark. Without the mark, it would say something that isn't so.
                 "with_mark": found["writes"]["mark"] and found["name"] == found["suggested"]}
@@ -110,11 +112,11 @@ class Plan(object):
 
     def for_page(self):
         """The model that the window's ``preview`` describes, but for what it adds itself."""
-        counts, does = self.counts(), dict((change["type_id"], True) for change in self.changes.values())
+        counts, keys = self.counts(), dict((row["type_id"], key) for key, row in self.types.items())
         return {"rows": self.rows, "counts": counts, "will_change": [key for key in self.order if key in self.changes],
                 "primary": {"label": "Write " + (in_words(counts["marks"], counts["names"]) or "Type Marks"), "enabled": bool(self.changes)},
-                "duplicates": [{"category": each["category_label"], "mark": each["mark"], "keys": [str(number) for number in each["type_ids"]],
-                                "changes": any([number in does for number in each["type_ids"]])} for each in self.duplicates]}
+                "duplicates": [{"category": each["category_label"], "mark": each["mark"], "keys": [keys[number] for number in each["type_ids"]],
+                                "changes": any([keys[number] in self.changes for number in each["type_ids"]])} for each in self.duplicates]}
 
     def sheet(self, keys):
         """The rows of the Excel file, for the types in this order: see export.py."""
@@ -194,6 +196,6 @@ def surprises(shown, now):
                 fresh["mark_problem"] or u"{} {}".format("It would get another Type Mark now." if fresh["mark"] else "There is no Type Mark for it now.", row["reason"]))
         elif (after or {}).get("new_name") != before["new_name"]:
             say(name, fresh["name_problem"] or (u"Its new name would be {}.".format(fresh["name"]) if fresh["name"] else "There is no new name for it now."))
-        elif after["material_id"] != before["material_id"]:
+        elif (after["source"] or {}).get("material_uid") != (before["source"] or {}).get("material_uid"):
             say(name, u"Its mark would come from another material now: {}.".format(after["material"] or "none"))
     return found
