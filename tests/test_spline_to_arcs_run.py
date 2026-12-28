@@ -125,6 +125,12 @@ class FitTests(ToolCase):
         self.assertAlmostEqual(worst["max_deviation_point"][0], 30 * 3 / 128)
         self.assertAlmostEqual(max(abs(place["deviation_in"]) for place in worst["profile"]), worst["deviation_in"], places=6)
 
+    def test_a_spline_with_many_control_points_is_checked_at_more_places(self):
+        fitter = self.script.fitter
+        for points, places in ((4, 256), (40, 320)):
+            wave = NurbSpline(*[XYZ(index, index % 2) for index in range(points)])
+            self.assertEqual(len(fitter.Fitter(wave, fitter.settings_from({}), "ft").checks), places - 1)
+
     def test_no_piece_is_shorter_than_asked_where_the_spline_runs_unevenly(self):
         uneven = NurbSpline(XYZ(), XYZ(0.1, 0.4), XYZ(0.2, 0.1), XYZ(0.4, 0.6), XYZ(20, 9), XYZ(24, -6))
         self.use(self.doc, DetailCurve(self.doc, uneven, view=self.doc.ActiveView))

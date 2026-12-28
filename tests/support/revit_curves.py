@@ -286,7 +286,7 @@ class WallType(Element):
             if self.varies:
                 raise InvalidOperationException("The structure is not vertically homogeneous.")
             return offsets[line]
-        return plain(GetOffsetForLocationLine=staticmethod(offset), IsVerticallyHomogeneous=staticmethod(lambda: not self.varies))
+        return plain(GetOffsetForLocationLine=staticmethod(offset))
 
 
 class Face(object):
