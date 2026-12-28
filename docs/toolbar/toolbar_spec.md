@@ -45,6 +45,15 @@ paths, so generated workspace validators check the actual ribbon mapping.
 It creates copies along lines or walls in a single undoable transaction after a live HTML preview;
 live Revit verification is required before production use.
 
+## Generated tool registration: Spline to Arcs
+
+The opt-in `spline-to-arcs` surface registers `spline-to-arcs` (Spline to Arcs, PushButton, geometry, High risk,
+sandbox) in the generated firm's **Elements** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source
+templates are `formwork_engine/templates/spline_to_arcs/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Elements.panel/SplineToArcs.pushbutton`. After its window closes it replaces
+one spline with arcs, and can build walls on them and dimension them, in a single undoable step. High risk, because it
+deletes the spline; live Revit verification is required before production use.
+
 ## Generated tool registration: InPlace to Loadable
 
 The opt-in `inplace-to-loadable` surface registers `inplace-to-loadable` (InPlace to Loadable, PushButton,

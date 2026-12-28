@@ -84,6 +84,7 @@ none has had its live Revit check.
 | Surface id | Panel | Requires | License |
 | --- | --- | --- | --- |
 | `array-along-path` | Elements | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
+| `spline-to-arcs` | Elements | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `inplace-to-loadable` | Elements | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `copy-filters` | Graphics | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `renumber-along-path` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |

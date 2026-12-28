@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-splines] {{ tab_display }} spline tools
+
+## [TB-{{ tab_id }}-splines-elements] Elements Panel
+
+```yaml
+tools:
+  - id: spline-to-arcs
+    display_name: Spline to Arcs
+    type: PushButton
+    category: geometry
+    risk: High
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Replace one open spline with arcs that follow it closely, after a live preview. Can build walls on the arcs and dimension them. One undoable step.
+    source_path: {{ button_path }}
+```
