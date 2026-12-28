@@ -750,15 +750,23 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   when it was missing.
 - **Changed, because it could do something else than it showed:**
   - Only the table that is on screen can run, and nothing is copied when the project or a link has changed since: a box that has
-    moved or has another name, a link that has moved or turned, a name that is taken meanwhile.
-  - Each copy is checked for its name, its workset, its place and its size, and taken back when one is wrong. The source reported a
+    moved, turned or has another name, a link that has moved or turned, another file, link, box or workset in the place of the one
+    that was shown, a name that is taken meanwhile. The window reads its list again when it is old, and asks for another press.
+  - Each copy is checked for its name, its workset and its corners, and taken back when one is wrong. The source reported a
     workset that it couldn't set as a note, and didn't look at the place.
+  - All copies and the workset are looked at once more before the run is finished. When something else in Revit has changed one, the
+    whole run is taken back, and the report names it. The source didn't look again.
+  - No two links have the same name in the list.
 - **Changed, because one could cost all:** each copy has a transaction of its own, in one step to undo. In the source, one scope
   box that Revit refused undid the others.
 - **Verification:** `tests/test_copy_scope_boxes_run.py` on a stand-in for Revit; `tests/test_copy_scope_boxes_page.py`; the whole of
   its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 - **Code review:** round one by Claude Fable 5.2 and Gemini 4 Neon, separately (13 findings, 11 different ones; nine accepted, two in
-  part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit.
+  part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit then, and reviewed it late, once
+  its limit was back (seven findings; six accepted, and the seventh is fixed in the web kit on a later branch). The fixes for those
+  have tests but no further review.
+- **Shared kit:** the bridge no longer takes a name such as "Tower 90Â°" for encoded text, in every web tool; `one_by_one` in
+  `changes.py` can look at the whole before it is finished.
 - **Interface review:** both rounds by Claude Fable 5.2 (12 findings, then nine, all accepted). The fixes from the second round have
   tests but no third review.
 
