@@ -1,0 +1,472 @@
+"""Spline to Arcs, end to end on the stand-in Revit: the pick, the fit, the window's calls and the run. What only Revit can
+answer is in the live list at the end of the tool's guide."""
+
+from __future__ import annotations
+
+import math
+import types
+import unittest
+from unittest import mock
+
+from tests.support import revit_curves as revit
+from tests.support.revit_curves import Arc, DetailCurve, Dimension, Line, ModelCurve, NurbSpline, Parameter, SketchPlane, Thing, Wall, XYZ
+from tests.support.spline_to_arcs import loaded
+from tests.test_tool_ports import profile
+
+PROFILE = profile("bimxbert")
+
+
+class ToolCase(unittest.TestCase):
+    def setUp(self):
+        self.use(*revit.project())
+
+    def use(self, doc, source, **options):
+        self.doc, self.source, self.alerts = doc, source, []
+        context = loaded(PROFILE, doc, self.alerts, **options)
+        self.script = context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        self.window = self.script.SplineToArcsWindow(doc, source)
+
+    def of(self, kind):
+        return [element for element in self.doc.all() if type(element) is kind]
+
+    def walls(self, **choice):
+        """What the page sends for walls of the project's first type on its first level."""
+        offered = self.window.init_data()["walls"]
+        return dict(offered["defaults"], **dict({
+            "enabled": True, "type_id": offered["default_type_id"], "base_level_id": offered["default_level_id"], "top_level_id": None}, **choice))
+
+    def dimensions(self, **choice):
+        return dict(self.window.init_data()["dimensions"]["defaults"], **dict({"place_dimensions": True}, **choice))
+
+    def run_it(self, **choice):
+        model = self.window.preview(**choice)
+        self.window.pending = None      # a new window, to the user
+        self.assertEqual(self.window.execute(model["revision"]), {"accepted": True}, model["walls"])
+        return self.script.runner.run(self.doc, self.window.pending)
+
+    def undone(self, words, **choice):
+        """A run that fails: it says why, and the project is as it was."""
+        before = dict(self.doc.elements)
+        result = self.run_it(**choice)
+        self.assertEqual((result["status"], result["summary"]), ("failed", "Nothing was changed"), result)
+        self.assertRegex(" ".join(result["log"]), words)
+        self.assertEqual(self.doc.elements, before)
+        return result
+
+
+class FitTests(ToolCase):
+    def test_every_piece_is_within_the_limits_and_the_chain_is_whole(self):
+        model = self.window.preview()
+        self.assertTrue(model["valid"] and model["can_run"])
+        self.assertEqual((model["segments"][0]["a"], model["segments"][-1]["b"]), ([0, 0], [28, 6]))
+        for left, right in zip(model["segments"], model["segments"][1:]):
+            self.assertEqual(left["b"], right["a"])
+        self.assertTrue(all(segment["deviation_in"] <= 0.5 for segment in model["segments"]))
+        self.assertTrue(all(joint["kink_deg"] <= 10 for joint in model["joints"]))
+        self.assertAlmostEqual(model["chain_length_ft"], sum(segment["length_ft"] for segment in model["segments"]))
+        self.assertEqual(model["metrics"]["segment_count"], 8)
+
+    def test_a_tighter_fit_has_more_pieces_and_a_looser_one_fewer(self):
+        counts = [self.window.preview(fit={"tolerance_in": tolerance, "enforce_tangency": False})["metrics"]["segment_count"] for tolerance in (0.1, 0.5, 5)]
+        self.assertEqual(counts, sorted(counts, reverse=True))
+        self.assertEqual(len(set(counts)), 3)
+
+    def test_joints_are_softened_only_when_asked(self):
+        loose = {"tolerance_in": 6, "max_angle_deg": 1}
+        rough = self.window.preview(fit=dict(loose, enforce_tangency=False))
+        smooth = self.window.preview(fit=loose)
+        self.assertGreater(rough["metrics"]["max_joint_angle_deg"], 1)
+        self.assertGreater(smooth["metrics"]["segment_count"], rough["metrics"]["segment_count"])
+
+    def test_a_straight_spline_becomes_a_line(self):
+        self.use(self.doc, DetailCurve(self.doc, NurbSpline(XYZ(0, 0), XYZ(3, 3), XYZ(6, 6), XYZ(9, 9)), view=self.doc.ActiveView))
+        model = self.window.preview()
+        self.assertEqual([(segment["kind"], segment["radius_ft"]) for segment in model["segments"]], [("line", None)])
+        self.assertEqual(self.window.init_data()["source"]["bends"], {"inflections": [], "peaks": []})
+        self.assertRegex(self.run_it()["log"][0], "^Made: 0 arcs and 1 straight line")
+
+    def test_a_fit_that_is_too_coarse_says_where_and_what_to_try(self):
+        model = self.window.preview(fit={"tolerance_in": 0.05, "min_length_in": 120, "max_angle_deg": 1})
+        self.assertFalse(model["valid"] or model["can_run"])
+        self.assertEqual(model["message"], "3 places are outside the limits. The worst is segment 1.")
+        worst = model["diagnosis"]["issues"][0]
+        self.assertEqual((worst["kind"], worst["segment_index"], model["diagnosis"]["primary_segment"]), ("deviation", 0, 0))
+        self.assertIn("off the spline", worst["title"])
+        tried = self.window.preview(fit={"tolerance_in": 0.05, "enforce_tangency": False, worst["actions"][0]["setting"]: worst["actions"][0]["value"]})
+        self.assertGreater(tried["metrics"]["segment_count"], model["metrics"]["segment_count"])
+        with self.assertRaisesRegex(ValueError, "preview has changed"):
+            self.window.execute(model["revision"])
+
+    def test_a_joint_that_stays_too_sharp_is_named(self):
+        model = self.window.preview(fit={"tolerance_in": 6, "min_length_in": 100, "max_angle_deg": 1})
+        issues = {issue["kind"] for issue in model["diagnosis"]["issues"]}
+        self.assertIn("tangency", issues)
+        self.assertTrue(any(segment["invalid_tangency"] for segment in model["segments"]))
+
+    def test_settings_stay_within_their_limits(self):
+        settings = self.window.preview(fit={"tolerance_in": 99, "min_length_in": -4, "max_angle_deg": "x", "enforce_tangency": None})["settings"]
+        self.assertEqual(settings, {"tolerance_in": 6.0, "min_length_in": 1.0, "max_angle_deg": 10.0, "enforce_tangency": True})
+        self.assertEqual(self.window.preview(fit={"tolerance_in": float("nan")})["settings"]["tolerance_in"], 0.5)
+
+    def test_the_bends_are_where_the_spline_turns_and_is_tightest(self):
+        bends = self.window.init_data()["source"]["bends"]
+        self.assertEqual(len(bends["inflections"]), 1)
+        x, y = bends["inflections"][0]["point"]
+        self.assertAlmostEqual(x, 11.27, places=1)
+        self.assertEqual([peak["tightest"] for peak in bends["peaks"]], [True, False])
+        self.assertLess(bends["peaks"][0]["radius_ft"], bends["peaks"][1]["radius_ft"])
+
+    def test_a_turned_view_is_drawn_the_way_it_looks(self):
+        view = revit.ViewPlan(self.doc, "Turned", self.doc.ActiveView.GenLevel, right=XYZ(0, 1), up=XYZ(-1, 0))
+        self.use(self.doc, DetailCurve(self.doc, NurbSpline(XYZ(0, 0), XYZ(8, 14), XYZ(16, -14), XYZ(28, 6)), view=view))
+        last = self.window.preview()["segments"][-1]["b"]
+        self.assertEqual([round(value, 9) for value in last], [6, -28])
+
+    def test_a_view_that_sees_the_plan_from_below_swaps_left_and_right(self):
+        view = self.doc.ActiveView = revit.ViewPlan(self.doc, "Reflected", self.doc.ActiveView.GenLevel, right=XYZ(-1, 0), up=XYZ(0, 1))
+        self.use(self.doc, DetailCurve(self.doc, NurbSpline(XYZ(0, 0), XYZ(8, 14), XYZ(28, 6)), view=view))
+        self.assertTrue(self.window.init_data()["walls"]["plan_mirrored"])
+        self.assertEqual(self.window.preview(walls=self.walls(exterior="left"))["walls"]["side"], -1)
+
+
+class LineTests(ToolCase):
+    def test_a_detail_spline_becomes_detail_arcs_in_its_view_with_its_style(self):
+        self.source.LineStyle = self.doc.styles[1]
+        result = self.run_it()
+        self.assertEqual((result["status"], result["summary"]), ("success", "The spline is now 8 arcs"))
+        made = self.of(DetailCurve)
+        self.assertNotIn(self.source, made)
+        self.assertEqual({type(line.GeometryCurve) for line in made}, {Arc})
+        self.assertEqual({(line.LineStyle._name, line.OwnerViewId) for line in made}, {("Medium Lines", self.doc.ActiveView.Id)})
+        self.assertEqual(result["select"], [line.Id for line in made])
+        self.assertEqual(self.doc.events, ["start Spline to Arcs", "delete Lines", "commit Spline to Arcs"])
+
+    def test_a_model_spline_becomes_model_arcs_on_its_plane(self):
+        self.use(*revit.project("model"))
+        plane = self.source.SketchPlane
+        self.run_it()
+        self.assertEqual({line.SketchPlane for line in self.of(ModelCurve)}, {plane})
+
+    def test_what_goes_with_the_spline_is_said_before_and_after(self):
+        self.source.attached = [Dimension(self.doc), Thing(self.doc, "Lock", "OST_Constraints"), Thing(self.doc, "Lock", "OST_Constraints"),
+                                Thing(self.doc, "Tag", "OST_DetailComponentTags"), Thing(self.doc, "Hidden", "OST_WeakDims"), Thing(self.doc, "Bare", None)]
+        self.assertEqual(self.window.init_data()["source"]["losses"], "1 dimension and 2 locks or alignments, DetailComponentTags (1)")
+        self.assertIn("Deleted with the spline: 1 dimension and 2 locks or alignments.", self.run_it()["log"])
+
+    def test_which_splines_are_refused(self):
+        problem, view = self.script.lines.problem_with, self.doc.ActiveView
+        closed = DetailCurve(self.doc, NurbSpline(XYZ(), XYZ(5, 5), XYZ(9, 0), XYZ()), view=view)
+        pinned, grouped = (DetailCurve(self.doc, NurbSpline(XYZ(), XYZ(5, 5), XYZ(9, 0)), view=view) for _ in range(2))
+        pinned.Pinned, grouped.GroupId = True, view.Id
+        for element, words in ((closed, "closed"), (pinned, "pinned"), (grouped, "group or an array"),
+                               (DetailCurve(self.doc, Line(XYZ(), XYZ(4)), view=view), "Pick a spline"), (view, "Pick a spline")):
+            self.assertRegex(problem(self.doc, element) or "", words)
+        self.assertIsNone(problem(self.doc, self.source))
+
+    def test_a_failure_leaves_the_spline(self):
+        with mock.patch.object(self.doc.Create, "NewDetailCurve", staticmethod(lambda view, curve: None)):
+            self.undone("did not draw one of the new lines")
+        self.doc.failures = [("Spline to Arcs", ("Error", "Can't keep elements joined."))]
+        self.undone("Revit took the change back: Can't keep elements joined.")
+        self.assertIn(self.source, self.doc.all())
+
+    def test_a_warning_is_told_and_keeps_the_work(self):
+        self.doc.failures = [("Spline to Arcs", ("Warning", "Line is slightly off axis."))]
+        result = self.run_it()
+        self.assertEqual((result["status"], result["counts"]["warn"], result["log"][0]), ("success", 1, "Revit warns: Line is slightly off axis."))
+
+
+class FamilyTests(ToolCase):
+    def setUp(self):
+        self.use(*revit.family())
+
+    def test_the_arcs_take_over_how_the_spline_shows(self):
+        width = types.SimpleNamespace(Definition=types.SimpleNamespace(Name="Show Front"))
+        self.source.settings["GEOM_VISIBILITY_PARAM"].value = 4
+        self.source.Subcategory, self.source.visibility, self.source.IsDrawnInForeground = "Hidden Lines", "plan only", True
+        self.source.settings["IS_VISIBLE_PARAM"].value = 0
+        self.doc.FamilyManager.drives.append((self.source.Parameters[0], width))
+        result = self.run_it()
+        made = self.of(revit.SymbolicCurve)
+        self.assertEqual((result["summary"], len(made)), ("The spline is now 4 arcs", 4))
+        self.assertEqual({(line.Subcategory, line.visibility, line.IsDrawnInForeground, line.settings["IS_VISIBLE_PARAM"].value) for line in made},
+                         {("Hidden Lines", "plan only", True, 0)})
+
+    def test_a_parameter_that_drives_the_spline_drives_the_arcs(self):
+        parameter, driver = self.source.Parameters[0], types.SimpleNamespace(Definition=types.SimpleNamespace(Name="Show Front"))
+        self.doc.FamilyManager.drives.append((parameter, driver))
+        result = self.run_it()         # the new lines have no parameter by the spline's own definition
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["log"][0], "Visible is no longer driven by the family parameter Show Front. Link it again on the new lines.")
+        self.use(*revit.family())
+        shared = self.source.Parameters[0].Definition
+        self.doc.FamilyManager.drives.append((self.source.Parameters[0], driver))
+        draw = self.doc.FamilyCreate.NewSymbolicCurve
+
+        def with_the_parameter(curve, plane):
+            made = draw(curve, plane)
+            made.Parameters[0].Definition = shared
+            return made
+        self.doc.FamilyCreate.NewSymbolicCurve = with_the_parameter
+        self.assertEqual(self.run_it()["status"], "success")
+        self.assertEqual(len(self.doc.FamilyManager.drives), 5)
+
+    def test_geometry_that_hangs_on_the_spline_keeps_it(self):
+        self.source.attached = [Thing(self.doc, "Extrusion", "OST_GenericModel")]
+        self.assertRegex(self.script.lines.problem_with(self.doc, self.source), r"would delete them: GenericModel \(1\)")
+        self.source.attached, self.source.IsReferenceLine = [], True
+        model = ModelCurve(self.doc, self.source.GeometryCurve, plane=self.source.SketchPlane)
+        model.IsReferenceLine = True
+        self.assertRegex(self.script.lines.problem_with(self.doc, model), "reference line")
+
+    def test_something_that_goes_unannounced_stops_the_run(self):
+        self.doc.goes_too = [Thing(self.doc, "Extrusion", "OST_GenericModel")]
+        self.undone("Revit would delete another element along with the spline")
+
+    def test_walls_and_dimensions_are_for_projects(self):
+        offered = self.window.init_data()
+        self.assertEqual((offered["walls"]["available"], offered["dimensions"]["available"]), (False, False))
+        self.assertRegex(offered["walls"]["reason"] + offered["dimensions"]["reason"], "not in a family.*projects only")
+        self.assertEqual(self.window.preview(dimensions=self.dimensions())["dimension_plan"]["radial"], [])
+        self.assertFalse(self.window.preview(walls={"enabled": True, "type_id": 1, "location_line": 0, "exterior": "left"})["can_run"])
+
+
+class WallTests(ToolCase):
+    def test_a_wall_stands_on_every_arc_where_the_preview_shows_it(self):
+        choice = self.walls(location_line=2)
+        drawn = self.window.preview(walls=choice)["walls"]
+        result = self.run_it(walls=choice)
+        walls = self.of(Wall)
+        self.assertEqual((result["summary"], result["select"]), ("The spline is now 8 arcs and 8 walls", [wall.Id for wall in walls]))
+        self.assertEqual((len(drawn["walls"]), drawn["problems"], drawn["broken"], drawn["width_ft"]), (8, [], [], 0.40625))
+        for wall, entry in zip(walls, drawn["walls"]):
+            start = wall.Location.Curve.GetEndPoint(0)
+            self.assertAlmostEqual(start.X, entry["a"][0])
+            self.assertAlmostEqual(start.Y, entry["a"][1])
+            self.assertEqual(wall.settings["WALL_KEY_REF_PARAM"].value, 2)
+        self.assertEqual(self.doc.events[0::2], ["start Spline to Arcs", "commit Spline to Arcs"])
+
+    def test_the_exterior_is_on_the_side_that_was_chosen(self):
+        for exterior, flipped in (("left", False), ("right", True)):
+            self.use(*revit.project())
+            self.run_it(walls=self.walls(exterior=exterior, location_line=3))
+            self.assertEqual({wall.flipped for wall in self.of(Wall)}, {flipped})
+
+    def test_the_arcs_can_go_and_the_walls_stay(self):
+        result = self.run_it(walls=self.walls(delete_arcs=True))
+        self.assertEqual((result["summary"], self.of(DetailCurve)), ("The spline is now 8 walls", []))
+        self.assertIn("Arcs: deleted after the walls were built and checked.", result["log"])
+
+    def test_up_to_a_level_and_without_joins(self):
+        levels = {level["name"]: level["id"] for level in self.window.init_data()["walls"]["levels"]}
+        result = self.run_it(walls=self.walls(top_mode="level", top_level_id=levels["Level 2"], top_offset_ft=-1, base_offset_ft=0.5, join=False))
+        wall = self.of(Wall)[0]
+        self.assertEqual((wall.settings["WALL_HEIGHT_TYPE"].value.Value, wall.settings["WALL_TOP_OFFSET"].value, wall.joins, wall.bottom),
+                         (levels["Level 2"], -1, [False, False], 0.5))
+        self.assertIn("Top: up to Level 2, offset -1'-0\".", result["log"])
+
+    def test_what_cannot_be_built_is_said_and_drawn(self):
+        thick = revit.WallType(self.doc, "Thick", 12.0)
+        for choice, words, broken in ((dict(type_id=thick.Id.Value), "Wall 2: the arc's radius is", True), (dict(height_ft=0), "height must be more than 0", False),
+                                      (dict(type_id=None), "could not be read", False), (dict(type_id=self.doc.ActiveView.Id.Value), "no longer in the project", False),
+                                      (dict(base_level_id=thick.Id.Value), "base level is no longer", False),
+                                      (dict(top_mode="level", top_level_id=self.walls()["base_level_id"]), "must be above the base", False)):
+            model = self.window.preview(walls=self.walls(**choice))
+            self.assertRegex(" ".join(model["walls"]["problems"]), words)
+            self.assertEqual((model["can_run"], bool(model["walls"]["broken"])), (False, broken), choice)
+
+    def test_a_wall_that_lands_elsewhere_undoes_everything(self):
+        self.doc.moves_walls = 0.1
+        self.undone(r"^Wall 1: its .* is 0'-1 1/4\" off its arc", walls=self.walls())
+        self.doc.moves_walls = 0.0
+        with mock.patch.object(Wall, "GetGeometryObjectFromReference", lambda wall, reference: None):
+            self.undone("side faces could not be measured", walls=self.walls())
+        self.doc.refuses_walls = "The wall is too short."
+        self.undone("too short", walls=self.walls())
+        self.doc.refuses_walls = None
+        with mock.patch.object(Wall, "get_Parameter", lambda wall, which: None):
+            self.undone("would not set the location line", walls=self.walls())
+
+    def test_only_basic_walls_with_layers_are_offered_and_the_usual_one_first(self):
+        offered = self.window.init_data()["walls"]
+        self.assertEqual([entry["name"] for entry in offered["types"]], ['Interior - 4 7/8" Partition', 'Möbel - 6"'])
+        self.assertEqual(offered["default_type_id"], self.doc.default_wall.Id.Value)
+        self.assertEqual([round(value, 6) for value in offered["types"][1]["location_ft"]], [0, -0.05, 0.25, -0.25, 0.15, -0.25])
+        self.doc.default_wall = None
+        self.assertEqual(self.window.init_data()["walls"]["default_type_id"], offered["types"][0]["id"])
+
+    def test_where_walls_can_stand(self):
+        self.doc.ActiveView.GenLevel = None
+        self.assertRegex(self.window.init_data()["walls"]["reason"], "no level")
+        doc, source = revit.project("model")
+        source.SketchPlane = SketchPlane(doc, XYZ(0, 0, 12.5))
+        self.use(doc, source)
+        offered = self.window.init_data()["walls"]
+        nearest = [level["name"] for level in offered["levels"] if level["id"] == offered["default_level_id"]]
+        self.assertEqual((offered["available"], nearest), (True, ["Level 2"]))
+        source.SketchPlane = SketchPlane(doc, y=XYZ(0, 0, 1))
+        self.use(doc, source)
+        self.assertRegex(self.window.init_data()["walls"]["reason"], "not on a horizontal plane")
+
+
+class DimensionTests(ToolCase):
+    def placed(self):
+        return self.of(revit.RadialDimension), self.of(revit.ArcLengthDimension)
+
+    def test_on_the_arcs(self):
+        types_ = self.window.init_data()["dimensions"]
+        choice = self.dimensions(arc_length=True, radial_type_id=types_["radial_types"][0]["id"])
+        plan = self.window.preview(dimensions=choice)["dimension_plan"]
+        result = self.run_it(dimensions=choice)
+        radial, lengths = self.placed()
+        self.assertEqual((len(radial), len(lengths)), (len(plan["radial"]), len(plan["arc_length"])))
+        self.assertEqual({dimension.DimensionType._name for dimension in radial}, {'Radius - 3/32"'})
+        self.assertEqual({dimension.view for dimension in radial}, {self.doc.ActiveView})
+        self.assertIn("Dimensions: {0} of {0} placed.".format(len(radial) + len(lengths)), result["log"])
+        for dimension in lengths:       # a foot out from the arc
+            arc = self.doc.GetElement(dimension.reference.ElementId).GeometryCurve
+            self.assertAlmostEqual(dimension.arc.Radius, arc.Radius + 1)
+
+    def test_on_the_walls_when_the_arcs_go_after_the_walls_are_committed(self):
+        for face, side in (("exterior", "Exterior"), ("interior", "Interior")):
+            self.use(*revit.project())
+            choice = dict(walls=self.walls(delete_arcs=True), dimensions=self.dimensions(arc_length=True, wall_face=face))
+            plan = self.window.preview(**choice)["dimension_plan"]
+            result = self.run_it(**choice)
+            radial, lengths = self.placed()
+            self.assertEqual((result["status"], len(radial), len(lengths)), ("success", len(plan["radial"]), len(plan["arc_length"])), result)
+            self.assertEqual({dimension.reference.what for dimension in radial + lengths}, {side})
+            for dimension, entry in zip(radial, plan["radial"]):
+                wall = self.doc.GetElement(dimension.reference.ElementId)
+                self.assertAlmostEqual(wall.faces()[side].curve.Radius, entry["radius_ft"])
+            self.assertEqual(self.doc.events[-4:], [
+                "commit Spline to Arcs", "start Dimension the walls", "commit Dimension the walls", "one step: Spline to Arcs"])
+
+    def test_a_dimension_that_revit_turns_down_costs_nothing_else(self):
+        self.doc.refuses_dimensions = "The reference can't be dimensioned."
+        result = self.run_it(dimensions=self.dimensions())
+        self.assertEqual((result["status"], result["summary"]), ("partial", "The spline is now 8 arcs"))
+        self.assertEqual(result["log"][0], "Segment 1: Revit made no radius dimension (The reference can't be dimensioned.).")
+
+    def test_dimensions_that_revit_takes_back_leave_the_walls(self):
+        self.doc.failures = [("Dimension the walls", ("Error", "Dimension references are invalid."))]
+        result = self.run_it(walls=self.walls(delete_arcs=True), dimensions=self.dimensions())
+        self.assertEqual((result["status"], result["summary"]), ("partial", "The spline is now 8 walls"))
+        self.assertRegex(result["log"][0], "^The walls have no dimensions. .*Dimension references are invalid.")
+        self.assertEqual((len(self.of(Wall)), self.placed()), (8, ([], [])))
+
+    def test_an_edge_that_measures_only_a_part_is_not_used(self):
+        self.doc.splits_edges = True
+        result = self.run_it(walls=self.walls(delete_arcs=True), dimensions=self.dimensions(radial=False, arc_length=True))
+        self.assertRegex(result["log"][0], "no single edge with two ends")
+        self.assertEqual(self.placed(), ([], []))
+        self.use(*revit.project())
+        self.doc.hides_ends = True
+        result = self.run_it(walls=self.walls(delete_arcs=True), dimensions=self.dimensions(radial=False, arc_length=True))
+        self.assertEqual((result["status"], self.placed()), ("partial", ([], [])))
+
+    def test_a_revit_without_them_says_so_and_converts(self):
+        self.use(*revit.project(), dimensions=False)
+        offered = self.window.init_data()["dimensions"]
+        self.assertFalse(offered["available"])
+        self.assertIn("from 2025 on", offered["reason"])
+        result = self.run_it(dimensions=dict(offered["defaults"], place_dimensions=True))
+        self.assertEqual(result["status"], "success")
+        self.assertFalse(any("Dimensions" in line for line in result["log"]))
+
+
+class WindowTests(ToolCase):
+    def test_only_the_last_preview_can_run_and_only_once(self):
+        shown = self.window.preview()
+        self.window.preview(fit={"tolerance_in": 1})
+        for stale in (shown["revision"], None):
+            with self.assertRaisesRegex(ValueError, "preview has changed"):
+                self.window.execute(stale)
+        with mock.patch.object(self.script.runner, "plan", side_effect=RuntimeError("busy")), self.assertRaises(RuntimeError):
+            self.window.preview()
+        with self.assertRaisesRegex(ValueError, "preview has changed"):
+            self.window.execute(self.window.revision)
+        self.assertEqual(self.window.execute(self.window.preview()["revision"]), {"accepted": True})
+        with self.assertRaisesRegex(ValueError, "already been started"):
+            self.window.execute(self.window.revision)
+
+    def test_a_change_of_walls_or_dimensions_keeps_the_fit(self):
+        self.window.preview(fit={"tolerance_in": 1})
+        fit = self.window.fit
+        self.window.preview(fit={"tolerance_in": 1}, walls=self.walls())
+        self.assertIs(self.window.fit, fit)
+        self.window.preview(fit={"tolerance_in": 2})
+        self.assertIsNot(self.window.fit, fit)
+
+    def test_settings_are_remembered(self):
+        self.assertEqual(self.window.init_data()["remembered"], {})
+        self.assertEqual(self.window.remember({"tolerance_in": 0.25, "layers": {"comb": True}, "walls": {"type_name": 'Möbel - 6"'}, "x": 1}), {"kept": True})
+        self.assertEqual(self.window.init_data()["remembered"], {"tolerance_in": 0.25, "layers": {"comb": True}, "walls": {"type_name": 'Möbel - 6"'}})
+        with mock.patch.object(self.script.preferences, "write_preferences", side_effect=OSError("full")):
+            self.assertEqual(self.window.remember({}), {"kept": False})
+
+    def test_a_metric_project_reads_in_its_own_unit(self):
+        self.use(*revit.project(unit="millimeters"))
+        self.assertEqual(self.window.init_data()["unit"], "mm")
+        self.assertRegex(" ".join(self.run_it()["log"]), r"Farthest from the spline: \d+\.\d mm\. Shortest piece: \d+ mm\.")
+
+
+class CommandTests(ToolCase):
+    def command(self, picks=(), selected=(), while_open=lambda window: window.execute(window.preview()["revision"])):
+        """``main``, with a user who has these selected, picks these in turn, and then does ``while_open`` in the window."""
+        waiting, self.results, self.selected = list(picks), [], []
+
+        def pick(kind, allowed, prompt):
+            found = waiting.pop(0)
+            if isinstance(found, Exception):
+                raise found
+            assert allowed.AllowElement(found), "Revit would not let the user pick it"
+            return types.SimpleNamespace(ElementId=found.Id)
+        self.script.revit.uidoc = types.SimpleNamespace(Selection=types.SimpleNamespace(
+            GetElementIds=lambda: [element.Id for element in selected], PickObject=pick, SetElementIds=self.selected.extend))
+        with mock.patch.object(self.script.SplineToArcsWindow, "show", while_open, create=True), \
+                mock.patch.object(self.script, "show_result", self.results.append):
+            self.script.main()
+        self.assertEqual(self.doc.Application.DocumentChanged.handlers, [])
+
+    def test_the_selected_spline_or_the_picked_one(self):
+        self.command(selected=[self.source])
+        self.assertEqual([result["status"] for result in self.results], ["success"])
+        self.assertEqual(self.selected, [line.Id for line in self.of(DetailCurve)])
+        self.use(*revit.project())
+        self.command(picks=[self.source], selected=[self.source, self.doc.ActiveView])
+        self.assertEqual(len(self.results), 1)
+
+    def test_backing_out_does_nothing(self):
+        self.command(picks=[self.script.OperationCanceledException()])
+        self.command(picks=[self.source], while_open=lambda window: None)
+        self.assertEqual((self.results, self.alerts, self.doc.events), ([], [], []))
+
+    def test_what_stops_it_is_said(self):
+        with self.assertRaisesRegex(AssertionError, "would not let the user pick"):
+            self.command(picks=[DetailCurve(self.doc, Line(XYZ(), XYZ(4)), view=self.doc.ActiveView)])
+        self.source.Pinned = True
+        self.command(picks=[self.source])
+        self.command(picks=[self.script.InvalidOperationException()])
+        self.doc.IsReadOnly = True
+        self.command()
+        for words, alert in zip(("is pinned", "can't pick elements in this view", "Open an editable project or family"), self.alerts):
+            self.assertIn(words, alert)
+        self.assertEqual((len(self.alerts), self.results), (3, []))
+
+    def test_a_project_that_changed_meanwhile_is_left_alone(self):
+        def changed(window):
+            window.execute(window.preview()["revision"])
+            self.doc.Application.DocumentChanged.fire(self.doc)
+
+        def moved(window):
+            window.execute(window.preview()["revision"])
+            self.source.GeometryCurve = NurbSpline(XYZ(), XYZ(5, 9), XYZ(9, 0), XYZ(12, 1))
+        for meanwhile in (changed, moved):
+            self.command(picks=[self.source], while_open=meanwhile)
+        self.assertEqual((self.results, self.doc.events, self.alerts), ([], [], [self.script.CHANGED] * 2))
+
+
+if __name__ == "__main__":
+    unittest.main()
