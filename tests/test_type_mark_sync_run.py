@@ -612,9 +612,12 @@ class RunTests(ToolCase):
     def test_a_warning_about_types_that_shared_a_mark_before(self):
         """It is about something else that they share, so the report has no word of it."""
         self.kind(SLAB).values = {"ALL_MODEL_TYPE_MARK": "ST-01"}
-        about = revit.About("Elements have duplicate \"Keynote\" values.", [self.kind(SLAB).Id, self.kind(STONE).Id])
-        self.doc.failures = [("Type Mark Sync", ("Warning", about))]
-        self.assertEqual(self.done(OAK)["warnings"], ["Revit warns: Elements have duplicate \"Keynote\" values."])
+        for what in ("Keynote", "Type Mark"):
+            about = revit.About("Elements have duplicate \"{0}\" values.".format(what), [self.kind(SLAB).Id, self.kind(STONE).Id])
+            self.doc.failures = [("Type Mark Sync", ("Warning", about))]
+            self.assertEqual(self.done(OAK)["warnings"], ["Revit warns: Elements have duplicate \"{0}\" values.".format(what)])
+            self.kind(OAK).values = {"ALL_MODEL_TYPE_MARK": ""}
+            self.changed()
 
     def test_a_warning_about_another_parameter_of_the_same_types(self):
         """The third type gets the mark of two that have one keynote, too."""
