@@ -125,6 +125,14 @@ class FitTests(ToolCase):
             self.assertTrue(self.window.preview(fit=dict(limits, min_length_in=action["value"], **more))["valid"], action)
         self.assertEqual(self.window.fit.settings["min_length_in"], action["value"])
 
+    def test_the_greater_distance_that_is_offered_works_for_all_of_them(self):
+        limits = {"tolerance_in": 0.05, "min_length_in": 60, "enforce_tangency": False}
+        issues = self.window.preview(fit=limits)["diagnosis"]["issues"]
+        self.assertGreater(len({round(issue["measured"], 3) for issue in issues}), 1)
+        for issue in issues:
+            action = [action for action in issue["actions"] if action["setting"] == "tolerance_in"][0]
+            self.assertTrue(self.window.preview(fit=dict(limits, tolerance_in=action["value"]))["valid"], action)
+
     def test_a_joint_that_stays_too_sharp_is_named(self):
         model = self.window.preview(fit={"tolerance_in": 6, "min_length_in": 100, "max_angle_deg": 1})
         issues = {issue["kind"] for issue in model["diagnosis"]["issues"]}
