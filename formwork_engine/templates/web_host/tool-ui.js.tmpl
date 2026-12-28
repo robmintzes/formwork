@@ -812,12 +812,24 @@
     to.focus();
   }
 
+  // An open list of the browser's own (a select). The host has kept the key from it, so without
+  // this Escape would leave the list open and close the window.
+  function closeNativeList() {
+    var list = document.activeElement;
+    try {
+      if (!list || !/^select$/i.test(list.tagName) || !list.matches(":open")) return false;
+    } catch (error) { return false; }    // an older browser that can't tell
+    list.blur();
+    list.focus({ preventScroll: true });
+    return true;
+  }
+
   function hostEscape(event) {
-    var dialog = dialogs[dialogs.length - 1];
-    if (!dialog || !dialog.onEscape) return;
+    var dialog = dialogs[dialogs.length - 1], closed = closeNativeList();
+    if (!closed && (!dialog || !dialog.onEscape)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    escapeDialog(dialog);
+    if (!closed) escapeDialog(dialog);
   }
 
   // Added as this file loads, so they run before anything the page adds.
