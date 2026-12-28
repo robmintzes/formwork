@@ -9,7 +9,7 @@ from __future__ import absolute_import, division, print_function
 
 from pyrevit import DB
 
-from {{ package }}.changes import COMMITTED, STARTED, Refused, Unsure, in_one_step, in_transaction, refused
+from {{ package }}.changes import COMMITTED, STARTED, Refused, Unsure, one_by_one, refused
 from {{ package }}.compat import eid
 from {{ package }}.log import log
 import {{ ns }}_bubbles_reader as reader
@@ -19,10 +19,6 @@ __author__ = {{ author_literal }}
 
 UNDO = "Grid Bubbles"
 COUNTS = "on", "off", "moved", "to_2d"
-
-
-class Nothing(Refused):
-    """No view kept a change, so that there should be nothing to undo either."""
 
 
 def in_part(doc, work):
@@ -57,6 +53,7 @@ class ViewRun(object):
         return self.rows[grid]["name"] or "Grid " + grid
 
     def run(self):
+        """Do it, and return this, or None when nothing was changed."""
         moving = {}
         for op in self.plan["ops"]:
             if op["bubble"] is not None:
@@ -73,6 +70,7 @@ class ViewRun(object):
                 continue
             self.counts["moved"] += done[0]
             self.counts["to_2d"] += done[1]
+        return self if any(self.counts.values()) else None
 
     def _bubble(self, op):
         grid, end = self.grids[op["grid_id"]], reader.ENDS[op["end"]]
@@ -124,35 +122,18 @@ def run(doc, plan):
     if not any(each["ops"] for each in plan.views.values()):
         return {"status": "success", "summary": "There was nothing left to change", "views": [], "warnings": []}
     grids = dict(("{}".format(reader.eid_int(grid.Id)), grid) for grid in reader.grids_of(doc))
-    done, warnings = [], []
-
-    def view_by_view():
-        for scan in plan.scans:
-            ops = plan.views[scan["view"]]["ops"]
-            if not ops:
-                continue
-            part = ViewRun(doc, doc.GetElement(eid(scan["view"])), scan, plan.views[scan["view"]], plan.lines[scan["view"]], grids)
-            try:
-                in_transaction(doc, UNDO, part.run, warnings)
-                done.append((scan, part, None))
-            except Unsure:
-                raise
-            except Refused as reason:
-                done.append((scan, part, u"{}".format(reason)))
-        if not any(reason is None and any(part.counts.values()) for _, part, reason in done):
-            raise Nothing()
+    scans, warnings = [scan for scan in plan.scans if plan.views[scan["view"]]["ops"]], []
     try:
-        in_one_step(doc, UNDO, view_by_view)
+        parts = [ViewRun(doc, doc.GetElement(eid(scan["view"])), scan, plan.views[scan["view"]], plan.lines[scan["view"]], grids) for scan in scans]
+        done = one_by_one(doc, UNDO, [part.run for part in parts], warnings)
     except Unsure as reason:
         return _failed("The change may be partly there", u"{}".format(reason))
-    except Nothing:
-        pass
     except Refused as reason:
         return _failed("Nothing was changed", u"{}".format(reason))
     except Exception as error:
         log(u"Grid Bubbles: failed: {}", error)
         return _failed("Nothing was changed", u"Revit stopped the change: {}".format(error))
-    return report(plan, done, warnings)
+    return report([(scan, part, reason) for scan, part, (_, reason) in zip(scans, parts, done)], warnings)
 
 
 def _failed(summary, reason):
@@ -174,8 +155,8 @@ def in_words(counts):
     return said
 
 
-def report(plan, done, warnings):
-    """What is in the project now."""
+def report(done, warnings):
+    """What is in the project now. ``done`` is [(scan, its ViewRun, why Revit took it back or None)]."""
     total, views, worked = dict((name, 0) for name in COUNTS), [], 0
     for scan, part, reason in done:
         if reason is None:
