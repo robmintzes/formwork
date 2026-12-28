@@ -133,6 +133,7 @@
     "inplace-to-loadable",
     "copy-filters",
     "renumber-along-path",
+    "grid-bubbles",
     "pattern-studio",
     "reload-pyrevit",
     "revit-addin",

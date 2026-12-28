@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-grids] {{ tab_display }} grid tools
+
+## [TB-{{ tab_id }}-grids-annotation] Annotation Panel
+
+```yaml
+tools:
+  - id: grid-bubbles
+    display_name: Grid Bubbles
+    type: PushButton
+    category: annotation
+    risk: Medium
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Show or hide grid bubbles across the picked views by edge, and move grid heads to a common line in each view as 2D ends, after a live preview. One undoable step.
+    source_path: {{ button_path }}
+```

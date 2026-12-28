@@ -89,6 +89,7 @@ none has had its live Revit check.
 | `inplace-to-loadable` | Elements | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `copy-filters` | Graphics | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `renumber-along-path` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
+| `grid-bubbles` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `pattern-studio` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `reload-pyrevit` | Support | `pyrevit-sample` | GPL-3.0-only |
 
