@@ -11,8 +11,8 @@ import math
 
 from pyrevit import DB
 
+from {{ package }}.changes import refused
 from {{ package }}.preview_frame import PreviewFrame, view_axes
-import {{ ns }}_arcs_lines as lines
 import {{ ns }}_arcs_profile as profile
 
 __author__ = {{ author_literal }}
@@ -156,7 +156,7 @@ class Fitter(object):
         places = [u0 + (u1 - u0) * index / (DEVIATION_SAMPLES - 1.0) for index in range(DEVIATION_SAMPLES)]
         found = []
         for u, point in [(u, self.point(u)) for u in places] + [check for check in self.checks if u0 < check[0] < u1]:
-            distance, reason = lines.refused(lambda: segment.curve.Distance(point))
+            distance, reason = refused(lambda: segment.curve.Distance(point))
             if reason is not None:          # Revit finds no nearest point: as far off as can be
                 segment.worst = point
                 return
@@ -327,7 +327,7 @@ def bends_for_page(curve, plane):
     samples = []
     for index in range(CURVATURE_SAMPLES):
         u = index / (CURVATURE_SAMPLES - 1.0)
-        frame, reason = lines.refused(lambda: curve.ComputeDerivatives(curve.ComputeRawParameter(u), False))
+        frame, reason = refused(lambda: curve.ComputeDerivatives(curve.ComputeRawParameter(u), False))
         if reason is not None:
             continue
         speed = frame.BasisX.GetLength()

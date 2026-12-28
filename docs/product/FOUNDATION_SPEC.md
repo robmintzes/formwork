@@ -889,6 +889,8 @@ fragment, a guide and light and dark icons, and nothing it shares with another t
 | `motion.js` | Bounded, interruptible motion that follows the system's reduced-motion setting, and its switch ([motion.md](../design/motion.md)) |
 | `canvas-nav.js` | One contract: middle-drag pans, the wheel zooms toward the pointer, a double middle-click fits, and the keyboard does the same. Left gestures belong to the tool |
 | `preview_frame.py` | Turns a preview to match a view that looks straight down the curves' plane |
+| `changes.py` | Transactions that do all of their work or none, and calls that Revit may turn down |
+| `line_elements.py` | Draws lines in the place of a model, detail or symbolic line, with its settings |
 
 A window opens no larger than the primary screen's work area, whatever size the tool asks for.
 

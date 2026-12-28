@@ -59,7 +59,7 @@ def loaded(profile: Profile, doc, alerts: list | None = None, dimensions: bool =
             keep = script.preferences
             file = str(Path(directory, "settings", "spline-to-arcs.json"))
             keep.read_preferences.__defaults__ = keep.write_preferences.__defaults__ = (file,)
-            for module in (script, script.annotate, script.build, script.lines, script.runner):
+            for module in (script, script.annotate, script.build, script.runner, sys.modules[package + ".line_elements"]):
                 module.log = lambda *args: None
             yield script
         finally:

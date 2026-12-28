@@ -10,9 +10,10 @@ import math
 
 from pyrevit import DB
 
+from {{ package }}.changes import Refused, refused
 from {{ package }}.compat import eid, eid_int
+from {{ package }}.line_elements import kind_of
 from {{ package }}.log import log
-import {{ ns }}_arcs_lines as lines
 import {{ ns }}_arcs_walls as walls
 
 __author__ = {{ author_literal }}
@@ -28,11 +29,11 @@ FIRST_HEIGHT = 10.0                     # feet, for a wall whose top then goes t
 MEASURED_AT = (0.5, 0.3, 0.7)           # along each wall, away from its ends, where neighbors are mitered
 
 
-class Problems(lines.Refused):
+class Problems(Refused):
     """Why no walls can be built, one sentence each."""
 
     def __init__(self, sentences):
-        lines.Refused.__init__(self, u" ".join(sentences))
+        Refused.__init__(self, u" ".join(sentences))
         self.sentences = list(sentences)
 
 
@@ -48,7 +49,7 @@ def _location_offsets(wall_type):
     structure = wall_type.GetCompoundStructure()
     if structure is None or not structure.IsVerticallyHomogeneous():
         return None
-    offsets, reason = lines.refused(lambda: dict(
+    offsets, reason = refused(lambda: dict(
         (value, structure.GetOffsetForLocationLine(line)) for value, line in enumerate(LOCATION_LINES)))
     return None if reason is not None else walls.location_offsets(offsets, wall_type.Width)
 
@@ -82,7 +83,7 @@ def why_not(doc, source, plane, types):
     """Why no walls can be placed from this spline, or ""."""
     if doc.IsFamilyDocument:
         return IN_FAMILY
-    if lines.kind_of(source) == "detail":
+    if kind_of(source) == "detail":
         if _level_of_view(doc, source) is None:
             return NO_LEVEL
     elif abs(abs(plane.normal.Z) - 1.0) > 1e-6:
@@ -92,7 +93,7 @@ def why_not(doc, source, plane, types):
 
 def _first_level(doc, source, plane, found):
     """The level the walls start on: the view's, or for a model line the nearest one."""
-    if lines.kind_of(source) == "detail":
+    if kind_of(source) == "detail":
         level = _level_of_view(doc, source)
         return None if level is None else eid_int(level.Id)
     return min(found, key=lambda level: abs(level["elevation_ft"] - plane.origin.Z))["id"] if found else None
@@ -206,7 +207,7 @@ def check(doc, source, plane, fit, sent, unit):
 def _set(wall, built_in, value, what):
     parameter = wall.get_Parameter(built_in)
     if parameter is None or parameter.IsReadOnly or not parameter.Set(value):
-        raise lines.Refused("Revit would not set the {} of a new wall.".format(what))
+        raise Refused("Revit would not set the {} of a new wall.".format(what))
 
 
 def build(doc, job):
@@ -218,7 +219,7 @@ def build(doc, job):
         curve = DB.Arc.Create(start, end, middle) if entry["kind"] == "arc" else DB.Line.CreateBound(start, end)
         wall = DB.Wall.Create(doc, curve, job["wall_type"].Id, job["base_level"].Id, height, job["base_offset_ft"], False, False)
         if wall is None:
-            raise lines.Refused("Revit did not make wall {}.".format(entry["index"] + 1))
+            raise Refused("Revit did not make wall {}.".format(entry["index"] + 1))
         # On its centerline while it may be turned around, so that its faces change places and it stays put.
         _set(wall, DB.BuiltInParameter.WALL_KEY_REF_PARAM, walls.LOC_WALL_CENTER, "location line")
         built.append((wall, curve))
@@ -246,7 +247,7 @@ def check_places(doc, job, made):
         problem = _misplaced(wall, job["arcs"][index], job) if wall.IsValidObject else {"code": "faces_unreadable"}
         if problem is not None:
             problem = dict(problem, index=index, location_line=job["location_line"])
-            raise lines.Refused(walls.problem_text(problem, job["unit"], doc.Application.ShortCurveTolerance))
+            raise Refused(walls.problem_text(problem, job["unit"], doc.Application.ShortCurveTolerance))
 
 
 def _exterior_is_wrong(wall, curve, side):
@@ -263,8 +264,8 @@ def _exterior_is_wrong(wall, curve, side):
 
 def side_faces(wall, side):
     """[(reference, face)] of one side of a wall."""
-    found, _ = lines.refused(lambda: list(DB.HostObjectUtils.GetSideFaces(wall, side)))
-    pairs = [(reference, lines.refused(lambda: wall.GetGeometryObjectFromReference(reference))[0]) for reference in found or []]
+    found, _ = refused(lambda: list(DB.HostObjectUtils.GetSideFaces(wall, side)))
+    pairs = [(reference, refused(lambda: wall.GetGeometryObjectFromReference(reference))[0]) for reference in found or []]
     return [(reference, face) for reference, face in pairs if face is not None]
 
 
