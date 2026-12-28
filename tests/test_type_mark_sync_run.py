@@ -130,11 +130,11 @@ class ReadingTests(ToolCase):
         steel = revit.Material(self.doc, "Steel, blackened", "MT-03")
         other = revit.Kind(self.doc, "Steel panel", "OST_CurtainWallPanels", parameters=[Parameter("Material", steel)])
         [roof] = [each for each in self.doc.second if each._name == SKYLIGHT]
-        roof.CurtainGrids = [revit.grid([Placed(self.doc, other)])]
+        roof.CurtainGrids = [revit.grid([Placed(self.doc, other, shape=[named(self.doc, "Plywood")]), Placed(self.doc, other)])]
         self.changed()
         model = self.preview()
         self.assertEqual(self.row(SKYLIGHT, model)["status"], "decision")
-        [part] = [part for part in {each["key"]: each for each in model["types"]}[self.key(SKYLIGHT)]["parts"] if part["mark"] == "MT-03"]
+        [part] = [part for part in self.type(SKYLIGHT, model)["parts"] if part["label"].startswith("Panel in a roof")]
         self.assertEqual(self.row(SKYLIGHT, self.preview(picks={SKYLIGHT: part["key"]}))["mark"], "MT-03")
 
     def test_panels_without_a_material_of_their_own(self):
@@ -184,6 +184,7 @@ class ReadingTests(ToolCase):
         self.doc.second[-4].Parameters = [Parameter("Seat", number=-1), Parameter("Seat", walnut, number=-1)]
         init = self.window.init_data(True)
         self.assertEqual([part["mark"] for part in self.type(COUNTER, init)["parts"]][:2], ["", "WD-01"])
+        self.assertEqual(len(set(part["key"] for part in self.type(COUNTER, init)["parts"][:2])), 2, "to be picked, they need a key each")
         self.assertTrue(self.type(BENCH, init)["blocked"])
         self.assertIn("could not be told apart", " ".join(self.type(COUNTER, init)["warnings"]))
 
