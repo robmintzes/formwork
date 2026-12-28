@@ -537,7 +537,7 @@ class WindowTests(ToolCase):
         path = remembered._path("crop-adjust")
         remembered.write("crop-adjust", {"mode": "shrink", "name": u"Möbel"})
         self.assertEqual(remembered.read("crop-adjust"), {"mode": "shrink", "name": u"Möbel"})
-        for text in ("", "{", "[]", "{\"version\": 2, \"settings\": {}}", "{\"version\": 1, \"settings\": 4}", " " * (64 * 1024 + 1)):
+        for text in ("", "{", "[]", "{\"version\": 2, \"settings\": {\"mode\": \"shrink\"}}", "{\"version\": 1, \"settings\": 4}", " " * (64 * 1024 + 1)):
             with open(path, "w", encoding="utf-8") as stream:
                 stream.write(text)
             self.assertEqual(remembered.read("crop-adjust"), {}, text[:30])
