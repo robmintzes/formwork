@@ -64,7 +64,7 @@ def in_transaction(doc, name, work):
 # -- the family --------------------------------------------------------------------------------
 
 def build_family(app, template, geometry, path):
-    """Make the family and save it at ``path``. Returns {"category", "left_out": number of lines Revit refused}."""
+    """Make the family and save it at ``path``. Returns {"category", "copied": the Geometry that is in it}."""
     family_doc = app.NewFamilyDocument(template)
     if family_doc is None:
         raise Refused("Revit could not make a family from this template.")
@@ -75,12 +75,12 @@ def build_family(app, template, geometry, path):
         if owner.FamilyPlacementType != DB.FamilyPlacementType.OneLevelBased:
             raise Refused("This template makes a family that needs a host, a line, two levels or a view, so it can't "
                           "take the original's place. Choose another, such as Generic Model.")
-        left_out = in_transaction(family_doc, "Copy the geometry", lambda: copy_geometry(family_doc, geometry))
+        copied = in_transaction(family_doc, "Copy the geometry", lambda: copy_geometry(family_doc, geometry))
         category = owner.FamilyCategory.Name
         options = DB.SaveAsOptions()
         options.OverwriteExistingFile = True
         family_doc.SaveAs(path, options)
-        return {"category": category, "left_out": left_out}
+        return {"category": category, "copied": copied}
     finally:
         try:
             family_doc.Close(False)
@@ -89,7 +89,10 @@ def build_family(app, template, geometry, path):
 
 
 def copy_geometry(family_doc, geometry):
-    """Copy the solids and lines around the family's origin. Returns how many lines Revit refused."""
+    """Copy the solids and lines around the family's origin. Returns what was copied, as it is in the project:
+    every solid, or nothing at all, and the lines Revit takes."""
+    copied = reader.Geometry()
+    copied.corner = geometry.corner
     to_origin = DB.Transform.CreateTranslation(geometry.corner.Negate())
     if geometry.solids:
         material = material_parameter(family_doc)
@@ -101,18 +104,19 @@ def copy_geometry(family_doc, geometry):
             if subcategory:
                 form.Subcategory = subcategory_named(family_doc, subcategory)
             link_material(family_doc, form, material)
-    left_out = 0
+            copied.solids.append((solid, subcategory))
     for curve in geometry.curves:
         try:
             moved = curve.CreateTransformed(to_origin)
             family_doc.FamilyCreate.NewModelCurve(moved, DB.SketchPlane.Create(family_doc, plane_of(moved)))
         except Exception as error:
             log("InPlace to Loadable: a line was left out: {}", error)   # not in one plane, or too short
-            left_out += 1
-    if not geometry.solids and left_out == len(geometry.curves):
+        else:
+            copied.curves.append(curve)
+    if not copied.solids and not copied.curves:
         raise Refused("Revit could not copy any of the lines. A family's lines must each lie in one plane.")
     family_doc.Regenerate()
-    return left_out
+    return copied
 
 
 def subcategory_named(family_doc, name):
@@ -188,8 +192,8 @@ def measure(solids, curves):
 
 
 def put_in_place(doc, instance, geometry):
-    """Raise unless the new family has the original's shape in the original's place. One that is only shifted,
-    because its template or level moved it, is moved back first."""
+    """Raise unless the new family shows this geometry, in the same place. One that is only shifted, because its
+    template or level moved it, is moved back first."""
     wanted, center = measure([solid for solid, _ in geometry.solids], geometry.curves)
     for attempt in range(2):
         doc.Regenerate()
@@ -233,7 +237,7 @@ def match_original(doc, source, instance):
 
 
 def place(doc, source, geometry, path, delete):
-    """Inside the transaction. Returns {"instance_id", "problems"}."""
+    """Inside the transaction: ``geometry`` is what the family at ``path`` has in it. Returns {"instance_id", "problems"}."""
     symbol = load_family(doc, path)
     if not symbol.IsActive:
         symbol.Activate()
@@ -308,8 +312,9 @@ def convert(doc, source, geometry, choice):
         try:
             family = build_family(doc.Application, choice["template"], geometry, built)
             # Lines that Revit refuses are known only now, after the user chose to delete the original.
-            deletes = delete and not family["left_out"]
-            placed = in_transaction(doc, UNDO, lambda: place(doc, source, geometry, built, deletes))
+            left_out = len(geometry.curves) - len(family["copied"].curves)
+            deletes = delete and not left_out
+            placed = in_transaction(doc, UNDO, lambda: place(doc, source, family["copied"], built, deletes))
         except Refused as reason:
             log("InPlace to Loadable: refused: {}", reason)
             return failed(u"{}".format(reason))
@@ -320,25 +325,25 @@ def convert(doc, source, geometry, choice):
             return failed("Revit removed the new family while saving the change. Undo brings back what else changed.")
         path, not_saved = save_file(built, folder, name, choice["replace"])
         keep_workspace = path is None
-        return report(facts, choice, family, placed["problems"], deletes, path, not_saved, built)
+        return report(facts, choice, family, placed["problems"], left_out, deletes, path, not_saved, built)
     finally:
         if not keep_workspace:
             shutil.rmtree(workspace, ignore_errors=True)
 
 
-def report(facts, choice, family, problems, deleted, path, not_saved, built):
+def report(facts, choice, family, problems, left_out, deleted, path, not_saved, built):
     warnings = list(problems)
-    if family["left_out"]:
+    if left_out:
         warnings.append("{} could not be copied: a family's lines must each lie in one plane.{}".format(
-            choices.counted(family["left_out"], "line"), " The original was kept for that reason." if choice["delete"] else ""))
-    if not_saved:
+            choices.counted(left_out, "line"), " The original was kept for that reason." if choice["delete"] else ""))
+    if path is None:
         warnings += [u"The file could not be saved in {}: {}".format(choice["folder"], not_saved), u"It is here for now: {}".format(built)]
     lines = [u"Family: {}".format(choice["name"]), u"Category: {}".format(family["category"])]
     if family["category"] != facts["category"]:
         lines[-1] += u" (the original is {})".format(facts["category"])
     if path:
         lines.append(u"File: {}".format(path))
-    lines.append(u"Copied: {}".format(choices.join_words(facts["kept"])))
+    lines.append(u"Copied: {}".format(choices.join_words(family["copied"].kept())))
     for row in facts["left_behind"]:
         lines.append(u"Not copied: {}{}".format(row["what"], u" ({})".format(u"; ".join(row["names"])) if row["names"] else ""))
     if deleted:

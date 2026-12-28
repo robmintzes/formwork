@@ -16,8 +16,12 @@ import os
 import shutil
 import types
 
-from tests.support import revit_views
-from tests.support.revit_views import Element, ElementId, plain
+try:
+    from tests.support import revit_views
+except ImportError:         # on IronPython, with this folder on the path
+    import revit_views
+
+Element, ElementId, plain = revit_views.Element, revit_views.ElementId, revit_views.plain
 
 NONE = ElementId.InvalidElementId
 

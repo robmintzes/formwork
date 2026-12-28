@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib
 import json
 import os
@@ -67,6 +68,20 @@ def template_folders(root: Path) -> Path:
     return base / "English-Imperial"
 
 
+@functools.lru_cache(maxsize=None)
+def python_files(name: str) -> tuple[tuple[str, bytes], ...]:
+    """The generated Python of this profile's web kit and of the tool, by where it goes on the path."""
+    profile = made[name]
+    library = layout.web_host_dir(profile.config.technical).rsplit("/", 1)[0] + "/"
+    folder = TOOL.button_dir(profile) + "/"
+    return tuple((file.path[len(prefix):].replace("script.py", "inplace_script.py"), file.content)
+                 for file in web_host.render(profile).files + render_tool(profile, TOOL).files
+                 for prefix in (library, folder) if file.path.startswith(prefix) and file.path.endswith(".py"))
+
+
+made: dict[str, Profile] = {}
+
+
 @contextlib.contextmanager
 def loaded(profile: Profile, doc, alerts: list | None = None):
     """The generated ``script.py`` as a module, with its own modules and the real bridge.
@@ -84,14 +99,11 @@ def loaded(profile: Profile, doc, alerts: list | None = None):
     with tempfile.TemporaryDirectory(prefix="formwork-inplace-") as directory:
         root = Path(directory)
         code = root / "code"
-        library = layout.web_host_dir(technical).rsplit("/", 1)[0] + "/"
-        folder = TOOL.button_dir(profile) + "/"
-        for file in web_host.render(profile).files + render_tool(profile, TOOL).files:
-            for prefix in (library, folder):
-                if file.path.startswith(prefix) and file.path.endswith(".py"):
-                    target = code / file.path[len(prefix):].replace("script.py", "inplace_script.py")
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(file.content)
+        made[technical.namespace] = profile
+        for path, content in python_files(technical.namespace):
+            target = code / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
         doc.Application.FamilyTemplatePath = str(template_folders(root))
         for name in list(sys.modules):
             if name.split(".")[0] in (package, ui_package) or name.startswith((technical.namespace + "_inplace", "inplace_script")):

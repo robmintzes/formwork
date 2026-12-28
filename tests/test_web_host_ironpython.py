@@ -343,6 +343,43 @@ thread.Start()
 thread.Join()
 """
 
+# InPlace to Loadable's reading and its run, on the stand-in Revit: .NET's own file copy and out
+# parameter, IronPython's exceptions, and names that aren't ASCII.
+INPLACE_SCRIPT = r"""import os
+import sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_families
+doc = revit_families.project()
+found = revit_families.modules(doc)
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_inplace_choices as choices
+import bimxbert_inplace_convert as convert
+import bimxbert_inplace_source as source
+
+desk = revit_families.in_place_families(doc)[0]
+template = os.path.join(case["folder"], "Metric Casework.rft")
+open(template, "wb").close()
+runs = []
+for number, replace in ((u"M\u00f6bel \u2013 1", False), (u"M\u00f6bel \u2013 2", True)):
+    path = choices.file_path(case["folder"], number)
+    if replace:
+        with open(path, "wb") as old:
+            old.write(b"old")
+    choice = {"template": template, "name": number, "folder": case["folder"], "delete": replace, "replace": replace}
+    done = convert.convert(doc, desk, source.read_geometry(doc, desk), choice)
+    with open(path, "rb") as made:
+        runs.append([done["status"], done["path"] == path, made.read() == b"family"])
+bench = revit_families.in_place_families(doc)[0]
+again = convert.convert(doc, bench, source.read_geometry(doc, bench), dict(choice, replace=False))
+doc.Application.refuses = "Not a valid solid."
+refused = convert.convert(doc, bench, source.read_geometry(doc, bench), dict(choice, name="B", delete=False))
+key = choices.suggest_template([{"name": u"Mobilier m\u00e9trique"}, {"name": u"Mod\u00e8le g\u00e9n\u00e9rique m\u00e9trique"}], ["Walls"])
+result = {"runs": runs, "gone": desk not in doc.all(), "again": again["log"][0].encode("unicode_escape"), "refused": refused["log"][0],
+          "open": [made.is_open for made in doc.Application.opened], "generic": key, "events": doc.events}
+"""
+
 COMPILE_SCRIPT = """\
 import sys
 
@@ -682,7 +719,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -713,6 +750,27 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertIn("nudged 152 mm toward the path start", result["tally"]["items"][0]["label"], details)
         self.assertEqual(result["skipped"].encode("ascii").decode("unicode_escape")[-17:], "wall joint \u2013 caf\u00e9", details)
         self.assertIn("At wall joints: nudge, up to 305 mm", result["lines"], details)
+
+    def _inplace_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Elements.panel/InPlaceToLoadable.pushbutton"))
+        folder = self.base / ("families-" + runtime)
+        folder.mkdir()
+        case = {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool), "folder": str(folder)}
+        result, details = self._run(runtime, INPLACE_SCRIPT, case)
+        self.assertEqual(result["runs"], [["success", True, True]] * 2, details)
+        self.assertEqual((result["gone"], result["generic"], result["open"]), (True, 1, [False] * 3), details)
+        self.assertIn("There is already a file at", result["again"], details)
+        self.assertEqual(result["refused"], "Revit could not copy solid 1 of 1: Not a valid solid.", details)
+        self.assertEqual(result["events"], ["start InPlace to Loadable", "commit InPlace to Loadable", "start InPlace to Loadable",
+                                            "delete Reception Desk", "commit InPlace to Loadable"], details)
+
+    def test_inplace_to_loadable_on_netfx(self) -> None:
+        self._inplace_run(ironpython.NETFX)
+
+    def test_inplace_to_loadable_on_netcore(self) -> None:
+        self._inplace_run(ironpython.NETCORE)
 
     def test_array_along_path_on_netfx(self) -> None:
         self._array_modules(ironpython.NETFX)
