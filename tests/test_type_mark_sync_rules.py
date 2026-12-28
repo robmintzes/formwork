@@ -434,6 +434,7 @@ SUGGESTIONS = [
     ("FL - 1.5 mm Vinyl", "5", "VN-01", ""),
     ("Floor 3 Oak", "3", "4", "Floor 4 Oak"),
     ("Oak 3", "3", "4", "Oak 4"),
+    ("Oak W3/B", "W3", "W4", "Oak W4/B"),
 ]
 
 

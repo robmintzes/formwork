@@ -65,9 +65,9 @@ def _is_old(doc, number):
 def _in_the_way(doc, change, got):
     """Why a type can't be changed after the check-out, or ""."""
     if change["type_id"] not in got:
-        return u"{} is editing this type.".format(reader.owner(doc, change["type_id"]))
+        return u"{} is editing it.".format(reader.owner(doc, change["type_id"]))
     if _is_old(doc, change["type_id"]):
-        return "Someone has changed this type in the central model. Reload the latest, then try again."
+        return "Someone has changed it in the central model. Reload the latest, then try again."
     if change["material_id"] is not None and _is_old(doc, change["material_id"]):
         return u"Someone has changed the material {} in the central model. Reload the latest, then try again.".format(change["material"])
     return ""

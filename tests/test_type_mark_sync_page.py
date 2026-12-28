@@ -413,7 +413,7 @@ assert.equal(state(), "Reading the types…");
 await flush();
 assert.deepEqual(last("init_data").kwargs, {});
 await serve("init_data");
-assert.deepEqual(asked(), {generic: false, picks: {}, marks: {}, rename: false, names: {}, checked: []});
+assert.deepEqual(asked(), {read: 1, generic: false, picks: {}, marks: {}, rename: false, names: {}, checked: []});
 await serve();
 assert.ok(!$("main-body").inert); nothingWaits("preview");
 assert.deepEqual(names(), ["CPT-03 Carpet tile", "Polished concrete", "Raised floor", "WD-01 Oak on sleepers", "WD-05 Walnut",
@@ -730,12 +730,39 @@ assert.equal(owner("CPT-03 Carpet tile"), "ana.reyes is editing this type.", "be
 assert.equal(owner("WD-05 Walnut"), "");
 assert.match(nameButton("CPT-03 Carpet tile").getAttribute("aria-label"), /ana\.reyes is editing it\./);
 await act(box("CPT-03 Carpet tile"));
-assert.equal(note(), "ana.reyes is editing the only type that is checked. Press the button to ask the central model again.");
-assert.ok(!locked(run())); assert.equal(owner("CPT-03 Carpet tile"), "ana.reyes is editing this type.");
+assert.equal(note(), "ana.reyes is editing the only type that is checked. Reload the latest in Revit once it is free.");
+assert.ok(locked(run())); assert.equal(why("CPT-03 Carpet tile"), "", "it is said once"); assert.equal(owner("CPT-03 Carpet tile"), "ana.reyes is editing this type.");
 await act(box("WD-05 Walnut"));
 assert.equal(note(), "1 Type Mark changes in 1 type; it replaces another mark. In this workshared project, Revit may not be able to undo it. " +
   "The report keeps the old marks and names. ana.reyes is editing CPT-03 Carpet tile, so it will be left as it is.");
 ''', "shared")
+
+    def test_an_answer_that_comes_too_late_has_the_new_list_in_it(self):
+        """Somebody goes on checking while the list is on its way. The next answer brings it again, or the row would keep an old mark."""
+        self.run_page(r'''
+await open();
+await control("set_type_mark", "WD-01 Oak on sleepers", "NEW-1");
+tap(box("Skylight"));
+tap(box("Raised floor"));
+await serve(); await settle();
+assert.equal(row("WD-01 Oak on sleepers").querySelector(".tm-now").textContent, "NEW-1");
+const before = sent("preview").length;
+await act(box("Skylight"));
+assert.ok(sent("preview").length > before); assert.equal(row("WD-01 Oak on sleepers").querySelector(".tm-now").textContent, "NEW-1");
+''')
+
+    def test_a_pick_that_is_lost(self):
+        self.run_page(r'''
+await open();
+await openRow("Zinc over oak soffit");
+await act(radios("Zinc over oak soffit")[2]);
+assert.equal(mark("Zinc over oak soffit").value, "WD-01"); assert.match(detail("Zinc over oak soffit").textContent, /You picked the layer\./);
+await control("set_mark", "Oak, white", ""); tap($("btn-read")); await serve("init_data"); await settle();
+assert.match(why("Zinc over oak soffit"), /Pick again\./); assert.ok(locked(run()));
+assert.ok(!radios("Zinc over oak soffit").some(r => r.checked)); assert.doesNotMatch(detail("Zinc over oak soffit").textContent, /You picked/);
+await act(radios("Zinc over oak soffit")[0]);
+assert.equal(mark("Zinc over oak soffit").value, "MT-01"); assert.equal(why("Zinc over oak soffit"), ""); assert.ok(!locked(run()));
+''')
 
     def test_several_types_that_others_have(self):
         self.run_page(r'''
@@ -743,7 +770,7 @@ await open();
 const again = async () => { tap($("btn-read")); await serve("init_data"); await settle(); };
 await control("take", "WD-05 Walnut", "ana.reyes"); await again();
 await act(box("CPT-03 Carpet tile")); await act(box("WD-05 Walnut"));
-assert.equal(note(), "ana.reyes is editing both types that are checked. Press the button to ask the central model again.");
+assert.equal(note(), "ana.reyes is editing both types that are checked. Reload the latest in Revit once they are free.");
 await act(box("Skylight"));
 assert.match(note(), / ana\.reyes is editing CPT-03 Carpet tile and WD-05 Walnut, so they will be left as they are\.$/);
 await control("take", "WD-05 Walnut", "ben.k"); await again();
@@ -767,7 +794,7 @@ assert.deepEqual(radios("Polished concrete").map(r => [r.disabled, r.checked]), 
 assert.match(partWords("Polished concrete")[0], /has no Material Mark/);
 assert.match(partWords("Polished concrete")[1], /Concrete, polished · CN-01/);
 await act(radios("Polished concrete")[1]); await wait(500);
-assert.deepEqual(Object.values(asked().picks), ["layer:1"]);
+assert.match(Object.values(asked().picks)[0], /^layer:1:\d+$/);
 assert.deepEqual(asked().checked, [keyOf("Polished concrete")]);
 assert.ok(box("Polished concrete").checked); assert.equal(mark("Polished concrete").value, "CN-01");
 assert.equal(pill("Polished concrete"), "No Type Mark yet", "the row stays until the list is asked for again");
@@ -802,7 +829,7 @@ const bar = index => parts("Zinc over oak soffit")[index].querySelector(".tm-bar
 assert.ok(!bar(1).classList.contains("tm-pickable"));
 await act(bar(2)); assert.equal(mark("Zinc over oak soffit").value, "WD-01"); assert.ok(box("Zinc over oak soffit").checked);
 await act(bar(0)); assert.equal(mark("Zinc over oak soffit").value, "MT-01");
-assert.equal(Object.values(asked().picks)[0], "layer:0");
+assert.match(Object.values(asked().picks)[0], /^layer:0:/);
 ''')
 
     def test_typing_a_mark_and_going_back(self):

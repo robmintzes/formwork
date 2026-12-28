@@ -21,7 +21,7 @@
   var NO_UNDO = "In this workshared project, Revit may not be able to undo it. The report keeps the old marks and names.";
 
   var S = {
-    data: null, types: [], byKey: {}, genericRead: false, scope: "whole", cats: {}, placedOnly: true, show: "todo", query: "",
+    data: null, types: [], byKey: {}, read: 0, genericRead: false, scope: "whole", cats: {}, placedOnly: true, show: "todo", query: "",
     sort: null, only: null, aside: "", rename: false, checked: {}, picks: {}, marks: {}, names: {}, byEdit: {},
     listed: [], relist: true, open: null, current: null,
     model: null, seq: 0, sent: -1, sentChecked: [], answered: -1, slow: false, slowTimer: null, laterTimer: null,
@@ -165,6 +165,7 @@
   function problemsOf(key) {
     var row = modelRow(key), found = [];
     if (!row) return found;
+    if (S.byKey[key].owner) return row.mark_problem || (S.rename && row.name_problem) ? [S.byKey[key].owner + " is editing this type."] : found;
     if (row.mark_problem) found.push("Type Mark: " + sentence(row.mark_problem));
     if (S.rename && row.name_problem) found.push("Name: " + sentence(row.name_problem));
     return found;
@@ -175,6 +176,11 @@
     var parts = S.byKey[key].parts;
     for (var i = 0; i < parts.length; i++) if (parts[i].key === row.source) return parts[i];
     return null;
+  }
+  // The material that was picked can lose its mark, or be another one. Then nothing is picked any more.
+  function pickLost(key) {
+    var row = modelRow(key);
+    return has(S.picks, key) && S.answered === S.seq && !!row && !row.typed && row.source !== S.picks[key];
   }
   function newMark(key) { var row = modelRow(key); return row ? row.mark : ""; }
   function statusLabel(status) {
@@ -337,7 +343,7 @@
     if (S.broken || S.applying || S.byKey[key].blocked) return;
     delete S.marks[key];                // a typed mark would go before the material's
     if (S.byKey[key].auto === part) {
-      var had = has(S.picks, key);
+      var had = has(S.picks, key) && !pickLost(key);
       delete S.picks[key];
       if (had) editUndone(key);
       else checkByEdit(key);
@@ -396,7 +402,8 @@
     var seq = S.seq, checkedNow = checkedOnScreen(), generic = wantsGeneric();
     S.sent = seq;
     S.sentChecked = checkedNow;
-    var state = { generic: generic, picks: copy(S.picks), marks: copy(S.marks), rename: S.rename, names: copy(S.names), checked: checkedNow };
+    // An answer that comes too late is thrown away, with the new list in it. So Python hears which list is on screen.
+    var state = { read: S.read, generic: generic, picks: copy(S.picks), marks: copy(S.marks), rename: S.rename, names: copy(S.names), checked: checkedNow };
     if (!S.slowTimer && !S.slow) S.slowTimer = setTimeout(function () { S.slow = true; paint(); }, SLOW_MS);
     bridge.call("preview", { state: state }).then(function (model) {
       if (seq !== S.seq) return;
@@ -473,6 +480,7 @@
     var held = S.held;
     S.held = null;
     S.answered = S.seq;
+    S.read = model.read;
     if (model.types) {
       takeTypes(model.types);
       S.genericRead = generic || model.types.some(function (type) { return type.category === "generic"; });
@@ -784,6 +792,7 @@
     var key = type.key, row = modelRow(key);
     var open = S.open === key;
     if (type.blocked) return { words: open ? "Can't be checked." : "Can't be checked: open the row to see why.", bad: false };
+    if (type.owner) return { words: "", bad: false };          // the row says it already
     // A mistake is said once: that of a name in an open row is under its field.
     var problems = problemsOf(key).filter(function (words) { return !(open && words.indexOf("Name: ") === 0); });
     // A name that stands in no run's way, because its type isn't checked, is only a note.
@@ -1026,9 +1035,11 @@
     select.addEventListener("click", function () { selectType(key, outcome, select); });
 
     detail.paint = function () {
-      var found = modelRow(key), source = has(S.picks, key) ? S.picks[key] : found && !found.typed ? found.source : null;
+      var found = modelRow(key), source = found && !found.typed ? found.source : null;
+      var picked = has(S.picks, key) && !pickLost(key);
+      if (picked) source = S.picks[key];
       text(said, has(S.marks, key) ? "You typed this Type Mark. It is used instead of the material's." :
-        has(S.picks, key) ? "You picked the " + (type.parts.some(function (part) { return part.layer; }) ? "layer." : "material.") : "");
+        picked ? "You picked the " + (type.parts.some(function (part) { return part.layer; }) ? "layer." : "material.") : "");
       show(said, !!said.textContent);
       type.parts.forEach(function (part) {
         var made = detail.parts[part.key], governs = !has(S.marks, key) && source === part.key;
@@ -1233,18 +1244,15 @@
       join(keys.map(function (key) { return S.byKey[key].owner + " is editing " + S.byKey[key].name; }));
     return said + ", so they will be left as they are.";
   }
-  // Nothing that is checked is free. The press is still worth something: the central model is asked again.
+  // Nothing that is checked is free. Revit hears that it is once it has reloaded.
   function allTakenWords(keys) {
     var one = ownerOf(keys), number = keys.length;
     return (one ? one + " is" : "Other people are") + " editing " +
       (number === 1 ? "the only type that is checked" : number === 2 ? "both types that are checked" : "all " + number + " types that are checked") +
-      ". Press the button to ask the central model again.";
+      ". Reload the latest in Revit once " + (number === 1 ? "it is" : "they are") + " free.";
   }
   function runWords() {
-    var model = S.model, taken = model.will_change.filter(function (key) { return S.byKey[key].owner; });
-    if (taken.length === model.will_change.length) return allTakenWords(taken);
-    var words = changeWords() + (model.undo ? " One Undo takes it all back." : " " + NO_UNDO);
-    if (taken.length) words += " " + takenWords(taken);
+    var words = changeWords() + (S.model.undo ? " One Undo takes it all back." : " " + NO_UNDO);
     if (S.refused) {
       words = "Pressing again tries the " + (S.refused === 1 ? "type that was" : S.refused + " types that were") + " not changed. " + words;
     }
@@ -1273,15 +1281,21 @@
       return S.slow ? { words: CHECKING } : null;
     }
     var model = S.model, bad = problemKeys(), found = { words: model.primary.enabled ? runWords() : idleWords() };
+    var taken = bad.filter(function (key) { return S.byKey[key].owner; });
+    bad = bad.filter(function (key) { return !S.byKey[key].owner; });
+    if (taken.length) {
+      if (model.primary.enabled) found.words += " " + takenWords(taken);
+      else found = { words: bad.length ? takenWords(taken) : allTakenWords(taken), problem: true, goto: taken[0] };
+    }
     if (bad.length) {
-      var named = bad.filter(function (key) { return nameLeft(key) && !S.byKey[key].owner; }).length, rest = bad.length - named, parts = [];
+      var named = bad.filter(nameLeft).length, rest = bad.length - named, parts = [];
       if (named) {
         parts.push(named === 1 ? "1 checked type gets its Type Mark but not its new name, because the name can't be used." :
           named + " checked types get their Type Marks but not their new names, because the names can't be used.");
       }
       if (rest) parts.push(count(rest, "checked type has", "checked types have") + " a Type Mark or a name that needs a change.");
       var words = parts.join(" ");
-      if (!model.primary.enabled) found = { words: words, problem: true, goto: bad[0] };
+      if (!model.primary.enabled) found = { words: words + (taken.length ? " " + takenWords(taken) : ""), problem: true, goto: bad[0] };
       else found = { words: found.words + " " + words, goto: bad[0] };
     }
     if (S.early && model.primary.enabled) found.words = "Check the preview, then press again. " + found.words;
@@ -1349,6 +1363,7 @@
       if (data.types.some(function (type) { return type.in_selection > 0; })) S.scope = "selected";
     }
     takeTypes(data.types);
+    S.read = data.read;
     S.genericRead = data.generic;
     if (data.view.note && S.scope === "view") S.scope = "whole";
   }

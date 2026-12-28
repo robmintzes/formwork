@@ -120,6 +120,7 @@ class ReadingTests(ToolCase):
         self.assertEqual([part["material"] for part in self.type(BENCH, self.window.init_data(True))["parts"]], ["Walnut"], "rather than none")
         model = self.preview(BENCH, generic=True, marks={BENCH: "BN-01"})
         self.assertEqual((self.row(BENCH, model)["status"], self.row(BENCH, model)["typed"], model["will_change"]), ("nomark", False, []))
+        self.assertEqual(self.row(BENCH, self.preview(generic=True, picks={BENCH: "gone"}))["mark_problem"], "", "there is nothing to pick again")
 
     def test_what_a_generic_model_is_made_of(self):
         counter = self.type(COUNTER, self.window.init_data(True))
@@ -629,7 +630,7 @@ class WorksharedTests(ToolCase):
         """Only the central model knows."""
         self.doc.unheard = dict.fromkeys(self.ids(CARPET), "ana.reyes")
         done = self.done(OAK, CARPET)
-        self.assertEqual((done["status"], done["problems"]), ("partial", [{"name": CARPET, "what": "type", "reason": "ana.reyes is editing this type."}]))
+        self.assertEqual((done["status"], done["problems"]), ("partial", [{"name": CARPET, "what": "type", "reason": "ana.reyes is editing it."}]))
         self.assertEqual((self.mark(named(self.doc, OAK)), self.mark(named(self.doc, CARPET))), ("WD-01", "CPT-03"))
         self.assertEqual(self.done(CARPET)["status"], "failed")
 
