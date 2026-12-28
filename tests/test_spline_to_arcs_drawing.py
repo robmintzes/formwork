@@ -83,6 +83,7 @@ def fixtures():
         ("tight", tight, None, None),
         ("bad", {"tolerance_in": 0.05, "min_length_in": 60, "max_angle_deg": 0}, None, None),
         ("walls", {}, {}, None),
+        ("onface", {}, {"location_line": 2}, None),
         ("right", {}, {"exterior": "right"}, None),
         ("faces", {}, {"delete_arcs": True}, {"arc_length": True}),
         ("dims", {}, None, {"arc_length": True}),
@@ -116,15 +117,17 @@ HELPERS = r'''
 const F = FIXTURES, NS = "bimxbert";
 const close = (a, b, within = 0.11) => assert.ok(Math.abs(a - b) <= within, a + " is not " + b);
 const pins = [];
-let canvas, strip, drawing, D;
+let canvas, strip, drawing, legendRow, gridLabel, D;
 function make_(name, more = {}) {
   const c = F[name];
   drawing = make("svg", "", {id: "drawing"});
   canvas = add(make("div", "ws-canvas", {tabindex: "0"}, drawing));
   strip = add(make("div", "", {}));
+  legendRow = add(make("div", "", {}));
+  gridLabel = add(make("span", "", {}));
   Object.assign(canvas, {clientWidth: 800, clientHeight: 500});
   strip.clientWidth = 800;
-  D = window[NS + "fit"].create({canvas, strip, source: c.init.source, unit: c.init.unit, onPin: i => pins.push(i)});
+  D = window[NS + "fit"].create({canvas, strip, legend: legendRow, gridLabel, source: c.init.source, unit: c.init.unit, onPin: i => pins.push(i)});
   return D;
 }
 function open(name, layers) {
@@ -152,7 +155,7 @@ function camera(name) {
   const scale = (drawn[last][0] - drawn[0][0]) / (world[last][0] - world[0][0]);
   return {scale, tx: drawn[0][0] - world[0][0] * scale, ty: drawn[0][1] + world[0][1] * scale};
 }
-const legend = () => canvas.querySelector(".sa-legend");
+const legend = () => legendRow;
 const entries = () => legend().querySelectorAll(".sa-legend__text").map(node => node.textContent);
 const note = () => canvas.querySelector(".sa-note");
 const said = () => note().classList.contains("visible") ? note().textContent : "";
@@ -271,10 +274,11 @@ class NumberTests(NodeCase):
 const expected = %s, lengths = %s, deviations = %s;
 for (const unit of ["ft", "mm", "cm", "m"]) {
   const made = window[NS + "fit"].create({canvas: add(make("div", "", {}, make("svg"))), strip: add(make("div")),
+    legend: add(make("div")), gridLabel: add(make("span")),
     source: {points: [], bends: {inflections: [], peaks: []}}, unit});
   assert.deepEqual(lengths.map(made.formatLength), expected[unit].lengths, unit);
   assert.deepEqual(deviations.map(made.formatDeviation), expected[unit].deviations, unit);
-  assert.equal(made.formatAngle(2.7954054), "2.8 deg");
+  assert.equal(made.formatAngle(2.7954054), "2.8\u00b0");
   assert.equal(made.formatDeviation(null), "not measured");
 }
 """ % (json.dumps(expected), json.dumps(lengths), json.dumps(deviations)))
@@ -321,9 +325,11 @@ const analysis = () => one("path.sa-inflection").parentNode;
 assert.ok(layers().every(n => !hidden(n)) && !hidden(analysis()) && !hidden(group("sa-ends")));
 assert.ok(!strip.hidden && !legend().hidden);
 assert.deepEqual(entries().slice(0, 4), ["Arcs", "Spline", "Joint", "Start and end"]);
-["Changes side", "Tight bend", "Wall, exterior heavier", "Farthest from spline"].forEach(text => assert.ok(entries().includes(text), text));
-assert.ok(entries().some(text => /^Deviation ×\d+$/.test(text)));
-assert.ok(entries().some(text => /^Grid \d+'-\d/.test(text)));
+["Changes side", "Tight bend", "Wall, exterior heavier", "Farthest from the spline"].forEach(text => assert.ok(entries().includes(text), text));
+assert.ok(entries().some(text => /^Distance ×\d+$/.test(text)));
+assert.ok(!entries().some(text => text.startsWith("Grid")), "the grid's size is in the caption");
+assert.match(gridLabel.textContent, /^Grid: \d+'-\d/);
+assert.ok(legendRow.classList.contains("sa-legend")); assert.equal(canvas.querySelector(".sa-legend"), null, "not on the drawing");
 
 D.setLayers(none);
 finish();
@@ -332,7 +338,7 @@ assert.ok(strip.hidden && legend().hidden);
 assert.ok(arcs().length && !hidden(group("sa-arcs")), "the arcs are the drawing");
 
 D.setLayers({legend: true});
-assert.deepEqual(entries().filter(text => !text.startsWith("Grid")), ["Arcs", "Farthest from spline"], "only what is on screen");
+assert.deepEqual(entries(), ["Arcs", "Farthest from the spline"], "only what is on screen");
 D.setLayers(all);
 assert.ok(layers().every(n => !hidden(n)) && !hidden(analysis()) && !strip.hidden);
 ''')
@@ -395,7 +401,7 @@ close(+ring[2], c.ty - worst.max_deviation_point[1] * c.scale, 0.3);
         self.run_drawing(r'''
 const model = open("base", {comb: true});
 const worst = Math.max(...model.segments.flatMap(s => s.profile.map(r => Math.abs(r.deviation_in))));
-const factor = () => Number(entries().find(t => t.startsWith("Deviation")).split("×")[1]);
+const factor = () => Number(entries().find(t => t.startsWith("Distance")).split("×")[1]);
 const lengths = () => find("path.sa-comb").flatMap(path => {
   const p = points(d(path)), found = [];
   for (let i = 0; i + 1 < p.length; i += 2) found.push(Math.hypot(p[i + 1][0] - p[i][0], p[i + 1][1] - p[i][1]));
@@ -509,6 +515,80 @@ leaders.forEach(leader => {
 
 
 @unittest.skipUnless(shutil.which("node"), "Node required")
+class ReviewTests(NodeCase):
+    def test_arcs_that_go_after_the_walls_are_thin_dashed_and_named_so(self):
+        self.run_drawing(r'''
+open("faces");
+assert.ok(F.faces.model.walls.arcs_go);
+assert.ok(arcs().every(n => n.classList.contains("sa-goes") && !n.classList.contains("sa-quiet")));
+assert.ok(entries().includes("Arcs, deleted after the walls"), entries().join());
+assert.ok(!entries().includes("Arcs") && !entries().includes("No dimension"));
+D.show(F.walls.model, {move: false});
+assert.ok(arcs().every(n => !n.classList.contains("sa-goes")));
+assert.ok(entries().includes("Arcs"));
+assert.match(CSS, /\.sa-arc\.sa-goes \{[^}]*stroke-width: 1\.5;[^}]*stroke-dasharray/);
+''')
+
+    def test_an_exterior_face_on_the_arc_shows_around_it(self):
+        self.run_drawing(r'''
+const on = () => find("path.sa-wall__outer").map(n => n.classList.contains("sa-on-arc"));
+open("onface"); assert.ok(on().length && on().every(Boolean), on().join());
+D.show(F.walls.model, {move: false}); assert.ok(!on().some(Boolean), "a centerline wall stands clear");
+const wide = Number(CSS.match(/\.sa-wall__outer\.sa-on-arc \{[^}]*stroke-width: ([\d.]+)/)[1]);
+assert.ok(wide >= 7, "wider than the arc over it, on both sides");
+''')
+
+    def test_the_pinned_note_docks_away_from_its_piece_and_stays_on_the_canvas(self):
+        self.run_drawing(r'''
+const model = open("base");
+Object.assign(note(), {offsetWidth: 220, offsetHeight: 160});
+const box = () => ({left: parseFloat(note().style.left), top: parseFloat(note().style.top)});
+for (let i = 0; i < model.segments.length; i++) {
+  D.pin(i);
+  const b = box(), m = middle(arc(i));
+  assert.ok((b.left === 8 || b.left === 800 - 220 - 8) && (b.top === 8 || b.top === 500 - 160 - 8), "a corner: " + JSON.stringify(b));
+  assert.ok(!(m[0] > b.left && m[0] < b.left + 220 && m[1] > b.top && m[1] < b.top + 160), "piece " + i + " is covered");
+  // Farthest: no other corner stands farther from the piece.
+  const away = (l, t) => Math.min(...arc(i).map(p => Math.hypot(Math.max(l - p[0], 0, p[0] - l - 220), Math.max(t - p[1], 0, p[1] - t - 160))));
+  const best = Math.max(...[8, 572].flatMap(l => [8, 332].map(t => away(l, t))));
+  close(away(b.left, b.top), best, 0.5);
+}
+// A canvas shorter than the note: never off it.
+Object.assign(canvas, {clientHeight: 120}); D.resize();
+assert.ok(box().top >= 0 && box().left >= 0);
+assert.match(CSS, /\.sa-note \{[^}]*max-height: calc\(100% - 16px\)/);
+''')
+
+
+class ContrastTests(unittest.TestCase):
+    def test_the_quieter_strokes_still_stand_out_from_the_card(self):
+        def luminance(color):
+            parts = [value / 255.0 for value in color]
+            parts = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in parts]
+            return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+        def ratio(one, other):
+            high, low = sorted((luminance(one), luminance(other)), reverse=True)
+            return (high + 0.05) / (low + 0.05)
+
+        for name in PROFILES:
+            css, tokens = rendered(name)["fit-preview.css"], assets(name)["tool.css"]
+            def token(key):
+                value = re.search(r"--%s-color-%s: #([0-9a-fA-F]{6})" % (name, key), tokens).group(1)
+                return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+            card, accent = token("surface-card"), token("accent-default")
+            with self.subTest(profile=name):
+                for rule in (r"\.sa-arc\.sa-alt", r"\.sa-trace\.sa-alt"):
+                    share = float(re.search(rule + r" \{ stroke: color-mix\(in srgb, var\(--accent\) (\d+)%", css).group(1)) / 100
+                    mixed = [accent[i] * share + card[i] * (1 - share) for i in range(3)]
+                    self.assertGreaterEqual(ratio(mixed, card), 3.0, rule)
+                quiet = re.search(r"\.sa-arc\.sa-quiet \{([^}]*)\}", css).group(1)
+                self.assertIn("stroke: var(--muted)", quiet)
+                self.assertNotIn("opacity", quiet)
+                self.assertGreaterEqual(ratio(token("text-secondary"), card), 3.0)
+
+
+@unittest.skipUnless(shutil.which("node"), "Node required")
 class PointerAndKeyboardTests(NodeCase):
     def test_a_click_pins_and_lets_go_and_a_double_click_frames(self):
         self.run_drawing(r'''
@@ -519,8 +599,9 @@ assert.deepEqual(pins, [2]);
 assert.ok(arcs()[2].classList.contains("sa-pinned"));
 assert.match(said(), /^Piece 3 of \d+ \(pinned\)\nArc\nRadius  /);
 assert.ok(said().includes("Length  " + D.formatLength(model.segments[2].length_ft)));
-assert.ok(said().includes("Off the spline  " + D.formatDeviation(model.segments[2].deviation_in)));
-assert.ok(said().includes("Angle to the next  " + D.formatAngle(model.segments[2].joint_angle_deg)));
+assert.ok(said().includes("From the spline  " + D.formatDeviation(model.segments[2].deviation_in)));
+assert.ok(said().includes("Turn at the next joint  " + D.formatAngle(model.segments[2].joint_angle_deg)));
+assert.ok(D.noteOf(2).startsWith("Piece 3 of " + model.segments.length + " (pinned), Arc, Radius"), D.noteOf(2));
 assert.ok(said().includes("Wall length  " + D.formatLength(model.walls.walls[2].length_ft)));
 clickAt(middle(arc(4)));
 assert.deepEqual(pins, [2, 4]);
@@ -630,7 +711,7 @@ const model = open("base", {analysis: true, comb: true});
 const tick = find("line.sa-joint")[1];
 hover([(+tick.getAttribute("x1") + +tick.getAttribute("x2")) / 2, (+tick.getAttribute("y1") + +tick.getAttribute("y2")) / 2]);
 const joint = model.joints[1];
-assert.equal(said(), ["Joint 2", "Along the chain  " + D.formatLength(joint.station_ft), "Angle  " + D.formatAngle(joint.kink_deg),
+assert.equal(said(), ["Joint 2", "Along the arcs  " + D.formatLength(joint.station_ft), "Turns  " + D.formatAngle(joint.kink_deg),
   "Before  R " + D.formatLength(joint.radius_before_ft), "After  R " + D.formatLength(joint.radius_after_ft)].join("\n"));
 const bend = F.base.init.source.bends.peaks[0], c = camera("base");
 hover([bend.point[0] * c.scale + c.tx, c.ty - bend.point[1] * c.scale]);
@@ -643,10 +724,10 @@ find("path.sa-comb").forEach(path => { const p = points(d(path));
     if (!best || length > best.length) best = {length, tip: p[i + 1]};
   } });
 hover(best.tip);
-assert.match(said(), /^Spline 0\.\d{3} in (left|right) of the fit\nAlong the chain  /);
+assert.match(said(), /^From the spline  0\.\d{3} in\nThe spline is on the (left|right)\nAlong the arcs  /);
 hover(middle(arc(5)));
 assert.match(said(), /^Piece 6 of \d+\nArc\n/);
-assert.ok(arcs()[5].classList.contains("sa-hot") && canvas.classList.contains("sa-over"));
+assert.ok(arcs()[5].classList.contains("sa-hot") && canvas.classList.contains("sa-hovering"));
 dispatch(canvas, "mouseleave", {});
 assert.equal(said(), "");
 assert.ok(!arcs()[5].classList.contains("sa-hot"));
@@ -668,7 +749,9 @@ assert.equal((d(svg.querySelector("path.sa-strip__joint")).match(/M/g) || []).le
 const wide = camera("base").scale;
 press("End", {}, strip);
 assert.equal(strip.getAttribute("aria-valuenow"), model.chain_length_ft.toFixed(2));
-assert.ok(strip.getAttribute("aria-valuetext").startsWith(D.formatLength(model.chain_length_ft) + " along"));
+assert.ok(strip.getAttribute("aria-valuetext").startsWith(D.formatLength(model.chain_length_ft) + " along the arcs, "));
+assert.ok(strip.getAttribute("aria-valuetext").endsWith(" from the spline"));
+assert.match(strip.getAttribute("aria-label"), /^Distance from the spline, along the arcs\./);
 press("Home", {}, strip); press("ArrowRight", {shiftKey: true}, strip);
 close(+strip.getAttribute("aria-valuenow"), model.chain_length_ft / 10, 0.01);
 assert.equal(camera("base").scale, wide, "moving does not zoom");
@@ -826,7 +909,7 @@ assert.ok(D.describe().includes((plan.radial.length + plan.arc_length.length) + 
         self.run_drawing(r'''
 const model = open("metric", {comb: true, strip: true});
 assert.match(D.describe(), /\d+ mm from start to end, at most \d+\.\d mm from the spline/);
-assert.ok(entries().some(t => /^Grid \d+ mm$/.test(t)));
+assert.match(gridLabel.textContent, /^Grid: \d+ mm$/);
 assert.ok(find("text.sa-tag").every(n => /^(R|Arc) \d+ mm( TYP)?$/.test(n.textContent)));
 assert.ok(strip.querySelectorAll("text").some(n => n.textContent === "+12.0 mm"));
 ''')

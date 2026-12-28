@@ -101,6 +101,7 @@ window.matchMedia = () => ({matches: false, addEventListener() {}});
 const moving = new Map();
 document.getAnimations = () => [...moving.values()];
 document.dispatchEvent = () => true;
+document.documentElement = new El("html");
 El.prototype.getAnimations = function () { return []; };
 El.prototype.animate = function () { return {cancel() {}}; };
 document.body.querySelectorAll("[value]").forEach(el => { el.value = el.getAttribute("value"); });
@@ -127,6 +128,7 @@ window[NS + "fit"] = {create(options) {
     frame: index => drawn.push(["frame", index]),
     pin: index => { drawn.push(["pin", index]); options.onPin(index); },
     resize: () => drawn.push(["resize"]),
+    noteOf: index => "Piece " + (index + 1) + ", as the drawing says it",
     describe: () => "The spline and its arcs.",
     formatLength(feet) {
       if (places) return (feet * places[0]).toFixed(places[1]) + " " + options.unit;
@@ -134,7 +136,7 @@ window[NS + "fit"] = {create(options) {
       return Math.floor(all / 96) + "'-" + Math.floor(all % 96 / 8) + eighths[all % 8] + '"';
     },
     formatDeviation: inches => places ? (inches * 25.4).toFixed(1) + " mm" : inches.toFixed(3) + " in",
-    formatAngle: degrees => degrees + " deg"};
+    formatAngle: degrees => degrees + "\u00b0"};
   return drawing;
 }};
 '''
@@ -186,6 +188,8 @@ const locked = el => el.getAttribute("aria-disabled") === "true";
 const shown = id => !$(id).hidden;
 const value = id => $(id).value;
 const picked = name => ["preset-tight", "preset-standard", "preset-fewer"].filter(id => $(id).checked).join();
+const custom = () => $("preset-custom").textContent === "Custom";
+const described = id => ($(id).getAttribute("aria-describedby") || "").split(" ").filter(Boolean);
 const asked = () => clone(last("preview").kwargs);
 const calls = name => drawn.filter(row => row[0] === name);
 const lines = id => $(id).children.map(node => node.textContent);
@@ -289,6 +293,24 @@ class RenderTests(unittest.TestCase):
             for selector in re.findall(r"^\.([\w-]+)", css, flags=re.M):
                 self.assertRegex(selector, r"^(sa|ws)(-|$)")
 
+    def test_one_word_for_one_thing(self):
+        page = rendered()["tool.html"]
+        read = " ".join(re.findall(r">([^<>]+)<", page) + re.findall(r'(?:aria-label|data-card-title|data-card-body)="([^"]*)"', page))
+        self.assertNotRegex(read, r"(?i)\b(deviation|drift\w*|stray\w*|gaps?|chain|convert\w*|frames?)\b")
+        self.assertIn('id="layers-distance">Distance from the spline</span>', page)
+        self.assertIn("Pan: middle-drag or arrows. Zoom: wheel or + and -. Click a piece, or press [ or ], to pin it. "
+                      "F zooms to it. Esc lets go.", page)
+        self.assertIn('<p class="ws-caption"><span id="grid-label"></span><span id="canvas-keys">', page)
+        self.assertLess(page.index('class="sa-layers"'), page.index('id="legend"'))
+        self.assertLess(page.index('id="legend"'), page.index('id="canvas-wrap"'))
+
+    def test_the_foot_only_sticks_when_there_is_height_for_it(self):
+        css = rendered()["tool.css"]
+        tall = css[css.index("@media (max-width: 760px) and (min-height: 561px)"):]
+        self.assertIn("position: sticky", tall)
+        self.assertIn("scroll-padding-bottom: var(--sa-foot", tall)
+        self.assertEqual(css.count("position: sticky"), 1)
+
     def test_the_pages_classes_stay_clear_of_the_drawings(self):
         ours = set(re.findall(r"\bsa-[\w-]+", rendered()["tool.html"] + rendered()["tool.css"]))
         self.assertFalse({name for name in ours if re.match(r"sa-(strip|comb|joint|segment|legend|source|wall|dim|drawing)", name)}, ours)
@@ -307,24 +329,30 @@ class FirstScreenTests(NodeCase):
         self.run_page(r'''
 assert.ok(locked(run())); assert.equal(label(), "Replace spline"); assert.equal(note(), "Reading the spline…");
 assert.ok($("main-body").inert);
+assert.ok($("presets").classList.contains("sa-none"), "nothing is marked as chosen yet");
 assert.equal(sent("init_data").length, 1);
 await open();
 assert.ok(!$("main-body").inert);
 assert.equal(drawing.options.source.kind, "detail"); assert.equal(drawing.options.unit, "ft");
 assert.equal(drawing.options.canvas, $("canvas-wrap")); assert.equal(drawing.options.strip, $("strip"));
 assert.deepEqual(calls("show"), [["show", D.first.model.revision, false]], "the first is not moved");
-assert.deepEqual(calls("setLayers")[0][1], {legend: true, source: true, joints: true, analysis: false, walls: true, comb: false, strip: false});
+assert.deepEqual(calls("setLayers")[0][1], {legend: true, source: true, joints: true, analysis: false, walls: true, comb: false, strip: true});
+assert.equal(drawing.options.legend, $("legend")); assert.equal(drawing.options.gridLabel, $("grid-label"));
 near(asked(), D.first.sent);
-assert.equal(picked(), "preset-standard"); assert.ok(!shown("preset-custom"));
-assert.equal($("lbl-tolerance").textContent, "Farthest from the spline (in)");
+assert.equal(picked(), "preset-standard"); assert.equal($("preset-custom").textContent, "", "nothing for a screen reader to read");
+assert.ok(!$("presets").classList.contains("sa-none"));
+assert.equal($("lbl-tolerance").textContent, "Farthest from the spline (inches)");
+assert.equal($("lbl-height").textContent, "Height (feet)");
+assert.equal($("lbl-arc-offset").textContent, "Arc length dimension offset (inches)");
 assert.equal(value("in-tolerance"), "0.5"); assert.equal(value("in-min-length"), "6"); assert.equal(value("in-angle"), "10");
 assert.ok($("chk-smooth").checked && shown("angle-field"));
 assert.ok(!$("chk-walls").checked && !shown("walls-body") && !shown("walls-reason") && !shown("layer-walls-label"));
 assert.ok(!$("chk-dims").checked && !shown("dims-body") && !shown("dims-reason"));
 assert.equal(label(), "Replace with 8 arcs");
-assert.equal(note(), "Deletes the spline and the 2 dimensions on it, and one Undo takes it all back.");
+assert.equal(note(), "Deletes the spline and the 2 dimensions on it. One Undo takes it all back.");
+assert.ok($("action-note").classList.contains("sa-does"), "what a run does is printed in ink");
 assert.ok(!locked(run()));
-assert.equal(state(), "Nothing changed yet");
+assert.equal(state(), "Ready \u00b7 nothing changed yet");
 assert.ok(!shown("dock") && !shown("stale-mark"));
 assert.equal($("m-pieces-name").textContent, "Pieces"); assert.equal($("m-pieces").textContent, "8 arcs");
 assert.equal($("m-deviation").textContent, "0.338 in"); assert.equal($("m-deviation-limit").textContent, "Limit 0.500 in");
@@ -339,14 +367,14 @@ assert.equal(sent("remember").length, 0, "nothing was chosen");
         self.run_page(r'''
 await open(M);
 assert.equal(drawing.options.unit, "mm");
-assert.equal($("lbl-tolerance").textContent, "Farthest from the spline (mm)");
-assert.equal($("lbl-min-length").textContent, "Shortest piece (mm)");
+assert.equal($("lbl-tolerance").textContent, "Farthest from the spline (millimeters)");
+assert.equal($("lbl-min-length").textContent, "Shortest piece (millimeters)");
 assert.equal(value("in-tolerance"), "12"); assert.equal(value("in-min-length"), "150");
 assert.equal(picked(), "preset-standard");
 assert.equal($("m-deviation-limit").textContent, "Limit 12.0 mm");
 assert.ok($("m-radius").textContent.endsWith(" mm"));
-assert.equal($("in-height").value, "3000"); assert.equal($("lbl-height").textContent, "Height (mm)");
-assert.equal($("lbl-max-radius").textContent, "Largest radius (mm)"); assert.equal(value("in-max-radius"), "30480");
+assert.equal($("in-height").value, "3000"); assert.equal($("lbl-height").textContent, "Height (millimeters)");
+assert.equal($("lbl-max-radius").textContent, "Largest radius (millimeters)"); assert.equal(value("in-max-radius"), "30000");
 assert.equal(value("in-arc-offset"), "300");
 near(asked(), M.first.sent);
 ''')
@@ -389,13 +417,13 @@ tap($("preset-tight"));
 assert.equal(sent("preview").length, 2, "at once");
 near(asked().fit, {tolerance_in: 0.15, min_length_in: 3, enforce_tangency: true, max_angle_deg: 5});
 assert.equal(value("in-tolerance"), "0.15"); assert.equal(value("sl-tolerance"), "0.15"); assert.equal(value("in-angle"), "5");
-assert.ok(!shown("preset-custom"));
+assert.ok(!custom());
 tap($("preset-fewer"));
 near(asked().fit, {tolerance_in: 1, min_length_in: 24, enforce_tangency: true, max_angle_deg: 12});
 type($("in-tolerance"), "0.7");
-assert.equal(picked(), ""); assert.ok(shown("preset-custom")); assert.ok($("presets").classList.contains("sa-none"));
+assert.equal(picked(), ""); assert.ok(custom()); assert.ok($("presets").classList.contains("sa-none"));
 tap($("preset-standard"));
-assert.equal(picked(), "preset-standard"); assert.ok(!shown("preset-custom"));
+assert.equal(picked(), "preset-standard"); assert.ok(!custom());
 assert.equal(value("in-tolerance"), "0.5");
 ''')
 
@@ -403,7 +431,7 @@ assert.equal(value("in-tolerance"), "0.5");
         self.run_page(r'''
 await open();
 tap($("chk-smooth"));
-assert.ok(!shown("angle-field") && shown("preset-custom"));
+assert.ok(!shown("angle-field") && custom());
 assert.equal(asked().fit.enforce_tangency, false);
 ''')
 
@@ -432,8 +460,8 @@ assert.equal(value("in-tolerance"), "4"); assert.equal(value("in-min-length"), "
         self.run_page(r'''
 const init = clone(M.init); init.unit = "m";
 await open(M, null, init); await walls(M.walls.model);
-assert.equal($("lbl-tolerance").textContent, "Farthest from the spline (mm)");
-assert.equal($("lbl-height").textContent, "Height (m)"); assert.equal(value("in-height"), "3");
+assert.equal($("lbl-tolerance").textContent, "Farthest from the spline (millimeters)");
+assert.equal($("lbl-height").textContent, "Height (meters)"); assert.equal(value("in-height"), "3");
 assert.equal(problemAt("in-height"), "");
 type($("in-height"), "2.7432"); await wait(100);
 near(asked().walls.height_ft, 9);
@@ -478,16 +506,22 @@ assert.equal(calls("show").length, 2);
         self.run_page(r'''
 await open();
 type($("in-tolerance"), "");
+await wait(699);
+assert.equal(problemAt("in-tolerance"), ""); assert.equal($("in-tolerance").getAttribute("aria-invalid"), null, "still typing");
+assert.ok(!shown("stale-mark") && note().startsWith("Deletes"));
+await wait(1);
 assert.equal(problemAt("in-tolerance"), "Enter 0.05 to 6 in.");
 assert.equal($("in-tolerance").getAttribute("aria-invalid"), "true");
-assert.equal(note(), "Correct the marked field to go on. The preview shows the last values that worked.");
-assert.ok(locked(run()) && shown("stale-mark") && shown("preset-custom"));
+assert.equal(note(), "Correct the marked field to go on. The preview shows the last values it could use.");
+assert.ok(locked(run()) && shown("stale-mark") && custom());
+assert.ok(spoken.includes("Enter 0.05 to 6 in. The preview shows the last values it could use."), spoken.join("|"));
 assert.ok(document.body.classList.contains("sa-stale"));
 assert.equal(state(), "Preview not current");
 await wait(500);
 assert.equal(sent("preview").length, 1, "nothing is sent");
-assert.equal(spoken.filter(words => words.startsWith("Correct")).length, 1);
-type($("in-tolerance"), "7"); assert.equal(spoken.filter(words => words.startsWith("Correct")).length, 1, "said once");
+assert.equal(spoken.filter(words => words.startsWith("Enter ")).length, 1);
+type($("in-tolerance"), "7"); await wait(800);
+assert.equal(spoken.filter(words => words.startsWith("Enter ")).length, 1, "said once");
 tap(run()); assert.equal(sent("execute").length, 0);
 type($("in-tolerance"), "0.5"); await wait(100);
 assert.equal(problemAt("in-tolerance"), ""); assert.ok(!shown("stale-mark"));
@@ -495,14 +529,41 @@ await reply("preview", D.first.model);
 assert.ok(!locked(run()));
 ''')
 
+    def test_a_wrong_number_is_said_on_leaving_the_field_and_cleared_as_soon_as_it_is_right(self):
+        self.run_page(r'''
+await open();
+type($("in-tolerance"), "9");
+assert.equal(problemAt("in-tolerance"), "");
+moveFocus($("in-min-length"));
+assert.equal(problemAt("in-tolerance"), "Enter 0.05 to 6 in."); assert.ok(shown("stale-mark"));
+type($("in-tolerance"), "0.4"); assert.equal(problemAt("in-tolerance"), ""); assert.ok(!shown("stale-mark"));
+// The button doesn't wait for the pause: a wrong number is said when it is pressed.
+await wait(100); await reply("preview", D.first.model);
+type($("in-tolerance"), ""); tap(run());
+assert.equal(sent("execute").length, 0); assert.equal(problemAt("in-tolerance"), "Enter 0.05 to 6 in.");
+''')
+
+    def test_metric_limits_are_round_and_inside_pythons(self):
+        self.run_page(r'''
+const init = clone(M.init); init.remembered = {min_length_in: 120, tolerance_in: 0.05};
+await open(M, null, init);
+const limits = id => [$(id).min, $(id).max];
+assert.deepEqual(limits("in-tolerance"), ["1.5", "150"]); assert.deepEqual(limits("in-min-length"), ["26", "3000"]);
+assert.deepEqual(limits("in-max-radius"), ["500", "3000000"]); assert.deepEqual(limits("in-height"), ["5", "9000000"]);
+assert.deepEqual(limits("in-arc-offset"), ["0", "6000"]); assert.deepEqual(limits("in-base-offset"), ["-9000000", "9000000"]);
+// What was kept in inches, just outside the round limits, opens on them.
+assert.equal(value("in-min-length"), "3000"); assert.equal(value("in-tolerance"), "1.5");
+assert.equal(problemAt("in-min-length"), "");
+''')
+
     def test_a_slow_answer_is_said_in_the_header(self):
         self.run_page(r'''
 await open();
 tap($("preset-tight"));
-await wait(399); assert.equal(state(), "Nothing changed yet");
+await wait(399); assert.equal(state(), "Ready \u00b7 nothing changed yet");
 await wait(1); assert.equal(state(), "Updating the preview…");
 await reply("preview", D.first.model);
-assert.equal(state(), "Nothing changed yet");
+assert.equal(state(), "Ready \u00b7 nothing changed yet");
 ''')
 
     def test_a_preview_that_fails_keeps_the_last_one_and_can_be_asked_again(self):
@@ -512,12 +573,28 @@ tap($("preset-tight"));
 await fail("preview", "The spline was deleted.");
 assert.ok(note().startsWith("The preview could not be made: The spline was deleted."));
 assert.equal(state(), "Preview not current"); assert.ok(shown("stale-mark") && !locked(run()));
+assert.equal(label(), "Try again");
 assert.ok(sent("client_error").length);
 tap(run());
 assert.equal(sent("execute").length, 0, "pressing asks again");
 assert.equal(sent("preview").length, 3);
 await reply("preview", D.first.model);
 assert.ok(!shown("stale-mark"));
+assert.equal(label(), "Replace with 8 arcs");
+''')
+
+    def test_a_first_preview_that_fails_can_be_asked_again(self):
+        self.run_page(r'''
+await flush();
+await reply("init_data", D.init);
+await fail("preview", "Revit was busy");
+assert.equal(note(), "The preview could not be made: Revit was busy. Press the button to try again, or close this window and run the tool again.");
+assert.equal(label(), "Try again"); assert.ok(!locked(run())); assert.equal(state(), "Preview not loaded");
+tap(run());
+assert.equal(sent("preview").length, 2); assert.equal(sent("execute").length, 0);
+assert.ok(locked(run())); assert.equal(note(), "Reading the spline\u2026"); assert.equal(label(), "Replace spline");
+await reply("preview", D.first.model);
+assert.ok(!locked(run())); assert.equal(label(), "Replace with 8 arcs"); assert.equal(sent("execute").length, 0);
 ''')
 
 
@@ -576,7 +653,7 @@ near([asked().walls.height_ft, asked().walls.base_offset_ft], [9, 1]);
         self.run_page(r'''
 await open(); await walls();
 const before = sent("preview").length;
-type($("in-height"), "0"); await wait(200);
+type($("in-height"), "0"); await wait(700);
 assert.equal(problemAt("in-height"), "Enter 0.01 to 30000 ft."); assert.equal(sent("preview").length, before);
 assert.ok(locked(run()));
 tap($("preset-tight")); await wait(200);
@@ -616,18 +693,44 @@ tap($("top-level")); choose($("sel-top"), D.init.walls.levels[0].id);
 near(asked(), D.low_top.sent);
 const all = sent("preview").filter(m => !m.answered);
 await answer(all[0], clone(D.walls.model)); await reply("preview", D.low_top.model);
-assert.ok(shown("dock") && !shown("issue-actions") && !shown("issue-title"));
+assert.ok(shown("dock") && shown("issue-actions") && shown("btn-goto") && !shown("btn-show-issue") && !shown("issue-title"));
 assert.equal($("issue-summary").textContent, "The walls can't be built yet.");
 assert.deepEqual(lines("wall-problems"), D.low_top.model.walls.problems);
 assert.ok(locked(run()));
 assert.equal(label(), "Replace with 8 arcs and build 8 walls");
-assert.equal(note(), "Nothing can be changed until the walls can be built.");
+assert.equal(note(), "Fix the walls, or turn off Build walls on the arcs, to go on.");
 assert.equal(state(), "Walls blocked");
 await wait(700);
 assert.ok(spoken.some(words => words.startsWith("The walls can't be built. The top level")), spoken.join("|"));
 tap(run()); assert.equal(sent("execute").length, 0);
 tap($("top-height")); await reply("preview", D.walls.model);
 assert.ok(!shown("dock") && !locked(run()));
+''')
+
+    def test_a_wall_problem_leads_to_its_field(self):
+        self.run_page(r'''
+await open(); await walls();
+tap($("top-level")); await reply("preview", D.low_top.model);
+assert.equal(D.low_top.model.walls.field, "top_level_id");
+assert.equal($("sel-top").getAttribute("aria-invalid"), "true");
+assert.deepEqual(described("sel-top"), ["wall-problem"]);
+assert.equal($("wall-problem").textContent, D.low_top.model.walls.problems[0]);
+assert.ok(shown("issue-actions") && shown("btn-goto") && !shown("btn-show-issue") && !shown("btn-next-issue"));
+assert.equal($("btn-goto").textContent, "Go to it");
+tap($("btn-goto")); assert.equal(document.activeElement, $("sel-top"));
+// A number field: the number is fine as a number, and stays marked for what the walls make of it.
+const low = clone(D.low_top.model); low.walls.field = "height_ft"; low.revision = 50;
+tap($("top-height")); await reply("preview", low);
+assert.equal($("in-height").getAttribute("aria-invalid"), "true"); assert.deepEqual(described("in-height"), ["wall-problem"]);
+assert.equal($("sel-top").getAttribute("aria-invalid"), null); assert.deepEqual(described("sel-top"), []);
+// The type keeps what already described it.
+const type = clone(low); type.walls.field = "type_id"; type.revision = 51;
+tap($("chk-join")); await reply("preview", type);
+assert.deepEqual(described("sel-type"), ["type-width", "wall-problem"]);
+assert.equal($("in-height").getAttribute("aria-invalid"), null);
+tap($("chk-join")); await reply("preview", D.walls.model);
+assert.equal($("sel-type").getAttribute("aria-invalid"), null); assert.deepEqual(described("sel-type"), ["type-width"]);
+assert.ok(!shown("dock"));
 ''')
 
 
@@ -644,9 +747,9 @@ assert.deepEqual($("step-dims").scrolled, {block: "nearest"});
 assert.deepEqual($("sel-radial-type").querySelectorAll("option").map(o => o.textContent), ["Project default", "Radius - 3/32\""]);
 assert.deepEqual(lines("counts"), ["Counting…"]);
 await reply("preview", D.dimensioned.model);
-assert.deepEqual(lines("counts"), ["7 of 8 arcs get a radius dimension.", "Left out: 1 turns less than 5 deg."]);
-assert.equal(note(), "Deletes the spline and the 2 dimensions on it, places 7 radius dimensions, and one Undo takes it all back.");
-assert.equal($("rules-line").textContent, "Skips arcs that turn less than 5 deg and radii over 100'-0\". One for equal radii within 2%.");
+assert.deepEqual(lines("counts"), ["7 of 8 arcs get a radius dimension.", "Left out: 1 turns less than 5\u00b0."]);
+assert.equal(note(), "Deletes the spline and the 2 dimensions on it. Places 7 radius dimensions. One Undo takes it all back.");
+assert.equal($("rules-line").textContent, "Skips arcs that turn less than 5\u00b0 and radii over 100'-0\". One for equal radii within 2%.");
 ''')
 
     def test_every_rule_and_type_is_sent(self):
@@ -657,7 +760,7 @@ assert.ok(shown("arc-type-field") && shown("arc-offset-field"));
 type($("in-sweep"), "12"); type($("in-max-radius"), "40"); type($("in-run-tolerance"), "3.5"); type($("in-arc-offset"), "18"); await wait(100);
 const d = asked().dimensions;
 near([d.min_sweep_deg, d.max_radius_ft, d.collapse_tolerance_pct, d.arc_length_offset_in], [12, 40, 3.5, 18]);
-assert.ok($("rules-line").textContent.endsWith("Arc lengths 18 in out."));
+assert.ok($("rules-line").textContent.endsWith("Arc length dimension offset 18 in."), $("rules-line").textContent);
 choose($("sel-radial-type"), D.init.dimensions.radial_types[0].id);
 assert.equal(asked().dimensions.radial_type_id, D.init.dimensions.radial_types[0].id);
 choose($("sel-arc-type"), D.init.dimensions.arc_length_types[0].id);
@@ -676,7 +779,7 @@ const none = clone(D.dimensioned.model); none.revision = 30; none.dimension_plan
 await reply("preview", none);
 assert.deepEqual(lines("counts"), ["Choose Radius, Arc length, or both."]);
 assert.ok(!locked(run()) && !shown("dock"));
-assert.equal(note(), "Deletes the spline and the 2 dimensions on it, and one Undo takes it all back.");
+assert.equal(note(), "Deletes the spline and the 2 dimensions on it. One Undo takes it all back.");
 ''')
 
     def test_with_the_arcs_gone_the_walls_are_dimensioned_on_a_face(self):
@@ -691,7 +794,8 @@ near(asked(), D.walls_dimensioned.sent);
 await answer(sent("preview").filter(m => !m.answered)[0], clone(D.gone.model));
 await reply("preview", D.walls_dimensioned.model);
 assert.ok(lines("counts")[0].startsWith("7 of 8 curved walls get a radius dimension (exterior face)."));
-assert.ok(note().includes("places 7 radius and 7 arc length dimensions on the walls, and one Undo"), note());
+assert.equal(note(), "Deletes the spline and the 2 dimensions on it. Deletes the arcs once the walls are built. " +
+  "Places 7 radius and 7 arc length dimensions on the walls. One Undo takes it all back.");
 assert.equal(label(), "Build 8 walls");
 ''')
 
@@ -733,6 +837,7 @@ await wait(700);
 assert.ok(spoken.some(words => words.startsWith(found.summary) && words.includes(found.issues[0].title)));
 tap($("btn-show-issue"));
 assert.deepEqual(calls("pin"), [["pin", 0]]); assert.deepEqual(calls("frame"), [["frame", 0]]);
+assert.equal(spoken[spoken.length - 1], "Piece 1, as the drawing says it");
 tap($("btn-next-issue"));
 assert.equal($("issue-title").textContent, found.issues[1].title + " (2 of 3)");
 tap($("btn-next-issue"));
@@ -755,8 +860,10 @@ const before = sent("preview").length, action = D.blocked.model.diagnosis.issues
 tap($("issue-fixes").children[0]);
 assert.equal(sent("preview").length, before + 1);
 assert.equal(asked().fit[action.setting], action.value);
-assert.equal(value("in-min-length"), "81");
-assert.equal(document.activeElement, $("in-min-length"));
+assert.equal(value("in-min-length"), String(action.value));
+assert.ok($("in-min-length").classList.contains("ws-reveal"), "the field that changed is outlined");
+assert.notEqual(document.activeElement, $("in-min-length"), "and the keyboard stays with the problem");
+assert.equal(spoken[spoken.length - 1], "Shortest piece is now " + action.value + " in.");
 await wait(500);
 assert.equal(last("remember").kwargs.chosen[action.setting], action.value);
 ''')
@@ -769,7 +876,37 @@ tap($("btn-next-issue")); tap($("btn-next-issue"));
 const angle = $("issue-fixes").children[1];
 assert.equal(angle.textContent, "Allow 18° at a joint");
 tap(angle);
+assert.equal(spoken[spoken.length - 1], "Largest angle at a joint is now 18\u00b0.");
 assert.equal(asked().fit.max_angle_deg, 18); assert.equal(asked().fit.enforce_tangency, true); assert.equal(value("in-angle"), "18");
+''')
+
+    def test_after_a_suggested_fix_the_keyboard_stays_in_the_bar(self):
+        self.run_page(self.BLOCKED + r'''
+tap($("issue-fixes").children[0]);
+const still = clone(D.blocked.model); still.revision = 60;
+await reply("preview", still);
+assert.equal(document.activeElement, $("btn-show-issue"), "the first button of the rebuilt bar");
+tap($("issue-fixes").children[0]); await reply("preview", D.first.model);
+assert.ok(!shown("dock"));
+assert.equal(document.activeElement, $("canvas-wrap"), "the bar is gone: the drawing, never the button that runs");
+''')
+
+    def test_next_takes_the_drawing_along_once_show_it_has_pinned(self):
+        self.run_page(self.BLOCKED + r'''
+const found = D.blocked.model.diagnosis.issues;
+tap($("btn-next-issue"));
+assert.deepEqual(calls("pin"), [], "nothing was shown yet");
+tap($("btn-show-issue"));
+tap($("btn-next-issue"));
+assert.deepEqual(calls("pin").pop(), ["pin", found[2].segment_index]);
+assert.deepEqual(calls("frame").pop(), ["frame", found[2].segment_index]);
+assert.ok($("issue-title").textContent.endsWith("(3 of 3)"));
+assert.equal(spoken[spoken.length - 1], $("issue-title").textContent + " Piece " + (found[2].segment_index + 1) + ", as the drawing says it");
+// Letting go on the drawing ends it.
+drawing.options.onPin(null);
+const pins = calls("pin").length;
+tap($("btn-next-issue"));
+assert.equal(calls("pin").length, pins);
 ''')
 
     def test_a_fit_with_no_diagnosis_says_its_message(self):
@@ -801,21 +938,21 @@ async function says(made, words) {
 }
 await says(model(8, 0), "Replace with 8 arcs");
 await says(model(1, 0), "Replace with 1 arc");
-await says(model(7, 1), "Replace with 7 arcs and 1 line");
-await says(model(0, 2), "Replace with 2 lines");
+await says(model(7, 1), "Replace with 7 arcs and 1 straight line");
+await says(model(0, 2), "Replace with 2 straight lines");
 await walls(model(8, 0, true)); assert.equal(label(), "Replace with 8 arcs and build 8 walls");
-await says(model(7, 1, true), "Replace with 7 arcs and 1 line, and build 8 walls");
+await says(model(7, 1, true), "Replace with 7 arcs and 1 straight line, and build 8 walls");
 assert.equal($("m-pieces").textContent, "8 walls");
 tap($("chk-delete")); await reply("preview", D.gone.model);
 assert.equal(label(), "Build 8 walls");
-assert.equal(note(), "Deletes the spline and the 2 dimensions on it, keeps no arcs, and one Undo takes it all back.");
+assert.equal(note(), "Deletes the spline and the 2 dimensions on it. Deletes the arcs once the walls are built. One Undo takes it all back.");
 ''')
 
     def test_a_spline_with_nothing_on_it(self):
         self.run_page(r'''
 const init = clone(D.init); init.source.losses = "";
 await open(D, null, init);
-assert.equal(note(), "Deletes the spline, and one Undo takes it all back.");
+assert.equal(note(), "Deletes the spline. One Undo takes it all back.");
 ''')
 
     def test_execute_sends_the_revision_on_screen_then_closes(self):
@@ -823,7 +960,8 @@ assert.equal(note(), "Deletes the spline, and one Undo takes it all back.");
 await open();
 tap(run());
 assert.deepEqual(last("execute").kwargs, {revision: D.first.model.revision});
-assert.equal(state(), "Submitting"); assert.ok(locked(run()) && locked($("btn-close")) && $("main-body").inert);
+assert.equal(state(), "Closing\u2026"); assert.ok(locked(run()) && locked($("btn-close")) && $("main-body").inert);
+assert.equal(spoken[spoken.length - 1], "Closing this window to make the change in Revit.");
 assert.equal(document.body.getAttribute("data-state"), "submitting");
 assert.equal(sent("remember").length, 1, "once when the button is pressed");
 tap(run()); assert.equal(sent("execute").length, 1);
@@ -846,6 +984,7 @@ const model = clone(D.first.model); model.revision = 9;
 await reply("preview", model);
 assert.equal(sent("execute").length, 0, "it waits to be pressed again");
 assert.ok(note().startsWith("Check the preview, then press again. Deletes the spline"));
+assert.ok($("action-note").classList.contains("sa-does"));
 tap(run());
 assert.deepEqual(last("execute").kwargs, {revision: 9});
 ''')
@@ -883,6 +1022,7 @@ await reply("execute", {accepted: true});
 await fail("close_window", "The window is gone.");
 assert.equal(note(), "The window did not close by itself. Close it to make the change.");
 assert.ok(!locked($("btn-close")));
+assert.equal(document.activeElement, $("btn-close"));
 ''')
 
     def test_close_keeps_a_setting_not_yet_kept(self):
@@ -918,15 +1058,26 @@ await wait(499); assert.equal(sent("remember").length, 0);
 await wait(1);
 const types = D.init.walls.types, levels = D.init.walls.levels;
 assert.deepEqual(last("remember").kwargs.chosen, {tolerance_in: 0.15, min_length_in: 3, enforce_tangency: true, max_angle_deg: 5,
-  layers: {legend: true, source: true, joints: true, analysis: false, walls: true, comb: false, strip: false},
-  walls: {location_line: 0, exterior: "left", base_offset_ft: 0, top_mode: "unconnected", height_ft: 10, top_offset_ft: 0, join: true,
-    delete_arcs: false, type_name: types[0].name, top_level_name: levels[1].name}});
+  layers: {legend: true, source: true, joints: true, analysis: false, walls: true, comb: false},
+  walls: {location_line: 0, base_offset_ft: 0, top_mode: "unconnected", height_ft: 10, top_offset_ft: 0, join: true,
+    type_name: types[0].name, top_level_name: levels[1].name}});
 tap($("layer-comb")); await wait(500);
 assert.equal(last("remember").kwargs.chosen.layers.comb, true);
 assert.deepEqual(calls("setLayers").pop()[1].comb, true);
 choose($("sel-type"), types[1].id); await wait(500);
 assert.equal(last("remember").kwargs.chosen.walls.type_name, types[1].name);
+tap($("layer-strip")); await wait(500);
+assert.equal(last("remember").kwargs.chosen.layers.strip, false, "a choice is kept");
 ''')
+
+    def test_the_strip_is_off_in_a_narrow_window_and_that_is_not_kept_as_a_choice(self):
+        self.run_page(r'''
+await open();
+assert.equal(calls("setLayers")[0][1].strip, false); assert.equal(calls("setLayers")[0][1].comb, false);
+assert.ok(!$("layer-strip").checked);
+tap($("layer-comb")); await wait(500);
+assert.ok(!("strip" in last("remember").kwargs.chosen.layers));
+''', before='window.matchMedia = query => ({matches: query === "(max-width: 760px)", addEventListener() {}});')
 
     def test_what_is_remembered_is_put_back(self):
         self.run_page(r'''
@@ -936,17 +1087,17 @@ init.remembered = {tolerance_in: 0.75, min_length_in: 12, enforce_tangency: fals
   walls: {type_name: types[1].name, top_level_name: levels[2].name, location_line: 2, exterior: "right", base_offset_ft: 1,
     top_mode: "level", height_ft: 14, top_offset_ft: -1, join: false, delete_arcs: true}};
 await open(D, null, init);
-assert.equal(value("in-tolerance"), "0.75"); assert.ok(!$("chk-smooth").checked && shown("preset-custom"));
+assert.equal(value("in-tolerance"), "0.75"); assert.ok(!$("chk-smooth").checked && custom());
 assert.ok($("layer-comb").checked && $("layer-strip").checked && !$("layer-legend").checked);
 assert.equal(calls("setLayers")[0][1].strip, true);
 assert.ok(!$("chk-walls").checked, "walls are off at every start");
 assert.equal(value("sel-type"), String(types[1].id)); assert.equal(value("sel-location"), "2");
 assert.ok($("top-level").checked); assert.equal(value("sel-top"), String(levels[2].id));
-assert.ok(!$("chk-join").checked && $("chk-delete").checked);
+assert.ok(!$("chk-join").checked && !$("chk-delete").checked, "what is deleted starts off");
 tap($("chk-walls"));
 const w = asked().walls;
 assert.deepEqual([w.type_id, w.location_line, w.exterior, w.base_offset_ft, w.top_mode, w.top_level_id, w.top_offset_ft, w.join, w.delete_arcs],
-  [types[1].id, 2, "right", 1, "level", levels[2].id, -1, false, true]);
+  [types[1].id, 2, "left", 1, "level", levels[2].id, -1, false, false]);
 assert.equal(w.base_level_id, init.walls.default_level_id, "the base level is not remembered");
 ''')
 
@@ -1064,6 +1215,13 @@ tap($("preset-tight")); await reply("preview", D.first.model);
 assert.deepEqual(calls("show").pop(), ["show", D.first.model.revision, true], "later models move");
 ''')
 
+    def test_scrolling_leaves_room_for_the_foot_as_tall_as_it_is(self):
+        self.run_page(r'''
+await open();
+$("foot").offsetHeight = 188; window.dispatchEvent({type: "resize"});
+assert.equal(document.documentElement.style["--sa-foot"], "188px");
+''')
+
     def test_nothing_the_user_made_is_read_as_markup(self):
         self.run_page(r'''
 const init = clone(D.init);
@@ -1073,7 +1231,7 @@ init.source.losses = "<i>2</i> dimensions";
 await open(D, null, init);
 assert.equal($("sel-type").querySelectorAll("option")[0].textContent, "<img src=x>");
 assert.equal($("sel-base").querySelectorAll("option")[0].textContent, "<b>One</b>");
-assert.equal(note(), "Deletes the spline and the <i>2</i> dimensions on it, and one Undo takes it all back.");
+assert.equal(note(), "Deletes the spline and the <i>2</i> dimensions on it. One Undo takes it all back.");
 assert.equal(document.body.querySelectorAll("img").filter(el => el.getAttribute("src") === "x").length, 0);
 ''')
 
