@@ -1,1 +1,2047 @@
-/* Materials Batch */
+"use strict";
+/* Materials Batch: the window (generated, managed file).
+   Python reads the library and the project, says what each material would become and why one can't be applied, keeps the
+   edits and makes the change. Every call gives back the whole state, and only the last one counts. This file shows it and
+   sends what the user does. No rule about Marks, names, standards or a run is in here. The window stays open after a run. */
+(function () {
+  var bridge = window.{{ ns }}, ui = window.{{ ns }}ui, pattern = window.FillPattern;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var SAY_MS = 500, TYPE_MS = 300;
+  var MODES = { standard: "mode-standard", custom: "mode-custom", no_graphics: "mode-none" };
+  var STATUS = { create: "New", update: "Update", up_to_date: "Up to date", attention: "Can't apply", keep: "Leftover", retire: "Retire",
+    "delete": "Delete" };
+  var URGENCY = ["attention", "create", "update", "up_to_date", "keep", "retire", "delete"];
+  var CHIPS = [["all", "All"], ["create", "New"], ["update", "Update"], ["up_to_date", "Up to date"], ["leftover", "Leftovers"],
+    ["check", "To check"]];
+  var SORTS = { status: "status", mark: "Mark", name: "Name", revit: "name in Revit" };
+  var LAYERS = [["surface_fg", "Surface", "Foreground", "Surface foreground"], ["surface_bg", "Surface", "Background", "Surface background"],
+    ["cut_fg", "Cut", "Foreground", "Cut foreground"], ["cut_bg", "Cut", "Background", "Cut background"]];
+  var SOURCE = { standard: "From your firm's standard.", custom: "The library's own.", none: "The standard has none for it.",
+    unchanged: "They stay as they are in the project.", project: "As they are in the project." };
+  var BROKEN = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
+  var BROKEN_MIDWAY = "The page stopped working while Revit was writing. Look at the project and the library before you do anything " +
+    "else. Then close this window and run the tool again.";
+  var LOOKING = "Looking at the project again. If nothing has changed there, Revit makes the change.";
+  var UPDATING = "The list is updating. Check it, then press the button again.";
+  var UNDO = "One Undo in Revit takes back the materials, but not the library.";
+  var NO_UNDO = "In this workshared project, Revit may not be able to undo it.";
+  var MARKS = "If you undo this in Revit, change the Marks back in the library, too. Materials are found by them.";
+  var SAVING = "Saving. Excel is starting, which can take ten seconds or more.";
+
+  var S = {
+    state: null, latest: null, pending: 0, looking: 0, busy: "", busyWords: "", held: null, early: false, closeWanted: false,
+    patterns: null, shapes: {}, shapeNames: {}, drawn: 0, path: null, keys: "",
+    sort: null, chip: "all", query: "", listed: [], relist: true, byKey: {}, checked: {}, anchor: null, shift: false,
+    open: null, current: null, decided: {}, cell: null, refusals: {}, sent: {}, sending: 0, picker: null, typed: {}, lookProblem: null,
+    failure: "", retry: null, again: false, broken: "", away: false, asking: false, openingAsked: false, first: true,
+    saidProblems: {}, saidDoes: "", sayTimer: null, foundTimer: null, namingTimer: null, notices: [], report: "",
+    reportShown: false, after: "", skippedAgain: false, lastImport: "", importBusy: false, naming: null, focusBack: null
+  };
+  var rows = {}, chips = {}, observer = null;
+
+  function has(object, key) { return Object.prototype.hasOwnProperty.call(object, key); }
+  function each(list, fn) { Array.prototype.forEach.call(list, fn); }
+  function reasonOf(error) { return (error && error.message) || String(error); }
+  function sentence(words) { return /[.!?]$/.test(words) ? words : words + "."; }
+  function count(number, one, many) { return number + " " + (number === 1 ? one : many || one + "s"); }
+  function join(words) { return words.length < 2 ? words.join("") : words.slice(0, -1).join(", ") + " and " + words[words.length - 1]; }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function text(node, words) { if (node.textContent !== words) node.textContent = words; }
+  function show(node, on) { if (node.hidden === on) node.hidden = !on; }
+  function lock(node, on) { if (on) node.setAttribute("aria-disabled", "true"); else node.removeAttribute("aria-disabled"); }
+  function isLocked(node) { return node.getAttribute("aria-disabled") === "true"; }
+  function toggleClass(node, name, on) { if (node.classList.contains(name) !== on) node.classList[on ? "add" : "remove"](name); }
+  function attribute(node, name, value) {
+    if (value === "" || value === null || value === undefined) node.removeAttribute(name);
+    else if (node.getAttribute(name) !== String(value)) node.setAttribute(name, value);
+  }
+  function make(tag, className, words, parent) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (words) node.textContent = words;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function button(className, words, parent) {
+    var node = make("button", "ws-tool " + className, words, parent);
+    node.type = "button";
+    return node;
+  }
+  var SVG = document.querySelector(".ws-search__icon").namespaceURI;
+  function checkBox(parent, className) {
+    var label = make("label", "ws-check mb-check " + className, "", parent);
+    var box = make("input", "", "", label);
+    box.type = "checkbox";
+    var mark = make("span", "ws-check__box", "", label);
+    mark.setAttribute("aria-hidden", "true");
+    var icon = document.createElementNS(SVG, "svg");
+    icon.setAttribute("viewBox", "0 0 20 20");
+    var tick = document.createElementNS(SVG, "polyline");
+    tick.setAttribute("points", "4,10 8,14 16,5");
+    icon.appendChild(tick);
+    mark.appendChild(icon);
+    return { label: label, box: box };
+  }
+  // Puts exactly these nodes in a list, moving none that is in place, so that focus stays where it is.
+  function arrange(list, nodes) {
+    var focused = document.activeElement, held = focused && focused !== list && list.contains(focused);
+    nodes.forEach(function (node, index) {
+      if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null);
+    });
+    while (list.children.length > nodes.length) list.removeChild(list.children[list.children.length - 1]);
+    // A row that moved lost the keyboard on the way.
+    if (held && document.activeElement !== focused && list.contains(focused)) focused.focus({ preventScroll: true });
+  }
+  function focusOn(node) { if (node) node.focus({ preventScroll: false }); }
+
+  /* ================================================================
+     Errors
+     ================================================================ */
+  function report(message, stack) {
+    if (!bridge || !bridge.hosted) { console.error("client_error:", message, stack); return; }
+    bridge.call("client_error", { message: String(message), stack: String(stack || "") }).catch(function () {});
+  }
+  // Nothing on the page can be trusted now, so only Close is left.
+  function stop(message) {
+    if (S.broken) return;
+    if (S.busy === "apply" && message === BROKEN) message = BROKEN_MIDWAY;
+    S.broken = message;
+    clearTimeout(S.sayTimer);
+    clearTimeout(S.foundTimer);
+    clearTimeout(S.namingTimer);
+    $("main-body").inert = true;
+    foot(message, true);
+    text($("tool-state"), "Stopped");
+    lock($("btn-apply"), true);
+    lock($("btn-close"), false);
+    ui.announce(message);
+    $("btn-close").focus();
+  }
+  function foot(words, problem) {
+    text($("action-note"), words);
+    toggleClass($("foot"), "problem", problem);
+    show($("btn-again"), false);
+    show($("btn-show"), false);
+    show($("btn-goto"), false);
+  }
+  function breakDown(error) {
+    report(reasonOf(error), error && error.stack);
+    stop(BROKEN);
+  }
+  window.addEventListener("error", function (event) {
+    report(event.message, event.error && event.error.stack);
+    stop(BROKEN);
+  });
+  window.addEventListener("unhandledrejection", function (event) { breakDown(event.reason); });
+
+  /* ================================================================
+     How calls travel. The bridge answers one at a time, in the order asked, and every answer is the whole state. It is
+     shown once nothing else is waiting, so that only the last one counts.
+     ================================================================ */
+  function lockPage(name, words) {
+    if (!S.busy) {
+      var active = document.activeElement;
+      S.focusBack = active && active !== document.body ? active : null;
+    }
+    S.busy = name;
+    S.busyWords = words;
+    $("main-body").inert = true;
+  }
+  // Focus that was in the page while it was locked goes back where it was, when it is still there.
+  function unlockPage() {
+    S.busy = "";
+    S.busyWords = "";
+    $("main-body").inert = false;
+    var back = S.focusBack;
+    S.focusBack = null;
+    return function () {
+      var active = document.activeElement;
+      if (active && active !== document.body && active.getClientRects().length) return;
+      if (back && back.isConnected && back.getClientRects().length) back.focus({ preventScroll: true });
+    };
+  }
+  // What Python says once is kept, whether or not this answer is the one that gets shown.
+  function harvest(state) {
+    if (state.patterns) takePatterns(state.patterns);
+    if (state.notices && state.notices.length) {
+      S.notices = S.notices.concat(state.notices);
+      ui.announce(state.notices.join(" "));
+    }
+  }
+  /* options: {busy: [name, words], quiet, relist, then(result), fail(reason), broke(result)} */
+  function call(method, args, options) {
+    var opt = options || {}, restore = null;
+    S.pending += 1;
+    if (opt.quiet) S.looking += 1;
+    else {
+      S.failure = "";
+      S.retry = null;
+      S.notices = [];
+    }
+    if (opt.busy) lockPage(opt.busy[0], opt.busy[1]);
+    paint();
+    return bridge.call(method, args).then(function (result) {
+      S.pending -= 1;
+      if (opt.quiet) S.looking -= 1;
+      if (S.broken) { if (opt.broke) opt.broke(result); return; }
+      if (opt.busy) restore = unlockPage();
+      if (opt.relist) S.relist = true;
+      if (result && typeof result === "object" && "revision" in result) {
+        harvest(result);
+        S.latest = result;
+      }
+      if (!S.pending) display(); else paint();
+      if (restore) restore();
+      if (opt.then) opt.then(result);
+      settle();
+    }, function (error) {
+      S.pending -= 1;
+      if (opt.quiet) S.looking -= 1;
+      var reason = reasonOf(error);
+      report(method + " failed: " + reason, error.stack);
+      if (S.broken) { if (opt.broke) opt.broke(null, reason); return; }
+      if (opt.busy) restore = unlockPage();
+      if (opt.fail) opt.fail(reason);
+      else {
+        S.failure = sentence(reason);
+        ui.announce(S.failure);
+      }
+      if (!S.pending) display(); else paint();
+      if (restore) restore();
+      settle();
+    }).catch(breakDown);
+  }
+  // What waited for the answers: a press, or a close.
+  function settle() {
+    if (S.pending || S.broken) return;
+    if (S.closeWanted) {
+      S.closeWanted = false;
+      close();
+      return;
+    }
+    if (S.held !== null) {
+      var held = S.held;
+      S.held = null;
+      if (!S.state.primary) return;
+      if (seen() === held && S.state.primary.enabled) press();
+      else {
+        S.early = true;
+        paint();
+        sayNote();
+      }
+    }
+  }
+  // What the last state shows of a run, to tell whether a press on the one can be carried out on another.
+  function seen() {
+    var s = S.state;
+    return JSON.stringify([s.rows, s.primary, s.does, s.undo, s.mode, s.naming, s.blocked, s.edits]);
+  }
+
+  /* ----- what a state brings ----- */
+  function takePatterns(patterns) {
+    var signature = JSON.stringify(patterns);
+    if (S.patterns && S.patterns.signature === signature) return;
+    S.patterns = { model: patterns.model, drafting: patterns.drafting, shapes: patterns.shapes, signature: signature };
+    S.shapeNames = {};
+    Object.keys(patterns.shapes).forEach(function (key) {
+      S.shapeNames[key.toLowerCase()] = key;
+      var bare = bareName(key).toLowerCase();
+      if (!has(S.shapeNames, bare)) S.shapeNames[bare] = key;
+    });
+    S.drawn += 1;
+  }
+  function display() {
+    var was = S.state;
+    S.state = S.latest;
+    var s = S.state;
+    if (!s) { paint(); return; }
+    var path = s.library ? s.library.path : null;
+    if (path !== S.path) {
+      resetForLibrary();
+      S.path = path;
+    }
+    if (s.library) {
+      S.byKey = {};
+      s.rows.forEach(function (row) { S.byKey[row.key] = row; });
+      var keys = s.rows.map(function (row) { return row.key; }).join("\n");
+      if (keys !== S.keys) {
+        S.keys = keys;
+        S.relist = true;
+        forgetGone();
+      }
+    }
+    paint();
+    say(was);
+    if (s.opening && !S.openingAsked) {
+      S.openingAsked = true;
+      afterPaint(openRemembered);
+    }
+    // The pane that replaces another takes the focus that the other had.
+    moveOn(was, s);
+  }
+  function resetForLibrary() {
+    S.checked = {};
+    S.decided = {};
+    S.refusals = {};
+    S.sent = {};
+    S.typed = {};
+    S.cell = S.picker = S.lookProblem = S.open = S.current = S.anchor = null;
+    S.chip = "all";
+    S.query = $("search").value = "";
+    S.keys = "";
+    S.relist = true;
+    S.first = true;
+    S.saidProblems = {};
+    hideReport();
+  }
+  function forgetGone() {
+    [S.checked, S.decided].forEach(function (kept) {
+      Object.keys(kept).forEach(function (key) { if (!has(S.byKey, key)) delete kept[key]; });
+    });
+    Object.keys(rows).forEach(function (key) { if (!has(S.byKey, key)) delete rows[key]; });
+    Object.keys(S.refusals).forEach(function (name) { if (!has(S.byKey, S.refusals[name].key)) delete S.refusals[name]; });
+  }
+  function viewOf(s) {
+    if (!s) return "";
+    if (s.importing) return s.importing.saved ? "saved" : "import";
+    if (s.opening) return "opening";
+    return s.library ? "library" : "welcome";
+  }
+  function moveOn(was, s) {
+    var before = viewOf(was), now = viewOf(s);
+    if (before === now) return;
+    if (now === "import") focusOn($("import-title"));
+    else if (now === "saved") focusOn($("btn-goon"));
+    else if (before && before !== "opening" && (now === "library" || now === "welcome")) {
+      var active = document.activeElement;
+      if (!active || active === document.body || !active.getClientRects().length || $("preview-pane").contains(active)) {
+        focusOn(now === "library" ? $("search") : $("welcome-title"));
+      }
+    }
+  }
+  function afterPaint(fn) {
+    var done = false;
+    function go() {
+      if (done) return;
+      done = true;
+      fn();
+    }
+    if (window.requestAnimationFrame) window.requestAnimationFrame(function () { window.requestAnimationFrame(go); });
+    setTimeout(go, 500);
+  }
+
+  /* ================================================================
+     Words about a library and its rows
+     ================================================================ */
+  function library() { return S.state && S.state.library; }
+  function rowName(row) { return [row.mark, row.name].filter(Boolean).join(" "); }
+  function bareName(value) { return value.replace(/\s*\[(Model|Drafting)\]\s*$/i, ""); }
+  // "r,g,b" from "r,g,b" or "Name = r,g,b" with numbers up to 255, else null. A color is used only when it reads.
+  function rgbText(value) {
+    var found = /^(?:[^=]*=)?\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*$/.exec(typeof value === "string" ? value : "");
+    if (!found) return null;
+    var parts = [Number(found[1]), Number(found[2]), Number(found[3])];
+    return parts.some(function (part) { return part > 255; }) ? null : parts.join(",");
+  }
+  function colorName(value) {
+    if (!value) return "Not set";
+    var named = /^\s*([^=]+?)\s*=/.exec(value), rgb = rgbText(value);
+    if (named) return named[1];
+    return rgb ? "RGB " + rgb.split(",").join(", ") : value;
+  }
+  function patternName(value) {
+    if (!value) return "Not set";
+    return value === "None" ? "No pattern" : bareName(value);
+  }
+  function needsLook(row) { return row.problems.length > 0 || !!row.skipped; }
+  function inChip(row, chip) {
+    if (chip === "all") return true;
+    if (chip === "leftover") return row.leftover;
+    if (chip === "check") return needsLook(row);
+    return row.status === chip;
+  }
+  function found(row) {
+    var words = S.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return true;
+    var content = [row.mark, row.name, row.is, row.becomes, row.leftover && row.status === "retire" ? row.retired_name : ""];
+    LAYERS.forEach(function (layer) {
+      var value = row.layers[layer[0]].pattern;
+      if (value) content.push(patternName(value));
+    });
+    var all = content.join("\n").toLowerCase();
+    return words.every(function (word) { return all.indexOf(word) >= 0; });
+  }
+  function compareWords(a, b) { return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }); }
+  function sortValue(row, by) { return by === "mark" ? row.mark : by === "name" ? row.name : row.becomes; }
+  // Blank Marks and names go last, whichever way the list is sorted. Rows that tie keep the library's order.
+  function sorted(list) {
+    var sort = S.sort;
+    if (!sort) return list;
+    return list.map(function (row, index) { return { row: row, index: index }; }).sort(function (a, b) {
+      var order;
+      if (sort.by === "status") order = (URGENCY.indexOf(a.row.status) - URGENCY.indexOf(b.row.status)) * sort.way;
+      else {
+        var one = sortValue(a.row, sort.by), two = sortValue(b.row, sort.by);
+        if (!one !== !two) return one ? -1 : 1;
+        order = compareWords(one, two) * sort.way;
+      }
+      return order || a.index - b.index;
+    }).map(function (item) { return item.row; });
+  }
+  // Which rows are listed. It changes when what is asked for changes, not while a row is being worked on, so that no row
+  // moves or goes away under the cursor.
+  function relist() {
+    var s = S.state;
+    if (S.chip === "check" && !s.rows.some(needsLook)) S.chip = "all";
+    S.listed = sorted(s.rows.filter(function (row) { return inChip(row, S.chip) && found(row); })).map(function (row) { return row.key; });
+    S.relist = false;
+    var there = {};
+    S.listed.forEach(function (key) { there[key] = true; });
+    // What the list doesn't show is no longer checked or open, so that nothing changes out of sight.
+    Object.keys(S.checked).forEach(function (key) { if (!there[key]) delete S.checked[key]; });
+    if (S.open !== null && !there[S.open]) S.open = null;
+    if (S.current !== null && !there[S.current]) S.current = null;
+  }
+  function checkedRows() {
+    return S.listed.filter(function (key) { return S.checked[key] && has(S.byKey, key); }).map(function (key) { return S.byKey[key]; });
+  }
+
+  /* ================================================================
+     Swatches. They are drawn once they come into view.
+     ================================================================ */
+  function shapeOf(value) {
+    if (!value || value === "None" || !S.patterns) return null;
+    var key = S.shapeNames[value.toLowerCase()] || S.shapeNames[bareName(value).toLowerCase()];
+    return key ? { key: key, shape: S.patterns.shapes[key] } : null;
+  }
+  // The scale at which the tightest lines of these patterns stay ``spacing`` apart. At true size a fine one is a flat gray.
+  function scaleFor(shapes, spacing) {
+    var ppi = 96, scale = 48;
+    function tightest(shape) {
+      return (shape.grids || []).reduce(function (least, grid) {
+        var offset = Math.abs(Number(grid.offset));
+        return offset > 0 && offset < least ? offset : least;
+      }, Infinity);
+    }
+    shapes.forEach(function (shape) {
+      var tight = tightest(shape);
+      if (shape.target !== "model" && !shape.solid && isFinite(tight)) ppi = Math.max(ppi, spacing / tight);
+    });
+    shapes.forEach(function (shape) {
+      var tight = tightest(shape);
+      if (shape.target === "model" && !shape.solid && isFinite(tight)) scale = Math.min(scale, tight * ppi / spacing);
+    });
+    return { scale: Math.max(1, scale), ppi: ppi };
+  }
+  function render(holder) {
+    var spec = holder.mbSpec;
+    clear(holder);
+    var shapes = [], layers = {}, unknown = false, drawn = false;
+    ["bg", "fg"].forEach(function (name) {
+      var layer = spec[name];
+      if (!layer || !layer.pattern || layer.pattern === "None") return;
+      var found = shapeOf(layer.pattern);
+      if (!found) { unknown = true; return; }
+      shapes.push(found.shape);
+      layers[name] = { pattern: found.key, color: rgbText(layer.color) || "" };
+      drawn = true;
+    });
+    var shading = rgbText(spec.shading);
+    holder.style.background = shading ? "rgb(" + shading + ")" : "";
+    var none = !drawn && !shading && !unknown && !["bg", "fg"].some(function (name) { return spec[name] && spec[name].pattern; });
+    toggleClass(holder, "mb-unset", none);
+    toggleClass(holder, "mb-unknown", unknown);
+    if (drawn) {
+      var scale = scaleFor(shapes, spec.spacing);
+      holder.appendChild(pattern.draw(layers, S.patterns.shapes,
+        { width: spec.width, height: spec.height, scale: scale.scale, ppi: scale.ppi }).element);
+    }
+    holder.setAttribute("data-drawn", holder.getAttribute("data-want"));
+  }
+  function swatch(holder, spec) {
+    var want = JSON.stringify([spec, S.drawn]);
+    if (holder.getAttribute("data-want") === want) return;
+    holder.setAttribute("data-want", want);
+    holder.mbSpec = spec;
+    if (!observer) { render(holder); return; }
+    observer.unobserve(holder);
+    observer.observe(holder);
+  }
+  function watch() {
+    if (!window.IntersectionObserver) return;
+    observer = new window.IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (!entry.isIntersecting) return;
+        observer.unobserve(entry.target);
+        if (entry.target.getAttribute("data-drawn") !== entry.target.getAttribute("data-want")) render(entry.target);
+      });
+    });
+  }
+  function chip(node, color) {
+    var rgb = rgbText(color), value = rgb ? "rgb(" + rgb + ")" : "";
+    if (node.getAttribute("data-color") === value && node.getAttribute("data-color") !== null) return;
+    node.setAttribute("data-color", value);
+    node.style.background = value;
+    toggleClass(node, "mb-nocolor", !rgb);
+  }
+  function makeChip(color, parent) {
+    var node = make("span", "mb-chip", "", parent);
+    node.setAttribute("aria-hidden", "true");
+    chip(node, color);
+    return node;
+  }
+
+  /* ================================================================
+     Rows
+     ================================================================ */
+  function buildRow(key) {
+    var item = make("li", "mb-row");
+    item.setAttribute("data-key", key);
+    var line = make("div", "mb-line", "", item);
+    var open = button("mb-open", "", line);
+    var check = checkBox(line, "mb-rowcheck");
+    var status = make("div", "mb-status", "", line);
+    var pill = make("span", "mb-pill", "", status);
+    var edited = make("span", "mb-edited", "", status);
+    var mark = make("div", "mb-markcell", "", line);
+    var name = make("div", "mb-namecell", "", line);
+    var cell = make("div", "mb-holder", "", name);
+    var more = make("p", "mb-why", "", name);
+    var note = make("p", "mb-note", "", name);
+    var owner = make("p", "mb-note mb-owner", "", name);
+    var revit = make("div", "mb-revit", "", line);
+    var becomes = make("span", "mb-becomes", "", revit);
+    var now = make("span", "mb-now", "", revit);
+    var sides = {};
+    [["surface", "Surface"], ["cut", "Cut"]].forEach(function (side) {
+      var box = make("div", "mb-side mb-" + side[0], "", line);
+      make("span", "mb-side__key", side[1], box);
+      var art = make("span", "mb-swatch mb-swatch--row", "", box);
+      art.setAttribute("aria-hidden", "true");
+      var words = make("span", "mb-side__words", "", box);
+      sides[side[0]] = { art: art, patternName: make("span", "mb-patname", "", words), colorName: make("span", "mb-colname", "", words) };
+    });
+    return { item: item, line: line, open: open, check: check.box, label: check.label, pill: pill, edited: edited, mark: mark,
+      name: cell, more: more, note: note, owner: owner, revit: revit, becomes: becomes, now: now, sides: sides, detail: null,
+      sign: "" };
+  }
+  function cellName(key, field) { return field + "\n" + key; }
+  // One Mark or Name: the text to click, or the field while it is typed in or was refused.
+  function paintCell(holder, row, field) {
+    var key = row.key, name = cellName(key, field), title = field === "mark" ? "Mark" : "Name";
+    var refused = S.refusals[name], editing = S.cell && S.cell.name === name;
+    var value = row[field], empty = field === "mark" ? "No Mark" : "No Name";
+    if (row.leftover) {
+      clear(holder);
+      holder.mbKind = "text";
+      var words = make("span", "mb-fixed", field === "mark" ? value || empty : value, holder);
+      toggleClass(words, "mb-empty-value", !value);
+      return;
+    }
+    if (editing || refused) {
+      var input = holder.querySelector("input");
+      if (!input) {
+        clear(holder);
+        holder.mbKind = "input";
+        input = make("input", "mb-input", "", holder);
+        input.type = "text";
+        input.setAttribute("maxlength", "200");
+        input.setAttribute("autocomplete", "off");
+        input.setAttribute("spellcheck", "false");
+        input.setAttribute("data-field", field);
+        input.value = refused ? refused.text : value;
+        var problem = make("p", "ws-problem", "", holder);
+        problem.id = "cell-problem-" + field + "-" + S.listed.indexOf(key);
+      }
+      attribute(input, "aria-label", title + " of " + rowName(row));
+      var why = holder.querySelector(".ws-problem");
+      text(why, refused ? refused.reason : "");
+      show(why, !!refused);
+      attribute(input, "aria-invalid", refused ? "true" : "");
+      attribute(input, "aria-describedby", refused ? why.id : "");
+      return;
+    }
+    var sending = has(S.sent, name), shown = sending ? S.sent[name] : value;
+    var was = field === "mark" ? row.was_mark : row.was_name;
+    var cell = holder.querySelector(".mb-cell");
+    if (!cell) {
+      clear(holder);
+      holder.mbKind = "button";
+      cell = button("mb-cell mb-cell--" + field, "", holder);
+      cell.setAttribute("data-field", field);
+    }
+    text(cell, shown || empty);
+    toggleClass(cell, "mb-empty-value", !shown);
+    toggleClass(cell, "mb-changed", was !== null && was !== undefined);
+    attribute(cell, "aria-label", title + " " + (shown || "empty") + " of " + rowName(row) + ". Edit.");
+    var back = holder.querySelector(".mb-was");
+    if (was !== null && was !== undefined) {
+      if (!back) {
+        back = make("span", "mb-was", "", holder);
+        make("span", "mb-was__words", "", back);
+        button("mb-link mb-takeback", "Take back", back).setAttribute("data-field", field);
+      }
+      text(back.querySelector(".mb-was__words"), was ? "Was " + was : "Was empty");
+      attribute(back.querySelector("button"), "aria-label", "Take back the " + title + " of " + rowName(row));
+    } else if (back) holder.removeChild(back);
+  }
+  function revitWords(row) {
+    var now = "";
+    if (row.leftover) {
+      if (row.status === "retire") return { main: row.retired_name, now: "Now: " + row.is };
+      if (row.status === "delete") return { main: "Deleted", now: "Now: " + row.is };
+      return { main: row.is, now: "" };
+    }
+    if (row.status === "attention") {
+      return row.is ? { main: row.is, now: "Not changed until fixed", muted: true } : { main: row.becomes, now: "Not created until fixed", muted: true };
+    }
+    if (row.is && row.is !== row.becomes) now = "Now: " + row.is;
+    return { main: row.becomes, now: now };
+  }
+  function sideWords(row, side) {
+    var fg = row.layers[side + "_fg"];
+    return { pattern: patternName(fg.pattern), color: fg.color ? colorName(fg.color) : "" };
+  }
+  function swatchSpec(row, side, width, height, spacing) {
+    return { fg: row.layers[side + "_fg"], bg: row.layers[side + "_bg"], shading: side === "surface" ? row.shading.color : "",
+      width: width, height: height, spacing: spacing };
+  }
+  function firstProblem(row) {
+    var list = row.problems.slice().sort(function (a, b) { return (b.blocking ? 1 : 0) - (a.blocking ? 1 : 0); });
+    var words = list.map(function (problem) { return problem.text; });
+    if (row.skipped) words.unshift("Left out of the last run: " + sentence(row.skipped));
+    return words;
+  }
+  function rowSummary(row) {
+    var words = [(row.mark || "No Mark") + ", " + (row.name || "no name") + ".", "Status " + STATUS[row.status] + "."];
+    var revit = revitWords(row);
+    words.push("In Revit " + sentence(revit.main) + (revit.now ? " " + sentence(revit.now) : ""));
+    if (row.was_mark !== null || row.was_name !== null || row.look_edited) words.push("Edited.");
+    var problems = firstProblem(row);
+    if (problems.length) words.push(problems.join(" "));
+    if (row.note) words.push(sentence(row.note));
+    if (row.owner) words.push(row.owner + " is editing it.");
+    return words.join(" ");
+  }
+  function paintRow(key) {
+    var row = S.byKey[key], made = rows[key] || (rows[key] = buildRow(key));
+    var open = S.open === key, on = !!S.checked[key];
+    var sign = JSON.stringify([row, open, on, S.drawn, S.refusals[cellName(key, "mark")], S.refusals[cellName(key, "name")],
+      has(S.sent, cellName(key, "mark")) && S.sent[cellName(key, "mark")], has(S.sent, cellName(key, "name")) && S.sent[cellName(key, "name")],
+      S.cell && S.cell.key === key ? S.cell.name : "", open ? S.listed.indexOf(key) : 0]);
+    if (made.sign === sign) return made.item;
+    made.sign = sign;
+    attribute(made.item, "data-status", row.status);
+    attribute(made.item, "data-open", open ? "true" : "");
+    attribute(made.item, "data-edited", row.was_mark !== null || row.was_name !== null || row.look_edited ? "true" : "");
+    attribute(made.open, "aria-expanded", String(open));
+    attribute(made.open, "aria-label", "Details of " + rowSummary(row));
+    made.check.checked = on;
+    attribute(made.check, "aria-label", "Check " + rowName(row));
+    text(made.pill, STATUS[row.status]);
+    attribute(made.pill, "data-status", row.status);
+    var marks = [];
+    if (row.was_mark !== null || row.was_name !== null) marks.push("Edited");
+    else if (row.look_edited) marks.push("Graphics edited");
+    text(made.edited, marks.join(""));
+    paintCell(made.mark, row, "mark");
+    paintCell(made.name, row, "name");
+    var problems = firstProblem(row), more = problems.length > 1 ? " And " + (problems.length - 1) + " more. Open the row." : "";
+    text(made.more, open || !problems.length ? "" : problems[0] + more);
+    show(made.more, !open && problems.length > 0);
+    toggleClass(made.more, "mb-bad", row.problems.some(function (problem) { return problem.blocking; }));
+    text(made.note, row.note);
+    show(made.note, !!row.note);
+    text(made.owner, row.owner ? row.owner + " is editing it." : "");
+    show(made.owner, !!row.owner);
+    var revit = revitWords(row);
+    text(made.becomes, revit.main);
+    toggleClass(made.revit, "mb-muted", !!revit.muted);
+    text(made.now, revit.now);
+    show(made.now, !!revit.now);
+    ["surface", "cut"].forEach(function (side) {
+      var words = sideWords(row, side), parts = made.sides[side];
+      text(parts.patternName, words.pattern);
+      text(parts.colorName, words.color);
+      swatch(parts.art, swatchSpec(row, side, 40, 28, 4));
+    });
+    if (made.detail) made.item.removeChild(made.detail);
+    made.detail = null;
+    if (open) made.detail = buildDetail(made.item, row);
+    return made.item;
+  }
+  function changeValue(parent, value) {
+    if (!value) { make("span", "mb-empty-value", "empty", parent); return; }
+    if (rgbText(value)) makeChip(value, parent);
+    make("span", "", value, parent);
+  }
+  function buildDetail(item, row) {
+    var node = make("div", "mb-detail", "", item);
+    node.id = "detail-" + S.listed.indexOf(row.key);
+    var names = make("dl", "mb-names", "", node);
+    function pair(term, value) {
+      make("dt", "", term, names);
+      make("dd", "", value, names);
+    }
+    pair("Name in the library", row.leftover ? "Not in the library" : [row.mark || "No Mark", row.name || "no name"].join(", "));
+    pair("In Revit now", row.is || "Not there yet");
+    pair("In Revit after", row.leftover ? revitWords(row).main : row.becomes);
+    pair("Graphics", SOURCE[row.graphics] || "");
+    var problems = firstProblem(row);
+    if (problems.length) {
+      var list = make("ul", "mb-problems", "", node);
+      problems.forEach(function (words) { make("li", "", words, list); });
+    }
+    if (row.changes.length) {
+      make("h3", "", "What changes in the project", node);
+      var changes = make("ul", "mb-changes", "", node);
+      row.changes.forEach(function (each) {
+        var entry = make("li", "", "", changes);
+        make("strong", "", each.what + ": ", entry);
+        make("span", "", "from ", entry);
+        changeValue(entry, each.from);
+        make("span", "", " to ", entry);
+        changeValue(entry, each.to);
+      });
+    } else make("p", "mb-text", row.status === "attention" ? "Nothing changes until this is fixed." : "Nothing changes in the project.", node);
+    return node;
+  }
+
+  /* ================================================================
+     Checking and opening
+     ================================================================ */
+  function check(key, on, range) {
+    if (range && S.anchor !== null && S.listed.indexOf(S.anchor) >= 0) {
+      var one = S.listed.indexOf(S.anchor), two = S.listed.indexOf(key);
+      S.listed.slice(Math.min(one, two), Math.max(one, two) + 1).forEach(function (each) {
+        if (on) S.checked[each] = true; else delete S.checked[each];
+      });
+    } else if (on) S.checked[key] = true;
+    else delete S.checked[key];
+    if (!range) S.anchor = key;
+    checked();
+  }
+  function checkAll(on) {
+    S.listed.forEach(function (key) { if (on) S.checked[key] = true; else delete S.checked[key]; });
+    checked();
+  }
+  function checked() {
+    S.picker = null;
+    S.lookProblem = null;
+    S.typed = {};
+    paint();
+    var number = checkedRows().length;
+    ui.announce(number ? number + " checked." : "Nothing checked.");
+  }
+  function toggleOpen(key) {
+    S.open = S.open === key ? null : key;
+    S.current = key;
+    paint();
+    if (S.open === key && rows[key]) rows[key].item.scrollIntoView({ block: "nearest" });    // what opened is not below the fold
+  }
+
+  /* ================================================================
+     Editing a Mark or a Name
+     ================================================================ */
+  function startEdit(key, field) {
+    var row = S.byKey[key], name = cellName(key, field);
+    if (!row || row.leftover || S.busy) return;
+    if (field === "name" && !library().has_names) { ui.announce($("library-nonames").textContent); return; }
+    S.current = key;
+    S.cell = { key: key, field: field, name: name };
+    paint();
+    var input = (field === "mark" ? rows[key].mark : rows[key].name).querySelector("input");
+    input.focus();
+    input.select();
+  }
+  function focusCell(key, field) {
+    var made = rows[key];
+    if (!made) return;
+    var holder = field === "mark" ? made.mark : made.name;
+    focusOn(holder.querySelector(".mb-cell") || holder.querySelector("input") || made.open);
+  }
+  function cancelEdit(key, field, refocus) {
+    var name = cellName(key, field);
+    S.cell = null;
+    delete S.refusals[name];
+    paint();
+    if (refocus) focusCell(key, field);
+  }
+  // Whether a field holds something that Python hasn't heard.
+  function cellDirty() {
+    var cell = S.cell;
+    if (!cell || !rows[cell.key]) return false;
+    var input = (cell.field === "mark" ? rows[cell.key].mark : rows[cell.key].name).querySelector("input");
+    var refused = S.refusals[cell.name];
+    return !!input && input.value !== (refused ? refused.text : S.byKey[cell.key][cell.field]);
+  }
+  function commitEdit(input, refocus) {
+    var cell = S.cell;
+    if (!cell) return;
+    var row = S.byKey[cell.key], value = input.value, refused = S.refusals[cell.name];
+    S.cell = null;                // before the field goes: a browser says it was left as it goes
+    if (refused && value === refused.text) {        // not sent again until it is another
+      paint();
+      return;
+    }
+    if (value === row[cell.field]) {
+      delete S.refusals[cell.name];
+      paint();
+      if (refocus) focusCell(cell.key, cell.field);
+      return;
+    }
+    edit(cell.key, cell.field, value, refocus);
+  }
+  function edit(key, field, value, refocus) {
+    var name = cellName(key, field);
+    delete S.refusals[name];
+    S.sent[name] = value;
+    S.sending += 1;
+    S.after = "";
+    S.skippedAgain = false;
+    call(field === "mark" ? "edit_mark" : "edit_name", { key: key, text: value }, {
+      then: function () {
+        S.sending -= 1;
+        delete S.sent[name];
+        paint();
+        var row = S.byKey[key];
+        if (row) ui.announce(rowName(row) + ": " + STATUS[row.status] + ".");
+      },
+      fail: function (reason) {
+        S.sending -= 1;
+        delete S.sent[name];
+        if (!has(S.byKey, key)) return;
+        S.refusals[name] = { key: key, field: field, text: value, reason: sentence(reason) };
+        S.closeWanted = false;
+        var here = document.activeElement;
+        var held = rows[key] && rows[key].item.contains(here);
+        paint();
+        ui.announce((field === "mark" ? "The Mark" : "The Name") + " wasn't changed. " + sentence(reason));
+        // It keeps its field and its reason. Focus goes back to it only if the user is still on that row.
+        if (held) focusOn((field === "mark" ? rows[key].mark : rows[key].name).querySelector("input"));
+      }
+    });
+    paint();
+    if (refocus) focusCell(key, field);
+  }
+
+  /* ================================================================
+     The rail
+     ================================================================ */
+  function setField(node, value) {
+    if (node.value !== value && !(document.activeElement === node && S.namingTimer !== null)) node.value = value;
+  }
+  function paintRail() {
+    var s = S.state, lib = library(), there = !!lib;
+    text($("library-name"), lib ? lib.name : s && s.opening ? s.opening : "No library yet.");
+    attribute($("library-name"), "title", lib ? lib.path : "");
+    text($("library-situation"), lib ? lib.situation : "");
+    show($("library-situation"), there);
+    show($("library-itself"), there && lib.by_itself);
+    var warnings = lib ? lib.warnings : [];
+    var list = $("library-warnings");
+    if (list.mbSign !== JSON.stringify(warnings)) {
+      list.mbSign = JSON.stringify(warnings);
+      clear(list);
+      warnings.forEach(function (words) { make("li", "", words, list); });
+    }
+    show(list, warnings.length > 0);
+    show($("library-nonames"), there && !lib.has_names);
+    [$("btn-excel"), $("btn-reload"), $("btn-another")].forEach(function (node) { lock(node, !there || !!S.busy); });
+
+    var naming = s && s.naming;
+    ["name-prefix", "name-separator", "name-mark", "name-name", "name-case"].forEach(function (id) { $(id).disabled = !there; });
+    if (naming && !S.namingTimer && !(S.pending > S.looking)) {
+      setField($("name-prefix"), naming.prefix);
+      setField($("name-separator"), naming.separator);
+      $("name-mark").checked = naming.include_mark;
+      $("name-name").checked = naming.include_item_name;
+      $("name-case").value = naming.item_name_case;
+    }
+    text($("name-example"), s && s.example ? s.example : "");
+    show($("example-line"), there);
+
+    var standards = s && s.standards;
+    Object.keys(MODES).forEach(function (mode) {
+      var input = $(MODES[mode]);
+      input.disabled = !there || (mode === "standard" && !(standards && standards.there));
+      if (there && !(S.pending > S.looking)) input.checked = s.mode === mode;
+      else if (!there) input.checked = false;
+    });
+    text($("standard-why"), standards && !standards.there ? standards.why : "");
+    show($("standard-why"), !!standards && !standards.there);
+  }
+
+  /* ================================================================
+     The pane: nothing yet, an import, or the list
+     ================================================================ */
+  function paintPane() {
+    var s = S.state, view = viewOf(s);
+    show($("welcome"), view === "welcome");
+    show($("opening"), view === "opening");
+    show($("import"), view === "import" || view === "saved");
+    show($("library"), view === "library");
+    // The settings belong to the library behind the import, so they wait until it is saved or canceled.
+    $("control-rail").inert = view === "import" || view === "saved";
+    var notices = S.notices.join(" ");
+    text($("notices"), notices);
+    show($("notices"), !!notices);
+    if (view === "welcome") {
+      var problem = [s.error, S.failure].filter(Boolean).join(" ");
+      text($("welcome-error"), problem);
+      show($("welcome-error"), !!problem);
+    } else if (view === "opening") text($("opening-words"), "Opening " + s.opening);
+    else if (view === "import" || view === "saved") paintImport(s.importing);
+    else if (view === "library") paintLibrary();
+  }
+  var WORDS = { ok: ["✓", "Found"], note: ["–", "Note"], look: ["!", "Needs a look"], stop: ["✕", "Stops the import"] };
+  function paintImport(importing) {
+    text($("import-title"), importing.name);
+    var saved = importing.saved;
+    show($("import-check"), !saved);
+    show($("import-saved"), !!saved);
+    if (saved) {
+      var list = $("import-sentences");
+      if (list.mbSign !== JSON.stringify(saved)) {
+        list.mbSign = JSON.stringify(saved);
+        clear(list);
+        saved.forEach(function (words) { make("li", "", words, list); });
+      }
+      return;
+    }
+    var findings = $("import-findings"), sign = JSON.stringify(importing.findings);
+    if (findings.mbSign !== sign) {
+      findings.mbSign = sign;
+      clear(findings);
+      importing.findings.forEach(function (finding) {
+        var item = make("li", "", "", findings), words = WORDS[finding.kind] || WORDS.note;
+        item.setAttribute("data-kind", finding.kind);
+        make("span", "mb-finding__mark", words[0], item).setAttribute("aria-hidden", "true");
+        make("strong", "mb-finding__word", words[1] + ": ", item);
+        make("span", "", finding.text, item);
+      });
+    }
+    text($("import-does"), importing.can_save ? importing.does : "It can't be imported until that is changed.");
+    show($("import-target"), importing.can_save);
+    text($("target-name"), importing.target.name);
+    text($("target-folder"), importing.target.folder);
+    text($("import-failure"), importing.failure || S.failure);
+    show($("import-failure"), !!(importing.failure || S.failure));
+    show($("import-saving"), S.busy === "import_save");
+    show($("btn-save"), importing.can_save);
+    lock($("btn-save"), !!S.busy);
+    lock($("btn-target"), !!S.busy);
+    lock($("btn-cancel"), !!S.busy);
+  }
+  function chipCounts() {
+    var result = {};
+    CHIPS.forEach(function (each) { result[each[0]] = 0; });
+    S.state.rows.forEach(function (row) {
+      if (!found(row)) return;
+      CHIPS.forEach(function (each) { if (inChip(row, each[0])) result[each[0]] += 1; });
+    });
+    return result;
+  }
+  function buildChips() {
+    var box = $("chips");
+    CHIPS.forEach(function (each) {
+      var label = make("label", "mb-filter", "", box);
+      var input = make("input", "", "", label);
+      input.type = "radio";
+      input.name = "mb-show";
+      input.value = each[0];
+      var face = make("span", "mb-filter__face", "", label);
+      make("span", "", each[1], face);
+      var number = make("span", "mb-filter__count", "", face);
+      chips[each[0]] = { label: label, input: input, number: number };
+      input.addEventListener("change", function () { setChip(each[0]); });
+    });
+  }
+  function setChip(name) {
+    S.chip = name;
+    S.relist = true;
+    paint();
+    sayCount(S.listed.length + (S.listed.length === 1 ? " material shown." : " materials shown."));
+  }
+  function sayCount(words) {
+    clearTimeout(S.foundTimer);
+    S.foundTimer = setTimeout(function () { ui.announce(words); }, SAY_MS);
+  }
+  function undecided() {
+    return S.state.rows.filter(function (row) { return row.leftover && row.status === "keep" && !S.decided[row.key]; }).length;
+  }
+  function paintLibrary() {
+    if (S.relist) relist();
+    var counts = chipCounts(), troubled = S.state.rows.some(needsLook);
+    CHIPS.forEach(function (each) {
+      var made = chips[each[0]];
+      made.input.checked = S.chip === each[0];
+      text(made.number, String(counts[each[0]]));
+      show(made.label, each[0] !== "check" || troubled);
+    });
+    var waiting = undecided();
+    text($("leftover-words"), waiting ? count(waiting, "material") + " in the project " + (waiting === 1 ? "isn't" : "aren't") + " in the library." : "");
+    show($("leftover-line"), waiting > 0 && S.chip !== "leftover");
+    var held = $("rows").contains(document.activeElement);
+    arrange($("rows"), S.listed.map(paintRow));
+    rove();
+    if (held && !$("rows").contains(document.activeElement)) focusOn(S.current !== null ? rows[S.current].open : $("search"));
+    ["status", "mark", "name", "revit"].forEach(function (by) {
+      var head = $("sort-" + by), on = !!S.sort && S.sort.by === by;
+      attribute(head, "data-way", on ? (S.sort.way > 0 ? "up" : "down") : "");
+      attribute(head, "aria-label", "Sort by " + SORTS[by] + (on ? ", now " + (S.sort.way > 0 ? "ascending" : "descending") : ""));
+    });
+    var all = S.listed.length > 0 && S.listed.every(function (key) { return S.checked[key]; });
+    $("check-all").checked = all;
+    $("check-all").disabled = !S.listed.length;
+    $("check-all").indeterminate = !all && S.listed.some(function (key) { return S.checked[key]; });
+    var empty = !S.listed.length;
+    show($("empty"), empty);
+    show($("list-keys"), !empty);
+    text($("empty-words"), !empty ? "" : !S.state.rows.length ? "The library has no materials." :
+      S.query.trim() ? "Nothing matches your search." : "No material is in this group.");
+    show($("btn-show-all"), empty && S.state.rows.length > 0);
+    paintPanel();
+  }
+  // The list is one stop for Tab: the current row. Tab goes on into its controls.
+  function rove() {
+    if (S.current === null || S.listed.indexOf(S.current) < 0) S.current = S.listed.length ? S.listed[0] : null;
+    S.listed.forEach(function (key) {
+      var made = rows[key], inside = key === S.current;
+      if (made.roved === inside && made.rovedSign === made.sign) return;
+      made.roved = inside;
+      made.rovedSign = made.sign;
+      each(made.line.querySelectorAll("button, input"), function (control) { attribute(control, "tabindex", inside ? "0" : "-1"); });
+    });
+  }
+
+  /* ================================================================
+     The panel for the checked rows
+     ================================================================ */
+  function shared(list, get) {
+    var first = get(list[0]);
+    return list.every(function (row) { return get(row) === first; }) ? first : null;
+  }
+  function layerOf(list, layer, part) { return shared(list, function (row) { return row.layers[layer][part]; }); }
+  function panelSign(chosen) {
+    var s = S.state;
+    return JSON.stringify([chosen.map(function (row) { return [row.key, row.layers, row.shading, row.can_delete, row.status, row.retired_name]; }),
+      s.mode, s.standards, s.colors, s.can_delete, S.picker, S.lookProblem, S.drawn]);
+  }
+  function paintPanel() {
+    var chosen = checkedRows(), panel = $("panel");
+    show(panel, chosen.length > 0);
+    toggleClass($("library"), "mb-with-panel", chosen.length > 0);
+    if (!chosen.length) {
+      clear(panel);
+      panel.mbSign = "";
+      return;
+    }
+    var sign = panelSign(chosen);
+    if (panel.mbSign === sign) return;
+    var active = document.activeElement;
+    var at = panel.contains(active) ? active.getAttribute("data-at") : null;
+    panel.mbSign = sign;
+    clear(panel);
+    var mine = chosen.filter(function (row) { return !row.leftover; }), others = chosen.filter(function (row) { return row.leftover; });
+    if (mine.length) graphicsPanel(panel, mine);
+    if (others.length) leftoverPanel(panel, others);
+    if (at) {
+      var again = panel.querySelector("[data-at=" + at + "]");
+      if (again) again.focus();
+    }
+  }
+  function bigSwatch(parent, chosen, side, title) {
+    var figure = make("figure", "mb-big", "", parent);
+    make("figcaption", "", title, figure);
+    var several = [side + "_fg", side + "_bg"].some(function (layer) {
+      return layerOf(chosen, layer, "pattern") === null || layerOf(chosen, layer, "color") === null;
+    }) || (side === "surface" && shared(chosen, function (row) { return row.shading.color; }) === null);
+    var art = make("span", "mb-swatch mb-swatch--big", "", figure);
+    art.setAttribute("aria-hidden", "true");
+    if (several) {
+      toggleClass(art, "mb-several", true);
+      art.textContent = "Several";
+      make("span", "sr-only", "Several different ones.", figure);
+      return;
+    }
+    var words = sideWords(chosen[0], side).pattern;
+    var unset = !chosen[0].layers[side + "_fg"].pattern && !chosen[0].layers[side + "_bg"].pattern &&
+      !(side === "surface" && chosen[0].shading.color);
+    if (unset) {
+      toggleClass(art, "mb-unset", true);
+      toggleClass(art, "mb-several", true);
+      art.textContent = "Not set";
+    } else swatch(art, swatchSpec(chosen[0], side, 132, 84, 6));
+    make("span", "sr-only", words, figure);
+  }
+  function graphicsPanel(panel, chosen) {
+    var s = S.state, box = make("section", "mb-panel__part", "", panel);
+    var words = chosen.length === 1 ? rowName(chosen[0]) : chosen.length + " materials";
+    make("h3", "", "Graphics of " + words, box);
+    var bigs = make("div", "mb-bigs", "", box);
+    bigSwatch(bigs, chosen, "surface", "Surface");
+    bigSwatch(bigs, chosen, "cut", "Cut");
+    if (s.mode !== "custom") {
+      make("p", "mb-text", s.mode === "standard" ? "They come from your firm's standard. To change them here, choose Custom under Graphics."
+        : "They stay as they are. To change them here, choose Custom under Graphics.", box);
+      var custom = button("mb-link", "Choose Custom", box);
+      custom.setAttribute("data-at", "custom");
+      custom.addEventListener("click", function () { setMode("custom"); });
+      return;
+    }
+    make("p", "mb-text mb-changes-count", "Changes here apply to " + count(chosen.length, "material") + ".", box);
+    ["Surface", "Cut"].forEach(function (group) {
+      var set = make("fieldset", "mb-set", "", box);
+      make("legend", "", group, set);
+      LAYERS.filter(function (layer) { return layer[1] === group; }).forEach(function (layer) { layerRows(set, chosen, layer); });
+    });
+    shadingRows(box, chosen);
+    var standard = button("mb-link", "Back to the standard", box);
+    standard.setAttribute("data-at", "standard");
+    lock(standard, !s.standards.there);
+    standard.addEventListener("click", function () {
+      if (isLocked(standard)) { ui.announce(s.standards.why); return; }
+      S.picker = null;
+      call("to_standard", { keys: keysOf(chosen) }, { then: function () { ui.announce("Graphics updated."); } });
+    });
+    if (!s.standards.there) make("p", "mb-text mb-muted", s.standards.why, box);
+  }
+  function keysOf(list) { return list.map(function (row) { return row.key; }); }
+  function problemLine(parent, place) {
+    if (!S.lookProblem || S.lookProblem.place !== place) return;
+    var line = make("p", "ws-problem", S.lookProblem.reason, parent);
+    line.id = "look-problem";
+  }
+  function layerRows(set, chosen, layer) {
+    var name = layer[0], value = layerOf(chosen, name, "pattern"), color = layerOf(chosen, name, "color");
+    var group = make("div", "mb-layer", "", set);
+    make("span", "mb-layer__key", layer[2], group);
+    var choose = button("mb-value mb-pattern", "", group);
+    choose.setAttribute("data-at", name + "-pattern");
+    if (value !== null) {
+      var art = make("span", "mb-swatch mb-swatch--row", "", choose);
+      art.setAttribute("aria-hidden", "true");
+      swatch(art, { fg: { pattern: value, color: color || "0,0,0" }, bg: null, shading: "", width: 40, height: 28, spacing: 4 });
+    }
+    var shownPattern = value === null ? "Several" : patternName(value);
+    make("span", "mb-value__words", shownPattern, choose);
+    attribute(choose, "aria-label", layer[3] + " pattern: " + shownPattern);
+    attribute(choose, "aria-expanded", String(!!S.picker && S.picker.layer === name && S.picker.kind === "pattern"));
+    choose.addEventListener("click", function () { openPicker("pattern", name); });
+    var paint = button("mb-value mb-color", "", group);
+    paint.setAttribute("data-at", name + "-color");
+    if (color !== null) makeChip(color, paint);
+    var shownColor = color === null ? "Several" : colorName(color);
+    make("span", "mb-value__words", shownColor, paint);
+    attribute(paint, "aria-label", layer[3] + " color: " + shownColor);
+    attribute(paint, "aria-expanded", String(!!S.picker && S.picker.layer === name && S.picker.kind === "color"));
+    paint.addEventListener("click", function () { openPicker("color", name); });
+    if (S.picker && S.picker.layer === name) {
+      if (S.picker.kind === "pattern") patternPicker(group, chosen, layer, value);
+      else colorPicker(group, chosen, name, layer[3]);
+    }
+    problemLine(group, name);
+  }
+  function shadingRows(box, chosen) {
+    var set = make("fieldset", "mb-set", "", box);
+    make("legend", "", "Shading", set);
+    var color = shared(chosen, function (row) { return row.shading.color; });
+    var group = make("div", "mb-layer", "", set);
+    make("span", "mb-layer__key", "Color", group);
+    var paint = button("mb-value mb-color", "", group);
+    paint.setAttribute("data-at", "shading-color");
+    if (color !== null) makeChip(color, paint);
+    var shown = color === null ? "Several" : colorName(color);
+    make("span", "mb-value__words", shown, paint);
+    attribute(paint, "aria-label", "Shading color: " + shown);
+    attribute(paint, "aria-expanded", String(!!S.picker && S.picker.layer === "shading"));
+    paint.addEventListener("click", function () { openPicker("color", "shading"); });
+    if (S.picker && S.picker.layer === "shading") colorPicker(group, chosen, "shading", "Shading");
+    var render = shared(chosen, function (row) { return row.shading.render; });
+    var made = checkBox(set, "mb-render");
+    made.box.setAttribute("data-at", "shading-render");
+    made.box.checked = render === true;
+    made.box.indeterminate = render === null;
+    make("span", "", "Use the render appearance" + (render === null ? " (several)" : ""), made.label);
+    made.box.addEventListener("change", function () { editLook(chosen, "shading", { render: made.box.checked }, "shading"); });
+    var percent = shared(chosen, function (row) { return row.shading.transparency; });
+    var field = make("label", "mb-field mb-transparency", "", set);
+    make("span", "", "Transparency, 0 to 100", field);
+    var input = make("input", "", "", field);
+    input.type = "text";
+    input.setAttribute("inputmode", "numeric");
+    input.setAttribute("maxlength", "6");
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("data-at", "shading-transparency");
+    input.value = has(S.typed, "transparency") ? S.typed.transparency : percent === null ? "" : percent;
+    attribute(input, "placeholder", percent === null ? "Several" : "");
+    var last = percent === null ? "" : percent;
+    function send() {
+      var value = input.value.trim();
+      if (value === last || value === "") return;
+      last = value;
+      editLook(chosen, "shading", { transparency: value }, "shading");
+    }
+    input.addEventListener("input", function () { S.typed.transparency = input.value; });
+    input.addEventListener("change", send);
+    input.addEventListener("keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); send(); } });
+    problemLine(set, "shading");
+    if (S.lookProblem && S.lookProblem.place === "shading") attribute(input, "aria-describedby", "look-problem");
+  }
+  function editLook(chosen, layer, changes, place) {
+    S.lookProblem = null;
+    call("edit_look", { keys: keysOf(chosen), layer: layer, changes: changes }, {
+      then: function () {
+        delete S.typed.transparency;
+        delete S.typed.color;
+        if (S.picker && S.picker.layer === layer) closePicker();
+        else paint();
+        ui.announce("Graphics updated on " + count(chosen.length, "material") + ".");
+      },
+      fail: function (reason) {
+        S.lookProblem = { place: place, reason: sentence(reason) };
+        paint();
+        ui.announce(sentence(reason));
+      }
+    });
+  }
+  function openPicker(kind, layer) {
+    var same = S.picker && S.picker.kind === kind && S.picker.layer === layer;
+    S.picker = same ? null : { kind: kind, layer: layer, query: "", active: 0 };
+    S.lookProblem = null;
+    delete S.typed.color;
+    paint();
+    if (!same) {
+      var first = $("panel").querySelector(kind === "pattern" ? ".mb-picker__search" : ".mb-picker button");
+      if (!first) first = $("panel").querySelector(".mb-picker input");
+      focusOn(first);
+    }
+  }
+  function closePicker() {
+    var picker = S.picker, panel = $("panel");
+    var had = panel.contains(document.activeElement) || document.activeElement === document.body;
+    S.picker = null;
+    paint();
+    if (picker && had) focusOn($("panel").querySelector("[data-at=" + (picker.layer === "shading" ? "shading" : picker.layer) + "-" + picker.kind + "]"));
+  }
+  function patternPicker(parent, chosen, layer, current) {
+    var name = layer[0], box = make("div", "mb-picker", "", parent);
+    var search = make("input", "mb-picker__search", "", box);
+    search.type = "search";
+    search.value = S.picker.query;
+    search.setAttribute("placeholder", "Search patterns");
+    search.setAttribute("role", "combobox");
+    search.setAttribute("aria-expanded", "true");
+    search.setAttribute("aria-controls", "pattern-options");
+    search.setAttribute("aria-autocomplete", "list");
+    search.setAttribute("aria-label", "Search patterns for " + layer[3].toLowerCase());
+    search.setAttribute("autocomplete", "off");
+    search.setAttribute("spellcheck", "false");
+    var list = make("ul", "mb-options", "", box);
+    list.id = "pattern-options";
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", "Patterns");
+    var options = [];
+    function pick(value) { editLook(chosen, name, { pattern: value }, name); }
+    function option(value, words) {
+      var item = make("li", "mb-option", "", list);
+      item.id = "pattern-option-" + options.length;
+      item.setAttribute("role", "option");
+      attribute(item, "aria-selected", String(value === current));
+      var art = make("span", "mb-swatch mb-swatch--row", "", item);
+      art.setAttribute("aria-hidden", "true");
+      if (value !== "None") swatch(art, { fg: { pattern: value, color: "0,0,0" }, bg: null, shading: "", width: 40, height: 28, spacing: 4 });
+      make("span", "", words, item);
+      if (value === current) make("span", "mb-option__current", "Current", item);
+      item.addEventListener("click", function () { pick(value); });
+      options.push({ value: value, node: item });
+    }
+    function highlight() {
+      if (!options.length) { search.removeAttribute("aria-activedescendant"); return; }
+      S.picker.active = Math.max(0, Math.min(S.picker.active, options.length - 1));
+      options.forEach(function (each, index) { toggleClass(each.node, "mb-active", index === S.picker.active); });
+      search.setAttribute("aria-activedescendant", options[S.picker.active].node.id);
+      options[S.picker.active].node.scrollIntoView({ block: "nearest" });
+    }
+    function fillList() {
+      clear(list);
+      options = [];
+      var words = S.picker.query.trim().toLowerCase();
+      function matching(value) { return patternName(value).toLowerCase().indexOf(words) >= 0; }
+      if (matching("None")) option("None", "No pattern");
+      var patterns = S.patterns || { model: [], drafting: [] };
+      // Only the foreground of the surface takes model patterns.
+      (name === "surface_fg" ? [["Model", patterns.model]] : []).concat([["Drafting", patterns.drafting]]).forEach(function (group) {
+        var found = group[1].filter(matching);
+        if (!found.length) return;
+        var head = make("li", "mb-options__group", group[0], list);
+        head.setAttribute("role", "presentation");
+        found.forEach(function (value) { option(value, patternName(value)); });
+      });
+      if (!options.length) make("li", "mb-options__group", "No pattern matches.", list).setAttribute("role", "presentation");
+      highlight();
+    }
+    search.addEventListener("input", function () {
+      S.picker.query = search.value;
+      S.picker.active = 0;
+      fillList();
+      sayCount(options.length + " found");
+    });
+    search.addEventListener("keydown", function (event) {
+      var key = event.key;
+      if (key === "ArrowDown" || key === "ArrowUp") {
+        event.preventDefault();
+        S.picker.active += key === "ArrowDown" ? 1 : -1;
+        highlight();
+      } else if (key === "Enter") {
+        event.preventDefault();
+        if (options[S.picker.active]) pick(options[S.picker.active].value);
+      }
+    });
+    fillList();
+  }
+  function colorPicker(parent, chosen, layer, title) {
+    var box = make("div", "mb-picker", "", parent);
+    var colors = make("div", "mb-colors", "", box);
+    colors.setAttribute("role", "group");
+    colors.setAttribute("aria-label", "Colors in the library");
+    S.state.colors.forEach(function (color) {
+      var choose = button("mb-swatchbutton", "", colors);
+      makeChip(color, choose);
+      make("span", "", colorName(color), choose);
+      choose.addEventListener("click", function () { editLook(chosen, layer, { color: color }, layer); });
+    });
+    var field = make("label", "mb-field", "", box);
+    make("span", "", "Red, green, blue (0 to 255), or #rrggbb", field);
+    var input = make("input", "", "", field);
+    input.type = "text";
+    input.setAttribute("maxlength", "40");
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("spellcheck", "false");
+    input.setAttribute("data-at", "color-text");
+    input.value = has(S.typed, "color") ? S.typed.color : "";
+    var use = button("mb-link", "Use this color", box);
+    function send() {
+      var value = input.value.trim(), hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(value);
+      if (!value) return;
+      if (hex) value = [parseInt(hex[1], 16), parseInt(hex[2], 16), parseInt(hex[3], 16)].join(",");
+      editLook(chosen, layer, { color: value }, layer);
+    }
+    input.addEventListener("input", function () { S.typed.color = input.value; });
+    input.addEventListener("keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); send(); } });
+    use.addEventListener("click", send);
+    attribute(input, "aria-label", title + " color as numbers or #rrggbb");
+    if (S.lookProblem && S.lookProblem.place === layer) attribute(input, "aria-describedby", "look-problem");
+  }
+  function leftoverPanel(panel, chosen) {
+    var s = S.state, box = make("section", "mb-panel__part", "", panel);
+    make("h3", "", chosen.length === 1 ? "Leftover: " + rowName(chosen[0]) : chosen.length + " leftovers", box);
+    make("p", "mb-text", "These materials are in the project, but not in the library.", box);
+    var actions = make("div", "mb-actions", "", box);
+    var free = chosen.filter(function (row) { return row.can_delete; }).length;
+    var deletable = s.can_delete && free > 0;
+    [["keep", "Keep"], ["retire", "Retire"], ["delete", "Delete"]].forEach(function (action) {
+      var node = button("mb-action", action[1], actions);
+      node.setAttribute("data-at", action[0]);
+      if (action[0] === "delete") {
+        lock(node, !deletable);
+        attribute(node, "aria-describedby", "delete-why");
+      }
+      node.addEventListener("click", function () {
+        if (isLocked(node)) { ui.announce($("delete-why").textContent); return; }
+        chooseAction(chosen, action[0]);
+      });
+    });
+    make("p", "mb-text", "Retire renames " + (chosen.length === 1 ? "it to " + chosen[0].retired_name + "." :
+      "each one, the first to " + chosen[0].retired_name + ".") + " What uses it keeps it.", box);
+    var why = !s.can_delete ? "This Revit can't say which materials nothing uses." :
+      !free ? (chosen.length === 1 ? "Something in the project uses it, so it can't be deleted." : "Something in the project uses them, so they can't be deleted.") :
+      free < chosen.length ? "Something in the project uses " + (chosen.length - free) + " of them. Delete leaves those as they are." : "";
+    var line = make("p", "mb-text", why, box);
+    line.id = "delete-why";
+    show(line, !!why);
+  }
+  function chooseAction(chosen, action) {
+    chosen.forEach(function (row) { S.decided[row.key] = true; });
+    var keys = action === "delete" ? keysOf(chosen.filter(function (row) { return row.can_delete; })) : keysOf(chosen);
+    call("choose_action", { keys: keys, action: action }, {
+      then: function () {
+        ui.announce(count(keys.length, "leftover") + (action === "keep" ? " kept." : action === "retire" ? " to retire." : " to delete."));
+      }
+    });
+  }
+
+  /* ================================================================
+     The header and the foot
+     ================================================================ */
+  function blockingRows() {
+    return S.state.rows.filter(function (row) { return row.problems.some(function (problem) { return problem.blocking; }); });
+  }
+  function idleNote(s) {
+    var held = blockingRows().length;
+    if (!s.rows.length) return "The library has no materials.";
+    if (held) return "Nothing else needs a change.";
+    return "The project matches the library. There is nothing to apply.";
+  }
+  function runNote(s) {
+    var does = s.does.join(", ");
+    var words = does ? does.charAt(0).toUpperCase() + does.slice(1) + ". The library is saved along with it. " + (s.undo ? UNDO : NO_UNDO)
+      : "The project needs no change. This saves your edits in the library.";
+    var skipped = s.rows.filter(function (row) { return !!row.skipped; }).length;
+    if (skipped) words = "Pressing again tries the " + (skipped === 1 ? "material that was" : skipped + " materials that were") + " left out. " + words;
+    else if (S.skippedAgain) words = "Pressing again tries the same change. " + words;
+    return words;
+  }
+  // What a press will do, or why there is nothing to press.
+  function willNote(s) {
+    var held = blockingRows().length;
+    var cannot = held ? count(held, "material") + " can't be applied." : "";
+    var note = s.primary.enabled ? runNote(s) : idleNote(s);
+    if (S.early) note = "Check the list, then press the button again. " + note;
+    return (s.primary.enabled ? [note, cannot] : [cannot, note]).filter(Boolean).join(" ");
+  }
+  // {words, problem, again, show, goto} of the foot.
+  function footNote() {
+    var s = S.state;
+    if (S.busy === "apply") return { words: "Revit is making the change…" };
+    if (S.busy) return { words: S.busyWords };
+    if (!s) return S.failure ? { words: S.failure + " Press Try again.", problem: true } : { words: "Reading the project…" };
+    if (s.opening) return S.failure ? { words: S.failure + " Press Try again.", problem: true } : { words: "Opening " + s.opening };
+    if (s.importing) return { words: s.importing.saved ? "Press Go on to see the list." : "Save the library or cancel the import first." };
+    if (!s.library) return { words: "Open or import a library to start." };
+    if (s.blocked) return { words: [S.failure, s.blocked].filter(Boolean).join(" "), problem: true, again: s.again };
+    var show = blockingRows().length > 0;
+    // A mistake is said where it is, and here. What a press would do stays in the note.
+    var mistake = S.failure, goto = false, refused = Object.keys(S.refusals);
+    if (refused.length) {
+      var first = S.refusals[refused[0]];
+      mistake = refused.length > 1 ? refused.length + " changes weren't made." :
+        "The " + (first.field === "mark" ? "Mark" : "Name") + " of " + rowName(S.byKey[first.key]) + " wasn't changed.";
+      goto = true;
+    } else if (S.lookProblem) mistake = "A change to the graphics wasn't made.";
+    if (mistake) return { words: mistake + " " + willNote(s), problem: true, goto: goto, show: show };
+    return { words: willNote(s), show: show };
+  }
+  function paintFoot() {
+    var note = footNote(), control = $("btn-apply"), s = S.state;
+    text($("action-note"), note.words);
+    toggleClass($("foot"), "problem", !!note.problem);
+    show($("btn-again"), !!note.again);
+    show($("btn-show"), !!note.show && S.chip !== "check");
+    show($("btn-goto"), !!note.goto);
+    var label = S.retry ? "Try again" : s && s.primary && !s.importing ? s.primary.label : "Apply";
+    text($("apply-label"), label);
+    var off = !!S.busy || (!S.retry && !(s && s.library && !s.importing && !s.opening && s.primary.enabled));
+    lock(control, off);
+    lock($("btn-close"), S.busy === "apply");
+  }
+  function stateWords() {
+    var s = S.state;
+    if (S.busy === "apply") return "Writing in Revit…";
+    if (S.busy === "import_save") return "Saving…";
+    if (S.busy) return "Working…";
+    if (!s) return S.failure ? "Not read" : "Reading the project…";
+    if (s.opening) return "Opening…";
+    if (s.importing) return "Import";
+    if (!s.library) return "No library";
+    if (s.blocked) return "Library can't be written";
+    if (S.after) return S.after;
+    if (s.primary.enabled) return "Nothing applied yet";
+    return blockingRows().length ? "Needs a change" : "Up to date";
+  }
+  function paint() {
+    if (S.broken) return;
+    paintRail();
+    paintPane();
+    paintFoot();
+    text($("tool-state"), stateWords());
+  }
+
+  /* ----- what is said after a state ----- */
+  function sayNote() { ui.announce($("action-note").textContent); }
+  function newProblems(s) {
+    var now = {}, news = [];
+    s.rows.forEach(function (row) {
+      var words = row.problems.filter(function (problem) { return problem.blocking; }).map(function (problem) { return problem.text; }).join(" ");
+      if (!words) return;
+      now[row.key] = words;
+      if (S.saidProblems[row.key] !== words) news.push(rowName(row) + ". " + words);
+    });
+    S.saidProblems = now;
+    return news;
+  }
+  function say(was) {
+    var s = S.state;
+    if (!s.library) {
+      S.first = true;
+      S.saidProblems = {};
+      if (viewOf(was) !== viewOf(s)) {
+        if (s.error) ui.announce(s.error);
+        else if (s.importing) ui.announce(s.importing.saved ? s.importing.saved.join(" ") :
+          s.importing.name + ". " + s.importing.findings.map(function (each) { return each.text; }).join(" "));
+      }
+      return;
+    }
+    if (s.importing) {
+      if (viewOf(was) !== viewOf(s)) ui.announce(s.importing.saved ? s.importing.saved.join(" ") :
+        s.importing.name + ". " + s.importing.findings.map(function (each) { return each.text; }).join(" "));
+      return;
+    }
+    var does = s.does.join(", ");
+    if (S.first) {
+      S.first = false;
+      newProblems(s);
+      S.saidDoes = does;
+      ui.announce("Ready. " + count(S.listed.length, "material") + " listed. " + $("action-note").textContent);
+      return;
+    }
+    var parts = newProblems(s);
+    if (parts.length > 3) parts = [count(parts.length, "material") + " can't be applied now."];
+    if (does !== S.saidDoes && does) parts.push(does + ".");
+    S.saidDoes = does;
+    if (was && was.blocked !== s.blocked && s.blocked) parts.push(s.blocked);
+    clearTimeout(S.sayTimer);
+    if (parts.length) S.sayTimer = setTimeout(function () { ui.announce(parts.join(" ")); }, SAY_MS);
+  }
+
+  /* ================================================================
+     Opening, importing, and the library's buttons
+     ================================================================ */
+  function openRemembered() {
+    if (S.broken || S.busy || !S.state || !S.state.opening) return;
+    var name = S.state.opening;
+    call("open_remembered", undefined, {
+      busy: ["open", "Opening " + name + "…"], relist: true,
+      fail: function (reason) {
+        S.failure = sentence(reason);
+        S.retry = openRemembered;
+        ui.announce(S.failure);
+      }
+    });
+  }
+  function chooseLibrary(kind) {
+    if (S.busy) return;
+    call("choose_library", { kind: kind }, { busy: ["choose", "Reading the file…"], relist: true });
+  }
+  function hasEdits() { return !!(S.state && S.state.edits && S.state.edits.length); }
+  function askDiscard(then) {
+    if (S.asking) return;
+    var number = S.state.edits.length;
+    S.asking = true;
+    S.held = null;
+    ui.ask({ title: "Discard your edits?", body: count(number, "material has", "materials have") + " edits that were not applied. Discard them?",
+      confirm: "Discard them", cancel: "Keep them" }).then(function (yes) {
+      S.asking = false;
+      if (yes) then();
+    }).catch(breakDown);
+  }
+  // Another library and Reload read the file again, so the edits are dealt with first.
+  function leaveEdits(then) {
+    if (S.busy || S.broken) return;
+    if (S.pending > S.looking) { S.failure = ""; ui.announce("Wait a moment, then press again."); return; }
+    if (!hasEdits()) { then(); return; }
+    askDiscard(function () {
+      call("discard_edits", undefined, { relist: true, then: then });
+    });
+  }
+  function reload() {
+    call("reload", undefined, { busy: ["reload", "Reading the library and the project again…"], relist: true,
+      then: function () { ui.announce("Reloaded."); } });
+  }
+  function importTarget() {
+    if (S.busy || isLocked($("btn-target"))) return;
+    call("import_target", undefined, { busy: ["target", "Choosing where to save…"] });
+  }
+  function importSave() {
+    if (S.busy || isLocked($("btn-save"))) return;
+    ui.announce(SAVING);
+    call("import_save", undefined, { busy: ["import_save", SAVING], relist: true, then: function (result) {
+      if (result && result.importing && result.importing.failure) ui.announce(result.importing.failure);
+    } });
+  }
+  function importClose() {
+    if (S.busy || isLocked($("btn-cancel"))) return;
+    call("import_close", undefined, { busy: ["import_close", "One moment…"], relist: true });
+  }
+  function setMode(mode, confirmed) {
+    S.after = "";
+    S.picker = null;
+    call("set_mode", { mode: mode, confirmed: !!confirmed }, { relist: true, then: function (result) {
+      if (!result || !result.confirm) return;
+      var names = result.confirm.map(function (each) { return [each.mark, each.name].filter(Boolean).join(" "); });
+      S.asking = true;
+      ui.ask({ title: "Replace custom graphics with the standard?", body: names.join("\n"), confirm: "Replace them", cancel: "Keep custom" })
+        .then(function (yes) {
+          S.asking = false;
+          paint();
+          if (yes) setMode("standard", true);
+          else focusOn($(MODES[S.state.mode]));
+        }).catch(breakDown);
+    }, fail: function (reason) {
+      S.failure = sentence(reason);
+      ui.announce(S.failure);
+    } });
+  }
+  function namingNow() {
+    return { prefix: $("name-prefix").value, separator: $("name-separator").value, include_mark: $("name-mark").checked,
+      include_item_name: $("name-name").checked, item_name_case: $("name-case").value };
+  }
+  function sendNaming() {
+    clearTimeout(S.namingTimer);
+    S.namingTimer = null;
+    S.after = "";
+    call("set_naming", { naming: namingNow() }, { relist: true });
+  }
+  function typeNaming() {
+    clearTimeout(S.namingTimer);
+    S.namingTimer = setTimeout(sendNaming, TYPE_MS);
+  }
+  function lookAgain(thorough) {
+    if (S.broken || S.busy || !library() || S.state.importing) return;
+    if (!thorough && S.pending) return;
+    call("look_again", { thorough: thorough }, thorough ? { busy: ["look", "Looking again…"], then: function () {
+      ui.announce(S.state.blocked || "The library can be written now.");
+    } } : { quiet: true });
+  }
+
+  /* ================================================================
+     The run
+     ================================================================ */
+  function press() {
+    if (S.broken || S.busy) return;
+    if (S.retry) {
+      var retry = S.retry;
+      S.retry = null;
+      retry();
+      return;
+    }
+    var s = S.state;
+    if (!s || !s.library || s.importing) { sayNote(); return; }
+    if (S.namingTimer) sendNaming();
+    // What runs is what the user has seen: a change not yet shown is waited for, and not run.
+    if (S.pending) {
+      if (S.pending === S.looking && S.held === null) {
+        S.held = seen();
+        ui.announce(LOOKING);
+        text($("action-note"), LOOKING);
+      } else {
+        S.early = true;
+        ui.announce(UPDATING);
+        text($("action-note"), UPDATING);
+      }
+      return;
+    }
+    if (!s.primary.enabled) { sayNote(); return; }
+    var deleted = s.rows.filter(function (row) { return row.status === "delete"; });
+    if (!deleted.length) { apply(); return; }
+    var revision = s.revision;
+    S.asking = true;
+    ui.ask({ title: "Delete " + count(deleted.length, "material") + "?", body: deleted.map(function (row) { return row.is; }).join("\n"),
+      confirm: "Delete and apply", cancel: "Cancel" }).then(function (yes) {
+      S.asking = false;
+      if (!yes) return;
+      if (S.pending || S.state.revision !== revision) {
+        S.early = true;
+        paint();
+        sayNote();
+        return;
+      }
+      apply();
+    }).catch(breakDown);
+  }
+  function apply() {
+    var revision = S.state.revision, marks = S.state.edits.length > 0;
+    S.early = false;
+    S.after = "";
+    S.skippedAgain = false;
+    S.picker = null;
+    S.lookProblem = null;
+    hideReport();                   // it is about the run before
+    ui.setState("submitting");
+    ui.announce("Revit is making the change. The library is saved along with it.");
+    call("apply", { revision: revision }, {
+      busy: ["apply", "Revit is making the change…"], relist: true,
+      then: function (result) {
+        if (result && result.changed) showChanged(result.changed);
+        else if (result && result.done) showDone(result.done, marks);
+        else if (result && result.library && result.blocked) showBlocked(result.blocked);
+        else throw new Error("Revit did not say what happened.");
+        focusResult();
+      },
+      fail: function (reason) {
+        showFailed(reason);
+        focusResult();
+        S.failure = sentence(reason);
+        // Python may have read the project again before it stopped, so the page asks what there is now.
+        lookAgain(false);
+      },
+      broke: function (result, reason) {
+        var words = result && result.done ? "Revit has finished: " + sentence(result.done.summary) :
+          result && result.changed ? "Revit wrote nothing, because the project had changed." :
+          reason ? "Revit did not make the change: " + sentence(reason) : "Revit has finished.";
+        words += " Close this window and run the tool again.";
+        foot(words, true);
+        ui.announce(words);
+      }
+    });
+  }
+  function focusResult() {
+    $("result").scrollIntoView({ block: "nearest" });
+    $("result").focus({ preventScroll: true });
+  }
+
+  /* ----- the report ----- */
+  var reportLines = [];
+  function hideReport() {
+    S.reportShown = false;
+    S.report = "";
+    show($("result"), false);
+  }
+  function section(title, items) {
+    var box = make("div", "mb-result__section", "", $("result-lists"));
+    make("h3", "", title, box);
+    reportLines.push(title);
+    var list = make("ul", "mb-result__list", "", box);
+    items.forEach(function (item) {
+      var entry = make("li", "", "", list);
+      if (item.name) make("strong", "", item.name, entry);
+      make("span", "mb-result__said", item.said, entry);
+      reportLines.push((item.name ? item.name + ": " : "") + item.said);
+    });
+  }
+  function showReport(parts) {
+    S.reportShown = true;
+    show($("result"), true);
+    attribute($("result"), "data-status", parts.status);
+    text($("result-title"), parts.title);
+    reportLines = [];
+    var lines = ["Materials Batch", S.state.title, parts.title];
+    [["result-summary", parts.summary], ["result-message", parts.message], ["result-undo", parts.undo], ["result-marks", parts.marks],
+      ["result-next", parts.next]].forEach(function (pair) {
+      text($(pair[0]), pair[1] || "");
+      show($(pair[0]), !!pair[1]);
+    });
+    [parts.summary, parts.message].forEach(function (words) { if (words) lines.push(words); });
+    text($("result-held-words"), parts.held ? count(parts.held, "material") + " can't be applied and " +
+      (parts.held === 1 ? "was" : "were") + " left out." : "");
+    show($("result-held"), !!parts.held);
+    if (parts.held) lines.push($("result-held-words").textContent);
+    if (parts.undo) lines.push(parts.undo);
+    if (parts.marks) lines.push(parts.marks);
+    clear($("result-lists"));
+    clear($("result-applied-list"));
+    if (parts.skipped && parts.skipped.length) section("Left out", parts.skipped);
+    if (parts.warnings && parts.warnings.length) section("Warnings", parts.warnings.map(function (words) { return { said: words }; }));
+    if (parts.differences && parts.differences.length) section("What is different", parts.differences);
+    lines = lines.concat(reportLines);
+    var applied = parts.applied || [];
+    applied.forEach(function (each) { make("li", "", each.name + ": " + each.what, $("result-applied-list")); });
+    show($("result-applied"), applied.length > 0);
+    $("result-applied").open = !!parts.open;
+    attribute($("result-applied"), "open", parts.open ? "open" : "");
+    text($("result-applied-head"), "What was applied (" + count(applied.length, "material") + ")");
+    if (applied.length) lines = lines.concat("What was applied", applied.map(function (each) { return each.name + ": " + each.what; }));
+    if (parts.next) lines.push(parts.next);
+    S.report = lines.join("\n");
+    text($("btn-copy"), "Copy report");
+  }
+  var TITLES = { success: "Done", partial: "Done, but not all of it", failed: "Nothing was applied", library: "The library was not saved",
+    unsure: "Look at the project" };
+  function showDone(done, edited) {
+    var status = done.status, serious = status === "library" || status === "unsure";
+    var title = TITLES[status] || done.summary;
+    var undo = done.undo ? "" : "Revit may not be able to undo this.";
+    var next = status === "unsure" ? "Look at the materials in Revit before you press the button again." :
+      done.skipped.length ? "Fix what is listed, then press the button again." :
+      status === "failed" ? "When that is sorted out, press the button again." : "";
+    showReport({ status: status, title: title, summary: sentence(done.summary), message: done.message, applied: done.applied,
+      skipped: done.skipped.map(function (each) { return { name: each.name, said: sentence(each.reason) }; }), warnings: done.warnings,
+      held: done.held, undo: undo, marks: done.marks && done.undo ? MARKS : "", next: next, open: !done.undo });
+    S.skippedAgain = status === "failed" || status === "partial";
+    S.after = status === "success" ? "Applied" : status === "partial" ? "Partly applied" : status === "failed" ? "Not applied" : title;
+    ui.setState(status === "success" ? "done" : status === "partial" ? "partial" : "failure");
+    paint();
+    var aloud = [sentence(title), sentence(done.summary)];
+    if (serious || status === "failed") aloud.push(done.message);
+    if (done.held) aloud.push($("result-held-words").textContent);
+    ui.announce(aloud.filter(Boolean).join(" "));
+  }
+  function showChanged(changes) {
+    var summary = "The project changed since the list was made, so nothing was written. Look at the new list, then press the button again.";
+    showReport({ status: "changed", title: "Nothing was written", summary: summary,
+      differences: changes.map(function (change) { return { name: change.name, said: change.what }; }) });
+    S.after = "Project changed";
+    ui.setState("ready");
+    paint();
+    ui.announce("Nothing was written. The project changed. " + count(changes.length, "difference") + " in the report.");
+  }
+  function showBlocked(reason) {
+    showReport({ status: "failed", title: "Nothing was written", summary: reason });
+    S.after = "Not applied";
+    ui.setState("ready");
+    paint();
+    ui.announce("Nothing was written. " + reason);
+  }
+  function showFailed(reason) {
+    showReport({ status: "failed", title: "Not applied", summary: sentence(reason),
+      next: "Look at the list before you press the button again." });
+    S.after = "Not applied";
+    ui.setState("failure");
+    ui.announce("Not applied. " + sentence(reason));
+  }
+
+  /* ================================================================
+     Buttons and keys
+     ================================================================ */
+  function shut() { bridge.close().catch(function (error) { report("close failed: " + reasonOf(error), error.stack); }); }
+  // Edits that weren't applied are lost with the window, so they are asked about first.
+  function close() {
+    if (S.broken) { shut(); return; }
+    if (S.busy === "apply") return;
+    if (cellDirty()) {
+      S.closeWanted = true;
+      var cell = S.cell;
+      commitEdit((cell.field === "mark" ? rows[cell.key].mark : rows[cell.key].name).querySelector("input"), false);
+      if (!S.pending) { S.closeWanted = false; close(); }
+      return;
+    }
+    if (S.sending) { S.closeWanted = true; return; }
+    if (hasEdits()) { askDiscard(shut); return; }
+    shut();
+  }
+  function choicesMade() {
+    return !!(S.state && S.state.rows) && S.state.rows.some(function (row) { return row.status === "retire" || row.status === "delete"; });
+  }
+  // Escape lets go of one thing at a time, and closes the window when there is nothing left to let go of.
+  function escape(event) {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    if (S.broken) return;
+    if (S.busy) return;
+    if (ui.closeMenus()) return;
+    var active = document.activeElement, s = S.state;
+    if (S.picker) closePicker();
+    else if (active && active.classList.contains("mb-input")) {
+      var item = active.closest(".mb-row");
+      cancelEdit(item.getAttribute("data-key"), active.getAttribute("data-field"), true);
+    } else if (active === $("search") && active.value) {
+      active.value = "";
+      search();
+    } else if (S.reportShown && $("result").contains(active)) closeReport();
+    else if (s && s.importing) importClose();
+    else if (S.open !== null) {
+      var key = S.open;
+      toggleOpen(key);
+      focusOn(rows[key].open);
+    } else if (hasEdits()) askDiscard(shut);
+    else if (choicesMade()) {
+      S.asking = true;
+      ui.ask({ title: "Close Materials Batch?", body: "What you chose for the leftovers isn't kept.", confirm: "Close", cancel: "Keep working" })
+        .then(function (yes) { S.asking = false; if (yes) shut(); }).catch(breakDown);
+    } else close();
+  }
+  function closeReport() {
+    hideReport();
+    focusOn(S.current !== null && rows[S.current] && S.listed.indexOf(S.current) >= 0 ? rows[S.current].open : $("search"));
+  }
+  function search() {
+    S.query = $("search").value;
+    if (!library()) return;
+    S.relist = true;
+    paint();
+    sayCount(S.query.trim() ? S.listed.length + " found" : count(S.listed.length, "material") + " shown.");
+  }
+  function sortBy(by) {
+    var sort = S.sort;
+    S.sort = !sort || sort.by !== by ? { by: by, way: 1 } : sort.way > 0 ? { by: by, way: -1 } : null;
+    S.relist = true;
+    paint();
+    bridge.call("remember", { view: { sort: S.sort } }).catch(function (error) { report("remember failed: " + reasonOf(error), error.stack); });
+    ui.announce(S.sort ? "Sorted by " + SORTS[by] + ", " + (S.sort.way > 0 ? "ascending" : "descending") + "." : "In the library's order.");
+  }
+  function showChip(name) {
+    setChip(name);
+    if (S.listed.length) focusOn(rows[S.listed[0]].open);
+  }
+
+  /* ----- the list's keys and clicks ----- */
+  function rowOf(target) {
+    var item = target.closest(".mb-row");
+    return item ? item.getAttribute("data-key") : null;
+  }
+  function rowKey(event) {
+    var target = event.target, key = rowOf(target);
+    if (key === null || event.altKey || event.ctrlKey || event.metaKey) return;
+    var made = rows[key], at = S.listed.indexOf(key), isInput = target.classList.contains("mb-input");
+    if (isInput) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commitEdit(target, true);
+      }
+      return;
+    }
+    if (event.key === "F2") {
+      event.preventDefault();
+      startEdit(key, event.shiftKey ? "mark" : "name");
+      return;
+    }
+    var to = { ArrowUp: at - 1, ArrowDown: at + 1, Home: 0, End: S.listed.length - 1 }[event.key];
+    if (to !== undefined) {
+      event.preventDefault();
+      var next = rows[S.listed[Math.max(0, Math.min(S.listed.length - 1, to))]];
+      var same = target.classList.contains("mb-cell") ? (target.getAttribute("data-field") === "mark" ? next.mark : next.name).querySelector(".mb-cell") : null;
+      focusOn(same || next.open);
+    } else if (event.key === " " && target === made.open) {
+      event.preventDefault();
+      if (!event.repeat) check(key, !S.checked[key], event.shiftKey);
+    }
+  }
+  function rowClick(event) {
+    var target = event.target, key = rowOf(target);
+    if (key === null) return;
+    var control = target.closest(".mb-open");
+    if (control) { toggleOpen(key); return; }
+    var cell = target.closest(".mb-cell");
+    if (cell) { startEdit(key, cell.getAttribute("data-field")); return; }
+    var back = target.closest(".mb-takeback");
+    if (back) {
+      var field = back.getAttribute("data-field"), row = S.byKey[key];
+      edit(key, field, field === "mark" ? row.was_mark : row.was_name, true);
+      return;
+    }
+    if (target.closest("input, label")) { S.shift = !!event.shiftKey; return; }
+    if (target.closest("button, .mb-detail")) return;
+    toggleOpen(key);
+  }
+  function rowChange(event) {
+    var key = rowOf(event.target);
+    if (key === null || event.target.type !== "checkbox") return;
+    var shift = S.shift;
+    S.shift = false;
+    check(key, event.target.checked, shift);
+  }
+  // Leaving a field commits it. A window that loses the focus has not left the field.
+  function rowLeave(event) {
+    var target = event.target;
+    if (!target.classList.contains("mb-input") || document.activeElement === target) return;
+    if (!S.cell || S.cell.key !== rowOf(target) || S.cell.field !== target.getAttribute("data-field")) return;
+    commitEdit(target, false);
+  }
+  function rowFocus(event) {
+    var target = event.target, key = rowOf(target);
+    if (key === null) return;
+    if (target.classList.contains("mb-input") && (!S.cell || S.cell.name !== cellName(key, target.getAttribute("data-field")))) {
+      var field = target.getAttribute("data-field");
+      S.cell = { key: key, field: field, name: cellName(key, field) };
+    }
+    if (S.current === key) return;
+    S.current = key;
+    rove();
+  }
+
+  function on(id, name, handler) { $(id).addEventListener(name, handler); }
+  function wire() {
+    on("rows", "keydown", rowKey);
+    on("rows", "click", rowClick);
+    on("rows", "change", rowChange);
+    on("rows", "focusout", rowLeave);
+    on("rows", "focusin", rowFocus);
+    on("btn-open", "click", function () { chooseLibrary("table"); });
+    on("btn-spec", "click", function () { chooseLibrary("spec_export"); });
+    on("btn-excel", "click", function () {
+      if (isLocked($("btn-excel")) || S.busy) return;
+      call("open_in_excel", undefined, { busy: ["excel", "Opening in Excel…"] });
+    });
+    on("btn-reload", "click", function () { if (!isLocked($("btn-reload"))) leaveEdits(reload); });
+    ui.wireMenuButton($("btn-another"), $("menu-another"), {
+      onChoose: function (item) { leaveEdits(function () { chooseLibrary(item.getAttribute("data-kind")); }); }
+    });
+    on("name-prefix", "input", typeNaming);
+    on("name-separator", "input", typeNaming);
+    ["name-mark", "name-name", "name-case"].forEach(function (id) { on(id, "change", sendNaming); });
+    Object.keys(MODES).forEach(function (mode) {
+      on(MODES[mode], "change", function () { if ($(MODES[mode]).checked) setMode(mode); });
+    });
+    on("btn-target", "click", importTarget);
+    on("btn-save", "click", importSave);
+    on("btn-cancel", "click", importClose);
+    on("btn-goon", "click", importClose);
+    on("search", "input", search);
+    ["status", "mark", "name", "revit"].forEach(function (by) { on("sort-" + by, "click", function () { sortBy(by); }); });
+    on("check-all", "change", function () { checkAll($("check-all").checked); });
+    on("btn-leftovers", "click", function () { showChip("leftover"); });
+    on("btn-show-all", "click", function () {
+      S.query = $("search").value = "";
+      setChip("all");
+      focusOn($("search"));
+    });
+    on("btn-show", "click", function () { showChip("check"); });
+    on("btn-held", "click", function () { showChip("check"); });
+    on("btn-goto", "click", function () {
+      var first = S.refusals[Object.keys(S.refusals)[0]];
+      if (!first) return;
+      S.chip = "all";
+      S.query = $("search").value = "";
+      S.relist = true;
+      paint();
+      var input = (first.field === "mark" ? rows[first.key].mark : rows[first.key].name).querySelector("input");
+      input.scrollIntoView({ block: "nearest" });
+      input.focus();
+    });
+    on("btn-again", "click", function () { lookAgain(true); });
+    on("btn-apply", "click", press);
+    // A held Enter, the tail of the one that brought the focus here, presses nothing.
+    on("btn-apply", "keydown", function (event) { if (event.key === "Enter" && event.repeat) event.preventDefault(); });
+    on("btn-close", "click", function () { if (!isLocked($("btn-close"))) close(); });
+    on("btn-copy", "click", function () {
+      ui.copyText(S.report).then(function (ok) {
+        ui.flashLabel($("btn-copy"), ok ? "Copied" : "Copy failed");
+        ui.announce(ok ? "Report copied." : "The report could not be copied.");
+      });
+    });
+    on("btn-dismiss", "click", closeReport);
+    bridge.onCloseRequest(function () { close(); });
+    // In Revit, Escape reaches the page as this event and not as a key.
+    window.addEventListener("{{ ns }}:escape", escape);
+    window.addEventListener("keydown", function (event) { if (event.key === "Escape") escape(event); });
+    window.addEventListener("blur", function () { S.away = true; });
+    window.addEventListener("focus", function () {
+      if (!S.away) return;
+      S.away = false;
+      lookAgain(false);
+    });
+  }
+
+  /* ================================================================
+     Start
+     ================================================================ */
+  function start() {
+    call("init_data", undefined, {
+      busy: ["init", "Reading the project…"],
+      then: function (data) {
+        S.sort = data && data.view && data.view.sort || null;
+        paint();
+      },
+      fail: function (reason) {
+        S.failure = "The project can't be read: " + sentence(reason);
+        S.retry = start;
+        ui.announce(S.failure);
+      }
+    });
+  }
+
+  ui.keepWorkspaceOrder($("main-body"));
+  ui.wireResizablePane($("pane-divider"), { layout: $("main-body"), pane: $("control-rail"), property: "--ws-rail",
+    storageKey: "{{ ns }}.materialsBatch.rail", initial: 300, min: 280, max: 460, mainMin: 440 });
+  watch();
+  buildChips();
+  wire();
+  if (!bridge.hosted) {
+    stop("This window needs Revit. Run Materials Batch from its button.");
+    return;
+  }
+  ui.announce("Reading the project.");       // also makes the announcer before the first result
+  start();
+}());
