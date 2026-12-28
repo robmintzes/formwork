@@ -444,6 +444,7 @@ plan = plans.Plan(scans, plans.settings_from(wanted))
 grids[6].refuses = (scans[0]["view"],)
 page = plan.for_page(scans[0]["view"])
 done = writer.run(doc, plan)
+grids[2].set_line(views[0], 40, -8, 40, 30)
 again = plans.Plan([reader.scan(doc, view, grids) for view in views[:2]], plan.settings)
 result = {"text": dumps({"names": [grid["name"] for grid in page["grids"]], "counts": page["counts"], "page": len(dumps(page)) > 5000, "summary": done["summary"],
                          "problems": done["views"][0]["problems"], "surprises": len(plans.surprises(plan, again)), "events": doc.events[-1]}).encode("unicode_escape")}
@@ -979,7 +980,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual((found["counts"]["bubbles_hidden"], found["counts"]["alignments"], found["page"]), (14, 9, True), details)
         self.assertEqual(found["summary"], "14 bubbles off, 8 heads moved (7 to 2D), in 2 views", details)
         self.assertEqual(found["problems"], [{"grid": "Ä", "reason": "Revit does not take the new line."}], details)
-        self.assertEqual((found["surprises"], found["events"]), (8, "one step: Grid Bubbles"), details)
+        self.assertEqual((found["surprises"], found["events"]), (1, "one step: Grid Bubbles"), details)
 
     def test_grid_bubbles_on_netfx(self) -> None:
         self._bubbles_run(ironpython.NETFX)

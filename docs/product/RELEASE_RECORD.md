@@ -663,7 +663,11 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Changed, because it was wrong:**
   - Heads at both ends of a grid that move at once are judged by where both end up. The source held each against the place
     the other was leaving, so one of them needed a second run.
-  - A run is also stopped when a bubble would change that the preview didn't show. The source compared the heads alone.
+  - A run is also stopped when a bubble would change that the preview didn't show, when one that it showed would not, and
+    when a head would go somewhere else in the project. The source compared only which heads move.
+  - A head stays where it is when Revit doesn't say whether it is in 2D or 3D. The source took it for a 2D one, and could
+    send a 3D head to 2D without saying so.
+  - Grids drawn at exactly 15 degrees all belong to an edge. In the source each went either way, by how its ends were rounded.
   - When every view fails, there is nothing to undo. The source left an empty step.
 - **Simpler:** Python joins the wings of several views, finds the places a line catches at, and keeps the plan that is on
   screen; the source's page did all three, and sent the plan back.

@@ -24,7 +24,8 @@ and where it will be before anything changes.
   follow the grid's 3D end in that view. A head that is in place already stays 3D, and so does the other end of the grid.
 - **Every view has its own line.** A line you place by hand is for the view you see.
 - **Some heads stay where they are,** and the window says why: when the line would cross the grid's other end, or leave the
-  grid shorter than 1/2 inch on the printed sheet. Curved grids can have their bubbles changed, but don't move.
+  grid shorter than 1/2 inch on the printed sheet. Curved grids can have their bubbles changed, but don't move. When Revit
+  refuses to move a head, its bubble is still changed.
 - **The crop** is drawn to judge by. Grids outside it are changed, too.
 - **If the project changed** in a way that would do something else than you saw, nothing is written, and the window shows
   what is different.
@@ -43,4 +44,4 @@ grid that moves, so that a head goes to 2D only together with its move.
 **Live check before production:** a plan with heads in 3D, in 2D, and one of each on one grid; a turned plan, a section and
 an elevation; a wing; a curved grid; a grid in a scope box; a head with an elbow; a grid that was in 2D long ago and is in 3D
 now; a sheet with several plans; a view with a split crop and one with an annotation crop; a line by hand, by mouse and by
-keys; a view that another user has checked out; one Undo after each; light and dark icons.
+keys; a dependent view and its primary; a view that another user has checked out; one Undo after each; light and dark icons.

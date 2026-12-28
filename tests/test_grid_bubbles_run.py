@@ -65,6 +65,8 @@ class ReadTests(ToolCase):
         self.views["Level 2"].hides_grids = True
         init = self.window.init_data()
         self.assertEqual((init["active"], init["sheet"]["views"]), (None, self.id("Level 1")))
+        self.views["Level 1"].AreAnnotationCategoriesHidden = True
+        self.assertEqual(self.window.init_data()["sheet"]["views"], [])
         self.doc.ActiveView = self.views["Section 1"]
         self.assertIsNone(self.window.init_data()["sheet"])
 
@@ -86,12 +88,18 @@ class ReadTests(ToolCase):
                          [[[20, -4], [20, 40]], ["bottom", "top"]])
         ring = self.drawn(self.preview(), "R")
         self.assertEqual((ring["linear"], len(ring["pieces"][0])), (False, 17))
+        self.window.scans = {}
+        self.grids["R"].SetDatumExtentType("End1", self.views["Level 1"], IN_VIEW)
+        self.assertEqual(len(self.drawn(self.preview(), "R")["pieces"][0]), 17, "with one end in 2D it is still round")
 
     def test_what_revit_will_not_say(self):
         view = self.views["Level 1"]
         with mock.patch.object(Grid, "GetDatumExtentTypeInView", refuse):
-            ends = self.drawn(self.preview(), "2")["ends"]
-        self.assertEqual([(end["at"], end["in_2d"]) for end in ends], [([20, -8], True), ([20, 48], True)])
+            model = self.preview(align=["top"], bubbles={"top": False}, lines={str(view.Id.Value): {"top": 50}})
+        ends = self.drawn(model, "2")["ends"]
+        self.assertEqual([(end["at"], end["in_2d"]) for end in ends], [([20, -8], False), ([20, 48], False)])
+        self.assertEqual((model["counts"]["alignments"], model["counts"]["bubbles_hidden"], ends[1]["why_not"]), (0, 4, ["it cannot be measured in this view"]),
+                         "a head may go to 2D unannounced, so it stays")
         self.window.scans = {}
         with mock.patch.object(Grid, "HasBubbleInView", refuse):
             self.assertEqual({end["has_bubble"] for end in self.drawn(self.preview(), "2")["ends"]}, {False})
@@ -143,6 +151,18 @@ class PlanTests(ToolCase):
         self.assertEqual((model["can_run"], len(model["views"][0]["skipped"])), (False, 4))
         self.assertEqual(self.drawn(model, "1")["ends"][1]["why_not"], ["the line would cross its other end"])
         self.assertEqual(self.drawn(model, "1")["ends"][0]["why_not"], [])
+
+    def test_no_grid_gets_shorter_than_half_an_inch_on_the_sheet(self):
+        view = str(self.id("Level 1")[0])               # at 1/8" = 1'-0" that is 4 feet, and these start at -8
+        for line, why in ((-4.1, ["the line would leave it shorter than 1/2 in on the sheet"]), (-3.9, [])):
+            self.assertEqual(self.drawn(self.preview(align=["top"], lines={view: {"top": line}}), "1")["ends"][1]["why_not"], why)
+
+    def test_a_round_grid_has_no_part_in_a_line(self):
+        model = self.preview(align=["top", "bottom", "left", "right"])
+        bands = model["drawing"]["bands"]
+        self.assertEqual({band: bands[band]["heads"] for band in ("top", "bottom", "left", "right")}, {"top": 4, "bottom": 4, "left": 3, "right": 3})
+        self.assertNotIn("R", [snap["name"] for band in bands.values() for snap in band["snaps"]])
+        self.assertEqual([bands[band]["heads"] for band in ("wing:138.7:upper", "wing:138.7:lower")], [0, 0], "its own wing")
 
     def test_wings_of_several_views_are_one(self):
         for name in ("W1", "W2", "W3"):         # in Level 2 the wing is turned by half a degree
@@ -250,6 +270,47 @@ class RunTests(ToolCase):
                                             "problems": [{"grid": "", "reason": "Revit took the change back: Can't keep the change."}]})
         self.assertEqual((self.look("3")[1], self.look("3", "Level 2")[1]), ((MODEL, MODEL), (MODEL, IN_VIEW)))
 
+    def test_a_group_that_revit_takes_back_is_no_success(self):
+        with mock.patch.object(self.script.writer.DB.TransactionGroup, "Assimilate", return_value="RolledBack"):
+            done = self.apply(align=["top"])["done"]
+        self.assertEqual((done["status"], done["summary"], done["views"], done["warnings"]), ("failed", "Nothing was changed", [], ["Revit did not finish the change."]))
+        self.assertEqual(self.look("3")[1], (MODEL, MODEL))
+
+    def test_a_view_that_kept_nothing_does_not_count(self):
+        for name in ("1", "2", "3", "10"):
+            self.grids[name].refuses_bubbles = tuple(self.id("Level 1"))
+        done = self.apply("Level 1", "Level 2", bubbles={"top": False})["done"]
+        self.assertEqual((done["status"], done["summary"]), ("partial", "4 bubbles off, in 1 view"))
+        self.assertEqual([len(view["problems"]) for view in done["views"]], [4, 0])
+
+    def test_when_somebody_has_done_all_of_it_nothing_is_written(self):
+        model = self.preview(bubbles={"top": False})
+        for name in ("1", "2", "3", "10"):
+            self.grids[name].HideBubbleInView("End1", self.views["Level 1"])
+        done = self.window.apply(model["revision"])["done"]
+        self.assertEqual((done["status"], done["summary"], self.doc.events), ("success", "There was nothing left to change", []))
+
+    def test_a_head_that_goes_to_2d_is_read_again_first(self):
+        said, switch, regenerate, curves = [], Grid.SetDatumExtentType, self.doc.Regenerate, Grid.GetCurvesInView
+        with mock.patch.object(Grid, "SetDatumExtentType", lambda grid, *how: (said.append("switch"), switch(grid, *how))[1]), \
+                mock.patch.object(Grid, "GetCurvesInView", lambda grid, *how: (said.append("read"), curves(grid, *how))[1]):
+            self.doc.Regenerate = lambda: (said.append("regenerate"), regenerate())[1]
+            self.apply(align=["top"])
+        at = said.index("switch")
+        self.assertEqual(said[at:at + 3], ["switch", "regenerate", "read"])
+
+    def test_a_grid_that_is_not_one_line_in_2d_stays(self):
+        two = lambda grid, extent, view: [grid.curve, grid.curve] if extent == IN_VIEW else [grid.curve]
+        with mock.patch.object(Grid, "GetCurvesInView", two):
+            done = self.apply(align=["top"])["done"]
+        self.assertEqual(done["views"][0]["problems"], [{"grid": "3", "reason": "In 2D it isn't one straight line in this view."}])
+        self.assertEqual(self.look("3")[1], (MODEL, MODEL))
+
+    def test_a_part_that_revit_does_not_keep(self):
+        with mock.patch.object(revit.SubTransaction, "Commit", return_value="RolledBack"):
+            done = self.apply(align=["top"])["done"]
+        self.assertEqual((done["status"], done["views"][0]["problems"]), ("failed", [{"grid": "3", "reason": "Revit did not keep the change."}]))
+
     def test_when_every_view_fails_there_is_nothing_to_undo(self):
         self.doc.failures = [("Grid Bubbles", ("Error", "Can't keep the change."))]
         before = dict(self.doc.elements)
@@ -297,21 +358,65 @@ class WindowTests(ToolCase):
             return found.get("changed")
         self.assertEqual(meanwhile(lambda: self.grids["1"].set_line(view, 0, -8, 0, 44), align=["top"]),
                          [{"view": "Level 1", "grid": "1", "what": "its head would now move"}])
-        self.assertEqual(meanwhile(lambda: self.grids["3"].set_line(view, 40, -8, 40, 48), align=["top"]),
+        self.assertIsNone(meanwhile(lambda: self.grids["3"].set_line(view, 40, -8, 40, 48), align=["top"]), "somebody else has put it there")
+        self.grids["3"].set_line(view, 40, -8, 40, 46)
+        self.window.scans = {}
+        self.assertEqual(meanwhile(lambda: setattr(self.grids["3"], "absent", self.id("Level 1")), align=["top"]),
                          [{"view": "Level 1", "grid": "3", "what": "its head would no longer move"}])
+        self.grids["3"].absent = ()
+        self.grids["3"].set_line(view, 40, -8, 40, 46)
+        self.window.scans = {}
+        self.assertEqual(meanwhile(lambda: self.grids["3"].SetDatumExtentType("End1", view, MODEL), align=["top"]),
+                         [{"view": "Level 1", "grid": "3", "what": "its head would now move and go to 2D"}], "said once")
         self.assertIsNone(meanwhile(lambda: self.grids["2"].HideBubbleInView("End1", view), bubbles={"top": False}), "right already is no surprise")
         self.assertEqual(meanwhile(lambda: self.grids["A"].HideBubbleInView("End0", view), bubbles={"left": True, "bottom": True}),
                          [{"view": "Level 1", "grid": "A", "what": "its bubble would now go on"}])
         self.assertEqual(meanwhile(lambda: self.doc.elements.pop(self.id("Level 2")[0]), bubbles={"right": True}),
                          [{"view": "Level 2", "grid": "", "what": "This view is no longer in the project."}])
         self.assertEqual(self.preview("Level 1")["gone"], [])
+
+    def test_a_head_that_would_go_to_another_place(self):
+        """The line is where it was, but the head it moves, or the view, is not."""
+        view, wing = self.views["Level 1"], ["wing:30.0:upper"]
+
+        def meanwhile(change, **settings):
+            model = self.preview(**settings)
+            change()
+            return self.window.apply(model["revision"]).get("changed")
+
+        def sideways():
+            self.grids["3"].curve = revit_curves.Line(XYZ(45, -8), XYZ(45, 46))
+        elsewhere = "its head would now go to another place"
+        self.assertEqual(meanwhile(sideways, align=["top"]), [{"view": "Level 1", "grid": "3", "what": elsewhere}])
+        self.window.forget()
+        self.assertEqual({each["what"] for each in meanwhile(lambda: setattr(view, "Origin", XYZ(0, 1, 0)), align=["top"], lines={str(view.Id.Value): {"top": 50}})}, {elsewhere})
+        self.window.forget()
+        found = meanwhile(lambda: Grid(self.doc, "W4", (120, 0, 120 + 40 * math.cos(math.radians(30.8)), 40 * math.sin(math.radians(30.8)))),
+                          align=wing, lines={str(view.Id.Value): {wing[0]: 115}})
+        self.assertEqual([(each["grid"], each["what"]) for each in found if each["grid"] == "W1"], [("W1", elsewhere)], "the wing has another angle now")
+
+    def test_a_bubble_that_would_no_longer_change(self):
+        view = self.views["Level 1"]
+        model = self.preview(bubbles={"top": False})
+        self.grids["3"].curve = revit_curves.Line(XYZ(40, 30), XYZ(70, 30))
+        self.assertEqual(self.window.apply(model["revision"]), {"changed": [{"view": "Level 1", "grid": "3", "what": "its bubble would no longer change"}]})
+        self.assertTrue(self.grids["3"].IsBubbleVisibleInView("End1", view))
+        model = self.preview(bubbles={"top": False})
+        self.doc.elements.pop(self.grids["2"].Id.Value)
+        self.assertEqual(self.window.apply(model["revision"]), {"changed": [{"view": "Level 1", "grid": "2", "what": "its bubble would no longer change"}]})
+
+    def test_a_view_counts_once_however_it_is_sent(self):
+        view = self.id("Level 1")[0]
+        model = self.window.preview([view, str(view)], str(view), {"align": ["top"]})
+        self.assertEqual((len(model["views"]), model["drawing"]["view"]), (1, view))
+
+    def test_views_that_are_gone(self):
         self.assertEqual(self.window.preview([self.id("Level 1")[0], 4711], None, {})["gone"], [4711])
 
     def test_the_lines_stay_where_the_preview_had_them(self):
-        view = self.views["Level 1"]
         model = self.preview(align=["top"])
-        for name in ("1", "2", "10"):           # somebody moves most of the heads, but the plan still moves the same one
-            self.grids[name].set_line(view, *(self.grids[name].curve.start.X, -8, self.grids[name].curve.start.X, 48))
+        for name in ("1", "2", "10"):           # the heads that the line was found by
+            self.doc.elements.pop(self.grids[name].Id.Value)
         self.window.apply(model["revision"])
         self.assertEqual(self.look("3")[0][1], (40, 48))
 
@@ -322,6 +427,10 @@ class WindowTests(ToolCase):
         args = types.SimpleNamespace(GetDocument=lambda: self.doc)
         self.window.project_changed(None, args)
         self.assertEqual(self.drawn(self.preview(), "1")["ends"][1]["at"], [0, 40])
+        Grid(self.doc, "4", (50, -8, 50, 48))
+        self.doc.elements.pop(self.grids["2"].Id.Value)
+        self.window.project_changed(None, args)
+        self.assertEqual([grid["name"] for grid in self.preview()["grids"]][:4], ["1", "3", "4", "10"])
 
     def test_a_project_that_is_away(self):
         model = self.preview(bubbles={"top": False})

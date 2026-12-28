@@ -47,7 +47,9 @@ def for_page(view):
 
 
 def _shows_grids(doc, view, grids):
-    """Whether grids are on in a view: their category isn't hidden, and one of them has a bubble there."""
+    """Whether grids are on in a view: neither their category nor all annotation is hidden, and one of them has a bubble there."""
+    if ask(lambda: view.AreAnnotationCategoriesHidden, False):
+        return False
     category = DB.Category.GetCategory(doc, DB.BuiltInCategory.OST_Grids)
     if category is not None and ask(lambda: view.GetCategoryHidden(category.Id), False):
         return False
@@ -114,14 +116,15 @@ def _drawn(grid, view):
     return ends, curves
 
 
-def _is_line(curves):
+def is_line(curves):
     return len(curves) == 1 and isinstance(curves[0], DB.Line)
 
 
 def _end(grid, end, view):
     has_bubble = bool(ask(lambda: grid.HasBubbleInView(end, view), False))
+    extent = ask(lambda: grid.GetDatumExtentTypeInView(end, view))
     return {"has_bubble": has_bubble, "visible": has_bubble and bool(ask(lambda: grid.IsBubbleVisibleInView(end, view), False)),
-            "extent": "model" if ask(lambda: grid.GetDatumExtentTypeInView(end, view)) == MODEL else "view"}
+            "extent": None if extent is None else "model" if extent == MODEL else "view"}
 
 
 def _row(grid, view, frame):
@@ -129,21 +132,21 @@ def _row(grid, view, frame):
     drawn = _drawn(grid, view)
     if drawn is not None:
         ends, by_extent = drawn
-        curves = list(by_extent.values())[0] if len(by_extent) == 1 else None       # one 2D end and one 3D: a line between them
-        linear = all(_is_line(each) for each in by_extent.values())
+        linear = all(is_line(each) for each in by_extent.values())
+        curves = max(by_extent.values(), key=lambda each: longest(each).Length)     # with one 2D end and one 3D it has both
     else:
         curves = curves_in(grid, IN_VIEW, view) or curves_in(grid, MODEL, view)
-        main, linear = longest(curves), _is_line(curves)
+        main, linear = longest(curves), is_line(curves)
         ends = None if main is None else ask(lambda: [main.GetEndPoint(end) for end in (0, 1)])
         if ends is None:
             return None
     p0, p1 = [frame.xy(point) for point in ends]
-    pieces = [[p0, p1]] if curves is None or linear else [
+    pieces = [[p0, p1]] if linear else [
         [frame.xy(point) for point in points] for points in [ask(lambda: list(curve.Tessellate())) for curve in curves[:MOST_SEGMENTS]] if points]
     direction = [p1[0] - p0[0], p1[1] - p0[1]]
     where = rules.classify_grid(direction, p0, p1)
     row = {"grid_id": str(eid_int(grid.Id)), "name": grid.Name or "", "linear": linear, "geometry": {"p0": p0, "p1": p1},
-           "pieces": pieces, "orientation": where["orientation"], "angle": round(rules.screen_angle(direction), 3),
+           "measured": drawn is not None, "pieces": pieces, "orientation": where["orientation"], "angle": round(rules.screen_angle(direction), 3),
            "end0": dict(_end(grid, ENDS[0], view), region=where["end0_region"]), "end1": dict(_end(grid, ENDS[1], view), region=where["end1_region"])}
     if row["orientation"] == "diagonal":
         row["end0"]["wing_role"], row["end1"]["wing_role"] = rules.wing_roles(p0, p1)
@@ -151,7 +154,8 @@ def _row(grid, view, frame):
 
 
 def scan(doc, view, grids):
-    """{"view": id, "name", "scale", "grids": [row], "wings", "crop"} of one view."""
+    """{"view": id, "name", "scale", "frame": its origin, right and up in the project, "grids": [row], "wings", "crop"} of one
+    view."""
     frame, rows = Frame(view), []
     for grid in grids:
         if ask(lambda: grid.CanBeVisibleInView(view), False):
@@ -161,7 +165,7 @@ def scan(doc, view, grids):
     wings = rules.group_wings(rows)
     rows.sort(key=lambda row: natural(row["name"]))
     return {"view": eid_int(view.Id), "name": view.Name, "scale": int(ask(lambda: view.Scale, 0) or 0), "grids": rows, "wings": wings,
-            "crop": crop_of(view, frame)}
+            "frame": [[way.X, way.Y, way.Z] for way in (frame.origin, frame.right, frame.up)], "crop": crop_of(view, frame)}
 
 
 def natural(name):

@@ -16,7 +16,8 @@ grid (one scan row): {
     "angle": float,                 # on-screen direction, degrees in [0, 180)
     "wing": float,                  # diagonal grids only: their wing's angle
     "end0": end_state, "end1": end_state,
-    "geometry": {"p0": [x, y], "p1": [x, y]}  # each end where Revit draws it
+    "geometry": {"p0": [x, y], "p1": [x, y]}, # each end where Revit draws it
+    "measured": bool,               # optional: False when that is only a guess
 }
 end_state: {"region": str, "has_bubble": bool, "visible": bool,
             "extent": "model" | "view",     # 3D or 2D in this view
@@ -60,6 +61,10 @@ import math
 __author__ = {{ author_literal }}
 
 DIAGONAL_TOLERANCE_DEG = 15.0
+
+# Grids drawn at exactly the tolerance land a hair on either side of it. This
+# keeps them all on the same one: they still belong to an edge.
+_ANGLE_NOISE_DEG = 1e-6
 
 REGIONS = ("top", "bottom", "left", "right")
 
@@ -122,7 +127,7 @@ def deviation_from_axes(direction_xy):
 
 def is_diagonal(direction_xy, tolerance_deg=DIAGONAL_TOLERANCE_DEG):
     """True when a grid direction is further off-axis than the tolerance."""
-    return deviation_from_axes(direction_xy) > tolerance_deg
+    return deviation_from_axes(direction_xy) > tolerance_deg + _ANGLE_NOISE_DEG
 
 
 def screen_angle(direction_xy):
@@ -617,7 +622,8 @@ def build_apply_plan(grids, request):
                                 "both of its ends would move to the same line"))
                 continue
             geometry = grid.get("geometry") or {}
-            if "p0" not in geometry or "p1" not in geometry:
+            if ("p0" not in geometry or "p1" not in geometry
+                    or not grid.get("measured", True)):
                 refused.append((grid_id, in_band[0],
                                 "it cannot be measured in this view"))
                 continue

@@ -13,6 +13,7 @@ __author__ = {{ author_literal }}
 
 SAME_WING = 1.0                 # degrees between the wings of different views that one control works on
 SHORTEST = 0.5 / 12.0           # feet on the printed sheet: no grid gets shorter than this
+SAME_PLACE = 0.001              # feet
 INCHES = 12.0
 
 
@@ -149,6 +150,22 @@ class Plan(object):
                     found[view].add((op["grid_id"], op["end"], "move in 2D" if op["convert_2d"] else "move"))
         return found
 
+    def outcome(self):
+        """{(view's id, grid's id, end): ([x, y, z] of this head in the project, whether its bubble is on)}, after a run."""
+        found = {}
+        for scan in self.scans:
+            origin, right, up = scan["frame"]
+            ops = dict(((op["grid_id"], op["end"]), op) for op in self.views[scan["view"]]["ops"])
+            for row in scan["grids"]:
+                p0, p1 = row["geometry"]["p0"], row["geometry"]["p1"]
+                for end, state in enumerate((row["end0"], row["end1"])):
+                    op = ops.get((row["grid_id"], end)) or {"bubble": None, "align_t": None}
+                    along = end if op["align_t"] is None else op["align_t"]
+                    x, y = [p0[axis] + along * (p1[axis] - p0[axis]) for axis in (0, 1)]
+                    found[scan["view"], row["grid_id"], end] = ([origin[axis] + right[axis] * x + up[axis] * y for axis in (0, 1, 2)],
+                                                                state["visible"] if op["bubble"] is None else op["bubble"])
+        return found
+
     def counts(self):
         total = {}
         for plan in self.views.values():
@@ -233,13 +250,22 @@ class Plan(object):
 
 
 def surprises(shown, now):
-    """[(view's id, grid's id, end, what)]: what a fresh plan would do that the one on screen didn't say, or no longer does
-    although it said so, but for bubbles that are right already."""
-    before, after, found = shown.changes(), now.changes(), []
+    """[(view's id, grid's id, end, what)]: where a fresh plan does something that the one on screen didn't say, or doesn't get to
+    what that one said. What somebody else has done meanwhile, just as it was planned, is no surprise."""
+    before, after, meant, comes, found = shown.changes(), now.changes(), shown.outcome(), now.outcome(), []
     for view in sorted(set(before) | set(after)):
+        told = set()
         for grid, end, what in sorted(after.get(view, set()) - before.get(view, set())):
             found.append((view, grid, end, what))
-        for grid, end, what in sorted(before.get(view, set()) - after.get(view, set())):
-            if what not in ("on", "off") and (grid, end) not in [each[1:3] for each in found if each[0] == view]:
-                found.append((view, grid, end, "stay"))
+            told.add((grid, end))
+        for grid, end, what in sorted(before.get(view, set())):
+            place, bubble = meant[view, grid, end]
+            now_place, now_bubble = comes.get((view, grid, end)) or (None, None)
+            if (grid, end) in told:
+                continue
+            if what in ("on", "off"):
+                if now_bubble != bubble:
+                    found.append((view, grid, end, "leave"))
+            elif now_place is None or max(abs(a - b) for a, b in zip(place, now_place)) > SAME_PLACE:
+                found.append((view, grid, end, "elsewhere" if (grid, end, what) in after.get(view, set()) else "stay"))
     return found

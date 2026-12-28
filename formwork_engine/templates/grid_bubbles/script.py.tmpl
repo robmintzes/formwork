@@ -21,7 +21,8 @@ __title__ = "Grid Bubbles"
 TITLE = "Grid Bubbles"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SURPRISES = {"on": "its bubble would now go on", "off": "its bubble would now go off", "move": "its head would now move",
-             "move in 2D": "its head would now move and go to 2D", "stay": "its head would no longer move"}
+             "move in 2D": "its head would now move and go to 2D", "stay": "its head would no longer move",
+             "elsewhere": "its head would now go to another place", "leave": "its bubble would no longer change"}
 
 
 class GridBubblesWindow(WebToolWindow):
@@ -30,18 +31,22 @@ class GridBubblesWindow(WebToolWindow):
     guard_close = True      # Escape lets go of a line that is being dragged first
 
     def __init__(self, doc):
-        self.doc, self.grids = doc, reader.grids_of(doc)
-        self.scans = {}             # {view's id: its scan}, since the last change to the project
+        self.doc = doc
+        self.forget()
         self.revision = 0           # which model the page got last
         self.plan = None            # what that model showed
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1240, 800
         self.MinWidth, self.MinHeight = 390, 560
 
+    def forget(self):
+        """What was read of the project is old."""
+        self.grids, self.scans = None, {}           # {view's id: its scan}
+
     def project_changed(self, sender, args):
         """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
         if args.GetDocument().Equals(self.doc):
-            self.scans = {}
+            self.forget()
 
     def _scan(self, view):
         """One view's grids, or None when the view is gone."""
@@ -49,6 +54,8 @@ class GridBubblesWindow(WebToolWindow):
             element = self.doc.GetElement(eid(view))
             if element is None:
                 return None
+            if self.grids is None:
+                self.grids = reader.grids_of(self.doc)
             self.scans[view] = reader.scan(self.doc, element, self.grids)
         return self.scans[view]
 
@@ -66,12 +73,13 @@ class GridBubblesWindow(WebToolWindow):
     def init_data(self):
         """What the page starts with: {"views": [{"id", "name", "kind"}] of every view that can show grids, "active": the active
         view's id when it is one of them, "sheet": {"name", "views": [id]} for the sheet the active view is on, or None}."""
-        self.grids = reader.grids_of(self.doc)
-        views = reader.views_with_grids(self.doc, self.grids)
+        self.forget()
+        grids = reader.grids_of(self.doc)
+        views = reader.views_with_grids(self.doc, grids)
         active = self.doc.ActiveView
         ids = [eid_int(view.Id) for view in views]
         return {"views": [reader.for_page(view) for view in views], "active": eid_int(active.Id) if active is not None and eid_int(active.Id) in ids else None,
-                "sheet": reader.sheet_of(self.doc, active, self.grids)}
+                "sheet": reader.sheet_of(self.doc, active, grids)}
 
     @expose
     def client_error(self, message="", stack=""):
@@ -113,13 +121,13 @@ class GridBubblesWindow(WebToolWindow):
             raise ValueError(away)
         self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
         wanted = []
-        for view in views or []:
+        for view in [int(view) for view in views or []]:
             if view not in wanted:
                 wanted.append(view)
         scans = [(view, self._scan(view)) for view in wanted]
         plan = plans.Plan([scan for _, scan in scans if scan is not None], plans.settings_from(settings))
         self.plan = plan
-        return dict(plan.for_page(shown), revision=self.revision, gone=[view for view, scan in scans if scan is None])
+        return dict(plan.for_page(None if shown is None else int(shown)), revision=self.revision, gone=[view for view, scan in scans if scan is None])
 
     @expose
     def apply(self, revision=None):
@@ -132,7 +140,7 @@ class GridBubblesWindow(WebToolWindow):
         if self.plan is None or revision != self.revision or not self.plan.counts().get("changes"):
             raise ValueError("The preview has changed. Look at it again, then press the button.")
         shown, self.plan = self.plan, None
-        self.scans, self.grids = {}, reader.grids_of(self.doc)
+        self.forget()
         scans = [self._scan(scan["view"]) for scan in shown.scans]
         if None in scans:
             return {"changed": [{"view": scan["name"], "grid": "", "what": "This view is no longer in the project."}
@@ -149,7 +157,7 @@ class GridBubblesWindow(WebToolWindow):
         try:
             return {"done": writer.run(self.doc, now)}
         finally:
-            self.scans = {}
+            self.forget()
 
 
 def main():

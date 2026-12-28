@@ -21,14 +21,18 @@ UNDO = "Grid Bubbles"
 COUNTS = "on", "off", "moved", "to_2d"
 
 
+class Nothing(Refused):
+    """No view kept a change, so that there should be nothing to undo either."""
+
+
 def in_part(doc, work):
-    """What ``work`` returns, inside a transaction. When it raises, or returns None, nothing it did is kept."""
+    """What ``work`` returns, inside a transaction. When it raises, nothing it did is kept."""
     part = DB.SubTransaction(doc)
     try:
         if part.Start() != STARTED:
             raise Refused("Revit did not start the change.")
         made = work()
-        if made is not None and part.Commit() != COMMITTED:
+        if part.Commit() != COMMITTED:
             raise Refused("Revit did not keep the change.")
         return made
     finally:
@@ -67,9 +71,8 @@ class ViewRun(object):
             except Refused as reason:
                 self.problems.append((self._name(grid), u"{}".format(reason)))
                 continue
-            if done is not None:
-                self.counts["moved"] += done[0]
-                self.counts["to_2d"] += done[1]
+            self.counts["moved"] += done[0]
+            self.counts["to_2d"] += done[1]
 
     def _bubble(self, op):
         grid, end = self.grids[op["grid_id"]], reader.ENDS[op["end"]]
@@ -81,8 +84,7 @@ class ViewRun(object):
             self.problems.append((self._name(op["grid_id"]), u"Revit would not change its bubble ({}).".format(reason)))
 
     def _move(self, key, ops):
-        """(how many of a grid's heads moved, how many of them went to 2D), or None when they are where they belong. Raises
-        Refused."""
+        """(how many of a grid's heads moved, how many of them went to 2D). Raises Refused."""
         done, reason = refused(lambda: self._try_to_move(self.grids[key], self.rows[key], ops))
         if reason is not None:
             raise Refused(u"Revit would not move it ({}).".format(reason))
@@ -94,9 +96,10 @@ class ViewRun(object):
             grid.SetDatumExtentType(reader.ENDS[end], self.view, reader.IN_VIEW)
         if switched:
             self.doc.Regenerate()
-        line = reader.longest([curve for curve in reader.curves_in(grid, reader.IN_VIEW, self.view) if isinstance(curve, DB.Line)])
-        if line is None:
-            raise Refused("Revit gives no 2D line for it in this view.")
+        curves = reader.curves_in(grid, reader.IN_VIEW, self.view)
+        if not reader.is_line(curves):
+            raise Refused("In 2D it isn't one straight line in this view.")
+        line = curves[0]
         start, way = line.GetEndPoint(0), line.GetEndPoint(1) - line.GetEndPoint(0)
         ends = [row["end0"], row["end1"]]
         decided = rules.grid_write_plan(
@@ -104,8 +107,6 @@ class ViewRun(object):
             [row["geometry"]["p0"], row["geometry"]["p1"]], [end["extent"] for end in ends], self.lines)
         if "refused" in decided:
             raise Refused(decided["refused"][0].upper() + decided["refused"][1:] + ".")
-        if not decided["moved"]:
-            return None
         new = DB.Line.CreateBound(*[start + way * at for at in decided["t"]])
         if not grid.IsCurveValidInView(reader.IN_VIEW, self.view, new):
             raise Refused("Revit does not take the new line.")
@@ -120,6 +121,8 @@ class ViewRun(object):
 def run(doc, plan):
     """Carry out a plan.Plan whose scans were read just now. Returns {"status": "success", "partial" or "failed", "summary",
     "views": [{"id", "name", "said": what was done, "problems": [{"grid", "reason"}], "failed": bool}], "warnings"}."""
+    if not any(each["ops"] for each in plan.views.values()):
+        return {"status": "success", "summary": "There was nothing left to change", "views": [], "warnings": []}
     grids = dict(("{}".format(reader.eid_int(grid.Id)), grid) for grid in reader.grids_of(doc))
     done, warnings = [], []
 
@@ -137,14 +140,15 @@ def run(doc, plan):
             except Refused as reason:
                 done.append((scan, part, u"{}".format(reason)))
         if not any(reason is None and any(part.counts.values()) for _, part, reason in done):
-            raise Refused("nothing")            # so that there is nothing to undo either
+            raise Nothing()
     try:
         in_one_step(doc, UNDO, view_by_view)
     except Unsure as reason:
         return _failed("The change may be partly there", u"{}".format(reason))
+    except Nothing:
+        pass
     except Refused as reason:
-        if not done:
-            return _failed("Nothing was changed", u"{}".format(reason))
+        return _failed("Nothing was changed", u"{}".format(reason))
     except Exception as error:
         log(u"Grid Bubbles: failed: {}", error)
         return _failed("Nothing was changed", u"Revit stopped the change: {}".format(error))
@@ -175,7 +179,7 @@ def report(plan, done, warnings):
     total, views, worked = dict((name, 0) for name in COUNTS), [], 0
     for scan, part, reason in done:
         if reason is None:
-            worked += 1
+            worked += any(part.counts.values())
             for name in COUNTS:
                 total[name] += part.counts[name]
         problems = [{"grid": name, "reason": why} for name, why in part.problems] if reason is None else [{"grid": "", "reason": reason}]

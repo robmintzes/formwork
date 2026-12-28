@@ -100,6 +100,10 @@ class AngleTests(unittest.TestCase):
             for direction in ((x, y), (-x, -y), (-x, y), (x, -y)):
                 with self.subTest(angle=angle, direction=direction):
                     self.assertIs(gb.is_diagonal(direction), diagonal)
+        for angle in (15, 75, 105, 165):            # wherever the grid stands, and however its ends were rounded
+            u = unit(angle)
+            found = {gb.is_diagonal(((x + 50 * u[0]) - x, (y + 50 * u[1]) - y)) for x in range(0, 400, 40) for y in range(0, 400, 40)}
+            self.assertEqual(found, {False}, angle)
         self.assertTrue(gb.is_diagonal(unit(10), tolerance_deg=5.0))
         self.assertEqual(gb.DIAGONAL_TOLERANCE_DEG, 15.0)
 

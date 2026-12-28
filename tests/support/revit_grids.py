@@ -31,6 +31,7 @@ class View(Element):
         self.RightDirection, self.UpDirection = right or XYZ(1), up or XYZ(0, 1)
         self.crop, self.annotation, self.split, self.hides_grids, self.refuses_crop = crop, None, False, False, False
         self.CropBoxActive, self.CropBoxVisible = crop is not None, crop is not None
+        self.AreAnnotationCategoriesHidden = False
 
     def GetCategoryHidden(self, key):
         return self.hides_grids
