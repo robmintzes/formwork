@@ -1,3 +1,270 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: GPL-3.0-only
+"""Renumber Along Path: arranging viewports on a sheet, with no Revit in it.
+
+Rectangles, packing into rows or columns, collisions, start corners, and the order viewports
+are arranged in. Adapted from pyChilizer's tools by Deyan Nenov; NOTICE.txt beside this file
+has the credits.
+"""
+from __future__ import absolute_import, print_function
+import re
+
 __author__ = {{ author_literal }}
+
+VALID_START_CORNERS = {      # the first of each pair is the default
+    "ltr": ("tl", "bl"),
+    "rtl": ("tr", "br"),
+    "ttb": ("tl", "tr"),
+    "btt": ("bl", "br"),
+}
+SLACK = 0.000001             # what rounding may add to a sum of sizes
+
+
+# -- rectangles --------------------------------------------------------------------------------
+
+def union_rectangles(rectangles):
+    """The smallest rectangle containing every rectangle that isn't None, or None."""
+    rectangles = [item for item in rectangles if item is not None]
+    if not rectangles:
+        return None
+    return {
+        "min_x": min(item["min_x"] for item in rectangles),
+        "min_y": min(item["min_y"] for item in rectangles),
+        "max_x": max(item["max_x"] for item in rectangles),
+        "max_y": max(item["max_y"] for item in rectangles),
+    }
+
+
+def rectangles_overlap(first, second, tolerance=SLACK):
+    """True only when the rectangles share some area; touching edges don't count."""
+    return not (
+        first["max_x"] <= second["min_x"] + tolerance
+        or first["min_x"] >= second["max_x"] - tolerance
+        or first["max_y"] <= second["min_y"] + tolerance
+        or first["min_y"] >= second["max_y"] - tolerance
+    )
+
+
+def find_collisions(placements, obstacles, tolerance=SLACK):
+    collisions = []
+    for placement in placements:
+        for obstacle in obstacles or []:
+            if rectangles_overlap(placement["rect"], obstacle["rect"], tolerance):
+                collisions.append({
+                    "item": placement.get("label", "Viewport"),
+                    "obstacle": obstacle.get("label", "sheet item"),
+                })
+    return collisions
+
+
+def inset_rectangle(zone, inset):
+    if inset < 0:
+        raise ValueError("Edge inset cannot be negative.")
+    result = {
+        "min_x": zone["min_x"] + inset,
+        "min_y": zone["min_y"] + inset,
+        "max_x": zone["max_x"] - inset,
+        "max_y": zone["max_y"] - inset,
+    }
+    if result["min_x"] >= result["max_x"] or result["min_y"] >= result["max_y"]:
+        raise ValueError("The edge inset leaves no usable layout area.")
+    return result
+
+
+# -- order -------------------------------------------------------------------------------------
+
+def natural_value_key(value):
+    """Sorts Detail Numbers as people read them (2 before 10), with blank values last."""
+    text = (value or "").strip()
+    if not text:
+        return (1, ())
+    parts = []
+    for token in re.split(r"(\d+)", text.lower()):
+        if not token:
+            continue
+        number = None
+        if token.isdigit():
+            try:
+                number = int(token)
+            except ValueError:
+                pass      # a superscript is a digit to isdigit() and not to int()
+        parts.append((1, token) if number is None else (0, number))
+    return (0, tuple(parts))
+
+
+def merge_arrangement_records(numbered_records, final_values, untouched_records):
+    """Puts the viewports that only move among the renumbered ones, by their resulting Detail Numbers."""
+    merged = []
+    for record, value in zip(numbered_records, final_values):
+        item = dict(record)
+        item["layout_value"] = value or ""
+        item["numbered"] = True
+        merged.append(item)
+    for record in untouched_records or []:
+        item = dict(record)
+        item["layout_value"] = record.get("layout_value") or ""
+        item["numbered"] = False
+        merged.append(item)
+    return sorted(merged, key=lambda item: (natural_value_key(item.get("layout_value")), item.get("id", 0)))
+
+
+# -- corners -----------------------------------------------------------------------------------
+
+def default_start_corner(direction):
+    if direction not in VALID_START_CORNERS:
+        raise ValueError("Unknown layout direction.")
+    return VALID_START_CORNERS[direction][0]
+
+
+def corner_point(zone, corner):
+    if corner not in ("tl", "tr", "bl", "br"):
+        raise ValueError("Unknown start corner.")
+    return {
+        "x": zone["min_x"] if corner in ("tl", "bl") else zone["max_x"],
+        "y": zone["max_y"] if corner in ("tl", "tr") else zone["min_y"],
+    }
+
+
+def nearest_start_corner(zone, direction, point):
+    """Snaps a picked point to the nearer of the two corners that suit a direction."""
+    candidates = VALID_START_CORNERS.get(direction)
+    if candidates is None:
+        raise ValueError("Unknown layout direction.")
+
+    def distance(corner):
+        at = corner_point(zone, corner)
+        return (at["x"] - point["x"]) ** 2 + (at["y"] - point["y"]) ** 2
+    return min(candidates, key=distance)
+
+
+# -- packing -----------------------------------------------------------------------------------
+
+def _pack_shelves(items, primary_limit, gap):
+    shelves = []
+    current = []
+    used = 0.0
+    for item in items:
+        primary = item["primary"]
+        if primary > primary_limit + SLACK:
+            raise ValueError("A viewport is larger than the layout area.")
+        next_used = primary if not current else used + gap + primary
+        if current and next_used > primary_limit + SLACK:
+            shelves.append(current)
+            current = [item]
+            used = primary
+        else:
+            current.append(item)
+            used = next_used
+    if current:
+        shelves.append(current)
+    return shelves
+
+
+def _axis_positions(sizes, limit, fixed_gap, fit_evenly):
+    total = sum(sizes)
+    if not sizes:
+        return []
+    if total > limit + SLACK:
+        raise ValueError("The viewports do not fit in the layout area.")
+    if fit_evenly and len(sizes) > 1:
+        gap = max(0.0, (limit - total) / float(len(sizes) - 1))
+    else:
+        gap = fixed_gap
+        occupied = total + gap * max(0, len(sizes) - 1)
+        if occupied > limit + SLACK:
+            raise ValueError("The viewports and spacing do not fit in the layout area.")
+    positions = []
+    cursor = 0.0
+    for size in sizes:
+        positions.append(cursor)
+        cursor += size + gap
+    return positions
+
+
+def pack_rectangles(items, zone, direction="ltr", spacing="fit", gap=0.0, start_corner=None):
+    """Packs viewports, with their view titles, into rows or columns.
+
+    Each item has a width and height, and the offsets (left, bottom) of that envelope from the
+    viewport's box center. The centers returned are what Viewport.SetBoxCenter takes, so an
+    off-center title doesn't shift the viewport.
+    """
+    if direction not in ("ltr", "rtl", "ttb", "btt"):
+        raise ValueError("Unknown layout direction.")
+    start_corner = start_corner or default_start_corner(direction)
+    if start_corner not in VALID_START_CORNERS[direction]:
+        raise ValueError("The start corner conflicts with the layout direction.")
+    if spacing not in ("fixed", "fit"):
+        raise ValueError("Unknown spacing mode.")
+    if gap < 0:
+        raise ValueError("Spacing cannot be negative.")
+
+    zone_width = zone["max_x"] - zone["min_x"]
+    zone_height = zone["max_y"] - zone["min_y"]
+    if zone_width <= 0 or zone_height <= 0:
+        raise ValueError("The layout area must have width and height.")
+
+    horizontal = direction in ("ltr", "rtl")
+    secondary_from_top = start_corner in ("tl", "tr")
+    secondary_from_left = start_corner in ("tl", "bl")
+    primary_limit = zone_width if horizontal else zone_height
+    secondary_limit = zone_height if horizontal else zone_width
+    fit_evenly = spacing == "fit"
+    grouping_gap = 0.0 if fit_evenly else gap
+
+    normalized = []
+    for index, source in enumerate(items):
+        item = dict(source)
+        item["source_index"] = index
+        item["primary"] = item["width"] if horizontal else item["height"]
+        item["secondary"] = item["height"] if horizontal else item["width"]
+        normalized.append(item)
+
+    shelves = _pack_shelves(normalized, primary_limit, grouping_gap)
+    shelf_sizes = [max(item["secondary"] for item in shelf) for shelf in shelves]
+    shelf_positions = _axis_positions(shelf_sizes, secondary_limit, grouping_gap, fit_evenly)
+
+    placements = []
+    for shelf_index, shelf in enumerate(shelves):
+        primary_positions = _axis_positions(
+            [item["primary"] for item in shelf], primary_limit, grouping_gap, fit_evenly)
+        for position, item in zip(primary_positions, shelf):
+            secondary = shelf_positions[shelf_index]
+            if horizontal:
+                min_x = zone["min_x"] + position
+                if direction == "rtl":
+                    min_x = zone["max_x"] - position - item["width"]
+                if secondary_from_top:
+                    max_y = zone["max_y"] - secondary
+                    min_y = max_y - item["height"]
+                else:
+                    min_y = zone["min_y"] + secondary
+                    max_y = min_y + item["height"]
+            else:
+                if secondary_from_left:
+                    min_x = zone["min_x"] + secondary
+                else:
+                    min_x = zone["max_x"] - secondary - item["width"]
+                if direction == "ttb":
+                    max_y = zone["max_y"] - position
+                    min_y = max_y - item["height"]
+                else:
+                    min_y = zone["min_y"] + position
+                    max_y = min_y + item["height"]
+
+            rect = {"min_x": min_x, "min_y": min_y, "max_x": min_x + item["width"], "max_y": max_y}
+            placements.append({
+                "source_index": item["source_index"],
+                "label": item.get("label", "Viewport"),
+                "rect": rect,
+                "center_x": rect["min_x"] - item["left"],
+                "center_y": rect["min_y"] - item["bottom"],
+                "shelf": shelf_index + 1,
+            })
+
+    placements.sort(key=lambda item: item["source_index"])
+    return {
+        "placements": placements,
+        "shelf_count": len(shelves),
+        "horizontal": horizontal,
+        "start_corner": start_corner,
+    }
