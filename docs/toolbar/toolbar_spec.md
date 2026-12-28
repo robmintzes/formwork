@@ -142,6 +142,16 @@ layer into the Type Mark of floor, ceiling, roof and Generic Model types, and ca
 types only: never to a material, a family's name or an element in the model. Medium risk, because a type is shared by everything
 that is made of it; live Revit verification is required before production use.
 
+## Generated tool registration: Materials Batch
+
+The opt-in `materials-batch` surface registers `materials-batch` (Materials Batch, PushButton, materials, High risk, sandbox)
+in the generated firm's **Materials** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/materials_batch/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Materials.panel/MaterialsBatch.pushbutton`. It keeps the materials of a project in
+step with a material library, an Excel file with a row for each material: it creates, renames and changes materials, renames
+or deletes those that the library no longer has, and writes the graphics that it applied back into the file. High risk, because
+it deletes materials and writes to a user's workbook; live Revit verification is required before production use.
+
 ## Generated tool registration: Pattern Studio
 
 The opt-in `pattern-studio` surface registers `pattern-studio` (Pattern Studio, PushButton,

@@ -138,6 +138,7 @@
     "copy-scope-boxes",
     "material-legend",
     "type-mark-sync",
+    "materials-batch",
     "pattern-studio",
     "reload-pyrevit",
     "revit-addin",

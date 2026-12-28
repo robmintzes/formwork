@@ -94,6 +94,7 @@ none has had its live Revit check.
 | `copy-scope-boxes` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `material-legend` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `type-mark-sync` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
+| `materials-batch` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `pattern-studio` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `reload-pyrevit` | Support | `pyrevit-sample` | GPL-3.0-only |
 
