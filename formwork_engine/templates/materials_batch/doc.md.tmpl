@@ -53,21 +53,24 @@ The tool knows the usual finish codes, those in your standard, and those that a 
 ## What to know
 
 - **The library is your file.** The tool adds its columns at the right of yours, and hidden sheets for what it needs to remember. Your
-  own columns, formulas and sheets stay. It writes with Excel in the background, into a copy that only takes the place of
-  the library once it is complete.
+  own columns, formulas and sheets stay, and so do columns of yours that happen to have the same names. It writes with Excel in the
+  background, into a copy that only takes the place of the library once it is complete. A Mark or a Name that is a formula
+  can only be changed in Excel.
 - **Close the library in Excel** before you apply. Reading it works while it is open.
 - **Somebody changed it since you opened it:** nothing is written until you press Reload.
-- **Undo** in Revit takes back one press of the button in one step, but not the library. If you had changed Marks in the window, change
-  them back in the library, too, because materials are found by them. In a workshared project, Revit may not be able to undo.
-- **A Mark or Name that Revit doesn't take** isn't written into the library either. It stays an edit in the window, with the reason.
+- **Undo** in Revit takes back one press of the button in one step, but not the library. If you had changed Marks in the window, or Names
+  of rows without a Mark, change them back in the library, too, because materials are found by them. The report says which. In a
+  workshared project, Revit may not be able to undo.
+- **What Revit doesn't take** isn't written into the library either. The row stays as it is there, and your edits stay in the window, with the
+  reason.
 - **Workshared projects:** the tool borrows the materials from the central model first. One that somebody else is editing stays as it
   is, and so does one that is newer in the central model, until you reload the latest.
 - **If the project changed** in a way that would do something else than you saw, nothing is written, and the window says what is
   different.
-- **A file with `.pending` in its name** beside the library is the newer version, which could not take its place. The window says what
-  to do with it.
-- **Two people with the same library** should take turns. The tool notices when the file has changed, but it can't put two people's
-  changes together.
+- **A file with `.pending` in its name** beside the library is the newer version, which could not take its place. One with `.conflict`
+  is what a run wrote while somebody else saved the library. The window says what to do with them, and writes nothing until they are gone.
+- **Two people with the same library:** only one run at a time writes into it. When both have it open, the second one has to press
+  Reload first. The tool can't put two people's changes together.
 
 ## For developers
 
@@ -81,14 +84,16 @@ decides which material a row is and what is different, `_library.py` reads the l
 and `_writer.py` is the only one that changes it: a transaction group with one transaction for the library's rows, in which each
 is a part of its own, and one for the leftovers.
 
-**The order of a run:** the new version of the library is written beside the old one; Revit runs; the new version takes the old
-one's place. The library may be ahead of the project, because it wins the next time, but the project never ahead of the library.
+**The order of a run:** the library is reserved for this run and copied; Excel makes the new version from the copy, beside the library; Revit
+runs; if it skipped rows, Excel makes a second version without them, from the same copy; the new version takes the old one's place,
+and Windows keeps the old one until it is sure that nobody has saved another meanwhile. The library may be ahead of the project,
+because it wins the next time, but the project never ahead of the library.
 
 **Live check before production:** a library from a CSV, from a plain workbook with formulas and a second sheet, and from a real export;
 new, changed, renamed and up to date materials, against Manage > Materials; each pattern and color, solid fill, a pattern that is
 there as a model and as a drafting one, shading with and without the render appearance; the standard, and back to it; a Mark
 changed in the window and one changed in Excel; a Mark cleared in Revit; two materials with one Mark; retired and deleted
-leftovers; a material that something starts to use while the window is open; Undo, and what the list says afterward; the library open in
+leftovers; a material that something starts to use while the window is open; a painted face, a group and a design option that use one; Undo, and what the list says afterward; the library open in
 Excel, read-only, on a network drive, and changed during a run; a file that the user opens in Excel while the window is open;
 Excel gone from the task list after closing; a computer without Excel; a workshared project: a material that another user has, one
 that is newer in the central model, a run while somebody synchronizes, and whether Undo is still there after borrowing; Revit 2023

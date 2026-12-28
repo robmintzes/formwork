@@ -906,13 +906,28 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Changed, because it could throw graphics away:** a run blanked the graphics that a library had for a finish code without a
   standard, also in Custom. They stay now, in the library and in the project. When there is a standard for a code, it still replaces
   custom graphics, after asking.
-- **Changed, because it could delete the only new version of a library:** an import over a name that has working files of an earlier run
-  beside it is refused. An import that fails takes its own working file away, and leaves an older one of that name.
+- **Changed, because it could lose something in a library:**
+  - A run reserves the library, so that two people's runs can't mix their files, and writes from a copy of what was read. The source opened the
+    library itself a second time to take out what Revit had skipped, and could write into other rows when somebody had sorted it meanwhile.
+  - What somebody saves in the last moment, between two attempts to replace the file, stays the library. The source replaced it.
+  - An import over a name that has working files of an earlier run beside it, or that somebody has just used, is refused. No working
+    file is written over or deleted that isn't of this run.
+  - A list with a column of its own called Graphics or Transparency, or a sheet called `_MaterialsBatch`, is the user's. A formula that
+    shows nothing still takes its column, and a Mark or a Name that is a formula can't be edited here.
+  - When two columns could be the Mark or the Name, the same one is read and written. The source could read one and write the other.
+- **Changed, because it could delete or rename the wrong material:** a material that a row of the library belongs to is never offered as a
+  leftover, also when it has a placeholder's name. A choice to retire or delete is for one material, by its unique id, and only as it was.
+- **Changed, because library and project could lose each other:** what Revit doesn't take isn't written into the library at all. The source held
+  back only some Marks and Names, so that a row could end up without both, or with the standard of a Mark it never got. Reload
+  takes over names that somebody changed in the library. The report says what an Undo needs.
+- **Changed, because it could change more than the window showed:** only what is different is written. The source swapped a drafting pattern
+  for a model pattern of the same name.
 - **Changed, because it could do something else than the window showed:** the project is read again when the button is pressed, and nothing
   is written when a material that the run touches has changed since. The source went by the project as it was when the
   library was opened.
 - **Changed, because it could say something that isn't so:** every material is read back before it is kept and once more after the commit, and
-  one that isn't as the library says is reported, and its new Mark or Name isn't written into the library.
+  what another add-in has changed by then is reported. A new library has the tool's columns from the start.
+- **Changed, because it took seconds:** with 600 rows and 2,000 materials, every edit compared each row with every material.
 - **Changed for Undo:** a run is one step, the leftovers included. The source left up to three. Undo doesn't reach the library, and the
   window says so.
 - **Changed for workshared projects:** when someone is synchronizing, the tool waits 20 seconds for the central model, and then
