@@ -28,22 +28,22 @@ def is_curve(element):
 
 
 def why_unchanged(doc, element):
-    """Why this curve can't be replaced, in a sentence or two, or None."""
+    """Why this curve can't be replaced, or None. The window says it of one curve or of many."""
     category = element.Category
     if element.CurveElementType not in PLAIN or (category is not None and category.BuiltInCategory == DB.BuiltInCategory.OST_SketchLines):
         return "Sketch lines, room and area boundaries and other special lines can't be sliced."
     if element.Pinned:
-        return "It is pinned. Unpin it first."
+        return "Pinned. Unpin first."
     if element.GroupId != DB.ElementId.InvalidElementId:
-        return "It is in a group or an array. Ungroup it first."
-    reason = out_of_reach(doc, element, "It")
+        return "In a group or an array. Ungroup first."
+    reason = out_of_reach(doc, element)
     if reason:
-        return reason
+        return reason[0].upper() + reason[1:]
     if element.SupportsTangentLocks and (element.HasTangentLocks(0) or element.HasTangentLocks(1)):
-        return "One of its ends is locked to stay tangent to its neighbor. Unlock it first."
+        return "Locked at one end to stay tangent to a neighbor. Unlock first."
     hanging = in_words(attached_to(doc, element))
     if hanging:
-        return u"Revit would delete what hangs on it: {}.".format(hanging)
+        return u"Revit would delete what is attached: {}.".format(hanging)
     return None
 
 
@@ -199,7 +199,7 @@ def meet(first, second):
         found = [(each.UVPoint.U, each.UVPoint.V) for each in points]
         along = not found and relation != DB.SetComparisonResult.Disjoint
     if any(value - value != 0 for pair in found for value in pair):         # neither endless nor "not a number"
-        raise Refused("Revit could not say where the cutting curves cross it.")
+        raise Refused("Revit could not work out the crossings.")
     return [(_within(first, one), _within(second, two)) for one, two in found], along
 
 

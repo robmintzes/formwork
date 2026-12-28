@@ -966,7 +966,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
         self.assertEqual(found["states"], ["keep", "delete", "keep", "keep", "delete", "keep", "same", "same"], details)
         self.assertIn("a gap or a branch", found["open"], details)
-        self.assertEqual(found["why"], "Revit would delete what hangs on it: Möbel (1).", details)
+        self.assertEqual(found["why"], "Revit would delete what is attached: Möbel (1).", details)
         self.assertEqual(found["summary"], "Sliced 2 curves into 6 segments and deleted 2 segments inside the boundary", details)
         self.assertEqual((found["events"], found["left"]), (["start Segment Slicer", "one step: Segment Slicer"], 10), details)
 

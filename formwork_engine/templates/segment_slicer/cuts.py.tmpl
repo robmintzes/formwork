@@ -19,7 +19,7 @@ def places(curve, cutters):
     for cutter in cutters:
         met, reason = refused(lambda: curves.meet(curve, cutter))
         if met is None:
-            raise Refused(u"Revit could not work out where the cutting curves cross it ({}).".format(reason))
+            raise Refused(u"Revit could not work out the crossings ({}).".format(reason))
         found += [parameter for parameter, _ in met[0]]
     return _apart(curve, found)
 
@@ -35,7 +35,7 @@ def _apart(curve, found):
                 kept.append(parameter)
         return kept
     if not curve.IsCyclic:
-        raise Refused("It is a closed spline. Split it once by hand first.")
+        raise Refused("A closed spline. Split it once by hand first.")
     for parameter in sorted(parameter % curve.Period for parameter in found):
         if not kept or not curves.one_place(curve, kept[-1], parameter):
             kept.append(parameter)
@@ -50,7 +50,7 @@ def segments(curve, at, shortest):
         return [curve]
     if curve.IsClosed:
         if len(at) < 2:
-            raise Refused("It is closed, and cut in only one place. Two cuts would split it.")
+            raise Refused("Closed, and cut in only one place. It takes two cuts to split a closed curve.")
         bounds = at + [at[0] + curve.Period]
     else:
         bounds = [curve.GetEndParameter(0)] + at + [curve.GetEndParameter(1)]
@@ -59,6 +59,6 @@ def segments(curve, at, shortest):
         segment = curve.Clone()
         _, reason = refused(lambda: segment.MakeBound(start, end))
         if reason is not None or segment.Length <= shortest:
-            raise Refused("One of its segments would be too short for Revit.")
+            raise Refused("One segment would be too short for Revit.")
         found.append(segment)
     return found

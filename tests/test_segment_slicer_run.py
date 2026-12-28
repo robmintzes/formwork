@@ -114,7 +114,7 @@ class SliceTests(ToolCase):
         target = self.drawing.line(0, 0, 10, 0)
         for blade in (self.drawing.line(0, -5, 0, 5), self.drawing.line(10, 0, 20, 0), self.drawing.line(2, 0, 7, 0), self.drawing.line(0, 0, 10, 0),
                       self.drawing.line(0, 1, 10, 1), self.drawing.line(0.0005, -5, 0.0005, 5)):
-            self.assertEqual(self.why(target, [blade]), "No cutting curve crosses it.", shape(blade))
+            self.assertEqual(self.why(target, [blade]), "Not crossed by a cutting curve.", shape(blade))
 
     def test_two_cutting_curves_at_one_point_cut_once(self):
         self.open([self.drawing.line(0, 0, 10, 0)], [self.drawing.line(5, -5, 5, 5), self.drawing.line(0, -5, 10, 5), self.drawing.line(5.0004, -5, 5.0004, 5)])
@@ -158,18 +158,18 @@ class SliceTests(ToolCase):
         sketch = draw.line(0, 5, 10, 5)
         sketch.Category = self.doc.category("OST_SketchLines")
         closed = draw.draw(NurbSpline(XYZ(), XYZ(20, 20), XYZ(20, -20), XYZ()))
-        for target, words in ((pinned, "^It is pinned"), (grouped, "^It is in a group or an array"), (special, "special lines can't be sliced"),
-                              (sketch, "^Sketch lines"), (hanging, r"what hangs on it: 1 dimension\.$"), (closed, "^It is a closed spline"),
+        for target, words in ((pinned, "^Pinned"), (grouped, "^In a group or an array"), (special, "special lines can't be sliced"),
+                              (sketch, "^Sketch lines"), (hanging, r"what is attached: 1 dimension\.$"), (closed, "^A closed spline"),
                               (draw.line(4.998, 0, 10, 0), "too short for Revit"),
                               (draw.arc(0, 0, 5), "cut in only one place")):
             self.assertRegex(self.why(target), words)
         locked = draw.line(0, 7, 10, 7)
         locked.tangent_locks = False, True
-        self.assertRegex(self.why(locked), "^One of its ends is locked to stay tangent")
+        self.assertRegex(self.why(locked), "^Locked at one end")
         self.doc.IsWorkshared, self.doc.borrowed = True, [locked.Id]
-        self.assertEqual(self.why(locked), "Someone else is editing it.")
+        self.assertEqual(self.why(locked), "Being edited by someone else.")
         with mock.patch.object(revit.Line, "Intersect", side_effect=revit.InvalidOperationException("No solution.")):
-            self.assertEqual(self.why(draw.line(0, 0, 10, 0)), "Revit could not work out where the cutting curves cross it (No solution.).")
+            self.assertEqual(self.why(draw.line(0, 0, 10, 0)), "Revit could not work out the crossings (No solution.).")
         with mock.patch.object(self.script.curves, "meet", lambda first, second: ([(5.0, 5.0)], False)), \
                 mock.patch.object(revit.Line, "Evaluate", side_effect=revit.ArgumentException("Not on the curve.")):
             entry = self.script.reviews.Target.__new__(self.script.reviews.Target)
@@ -185,27 +185,27 @@ class SliceTests(ToolCase):
             return bound(curve, start, end)
         with mock.patch.object(revit.Line, "MakeBound", strict):
             model = self.open([self.drawing.line(4.998, 0, 10, 0), self.drawing.line(0, 1, 10, 1)], [self.drawing.line(5, -5, 5, 5)]).preview()
-        self.assertEqual((model["counts"]["new"], model["unchanged"][0]["reason"]), (2, "One of its segments would be too short for Revit."))
+        self.assertEqual((model["counts"]["new"], model["unchanged"][0]["reason"]), (2, "One segment would be too short for Revit."))
         spline = self.drawing.draw(NurbSpline(XYZ(0, 0), XYZ(3, 1), XYZ(6, -1), XYZ(10, 0)))
         with mock.patch.object(NurbSpline, "Tessellate", side_effect=revit.InvalidOperationException("No.")):
             model = self.open([spline, self.drawing.line(0, 1, 10, 1)], [self.drawing.line(5, -5, 5, 5)]).preview()
-        self.assertEqual((model["counts"]["new"], model["unchanged"][0]["reason"]), (2, "Revit gives nothing to draw it by."))
+        self.assertEqual((model["counts"]["new"], model["unchanged"][0]["reason"]), (2, "Revit gives nothing to draw."))
         self.assertEqual(model["segments"][0]["points"], [])
 
     def test_a_place_that_is_no_number_is_no_place(self):
         with mock.patch.object(revit, "meeting", lambda first, second: ([(float("nan"), XYZ(5))], [])):
-            self.assertEqual(self.why(self.drawing.line(0, 0, 10, 0)), "Revit could not say where the cutting curves cross it.")
+            self.assertEqual(self.why(self.drawing.line(0, 0, 10, 0)), "Revit could not work out the crossings.")
 
     def test_the_others_are_sliced_and_the_result_says_which_were_not(self):
         rows = [self.drawing.line(0, row, 10, row) for row in range(4)]
         rows[1].Pinned = rows[2].Pinned = True
         self.open(rows, [self.drawing.line(5, -1, 5, 1.5)])
         self.assertEqual(self.window.preview()["unchanged"], [
-            {"reason": "It is pinned. Unpin it first.", "ids": [rows[1].Id.Value, rows[2].Id.Value]},
-            {"reason": "No cutting curve crosses it.", "ids": [rows[3].Id.Value]}])
+            {"reason": "Pinned. Unpin first.", "uncut": False, "ids": [rows[1].Id.Value, rows[2].Id.Value]},
+            {"reason": "Not crossed by a cutting curve.", "uncut": True, "ids": [rows[3].Id.Value]}])
         result = self.run_it()
         self.assertEqual((result["status"], result["summary"], result["counts"]), ("partial", "Sliced 1 curve into 2 segments", {"ok": 1, "warn": 3, "fail": 0}))
-        self.assertIn("2 curves unchanged: It is pinned. Unpin it first. ({}, {})".format(rows[1].Id.Value, rows[2].Id.Value), result["log"])
+        self.assertIn("2 curves unchanged: Pinned. Unpin first. ({}, {})".format(rows[1].Id.Value, rows[2].Id.Value), result["log"])
 
     def test_a_curve_in_both_sets_only_cuts(self):
         across, down = self.drawing.line(-5, 0, 5, 0), self.drawing.line(0, -5, 0, 5)
@@ -241,9 +241,9 @@ class ModelTests(ToolCase):
 
     def test_a_curve_that_stands_upright_is_not_sliced_unseen(self):
         upright = self.drawing.draw(revit.Line(XYZ(0, 0, -5), XYZ(0, 0, 5)))
-        self.assertRegex(self.why(upright, [self.drawing.line(-5, 0, 5, 0)]), "^It stands upright on the plane")
+        self.assertRegex(self.why(upright, [self.drawing.line(-5, 0, 5, 0)]), "^Upright on the plane")
         standing = self.drawing.draw(revit.Arc(XYZ(0, 0), 3, 0, 2 * math.pi, XYZ(1), XYZ(0, 0, 1)), SketchPlane(self.doc, XYZ(), XYZ(1), XYZ(0, 0, 1)))
-        self.assertRegex(self.why(standing, [self.drawing.line(-5, 0, 5, 0)]), "^It stands upright on the plane")
+        self.assertRegex(self.why(standing, [self.drawing.line(-5, 0, 5, 0)]), "^Upright on the plane")
         steep = self.drawing.draw(revit.Line(XYZ(0, 0, -5), XYZ(2, 0, 5)))
         self.assertTrue(self.open([steep], [self.drawing.line(1, -5, 1, 5)]).preview()["segments"])
 
@@ -251,7 +251,7 @@ class ModelTests(ToolCase):
         first, second = self.drawing.line(0, 0, 5, 0), self.drawing.line(5, 0, 9, 0)
         second.DesignOption = Thing(self.doc, "Option 1", None)
         self.assertEqual(self.connected(first), ([first], 0))
-        self.assertRegex(self.why(second, [self.drawing.line(7, -5, 7, 5)]), "^It is in the design option Option 1")
+        self.assertRegex(self.why(second, [self.drawing.line(7, -5, 7, 5)]), "^In the design option Option 1")
 
     def test_chains_go_on_across_planes_that_are_one(self):
         first = self.drawing.line(0, 0, 5, 0)

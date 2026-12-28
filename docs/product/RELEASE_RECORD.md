@@ -628,10 +628,12 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - A point close to a corner of the boundary, or to the tip of a flat ellipse, could be put on the wrong side.
   - Two cuts are one only when they are one place along the curve. The source merged any two within 0.001 foot, so a
     curve that comes back to where it was lost a cut, and was kept or deleted whole.
-  - A boundary that crosses itself close to a corner is found.
+  - A boundary that crosses itself close to a corner is found, and so is a curve that slips through a gap in one.
   - Model segments go on the curve's workset, where the source put them on the active one. Curves that design options keep
     out of reach are left alone.
   - The new lines are checked once more after Revit has saved them, and all of it is undone when one has changed.
+  - A curve that would lie on itself in the picture, such as a circle on a wall seen from above, is left alone. The source
+    sliced it unseen.
 - **Changed, because it stopped the tool:**
   - Revit 2027 no longer has the call that the source uses to find where curves meet. Every curve stayed whole there.
   - A curve that something hangs on is left alone, and the window says so. The source undid the whole run.

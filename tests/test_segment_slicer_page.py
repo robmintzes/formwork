@@ -430,8 +430,8 @@ assert.equal($("modes").style["--i"], "0"); assert.equal($("modes").style["--n"]
 assert.equal($("mode-words").textContent, "Every segment stays.");
 assert.ok(!shown("boundary-note"));
 assert.ok(shown("left"));
-assert.deepEqual(reasons().map(node => node.textContent), ["1 curveIt is pinned. Unpin it first.",
-  "1 curveRevit would delete what hangs on it: 1 dimension.", "1 curveNo cutting curve crosses it."]);
+assert.deepEqual(reasons().map(node => node.textContent), ["1 curvePinned. Unpin first.",
+  "1 curveRevit would delete what is attached: 1 dimension.", "1 curveNot crossed by a cutting curve."]);
 assert.ok(shown("layer-connected-label"));
 assert.deepEqual(["m-sliced", "m-cuts", "m-new", "m-deleted"].map(id => $(id).textContent), ["4", "8", "10", "0"]);
 assert.equal($("drawing-text").textContent,
@@ -804,7 +804,7 @@ assert.equal(svg().querySelectorAll("path.ss-mark").length, 1);
     def test_a_reason_counts_its_curves(self):
         self.run_page(r'''
 await open(F.apart.models);
-assert.deepEqual(reasons().map(node => node.textContent), ["18 curvesNo cutting curve crosses it."]);
+assert.deepEqual(reasons().map(node => node.textContent), ["18 curvesNot crossed by a cutting curve."]);
 ''')
 
 
@@ -924,7 +924,7 @@ hoverAt(along(gone, 0.5));
 assert.ok(hoverNote().includes("\nWill be deleted\nCurve " + gone.id), hoverNote());
 const pinned = model.segments.find(segment => segment.id === model.unchanged[0].ids[0]);
 hoverAt(along(pinned, 0.1));
-assert.equal(hoverNote(), "Curve to slice\nStays as it is: It is pinned. Unpin it first.\nCurve " + pinned.id);
+assert.equal(hoverNote(), "Curve to slice\nStays as it is: Pinned. Unpin first.\nCurve " + pinned.id);
 const cutter = model.cutters[2];
 hoverAt(along(cutter, 0.9));
 assert.equal(hoverNote(), "Cutting curve\nStays as it is\nCurve " + cutter.id);

@@ -11,7 +11,6 @@
   var MODE_NAMES = { inside: "Delete inside", outside: "Delete outside" };
   var MODE_WORDS = { all: "Every segment stays.", inside: "Segments inside the boundary are deleted.",
     outside: "Segments outside the boundary are deleted." };
-  var NO_CUT = "No cutting curve crosses it.";      // the reason review.py gives
   var LAYERS = { legend: "layer-legend", deleted: "layer-deleted", connected: "layer-connected" };
 
   var S = {
@@ -608,7 +607,7 @@
   function nothingWords() {
     var m = S.model;
     if (!m.counts.targets) return "Nothing would change: every curve to slice is also a cutting curve, and those only cut. Use Pick again.";
-    if (m.unchanged.length === 1 && m.unchanged[0].reason === NO_CUT) {
+    if (m.unchanged.length === 1 && m.unchanged[0].uncut) {
       return "Nothing would change: no cutting curve crosses a curve to slice. Use Pick again to choose other curves.";
     }
     return "Nothing would change. The list “Left as they are” says why.";

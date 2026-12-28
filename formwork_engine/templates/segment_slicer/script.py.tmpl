@@ -111,7 +111,8 @@ class SegmentSlicerWindow(WebToolWindow):
         connected   {"targets", "cutters"}: {"found": how many touch the picked ones, "stopped": at how many places the search
                     stopped because more than two curves meet}
         both        how many curves are in both sets. They only cut
-        unchanged   [{"reason": a sentence, "ids": [id]}] for the curves that stay as they are
+        unchanged   [{"reason": in words, "uncut": whether that is only because nothing crosses them, "ids": [id]}] for the curves
+                    that stay as they are
         counts      {"targets", "cutters", "changed": curves that are replaced or deleted, "cuts", "new": segments drawn,
                     "deleted": segments deleted, "gone": curves of which nothing is left, "unchanged"}
 
