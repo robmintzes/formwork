@@ -1,0 +1,721 @@
+"use strict";
+/* Grid Bubbles: the drawing of one view (generated, managed file).
+   Feet, y up, one scale. Grid lines and crops sit in one group that the camera moves; bubbles, ghosts and the lines
+   that heads are lined up on are placed in screen pixels, so that they keep their size. Python says where every head
+   goes. While a line is dragged, a head is drawn where its own grid crosses it, and Python has the last word when the
+   line is let go. */
+(function () {
+  var MOVE_MS = 240, FADE_MS = 200, CATCH = 6, REACH = 14, PAD = 40, SPAN = 24, PARALLEL = Math.sin(15 * Math.PI / 180);
+  var RING_MIN = 3, RING_MAX = 13, CHAR = 7.2;      // in pixels; a small ring goes without its name
+
+  window.GridDrawing = function (canvas, ui, hooks) {
+    var svg = canvas.querySelector("svg"), space = svg.namespaceURI;
+    var camera = { scale: 1, tx: 0, ty: 0 };
+    var D = {
+      data: null, grids: [], ends: [], align: [], placed: {}, layers: { bubbles: true, moves: true, crop: true },
+      origin: [0, 0], size: [0, 0], fitted: true, framed: false, easing: null, request: null, travel: null,
+      lines: {}, drag: null, pinned: null, hot: null, hover: null, gap: 0, clicks: 1, leaving: null
+    };
+
+    function el(name, attributes, parent) {
+      var node = document.createElementNS(space, name);
+      Object.keys(attributes || {}).forEach(function (key) { node.setAttribute(key, attributes[key]); });
+      if (parent) parent.appendChild(node);
+      return node;
+    }
+    function set(node, attributes) {
+      Object.keys(attributes).forEach(function (key) {
+        if (node.getAttribute(key) !== String(attributes[key])) node.setAttribute(key, attributes[key]);
+      });
+    }
+    function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+    function shown(node, on) { if (on) node.removeAttribute("display"); else node.setAttribute("display", "none"); }
+    function motion() { return window.ToolMotion.allowed(); }
+    function fixed(n) { return Number(n.toFixed(3)); }
+
+    var world = el("g", null, svg);
+    var cropGroup = el("g", { "class": "gb-crops" }, world), trimGroup = el("g", null, world), gridGroup = el("g", null, world);
+    var ghostGroup = el("g", { "aria-hidden": "true" }, svg), lineGroup = el("g", null, svg), headGroup = el("g", { "aria-hidden": "true" }, svg);
+    var leaveGroup = el("g", { "aria-hidden": "true" }, svg);
+    var note = document.createElement("div");
+    note.className = "ws-inspector gb-note";
+    canvas.appendChild(note);
+    var caught = document.createElement("div");
+    caught.className = "gb-catch";
+    caught.hidden = true;
+    canvas.appendChild(caught);
+
+    /* -- words --------------------------------------------------------------- */
+
+    function angleWords(angle) { return (Math.abs(angle - Math.round(angle)) < 0.05 ? String(Math.round(angle)) : angle.toFixed(1)) + "°"; }
+    function edgeWords(band) {
+      var wing = /^wing:([\d.]+):(upper|lower)$/.exec(band || "");
+      if (wing) return wing[2] + " end, " + angleWords(Number(wing[1])) + " wing";
+      return band ? band + " end" : "end";
+    }
+    // Inches on the printed sheet, to the nearest 1/64.
+    function inches(value) {
+      var whole = Math.floor(value + 1 / 128), rest = Math.round((value - whole) * 64), under = 64;
+      if (value < 1 / 128) return "less than 1/64 in";
+      if (rest === 64) { whole += 1; rest = 0; }
+      while (rest && rest % 2 === 0) { rest /= 2; under /= 2; }
+      if (!rest) return whole + " in";
+      return (whole ? whole + " " : "") + rest + "/" + under + " in";
+    }
+    function capital(words) { return words.charAt(0).toUpperCase() + words.slice(1); }
+    function catchWords(snap) {
+      if (snap.what === "head") return "Grid " + snap.name;
+      return snap.what === "auto" ? "Automatic" : snap.what === "crop" ? "Crop" : "Annotation crop";
+    }
+
+    /* -- geometry ------------------------------------------------------------ */
+
+    function normalOf(band) { return D.data.bands[band].normal; }
+    function dot(a, b) { return a[0] * b[0] + a[1] * b[1]; }
+    // Where a grid's own line crosses the line at ``at``, or null when it runs along it.
+    function headAt(grid, index, at, normal) {
+      var p0 = grid.data.ends[0].at, p1 = grid.data.ends[1].at;
+      var way = [p1[0] - p0[0], p1[1] - p0[1]], length = Math.hypot(way[0], way[1]), across = dot(way, normal);
+      if (!length || Math.abs(across) < length * PARALLEL) return null;
+      var t = (at - dot(p0, normal)) / across, head = [p0[0] + way[0] * t, p0[1] + way[1] * t];
+      var now = grid.data.ends[index].at;
+      return Math.hypot(head[0] - now[0], head[1] - now[1]) < 1e-6 ? null : head;
+    }
+    function goalOf(end) { return end.moved || end.data.at; }
+    function toScreen(p) {
+      return [(p[0] - D.origin[0]) * camera.scale + camera.tx, -(p[1] - D.origin[1]) * camera.scale + camera.ty];
+    }
+    function local(p) { return fixed(p[0] - D.origin[0]) + " " + fixed(p[1] - D.origin[1]); }
+
+    // How far apart neighboring heads stand, in feet, so that rings don't run into each other.
+    function spacing() {
+      var sets = {}, gaps = [];
+      D.ends.forEach(function (end) {
+        var grid = end.grid.data, a = grid.ends[0].at, b = grid.ends[1].at;
+        var way = [b[0] - a[0], b[1] - a[1]], length = Math.hypot(way[0], way[1]) || 1;
+        var key = end.data.band || "other";
+        (sets[key] = sets[key] || []).push(dot(end.data.at, [-way[1] / length, way[0] / length]));
+      });
+      Object.keys(sets).forEach(function (key) {
+        var values = sets[key].sort(function (a, b) { return a - b; });
+        for (var i = 1; i < values.length; i++) if (values[i] - values[i - 1] > 0.05) gaps.push(values[i] - values[i - 1]);
+      });
+      gaps.sort(function (a, b) { return a - b; });
+      return gaps.length ? gaps[Math.floor(gaps.length / 10)] : Infinity;
+    }
+    function ring() { return Math.max(RING_MIN, Math.min(RING_MAX, D.gap * camera.scale / 2 - 1)); }
+
+    /* -- what is drawn ------------------------------------------------------- */
+
+    function visibleEnd(end) { return end.data.bubble !== end.data.will_have; }
+    function stays(end) {
+      return end.data.why_not.length > 0 || (!end.grid.data.linear && D.align.indexOf(end.data.band) >= 0);
+    }
+    function build(data) {
+      D.grids = data.grids.map(function (grid) {
+        var G = { data: grid, ends: [] };
+        G.line = el("path", { "class": "gb-grid" + (grid.linear ? "" : " gb-grid--curved"), "vector-effect": "non-scaling-stroke" }, gridGroup);
+        G.trim = el("path", { "class": "gb-trim", "vector-effect": "non-scaling-stroke" }, trimGroup);
+        grid.ends.forEach(function (info, index) {
+          var E = { grid: G, data: info, index: index, key: grid.id + ":" + index, moved: info.to, pos: null, from: null,
+            node: el("g", { "class": "gb-head", "data-grid": grid.id, "data-end": index }, headGroup),
+            ghost: el("g", { "class": "gb-ghost" }, ghostGroup), look: "" };
+          G.ends.push(E);
+        });
+        return G;
+      });
+      D.ends = [];
+      D.grids.forEach(function (G) { D.ends = D.ends.concat(G.ends); });
+    }
+
+    function pathOf(G) {
+      if (!G.data.linear) {
+        return G.data.pieces.map(function (piece) { return "M" + piece.map(local).join("L"); }).join("");
+      }
+      return "M" + local(G.ends[0].pos) + "L" + local(G.ends[1].pos);
+    }
+    // The part of a grid that a head moving inward cuts off.
+    function trimOf(G) {
+      if (!G.data.linear) return "";
+      return G.ends.filter(function (end) {
+        var other = G.ends[1 - end.index].pos, at = end.data.at;
+        return end.moved && dot([end.pos[0] - at[0], end.pos[1] - at[1]], [other[0] - at[0], other[1] - at[1]]) > 1e-9;
+      }).map(function (end) { return "M" + local(end.pos) + "L" + local(end.data.at); }).join("");
+    }
+    function paintLines() {
+      D.grids.forEach(function (G) {
+        var moving = G.ends.some(function (end) { return !!end.moved; });
+        set(G.line, { "class": "gb-grid" + (G.data.linear ? "" : " gb-grid--curved") + (moving ? " gb-grid--moving" : ""), d: pathOf(G) });
+        set(G.trim, { d: trimOf(G) });
+        shown(G.trim, D.layers.moves && !!G.trim.getAttribute("d"));
+      });
+    }
+
+    // The direction out of a grid at one end, on screen.
+    function outward(end) {
+      var other = end.grid.ends[1 - end.index].pos, dx = end.pos[0] - other[0], dy = other[1] - end.pos[1];
+      var length = Math.hypot(dx, dy) || 1;
+      return [dx / length, dy / length];
+    }
+    function label(name) { return name.length > 3 ? name.slice(0, 2) + "…" : name; }
+
+    function marker(parent, end, r, bubble, out) {
+      if (bubble) {
+        el("circle", { "class": "gb-ring", r: fixed(r) }, parent);
+        var words = label(end.grid.data.name);
+        if (r >= 7 && words.length * CHAR <= 2 * r + 2) el("text", { "class": "gb-name", y: 4.3 }, parent).textContent = words;
+      } else {
+        el("path", { "class": "gb-cap", d: "M" + fixed(-out[1] * 6) + " " + fixed(out[0] * 6) + "L" + fixed(out[1] * 6) + " " + fixed(-out[0] * 6) }, parent);
+      }
+    }
+    function paintHead(end) {
+      var r = ring(), out = outward(end), changed = visibleEnd(end), mark = stays(end);
+      var twoD = end.moved && !end.data.in_2d && D.layers.moves && D.gap * camera.scale >= 18;
+      var look = [end.data.will_have, changed, mark, twoD, r.toFixed(1), out[0].toFixed(2), out[1].toFixed(2), end.grid.data.name].join("|");
+      if (look !== end.look) {
+        end.look = look;
+        clear(end.node);
+        if (D.layers.bubbles) {
+          marker(end.node, end, r, end.data.will_have, out);
+          // Turning on: a second ring around it. Turning off: the ring that goes is left as a dashed one.
+          if (changed) el("circle", { "class": end.data.will_have ? "gb-flip" : "gb-gone", r: fixed(end.data.will_have ? r + 4 : r) }, end.node);
+        }
+        if (mark) {
+          var far = (D.layers.bubbles && end.data.will_have ? r : 6) + 10, x = fixed(out[0] * far), y = fixed(out[1] * far);
+          var sign = el("g", { "class": "gb-stay", transform: "translate(" + x + " " + y + ")" }, end.node);
+          el("path", { d: "M0 -7L7 0L0 7L-7 0Z" }, sign);
+          el("path", { d: "M0 -3V1M0 3V4" }, sign);
+        }
+        if (twoD) {       // past the head, away from its grid, so that it lies on no neighbor
+          var beyond = (D.layers.bubbles && end.data.will_have ? r : 6) + (changed ? 7 : 3);
+          el("text", { "class": "gb-2d", "text-anchor": out[0] > 0.5 ? "start" : out[0] < -0.5 ? "end" : "middle",
+            x: fixed(out[0] * beyond), y: fixed(out[1] * beyond + (out[1] > 0.5 ? 10 : out[1] < -0.5 ? 0 : 4)) }, end.node).textContent = "2D";
+        }
+        clear(end.ghost);
+        if (end.moved) marker(end.ghost, end, r, end.data.has_bubble && end.data.bubble, out);
+      }
+      shown(end.ghost, !!end.moved && D.layers.moves);
+      var spot = toScreen(end.pos), was = toScreen(end.data.at);
+      set(end.node, { transform: "translate(" + fixed(spot[0]) + " " + fixed(spot[1]) + ")" });
+      end.node.classList[changed ? "add" : "remove"]("gb-changed");
+      set(end.ghost, { transform: "translate(" + fixed(was[0]) + " " + fixed(was[1]) + ")" });
+      end.node.classList[D.hot === end || D.pinned === end ? "add" : "remove"]("gb-hot");
+    }
+    function paintHeads() { D.ends.forEach(paintHead); }
+
+    function paintCrop() {
+      clear(cropGroup);
+      var crop = D.data.crop;
+      shown(cropGroup, D.layers.crop);
+      crop.loops.forEach(function (loop) {
+        el("path", { "class": "gb-crop", "vector-effect": "non-scaling-stroke", d: "M" + loop.map(local).join("L") + "Z" }, cropGroup);
+      });
+      if (crop.annotation) {
+        el("path", { "class": "gb-crop gb-crop--annotation", "vector-effect": "non-scaling-stroke", d: "M" + crop.annotation.map(local).join("L") + "Z" }, cropGroup);
+      }
+    }
+
+    /* -- the lines that heads are lined up on -------------------------------- */
+
+    function lineAt(band) {
+      return D.placed[band] !== undefined ? D.placed[band] : D.data.bands[band].line;
+    }
+    function members(band) {
+      return D.ends.filter(function (end) { return end.grid.data.linear && end.data.band === band; });
+    }
+    function lined() {
+      return D.align.filter(function (band) {
+        var info = D.data.bands[band];
+        return info && lineAt(band) !== undefined && lineAt(band) !== null && members(band).length;
+      });
+    }
+    // Both ends of a line, in feet: across the heads it moves, and a little past them. The second takes the handle:
+    // the right end of a line that lies, the upper end of one that stands.
+    function endsOf(band) {
+      var normal = normalOf(band), along = [-normal[1], normal[0]], at = lineAt(band);
+      var values = members(band).map(function (end) { return dot(end.pos, along); });
+      var reach = SPAN / camera.scale, low = Math.min.apply(null, values) - reach, high = Math.max.apply(null, values) + reach;
+      var ends = [low, high].map(function (v) { return [normal[0] * at + along[0] * v, normal[1] * at + along[1] * v]; });
+      if (ends[0][0] + ends[0][1] > ends[1][0] + ends[1][1]) ends.reverse();
+      return ends;
+    }
+    function cursorFor(normal) {
+      var x = Math.abs(normal[0]), y = Math.abs(normal[1]);
+      if (x < 0.38) return "ns";
+      if (y < 0.38) return "ew";
+      return normal[0] * normal[1] > 0 ? "nesw" : "nwse";
+    }
+    function makeLine(band) {
+      var group = el("g", { "class": "gb-line", tabindex: "0", role: "slider", "data-band": band }, lineGroup);
+      return { group: group, hit: el("path", { "class": "gb-line__hit" }, group), path: el("path", { "class": "gb-line__path" }, group),
+        handle: el("rect", { "class": "gb-line__handle", width: 10, height: 10 }, group) };
+    }
+    function paintBands() {
+      var wanted = lined();
+      Object.keys(D.lines).forEach(function (band) {
+        if (wanted.indexOf(band) >= 0) return;
+        lineGroup.removeChild(D.lines[band].group);
+        delete D.lines[band];
+      });
+      wanted.forEach(function (band) {
+        var line = D.lines[band] || (D.lines[band] = makeLine(band));
+        var ends = endsOf(band).map(toScreen), d = "M" + ends[0].map(fixed).join(" ") + "L" + ends[1].map(fixed).join(" ");
+        var info = D.data.bands[band], byHand = D.placed[band] !== undefined || info.by_hand;
+        set(line.hit, { d: d });
+        set(line.path, { d: d });
+        set(line.handle, { x: fixed(ends[1][0] - 5), y: fixed(ends[1][1] - 5) });
+        set(line.group, { "class": "gb-line gb-cursor-" + cursorFor(info.normal) + (byHand ? " gb-line--hand" : "") +
+          (D.drag && D.drag.band === band ? " gb-line--dragged" : "") });
+        var moving = members(band).filter(function (end) { return end.moved; }).length;
+        set(line.group, { "aria-label": capital(edgeWords(band).replace(" end", " heads")) + " line",
+          "aria-valuenow": fixed(lineAt(band)),
+          "aria-valuetext": placeWords(band, byHand) + ", " + moving + (moving === 1 ? " head moves" : " heads move") });
+      });
+    }
+
+    // Where a line is, against where it would be by itself.
+    function placeWords(band, byHand) {
+      if (!byHand) return "Automatic";
+      var auto = D.data.bands[band].snaps.filter(function (snap) { return snap.what === "auto"; })[0];
+      var off = auto ? (lineAt(band) - auto.at) / (D.data.scale || 96) * 12 : 0;
+      if (Math.abs(off) < 1 / 128) return "Placed by hand";
+      return "Placed by hand, " + inches(Math.abs(off)) + (off > 0 ? " outward" : " inward") + " of automatic on the sheet";
+    }
+
+    function setPlaced(band, at, travel) {
+      D.placed[band] = at;
+      var normal = normalOf(band);
+      members(band).forEach(function (end) { end.moved = headAt(end.grid, end.index, at, normal); });
+      if (travel && motion()) begin();
+      else {
+        D.travel = null;
+        D.ends.forEach(function (end) { end.pos = goalOf(end); });
+        render();
+      }
+    }
+
+    /* -- travel: heads move to where they are going --------------------------- */
+
+    function begin() {
+      D.ends.forEach(function (end) { end.from = end.pos; });
+      var far = D.ends.some(function (end) { return Math.hypot(end.from[0] - goalOf(end)[0], end.from[1] - goalOf(end)[1]) > 1e-9; });
+      if (!far || !motion()) {
+        D.travel = null;
+        D.ends.forEach(function (end) { end.pos = goalOf(end); });
+        render();
+        return;
+      }
+      D.travel = { start: window.performance.now() };
+      render();
+      schedule();
+    }
+
+    /* -- the camera ----------------------------------------------------------- */
+
+    function points() {
+      var found = [];
+      D.grids.forEach(function (G) {
+        G.data.pieces.forEach(function (piece) { found = found.concat(piece); });
+        G.ends.forEach(function (end) { found.push(end.data.at, goalOf(end)); });
+      });
+      if (D.layers.crop) {
+        D.data.crop.loops.forEach(function (loop) { found = found.concat(loop); });
+        found = found.concat(D.data.crop.annotation || []);
+      }
+      // A line that was placed far out is framed too, so that its handle can be reached.
+      lined().forEach(function (band) {
+        var normal = normalOf(band), along = [-normal[1], normal[0]], at = lineAt(band);
+        members(band).forEach(function (end) {
+          var v = dot(goalOf(end), along);
+          found.push([normal[0] * at + along[0] * v, normal[1] * at + along[1] * v]);
+        });
+      });
+      return found;
+    }
+    function fitCamera() {
+      var box = [Infinity, Infinity, -Infinity, -Infinity];
+      if (D.data) {
+        points().forEach(function (p) {
+          box[0] = Math.min(box[0], p[0]); box[1] = Math.min(box[1], p[1]); box[2] = Math.max(box[2], p[0]); box[3] = Math.max(box[3], p[1]);
+        });
+      }
+      if (box[0] > box[2]) box = [0, 0, 1, 1];
+      var width = D.size[0] || 800, height = D.size[1] || 500;
+      var scale = Math.min(Math.max(1, width - 2 * PAD) / Math.max(box[2] - box[0], 0.01),
+        Math.max(1, height - 2 * PAD) / Math.max(box[3] - box[1], 0.01));
+      return { scale: scale, tx: width / 2 - ((box[0] + box[2]) / 2 - D.origin[0]) * scale,
+        ty: height / 2 + ((box[1] + box[3]) / 2 - D.origin[1]) * scale };
+    }
+    function setCamera(to) { camera.scale = to.scale; camera.tx = to.tx; camera.ty = to.ty; }
+    function render() {
+      var s = camera.scale;
+      world.setAttribute("transform", "matrix(" + s + " 0 0 " + -s + " " + camera.tx + " " + camera.ty + ")");
+      if (!D.data) return;
+      paintLines();
+      paintHeads();
+      paintBands();
+      paintNote();
+    }
+    function schedule() { if (!D.request) D.request = window.requestAnimationFrame(step); }
+    function ease(k) { return 1 - Math.pow(1 - k, 3); }
+    function step() {
+      D.request = null;
+      var now = window.performance.now();
+      if (D.easing) {
+        var move = D.easing, k = Math.min(1, (now - move.start) / MOVE_MS), e = ease(k), from = move.from, to = move.to;
+        setCamera({ scale: from.scale + (to.scale - from.scale) * e, tx: from.tx + (to.tx - from.tx) * e, ty: from.ty + (to.ty - from.ty) * e });
+        if (k >= 1) D.easing = null;
+      }
+      if (D.travel) {
+        var t = Math.min(1, (now - D.travel.start) / MOVE_MS), f = ease(t);
+        D.ends.forEach(function (end) {
+          var goal = goalOf(end);
+          end.pos = [end.from[0] + (goal[0] - end.from[0]) * f, end.from[1] + (goal[1] - end.from[1]) * f];
+        });
+        if (t >= 1) D.travel = null;
+      }
+      render();
+      if (D.easing || D.travel) schedule();
+    }
+    function easeTo(to) {
+      if (!motion()) { D.easing = null; setCamera(to); render(); return; }
+      D.easing = { from: { scale: camera.scale, tx: camera.tx, ty: camera.ty }, to: to, start: window.performance.now() };
+      schedule();
+    }
+    function settle() {
+      D.travel = null;
+      D.ends.forEach(function (end) { end.pos = goalOf(end); });
+      if (D.easing) { setCamera(D.easing.to); D.easing = null; }
+      dropLeaving();
+      render();
+    }
+    function dropLeaving() { D.leaving = null; clear(leaveGroup); }
+
+    /* -- notes ----------------------------------------------------------------- */
+
+    function describe(end) {
+      var grid = end.grid.data, info = end.data, lines = ["Grid " + grid.name + ", " + edgeWords(info.band)];
+      var was = info.has_bubble ? (info.bubble ? "bubble on" : "bubble off") : "no bubble";
+      var will = info.has_bubble ? (info.will_have ? "bubble on" : "bubble off") : "no bubble";
+      var now = was + ", " + (info.in_2d ? "2D" : "3D");
+      lines.push("Now: " + now);
+      var parts = [];
+      if (info.bubble !== info.will_have) parts.push(will);
+      if (end.moved) {
+        var scale = D.data.scale || 96;
+        var far = Math.hypot(end.moved[0] - info.at[0], end.moved[1] - info.at[1]) / scale * 12;
+        parts.push("head moved " + inches(far) + " on the sheet" + (info.in_2d ? "" : ", goes to 2D"));
+      }
+      lines.push("Then: " + (parts.length ? parts.join(", ") : "the same"));
+      info.why_not.forEach(function (reason) { lines.push("Stays: " + reason + "."); });
+      if (!grid.linear && D.align.indexOf(info.band) >= 0) lines.push("Stays: a curved grid doesn't move.");
+      return lines.join("\n");
+    }
+    function paintNote() {
+      var end = D.hover ? D.hover.end : D.pinned;
+      if (!end || D.drag) { note.classList.remove("visible"); if (note.textContent) note.textContent = ""; return; }
+      var spot = toScreen(end.pos);
+      var words = describe(end);
+      if (note.textContent !== words) note.textContent = words;
+      note.classList.add("visible");
+      ui.placeBeside(note, canvas, spot[0], spot[1]);
+    }
+
+    function under(x, y) {
+      var found = null, near = Math.max(REACH, ring() + 3);
+      D.ends.forEach(function (end) {
+        var spot = toScreen(end.pos), far = Math.hypot(spot[0] - x, spot[1] - y);
+        if (far <= near) { near = far; found = end; }
+      });
+      return found;
+    }
+    function setHot(end) {
+      if (D.hot === end) return;
+      var old = D.hot;
+      D.hot = end;
+      [old, end].forEach(function (each) { if (each) paintHead(each); });
+    }
+    function pin(end) {
+      var old = D.pinned;
+      D.pinned = end;
+      D.hover = null;
+      [old, end].forEach(function (each) { if (each) paintHead(each); });
+      paintNote();
+    }
+    function goTo(index) {
+      var list = D.ends;
+      var end = list[(index + list.length) % list.length];
+      pin(end);
+      var spot = toScreen(end.pos), width = D.size[0] || 800, height = D.size[1] || 500;
+      if (spot[0] < 16 || spot[0] > width - 16 || spot[1] < 16 || spot[1] > height - 16) {
+        D.fitted = false;
+        easeTo({ scale: camera.scale, tx: width / 2 - (end.pos[0] - D.origin[0]) * camera.scale,
+          ty: height / 2 + (end.pos[1] - D.origin[1]) * camera.scale });
+      }
+      ui.announce(describe(end).replace(/\n/g, ", "));
+    }
+
+    /* -- dragging and keys ------------------------------------------------------- */
+
+    function showCatch(words) {
+      caught.hidden = !words;
+      if (!words) return;
+      if (caught.textContent !== words) caught.textContent = words;
+      var line = D.lines[D.drag.band], ends = endsOf(D.drag.band).map(toScreen);
+      if (!line) return;
+      var width = caught.offsetWidth || 80, height = caught.offsetHeight || 20;
+      var x = ends[1][0] + 12, y = ends[1][1] - height - 6;
+      if (x + width > canvas.clientWidth - 4) x = ends[1][0] - width - 12;
+      if (y < 4) y = ends[1][1] + 10;
+      caught.style.left = Math.max(4, x) + "px";
+      caught.style.top = Math.max(4, Math.min(y, canvas.clientHeight - height - 4)) + "px";
+    }
+    function placeDrag(free) {
+      var drag = D.drag, at = drag.startAt + drag.delta / camera.scale, best = null, near = CATCH;
+      if (!free) {
+        D.data.bands[drag.band].snaps.forEach(function (snap) {
+          var far = Math.abs(snap.at - at) * camera.scale;
+          if (far <= near) { near = far; best = snap; }
+        });
+      }
+      drag.at = best ? best.at : at;
+      drag.name = best ? catchWords(best) : "";
+      setPlaced(drag.band, drag.at, false);
+      showCatch(drag.name);
+    }
+    function endDrag() {
+      var drag = D.drag;
+      D.drag = null;
+      caught.hidden = true;
+      return drag;
+    }
+    function cancelDrag() {
+      var drag = endDrag();
+      if (!drag) return false;
+      if (drag.before === undefined) delete D.placed[drag.band];
+      else D.placed[drag.band] = drag.before;
+      restore(drag.band);
+      return true;
+    }
+    function restore(band) {
+      members(band).forEach(function (end) { end.moved = D.placed[band] === undefined ? end.data.to : headAt(end.grid, end.index, D.placed[band], normalOf(band)); });
+      D.ends.forEach(function (end) { end.pos = goalOf(end); });
+      D.travel = null;
+      render();
+    }
+
+    canvas.addEventListener("pointerdown", function (event) {
+      var group = event.target.closest && event.target.closest("[data-band]");
+      if (!group || event.button !== 0 || D.drag || !D.data || !hooks.editable()) return;
+      var band = group.getAttribute("data-band");
+      event.preventDefault();
+      group.focus();
+      D.hover = null;
+      D.drag = { band: band, pointer: event.pointerId, x: event.clientX, y: event.clientY, startAt: lineAt(band), at: lineAt(band),
+        before: D.placed[band], delta: 0, moved: false, name: "" };
+      paintNote();
+    });
+    window.addEventListener("pointermove", function (event) {
+      var drag = D.drag;
+      if (!drag || event.pointerId !== drag.pointer) return;
+      var normal = normalOf(drag.band), dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+      drag.delta = dx * normal[0] - dy * normal[1];
+      if (!drag.moved && Math.abs(drag.delta) < 3) return;
+      drag.moved = true;
+      drag.free = event.altKey;
+      placeDrag(event.altKey);
+    });
+    window.addEventListener("pointerup", function (event) {
+      if (!D.drag || event.pointerId !== D.drag.pointer) return;
+      var drag = endDrag();
+      paintBands();
+      if (drag.moved) hooks.place(drag.band, drag.at, drag.name);
+    });
+    window.addEventListener("pointercancel", function () { cancelDrag(); });
+    window.addEventListener("blur", function () { cancelDrag(); });
+    function altKey(event) {
+      if (event.key !== "Alt" || !D.drag) return;
+      event.preventDefault();
+      if (D.drag.moved) placeDrag(event.type === "keydown");
+    }
+    window.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && D.drag) { event.preventDefault(); cancelDrag(); return; }
+      altKey(event);
+    });
+    window.addEventListener("keyup", altKey);
+    canvas.addEventListener("dblclick", function (event) {
+      var group = event.target.closest && event.target.closest("[data-band]");
+      if (group && !event.button && hooks.editable()) hooks.reset(group.getAttribute("data-band"));
+    });
+
+    function nudge(band, name, bigger) {
+      var normal = normalOf(band);
+      var part = { ArrowUp: normal[1], ArrowDown: -normal[1], ArrowRight: normal[0], ArrowLeft: -normal[0] }[name];
+      if (part === undefined || Math.abs(part) < 0.2) return false;
+      var scale = D.data.scale || 96;
+      var at = lineAt(band) + (part > 0 ? 1 : -1) * scale / (bigger ? 48 : 192);
+      setPlaced(band, at, true);
+      hooks.nudge(band, at);
+      return true;
+    }
+    function key(event) {
+      if (!D.data) return false;
+      var name = event.key, group = event.target.closest && event.target.closest("[data-band]");
+      if (name === "Escape") {
+        if (cancelDrag()) return true;
+        if (!D.pinned) return false;
+        pin(null);
+        return true;
+      }
+      if (group) {
+        var band = group.getAttribute("data-band");
+        if (!hooks.editable()) return false;
+        if (name === "Home") { hooks.reset(band); return true; }
+        return nudge(band, name, event.shiftKey);
+      }
+      if (!D.ends.length) return false;
+      var at = D.ends.indexOf(D.pinned);
+      if (name === "[") goTo(at < 0 ? D.ends.length - 1 : at - 1);
+      else if (name === "]") goTo(at + 1);
+      else return false;
+      return true;
+    }
+
+    window.CanvasNavigation.attach(canvas, {
+      camera: camera,
+      frame: function () { setCamera(fitCamera()); D.framed = true; },
+      render: function () {
+        D.easing = null;
+        D.fitted = D.framed;
+        D.framed = false;
+        D.hover = null;
+        render();
+      },
+      click: function (x, y) {
+        var end = under(x, y);
+        pin(end === D.pinned ? null : end);
+      },
+      hover: function (x, y) {
+        if (D.drag) return;
+        var end = under(x, y);
+        D.hover = end && end !== D.pinned ? { end: end } : null;
+        setHot(end);
+        canvas.classList[end ? "add" : "remove"]("gb-over");
+        paintNote();
+      },
+      leave: function () {
+        D.hover = null;
+        setHot(null);
+        canvas.classList.remove("gb-over");
+        paintNote();
+      },
+      key: key
+    });
+    document.addEventListener("motionchange", function () { if (!motion()) settle(); });
+
+    function empty() {
+      cancelDrag();
+      D.data = null;
+      D.grids = [];
+      D.ends = [];
+      D.placed = {};
+      D.pinned = D.hot = D.hover = null;
+      D.travel = D.easing = null;
+      [cropGroup, trimGroup, gridGroup, ghostGroup, lineGroup, headGroup].forEach(clear);
+      D.lines = {};
+      dropLeaving();
+      paintNote();
+    }
+
+    return {
+      /* The model's drawing of one view. ``align`` are the edges and wing ends that are lined up. */
+      show: function (data, align) {
+        var fresh = !D.data || D.data.view !== data.view, old = {}, oldLooks = {}, drag = D.drag;
+        if (!fresh) {
+          D.ends.forEach(function (end) { old[end.key] = end.pos; oldLooks[end.key] = end; });
+        }
+        if (fresh) { cancelDrag(); drag = null; }
+        var pinned = fresh ? null : D.pinned && D.pinned.key;
+        D.data = data;
+        D.align = align.slice();
+        D.placed = {};
+        if (drag && data.bands[drag.band]) D.placed[drag.band] = drag.at;
+        if (fresh) {
+          var all = [];
+          data.grids.forEach(function (grid) { grid.pieces.forEach(function (piece) { all = all.concat(piece); }); });
+          var xs = all.map(function (p) { return p[0]; }), ys = all.map(function (p) { return p[1]; });
+          D.origin = all.length ? [Math.round((Math.min.apply(null, xs) + Math.max.apply(null, xs)) / 2),
+            Math.round((Math.min.apply(null, ys) + Math.max.apply(null, ys)) / 2)] : [0, 0];
+          [lineGroup].forEach(clear);
+          D.lines = {};
+        }
+        [trimGroup, gridGroup, ghostGroup, headGroup].forEach(clear);
+        D.pinned = D.hot = D.hover = null;
+        dropLeaving();
+        build(data);
+        svg.classList[data.grids.length > 80 ? "add" : "remove"]("gb-dense");
+        D.gap = spacing();
+        if (drag && D.placed[drag.band] !== undefined) {
+          members(drag.band).forEach(function (end) { end.moved = headAt(end.grid, end.index, drag.at, normalOf(drag.band)); });
+        } else if (drag) cancelDrag();
+        D.ends.forEach(function (end) { end.pos = !fresh && old[end.key] ? old[end.key] : goalOf(end); });
+        paintCrop();
+        if (fresh) { D.fitted = true; D.easing = null; setCamera(fitCamera()); }
+        if (pinned) D.pinned = D.ends.filter(function (end) { return end.key === pinned; })[0] || null;
+        // Rings that change fade out as the new ones fade in.
+        var changedNodes = [];
+        if (!fresh && motion()) {
+          D.ends.forEach(function (end) {
+            var was = oldLooks[end.key];
+            if (was && was.data.will_have !== end.data.will_have) {
+              changedNodes.push(end.node);
+              leaveGroup.appendChild(was.node);
+            }
+          });
+        }
+        begin();
+        if (!fresh && D.fitted) easeTo(fitCamera());
+        if (changedNodes.length) {
+          D.leaving = leaveGroup.firstChild;
+          var out = window.ToolMotion.animate(leaveGroup, [{ opacity: 1 }, { opacity: 0 }], { duration: FADE_MS, fill: "forwards" });
+          var mine = D.leaving;
+          if (out) out.onfinish = function () { if (D.leaving === mine) dropLeaving(); };
+          else dropLeaving();
+          changedNodes.forEach(function (node) { window.ToolMotion.animate(node, [{ opacity: 0 }, { opacity: 1 }], { duration: FADE_MS }); });
+        }
+      },
+      clear: empty,
+      // Puts the drawing's own idea of a line back to what was last shown.
+      release: function (band) { if (D.data && D.data.bands[band]) { delete D.placed[band]; restore(band); } },
+      setLayers: function (layers) {
+        Object.keys(D.layers).forEach(function (name) { D.layers[name] = !!layers[name]; });
+        if (!D.data) return;
+        D.ends.forEach(function (end) { end.look = ""; });
+        shown(cropGroup, D.layers.crop);
+        if (D.fitted) { D.easing = null; setCamera(fitCamera()); }
+        render();
+      },
+      frame: function () { D.hover = null; D.fitted = true; easeTo(fitCamera()); },
+      resize: function () {
+        var now = [canvas.clientWidth, canvas.clientHeight], old = D.size;
+        if (!now[0] || !now[1] || (now[0] === old[0] && now[1] === old[1])) return;
+        D.size = now;
+        if (!D.data) return;
+        D.easing = null;
+        if (D.fitted || !old[0]) setCamera(fitCamera());
+        else { camera.tx += (now[0] - old[0]) / 2; camera.ty += (now[1] - old[1]) / 2; }
+        D.ends.forEach(function (end) { end.look = ""; });
+        render();
+      },
+      // Escape: true when the drawing had something to let go of.
+      escape: function () {
+        if (cancelDrag()) return true;
+        if (!D.pinned) return false;
+        pin(null);
+        return true;
+      },
+      dragging: function () { return !!D.drag; },
+      stop: function () { cancelDrag(); }
+    };
+  };
+}());

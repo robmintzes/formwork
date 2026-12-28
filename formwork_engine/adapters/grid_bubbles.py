@@ -38,6 +38,8 @@ TOOL = ToolPort(
         *(("{ns}_bubbles_" + name + ".py", name + ".py") for name in MODULES),
         ("tool.html", "tool.html"),
         ("tool.css", "tool.css"),
+        ("grid-drawing.css", "grid-drawing.css"),
+        ("grid-drawing.js", "grid-drawing.js"),
         ("tool.js", "tool.js"),
     ),
     icon=icon,
