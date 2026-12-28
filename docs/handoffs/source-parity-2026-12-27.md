@@ -9,7 +9,7 @@ Branches, each stacked on the one before: `robmintzes/source-parity` (foundation
 `robmintzes/spline-to-arcs` (Spline to Arcs, PR #19), `robmintzes/segment-slicer` (Segment Slicer, PR #20),
 `robmintzes/grid-bubbles` (Grid Bubbles, PR #21), `robmintzes/crop-adjust` (Bulk Crop Adjust, PR #22),
 `robmintzes/copy-scope-boxes` (Copy Scope Boxes, PR #23), `robmintzes/material-legend` (Material Legend, PR #24),
-`robmintzes/type-mark-sync` (Type Mark Sync, PR #25).
+`robmintzes/type-mark-sync` (Type Mark Sync, PR #25), `robmintzes/materials-batch` (Materials Batch, in progress).
 
 ## Goal
 
@@ -60,8 +60,10 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    no `Curve.Intersect` that the source calls, and in any year it can delete on the wrong side of a boundary.
 4. The licensed tools: Reload, Pattern Studio, Copy Filters, InPlace to Loadable and Renumber Along Path are built. Left are
    Legend Labels and 3D by Workset, once they are cleared.
-5. Then the other review-table tools: Materials Batch and Auto Tag, once the reviews and their fixes are done
-   (Rob, 2026-12-28). Tag Legend is Legend Labels under its old name, so it waits with the tools that credit
+5. The other review-table tools (Rob, 2026-12-28: once the reviews and their fixes are done, which they are).
+   **Materials Batch is in progress** on `robmintzes/materials-batch`: the Python side, its tests, the guide and the record (R23) are
+   there; the page is being built on `robmintzes/materials-page`, and the code is with GPT-6.3 Astra and Gemini 4 Neon. Then: their findings,
+   the page merged, the interface to Claude Fable 5.2, second rounds, the PR on top of #25, and the live-check folder. **Auto Tag** is next. Tag Legend is Legend Labels under its old name, so it waits with the tools that credit
    Junho Lee.
 
 6. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
@@ -112,3 +114,6 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - 2026-12-28: GPT-6.3 Astra's late reviews, which Rob asked for: a third round of Type Mark Sync, and a first look at Bulk Crop
   Adjust, Copy Scope Boxes and Material Legend, which had been reviewed while Astra was at its limit. 40 findings. Bulk Crop Adjust
   and Copy Scope Boxes fixed by two Opus builders, the other two and the merging by Opus.
+- 2026-12-28: Materials Batch, the Python side. The rules without Revit ported by Claude Sonnet 5.6, side by side with the source on 30,000
+  libraries; the library file and the hidden Excel by a second Sonnet, tried with the real Excel; the Revit side, the run, the
+  window's logic, the import and the stand-ins by Opus. The firm's standard is a file that each firm fills (`standards.csv`).
