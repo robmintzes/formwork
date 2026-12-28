@@ -69,6 +69,12 @@ class ReadTests(ToolCase):
         self.assertEqual(names([("B", ""), ("B", ""), ("B", "y")]), ["B (1 of 3)", "B (2 of 3)", "B (y)"])
         self.assertEqual(names([("B", "x"), ("B", "x")]), ["B (1 of 2)", "B (2 of 2)"])
 
+    def test_no_two_links_have_the_same_name(self):
+        names = self.script.plans.names_of_links
+        self.assertEqual(names([("Tower", "North"), ("Tower", "South"), ("Tower (North)", "1")]), ["Tower (North) (1)", "Tower (South)", "Tower (North) (2)"])
+        self.assertEqual(names([("Site", "1"), ("SITE", "1"), ("Site (1)", "1")]), ["Site (2)", "SITE (3)", "Site (1)"], "whatever case, and not a name that is there")
+        self.assertEqual(names([("B", ""), ("B", ""), ("b (1 OF 2)", "")]), ["B (1 of 2) (1)", "B (2 of 2)", "b (1 OF 2) (2)"])
+
     def test_a_link_that_cannot_be_read(self):
         with mock.patch.object(revit.Place, "OfPoint", refuse):
             init = self.window.init_data()

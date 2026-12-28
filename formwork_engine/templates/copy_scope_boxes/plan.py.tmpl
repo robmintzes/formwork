@@ -173,7 +173,7 @@ def surprises(shown, now):
 
 
 def names_of_links(links):
-    """[a name for each of [(title, the instance's own name)]]. The same link can be placed more than once."""
+    """[a name for each of [(title, the instance's own name)]], no two the same. The same link can be placed more than once."""
     names = []
     for index, (title, own) in enumerate(links):
         same = [at for at, (other, _) in enumerate(links) if other == title]
@@ -183,7 +183,17 @@ def names_of_links(links):
             names.append(u"{} ({})".format(title, own))
         else:
             names.append(u"{} ({} of {})".format(title, same.index(index) + 1, len(same)))
-    return names
+    # A file can be called what another link was given as a name here.
+    lowered = [same_name(name) for name in names]
+    used, apart = set(lowered), []
+    for name in names:
+        label, number = name, 0
+        while lowered.count(same_name(name)) > 1 and same_name(label) in used:
+            number += 1
+            label = u"{} ({})".format(name, number)
+        used.add(same_name(label))
+        apart.append(label)
+    return apart
 
 
 def in_order(boxes):
