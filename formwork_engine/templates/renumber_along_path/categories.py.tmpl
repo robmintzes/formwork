@@ -110,10 +110,10 @@ def plan_category_values(groups, settings):
 
 # -- parameters and settings -------------------------------------------------------------------
 
-# ``numbering`` is what Revit itself numbers with, Number and then Mark, in the language it runs in.
+# ``numbering`` has the names of the parameters Revit itself numbers this category with: a room's Number, a door's Mark.
 
 def preferred_parameter(candidates, numbering):
-    """The parameter to start on: Number, then Mark, then the first there is, else None."""
+    """The parameter to start on: Revit's own, then the first there is, else None."""
     candidates = list(candidates or [])
     for name in numbering:
         if name in candidates:
@@ -150,11 +150,11 @@ def resolve_category_parameter(candidates, entry, numbering):
     return preferred_parameter(candidates, numbering)
 
 
-def resolve_all_category_settings(groups, candidates, state, defaults, numbering, pulled_in=None):
+def resolve_all_category_settings(groups, candidates, state, numbering, pulled_in=None):
     """{category: {source, parameter, start, prefix, padding}} for a whole run.
 
     `state` is only read: writing a resolved value back into it before this runs would replace
-    the user's choice. `defaults` gives start, prefix and padding where a category has none.
+    the user's choice. `numbering` maps a category to the names of Revit's own numbering parameters.
     """
     per_category = (state or {}).get("categories") or {}
     out = {}
@@ -164,11 +164,10 @@ def resolve_all_category_settings(groups, candidates, state, defaults, numbering
             # "sequential" numbers along the path; "room" takes the element's room number. A
             # category brought in for its rooms starts on "room", a picked one on "sequential".
             "source": entry.get("source") or ("room" if category in (pulled_in or ()) else "sequential"),
-            "parameter": resolve_category_parameter(candidates.get(category) or [], entry, numbering),
-            "start": _as_int(entry.get("start"), defaults.get("start", 1)),
-            "prefix": (entry.get("prefix") if entry.get("prefix") is not None
-                       else defaults.get("prefix", "")) or "",
-            "padding": _as_int(entry.get("padding"), defaults.get("padding", 0)),
+            "parameter": resolve_category_parameter(candidates.get(category) or [], entry, numbering.get(category) or []),
+            "start": _as_int(entry.get("start"), 1),
+            "prefix": entry.get("prefix") or "",
+            "padding": _as_int(entry.get("padding"), 0),
         }
     return out
 

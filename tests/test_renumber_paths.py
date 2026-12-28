@@ -43,17 +43,8 @@ def vbox(key, left, bottom, right, top):
     return (key, (left * INCH, bottom * INCH, right * INCH, top * INCH))
 
 
-def line(*corners):
-    """Samples along straight lines through the corners, every 0.05 inch, in walking order."""
-    points = []
-    for (x0, y0), (x1, y1) in zip(corners, corners[1:]):
-        count = int(round(max(abs(x1 - x0), abs(y1 - y0)) / 0.05))
-        points += [at(x0 + (x1 - x0) * i / float(count), y0 + (y1 - y0) * i / float(count)) for i in range(count + 1)]
-    return points
-
-
 def crossing(*corners):
-    return {"kind": "crossings", "points": line(*corners)}
+    return {"kind": "crossings", "points": [at(*corner) for corner in corners]}
 
 
 def spline(*points):
@@ -189,18 +180,28 @@ class ViewportTests(unittest.TestCase):
         self.assertEqual(keys(zigzag), [["A", "B", "C"]])
         self.assertEqual([hit["waypoint"] for hit in zigzag["runs"][0]], [1, 2, 3])
 
-    def test_a_line_passing_within_a_quarter_inch_counts(self):
-        for height, expected in ((3.1, ["A", "B", "C"]), (3.34, ["A", "C"])):
+    def test_a_line_that_only_passes_a_viewport_does_not_cross_it(self):
+        for height, expected in ((2.99, ["A", "B", "C"]), (3.0, ["A", "C"]), (3.1, ["A", "C"])):
             with self.subTest(height=height):
-                result = match([crossing((2, 1.5), (5, 1.5), (5, height), (11, height), (11, 1.5), (14, 1.5))])
+                result = match([crossing((2, 1.5), (5, 1.5), (5, height), (11, height), (11, 1.5), (14, 1.5))],
+                               [vbox("A", 0, 0, 4, 3), vbox("B", 6, 0, 10, 3), vbox("C", 12, 0, 16, 3)])
                 self.assertEqual((keys(result), result["unresolved"]), ([expected], []))
+
+    def test_no_corner_is_too_small_to_be_crossed(self):
+        for reach in (0.001, 100.0):
+            self.assertEqual(keys(match([crossing((-reach, 2.999 - reach), (0.0005 + reach, 2.9995 + reach))],
+                                        [vbox("A", 0, 0, 4, 3)])), [["A"]], reach)
+
+    def test_a_path_that_comes_back_numbers_a_viewport_where_it_first_reached_it(self):
+        there_and_back = crossing((2, 1), (8, 1), (8, 2), (2, 2), (2, 5), (14, 5), (14, 1))
+        self.assertEqual(keys(match([there_and_back])), [["A", "B", "C"]])
 
     def test_viewports_a_line_cannot_tell_apart_are_skipped_and_reported_once(self):
         stacked = [vbox("TOP", 0, 3.4, 4, 6.4), vbox("BOT", 0, 0, 4, 3), vbox("RIGHT", 8, 0, 12, 6.4)]
         nested = [vbox("PLAN", 0, 0, 12, 8), vbox("DETAIL", 4, 3, 7, 5)]
         overlapping = [vbox("A", 0, 0, 6, 3), vbox("B", 4, 0, 10, 3)]
         cases = (
-            ("narrow gutter", stacked, crossing((0.5, 3.2), (10, 3.2)), ["RIGHT"],
+            ("narrow gutter", stacked, spline((0.5, 3.2), (10, 3.2)), ["RIGHT"],
              {"keys": ["TOP", "BOT"], "near": [], "reason": "gap", "runs": [1]}),
             ("one inside another", nested, crossing((-2, 4), (14, 4)), ["PLAN"],
              {"keys": ["DETAIL"], "near": ["PLAN"], "reason": "overlap", "runs": [1]}),
@@ -255,7 +256,7 @@ class MessageTests(unittest.TestCase):
     def test_a_viewport_left_over_from_an_overlap_is_said_to_overlap_another(self):
         # B overlaps both neighbors. A and B are reported together, which leaves C on its own.
         boxes = [("A", (0, 0, 6, 3)), ("B", (4, 0, 10, 3)), ("C", (8, 0, 14, 3))]
-        result = match([{"kind": "crossings", "points": [(5, 1), (9, 1)]}], boxes)
+        result = match([{"kind": "waypoints", "points": [(5, 1), (9, 1)]}], boxes)
         self.assertEqual(paths.path_findings_messages(result, {})[1],
                          "C was skipped because it overlaps another viewport on the sheet, so path 1 cannot tell "
                          "them apart.")
@@ -421,7 +422,7 @@ try:
     wide = u"M\u00f6bel"
     paths, rooms = m["paths"], m["rooms"]
     boxes = [(1, (0.0, 0.0, 6.0, 3.0)), (2, (4.0, 0.0, 10.0, 3.0))]
-    found = paths.match_runs_to_viewports([{{"kind": "crossings", "points": [(5.0, 1.0)]}}], boxes)
+    found = paths.match_runs_to_viewports([{{"kind": "crossings", "points": [(5.0, 1.0), (5.0, 2.0)]}}], boxes)
     result["messages"] = paths.path_findings_messages(found, {{1: wide}})
     result["problems"] = paths.build_chains([{{"id": 9, "start": (0.0, 0.0), "end": (0.0, 0.0)}}])[1]
     result["values"] = m["categories"].build_values(2, 1, wide, 2)

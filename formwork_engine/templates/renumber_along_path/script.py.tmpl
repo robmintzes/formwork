@@ -118,6 +118,7 @@ class RenumberWindow(WebToolWindow):
     def __init__(self, review, uidoc):
         self.review, self.uidoc = review, uidoc
         self.plan = None            # what the last model showed, when it can run
+        self.revision = 0           # which model that was
         self.pending = None         # the plan to write once this window has closed
         self.changed = False        # the project has changed since the path was read
         WebToolWindow.__init__(self)
@@ -130,8 +131,10 @@ class RenumberWindow(WebToolWindow):
             self.changed = True
 
     def _build(self, settings=None):
-        model, self.plan = self.review.build(settings)
-        return model
+        self.plan, self.revision = None, self.revision + 1      # nothing can run until there is a new model
+        model, plan = self.review.build(settings)
+        self.plan = plan
+        return dict(model, revision=self.revision)
 
     @expose
     def init_data(self):
@@ -149,18 +152,19 @@ class RenumberWindow(WebToolWindow):
     def preview(self, state=None):
         """What these settings would do. The model: plain values, and "state" is the settings as they were understood.
 
+        revision         the number to send to ``execute``
         meta             {"viewport_mode", "unit": "in" or "mm", "path_count", "target_count", "phase"}
         state            plan.Review.settings has every setting and its default
         rows             [{"id", "order", "run", "label", "category", "current", "proposed", "cause", "room_sides", "parent_id", "nested"}].
                          "proposed" is "" for one that stays as it is and None while something is wrong. A nested row is a door
                          under its room, and has no order
         categories       in a view, [{"name", "count", "option_groups", "parameter", "start", "prefix", "padding", "format_options",
-                         "source", "can_derive", "skipped"}]
+                         "source", "can_derive", "skipped", "start_problem": a sentence or None}]
         format_options   [{"padding", "label"}] on a sheet
         waypoints        {"rule", "default", "choosable", "path_count", "skipped_points"}
         room_derived     in a view, {"convention", "phase", "skipped": [{"label", "reason"}], "available": doors of the picked
                          rooms that were not picked, "pulled_in"}
-        paths            {"total", "deletable", "kept": [why each other curve stays]}
+        paths            {"total", "deletable", "kept": [why each other curve stays, to follow "it is"]}
         layout           {"enabled", "valid", "error", "preview"}; "preview" has rectangles in feet on the sheet, and
                          a placement has the viewport's "id", its "number" and whether this run gives it that number
         notice           {"kind": "info" or "warn", "message"} or None
@@ -210,14 +214,13 @@ class RenumberWindow(WebToolWindow):
             raise ValueError("Revit can't pick a point here.")
 
     @expose
-    def execute(self, state=None):
-        """Keep the plan these settings make; it is written once this window has closed. {"accepted": True}, or
-        {"accepted": False, "model"} when it can't run any more, and the model says why."""
+    def execute(self, revision=None):
+        """Keep what the model with this revision showed; it is written once this window has closed. {"accepted": True}.
+        Raises unless it was the last model, and one that can run, so that nothing runs that was not on screen."""
         if self.pending is not None:
             raise ValueError("This run has already been started.")
-        model = self._build(state)
-        if self.plan is None:
-            return {"accepted": False, "model": model}
+        if self.plan is None or revision != self.revision:
+            raise ValueError("This is not the latest list of changes. Check the list and try again.")
         self.pending = self.plan
         return {"accepted": True}
 
@@ -245,7 +248,7 @@ def start(doc, uidoc):
     problem = reader.path_problem(curves, sheet)
     if problem:
         raise ValueError(problem)
-    runs, info = reader.build_runs(curves, on_sheet=sheet is not None), None
+    runs, info = reader.build_runs(curves, on_sheet=sheet is not None, view=view), None
     if sheet is not None:
         records, info = reader.viewport_records(doc, runs, viewports, plans.paths.default_waypoint_rule([run["kind"] for run in runs]))
     else:

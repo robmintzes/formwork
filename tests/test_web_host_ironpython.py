@@ -407,7 +407,7 @@ model, plan = review.build({"waypoint_rule": "crossings", "start": u"7", "paddin
 sheet_result = writer.run(sheet_doc, plan)
 
 rooms = revit_numbers.of(plan_doc, revit_numbers.Room)[1:]
-runs = reader.build_runs(revit_numbers.of(plan_doc, revit_numbers.CurveElement), on_sheet=False)
+runs = reader.build_runs(revit_numbers.of(plan_doc, revit_numbers.CurveElement), on_sheet=False, view=view)
 review = plans.Review(plan_doc, view, [], runs, reader.records_along(plan_doc, view, runs, rooms))
 rooms_model, plan = review.build({"pull_in_doors": True, "categories": {"Rooms": {"padding": 3}}})
 writer.run(plan_doc, plan)

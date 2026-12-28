@@ -30,12 +30,11 @@ GROUPS = [("Doors", [{"id": 80}, {"id": 68}, {"id": 53}, {"id": 65}]),
           ("Rooms", [{"id": 92}, {"id": 95}, {"id": 98}])]
 DOOR_PARAMETERS = ["Mark", "Comments", "Finish"]
 CANDIDATES = {"Doors": DOOR_PARAMETERS, "Rooms": ["Number", "Name"]}
-DEFAULTS = {"start": 1, "prefix": "", "padding": 0}
-NUMBERING = ["Number", "Mark"]
+NUMBERING = {"Doors": ["Mark"], "Rooms": ["Number"]}
 
 
-def settings(groups, state=None, defaults=DEFAULTS, pulled_in=None):
-    return categories.resolve_all_category_settings(groups, CANDIDATES, state, defaults, NUMBERING, pulled_in=pulled_in)
+def settings(groups, state=None, pulled_in=None):
+    return categories.resolve_all_category_settings(groups, CANDIDATES, state, NUMBERING, pulled_in=pulled_in)
 
 
 class FormatTests(unittest.TestCase):
@@ -98,20 +97,20 @@ class CategoryTests(unittest.TestCase):
 
 class ParameterTests(unittest.TestCase):
     def test_numbering_opens_on_number_then_mark_then_the_first_one(self):
-        for candidates, expected in ((["Base Finish", "Mark", "Number"], "Number"),
-                                     (["(ADA Graphics)", "Comments", "Mark"], "Mark"),
-                                     (["Comments", "Base Finish"], "Comments"),
-                                     ([], None)):
-            with self.subTest(candidates=candidates):
-                self.assertEqual(categories.preferred_parameter(candidates, NUMBERING), expected)
+        for candidates, own, expected in ((["Base Finish", "Mark", "Number"], ["Number"], "Number"),
+                                          (["Base Finish", "Mark", "Number"], ["Mark"], "Mark"),
+                                          (["Comments", "Base Finish"], ["Mark"], "Comments"),
+                                          ([], ["Mark"], None)):
+            with self.subTest(candidates=candidates, own=own):
+                self.assertEqual(categories.preferred_parameter(candidates, own), expected)
 
     def test_number_and_mark_are_listed_first_and_nothing_is_lost(self):
         names = ["Comments", "Mark", "RG_DoorNumber", "Number"]
-        self.assertEqual(categories.grouped_parameter_options(names, NUMBERING), [
+        self.assertEqual(categories.grouped_parameter_options(names, ["Number", "Mark"]), [
             {"label": "Numbering", "names": ["Number", "Mark"]},
             {"label": "Other parameters", "names": ["Comments", "RG_DoorNumber"]}])
-        self.assertEqual([g["label"] for g in categories.grouped_parameter_options(["Comments"], NUMBERING)], ["Other parameters"])
-        self.assertEqual([g["label"] for g in categories.grouped_parameter_options(["Mark"], NUMBERING)], ["Numbering"])
+        self.assertEqual([g["label"] for g in categories.grouped_parameter_options(["Comments"], ["Mark"])], ["Other parameters"])
+        self.assertEqual([g["label"] for g in categories.grouped_parameter_options(["Mark"], ["Mark"])], ["Numbering"])
 
     def test_the_numbering_parameters_are_the_ones_revit_names_in_its_language(self):
         names = ["Kommentare", "Mark", "Nummer"]
@@ -128,8 +127,8 @@ class ParameterTests(unittest.TestCase):
         )
         for why, entry, expected in cases:
             with self.subTest(why):
-                self.assertEqual(categories.resolve_category_parameter(DOOR_PARAMETERS, entry, NUMBERING), expected)
-        self.assertIsNone(categories.resolve_category_parameter([], {"parameter": "Mark"}, NUMBERING))
+                self.assertEqual(categories.resolve_category_parameter(DOOR_PARAMETERS, entry, ["Mark"]), expected)
+        self.assertIsNone(categories.resolve_category_parameter([], {"parameter": "Mark"}, ["Mark"]))
 
     def test_resolving_the_settings_leaves_the_state_alone(self):
         state = {"categories": {"Doors": {"parameter": "Comments"}}}
@@ -138,14 +137,13 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual((out["Doors"]["parameter"], out["Rooms"]["parameter"]), ("Comments", "Number"))
         self.assertEqual(json.dumps(state, sort_keys=True), before)
 
-    def test_a_category_overrides_the_shared_numbers_and_bad_ones_fall_back(self):
+    def test_a_category_counts_from_one_until_it_says_otherwise(self):
         out = settings(GROUPS, {"categories": {"Rooms": {"start": "101", "prefix": "R", "padding": "2"},
-                                               "Doors": {"start": "abc", "padding": ""}}},
-                       {"start": 5, "prefix": "D", "padding": 3})
+                                               "Doors": {"start": "abc", "padding": ""}}})
         self.assertEqual(out["Rooms"], {"source": "sequential", "parameter": "Number",
                                         "start": 101, "prefix": "R", "padding": 2})
         self.assertEqual(out["Doors"], {"source": "sequential", "parameter": "Mark",
-                                        "start": 5, "prefix": "D", "padding": 3})
+                                        "start": 1, "prefix": "", "padding": 0})
 
     def test_only_a_pulled_in_category_is_numbered_from_its_room_by_default(self):
         out = settings(GROUPS, {}, pulled_in=set(["Doors"]))

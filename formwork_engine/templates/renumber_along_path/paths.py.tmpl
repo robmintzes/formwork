@@ -233,12 +233,45 @@ def resolve_point(point, boxes, pad=WAYPOINT_PAD):
     return None, [], None
 
 
+def _stretch_inside(start, end, extent):
+    """The part of a straight piece that is in a box, as two fractions of its length, or None for a touch or a miss."""
+    enters, leaves = 0.0, 1.0
+    for axis in (0, 1):
+        way = end[axis] - start[axis]
+        low, high = extent[axis] - start[axis], extent[axis + 2] - start[axis]
+        if way == 0:
+            if low >= 0 or high <= 0:       # along the very edge is beside it
+                return None
+            continue
+        low, high = sorted((low / float(way), high / float(way)))
+        enters, leaves = max(enters, low), min(leaves, high)
+    return (enters, leaves) if leaves > enters else None
+
+
+def crossing_points(points, boxes):
+    """A point in each stretch of a drawn path between one edge of a box and the next, in walking order.
+
+    `points` are joined by straight pieces. Nothing is stepped over, however narrow, and nothing
+    beside the path counts.
+    """
+    found = []
+    for start, end in zip(points, points[1:]):
+        cuts = set()
+        for _key, extent in boxes:
+            cuts.update(_stretch_inside(start, end, extent) or ())
+        cuts = sorted(cuts)
+        for before, after in zip(cuts, cuts[1:]):
+            at = (before + after) / 2.0
+            found.append((start[0] + (end[0] - start[0]) * at, start[1] + (end[1] - start[1]) * at))
+    return found
+
+
 def match_runs_to_viewports(runs, boxes, pad=WAYPOINT_PAD):
     """Which viewports each sheet path numbers, and what it could not number.
 
     `runs` is [{"kind", "points"}] in pick order. "waypoints" are control points or corners, and
-    one that lands nowhere only steers the path. "crossings" are samples along the drawn path in
-    walking order. `boxes` is [(key, (left, bottom, right, top))], the viewport boxes as they are.
+    one that lands nowhere only steers the path. "crossings" are the drawn path itself, as points
+    joined by straight pieces in walking order. `boxes` is [(key, (left, bottom, right, top))], the viewport boxes as they are.
 
     Returns:
       runs            [[{"key", "waypoint"}]] for each path, in numbering order
@@ -266,8 +299,11 @@ def match_runs_to_viewports(runs, boxes, pad=WAYPOINT_PAD):
         hits = []
         seen_here = set()
         contact = False
-        for point_index, point in enumerate(run.get("points") or []):
-            key, candidates, reason = resolve_point(point, boxes, pad)
+        points = run.get("points") or []
+        if not is_waypoints:
+            points = crossing_points(points, boxes)
+        for point_index, point in enumerate(points):
+            key, candidates, reason = resolve_point(point, boxes, pad if is_waypoints else 0.0)
             if candidates:
                 contact = True
                 set_key = tuple(sorted(candidates, key=lambda k: order[k]))

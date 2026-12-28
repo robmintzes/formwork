@@ -64,8 +64,7 @@ class Review(object):
         self.unit = "mm" if doc.DisplayUnitSystem == DB.DisplayUnit.METRIC else "in"
         self.default_rule = paths.default_waypoint_rule([run["kind"] for run in runs])
         self._picked, self._info, self._rule = records, info or {"steering_count": 0, "messages": []}, self.default_rule
-        self._names = {}                # {category: the text parameters its elements share}, read once
-        self._numbering_names = [] if self.on_sheet else reader.numbering_names()
+        self._names = {}                # {(category, the ids of its elements): the text parameters they share}, read once
         self.free_curves, self.kept_curves = reader.curves_to_delete(doc, curves)
         self.zone, self.start_point = None, None        # what the user picked on the sheet, for the layout
         self.doors, self.rooms = (None, None) if self.on_sheet else [
@@ -126,9 +125,10 @@ class Review(object):
         return records, set(eid_int(door.Id) for door in came_along), problem
 
     def _parameters(self, category, records):
-        if category not in self._names:
-            self._names[category] = reader.shared_text_parameters([record["element"] for record in records])
-        return self._names[category]
+        key = category, frozenset(record["id"] for record in records)
+        if key not in self._names:
+            self._names[key] = reader.shared_text_parameters([record["element"] for record in records])
+        return self._names[key]
 
     # -- doors and their rooms -----------------------------------------------------------------
     def _doors_by_room(self, convention):
@@ -151,10 +151,12 @@ class Review(object):
 
     def _number_from_rooms(self, written, settings, convention, came_along):
         """Give the doors in ``written`` their room's number, where the settings say so. A room this run renumbers lends
-        its new number. Returns [{"label", "reason"}] for the doors that have no room to lend them one."""
+        its new number. Returns ([{"label", "reason"}] for the doors that have no room to lend them one, the numbers that
+        doors outside this run have already)."""
         new_numbers = dict((record["id"], value) for group in written if group["category"] == self.rooms
-                           for record, value in zip(group["records"], group["values"]))
-        skipped = []
+                           for record, value in zip(group["records"], group["values"])
+                           if reader.is_room_number(record["element"], group["parameter"]))
+        skipped, doubles = [], []
         for group in written:
             if settings[group["category"]]["source"] != "room":
                 continue
@@ -175,8 +177,8 @@ class Review(object):
             if problems:
                 raise ValueError(u" ".join(problems))
             ours = set(record["id"] for record in group["records"])
-            held = dict((room_id, set(filter(None, (reader.value_of(door, group["parameter"]) for door in by_room.get(room_id, [])
-                                                    if eid_int(door.Id) not in ours)))) for room_id in lenders)
+            held = dict((room_id, set(value for door in by_room.get(room_id, []) if eid_int(door.Id) not in ours
+                                      for value in reader.values_held(door, group["parameter"]))) for room_id in lenders)
             values, left_out = rooms.plan_room_derived_values(
                 stems, entries, dict((room_id, len(by_room.get(room_id, []))) for room_id in lenders), held,
                 causes=dict((key, self._cause(room)) for key, room in lenders.items()))
@@ -187,7 +189,10 @@ class Review(object):
             group["values"] = [by_id[record["id"]]["value"] for record in group["records"]]
             for record in group["records"]:
                 record["cause"] = by_id[record["id"]]["cause"]
-        return skipped
+            elsewhere = set(value for door, _ in self._all_doors if eid_int(door.Id) not in by_id
+                            for value in reader.values_held(door, group["parameter"]))
+            doubles += [value for value in group["values"] if value in elsewhere]
+        return skipped, doubles
 
     @staticmethod
     def _cause(room):
@@ -239,7 +244,7 @@ class Review(object):
                 hit.append(collision["obstacle"])
         if hit:
             raise ValueError(u"This layout would cover {}. Pick another area or change the spacing.".format(u"; ".join(hit[:3])))
-        moves = [{"element": record["element"], "x": place["center_x"], "y": place["center_y"], "z": item["z"]}
+        moves = [{"element": record["element"], "id": record["id"], "label": record["label"], "x": place["center_x"], "y": place["center_y"], "z": item["z"]}
                  for record, place, item in zip(moving, packed["placements"], items)]
         word = "row" if packed["horizontal"] else "column"
         return moves, {
@@ -268,19 +273,21 @@ class Review(object):
             "room_derived": None, "apply_enabled": False,
         }
         settings["waypoint_rule"] = self._rule          # after a rule that reached nothing, the one still in force
-        groups, old_values, values = [], [""] * len(records), []
+        groups, values, skipped, doubles = [], [], [], []
+        if self.on_sheet:
+            old_values = [reader.detail_number(record["element"]) for record in records]
+        else:
+            chosen, old_values = self._choose(records, settings, came_along, model)
         try:
-            numbering = self._numbering(settings)
             if self.on_sheet:
+                numbering = self._numbering(settings)
                 groups, skipped = self._viewport_values(records, numbering)
-                old_values = [reader.detail_number(record["element"]) for record in records]
+                model["format_options"] = categories.format_options(numbering["start"], numbering["prefix"])
             else:
-                groups, old_values = self._element_values(records, settings, numbering, came_along, model)
-                skipped = []
+                groups, doubles = self._element_values(records, chosen, settings, came_along, model)
             new_values = dict((record["id"], value) for group in groups for record, value in zip(group["records"], group["values"]))
             values = [new_values.get(record["id"], "") for record in records]       # "" stays as it is
-            model["format_options"] = categories.format_options(numbering["start"], numbering["prefix"])
-            model["notice"] = self._notice([record for record in records if record["id"] not in came_along], skipped)
+            model["notice"] = self._notice([record for record in records if record["id"] not in came_along], skipped, doubles)
         except ValueError as error:
             model["numbering_error"] = u"{}".format(error)
             values = []
@@ -301,7 +308,7 @@ class Review(object):
         if model["numbering_error"] or not model["layout"]["valid"]:
             return model, None
         plan = {"groups": groups, "moves": moves or [], "delete": self.free_curves if settings["delete_paths"] else [],
-                "records": records, "old_values": old_values, "values": values}
+                "records": records, "old_values": old_values, "values": values, "view": self.view}
         busy = reader.held_by_others(self.doc, elements_of(plan))
         if busy:
             model["numbering_error"] = u" ".join(
@@ -319,45 +326,59 @@ class Review(object):
             len(records), numbering["start"], numbering["prefix"], numbering["padding"], [value for value in taken if value])
         return [{"category": None, "records": records, "values": values, "parameter": None}], skipped
 
-    def _element_values(self, records, settings, numbering, came_along, model):
-        """(groups to write, the values the elements have now)."""
+    def _choose(self, records, settings, came_along, model):
+        """What each category gets, told to the model before anything can turn out to be wrong with it. Returns ({category:
+        its settings}, the values the elements have now)."""
         groups = categories.group_records_by_category(records)
         names = dict((category, self._parameters(category, members)) for category, members in groups)
+        own = dict((category, reader.numbering_names(members[0]["element"])) for category, members in groups)
         chosen = categories.resolve_all_category_settings(
-            groups, names, settings, numbering, self._numbering_names,
-            pulled_in=set([self.doors]) if came_along else set())
+            groups, names, settings, own, pulled_in=set([self.doors]) if came_along else set())
         for category, choice in chosen.items():
             if category != self.doors:
                 choice["source"] = "sequential"
-            typed = (settings["categories"].get(category) or {}).get("start")
-            if typed is not None and choice["source"] == "sequential":
-                whole_number(typed, START)
-        written, left_out = categories.plan_category_values(groups, chosen)
-        skipped = self._number_from_rooms(written, chosen, settings["room_convention"], came_along)
-        without = set(entry["category"] for entry in left_out)
-        model["categories"] = [dict(
-            chosen[category], name=category, count=len(members), option_groups=categories.grouped_parameter_options(names[category], self._numbering_names),
-            format_options=categories.format_options(chosen[category]["start"], chosen[category]["prefix"]),
-            can_derive=category == self.doors, skipped=category in without)
-            for category, members in sorted(groups, key=lambda group: bool(came_along) and group[0] == self.doors)]     # what was picked, first
-        model["room_derived"] = {"convention": settings["room_convention"], "phase": self.phase_name, "skipped": skipped,
+        for category, members in sorted(groups, key=lambda group: bool(came_along) and group[0] == self.doors):     # what was picked, first
+            choice, typed = chosen[category], (settings["categories"].get(category) or {}).get("start")
+            problem = None
+            if typed is not None and choice["parameter"] and choice["source"] == "sequential":
+                try:
+                    whole_number(typed, START)
+                except ValueError as error:
+                    problem = "{}".format(error)
+            model["categories"].append(dict(
+                choice, name=category, count=len(members), can_derive=category == self.doors, skipped=not choice["parameter"],
+                option_groups=categories.grouped_parameter_options(names[category], own[category]),
+                format_options=categories.format_options(choice["start"], choice["prefix"]), start_problem=problem))
+        model["room_derived"] = {"convention": settings["room_convention"], "phase": self.phase_name, "skipped": [],
                                  "available": len(self._doors_of_picked_rooms(settings["room_convention"])), "pulled_in": len(came_along)}
         # A category that is left as it is still shows the numbers it has.
-        shown = dict((category, chosen[category]["parameter"] or categories.preferred_parameter(names[category], self._numbering_names)) for category in chosen)
-        old_values = [reader.value_of(record["element"], shown[record["category"]]) for record in records]
-        if not any(names.values()):
+        shown = dict((category, chosen[category]["parameter"] or categories.preferred_parameter(names[category], own[category]))
+                     for category in chosen)
+        return chosen, [reader.value_of(record["element"], shown[record["category"]]) for record in records]
+
+    def _element_values(self, records, chosen, settings, came_along, model):
+        """(groups to write, the numbers in them that doors outside this run have already)."""
+        problems = [entry["start_problem"] for entry in model["categories"] if entry["start_problem"]]
+        if problems:
+            raise ValueError(problems[0])
+        if not any(entry["option_groups"] for entry in model["categories"]):
             raise ValueError("These elements share no text parameter that can be written to.")
+        written, _ = categories.plan_category_values(categories.group_records_by_category(records), chosen)
         if not written:
             raise ValueError("Nothing is set to be numbered. Choose a parameter for at least one category.")
-        return written, old_values
+        model["room_derived"]["skipped"], doubles = self._number_from_rooms(written, chosen, settings["room_convention"], came_along)
+        return written, doubles
 
-    def _notice(self, records, skipped):
+    def _notice(self, records, skipped, doubles):
         """{"kind", "message"} about the numbers and the order, or None."""
         messages = []
         if skipped:
             messages.append(u"{} {} taken by {} not on the path, so the numbering skips {}.".format(
                 u", ".join(skipped), "is" if len(skipped) == 1 else "are", "a viewport" if len(skipped) == 1 else "viewports",
                 "it" if len(skipped) == 1 else "them"))
+        if doubles:
+            messages.append(u"Already on doors outside this run: {}{}.".format(
+                u", ".join(doubles[:6]), " and {} more".format(len(doubles) - 6) if len(doubles) > 6 else ""))
         close = [] if self.on_sheet else paths.ambiguous_neighbors(records)
         if close:
             messages.append("{} at almost the same place along the path. Check their order.".format(
@@ -365,7 +386,7 @@ class Review(object):
         about_paths = self._info["messages"] if self.on_sheet else []
         if not messages and not about_paths:
             return None
-        return {"kind": "warn" if close or about_paths else "info", "message": u" ".join(messages + about_paths)}
+        return {"kind": "warn" if close or doubles or about_paths else "info", "message": u" ".join(messages + about_paths)}
 
 
 def elements_of(plan):

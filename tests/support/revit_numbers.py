@@ -93,8 +93,12 @@ class Spline(Measured, revit_families.Curve):
 class Parameter(object):
     """One text parameter. ``check`` is called with a new value and raises when Revit would."""
 
-    def __init__(self, name, value=None, read_only=False, storage="String", check=None, refuses=False):
-        self.Definition, self.IsReadOnly, self.StorageType = plain(Name=name), read_only, storage
+    made = 0
+
+    def __init__(self, name, value=None, read_only=False, storage="String", check=None, refuses=False, varies=True):
+        Parameter.made += 1
+        self.Id = ElementId(-Parameter.made)
+        self.Definition, self.IsReadOnly, self.StorageType = plain(Name=name, VariesAcrossGroups=varies), read_only, storage
         self.value, self.check, self.refuses = value, check, refuses
 
     def AsString(self):
@@ -117,6 +121,9 @@ class Parameter(object):
 class Thing(Element):
     """Any element with a category, a place and text parameters."""
 
+    NUMBERED_BY = "ALL_MODEL_MARK", "Mark"      # the built-in parameter Revit numbers it with, and its name
+    DesignOption = None
+
     def __init__(self, doc, name, category, at=None, **parameters):
         Element.__init__(self, doc, name)
         self.Category = doc.category(category) if category else None
@@ -127,6 +134,11 @@ class Thing(Element):
 
     def GetParameters(self, name):
         return [parameter for parameter in self.Parameters if parameter.Definition.Name == name]
+
+    def get_Parameter(self, parameter):
+        """The first one made is the built-in one. A project can add another by the same name."""
+        found = self.GetParameters(self.NUMBERED_BY[1]) if parameter == self.NUMBERED_BY[0] else ()
+        return found[0] if found else None
 
     def get_BoundingBox(self, view):
         return getattr(self, "box", None)
@@ -158,6 +170,7 @@ class CurveElement(Thing):
     def __init__(self, doc, curve, sheet=None):
         Thing.__init__(self, doc, "Detail Lines", "OST_Lines")
         self.GeometryCurve, self.ViewSpecific = curve, sheet is not None
+        self.CurveElementType = "DetailCurve" if self.ViewSpecific else "ModelCurve"
         self.OwnerViewId = sheet.Id if sheet is not None else NONE
 
 
@@ -166,6 +179,8 @@ class FamilyInstance(Thing):
 
 
 class Room(Thing):
+    NUMBERED_BY = "ROOM_NUMBER", "Number"
+
     def __init__(self, doc, name, number, at, area=100.0, **parameters):
         Thing.__init__(self, doc, name, "OST_Rooms", at, Number=number, **parameters)
         self.Area = area
@@ -181,6 +196,7 @@ class Door(FamilyInstance):
     def __init__(self, doc, mark, at, into=None, out_of=None, **parameters):
         FamilyInstance.__init__(self, doc, "Single-Flush 3'-0\"", "OST_Doors", at, Mark=mark, Comments="", **parameters)
         self.rooms = {"New Construction": (into, out_of)}
+        self.status = {}            # {a phase's name: its status}, where it isn't new
 
     def get_ToRoom(self, phase):
         return self.rooms.get(phase.Name, (None, None))[0]
@@ -188,13 +204,8 @@ class Door(FamilyInstance):
     def get_FromRoom(self, phase):
         return self.rooms.get(phase.Name, (None, None))[1]
 
-    @property
-    def ToRoom(self):
-        return self.rooms["New Construction"][0]
-
-    @property
-    def FromRoom(self):
-        return self.rooms["New Construction"][1]
+    def GetPhaseStatus(self, phase_id):
+        return self.status.get(self.Document.GetElement(phase_id).Name, "New")
 
 
 class Dimension(Element):
@@ -209,10 +220,21 @@ class ScheduleSheetInstance(Thing):
     pass
 
 
+class PanelScheduleSheetInstance(Thing):
+    """Not a kind of ScheduleSheetInstance, in Revit either."""
+
+
+class SketchPlane(Thing):
+    def __init__(self, doc, name):
+        Thing.__init__(self, doc, name, "OST_SketchLines")
+
+
 class ViewPlan(Thing):
-    def __init__(self, doc, name, phase):
+    """A plan, or with ``up`` a section or an elevation."""
+
+    def __init__(self, doc, name, phase, up=None):
         Thing.__init__(self, doc, name, None)
-        self.phase = phase
+        self.phase, self.RightDirection, self.UpDirection = phase, XYZ(1, 0, 0), up or XYZ(0, 1, 0)
 
     def get_Parameter(self, parameter):
         return Parameter("Phase", self.phase.Id, storage="ElementId") if parameter == "VIEW_PHASE" and self.phase else None
@@ -286,6 +308,10 @@ class Document(revit_views.Document):
         self.Application = plain(DocumentChanged=revit_families.Event())
         self.Settings = plain(Categories=plain(get_Item=staticmethod(self.category)))
 
+    @property
+    def Phases(self):
+        return [element for element in self.all() if isinstance(element, revit_families.Phase)]
+
     def category(self, built_in):
         if built_in not in self.categories:
             self.categories[built_in] = Category(self.NAMES.get(built_in, built_in[len("OST_"):]), built_in)
@@ -306,10 +332,14 @@ class Document(revit_views.Document):
                 parameter.value = value
 
     def Delete(self, element_id):
-        element = self.elements.pop(element_id.Value)
-        element.IsValidObject = False
+        """The element, what it says depends on it, and with ``goes_too`` something it kept quiet about."""
+        element = self.elements[element_id.Value]
         self.events.append("delete " + element._name)
-        return [element_id]
+        gone = [element] + list(getattr(element, "attached", ())) + list(getattr(element, "goes_too", ()))
+        for each in gone:
+            self.elements.pop(each.Id.Value)
+            each.IsValidObject = False
+        return [each.Id for each in gone]
 
 
 class Transaction(revit_views.Transaction):
@@ -361,13 +391,14 @@ def modules(doc, alerts=None):
     found = revit_families.modules(doc, alerts)
     db = found["Autodesk.Revit.DB"]
     for kind in (CurveElement, FamilyInstance, LocationPoint, LocationCurve, ViewSheet, Viewport, ScheduleSheetInstance, Dimension,
-                 IndependentTag, Transaction):
+                 IndependentTag, SketchPlane, Transaction):
         setattr(db, kind.__name__, kind)
     db.NurbSpline, db.HermiteSpline, db.Phase = Spline, type("HermiteSpline", (Spline,), {}), revit_families.Phase
     db.BuiltInCategory, db.BuiltInParameter = Names(), Names()
     db.CategoryType, db.StorageType = plain(Model="Model"), plain(String="String")
     db.DisplayUnit = plain(METRIC="METRIC", IMPERIAL="IMPERIAL")
-    db.LabelUtils = plain(GetLabelFor=staticmethod(lambda parameter: {"ROOM_NUMBER": "Number", "ALL_MODEL_MARK": "Mark"}[parameter]))
+    db.Electrical = plain(PanelScheduleSheetInstance=PanelScheduleSheetInstance)
+    db.CurveElementType, db.ElementOnPhaseStatus = Names(), Names()
     db.FilteredElementCollector = Collector
     return found
 

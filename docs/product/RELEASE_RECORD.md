@@ -519,9 +519,19 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   and one Undo step.
 - **Changed, because it could lose work or write the wrong thing:**
   - Nothing is written if the project changed while the window was open, or if someone else is editing one of the elements.
-  - A line that is pinned, in a group, or that carries a dimension or tag is not deleted. The source kept only pinned ones.
+  - Only the list that is on screen can run. The source made a new plan when the button was pressed.
+  - Doors get their room's number, also when another of the room's parameters is written. The source gave them that value.
+  - A letter is taken when any door of the room has it, one that can't be written among them, and a number that a door outside
+    the run has is pointed out. Demolished doors and doors in secondary design options no longer come along.
+  - A line is deleted only if it is a plain detail or model line that is not pinned, in a group, dimensioned, tagged or used by
+    anything else. The source kept only pinned ones, and could delete a room boundary.
+  - A parameter that a group's copies share is not offered for an element in a group.
+  - "Everything it crosses" is exactly that. The source sampled the path, which could step over a corner, and counted a
+    viewport up to 1/4 inch away.
+  - In a section or an elevation, lines join as they look. The source ignored their height, and refused a vertical line.
+  - Panel schedules are in the way of a layout, too.
   - A number that is right already is not written again, and the result lists what the project holds after the change, not
-    what was asked for.
+    what was asked for: numbers, places, deleted lines, and titles that now overlap something.
   - A category's own start that is no whole number is refused. The source quietly used 1.
 - **Changed, for other firms:** rooms, doors, and the Number and Mark parameters are found in any of Revit's languages; a
   metric project gets its gap and inset in millimeters, starting at 12.
