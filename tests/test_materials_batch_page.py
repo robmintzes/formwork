@@ -418,7 +418,7 @@ assert.match(spoken.join(" "), /Ready\. 10 materials listed\./);
 assert.equal(active() === $("search"), false, "nothing takes the keyboard when the window opens");
 // The rows say what they are.
 assert.equal(pill("WD-01"), "Up to date"); assert.equal(pill("TL-01"), "New"); assert.equal(pill("GL-01"), "Can't apply");
-assert.equal(pill("model:1015"), "Leftover");
+assert.equal(pill("model:uid-1015"), "Leftover");
 assert.deepEqual(revit("WD-02"), ["_WD-02_Walnut, oiled", "Now: _WD-02_Walnut"]);
 assert.deepEqual(revit("GL-01"), ["_GL-01_Glass: laminated", "Not created until fixed"]);
 assert.match(why("GL-01"), /which Revit does not allow/);
@@ -426,7 +426,7 @@ assert.match(side("WD-01", "surface"), /^Wood grainRGB 0, 0, 0$/); assert.match(
 assert.ok(row("WD-01").querySelector(".mb-surface").querySelector(".mb-swatch").querySelector(".ml-swatch"), "the pattern is drawn");
 assert.ok(row("MT-01").querySelector(".mb-surface").querySelector(".mb-swatch").classList.contains("mb-unknown"),
   "a pattern that isn't there is not drawn as if it were");
-assert.equal(cell("model:1015", "mark"), null, "a leftover's Mark can't be edited");
+assert.equal(cell("model:uid-1015", "mark"), null, "a leftover's Mark can't be edited");
 ''')
 
     def test_a_project_without_a_library_says_what_one_is(self):
@@ -458,7 +458,7 @@ assert.equal(row("CP-01").querySelector(".mb-owner").textContent, "ana.reyes is 
         self.run_page(r'''
 await open();
 await act(chip("leftover"));
-tap(box("model:1015"));
+tap(box("model:uid-1015"));
 assert.ok(locked(at("delete"))); assert.equal($("delete-why").textContent, "This Revit can't say which materials nothing uses.");
 tap(at("delete")); nothingWaits("choose_action");
 ''', query="old")
@@ -607,8 +607,8 @@ await open();
 assert.deepEqual(chips(), ["All10", "New2", "Update3", "Up to date1", "Leftovers2", "To check3"]);
 assert.ok(shown("leftover-line")); assert.equal($("leftover-words").textContent, "2 materials in the project aren't in the library.");
 tap($("btn-leftovers"));
-assert.deepEqual(keys(), ["model:1015", "model:1016"]); assert.ok(chip("leftover").checked); assert.ok(!shown("leftover-line"));
-assert.ok(active() === opener("model:1015"));
+assert.deepEqual(keys(), ["model:uid-1015", "model:uid-1016"]); assert.ok(chip("leftover").checked); assert.ok(!shown("leftover-line"));
+assert.ok(active() === opener("model:uid-1015"));
 tap(chip("check"));
 assert.deepEqual(keys(), ["GL-01", "MT-01", "name:sealant, clear"]);
 tap(chip("create"));
@@ -639,7 +639,7 @@ tap($("sort-mark")); await settle();
 assert.deepEqual(keys(), given_order);
 tap($("sort-status")); assert.deepEqual(keys().slice(0, 2), ["GL-01", "MT-01"], "what needs a fix first");
 tap($("sort-revit")); assert.equal(keys()[0], "CP-01", "the names Revit would have");
-tap($("sort-name")); assert.equal(keys()[0], "model:1015");
+tap($("sort-name")); assert.equal(keys()[0], "model:uid-1015");
 await settle();
 assert.deepEqual(Object.keys(await control("saved_view")), ["sort"]);
 ''')
@@ -661,7 +661,7 @@ assert.equal(box("WD-01").getAttribute("tabindex"), "0"); assert.equal(box("WD-0
 assert.match($("list-keys").textContent, /Space checks one, Enter opens it\. F2 edits the Name/);
 assert.match(opener("WD-02").getAttribute("aria-label"), /^Details of WD-02, Walnut, oiled\. Status Update\. In Revit _WD-02_Walnut, oiled\. Now: _WD-02_Walnut\./);
 key(opener("WD-01"), "ArrowDown"); assert.ok(active() === opener("WD-02")); assert.deepEqual(stops(), ["WD-02"]);
-key(active(), "End"); assert.ok(active() === opener("model:1016"));
+key(active(), "End"); assert.ok(active() === opener("model:uid-1016"));
 key(active(), "Home"); assert.ok(active() === opener("WD-01"));
 key(active(), " "); assert.ok(box("WD-01").checked); assert.ok(shown("panel"));
 assert.ok(spoken.includes("1 checked."));
@@ -693,7 +693,7 @@ assert.equal(detail("WD-02"), null); assert.ok(active() === opener("WD-02"));
         self.run_page(r'''
 await open();
 tap($("check-all"));
-assert.ok(box("model:1016").checked); assert.match(panelWords(), /Graphics of 8 materials/); assert.match(panelWords(), /2 leftovers/);
+assert.ok(box("model:uid-1016").checked); assert.match(panelWords(), /Graphics of 8 materials/); assert.match(panelWords(), /2 leftovers/);
 tap($("check-all"));
 assert.ok(!shown("panel")); assert.ok(spoken.includes("Nothing checked."));
 tap(box("WD-01"));
@@ -867,26 +867,26 @@ assert.match(side("WD-01", "surface"), /RGB 90, 70, 50/);
         self.run_page(r'''
 await open();
 tap($("btn-leftovers"));
-tap(box("model:1015")); tap(box("model:1016"));
+tap(box("model:uid-1015")); tap(box("model:uid-1016"));
 assert.match(panelWords(), /2 leftovers/); assert.match(panelWords(), /the first to ZZ_PT-07_Paint, sage_DEPRECATED\./);
 assert.match($("delete-why").textContent, /uses 1 of them\. Delete leaves those as they are\./);
 assert.ok(!locked(at("delete")));
 await act(at("retire"));
-assert.deepEqual(last("choose_action").kwargs, {keys: ["model:1015", "model:1016"], action: "retire"});
-assert.equal(pill("model:1015"), "Retire");
-assert.deepEqual(revit("model:1015"), ["ZZ_PT-07_Paint, sage_DEPRECATED", "Now: _PT-07_Paint, sage"]);
+assert.deepEqual(last("choose_action").kwargs, {keys: ["model:uid-1015", "model:uid-1016"], action: "retire"});
+assert.equal(pill("model:uid-1015"), "Retire");
+assert.deepEqual(revit("model:uid-1015"), ["ZZ_PT-07_Paint, sage_DEPRECATED", "Now: _PT-07_Paint, sage"]);
 assert.match(note(), /2 retired/);
 await act(at("keep"));
-assert.equal(pill("model:1015"), "Leftover");
+assert.equal(pill("model:uid-1015"), "Leftover");
 tap(chip("all")); assert.ok(!shown("leftover-line"), "decided about, so no more said");
 tap(chip("leftover"));
-tap(box("model:1015"));
+tap(box("model:uid-1015"));
 assert.ok(locked(at("delete"))); assert.match($("delete-why").textContent, /Something in the project uses it, so it can't be deleted\./);
-tap(box("model:1016")); tap(box("model:1015"));
-assert.ok(!box("model:1016").checked && box("model:1015").checked);
+tap(box("model:uid-1016")); tap(box("model:uid-1015"));
+assert.ok(!box("model:uid-1016").checked && box("model:uid-1015").checked);
 await act(at("delete"));
-assert.equal(pill("model:1015"), "Delete");
-assert.deepEqual(revit("model:1015"), ["Deleted", "Now: _PT-07_Paint, sage"]);
+assert.equal(pill("model:uid-1015"), "Delete");
+assert.deepEqual(revit("model:uid-1015"), ["Deleted", "Now: _PT-07_Paint, sage"]);
 assert.match(label(), /Apply to 6 materials/);
 // Deleting asks first.
 tap(run());
@@ -929,7 +929,7 @@ tap($("btn-reload")); await settle();
 assert.equal(sent("reload").length, 1); assert.equal(dialog(), null, "nothing to lose");
 await edit("WD-02", "name", "Walnut, natural");
 tap($("btn-reload"));
-assert.equal(dialog().querySelector(".ws-dialog__body").textContent, "1 material has edits that were not applied. Discard them?");
+assert.equal(dialog().querySelector(".ws-dialog__body").textContent, "1 material has changes that are not in the library yet. Discard them?");
 await answerDialog("Keep them");
 assert.equal(sent("reload").length, 1); assert.equal(cell("WD-02", "name").textContent, "Walnut, natural");
 tap($("btn-close"));
@@ -939,10 +939,10 @@ escape(); assert.ok(dialog(), "an Escape that nothing takes asks"); escape(); aw
 assert.equal(sent("close_window").length, 0);
 tap($("btn-another")); tap($("menu-another").querySelectorAll(".ws-menu__item")[1]);
 assert.ok(dialog()); await answerDialog("Discard them");
-assert.equal(sent("discard_edits").length, 1); assert.equal(last("choose_library").kwargs.kind, "spec_export");
-assert.ok(shown("import"), "the edits are gone, and the export is looked at");
+assert.deepEqual(last("choose_library").kwargs, {kind: "spec_export", discard: true});
+assert.ok(shown("import"), "the export is looked at");
 await act($("btn-cancel"));
-await edit("WD-02", "name", "Walnut, natural");
+assert.equal(cell("WD-02", "name").textContent, "Walnut, natural", "nothing took the place of the library, so the edit is still there");
 tap($("btn-reload")); await answerDialog("Discard them");
 assert.equal(sent("reload").length, 2); assert.equal(cell("WD-02", "name").textContent, "Walnut, oiled");
 await edit("WD-02", "name", "Walnut, natural");
@@ -978,7 +978,7 @@ assert.equal(sent("reload").length, 1);
 await open();
 type($("search"), "wal");
 key($("search"), "Escape"); assert.equal($("search").value, ""); assert.equal(sent("close_window").length, 0);
-tap($("btn-leftovers")); tap(box("model:1015")); await act(at("retire"));
+tap($("btn-leftovers")); tap(box("model:uid-1015")); await act(at("retire"));
 escape();
 assert.equal(dialog().querySelector(".ws-dialog__body").textContent, "What you chose for the leftovers isn't kept.");
 await answerDialog("Keep working");
@@ -1019,7 +1019,7 @@ assert.match(note(), /can't be applied\. Nothing else needs a change\.|^2 materi
 await open();
 await edit("CP-01", "mark", "CP-09");
 await applyNow();
-assert.match($("result-marks").textContent, /change the Marks back in the library, too/);
+assert.match($("result-marks").textContent, /give CP-09 the old Mark or Name back in the library, too/);
 ''')
 
     def test_a_partial_run_says_what_was_left_out(self):

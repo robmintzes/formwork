@@ -1527,7 +1527,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual((found["conflict"][0][0], found["conflict"][1:]), ("conflict", ["theirs", "ours"]), details)
         self.assertIn("Someone is writing into Swap \u00e4.xlsx just now", found["lease"], details)
         self.assertFalse(found["lock"], details)
-        self.assertEqual(lock, [False, "Close Swap \u00e4.xlsx in Excel, then try again. A run writes into it."], details)
+        self.assertEqual(lock, [False, "Close Swap \u00e4.xlsx in Excel, then try again. The tool writes into it."], details)
         self.assertEqual(found["kept"], [["Swap \u00e4.pending.xlsx", "newer"], ["Swap \u00e4.pending.2.xlsx", "newest"], ["Swap \u00e4.conflict.xlsx", "ours"]], details)
         self.assertIn("is read-only.", found["read_only"], details)
         if not registered:

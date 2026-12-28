@@ -85,10 +85,11 @@ class Control(object):
                 self.error = u"{}".format(reason)
         return self.state()
 
-    def choose(self, path, kind):
+    def choose(self, path, kind, discard=False):
         """Go on with a file that the user picked: open it when it is a library, else look at what an import of it would be. ``kind`` is
         "table", or "spec_export" for one from a specification program."""
-        self._no_edits()
+        if not discard:
+            self._no_edits()
         self.importing = None
         if library.is_working_file(path):
             raise Refusal(u"{} is a working file of this tool. Choose the library itself.".format(library.display_name(path)))
@@ -141,7 +142,7 @@ class Control(object):
         if self.open is not None:
             before = self.open
             read = self.read(before.library["path"])
-            before.looks, before.reverts, before.names, before.marks = {}, set(), {}, {}
+            before.forget_edits()
             read.take_over(before)
             self.take(read)
         return self.state()

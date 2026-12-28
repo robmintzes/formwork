@@ -26,7 +26,6 @@
   var UPDATING = "The list is updating. Check it, then press the button again.";
   var UNDO = "One Undo in Revit takes back the materials, but not the library.";
   var NO_UNDO = "In this workshared project, Revit may not be able to undo it.";
-  var MARKS = "If you undo this in Revit, change the Marks back in the library, too. Materials are found by them.";
   var SAVING = "Saving. Excel is starting, which can take ten seconds or more.";
 
   var S = {
@@ -1544,9 +1543,9 @@
       }
     });
   }
-  function chooseLibrary(kind) {
+  function chooseLibrary(kind, discard) {
     if (S.busy) return;
-    call("choose_library", { kind: kind }, { busy: ["choose", "Reading the file…"], relist: true });
+    call("choose_library", { kind: kind, discard: !!discard }, { busy: ["choose", "Reading the file…"], relist: true });
   }
   function hasEdits() { return !!(S.state && S.state.edits && S.state.edits.length); }
   function askDiscard(then) {
@@ -1554,21 +1553,19 @@
     var number = S.state.edits.length;
     S.asking = true;
     S.held = null;
-    ui.ask({ title: "Discard your edits?", body: count(number, "material has", "materials have") + " edits that were not applied. Discard them?",
+    ui.ask({ title: "Discard your edits?", body: count(number, "material has", "materials have") + " changes that are not in the library yet. Discard them?",
       confirm: "Discard them", cancel: "Keep them" }).then(function (yes) {
       S.asking = false;
       if (yes) then();
     }).catch(breakDown);
   }
-  // Another library and Reload read the file again, so the edits are dealt with first.
+  // Another library and Reload read a file again, so the user has to say first that the edits can go. They stay until it is read.
   function leaveEdits(then) {
     if (S.busy || S.broken) return;
     // A field that was just left is still on its way.
     if (S.pending > S.looking) { S.queued = function () { leaveEdits(then); }; return; }
-    if (!hasEdits()) { then(); return; }
-    askDiscard(function () {
-      call("discard_edits", undefined, { relist: true, then: then });
-    });
+    if (!hasEdits()) { then(false); return; }
+    askDiscard(function () { then(true); });
   }
   function reload() {
     call("reload", undefined, { busy: ["reload", "Reading the library and the project again…"], relist: true,
@@ -1779,7 +1776,7 @@
       status === "failed" ? "When that is sorted out, press the button again." : "";
     showReport({ status: status, title: title, summary: sentence(done.summary), message: done.message, applied: done.applied,
       skipped: done.skipped.map(function (each) { return { name: each.name, said: sentence(each.reason) }; }), warnings: done.warnings,
-      held: done.held, undo: undo, marks: done.marks && done.undo ? MARKS : "", next: next, open: !done.undo });
+      held: done.held, undo: undo, marks: done.undo_note, next: next, open: !done.undo });
     S.again = status !== "success";
     S.after = status === "success" ? "Applied" : status === "partial" ? "Partly applied" : status === "failed" ? "Not applied" : title;
     ui.setState(status === "success" ? "done" : status === "partial" ? "partial" : "failure");
@@ -1977,7 +1974,7 @@
     });
     on("btn-reload", "click", function () { if (!isLocked($("btn-reload"))) leaveEdits(reload); });
     ui.wireMenuButton($("btn-another"), $("menu-another"), {
-      onChoose: function (item) { leaveEdits(function () { chooseLibrary(item.getAttribute("data-kind")); }); }
+      onChoose: function (item) { leaveEdits(function (discard) { chooseLibrary(item.getAttribute("data-kind"), discard); }); }
     });
     on("name-prefix", "input", typeNaming);
     on("name-separator", "input", typeNaming);

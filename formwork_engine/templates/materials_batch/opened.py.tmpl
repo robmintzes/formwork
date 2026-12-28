@@ -305,9 +305,8 @@ class Open(object):
         if what in row["formulas"]:
             raise Refusal(u"The {} in row {} is a formula. Change it in Excel, then press Reload.".format(what, row["row_number"]))
 
-    def discard(self):
+    def forget_edits(self):
         self.looks, self.reverts, self.names, self.marks = {}, set(), {}, {}
-        self.lay_over()
 
     # -- for the page
 

@@ -94,7 +94,7 @@ class Material(Element):
     def __init__(self, doc, name, mark="", comments="", color=(120, 120, 120), surface=None, cut=None):
         Element.__init__(self, doc, name)
         self.values = {"ALL_MODEL_MARK": mark, "ALL_MODEL_INSTANCE_COMMENTS": comments}
-        self.locked, self.keeps_color = False, False
+        self.locked, self.keeps_color, self.UniqueId = False, False, "uid-{0}".format(self.Id.Value)
         black = Color(0, 0, 0)
         self.__dict__.update(_SurfaceForegroundPatternId=surface.Id if surface else NONE, _SurfaceBackgroundPatternId=NONE, _CutForegroundPatternId=cut.Id if cut else NONE,
                              _CutBackgroundPatternId=NONE, _SurfaceForegroundPatternColor=black, _SurfaceBackgroundPatternColor=black, _CutForegroundPatternColor=black,

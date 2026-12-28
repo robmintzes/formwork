@@ -43,6 +43,10 @@ class ToolCase(unittest.TestCase):
         self.state = getattr(self.window, name)(*args, **more)
         return self.state
 
+    def forget(self):
+        """Take every edit back, without reading anything again."""
+        self.state = self.window.control.change(lambda now: (now.forget_edits(), now.lay_over())[:0])
+
     def refused(self, name, *args, **more):
         with self.assertRaises(ValueError) as caught:
             getattr(self.window, name)(*args, **more)
@@ -685,7 +689,7 @@ class EditTests(ToolCase):
         self.assertEqual((self.state["edits"], self.row("CP-01")["changes"][-1]["from"]), (["WD-02"], "5"))
         self.assertIsNotNone(self.state["patterns"], "they are read again, too")
         self.assertIsNone(self.call("look_again")["patterns"])
-        self.call("discard_edits")
+        self.forget()
         self.assertEqual((self.state["edits"], self.row("WD-02")["name"]), ([], "Walnut, oiled"))
 
     def test_names_of_materials(self):
@@ -828,7 +832,7 @@ class LibraryTests(ToolCase):
         self.doc.at_commit = None
         self.rewrite("WD-02", 0, "WD-20")
         (self.folder / "Finishes.conflict.xlsx").unlink()
-        self.call("discard_edits")
+        self.forget()
         self.call("reload")
         self.assertEqual((self.state["blocked"], self.statuses()["WD-20"], self.statuses()["CP-01"]), ("", "up_to_date", "update"))
 
@@ -968,7 +972,7 @@ class LibraryTests(ToolCase):
         self.assertEqual((self.row("CP-01")["is"], self.statuses()["CP-01"], self.row("WD-02")["is"]), ("_CP-20_Carpet tile", "up_to_date", "_WD-02_Walnut"))
         self.assertEqual(self.state["edits"], ["CP-01", "WD-02"])
         self.assertFalse({"_CP-20_Carpet tile", "_WD-02_Walnut"}.intersection(row["is"] for row in self.state["rows"] if row["leftover"]))
-        self.call("discard_edits")
+        self.forget()
         self.assertEqual((self.state["edits"], self.row("CP-01")["changes"][0]), (["CP-01"], {"what": "Name", "from": "_CP-20_Carpet tile", "to": "_CP-01_Carpet tile"}))
         self.pick(self.path)
         self.assertIn("doesn't have what is in the project yet", self.refused("choose_library"))
@@ -1041,7 +1045,7 @@ class LibraryTests(ToolCase):
         self.script.excel.fails = {number: RuntimeError("No.") for number in range(self.script.excel.writes + 2, self.script.excel.writes + 4)}
         self.assertEqual(self.apply()["status"], "library")
         self.assertEqual((self.row("name:sealant")["is"], self.state["edits"]), ("M-Sealant", ["CP-01", "name:sealant"]))
-        self.call("discard_edits")
+        self.forget()
         self.call("edit_look", ["CP-01"], "shading", {"color": "9,9,9"})
         self.doc.made[2]._name = "M-CP-01_Carpet tile"
         self.window.control.project_is_old = True
@@ -1458,6 +1462,10 @@ class ImportTests(ToolCase):
         self.assertEqual((self.kinds(), self.state["library"]["name"]), (["stop"], "Finishes.xlsx"))
         self.call("edit_name", "WD-02", "Walnut, waxed")
         self.assertIn("edits first", self.refused("choose_library"))
+        self.pick(None, path)
+        self.assertIsNone(self.window.choose_library("table", True))
+        self.assertEqual(self.window.control.edits(), ["WD-02"], "a canceled dialog costs nothing")
+        self.assertEqual(self.call("choose_library", "table", True)["edits"], [])
 
 
 class SharedTests(ToolCase):

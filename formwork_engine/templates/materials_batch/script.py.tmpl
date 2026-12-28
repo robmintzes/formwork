@@ -179,13 +179,14 @@ class MaterialsBatchWindow(WebToolWindow):
         self.outside.remember({"view": dict(view or {})})
 
     @expose
-    def choose_library(self, kind="table"):
+    def choose_library(self, kind="table", discard=False):
         """Let the user pick a file: a "table", or a "spec_export" from a specification program. A library opens. Anything else is looked at
-        first, as ``importing``. None when the user cancels."""
+        first, as ``importing``. None when the user cancels. ``discard`` when the user has said that ``edits`` can go: they do once another
+        library is open, and not before."""
         self._at_home()
         path = forms.pick_file(files_filter=TABLES, init_dir=self._start_folder(), title="Import from a specification program" if kind == "spec_export" else
                                "Open or import a material library")
-        return self.control.choose(path, kind) if path else None
+        return self.control.choose(path, kind, bool(discard)) if path else None
 
     @expose
     def import_target(self):
@@ -268,10 +269,6 @@ class MaterialsBatchWindow(WebToolWindow):
     def to_standard(self, keys=None):
         """Give materials the standard's graphics back. Only in "custom"."""
         return self._change(lambda now: now.to_standard(keys or []))
-
-    @expose
-    def discard_edits(self):
-        return self._change(lambda now: now.discard())
 
     @expose
     def apply(self, revision=None):
