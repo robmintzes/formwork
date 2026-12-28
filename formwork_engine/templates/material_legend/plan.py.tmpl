@@ -1,5 +1,731 @@
 # -*- coding: utf-8 -*-
-"""Material Legend: the plan (to be ported)."""
+"""Material Legend: what the project holds and what the page asks for, made into one plan, without Revit.
+
+The script reads a snapshot of the project, the page shows the plan as its preview, and the script carries out the same
+plan. With one function between them, the preview can't promise what the run doesn't do.
+
+Snapshot, from the reader:
+    metric: whether the project's lengths are metric
+    materials: {id: {id, name, mark, description, in_use, fg, bg, last_label}}, where fg and bg are
+        {pattern_id (int or None), color "r,g,b" or ""}
+    views: {id: {id, name, kind ("drafting" or "legend"), scale, record_text,
+                 why_not: a sentence why this view can't be changed now, or "",
+                 alive_ids: the recorded elements that are still in the view,
+                 displaced_ids: those that stand away from their place,
+                 retyped_ids: swatches whose type is no longer their material's filled-region type,
+                 notes: {element id of a label: its text now},
+                 moved_by: [x, y, z] when the whole legend was dragged, else None}}
+    active_view_id
+    base_types: [{id, name, masking, line_weight}], the types without a stamp that a new one may be copied from
+    stamped_types: {material id: [type id, name]}
+    type_looks: {material id: {fg, bg (as in materials), masking, line_weight}} of the stamped types
+    type_names: {name: [type id, the material id it is stamped for, or None]}
+    text_style: the name of the labels' text type
+    new_view_scale
+    patterns: {str(pattern id): shape or {"error": text}}
+    line_styles: [{id, name}], the styles that a swatch's border can have
+    legend_source_id: a legend view to copy for a new one, or None
+    view_names: every view's name, since a new view's name must be free
+
+Launch scope, the view or sheet the tool was started from, or None:
+    {key ("view" or "sheet"), id, name, number (the sheet's, "" for a view),
+     views (how many model views it covers: 1 for a view, those placed on a sheet)}
+
+Page state:
+    rows: [{material_id, label}] in legend order
+    target: "new" (a drafting view), "new_legend" or a view's id
+    new_name: the new view's name
+    mode: "draw" or "types"
+    sizes: {box_w, box_h, space, gap} as typed
+    line_style_id (the swatch border), line_weight (of the hatch lines, 1 to 16), prefix, remove_orphans
+    anchor: [x, y, z] when a place was picked, else None
+
+Plan:
+    mode, errors [{field, message}]
+    target: {kind, view_id, name, scale, has_legend, sheet_rule}, or None
+    needs_placement, placement_label, anchor, followed_move
+    sizes: {box_w, box_h, pitch, gap} in inches, or None
+    rows: the preview, [{material_id, name, label, row, action, pill {text, tone}, struck, duplicate, type_name,
+          notes [sentences], swatch {bg {pattern, color}, fg, no_pattern}}]
+    patterns, scale, disclosure, status {lead, rest}, primary {label, enabled}, counts
+    for the run: actions, types, layout, settings, warnings, border_name, text_style
+"""
 from __future__ import absolute_import, division, print_function
 
+from {{ package }}.words import counted, natural
+import {{ ns }}_legend_rules as rules
+
 __author__ = {{ author_literal }}
+
+NEW_VIEW_NAME = "Finish Legend"
+# Revit has no API that creates a legend view, so "new_legend" copies an existing one.
+NEW_TARGETS = ("new", "new_legend")
+DEFAULT_LINE_STYLE_NAME = "Thin Lines"
+NO_LEGEND_TO_COPY = ("Revit can only make a legend by copying one, and this project has none. "
+                     "Make one in Revit (View > Legends > Legend), then choose New legend again.")
+
+PILLS = {
+    "add": ("New", "ok"),
+    "update": ("Changed", "info"),
+    "keep": ("Unchanged", "neutral"),
+    "move": ("Moved", "neutral"),
+    "remove": ("Will be removed", "warn"),
+    "orphan": ("Kept, not selected", "warn"),
+}
+
+# The page asks for the space between rows (edge to edge). The rows are laid out by their pitch (top to top), which is
+# the swatch height plus that space.
+SIZE_FIELDS = (("box_w", "Swatch width"), ("box_h", "Swatch height"), ("space", "Space between rows"),
+               ("gap", "Space before label"))
+ZERO_ALLOWED = ("space",)
+
+
+def _int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _whole(value):
+    """A whole number from a number or from digits, else None (2.5 and "2.5" are not whole).
+
+    A number from the page may arrive as 1.0 or as a long, so a float without a fraction counts.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, float):
+        return _int(value) if value == _int(value) else None
+    text = u"{}".format(value).strip()
+    return int(text) if text and all(char in "0123456789" for char in text) else None
+
+
+def _by_id(table, key):
+    """An entry of a table that is keyed by element id, whether its keys are numbers or text."""
+    table = table or {}
+    return table.get(key) or table.get(str(key))
+
+
+def _named(item):
+    return natural(item.get("name") or u""), item.get("id")
+
+
+def _new_view_scale(snapshot):
+    return _int(snapshot.get("new_view_scale")) or (50 if snapshot.get("metric") else 48)
+
+
+def _record_of(view):
+    """The legend that a view holds, with its labels as they read now, or None."""
+    return rules.as_drawn(rules.load_record(view.get("record_text")), view.get("notes"))
+
+
+def sheet_rule(kind):
+    if kind == "legend":
+        return "A legend view can go on many sheets."
+    if kind == "new_legend":
+        return "A legend can go on many sheets. Drag it from the Project Browser onto each sheet."
+    if kind == "new":
+        return "A new drafting view can go on one sheet. Drag it from the Project Browser onto the sheet."
+    return "A drafting view can go on one sheet."
+
+
+def _taken_names(snapshot):
+    return set((name or u"").lower() for name in snapshot.get("view_names") or [])
+
+
+def default_new_name(snapshot):
+    """Finish Legend, or Finish Legend (2) and so on when that name is taken."""
+    return rules.free_name(NEW_VIEW_NAME, _taken_names(snapshot))
+
+
+def default_line_style_id(snapshot):
+    """Thin Lines when the project has it, else the first line style by name."""
+    styles = sorted(snapshot.get("line_styles") or [], key=_named)
+    for style in styles:
+        if (style.get("name") or u"").lower() == DEFAULT_LINE_STYLE_NAME.lower():
+            return _int(style["id"])
+    return _int(styles[0]["id"]) if styles else None
+
+
+def _line_style_name(snapshot, style_id):
+    for style in snapshot.get("line_styles") or []:
+        if _int(style["id"]) == style_id:
+            return style.get("name") or u""
+    return u""
+
+
+def default_base_id(snapshot):
+    """What a new filled-region type is copied from: the first type without masking, by name.
+
+    When the project has only the tool's own types left, one of those is copied: everything that shows is set
+    afterwards.
+    """
+    candidates = sorted((item for item in snapshot.get("base_types") or [] if not item.get("masking")), key=_named)
+    if not candidates:
+        candidates = sorted(({"id": value[0], "name": value[1]}
+                             for value in (snapshot.get("stamped_types") or {}).values()), key=_named)
+    return _int(candidates[0]["id"]) if candidates else None
+
+
+def first_label(snapshot, material_id):
+    """The label last written to this material's filled-region type, else one made from the material."""
+    material = _by_id(snapshot.get("materials"), material_id) or {}
+    last = rules.one_line(material.get("last_label"))
+    if last:
+        return last
+    return rules.one_line(rules.default_label(material.get("mark"), material.get("description"), material.get("name")))
+
+
+def _target(snapshot, state):
+    """The chosen view, or the one to make, with what is known about the legend in it. None when it is gone."""
+    raw = state.get("target")
+    if raw in (None, "") or raw in NEW_TARGETS:
+        return {"kind": raw or "new", "view_id": None, "name": NEW_VIEW_NAME, "scale": _new_view_scale(snapshot),
+                "record": None, "status": "none", "view": {}}
+    view = _by_id(snapshot.get("views"), _int(raw))
+    if view is None:
+        return None
+    return {"kind": view.get("kind"), "view_id": _int(view["id"]), "name": view.get("name") or u"",
+            "scale": _int(view.get("scale")) or 1, "record": _record_of(view),
+            "status": rules.record_status(view.get("record_text")), "view": view}
+
+
+def initial_state(snapshot):
+    """What the page starts with: the legend of the active view, if it holds one."""
+    metric = bool(snapshot.get("metric"))
+    state = {"rows": [], "target": "new", "mode": "draw", "remove_orphans": True, "anchor": None,
+             "new_name": default_new_name(snapshot),
+             "prefix": rules.DEFAULT_PREFIX, "line_style_id": default_line_style_id(snapshot),
+             "line_weight": rules.DEFAULT_LINE_WEIGHT,
+             "sizes": _sizes_text(rules.METRIC_SIZES if metric else rules.DEFAULT_SIZES, metric)}
+    active = _by_id(snapshot.get("views"), _int(snapshot.get("active_view_id")))
+    if active is not None:
+        state["target"] = _int(active["id"])
+        record = _record_of(active)
+        if record:
+            state.update(state_from_record(record, metric))
+    return state
+
+
+def state_from_record(record, metric):
+    """The parts of the page's state that a legend's record remembers, with the sizes in the project's unit.
+
+    For labels as they read now, pass the record through rules.as_drawn first.
+    """
+    sizes = record.get("sizes") or (rules.METRIC_SIZES if metric else rules.DEFAULT_SIZES)
+    return {"rows": [{"material_id": row["material_id"], "label": row.get("label") or u""}
+                     for row in record.get("rows") or []],
+            "prefix": record.get("prefix") or rules.DEFAULT_PREFIX,
+            "line_style_id": record.get("line_style_id"),
+            "line_weight": record.get("line_weight"),
+            "sizes": _sizes_text(sizes, metric)}
+
+
+def _fields(sizes):
+    """Stored inches as the page's four fields: the pitch becomes the space between rows."""
+    fields = dict((key, sizes[key]) for key in ("box_w", "box_h", "gap") if key in sizes)
+    if "pitch" in sizes and "box_h" in sizes:
+        fields["space"] = sizes["pitch"] - sizes["box_h"]
+    return fields
+
+
+def _sizes_text(sizes, metric):
+    return dict((key, rules.size_text(value, metric)) for key, value in _fields(sizes).items())
+
+
+def _parse_sizes(raw, metric, recorded, errors):
+    """The sizes in inches from the page's fields, or None with an error for every field that is no size.
+
+    A field that still reads as the record's size is written there means that size exactly: 0.3333 does not turn a
+    third of an inch into a change.
+    """
+    sizes, stored = {}, _fields(recorded or {})
+    for key, label in SIZE_FIELDS:
+        try:
+            value = rules.parse_size((raw or {}).get(key), metric, allow_zero=key in ZERO_ALLOWED)
+        except ValueError as error:
+            errors.append({"field": key, "message": u"{}: {}".format(label, error)})
+            continue
+        if key in stored:
+            try:
+                written = rules.parse_size(rules.size_text(stored[key], metric), metric,
+                                           allow_zero=key in ZERO_ALLOWED)
+            except ValueError:
+                written = None
+            if written is not None and abs(value - written) <= 1e-9:
+                value = stored[key]
+        sizes[key] = value
+    if len(sizes) != len(SIZE_FIELDS):
+        return None
+    return {"box_w": sizes["box_w"], "box_h": sizes["box_h"], "pitch": sizes["box_h"] + sizes["space"],
+            "gap": sizes["gap"]}
+
+
+def _pattern(layer):
+    """A layer's pattern id, or None for no pattern."""
+    pattern_id = _int((layer or {}).get("pattern_id"))
+    return None if pattern_id is None or pattern_id < 0 else pattern_id
+
+
+def _looks_like(look, material, line_weight):
+    """Whether a filled-region type shows what its material shows, without masking and with this hatch line weight.
+
+    A color of "" on the material's side means that Revit has none to give, so it is no difference.
+    """
+    if look.get("masking") or _int(look.get("line_weight")) != line_weight:
+        return False
+    for key in ("fg", "bg"):
+        have, want = look.get(key) or {}, material.get(key) or {}
+        if _pattern(have) != _pattern(want):
+            return False
+        if want.get("color") and have.get("color") != want.get("color"):
+            return False
+    return True
+
+
+def _swatch(material):
+    def layer(entry):
+        pattern_id = _pattern(entry)
+        return {"pattern": "none" if pattern_id is None else str(pattern_id),
+                "color": (entry or {}).get("color") or ""}
+    bg, fg = layer(material.get("bg")), layer(material.get("fg"))
+    return {"bg": bg, "fg": fg, "no_pattern": bg["pattern"] == "none" and fg["pattern"] == "none"}
+
+
+def _rows_in(snapshot, state):
+    """The page's rows whose materials are still in the project, each material once."""
+    rows, seen = [], set()
+    for item in state.get("rows") or []:
+        material_id = _int(item.get("material_id"))
+        material = _by_id(snapshot.get("materials"), material_id)
+        if material is None or material_id in seen:
+            continue
+        seen.add(material_id)
+        rows.append({"material_id": material_id, "label": rules.one_line(item.get("label")),
+                     "material_name": material.get("name") or u""})
+    return rows
+
+
+def _drawn_again(action):
+    """Whether the run draws a kept, unselected row again: its swatch or label is gone, or has to change."""
+    return action["action"] == "orphan" and bool(action["reasons"] or (action["label"] and action["label_id"] is None))
+
+
+def _unsaid(actions, types):
+    """What a run would still do when no row is added, updated, moved or removed, as parts of a sentence."""
+    parts = []
+    made = len(types["creates"])
+    renamed = sum(1 for entry in types["materials"].values() if entry.get("rename"))
+    redrawn = sum(1 for action in actions if _drawn_again(action))
+    if made:
+        parts.append("%s to create" % counted(made, "filled-region type"))
+    if renamed:
+        parts.append("%s to rename" % (renamed if made else counted(renamed, "filled-region type")))
+    if redrawn:
+        parts.append("%s to redraw" % counted(redrawn, "unselected row"))
+    return parts
+
+
+def build_plan(snapshot, state):
+    """Everything that the preview shows and the run does, for one state of the page."""
+    errors = []
+    mode = state.get("mode") or "draw"
+    metric = bool(snapshot.get("metric"))
+    rows_in = _rows_in(snapshot, state)
+
+    prefix = state.get("prefix")
+    if prefix is None:
+        prefix = rules.DEFAULT_PREFIX
+    try:
+        rules.validate_prefix(prefix)
+    except ValueError as error:
+        errors.append({"field": "prefix", "message": u"{}".format(error)})
+    prefix_ok = not errors
+
+    duplicates = rules.duplicate_names(rows_in, prefix)
+    duplicate_ids = set()
+    for group in duplicates:
+        duplicate_ids.update(group)
+        names = sorted(((_by_id(snapshot.get("materials"), mid) or {}).get("name") or u"{}".format(mid)
+                        for mid in group), key=natural)
+        errors.append({"field": "labels",
+                       "message": u"These rows would share one filled-region type name: %s. Give them different labels."
+                                  % u", ".join(names)})
+
+    target = _target(snapshot, state) if mode == "draw" else None
+    record = target["record"] if target is not None else None
+    has_legend = record is not None
+    view = target["view"] if target is not None else {}
+
+    sizes = None
+    if mode == "draw":
+        sizes = _parse_sizes(state.get("sizes"), metric, record.get("sizes") if record else None, errors)
+    # Only what a new filled-region type is copied from. What a swatch looks like is set explicitly.
+    base_type_id = default_base_id(snapshot)
+    if base_type_id is None:
+        errors.append({"field": "base", "message": "This project has no filled-region type to copy for the legend."})
+    line_weight = state.get("line_weight")
+    line_weight = rules.DEFAULT_LINE_WEIGHT if line_weight in (None, "") else _whole(line_weight)
+    if line_weight is None or not 1 <= line_weight <= 16:
+        errors.append({"field": "line_weight", "message": "Hatch line weight must be a whole number from 1 to 16."})
+        line_weight = rules.DEFAULT_LINE_WEIGHT
+    line_style_id = _int(state.get("line_style_id")) or default_line_style_id(snapshot)
+    styles = set(_int(style["id"]) for style in snapshot.get("line_styles") or [])
+    if mode == "draw" and styles and line_style_id not in styles:
+        errors.append({"field": "line_style", "message": "That line style is no longer in the project. Choose another."})
+
+    if mode == "draw" and target is None:
+        errors.append({"field": "target", "message": "That view is no longer in the project. Choose another."})
+    if target is not None:
+        if target["kind"] == "new_legend" and snapshot.get("legend_source_id") is None:
+            errors.append({"field": "target", "message": NO_LEGEND_TO_COPY})
+        if view.get("why_not"):
+            errors.append({"field": "target", "message": view["why_not"]})
+        if target["kind"] in NEW_TARGETS:
+            raw_name = state.get("new_name")
+            try:
+                target["name"] = rules.validate_view_name(
+                    default_new_name(snapshot) if raw_name is None else raw_name, _taken_names(snapshot))
+            except ValueError as error:
+                target["name"] = (raw_name or u"").strip() or NEW_VIEW_NAME
+                errors.append({"field": "new_name", "message": u"{}".format(error)})
+        if target["status"] in ("newer", "unreadable"):
+            errors.append({"field": "target", "message": (
+                "This view's legend was written by a newer Material Legend, so it can't be updated here."
+                if target["status"] == "newer" else
+                "This view's Material Legend record can't be read, so it won't be changed.")})
+
+    picked = state.get("anchor")
+    anchor = None
+    needs_placement = False
+    placement_label = None
+    followed_move = False
+    if target is not None:
+        if target["kind"] in NEW_TARGETS:
+            anchor = [0.0, 0.0, 0.0]
+        elif picked:
+            anchor = [float(value) for value in picked]
+            placement_label = None if has_legend else "Place legend"
+        elif has_legend:
+            # A legend is updated where it is. Dragged as a whole in Revit, it is followed there rather than snapped
+            # back.
+            anchor = [float(value) for value in record.get("anchor") or [0.0, 0.0, 0.0]]
+            if view.get("moved_by"):
+                anchor = [value + float(move) for value, move in zip(anchor, view["moved_by"])]
+                followed_move = True
+        else:
+            needs_placement = True
+            placement_label = "Place legend"
+
+    settings = {"sizes": sizes, "scale": target["scale"] if target is not None else None,
+                "base_type_id": base_type_id, "line_style_id": line_style_id, "line_weight": line_weight,
+                "text_type_id": None, "prefix": prefix}
+
+    # The materials whose filled-region type no longer looks like them.
+    stale = set()
+    for row in rows_in:
+        look = _by_id(snapshot.get("type_looks"), row["material_id"])
+        if look and not _looks_like(look, _by_id(snapshot.get("materials"), row["material_id"]), line_weight):
+            stale.add(row["material_id"])
+
+    actions = []
+    if target is not None:
+        actions = rules.reconcile(rows_in, settings, record, view.get("alive_ids"),
+                                  bool(state.get("remove_orphans", True)),
+                                  moved=bool(picked) and has_legend,
+                                  displaced_ids=view.get("displaced_ids"), retyped_ids=view.get("retyped_ids"),
+                                  stale_ids=stale)
+
+    stamped = dict((int(key), (value[0], value[1])) for key, value in (snapshot.get("stamped_types") or {}).items())
+    by_name = dict((key, (value[0], value[1])) for key, value in (snapshot.get("type_names") or {}).items())
+    types = {"materials": {}, "renames": [], "creates": []}
+    if rows_in and prefix_ok and not duplicates:
+        types = rules.resolve_types(rows_in, stamped, by_name, prefix)
+
+    others = []
+    for other_view in sorted((snapshot.get("views") or {}).values(), key=_named):
+        if target is not None and _int(other_view["id"]) == target["view_id"]:
+            continue
+        other = _record_of(other_view)
+        if other:
+            others.append({"view_name": other_view.get("name") or u"", "line_weight": other.get("line_weight"),
+                           "rows": other.get("rows") or []})
+    warnings = rules.shared_material_warnings(rows_in, line_weight, others)
+
+    layout = None
+    if sizes is not None and target is not None:
+        drawn = [action for action in actions if action["row"] is not None]
+        layout = rules.row_layout(len(drawn), sizes, target["scale"])
+
+    if mode == "types":
+        ordered = [{"material_id": row["material_id"], "label": row["label"], "action": None, "row": index}
+                   for index, row in enumerate(rows_in)]
+    else:
+        ordered = sorted((action for action in actions if action["row"] is not None), key=lambda a: a["row"]) + \
+            [action for action in actions if action["row"] is None]
+    preview = []
+    new_types = updated_types = 0
+    for entry in ordered:
+        material_id = entry["material_id"]
+        material = _by_id(snapshot.get("materials"), material_id) or {"name": u"{}".format(material_id)}
+        type_entry = types["materials"].get(material_id) or {}
+        notes = list(warnings.get(material_id, []))
+        if type_entry.get("note"):
+            notes.append(type_entry["note"])
+        swatch = _swatch(material)
+        if swatch["no_pattern"]:
+            notes.append("No surface pattern.")
+        if mode != "types":
+            pill = PILLS[entry["action"]]
+        elif type_entry.get("create"):
+            pill = ("New type", "ok")
+            new_types += 1
+        elif not type_entry or type_entry.get("rename") or material_id in stale:
+            pill = ("Update type", "neutral")
+            updated_types += 1 if type_entry else 0
+        else:
+            pill = PILLS["keep"]
+        preview.append({"material_id": material_id, "name": material.get("name") or u"",
+                        "label": entry["label"], "row": entry["row"], "action": entry["action"],
+                        "pill": {"text": pill[0], "tone": pill[1]},
+                        "struck": entry["action"] == "remove",
+                        "duplicate": material_id in duplicate_ids,
+                        "type_name": type_entry.get("name") or u"", "notes": notes, "swatch": swatch})
+
+    border_name = _line_style_name(snapshot, line_style_id) or "the default line style"
+    text_style = snapshot.get("text_style") or "the project's default text type"
+
+    tally = rules.counts(actions)
+    unsaid = []
+    disclosure = ""
+    if mode == "types":
+        changes = bool(new_types or updated_types)
+        if types["materials"]:
+            disclosure = rules.types_only_disclosure(new_types, updated_types)
+        primary = rules.primary_label("types", False, new_types > 0)
+    else:
+        rows_change = any(tally[key] for key in ("add", "update", "move", "remove"))
+        if not rows_change:
+            unsaid = _unsaid(actions, types)
+        # A legend that was dragged changes no row, but the run records where it is now.
+        changes = bool(rows_change or unsaid or followed_move)
+        if rows_in and target is not None:
+            summary = rules.plan_summary(actions, types)
+            summary.update({"view": target["name"], "border": border_name, "line_weight": line_weight,
+                            "text_style": text_style})
+            disclosure = rules.disclosure(summary)
+        primary = rules.primary_label("draw", has_legend, False)
+
+    if errors:
+        status = {"lead": "Can't run yet.", "rest": errors[0]["message"]}
+    elif not rows_in:
+        status = {"lead": "Choose materials", "rest": "to build the legend."}
+    elif needs_placement:
+        status = rules.placement_status(target["name"])
+    elif mode == "types":
+        status = {"lead": disclosure, "rest": ""} if changes else rules.plan_status({})
+    elif unsaid:
+        status = {"lead": u", ".join(unsaid) + u".", "rest": ""}
+    elif followed_move and not rows_change:
+        status = {"lead": "Save the new place.", "rest": "No rows change."}
+    else:
+        status = rules.plan_status(tally)
+    enabled = bool(rows_in) and not errors and not needs_placement and changes
+
+    return {
+        "mode": mode, "errors": errors,
+        "target": None if target is None else {
+            "kind": target["kind"], "view_id": target["view_id"], "name": target["name"],
+            "scale": target["scale"], "has_legend": has_legend, "sheet_rule": sheet_rule(target["kind"])},
+        "needs_placement": needs_placement, "placement_label": placement_label, "anchor": anchor,
+        "followed_move": followed_move,
+        "sizes": sizes,
+        "rows": preview, "patterns": snapshot.get("patterns") or {},
+        "scale": target["scale"] if target is not None else _new_view_scale(snapshot),
+        "disclosure": disclosure, "status": status,
+        "primary": {"label": primary, "enabled": enabled},
+        "counts": tally, "actions": actions, "types": types, "layout": layout,
+        "settings": settings, "warnings": dict((str(key), value) for key, value in warnings.items()),
+        "border_name": border_name, "text_style": text_style,
+    }
+
+
+# -- between the preview and the run -----------------------------------------------------------
+
+ACTION_CHANGES = {
+    "add": "It would be added now.",
+    "update": "It would be changed now.",
+    "keep": "It would stay as it is now.",
+    "move": "It would be moved now.",
+    "remove": "It would be removed now.",
+    "orphan": "It would be kept now, though not selected.",
+}
+
+
+def _finding(name, what):
+    return {"name": name, "what": what}
+
+
+def _elsewhere(one, other):
+    if one is None or other is None:
+        return one is not other
+    return any(abs(a - b) > 1e-6 for a, b in zip(one, other))
+
+
+def _target_changes(shown, now):
+    before, after = shown["target"], now["target"]
+    found = []
+    if after["name"] != before["name"]:
+        found.append(u"The view is named %s now." % after["name"])
+    if after["scale"] != before["scale"]:
+        found.append("The view's scale is 1:%d now." % after["scale"])
+    if after["has_legend"] != before["has_legend"]:
+        found.append("The view holds a legend now." if after["has_legend"] else "The view no longer holds a legend.")
+    elif _elsewhere(shown.get("anchor"), now.get("anchor")):
+        found.append("The legend is in another place now.")
+    return [_finding(u"", what) for what in found]
+
+
+def _redraws(plan, material_id):
+    return any(action["material_id"] == material_id and _drawn_again(action) for action in plan.get("actions") or [])
+
+
+def _shapes(plan, swatch):
+    patterns = plan.get("patterns") or {}
+    return [patterns.get(swatch[key]["pattern"]) for key in ("bg", "fg")]
+
+
+def _row_change(shown, before, now, after):
+    """What would happen to one row that the plan on screen didn't say, or None."""
+    if after is None:
+        return "It would no longer be in the legend."
+    if before is None:
+        return "It would be removed now." if after["action"] == "remove" else "It would be added now."
+    if after["action"] != before["action"]:
+        return ACTION_CHANGES[after["action"]]
+    if after["row"] != before["row"]:
+        return "Its place in the legend has changed."
+    if after["label"] != before["label"]:
+        return u"Its label would be %s now." % after["label"] if after["label"] else "It would have no label now."
+    material_id = after["material_id"]
+    # Without a name there is no type to compare: the plan has an error that says why.
+    if before["type_name"] and after["type_name"]:
+        if after["type_name"] != before["type_name"]:
+            return u"It would be named %s now." % after["type_name"]
+        was, is_ = [_by_id((plan.get("types") or {}).get("materials"), material_id) or {} for plan in (shown, now)]
+        if bool(is_.get("create")) != bool(was.get("create")):
+            return ("It would get a new filled-region type now." if is_.get("create")
+                    else "It would use an existing filled-region type now.")
+        if bool(is_.get("rename")) != bool(was.get("rename")):
+            return ("Its filled-region type would be renamed now." if is_.get("rename")
+                    else "Its filled-region type would keep its name now.")
+    if after["swatch"] != before["swatch"] or _shapes(now, after["swatch"]) != _shapes(shown, before["swatch"]):
+        return "Its pattern or color has changed."
+    if after["pill"] != before["pill"]:
+        return "Its filled-region type would be updated now."
+    if _redraws(now, material_id) and not _redraws(shown, material_id):
+        return "It would be drawn again now."
+    return None
+
+
+def surprises(shown, now):
+    """What running `now` would do that the plan on screen didn't say: [{"name": whose row, or "", "what": a sentence}].
+
+    Both are plans as build_plan returns them. [] means that the run does exactly what was shown.
+    """
+    new_errors = [error for error in now["errors"] if error not in shown["errors"]]
+    if shown.get("target") and not now.get("target"):
+        return [_finding(u"", u"The view is no longer in the project.")] + \
+            [_finding(u"", error["message"]) for error in new_errors if error["field"] != "target"]
+    found = _target_changes(shown, now) if shown.get("target") and now.get("target") else []
+    before = dict((row["material_id"], row) for row in shown["rows"])
+    after = dict((row["material_id"], row) for row in now["rows"])
+    for row in shown["rows"] + [row for row in now["rows"] if row["material_id"] not in before]:
+        material_id = row["material_id"]
+        what = _row_change(shown, before.get(material_id), now, after.get(material_id))
+        if what:
+            name = row["name"] if row["name"] != u"{}".format(material_id) else u""
+            found.append(_finding(row["label"] or name, what))
+    return found + [_finding(u"", error["message"]) for error in new_errors]
+
+
+# -- the run and the page ----------------------------------------------------------------------
+
+def record_for(plan, written_rows):
+    """The view's record after a run. written_rows: [{material_id, label, box_id, label_id}] in row order."""
+    settings = plan["settings"]
+    return {"version": rules.SCHEMA_VERSION, "base_type_id": settings["base_type_id"], "sizes": settings["sizes"],
+            "scale": settings["scale"], "anchor": plan["anchor"], "prefix": settings["prefix"],
+            "line_style_id": settings["line_style_id"], "line_weight": settings["line_weight"],
+            "text_type_id": settings["text_type_id"], "rows": written_rows}
+
+
+def views_payload(snapshot):
+    """The views that the page lists, sorted by name."""
+    return [{"id": view["id"], "name": view["name"], "kind": view["kind"],
+             "has_legend": rules.record_status(view.get("record_text")) == "ok"}
+            for view in sorted((snapshot.get("views") or {}).values(), key=_named)]
+
+
+SCOPE_KEYS = ("view", "sheet")
+NO_SCOPE_HINT = "To list only what one view or sheet shows, start Material Legend from it."
+
+
+def scope_title(scope):
+    """'A-101 - Finish Plan' for a sheet, the view's name for a view."""
+    if scope.get("key") == "sheet":
+        return u" - ".join(part for part in (scope.get("number") or u"", scope.get("name") or u"") if part)
+    return scope.get("name") or u""
+
+
+def scope_option(scope):
+    """The Show option for the view or sheet that the tool was started from, or None.
+
+    Only views that draw model elements count, so a sheet without a plan, section, elevation or 3D view offers
+    nothing. The page asks for the ids later, when the option is first chosen (scope_result), because reading a view
+    may make Revit rebuild its geometry.
+    """
+    if not scope or scope.get("key") not in SCOPE_KEYS or not _int(scope.get("views")):
+        return None
+    title = scope_title(scope)
+    if scope["key"] == "sheet":
+        where = u"%s on sheet %s" % (counted(_int(scope["views"]), "view"), scope.get("number") or title)
+        return {"key": "sheet", "label": u"On this sheet: %s" % title,
+                "desc": u"Materials on walls, floors, ceilings, or roofs shown in %s." % where,
+                "empty": "No materials on this sheet match. Show all project materials to see more.",
+                "loading": "Reading the views on this sheet."}
+    return {"key": "view", "label": u"In this view: %s" % title,
+            "desc": u"Materials on walls, floors, ceilings, or roofs shown in %s." % title,
+            "empty": "No materials in this view match. Show all project materials to see more.",
+            "loading": "Reading this view."}
+
+
+def scope_result(scope, material_ids, skipped=None):
+    """The answer to the page's scope_materials call: the ids, and a description that names any view not read."""
+    option = scope_option(scope)
+    if option is None:
+        return {"ok": False, "message": "That view or sheet is no longer in the project."}
+    desc = option["desc"]
+    skipped = sorted(skipped or [], key=natural)
+    if skipped:
+        desc += u" Could not read %s: %s." % (counted(len(skipped), "view"), u", ".join(skipped))
+    return {"ok": True, "key": option["key"], "ids": sorted(set(int(value) for value in material_ids)), "desc": desc}
+
+
+def init_payload(snapshot, project="", scope=None):
+    """What the page needs when it opens: the materials with their first labels, the views and a starting state."""
+    materials = sorted((snapshot.get("materials") or {}).values(), key=_named)
+    option = scope_option(scope)
+    return {
+        "materials": [{"id": material["id"], "name": material["name"], "in_use": bool(material.get("in_use")),
+                       "first_label": first_label(snapshot, material["id"])} for material in materials],
+        "scopes": [option] if option else [],
+        "no_scope_hint": "" if option else NO_SCOPE_HINT,
+        "views": views_payload(snapshot),
+        "active_view_id": snapshot.get("active_view_id"),
+        "line_styles": sorted(snapshot.get("line_styles") or [], key=_named),
+        "defaults": {"line_style_id": default_line_style_id(snapshot), "line_weight": rules.DEFAULT_LINE_WEIGHT},
+        "can_make_legend": snapshot.get("legend_source_id") is not None,
+        "state": initial_state(snapshot),
+        "project": project,
+    }
