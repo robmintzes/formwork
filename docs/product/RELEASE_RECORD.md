@@ -804,9 +804,42 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   part). Round two by Neon (six findings, five accepted; the sixth was about records that no version has written). GPT-6.3 Astra was
   at its usage limit.
 
+## R22 - Type Mark Sync (2026-12-28)
+
+- **Authorization:** Rob, 2026-12-28; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R22). SHA-256:
+  - `script.py`: `611e12c4965509e01b049e49c1eb70cdb4b4092bdf9fa3abb21039294d99fb07`
+  - `finish_mark_core.py`: `f740793c15008d7669f0df9581e081038a8d640155630b25511be60145085483`
+  - `finish_mark_revit.py`: `7c517cee2e530625d34c0e8ad60519789d08557d135c98316d733dcad5d1ad44`
+  - `finish_mark_export.py`: `cd562813467c3912c6cd21aff4c7fe738145a1d00137891c4edc5bc2de1e9ff5`
+  - `finish_mark_sync_ui.html`: `acb72be0601512418dd391ca998ec946469d3df8403bad0515b43d0f842b469a`
+- **Kept:** which layer, panel or parameter governs a type, and when a person has to decide; a mark that the user types; the code in
+  a type's name changing along, on request; types that share a mark; the project, the view or the selection; the section of the
+  layers; Select in Revit; the Excel file; types borrowed before the run, and the one that somebody else has left as it is; marks
+  and names in one transaction, each read back; no promise of Undo after borrowing. Walls are left out, as in the source.
+- **Simpler:** Python works out every mark, name and reason, and the page shows it. In the source, the page had the rules a second time,
+  and sent what it had worked out along with where each name came from, for Python to check.
+- **Changed, because it could write the wrong mark or name:**
+  - Only the list that is on screen can run, and nothing is written when a type, a mark, a material or a name has changed since. The
+    source skipped such types and wrote the others.
+  - When the layer that shows has a material without a mark, the user decides. The source took the mark of the next finish layer: an
+    underlayment's for the oak on top of it. The same goes for a glazed roof in which some of the panels have a material without a mark.
+  - A dimension or a rating in a name is no code. The source could turn `3" Slab` into `CN-01" Slab`, and `UL-D916` into `CN-01`.
+- **Changed, because it asked again:** a type that has the mark of one of its layers counts as decided. In the source, a roof with
+  two faces that show needed a decision every time the tool was opened.
+- **Changed, because it could take long:** Generic Models are only read when the user asks for them or has selected one, because
+  every element's own parameters have to be looked at. When someone is synchronizing, the tool waits 20 seconds for the central
+  model, and then says so. Revit by itself waits without an end.
+- **Changed, for other firms:** the Excel file has no colors, and layers are measured in the project's units.
+- **Verification:** `tests/test_type_mark_sync_rules.py` for the rules and the Excel file, side by side with the source's on 60,000
+  records before the changes above; `tests/test_type_mark_sync_run.py` on a stand-in for Revit; `tests/test_type_mark_sync_page.py`; the
+  whole of its Python but the window, with pyRevit's own xlsxwriter, on pyRevit's IronPython on both .NET runtimes. The source has
+  been run in Revit 2024, 2026 and 2027, but not in a workshared project. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R21, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R22, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

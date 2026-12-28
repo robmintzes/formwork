@@ -58,10 +58,11 @@ def _check_out(doc, numbers):
 
 
 class TypeRun(object):
-    """``marks`` and ``names`` are the changes that were kept, and ``problems`` [(change, "mark", "name" or "type", why not)]."""
+    """``marks`` and ``names`` are {type's id: what it has now}, of what was kept, and ``problems`` [(change, "mark", "name" or
+    "type", why not)]."""
 
     def __init__(self, doc, changes):
-        self.doc, self.changes, self.marks, self.names, self.problems = doc, changes, [], [], []
+        self.doc, self.changes, self.marks, self.names, self.problems = doc, changes, {}, {}, []
 
     def work(self):
         for change in self.changes:
@@ -83,7 +84,7 @@ class TypeRun(object):
         except Refused as reason:
             self.problems.append((change, what, u"{}".format(reason)))
             return False
-        kept.append(change)
+        kept[change["type_id"]] = self._there(what, change)
         return True
 
     def _mark(self, change):
@@ -106,21 +107,25 @@ class TypeRun(object):
     def _type(self, change):
         return self.doc.GetElement(eid(change["type_id"]))
 
-    def _check(self, what, change):
+    def _there(self, what, change):
         element = self._type(change)
-        there = reader.mark_of(element, DB.BuiltInParameter.ALL_MODEL_TYPE_MARK) if what == "mark" else reader.name_of(element)
+        return reader.mark_of(element, DB.BuiltInParameter.ALL_MODEL_TYPE_MARK) if what == "mark" else reader.name_of(element)
+
+    def _check(self, what, change):
+        there = self._there(what, change)
         if there != change["new" if what == "mark" else "new_name"]:
             raise Refused(u"Revit made it {}.".format(there or "empty"))
 
     def look_again(self):
-        """Revit has committed. Something else that listens to changes can have had its own idea of a mark or a name by then."""
-        for what, kept in (("mark", self.marks), ("name", self.names)):
-            for change in list(kept):
-                try:
-                    self._check(what, change)
-                except Refused as reason:
-                    kept.remove(change)
-                    self.problems.append((change, what, u"{}".format(reason)))
+        """Revit has committed. Another add-in that hears of changes can have had its own idea of a mark or a name by then."""
+        for what, kept, old in (("mark", self.marks, "old"), ("name", self.names, "old_name")):
+            for change in [change for change in self.changes if change["type_id"] in kept]:
+                there = self._there(what, change)
+                if there != kept[change["type_id"]]:
+                    self.problems.append((change, what, u"It is {} now. Something else in Revit changed it at the same time.".format(there or "empty")))
+                    kept[change["type_id"]] = there
+                if there == change[old]:
+                    del kept[change["type_id"]]
 
 
 def run(doc, plan):
@@ -128,7 +133,7 @@ def run(doc, plan):
 
     status      "success", "partial" or "failed"
     summary     what is in the project now, in a few words
-    written     [{"key", "name", "old", "new" or None, "old_name", "new_name" or None}] of the types that were changed
+    written     [{"key", "name", "old", "new" or None, "old_name", "new_name" or None}] of the types that have another mark or name now
     problems    [{"name", "what": "mark", "name" or "type", "reason"}]
     warnings    [sentence]
     undo        whether Revit can take it back. After borrowing a type from the central model it often can't."""
@@ -162,10 +167,10 @@ def _failed(work, summary, reason):
 
 
 def _report(work, warnings, undo):
-    marks, names = [[change["type_id"] for change in kept] for kept in (work.marks, work.names)]
-    written = [{"key": str(change["type_id"]), "name": change["display"], "old": change["old"], "new": change["new"] if change["type_id"] in marks else None,
-                "old_name": change["old_name"], "new_name": change["new_name"] if change["type_id"] in names else None}
-               for change in work.changes if change["type_id"] in marks + names]
+    marks, names = work.marks, work.names
+    written = [{"key": str(change["type_id"]), "name": change["display"], "old": change["old"], "new": marks.get(change["type_id"]),
+                "old_name": change["old_name"], "new_name": names.get(change["type_id"])}
+               for change in work.changes if change["type_id"] in marks or change["type_id"] in names]
     return {"status": "failed" if not written else "partial" if work.problems else "success",
             "summary": "{} written".format(plans.in_words(len(marks), len(names))) if written else "Nothing was changed",
             "written": written, "problems": _problems(work), "undo": undo,

@@ -340,11 +340,12 @@ class RunTests(ToolCase):
     def test_another_add_in_has_the_last_word(self):
         """Revit tells other add-ins of a change when it is committed, and they can change it."""
         def change(name):
-            named(self.doc, OAK).values = {"ALL_MODEL_TYPE_MARK": "X-1"}
+            self.kind(OAK).values, self.kind(CARPET).values = {"ALL_MODEL_TYPE_MARK": "X-1"}, {"ALL_MODEL_TYPE_MARK": "CPT-03"}
         self.doc.at_commit = change
         done = self.done(OAK, CARPET)
-        self.assertEqual((done["status"], [each["name"] for each in done["written"]], done["problems"]), (
-            "partial", [CARPET], [{"name": OAK, "what": "mark", "reason": "Revit made it X-1."}]))
+        self.assertEqual((done["status"], done["summary"], [(each["name"], each["old"], each["new"]) for each in done["written"]]), (
+            "partial", "1 Type Mark written", [(OAK, "", "X-1")]))
+        self.assertEqual([(each["name"], each["reason"].split(".")[0]) for each in done["problems"]], [(CARPET, "It is CPT-03 now"), (OAK, "It is X-1 now")])
 
     def test_marks_that_are_shared_now(self):
         self.doc.failures = [("Type Mark Sync", ("Warning", "Something else.")), ("Type Mark Sync", ("Warning", "Something else."))]
