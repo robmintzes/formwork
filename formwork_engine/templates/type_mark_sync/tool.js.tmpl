@@ -22,7 +22,7 @@
 
   var S = {
     data: null, types: [], byKey: {}, genericRead: false, scope: "whole", cats: {}, placedOnly: true, show: "todo", query: "",
-    sort: null, only: null, rename: false, checked: {}, picks: {}, marks: {}, names: {}, byEdit: {},
+    sort: null, only: null, aside: "", rename: false, checked: {}, picks: {}, marks: {}, names: {}, byEdit: {},
     listed: [], relist: true, open: null, current: null,
     model: null, seq: 0, sent: -1, sentChecked: [], answered: -1, slow: false, slowTimer: null, laterTimer: null,
     sayTimer: null, foundTimer: null, saidWords: "", saidProblems: {}, lead: "", quiet: false, first: true,
@@ -157,6 +157,11 @@
     var row = modelRow(key);
     return !!row && (TODO.indexOf(row.status) >= 0 || (S.rename && !!row.name));
   }
+  // A new name that Revit won't get, beside a mark that it will.
+  function nameLeft(key) {
+    var row = modelRow(key);
+    return S.rename && !!row && row.writes.mark && !!row.name_problem;
+  }
   function problemsOf(key) {
     var row = modelRow(key), found = [];
     if (!row) return found;
@@ -278,6 +283,17 @@
     clearTimeout(S.foundTimer);
     S.foundTimer = setTimeout(function () { ui.announce(words); }, SAY_MS);
   }
+  // A badge's list and the foot's are not the search's, so the search steps aside until the user goes back.
+  function openOnly(only) {
+    if (!S.only) S.aside = S.query;
+    S.query = $("type-search").value = "";
+    S.only = only;
+  }
+  function endOnly() {
+    if (!S.only) return;
+    S.only = null;
+    S.query = $("type-search").value = S.aside;
+  }
   // Another filter is another list, so the one of a badge or of the foot is over.
   function filtered(announce) {
     S.only = null;
@@ -311,11 +327,11 @@
     checked();
   }
   // Checking is said as a count. Of the foot, only a new problem is said after it.
-  function checked() {
+  function checked(more) {
     change();
     S.quiet = true;
     clearTimeout(S.sayTimer);
-    ui.announce(Object.keys(S.checked).length + " checked");
+    ui.announce(Object.keys(S.checked).length + " checked" + (more ? ". " + more : ""));
   }
   function pick(key, part) {
     if (S.broken || S.applying || S.byKey[key].blocked) return;
@@ -439,7 +455,7 @@
     if (S.scope === "selected" && !types.some(function (type) { return type.in_selection > 0; })) S.scope = "whole";
     if (S.only) {
       Object.keys(S.only.keys).forEach(function (key) { if (!has(S.byKey, key)) delete S.only.keys[key]; });
-      if (!Object.keys(S.only.keys).length) S.only = null;
+      if (!Object.keys(S.only.keys).length) endOnly();
     }
     if (S.current !== null && !has(S.byKey, S.current)) S.current = null;
     S.relist = true;
@@ -451,7 +467,7 @@
       var row = model.rows[key];
       return [key, row.status, row.mark, row.source, row.mark_problem, row.writes.mark, S.rename ? [row.name, row.name_problem] : null];
     });
-    return JSON.stringify([S.types, shown, model.will_change, model.duplicates, model.taken, model.undo, model.primary]);
+    return JSON.stringify([S.types, shown, model.will_change, model.duplicates, model.undo, model.primary]);
   }
   function take(model, generic) {
     var held = S.held;
@@ -498,7 +514,13 @@
     if (counts.marks) what.push(count(counts.marks, "Type Mark"));
     if (counts.names) what.push(count(counts.names, "name"));
     var changes = counts.marks + counts.names === 1 ? "changes" : "change";
-    return join(what) + " " + changes + " in " + count(counts.types, "type") + ".";
+    return join(what) + " " + changes + " in " + count(counts.types, "type") + replacedWords(counts) + ".";
+  }
+  function replacedWords(counts) {
+    if (!counts.replaced) return "";
+    var which = counts.marks === 1 ? (counts.names ? "the Type Mark" : "it") :
+      counts.replaced + " of " + (counts.names ? "the Type Marks" : "them");
+    return "; " + which + (counts.replaced === 1 ? " replaces" : " replace") + " another mark";
   }
   function problemKeys() { return checkedOnScreen().filter(function (key) { return problemsOf(key).length; }); }
   function newProblems() {
@@ -600,7 +622,7 @@
   function paintRail() {
     var view = S.data.view, selected = S.types.some(function (type) { return type.in_selection > 0; });
     SCOPES.forEach(function (name) { $("scope-" + name).checked = name === S.scope; });
-    text($("scope-view-words"), view.name ? "In view: " + view.name : "In view");
+    text($("scope-view-words"), view.name ? "In this view: " + view.name : "In this view");
     $("scope-view").disabled = !!view.note;
     text($("view-note"), view.note);
     show($("view-note"), !!view.note);
@@ -644,6 +666,7 @@
     var newName = make("span", "tm-newname", "", what);
     var shared = button("tm-shared", "", what);
     var flag = make("span", "tm-flag", "", what);
+    var owner = make("span", "tm-flag tm-owner", "", what);
     var why = make("p", "tm-why", "", what);
     var placed = make("span", "tm-placed", "", line);
     var material = make("div", "tm-material", "", line);
@@ -663,7 +686,7 @@
     make("span", "", "Typed", typed);
     var reset = button("tm-link tm-reset", "Reset", typed);
     var pill = make("span", "tm-pill", "", line);
-    var row = { item: item, box: made.box, label: made.label, name: name, kind: kind, newName: newName, shared: shared, flag: flag,
+    var row = { item: item, box: made.box, label: made.label, name: name, kind: kind, newName: newName, shared: shared, flag: flag, owner: owner,
       why: why, placed: placed, swatch: swatch, materialName: materialName, materialMark: materialMark, now: now, input: input,
       typed: typed, reset: reset, pill: pill, detail: null };
 
@@ -759,11 +782,15 @@
   }
   function whyWords(type) {
     var key = type.key, row = modelRow(key);
-    if (type.blocked) return { words: "Can't be checked: open the row to see why.", bad: false };
+    var open = S.open === key;
+    if (type.blocked) return { words: open ? "Can't be checked." : "Can't be checked: open the row to see why.", bad: false };
     // A mistake is said once: that of a name in an open row is under its field.
-    var problems = problemsOf(key).filter(function (words) { return !(S.open === key && words.indexOf("Name: ") === 0); });
-    if (problems.length) return { words: problems.join(" "), bad: true };
-    if (!row) return { words: "", bad: false };
+    var problems = problemsOf(key).filter(function (words) { return !(open && words.indexOf("Name: ") === 0); });
+    // A name that stands in no run's way, because its type isn't checked, is only a note.
+    var quiet = !S.checked[key] && !!row && !row.mark_problem;
+    if (problems.length) return { words: problems.join(" "), bad: !quiet, quiet: quiet };
+    // An open row says the rest itself.
+    if (!row || open) return { words: "", bad: false };
     if (row.status === "decision") {
       var layers = type.parts.some(function (each) { return each.layer && each.can_govern; });
       var parts = type.parts.some(function (each) { return each.can_govern; });
@@ -803,12 +830,15 @@
     show(row.shared, !!shared);
     if (shared) attribute(row.shared, "aria-label", "Show the " + shared.keys.length + " types with the Type Mark " + shared.mark);
     var warnings = type.warnings.length;
-    text(row.flag, warnings ? count(warnings, "warning") + ", open to read" : "");
+    text(row.flag, warnings ? count(warnings, "warning") + (open ? "" : ", open to read") : "");
     show(row.flag, !!warnings);
+    text(row.owner, type.owner ? type.owner + " is editing this type." : "");
+    show(row.owner, !!type.owner);
     var why = whyWords(type);
     text(row.why, why.words);
     show(row.why, !!why.words);
     toggleClass(row.why, "tm-bad", why.bad);
+    toggleClass(row.why, "tm-quiet", !!why.quiet);
     var placed = placedOf(type);
     text(row.placed, String(placed));
     attribute(row.placed, "title", count(placed, "element") + " placed");
@@ -838,9 +868,13 @@
 
     var said = [type.name + ", " + type.kind + ".", "Status " + label + ".", "Type Mark " + (type.mark || "empty") +
       (value && value !== type.mark ? ", new one " + value : "") + "."];
+    if (typed) said.push("Typed.");
     if (on) said.push("Checked.");
     if (why.words) said.push(why.words);
     if (fresh) said.push(sentence(fresh));
+    if (warnings) said.push(count(warnings, "warning") + ".");
+    if (shared) said.push("Shares its mark with " + count(shared.keys.length - 1, "other type") + ".");
+    if (type.owner) said.push(type.owner + " is editing it.");
     attribute(row.name, "aria-label", said.join(" "));
 
     if (open) {
@@ -860,7 +894,7 @@
   function sideWords(type) {
     var faces = type.parts.map(function (each) { return each.face; }).join(" ");
     var top = /TOP/.test(faces) ? "Top" : "";
-    var bottom = /BOTTOM/.test(faces) ? "Underside, the room side" : /RCP/.test(faces) ? "Room side" : "";
+    var bottom = /BOTTOM/.test(faces) ? "Underside" : /RCP/.test(faces) ? "Room side" : "";
     return { top: top, bottom: bottom };
   }
   // To scale as far as it stays readable: a thin finish still shows and a thick slab doesn't fill the panel.
@@ -993,7 +1027,7 @@
 
     detail.paint = function () {
       var found = modelRow(key), source = has(S.picks, key) ? S.picks[key] : found && !found.typed ? found.source : null;
-      text(said, has(S.marks, key) ? "You typed this Type Mark. It goes before the material's." :
+      text(said, has(S.marks, key) ? "You typed this Type Mark. It is used instead of the material's." :
         has(S.picks, key) ? "You picked the " + (type.parts.some(function (part) { return part.layer; }) ? "layer." : "material.") : "");
       show(said, !!said.textContent);
       type.parts.forEach(function (part) {
@@ -1014,10 +1048,12 @@
           suggested ? "Suggested: " + suggested : "No suggestion for this name.");
         lock(names.keep, typedName && !S.names[key].trim());
         lock(names.use, !typedName || !suggested);
-        var wrong = found && S.rename ? found.name_problem : "";
+        var wrong = found && S.rename ? found.name_problem : "", inTheWay = !!wrong && !!S.checked[key];
         text(names.problem, wrong);
         show(names.problem, !!wrong);
-        attribute(names.field, "aria-invalid", wrong ? "true" : "");
+        toggleClass(names.problem, "ws-problem", inTheWay);
+        toggleClass(names.problem, "tm-said", !inTheWay);
+        attribute(names.field, "aria-invalid", inTheWay ? "true" : "");
         attribute(names.field, "aria-describedby", wrong ? names.problem.id : "");
       }
       var placed = placedOf(type);
@@ -1067,7 +1103,7 @@
     if (!shared) return;
     var keys = {};
     shared.keys.forEach(function (each) { keys[each] = true; });
-    S.only = { kind: "shared", keys: keys, words: "Shared mark " + shared.mark + " · " + shared.category + " · " + count(shared.keys.length, "type") };
+    openOnly({ kind: "shared", keys: keys, words: "Shared mark " + shared.mark + " · " + shared.category + " · " + count(shared.keys.length, "type") });
     S.current = key;
     refilter(true);
     if (rows[key]) rows[key].shared.focus();
@@ -1075,12 +1111,12 @@
   function showChecked() {
     var keys = {};
     Object.keys(S.checked).forEach(function (key) { keys[key] = true; });
-    S.only = { kind: "checked", keys: keys, words: "Checked types · " + Object.keys(keys).length };
+    openOnly({ kind: "checked", keys: keys, words: "Checked types · " + Object.keys(keys).length });
     refilter(true);
     if (S.listed.length) rows[S.listed[0]].name.focus();
   }
   function showList() {
-    S.only = null;
+    endOnly();
     refilter(true);
     var row = rows[S.current];
     if (row && S.listed.indexOf(S.current) >= 0) row.name.focus();
@@ -1122,7 +1158,7 @@
     });
     paintEmpty();
     var missing = missingToCheck();
-    text($("btn-missing"), missing.length ? "Check missing (" + missing.length + ")" : "Check missing");
+    text($("btn-missing"), "Check those without a Type Mark" + (missing.length ? " (" + missing.length + ")" : ""));
     lock($("btn-missing"), !missing.length || S.applying || S.reading);
     lock($("btn-uncheck"), !Object.keys(S.checked).length || S.applying || S.reading);
     lock($("btn-export"), !S.listed.length || S.answered !== S.seq || S.applying || S.reading || !!S.failure);
@@ -1146,7 +1182,7 @@
         say = S.scope === "view" ? (S.genericRead ? "No floor, ceiling, roof or Generic Model type is placed in this view." :
             "No floor, ceiling or roof type is placed in this view. Check Generic Models to list those, too.") :
           S.scope === "selected" ? "Nothing selected is a floor, ceiling, roof or Generic Model type." :
-          "No type is in use. Uncheck \"Only types that are in use\" to see them all.";
+          "No type is placed. Uncheck \"Only types that are placed\" to see them all.";
       } else if (!cats.length) {
         title = "No category checked";
         say = "Check a category to list its types.";
@@ -1169,35 +1205,57 @@
     text($("empty-words"), say);
     show($("btn-show-all"), all);
   }
-  function missingToCheck() {
+  function missingTypes() {
     if (!S.model) return [];
     return S.listed.filter(function (key) {
       var type = S.byKey[key];
       return statusOf(key) === "missing" && type.auto && type.category !== "generic" && !type.blocked && !S.checked[key] && writes(key);
     });
   }
+  // A type with a warning is one to look at first, so one button doesn't check it.
+  function missingToCheck() { return missingTypes().filter(function (key) { return !S.byKey[key].warnings.length; }); }
 
   /* ================================================================
      The header and the foot
      ================================================================ */
-  function takenWords(taken) {
-    if (!taken.length) return "";
-    if (taken.length === 1) return " Someone else is editing " + taken[0] + ". It will be left as it is.";
-    if (taken.length === 2) return " Someone else is editing " + taken[0] + " and " + taken[1] + ". They will be left as they are.";
-    return " Someone else is editing " + taken.length + " of these types, such as " + taken[0] + ". They will be left as they are.";
+  // Who has these types, when it is one person, or "".
+  function ownerOf(keys) {
+    var one = S.byKey[keys[0]].owner;
+    return keys.every(function (key) { return S.byKey[key].owner === one; }) ? one : "";
+  }
+  // Of the types that a run would change, those that somebody else has: two by name, more by number.
+  function takenWords(keys) {
+    var one = ownerOf(keys), who = one ? one + " is" : "Other people are";
+    if (keys.length > 2) return who + " editing " + keys.length + " of the checked types, so they will be left as they are.";
+    var names = keys.map(function (key) { return S.byKey[key].name; });
+    if (keys.length === 1) return who + " editing " + names[0] + ", so it will be left as it is.";
+    var said = one ? who + " editing " + join(names) :
+      join(keys.map(function (key) { return S.byKey[key].owner + " is editing " + S.byKey[key].name; }));
+    return said + ", so they will be left as they are.";
+  }
+  // Nothing that is checked is free. The press is still worth something: the central model is asked again.
+  function allTakenWords(keys) {
+    var one = ownerOf(keys), number = keys.length;
+    return (one ? one + " is" : "Other people are") + " editing " +
+      (number === 1 ? "the only type that is checked" : number === 2 ? "both types that are checked" : "all " + number + " types that are checked") +
+      ". Press the button to ask the central model again.";
   }
   function runWords() {
-    var model = S.model, words = changeWords();
-    words += model.undo ? " One Undo takes it all back." : " " + NO_UNDO;
-    words += takenWords(model.taken);
-    if (S.refused) words = "Tries the " + count(S.refused, "type") + " that Revit would not change again. " + words;
+    var model = S.model, taken = model.will_change.filter(function (key) { return S.byKey[key].owner; });
+    if (taken.length === model.will_change.length) return allTakenWords(taken);
+    var words = changeWords() + (model.undo ? " One Undo takes it all back." : " " + NO_UNDO);
+    if (taken.length) words += " " + takenWords(taken);
+    if (S.refused) {
+      words = "Pressing again tries the " + (S.refused === 1 ? "type that was" : S.refused + " types that were") + " not changed. " + words;
+    }
     return words;
   }
   function idleWords() {
     if (!S.types.length) return "This project has no floor, ceiling or roof types to change.";
     var todo = S.types.some(function (type) { return inScope(type) && S.cats[type.category] && toDo(type.key); });
-    if (Object.keys(S.checked).length && !checkedOnScreen().length) return "Nothing on screen is checked.";
-    return todo ? "Check the types you want to change." : "Nothing here needs a change. You can still type a Type Mark.";
+    if (Object.keys(S.checked).length && !checkedOnScreen().length) return "Nothing in the list is checked.";
+    return todo ? "Check the types to change. Each gets the Mark of its finish material as its Type Mark." :
+      "Nothing here needs a change. You can still type a Type Mark.";
   }
   // {words, problem, goto} of the foot, or null to leave it as it is while an answer is on its way.
   function footNote() {
@@ -1216,7 +1274,13 @@
     }
     var model = S.model, bad = problemKeys(), found = { words: model.primary.enabled ? runWords() : idleWords() };
     if (bad.length) {
-      var words = count(bad.length, "checked type has", "checked types have") + " a Type Mark or a name that needs a change.";
+      var named = bad.filter(function (key) { return nameLeft(key) && !S.byKey[key].owner; }).length, rest = bad.length - named, parts = [];
+      if (named) {
+        parts.push(named === 1 ? "1 checked type gets its Type Mark but not its new name, because the name can't be used." :
+          named + " checked types get their Type Marks but not their new names, because the names can't be used.");
+      }
+      if (rest) parts.push(count(rest, "checked type has", "checked types have") + " a Type Mark or a name that needs a change.");
+      var words = parts.join(" ");
       if (!model.primary.enabled) found = { words: words, problem: true, goto: bad[0] };
       else found = { words: found.words + " " + words, goto: bad[0] };
     }
@@ -1234,7 +1298,7 @@
     if (S.after) return S.after;
     if (!S.types.length) return "No types";
     if (S.answered !== S.seq || !S.model) return null;
-    if (!checkedOnScreen().length) return offScreen().length ? "Nothing checked on screen" : "Nothing checked";
+    if (!checkedOnScreen().length) return offScreen().length ? "Nothing in the list is checked" : "Nothing checked";
     return S.model.primary.enabled ? "Nothing written yet" : "Needs a change";
   }
   function paintFoot() {
@@ -1244,8 +1308,9 @@
       toggleClass($("foot"), "problem", !!note.problem);
       var hidden = note.hidden || 0;
       show($("hidden-part"), hidden > 0);
-      text($("hidden-words"), hidden ? count(hidden, "checked type isn't", "checked types aren't") + " on screen and " +
+      text($("hidden-words"), hidden ? count(hidden, "checked type is", "checked types are") + " filtered out and " +
         (hidden === 1 ? "stays as it is." : "stay as they are.") : "");
+      text($("btn-hidden"), hidden === 1 ? "Show it" : "Show them");
       show($("btn-goto"), note.goto !== undefined);
       if (note.goto !== undefined) $("btn-goto").setAttribute("data-key", note.goto);
     }
@@ -1347,6 +1412,10 @@
   }
   function apply() {
     var meant = S.model.will_change.slice();
+    // Python doesn't try a name that can't be used, so only the model that runs knows of it.
+    var unnamed = meant.filter(nameLeft).map(function (key) {
+      return { key: key, name: S.byKey[key].name, what: "name", reason: "not changed. " + modelRow(key).name_problem };
+    });
     S.applying = true;
     S.early = false;
     S.after = S.gone = S.report = S.note = S.exportFailure = "";
@@ -1359,7 +1428,7 @@
     bridge.call("apply", { revision: S.model.revision }).then(function (result) {
       if (S.broken) { said(result); return; }
       if (result && result.changed) showChanged(result.changed);
-      else if (result && result.done) showDone(result.done, meant);
+      else if (result && result.done) showDone(result.done, meant, unnamed);
       else throw new Error("Revit did not say what happened.");
       finish();
     }, function (error) {
@@ -1381,6 +1450,8 @@
   function finish() {
     S.applying = false;
     $("main-body").inert = false;
+    // The checked types were gathered for this run, so their list ends with it.
+    if (S.only && S.only.kind === "checked") endOnly();
     S.quiet = true;
     S.relist = true;
     moveOn();
@@ -1400,11 +1471,16 @@
     }
     var list = make("ul", "tm-result__list", "", box);
     items.forEach(function (item) {
-      var entry = make("li", "", "", list);
-      if (item.name) make("strong", "", item.name, entry);
+      var entry = make("li", "", "", list), names = item.names || [], one = names.length === 1 ? names[0] : "";
+      if (one) make("strong", "", one, entry);
       item.said.forEach(function (words) {
         make("span", "tm-result__said", words, entry);
-        reportLines.push((item.name ? item.name + ": " : "") + words);
+        reportLines.push((one ? one + ": " : "") + words);
+      });
+      if (one) return;
+      names.forEach(function (name) {
+        make("strong", "", name, entry);
+        reportLines.push("  " + name);
       });
     });
   }
@@ -1412,15 +1488,18 @@
     var more = parts || {};
     show($("result"), true);
     text($("result-title"), title);
+    // A sentence that only says the title again is not shown under it.
+    var again = summary === sentence(title);
     text($("result-summary"), summary);
+    show($("result-summary"), !again);
     text($("result-undo"), more.undo || "");
     show($("result-undo"), !!more.undo);
     clear($("result-lists"));
     clear($("result-written-list"));
     reportLines = [];
     if (more.problems && more.problems.length) resultSection("Problems", more.problems);
-    if (more.shared && more.shared.length) resultSection("Shared marks now", [{ name: "", said: more.shared }]);
-    if (more.warnings && more.warnings.length) resultSection("Revit's warnings", [{ name: "", said: more.warnings }]);
+    if (more.shared && more.shared.length) resultSection("Shared marks now", [{ said: more.shared }]);
+    if (more.warnings && more.warnings.length) resultSection("Revit's warnings", [{ said: more.warnings }]);
     var written = more.written || [];
     written.forEach(function (words) { make("li", "", words, $("result-written-list")); });
     show($("result-written"), written.length > 0);
@@ -1428,7 +1507,7 @@
     text($("result-written-head"), "What was written (" + count(written.length, "type") + ")");
     text($("result-next"), more.next || "");
     show($("result-next"), !!more.next);
-    var lines = ["Type Mark Sync", S.data.title, title, summary];
+    var lines = ["Type Mark Sync", S.data.title, title].concat(again ? [] : summary);
     if (more.undo) lines.push(more.undo);
     lines = lines.concat(reportLines);
     if (written.length) lines = lines.concat("What was written", written);
@@ -1442,11 +1521,20 @@
     if (each.new_name !== null) parts.push("now called " + each.new_name);
     return each.name + ": " + parts.join(", ");
   }
+  // Types with the same reason are one entry, so a reason that many have is read once.
   function problemList(problems) {
-    var whats = { mark: "Type Mark: ", name: "Name: ", type: "" }, byName = {}, list = [];
+    var whats = { mark: "Type Mark: ", name: "Name: ", type: "" }, said = {}, names = [], byReason = {}, list = [];
     problems.forEach(function (problem) {
-      if (!has(byName, problem.name)) list.push(byName[problem.name] = { name: problem.name, said: [] });
-      byName[problem.name].said.push(whats[problem.what] + sentence(problem.reason));
+      if (!has(said, problem.name)) {
+        said[problem.name] = [];
+        names.push(problem.name);
+      }
+      said[problem.name].push(whats[problem.what] + sentence(problem.reason));
+    });
+    names.forEach(function (name) {
+      var reason = JSON.stringify(said[name]);
+      if (!has(byReason, reason)) list.push(byReason[reason] = { names: [], said: said[name] });
+      byReason[reason].names.push(name);
     });
     return list;
   }
@@ -1457,13 +1545,17 @@
     delete S.names[key];
     delete S.byEdit[key];
   }
-  function showDone(done, meant) {
-    var status = done.status, written = done.written || [], wrote = {};
+  function showDone(done, meant, unnamed) {
+    var written = done.written || [], wrote = {};
     written.forEach(function (each) { wrote[each.key] = true; forget(each.key); });
     var refused = meant.filter(function (key) { return !wrote[key]; }).length;
-    var nothing = status === "failed" && done.summary === "Nothing was changed";
+    var left = unnamed.filter(function (each) { return wrote[each.key]; });
+    var status = done.status === "success" && left.length ? "partial" : done.status;
     var title = status === "success" ? "Done" : status === "partial" ? "Done, but not all of it" : done.summary;
-    var summary = nothing ? "Revit would not make the change." : sentence(done.summary);
+    var summary = sentence(done.summary);
+    // With nothing written there are no old marks to keep.
+    var undo = done.undo || !written.length ? "" :
+      "Revit may not be able to undo this. The old marks and names are under What was written. Copy the report to keep them.";
     var shared = (done.duplicates || []).map(function (each) {
       return each.category + ": " + count(each.types, "type has", "types have") + " the Type Mark " + each.mark + ".";
     });
@@ -1473,14 +1565,16 @@
     else if (status === "partial") next = "A name that was not taken can be typed again.";
     else if (status === "success") next = "Check more types to write them.";
     showResult(title, summary, {
-      undo: done.undo ? "" : "Revit can't be counted on to undo this. Here is what it was.",
-      problems: problemList(done.problems || []), shared: shared, warnings: done.warnings || [],
+      undo: undo,
+      problems: problemList((done.problems || []).concat(left)), shared: shared, warnings: done.warnings || [],
       written: written.map(writtenWords), open: !done.undo, next: next
     });
     S.refused = refused;
     S.after = status === "success" ? "Written" : status === "partial" ? "Partly written" : "Not written";
     ui.setState(status === "success" ? "done" : status === "partial" ? "partial" : "failure");
-    ui.announce(title + ". " + summary + (next ? " " + next : ""));
+    var aloud = [sentence(title)];
+    if (summary !== aloud[0]) aloud.push(summary);
+    ui.announce(aloud.concat(undo || [], next || []).join(" "));
   }
   function showChanged(changes) {
     var summary = "The project changed since the preview, so nothing was written. Look at the new list, then press the button again.";
@@ -1502,8 +1596,8 @@
      Export
      ================================================================ */
   function facts() {
-    var shown = S.scope === "view" ? "In view: " + S.data.view.name : S.scope === "selected" ? "Selected in Revit" :
-      "Whole project" + (S.placedOnly ? ", types in use" : "");
+    var shown = S.scope === "view" ? "In this view: " + S.data.view.name : S.scope === "selected" ? "Selected in Revit" :
+      "Whole project" + (S.placedOnly ? ", only types that are placed" : "");
     var status = S.only ? S.only.words : showRows[S.show].words.textContent;
     var categories = S.data.categories.filter(function (each) { return S.cats[each.key]; }).map(function (each) { return each.label; });
     var list = [["Shown", shown], ["Status", status], ["Categories", categories.join(", ") || "None"]];
@@ -1611,8 +1705,12 @@
     on("type-search", "input", search);
     on("btn-missing", "click", function () {
       if (isLocked($("btn-missing"))) return;
-      missingToCheck().forEach(function (key) { check(key, true); });
-      checked();
+      var found = missingToCheck(), left = missingTypes().length - found.length;
+      var words = left ? count(left, "type with a warning was", "types with a warning were") + " left unchecked." : "";
+      found.forEach(function (key) { check(key, true); });
+      checked(words);
+      S.note = words;
+      paint();
     });
     on("btn-uncheck", "click", function () {
       if (isLocked($("btn-uncheck"))) return;
