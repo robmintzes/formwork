@@ -130,6 +130,7 @@
     "array-along-path",
     "inplace-to-loadable",
     "copy-filters",
+    "renumber-along-path",
     "pattern-studio",
     "reload-pyrevit",
     "revit-addin",
