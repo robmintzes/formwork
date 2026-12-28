@@ -12,7 +12,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
+from unittest import mock
 
 from formwork_engine.adapters.tool_port import render_template, template_values
 from formwork_engine.adapters.type_mark_sync import TOOL
@@ -25,6 +27,7 @@ from tests.support.type_mark_sync import PreviewHost
 from tests.test_copy_filters_page import DOM, body_of
 from tests.test_tool_kit_menus import STAND_IN
 from tests.test_tool_ports import PROFILES, assets, profile
+from tests.test_type_mark_sync_rules import Book
 
 PAGE_FILES = ("tool.html", "tool.css", "tool.js")
 NODE = shutil.which("node")
@@ -1473,6 +1476,7 @@ assert.equal(label(), "Write 1 Type Mark");
 
 @unittest.skipUnless(NODE, "Node required")
 class ExportAndSelectTests(NodeCase):
+    @mock.patch.dict(sys.modules, {"xlsxwriter": types.SimpleNamespace(Workbook=Book)})       # it is pyRevit's, and not everywhere else
     def test_export_what_is_on_screen(self):
         self.run_page(r'''
 await open();
