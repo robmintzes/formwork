@@ -7,6 +7,7 @@ along a path, and says what couldn't be numbered. Adapted from pyChilizer's tool
 Nenov; NOTICE.txt beside this file has the credits.
 """
 from __future__ import absolute_import, print_function
+import math
 
 __author__ = {{ author_literal }}
 
@@ -34,6 +35,27 @@ def ambiguous_neighbors(records, normalized_tolerance=0.00001):
         if abs(after["station"] - before["station"]) <= normalized_tolerance:
             pairs.append((before, after))
     return pairs
+
+
+def nearest_on(point, points):
+    """(distance, place) from a point to a drawn line, whose `points` are joined by straight pieces.
+
+    The place is how much of the line is walked by then, from 0 to 1. It is None when no one place
+    is nearest, as at the center of an arc.
+    """
+    pieces = len(points) - 1
+    found = []
+    for index, (start, end) in enumerate(zip(points, points[1:])):
+        way = end[0] - start[0], end[1] - start[1]
+        square = way[0] * way[0] + way[1] * way[1]
+        at = 0.0
+        if square > 0:
+            at = min(1.0, max(0.0, ((point[0] - start[0]) * way[0] + (point[1] - start[1]) * way[1]) / square))
+        away = math.sqrt((start[0] + way[0] * at - point[0]) ** 2 + (start[1] + way[1] * at - point[1]) ** 2)
+        found.append((away, (index + at) / float(pieces)))
+    distance, place = min(found)
+    as_near = [other for away, other in found if away - distance <= 1e-9]
+    return distance, place if max(as_near) - min(as_near) <= 2.0 / pieces else None
 
 
 def best_chain_projection(candidates):
@@ -248,21 +270,21 @@ def _stretch_inside(start, end, extent):
     return (enters, leaves) if leaves > enters else None
 
 
-def crossing_points(points, boxes):
-    """A point in each stretch of a drawn path between one edge of a box and the next, in walking order.
+def crossed(points, boxes):
+    """[[key]]: the boxes a drawn path is in, from one edge of a box to the next, in walking order.
 
-    `points` are joined by straight pieces. Nothing is stepped over, however narrow, and nothing
-    beside the path counts.
+    `points` are joined by straight pieces. Nothing is stepped over, however narrow, and what is
+    only touched doesn't count.
     """
     found = []
     for start, end in zip(points, points[1:]):
-        cuts = set()
-        for _key, extent in boxes:
-            cuts.update(_stretch_inside(start, end, extent) or ())
-        cuts = sorted(cuts)
+        parts = [(key, _stretch_inside(start, end, extent)) for key, extent in boxes]
+        parts = [(key, part) for key, part in parts if part is not None]
+        cuts = sorted(set(at for _key, part in parts for at in part))
         for before, after in zip(cuts, cuts[1:]):
-            at = (before + after) / 2.0
-            found.append((start[0] + (end[0] - start[0]) * at, start[1] + (end[1] - start[1]) * at))
+            keys = [key for key, (enters, leaves) in parts if enters <= before and leaves >= after]
+            if keys:
+                found.append(keys)
     return found
 
 
@@ -300,10 +322,11 @@ def match_runs_to_viewports(runs, boxes, pad=WAYPOINT_PAD):
         seen_here = set()
         contact = False
         points = run.get("points") or []
-        if not is_waypoints:
-            points = crossing_points(points, boxes)
-        for point_index, point in enumerate(points):
-            key, candidates, reason = resolve_point(point, boxes, pad if is_waypoints else 0.0)
+        if is_waypoints:
+            reached = [resolve_point(point, boxes, pad) for point in points]
+        else:
+            reached = [(keys[0], [], None) if len(keys) == 1 else (None, keys, "overlap") for keys in crossed(points, boxes)]
+        for point_index, (key, candidates, reason) in enumerate(reached):
             if candidates:
                 contact = True
                 set_key = tuple(sorted(candidates, key=lambda k: order[k]))

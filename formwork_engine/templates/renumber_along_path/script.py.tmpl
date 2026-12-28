@@ -250,12 +250,24 @@ def start(doc, uidoc):
     problem = reader.path_problem(curves, sheet)
     if problem:
         raise ValueError(problem)
-    runs, info = reader.build_runs(curves, on_sheet=sheet is not None, view=view), None
+    runs, info, rule = reader.build_runs(curves, on_sheet=sheet is not None, view=view), None, None
     if sheet is not None:
-        records, info = reader.viewport_records(doc, runs, viewports, plans.paths.default_waypoint_rule([run["kind"] for run in runs]))
+        records, info, rule = first_records(doc, runs, viewports)
     else:
         records = reader.records_along(doc, view, runs, elements)
-    return plans.Review(doc, view, curves, runs, records, info, viewports)
+    return plans.Review(doc, view, curves, runs, records, info, viewports, rule)
+
+
+def first_records(doc, runs, viewports):
+    """(records, info, rule) by the rule that suits the path, or by the other one when that reaches nothing."""
+    rule = plans.paths.default_waypoint_rule([run["kind"] for run in runs])
+    problem = None
+    for choice in [rule] + [other for other in plans.paths.WAYPOINT_RULES if other != rule]:
+        try:
+            return reader.viewport_records(doc, runs, viewports, choice) + (choice,)
+        except ValueError as error:
+            problem = problem or error
+    raise problem
 
 
 def show_result(result, on_sheet):

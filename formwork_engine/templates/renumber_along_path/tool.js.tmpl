@@ -278,16 +278,17 @@
     }
     list.forEach(function (category, index) {
       var parts = host.children[index].parts, groups = [];
-      if (list.length > 1) groups.push({ items: [["", "Leave as they are"]] });
+      var names = [""], parameter = chosenOf(category, "parameter", category.parameter || "");
+      category.option_groups.forEach(function (group) { names = names.concat(group.names); });
+      if (names.indexOf(parameter) < 0) parameter = "";         // it isn't on all of them any more
+      if (list.length > 1 || !parameter) groups.push({ items: [["", list.length > 1 ? "Leave as they are" : "Choose a parameter"]] });
       category.option_groups.forEach(function (group) {
         groups.push({ label: group.label, items: group.names.map(function (name) { return [name, name]; }) });
       });
-      if (!groups.length) groups.push({ items: [["", "Nothing can be written to"]] });
-      var parameter = chosenOf(category, "parameter", category.parameter || "");
       options(parts.target, groups, parameter);
       var source = chosenOf(category, "source", category.source);
       if (parts.source) parts.source.value = source;
-      parts.rest.hidden = list.length > 1 && parameter === "";
+      parts.rest.hidden = parameter === "";
       parts.counter.hidden = source === "room";
       var start = chosenOf(category, "start", category.start);
       put(parts.start, start);

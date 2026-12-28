@@ -113,12 +113,11 @@ def plan_category_values(groups, settings):
 # ``numbering`` has the names of the parameters Revit itself numbers this category with: a room's Number, a door's Mark.
 
 def preferred_parameter(candidates, numbering):
-    """The parameter to start on: Revit's own, then the first there is, else None."""
-    candidates = list(candidates or [])
+    """The parameter to start on: Revit's own, or None. Any other may hold something that isn't a number."""
     for name in numbering:
-        if name in candidates:
+        if name in (candidates or []):
             return name
-    return candidates[0] if candidates else None
+    return None
 
 
 def grouped_parameter_options(candidates, numbering):
@@ -137,16 +136,13 @@ def grouped_parameter_options(candidates, numbering):
 def resolve_category_parameter(candidates, entry, numbering):
     """The parameter one category writes, or None to leave it unnumbered.
 
-    An empty choice means skip, which is not the same as no choice. A parameter that isn't there
-    is no choice either.
+    An empty choice means skip, which is not the same as no choice. A choice that isn't there any
+    more gives None, and never another parameter.
     """
     candidates = list(candidates or [])
     entry = entry or {}
     if "parameter" in entry:
-        wanted = entry.get("parameter") or None
-        if wanted and wanted not in candidates:
-            return preferred_parameter(candidates, numbering)
-        return wanted
+        return entry["parameter"] if entry["parameter"] in candidates else None
     return preferred_parameter(candidates, numbering)
 
 

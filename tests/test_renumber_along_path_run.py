@@ -111,6 +111,12 @@ class SheetPathTests(SheetCase):
         self.start([corner])
         self.assertIn("Lobby - South", [row["label"] for row in self.show()["rows"]])
 
+    def test_a_line_beside_the_viewports_can_still_mean_them_by_its_points(self):
+        self.start([CurveElement(self.doc, Line(inches(5, 13.875), inches(25, 13.875)), self.view)])
+        model = self.window.init_data()
+        self.assertEqual((model["waypoints"]["rule"], model["state"]["waypoint_rule"]), ("points", "points"))
+        self.assertEqual([row["label"] for row in model["rows"]], ["Lobby - North", "Lobby - South"])
+
     def test_an_arc_crosses_what_it_runs_through(self):
         self.start([CurveElement(self.doc, Arc(inches(15, 7), 10.0 / 12, math.pi), self.view)])
         self.assertEqual([row["label"] for row in self.show()["rows"]], [
@@ -390,12 +396,41 @@ class RunTests(SheetCase):
         result = self.run_it(waypoint_rule="crossings")
         self.assertEqual((result["status"], result["summary"], len(result["log"])), ("failed", "Revit kept none of the changes", 4))
 
+    def test_a_number_that_came_out_as_a_third_one_is_a_change(self):
+        self.start(self.spline)
+        self.doc.at_commit = lambda: [setattr(viewport.number, "value", "99" + name) for name, viewport in self.viewports.items()]
+        result = self.run_it(start=77)
+        self.assertEqual((result["status"], result["counts"]["ok"]), ("partial", 0))
+        self.assertIn("Undo takes all of it back in one step.", result["log"])
+
+    def test_a_layout_that_revit_undid_is_a_failure(self):
+        self.start(self.polyline)
+        centers = {name: viewport.center for name, viewport in self.viewports.items()}
+        before = self.numbered()
+
+        def undo():
+            for name, viewport in self.viewports.items():
+                viewport.center, viewport.number.value = centers[name], before[name]
+        self.doc.at_commit = undo
+        self.assertEqual(self.run_it(waypoint_rule="crossings", arrange=True, inset=0)["summary"], "Revit kept none of the changes")
+
     def test_a_viewport_that_ended_up_elsewhere_is_reported(self):
         self.start(self.polyline)
         self.doc.at_commit = lambda: self.viewports["Lobby - North"].SetBoxCenter(self.viewports["Lobby - East"].center)
         result = self.run_it(waypoint_rule="crossings", arrange=True, inset=0)
         self.assertEqual((result["status"], result["summary"]), ("partial", "Renumbered 4 and arranged 5"))
         self.assertEqual(result["log"][0], "Lobby - North is not where the preview showed it.")
+        self.start(self.polyline)
+        north = self.viewports["Lobby - North"]
+        self.doc.at_commit = lambda: north.SetBoxCenter(north.center + inches(0, 1))
+        self.assertIn("Lobby - North is not where the preview showed it.", self.run_it(waypoint_rule="crossings", arrange=True, inset=0)["log"])
+
+    def test_a_line_that_is_still_there_is_reported(self):
+        self.start(self.polyline)
+        self.doc.at_commit = lambda: setattr(self.polyline[0], "IsValidObject", True)
+        result = self.run_it(waypoint_rule="crossings", delete_paths=True)
+        self.assertEqual((result["status"], result["log"][0]), ("partial", "Not every line was deleted."))
+        self.assertIn("Lines deleted: 2", result["log"])
 
     def test_a_title_that_grew_over_its_neighbor_is_reported(self):
         self.start(self.polyline)
@@ -404,6 +439,14 @@ class RunTests(SheetCase):
         north.GetLabelOutline = lambda: revit.Outline(outline().MinimumPoint, outline().MaximumPoint + inches(9, 0)) if north.number.value == "1" else outline()
         result = self.run_it(waypoint_rule="crossings", arrange=True, inset=0)
         self.assertEqual((result["status"], result["log"][0]), ("partial", "Lobby - North now overlaps Lobby - East."))
+        north.number.value, self.viewports["Lobby - East"].number.value = "3", "1"
+        self.start(self.polyline)
+        self.assertEqual(self.run_it(waypoint_rule="crossings")["log"][0], "Lobby - North now overlaps Lobby - East.", "without a layout too")
+
+    def test_an_overlap_there_was_already_is_not_blamed_on_the_run(self):
+        self.viewports["Lobby - North"].center = self.viewports["Lobby - East"].center
+        self.start(self.spline)
+        self.assertEqual(self.run_it(start=50)["status"], "success")
 
     def test_a_number_that_locked_while_the_window_was_open_stops_the_run(self):
         self.start(self.polyline)
@@ -423,7 +466,7 @@ class RunTests(SheetCase):
         self.assertIn("Lines deleted: 1", result["log"])
         self.assertEqual(revit.of(self.doc, CurveElement), [first, second] + self.spline)
         first.Pinned, first.GroupId = False, second.Id
-        self.assertEqual(self.script.reader.curves_to_delete(self.doc, [first]), ([], ["in a group"]))
+        self.assertEqual(self.script.reader.curves_to_delete(self.doc, [first]), ([], ["in a group"], set()))
 
     def test_a_line_that_is_more_than_a_path_stays(self):
         first, second, third = self.polyline
@@ -440,6 +483,13 @@ class RunTests(SheetCase):
         before = self.numbered()
         self.assertRegex(self.run_it(waypoint_rule="crossings", delete_paths=True)["log"][0], "something else along with the line")
         self.assertEqual((self.numbered(), len(revit.of(self.doc, CurveElement)), region in self.doc.all()), (before, 4, True))
+
+    def test_a_dimension_put_on_the_line_meanwhile_stops_the_run(self):
+        self.start(self.polyline)
+        self.accept(waypoint_rule="crossings", delete_paths=True)
+        self.polyline[0].attached = [revit.Dimension(self.doc, "Dimension")]
+        self.assertRegex(self.script.writer.run(self.doc, self.window.pending)["log"][0], "something else along with the line")
+        self.assertEqual(len(revit.of(self.doc, CurveElement)), 4)
 
     def test_the_lines_stay_when_not_asked(self):
         self.start(self.polyline)
@@ -553,7 +603,7 @@ class PickTests(PlanCase):
 
     def test_what_has_no_place_is_named(self):
         arc = CurveElement(self.doc, Arc(XYZ(10, 3), 4.0, math.pi))
-        with self.assertRaisesRegex(ValueError, r"no place along the path: Casework: Base Cabinet \[\d+\]$"):
+        with self.assertRaisesRegex(ValueError, r"no clear place along the path: Casework: Base Cabinet \[\d+\]$"):
             self.start([arc], self.cabinets)
         nowhere = Thing(self.doc, "Loose", "OST_Casework", Mark="")
         with self.assertRaisesRegex(ValueError, "Casework: Loose"):
@@ -564,10 +614,16 @@ class PickTests(PlanCase):
     def test_an_element_at_the_center_of_an_arc_does_not_go_to_a_line_far_away(self):
         arc = CurveElement(self.doc, Arc(XYZ(10, 3), 4.0, math.pi))
         far = CurveElement(self.doc, Line(XYZ(200, 0), XYZ(200, 9)))
-        with self.assertRaisesRegex(ValueError, "no place along the path"):
+        with self.assertRaisesRegex(ValueError, "no clear place along the path"):
             self.start([arc, far], self.cabinets[:1])
         near = CurveElement(self.doc, Line(XYZ(0, 2), XYZ(60, 2)))
         self.assertIsNotNone(self.start([arc, near], self.cabinets[:1]))
+
+    def test_lines_at_different_heights_order_as_the_plan_shows_them(self):
+        path = [CurveElement(self.doc, Line(XYZ(0, 0, 10), XYZ(10, 0, 10))), CurveElement(self.doc, Line(XYZ(10, 0, 0), XYZ(0, 5, 0)))]
+        near, far = (Thing(self.doc, str(x), "OST_Casework", XYZ(x, 0), Mark=str(x)) for x in (2, 8))
+        self.start(path, [far, near])
+        self.assertEqual([row["current"] for row in self.show()["rows"]], ["2", "8"])
 
     def test_a_line_up_a_section_is_a_path(self):
         self.doc.ActiveView = revit.ViewPlan(self.doc, "Section 1", self.view.phase, up=XYZ(0, 0, 1))
@@ -692,7 +748,7 @@ class RoomDoorTests(PlanCase):
         self.assertEqual([(entry["name"], entry["skipped"]) for entry in model["categories"]], [("Rooms", True), ("Doors", False)])
         # The doors still go by their rooms, which keep the numbers they have.
         self.assertEqual([(row["current"], row["proposed"], row["cause"]) for row in model["rows"][:2]], [("026", "", ""), ("12", "026", "Room 026")])
-        self.refused("Nothing is set to be numbered", pull_in_doors=True, categories={"Rooms": {"parameter": ""}, "Doors": {"parameter": ""}})
+        self.refused("Choose a parameter", pull_in_doors=True, categories={"Rooms": {"parameter": ""}, "Doors": {"parameter": ""}})
 
     def test_a_start_that_is_no_number_is_refused_in_a_category_too(self):
         self.start(self.curves, self.along)
@@ -753,9 +809,41 @@ class RoomDoorTests(PlanCase):
         self.assertEqual(self.show(pull_in_doors=True, categories=chosen)["categories"][1]["parameter"], "Hardware")
         self.start(self.curves, [self.corridor])
         self.show(pull_in_doors=True, room_convention="to", categories=chosen)
-        model = self.show(pull_in_doors=True, room_convention="from", categories=chosen)
-        self.assertEqual(model["categories"][1]["parameter"], "Mark")
-        self.assertEqual(self.run_it(pull_in_doors=True, room_convention="from", categories=chosen)["status"], "success")
+        model = self.refused("^Not all of these Doors have Hardware to write to any more. Choose another parameter.$",
+                             pull_in_doors=True, room_convention="from", categories=chosen)
+        self.assertIsNone(model["categories"][1]["parameter"])
+        self.assertEqual(self.run_it(pull_in_doors=True, room_convention="from")["status"], "success")
+
+    def test_a_door_whose_mark_cannot_be_written_does_not_get_its_number_somewhere_else(self):
+        door = self.doors["12"]
+        door.Parameters[0].IsReadOnly, door.Parameters[1].value = True, "90 minute fire door"
+        self.start(self.curves, self.along[:1])
+        model = self.show(pull_in_doors=True)
+        self.assertEqual({row["current"]: row["proposed"] for row in model["rows"]}, {"026": "1", "12": ""})
+        self.assertEqual((model["categories"][1]["parameter"], model["categories"][1]["skipped"]), (None, True))
+        self.start(self.curves, [door])
+        self.refused("Choose a parameter")
+
+    def test_a_door_in_another_option_has_no_say_and_gets_no_number(self):
+        for mark in ("7", "8"):
+            self.doors[mark].DesignOption = types.SimpleNamespace(IsPrimary=False)
+        self.doors["8"].Parameters[0].value = "031"
+        self.start(self.curves, [self.doors["7"], self.doors["12"]])
+        model = self.show(**self.numbered_from_rooms())
+        self.assertEqual({row["current"]: row["proposed"] for row in model["rows"]}, {"7": "", "12": "026"})
+        self.assertRegex(model["room_derived"]["skipped"][0]["reason"], "design option that isn't the primary one")
+        self.assertFalse(any(side["chosen"] for row in model["rows"] if row["current"] == "7" for side in row["room_sides"]))
+
+    def test_a_number_from_a_room_that_changed_in_the_central_model_waits(self):
+        self.doc.IsWorkshared, self.doc.updated = True, {self.along[0].Id.Value}
+        self.start(self.curves, [self.doors["12"]])
+        self.refused("^1 of the rooms and doors these numbers depend on has changed", **self.numbered_from_rooms())
+        self.assertTrue(self.show()["apply_enabled"], "in order, it doesn't depend on the room")
+
+    def test_a_number_in_order_that_another_door_has_is_pointed_out_too(self):
+        self.start(self.curves, [self.doors["12"]])
+        self.assertEqual(self.show()["notice"], {"kind": "warn", "message": "Already on doors outside this run: 1."})
+        self.assertIsNone(self.show(categories={"Doors": {"start": 200}})["notice"])
 
     def test_which_side_counts_is_the_users_choice_and_a_door_without_a_room_says_why(self):
         self.start(self.curves, [self.doors["12"], self.doors["11"], self.doors["1"]])

@@ -537,6 +537,9 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - A number that is right already is not written again, and the result lists what the project holds after the change, not
     what was asked for: numbers, places, deleted lines, and titles that now overlap something.
   - A category's own start that is no whole number is refused. The source quietly used 1.
+  - Without a Number or Mark to write to, the user chooses. The source took the first text parameter there was.
+  - Where an element falls along a path in a view is measured as the view shows it. The source measured in 3D, so lines at
+    another height could change the order.
 - **Changed, for other firms:** rooms, doors, and the Number and Mark parameters are found in any of Revit's languages; a
   metric project gets its gap and inset in millimeters, starting at 12.
 - **Left out:** the WPF window the source kept for computers without WebView2. The web kit explains how to install it.

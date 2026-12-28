@@ -96,10 +96,10 @@ class CategoryTests(unittest.TestCase):
 
 
 class ParameterTests(unittest.TestCase):
-    def test_numbering_opens_on_number_then_mark_then_the_first_one(self):
+    def test_numbering_opens_on_revits_own_parameter_and_never_on_another(self):
         for candidates, own, expected in ((["Base Finish", "Mark", "Number"], ["Number"], "Number"),
                                           (["Base Finish", "Mark", "Number"], ["Mark"], "Mark"),
-                                          (["Comments", "Base Finish"], ["Mark"], "Comments"),
+                                          (["Comments", "Base Finish"], ["Mark"], None),
                                           ([], ["Mark"], None)):
             with self.subTest(candidates=candidates, own=own):
                 self.assertEqual(categories.preferred_parameter(candidates, own), expected)
@@ -123,7 +123,7 @@ class ParameterTests(unittest.TestCase):
             ("no choice yet", {}, "Mark"),
             ("its own choice", {"parameter": "Comments"}, "Comments"),
             ("an empty choice means skip", {"parameter": ""}, None),
-            ("a parameter that is gone falls back", {"parameter": "Removed"}, "Mark"),
+            ("a parameter that is gone is not replaced by another", {"parameter": "Removed"}, None),
         )
         for why, entry, expected in cases:
             with self.subTest(why):
