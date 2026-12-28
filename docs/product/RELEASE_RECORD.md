@@ -984,11 +984,15 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - A project that changes while the window is open. Every view, and which elements have a tag, is read again right before the view is tagged. The
     source went by what it had found before, so that a tag could go to where something was, or beside a tag that somebody had made meanwhile.
   - An area with a hole. Its middle can be in the hole, which the source took for a part of it.
+  - A plan that is turned. Revit's boxes run along the axes of the model, so in such a plan they are larger than what is in them. The source
+    went by them for the elements. Here an element's own geometry says where it ends, and the box of a tag is worked out from its family
+    and from Revit's box. When either can't be told, the tag goes further away, and the report says so.
 - **Changed, because it left things behind:** a tag that can't be put in its place is deleted again and counted, where the source left it on its element.
-  No tags are made in views that don't show them. A tag of a room, space or area that goes outside of it always gets a leader: without one,
+  No tags are made in views that don't show them, or where the annotation crop would hide them. A tag of a room, space or area that goes outside of it always gets a leader: without one,
   each is a warning in the project that stays.
 - **Changed, because it could do something else than the user chose:** a rule whose tag type isn't in the project waits until another is
-  chosen. The source took the category's default type.
+  chosen. The source took the category's default type. When there are other views on the sheets than those that were looked at, or a tag type is
+  gone, nothing is made until the user has looked again.
 - **Changed for the count:** elements that a view and its dependent views share are counted once, where the source said "up to".
 - **Changed, for other firms:** views can be sorted out by Revit's view type and by every text parameter that the project gives its views, where the
   source knew `RG View Category`. Metric projects start with 3 mm.
