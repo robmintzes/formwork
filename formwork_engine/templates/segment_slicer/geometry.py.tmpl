@@ -324,6 +324,27 @@ def location(point, boundary, tolerance=TOLERANCE):
     return 'inside' if crossings % 2 else 'outside'
 
 
+def _without_ends(curve, reach):
+    """A conic without the stretches that stay within reach of its two ends, or None when that is all of it."""
+    low, high = sorted((curve['start'], curve['end']))
+    speed = max(distance(curve['x'], [0, 0]), distance(curve['y'], [0, 0]))     # ft per radian, at most
+    first, last = at(curve, low), at(curve, high)
+    while low < high and distance(at(curve, low), first) < reach:
+        low += max(reach - distance(at(curve, low), first), reach * 0.05) / speed
+    while low < high and distance(at(curve, high), last) < reach:
+        high -= max(reach - distance(at(curve, high), last), reach * 0.05) / speed
+    return dict(curve, start=low, end=high) if low < high else None
+
+
+def _passes(point, curve, tolerance):
+    """True when the curve comes within tolerance of the point anywhere but next
+    to its own ends. A flat ellipse can start there, leave, and come back."""
+    if curve['type'] == 'line':
+        return _near(point, curve, tolerance) and all(distance(point, end) > tolerance for end in ends(curve))
+    middle = _without_ends(curve, 2.0 * tolerance) if _near(point, curve, tolerance) else None
+    return middle is not None and _near(point, middle, tolerance)
+
+
 def classify_piece(curve, boundary, tolerance=TOLERANCE):
     """'inside' or 'outside' for a piece of a curve to slice.
 
@@ -343,8 +364,6 @@ def classify_piece(curve, boundary, tolerance=TOLERANCE):
         raise ValueError(refusal)
     corners = [end for c in boundary for end in ends(c)]
     for corner in corners:
-        if (_near(corner, curve, tolerance)
-                and all(distance(corner, end) > tolerance for end in ends(curve))
-                and any(1e-9 < distance(corner, other) <= tolerance for other in corners)):
+        if any(1e-9 < distance(corner, other) <= tolerance for other in corners) and _passes(corner, curve, tolerance):
             raise ValueError(refusal)
     return states.pop()

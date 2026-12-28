@@ -25,9 +25,9 @@ def problem_with(doc, element):
         return "This spline is pinned. Unpin it, then run the tool again."
     if element.GroupId != DB.ElementId.InvalidElementId:
         return "This spline is in a group or an array. Ungroup it, then run the tool again."
-    reason = out_of_reach(doc, element, "This spline")
+    reason = out_of_reach(doc, element)
     if reason:
-        return reason
+        return u"This spline is " + reason
     if doc.IsFamilyDocument:
         others = attached_to(doc, element)["others"]
         if others:

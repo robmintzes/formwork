@@ -17,7 +17,7 @@ __author__ = {{ author_literal }}
 
 ROLES = "targets", "cutters"            # the curves to slice, and those that cut them
 MODES = "all", "inside", "outside"      # which segments to delete: none, or those on one side of the boundary
-NO_CUT = "No cutting curve crosses it."
+NO_CUT = "Not crossed by a cutting curve."
 
 
 def settings_from(sent):
@@ -53,20 +53,22 @@ class Target(object):
         try:
             _, reason = refused(lambda: self._cut(selection, element, curve, cutters))
             if reason is not None:
-                raise Refused(u"Revit could not cut it ({}).".format(reason))
+                raise Refused(u"Revit could not make the cuts ({}).".format(reason))
         except Refused as why:
             self.why, self.segments, self.cuts = u"{}".format(why), [curve], []
         self.drawn = [curves.flat(segment, selection.frame) for segment in self.segments]
 
     def _cut(self, selection, element, curve, cutters):
         why = curves.why_unchanged(selection.doc, element)
-        if why is None and not selection.frame.shows(curve):
-            why = "It stands upright on the plane of the cutting curves, so this window can't show its segments."
+        if why is None and not selection.frame.shows(selection.doc, element):
+            why = "Upright on the plane of the cutting curves, so this window can't show the segments."
         if why is not None:
             raise Refused(why)
         at = cuts.places(curve, cutters)
         self.segments = cuts.segments(curve, at, selection.doc.Application.ShortCurveTolerance)
         self.cuts = [selection.frame.point(curve.Evaluate(parameter, False)) for parameter in at]
+        if not all(segment.get("points", True) for segment in [curves.flat(segment, selection.frame) for segment in self.segments]):
+            raise Refused("Revit gives nothing to draw.")
         self.replacement = Replacement(selection.doc, element, "curve {}".format(self.id))
 
 
@@ -175,7 +177,7 @@ class Review(object):
             "left_out": left_out,
             "connected": dict((role, {"found": len(selection.connected[role]) - len(picked[role]), "stopped": selection.stopped[role]})
                               for role in ROLES),
-            "both": slices.both, "unchanged": [{"reason": why, "ids": ids} for why, ids in self.reasons()],
+            "both": slices.both, "unchanged": [{"reason": why, "uncut": why == NO_CUT, "ids": ids} for why, ids in self.reasons()],
             "counts": self.counts()}
 
 

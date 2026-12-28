@@ -71,10 +71,13 @@ def of_wall(index, wall, face, view):
     middle = wall.Location.Curve
     round_faces = {} if not isinstance(middle, DB.Arc) else dict(
         (side, _round_face(wall, side, middle.Center)) for side in ("exterior", "interior"))
-    reference, radius = round_faces.get(face, (None, None))
-    other = round_faces.get("interior" if face == "exterior" else "exterior", (None, None))[1]
+    nothing = None, None, 0
+    reference, radius, count = round_faces.get(face, nothing)
+    other = round_faces.get("interior" if face == "exterior" else "exterior", nothing)[1]
 
     def find():
+        if count > 1:                   # each would measure only a part
+            return None
         edge, ends = _lowest_edge(wall, view, reference, middle.Center, radius, other)
         return None if edge is None else (edge.AsCurve(), reference, ends)
     return Target("Wall {}".format(index + 1), reference, find, outward=other is None or radius is None or radius > other)
@@ -87,14 +90,17 @@ def _ends(curve):
 
 
 def _round_face(wall, side, center):
-    """(reference, radius) of the largest cylindrical face on one side of a wall, or (None, None)."""
-    best = None, None, 0.0
+    """(reference, radius, how many there are) for the largest cylindrical face on one side of a wall, or (None, None, 0)."""
+    best, count = (None, None, 0.0), 0
     for reference, face in build.side_faces(wall, getattr(DB.ShellLayerType, side.capitalize())):
-        if isinstance(face, DB.CylindricalFace) and face.Area > best[2]:
+        if not isinstance(face, DB.CylindricalFace):
+            continue
+        count += 1
+        if face.Area > best[2]:
             box = face.GetBoundingBox()
             point = face.Evaluate(DB.UV((box.Min.U + box.Max.U) / 2.0, (box.Min.V + box.Max.V) / 2.0))
             best = reference, math.hypot(point.X - center.X, point.Y - center.Y), face.Area
-    return best[:2]
+    return best[0], best[1], count
 
 
 def _lowest_edge(wall, view, reference, center, radius, other):

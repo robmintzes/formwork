@@ -579,16 +579,20 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - A Revit error at commit takes the arcs back as well. The source did that only when there were walls, and otherwise left it
     to Revit's own dialog.
   - Nothing is converted if the project changed while the window was open. The source compared the spline alone.
-  - The deviation is also measured at 256 or more places along the whole spline. A sharp bend between a piece's 17 passed
-    unseen in the source.
-  - A piece is halved by length where halving it by the spline's parameter would leave a half under the shortest length.
+  - The deviation is also measured at 256 or more places along the whole spline, and between any two of its knots. A sharp
+    bend between a piece's 17 passed unseen in the source.
+  - No arc is shorter than the shortest length. The source measured the spline there, which can be longer. A piece is halved
+    by length where halving it by the spline's parameter would leave a half too short.
   - Walls are measured against their arcs once more after Revit has joined them, and taken back when one has moved.
   - A wall that the view cuts is dimensioned on its whole edge, or not at all.
   - A radius that stands for its neighbors too is marked TYP. The source only counted them.
   - Model arcs go on the spline's workset, where the source put them on the active one.
   - A spline in the main model while a design option is being edited, or in another option, is refused. The arcs would have
     gone to the wrong place.
-  - The new lines are checked once more after Revit has saved them, and all of it is undone when one has changed.
+  - When Revit would delete something along with the spline that the window didn't name, nothing is changed. The source
+    deleted it, and said so in its log alone.
+  - The new lines and walls are checked once more after Revit has saved them, and all of it is undone when one has moved.
+  - Dimensions on arcs that Revit takes back again no longer take the arcs along.
 - **Changed, because it stopped the tool:** a wall type whose layers change with its height is left out, where one of them kept
   the source's window from opening; symbolic lines are only given a setting that they don't have yet, because Revit refuses
   some of them; settings are kept when a wall type's name has letters outside ASCII.
@@ -624,10 +628,12 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - A point close to a corner of the boundary, or to the tip of a flat ellipse, could be put on the wrong side.
   - Two cuts are one only when they are one place along the curve. The source merged any two within 0.001 foot, so a
     curve that comes back to where it was lost a cut, and was kept or deleted whole.
-  - A boundary that crosses itself close to a corner is found.
+  - A boundary that crosses itself close to a corner is found, and so is a curve that slips through a gap in one.
   - Model segments go on the curve's workset, where the source put them on the active one. Curves that design options keep
     out of reach are left alone.
   - The new lines are checked once more after Revit has saved them, and all of it is undone when one has changed.
+  - A curve that would lie on itself in the picture, such as a circle on a wall seen from above, is left alone. The source
+    sliced it unseen.
 - **Changed, because it stopped the tool:**
   - Revit 2027 no longer has the call that the source uses to find where curves meet. Every curve stayed whole there.
   - A curve that something hangs on is left alone, and the window says so. The source undid the whole run.
