@@ -40,29 +40,30 @@
 
       <section class="ws-step" id="step-views" aria-labelledby="title-views">
         <h2 id="title-views"><span class="ws-step__index" aria-hidden="true">01</span> Views</h2>
-        <div class="ws-segment" id="scopes" role="radiogroup" aria-labelledby="title-views" aria-describedby="scope-words">
+        <div class="ws-segment" id="scopes" role="radiogroup" aria-labelledby="title-views" aria-describedby="scope-words scope-here">
           <span class="ws-segment__indicator" aria-hidden="true"></span>
           <label id="scope-selected-label" hidden><input type="radio" name="ca-scope" id="scope-selected" value="selected"><span>Selected</span></label>
           <label id="scope-active-label"><input type="radio" name="ca-scope" id="scope-active" value="active"><span>Active view</span></label>
-          <label id="scope-sheet-label" hidden><input type="radio" name="ca-scope" id="scope-sheet" value="sheet"><span>On sheet</span></label>
+          <label id="scope-sheet-label" hidden><input type="radio" name="ca-scope" id="scope-sheet" value="sheet"><span>On its sheet</span></label>
           <label id="scope-picked-label"><input type="radio" name="ca-scope" id="scope-picked" value="picked"><span>Picked</span></label>
         </div>
         <p class="ca-scope-words" id="scope-words"></p>
+        <p class="ws-note" id="scope-here" hidden></p>
         <p class="ws-note" id="scope-ignored" hidden></p>
-        <ul class="ca-scope-names" id="scope-names" hidden></ul>
+        <ul class="ca-scope-names" id="scope-names" aria-label="Views in scope" hidden></ul>
         <div class="ca-picker" id="picker" hidden>
           <div class="ws-search ca-search">
             <svg class="ws-search__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
             <input class="ws-search__input" id="view-search" type="search" placeholder="Name, kind or sheet" aria-label="Search views by name, kind or sheet" autocomplete="off" spellcheck="false">
           </div>
           <div class="ca-picker__bar">
-            <button class="ws-tool ca-link" id="btn-select-found" type="button">Select all</button>
-            <label class="ws-check ca-small-check"><input type="checkbox" id="chk-selected-only"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Selected only</span></label>
+            <button class="ws-tool ca-link" id="btn-select-found" type="button">Pick all</button>
+            <label class="ws-check ca-small-check"><input type="checkbox" id="chk-selected-only"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Picked only</span></label>
             <button class="ws-tool ca-link" id="btn-clear-views" type="button">Clear</button>
           </div>
           <p class="ca-count" id="pick-count"></p>
           <ul class="ca-pick" id="view-list" aria-label="Views with a crop"></ul>
-          <p class="ws-note" id="no-views-found" hidden>No view matches. Try fewer letters, or clear Selected only.</p>
+          <p class="ws-note" id="no-views-found" hidden>No view matches. Try fewer letters, or clear Picked only.</p>
         </div>
       </section>
 
@@ -75,7 +76,7 @@
           <label><input type="radio" name="ca-mode" id="mode-size" value="size"><span>Set size</span></label>
         </div>
 
-        <div class="ca-distances" id="sides-group" role="group" aria-label="Distance at each side">
+        <div class="ca-distances" id="sides-group" role="group" aria-label="Distance at each side" aria-describedby="type-words">
           <div class="ca-pad">
             <label class="ca-box ca-box--top"><span>Top</span><input type="text" id="sides-top" maxlength="40" aria-label="Distance at the top" aria-describedby="error-sides-top" autocomplete="off" spellcheck="false"></label>
             <label class="ca-box ca-box--left"><span>Left</span><input type="text" id="sides-left" maxlength="40" aria-label="Distance at the left" aria-describedby="error-sides-left" autocomplete="off" spellcheck="false"></label>
@@ -91,24 +92,26 @@
           <p class="ws-problem" id="error-sides-right" hidden></p>
         </div>
 
-        <div class="ca-distances" id="size-group" role="group" aria-label="New size" hidden>
+        <div class="ca-distances" id="size-group" role="group" aria-label="New size" aria-describedby="type-words" hidden>
           <div class="ca-size">
             <label class="ca-box"><span>Width</span><input type="text" id="size-width" maxlength="40" aria-describedby="error-size-width" autocomplete="off" spellcheck="false"></label>
             <label class="ca-box"><span>Height</span><input type="text" id="size-height" maxlength="40" aria-describedby="error-size-height" autocomplete="off" spellcheck="false"></label>
           </div>
-          <p class="ws-note">An empty box keeps that side of the size. The middle stays where it is.</p>
+          <p class="ws-note">An empty box keeps the width or the height as it is. The middle stays where it is.</p>
           <p class="ws-problem" id="error-size-width" hidden></p>
           <p class="ws-problem" id="error-size-height" hidden></p>
         </div>
+        <p class="ws-note" id="type-words"></p>
 
         <div class="ws-field">
           <span class="ws-field__label" id="measured-label">Measured</span>
-          <div class="ws-segment" id="measured" role="radiogroup" aria-labelledby="measured-label" aria-describedby="measured-words">
+          <div class="ws-segment" id="measured" role="radiogroup" aria-labelledby="measured-label" aria-describedby="measured-words far-words">
             <span class="ws-segment__indicator" aria-hidden="true"></span>
             <label><input type="radio" name="ca-measured" id="measured-sheet" value="sheet"><span>On the sheet</span></label>
             <label><input type="radio" name="ca-measured" id="measured-model" value="model"><span>In the model</span></label>
           </div>
           <p class="ws-note" id="measured-words"></p>
+          <p class="ca-warn" id="far-words" hidden></p>
         </div>
       </section>
 
@@ -116,7 +119,7 @@
         <h2 id="title-annotation"><span class="ws-step__index" aria-hidden="true">03</span> Annotation crop</h2>
         <label class="ws-check"><input type="checkbox" id="chk-annotation" aria-describedby="annotation-words"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Change the annotation crop, too</span></label>
         <p class="ws-note" id="annotation-words"></p>
-        <div class="ca-distances" id="offsets-group" role="group" aria-labelledby="offsets-label" hidden>
+        <div class="ca-distances" id="offsets-group" role="group" aria-labelledby="offsets-label" aria-describedby="type-words" hidden>
           <p class="ws-field__label" id="offsets-label"></p>
           <div class="ca-pad">
             <label class="ca-box ca-box--top"><span>Top</span><input type="text" id="offsets-top" maxlength="40" aria-label="Annotation crop, top" aria-describedby="error-offsets-top" autocomplete="off" spellcheck="false"></label>
@@ -146,7 +149,7 @@
           <button class="ws-tool ca-step" id="btn-next-view" type="button" aria-label="Draw the next view that changes" hidden>›</button>
         </div>
         <div class="ca-head__tools">
-          <button class="ws-tool ca-link" id="btn-list" type="button">All views</button>
+          <button class="ws-tool ca-link" id="btn-list" type="button">List of views</button>
           <button class="ws-tool ca-link" id="btn-fit" type="button">Show everything</button>
         </div>
       </div>
@@ -161,7 +164,7 @@
       <ul class="ca-key" aria-label="What the lines mean">
         <li><svg class="ca-key__mark" viewBox="0 0 24 12" aria-hidden="true"><path class="ca-key-now" d="M1 6H23"></path></svg>Crop now</li>
         <li id="key-after"><svg class="ca-key__mark" viewBox="0 0 24 12" aria-hidden="true"><path class="ca-key-after" d="M1 6H23"></path></svg>After</li>
-        <li id="key-band"><svg class="ca-key__mark" viewBox="0 0 24 12" aria-hidden="true"><rect class="ca-key-band" x="1" y="1" width="22" height="10"></rect></svg>What changes</li>
+        <li id="key-band"><svg class="ca-key__mark" viewBox="0 0 24 12" aria-hidden="true"><pattern id="ca-hatch-key" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="ca-key-ground" width="5" height="5"></rect><path class="ca-key-hatch" d="M2.5 0V5"></path></pattern><rect class="ca-key-band" x="1" y="1" width="22" height="10" fill="url(#ca-hatch-key)"></rect></svg>What changes</li>
         <li id="key-ann"><svg class="ca-key__mark" viewBox="0 0 24 12" aria-hidden="true"><path class="ca-key-ann" d="M1 6H23"></path></svg>Annotation crop now</li>
         <li id="key-ann-after"><svg class="ca-key__mark" viewBox="0 0 24 12" aria-hidden="true"><path class="ca-key-ann-after" d="M1 6H23"></path></svg>Annotation crop after</li>
         <li id="key-behind"><svg class="ca-key__mark" viewBox="0 0 24 12" aria-hidden="true"><path class="ca-key-behind" d="M1 6H23"></path></svg><span id="key-behind-words">Grid</span></li>
@@ -173,6 +176,8 @@
     <section class="ca-views" id="views-section" aria-labelledby="views-title">
       <h2 id="views-title" tabindex="-1">Views and what happens to them</h2>
       <p class="ca-count" id="views-count"></p>
+      <p class="sr-only" id="list-keys">Up and Down go through the views, Home and End to the first and the last. Space leaves a view out or takes it back, and Enter draws it.</p>
+      <div class="ca-list" id="list-scroll" role="group" aria-labelledby="views-title" aria-describedby="list-keys">
       <div class="ca-scopebox" id="scope-group" hidden>
         <h3>On a scope box</h3>
         <label class="ws-check ca-small-check"><input type="checkbox" id="chk-detach" aria-describedby="detach-words"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Take them off their scope box</span></label>
@@ -180,11 +185,12 @@
         <ul class="ca-rows" id="scope-rows"></ul>
       </div>
       <ul class="ca-rows" id="view-rows"></ul>
+      </div>
     </section>
   </section>
 </main>
 <footer class="ws-actions">
-  <p class="ws-actions__note" id="action-note"><span id="note-words">Reading the views…</span> <button class="ws-tool ca-link" id="btn-why" type="button" hidden>Show why</button><span id="note-after"></span></p>
+  <p class="ws-actions__note" id="action-note"><span id="note-words">Reading the views…</span> <button class="ws-tool ca-link" id="btn-why" type="button" hidden>Show why</button><span id="note-after"></span><span class="ca-note-far" id="note-far" hidden></span><span id="note-tail"></span></p>
   <button class="btn btn--secondary" id="btn-close" type="button">Close</button>
   <button class="btn btn--primary ws-primary" id="btn-apply" type="button" aria-disabled="true" aria-describedby="action-note"><span class="ws-primary__icon" aria-hidden="true">↗</span><span id="apply-label">Change crops</span></button>
 </footer>
