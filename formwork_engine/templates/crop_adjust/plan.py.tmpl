@@ -15,7 +15,8 @@ What is known about a view, from reader.py:
                "outline": [[x, y]] in that frame, or None when Revit doesn't say where it is,
      "scope_box": name or "", and "fixed": whether Revit keeps the view on it,
      "offsets": [top, bottom, left, right] of the annotation crop, on the sheet, or None, and "why_no_offsets",
-     "primary": name or "", "dependents": how many, "looks_down": whether grids belong behind the crop, or levels}
+     "primary": name or "", "dependents": how many, "looks_down": whether grids belong behind the crop, or levels,
+     "plan": whether it is a plan of any kind, for which Revit gives a depth that means nothing}
 """
 from __future__ import absolute_import, division, print_function
 import math
@@ -30,7 +31,7 @@ MODES = "expand", "shrink", "size"
 MEASURED = "sheet", "model"
 
 NOTHING = 1e-9
-SAME_PLACE = 0.001              # feet
+SAME_PLACE = 1e-6               # feet: how exactly a crop has to read back, so a smaller change could not be told from none
 SMALLEST = 0.01                 # feet: a crop that small is a mistake
 LEAST_OFFSET = 1.0 / 96         # feet on the sheet: Revit keeps an annotation crop 1/8" away
 FARTHEST = 100000.0             # feet: Revit has no room for more
@@ -47,11 +48,19 @@ except NameError:
 
 # -- words -------------------------------------------------------------------------------------
 
+def _fine(value):
+    """A number that would be rounded to zero, with the first two digits that aren't."""
+    return ("%.*f" % (1 - int(math.floor(math.log10(value))), value)).rstrip("0")
+
+
 def sheet_length(feet, metric):
     """A printed distance: 1 1/2" or 12.5 mm. Revit would round it like a distance in the model."""
     if metric:
-        return "{:g} mm".format(round(feet * 304.8, 1))
+        size = round(feet * 304.8, 1)
+        return "{:g} mm".format(size) if size or feet <= NOTHING else _fine(feet * 304.8) + " mm"
     parts = int(round(feet * 12 * 64))
+    if not parts and feet > NOTHING:
+        return _fine(feet * 12) + "\""
     whole, over = divmod(parts, 64)
     size = 64
     while over and over % 2 == 0:
@@ -113,9 +122,9 @@ def _bends(points):
     """A loop without the points that lie on a straight side."""
     found = []
     for a, b, c in zip(points[-1:] + points[:-1], points, points[1:] + points[:1]):
-        one, two = [y - x for x, y in zip(a, b)], [y - x for x, y in zip(b, c)]
-        along, long, wide = sum(x * y for x, y in zip(one, two)), sum(x * x for x in one), sum(x * x for x in two)
-        if along <= 0 or long * wide - along * along > 1e-9 * long * wide:
+        one, two, whole = [[y - x for x, y in zip(*ends)] for ends in ((a, b), (b, c), (a, c))]
+        aside = sum((one[i] * two[j] - one[j] * two[i]) ** 2 for i in range(len(one)) for j in range(i))
+        if _dot(one, two) <= 0 or aside > SAME_PLACE ** 2 * _dot(whole, whole):        # how far b is from the line from a to c
             found.append(b)
     return found
 
@@ -265,6 +274,9 @@ class Locked(Stays):
     """The crop belongs to a scope box."""
 
 
+TOO_LITTLE = "That is too small to change its crop."
+
+
 def _crop_after(facts, request, reshape):
     """{"box", "by", "outline"} of the crop after the change, or None when nothing is asked of it. Raises Stays."""
     given, mode = request["crop"], request["mode"]
@@ -276,6 +288,8 @@ def _crop_after(facts, request, reshape):
         raise Stays(u"Scope box {} sets its crop, and Revit doesn't let it come off.".format(facts["scope_box"]))
     factor = facts["scale"] if request["measured"] == "sheet" else 1.0
     left, bottom, right, top = facts["box"]
+    if facts["shaped"] and not facts["outline"]:
+        raise Stays("Revit doesn't say where the outline of its crop is.")
     if mode == "size":
         if facts["shaped"]:
             raise Stays("Its crop isn't a rectangle and can't be set to a size. Use Expand or Shrink, with the same distance on every side.")
@@ -290,17 +304,18 @@ def _crop_after(facts, request, reshape):
         if facts["shaped"]:
             if max(out.values()) - min(out.values()) > NOTHING:
                 raise Stays("Its crop isn't a rectangle, so it needs the same distance on every side.")
+            if abs(out["top"]) <= SAME_PLACE:
+                raise Stays(TOO_LITTLE)
             outline, reason = reshape(facts, out["top"])
             if reason:
                 raise Stays(reason)
-            return {"by": out["top"], "outline": outline,
-                    "box": extents(outline) if outline else [left - out["top"], bottom - out["top"], right + out["top"], top + out["top"]]}
+            return {"by": out["top"], "outline": outline, "box": extents(outline)}
         left, bottom, right, top = left - out["left"], bottom - out["bottom"], right + out["right"], top + out["top"]
     if right - left < SMALLEST or top - bottom < SMALLEST:
         raise Stays("That is too small for a crop." if mode == "size" else "Nothing would be left of its crop.")
     box = [left, bottom, right, top]
-    if max(abs(a - b) for a, b in zip(box, facts["box"])) <= NOTHING:
-        raise Stays("Its crop has that size already.")
+    if max(abs(a - b) for a, b in zip(box, facts["box"])) <= SAME_PLACE:
+        raise Stays("Its crop has that size already." if mode == "size" else TOO_LITTLE)
     return {"by": None, "outline": None, "box": box}
 
 
@@ -322,7 +337,7 @@ def _offsets_after(facts, request, notes, metric):
                 value = LEAST_OFFSET
         after.append(value)
     least = sheet_length(LEAST_OFFSET, metric)
-    if max(abs(a - b) for a, b in zip(after, facts["offsets"])) <= NOTHING:
+    if max(abs(a - b) for a, b in zip(after, facts["offsets"])) <= SAME_PLACE:
         raise Stays("Its annotation crop is as close as Revit allows, {} on the sheet.".format(least) if raised else
                     "Its annotation crop is like that already.")
     if raised:
@@ -341,7 +356,7 @@ def decide(facts, request, reshape, metric=False):
     detach      whether it comes off its scope box
     notes       [sentence]
 
-    ``reshape(facts, by)`` is (the outline that Revit makes, or None when it can't be drawn, why it can't be made or None)."""
+    ``reshape(facts, by)`` is (the outline that Revit makes, None), or (None, why it can't be made)."""
     found = {"state": "stays", "why": facts["why_not"], "box": None, "by": None, "outline": None, "offsets": None, "detach": False, "notes": []}
     if facts["primary"]:
         found["notes"].append(u"A dependent view of {}.".format(facts["primary"]))

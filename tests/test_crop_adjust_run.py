@@ -213,6 +213,7 @@ class ViewTests(ToolCase):
     def test_loops_are_the_same_wherever_they_start(self):
         same, box = self.script.plans.same_loop, [[0, 0], [4, 0], [4, 2], [0, 2]]
         for other, found in ((box[2:] + box[:2], True), (box[::-1], True), ([[0, 0], [1, 0], [4, 0], [4, 2], [0, 2]], True), ([[0, 0], [4, 0], [4, 2], [0, 2.01]], False),
+                             ([[0, 0], [2, 0.0001], [4, 0], [4, 2], [0, 2]], False),
                              ([box[0], box[2], box[1], box[3]], False), (box[:3], False), (box[:3] + [[9, 9], [0, 2]], False)):
             self.assertIs(same(box, other), found, other)
 
@@ -251,15 +252,19 @@ class ViewTests(ToolCase):
         view = self.views["Wing - Enlarged"]
         view.outline_in = "view"
         self.assertEqual(self.preview("Wing - Enlarged", sides='1/2"')["drawing"]["after"][0], [-2, -2])
-        view.box = (0, 0, 44, 30)                       # Revit's box doesn't fit the outline
-        self.window.forget()
-        model = self.preview("Wing - Enlarged", sides='1/2"')
-        self.assertEqual((model["drawing"]["after"], model["drawing"]["note"]), ([[-2, -2], [46, -2], [46, 32], [-2, 32]], "Drawn as a rectangle, because Revit doesn't say where its outline is."))
-        done = self.window.apply(model["revision"])["done"]
-        self.assertEqual((done["status"], done["views"][0]["said"]), ("success", ["44'-0\" × 34'-0\", was 44'-0\" × 30'-0\""]), "the size it has, not the one that was expected")
-        self.assertEqual((view.box, view.shape[0]), ((-2, -2, 42, 32), (42, -2)))
-        view.box, view.shifts_shape = (0, 0, 60, 30), 0.1
-        self.assertEqual(self.apply("Wing - Enlarged", sides='1/2"')["done"]["views"][0]["reason"], "Its crop did not come out as it was drawn.", "checked all the same")
+        view.shifts_shape = 0.1
+        self.assertEqual(self.apply("Wing - Enlarged", sides='1/2"')["done"]["views"][0]["reason"], "Its crop did not come out as it was drawn.")
+
+    def test_an_outline_that_is_nowhere_stays(self):
+        view = self.views["Wing - Enlarged"]
+        view.box, before = (0, 0, 44, 30), view.shape           # Revit's box doesn't fit the outline
+        for settings in (dict(sides='1/2"'), dict(mode="size", size={"width": "10'"})):
+            model = self.preview("Wing - Enlarged", **settings)
+            self.assertEqual((model["can_run"], model["views"][0]["state"], model["views"][0]["after"], model["views"][0]["why"]),
+                             (False, "stays", None, "Revit doesn't say where the outline of its crop is."))
+        self.assertEqual((model["drawing"]["after"], model["drawing"]["note"]), (None, "Drawn as a rectangle, because Revit doesn't say where its outline is."))
+        done = self.apply("Wing - Enlarged", sides='1/2"', annotation=True, offsets='1/2"')["done"]
+        self.assertEqual((done["status"], done["views"][0]["said"], view.shape), ("success", ["annotation crop changed"], before), "its annotation crop is a distance from it")
 
     def test_which_way_out_is_is_found_by_the_area(self):
         offset = revit.CurveLoop.CreateViaOffset
@@ -340,7 +345,15 @@ class ViewTests(ToolCase):
         plans = self.script.plans
         self.assertEqual([plans.sheet_length(inches / 12, False) for inches in (0.125, 0.5, 1, 1.5, 11.984375, 12, 30.75, 0)],
                          ['1/8"', '1/2"', '1"', '1 1/2"', '11 63/64"', "1'-0\"", "2'-6 3/4\"", '0"'])
+        self.assertEqual([plans.sheet_length(feet, metric) for feet, metric in ((0.005 / 12, False), (0.00012 / 12, False), (0.02 / 304.8, True), (1e-12, False), (0, True))],
+                         ['0.005"', '0.00012"', "0.02 mm", '0"', "0 mm"], "what isn't zero is never shown as zero")
         self.assertEqual([plans.scale_name(scale, False) for scale in (96, 128, 8, 100)], ["1/8\" = 1'-0\"", "3/32\" = 1'-0\"", "1 1/2\" = 1'-0\"", "1:100"])
+
+    def test_a_small_distance_is_not_shown_as_nothing(self):
+        for metric, shown in ((False, '0.005"'), (True, "0.02 mm")):
+            self.use(revit.project(metric=metric))
+            model = self.preview(sides=shown, measured="model")
+            self.assertEqual((model["asked"]["crop"]["top"], model["drawing"]["moves"][0]["text"], model["cards"][0]["value"]), (shown, "+" + shown, shown + " out"))
 
     def test_a_large_project(self):
         self.use(tower())
@@ -406,6 +419,22 @@ class RunTests(ToolCase):
             self.views[name].shifts_depth = 1.0
             done = self.apply(name, sides="1'")["done"]
             self.assertEqual((done["status"], done["views"][0]["reason"]), (status, "" if status == "success" else "How far the view sees would have changed."))
+
+    def test_how_far_a_detail_sees_that_looks_down(self):
+        view = View(self.doc, "Stair - Detail", "Detail", box=(0, 0, 10, 10), scale=12)
+        self.views[view.Name], view.shifts_depth = view, 1.0
+        self.assertEqual(self.apply(view.Name, sides="1'")["done"]["views"][0]["reason"], "How far the view sees would have changed.", "it is no plan")
+
+    def test_a_small_change_that_revit_does_not_make(self):
+        view = self.views["Level 1"]
+        view.sticks = True
+        done = self.apply(sides='0.005"', measured="model")["done"]
+        self.assertEqual((done["status"], done["views"][0]["reason"]), ("failed", "Its crop did not come out as it was drawn."))
+        view.sticks = False
+        self.assertEqual(self.apply(sides='0.005"', measured="model")["done"]["status"], "success")
+        for name in ("Level 1", "Wing - Enlarged"):
+            model = self.preview(name, sides="0.0000001", measured="model")
+            self.assertEqual((model["can_run"], model["views"][0]["why"]), (False, "That is too small to change its crop."), "nobody could tell whether it was made")
 
     def test_an_annotation_crop_alone_leaves_the_scope_box(self):
         done = self.apply("Level 2", annotation=True, offsets='1/2"', detach=True)["done"]
@@ -503,7 +532,8 @@ class WindowTests(ToolCase):
         self.assertEqual(meanwhile(lambda: setattr(self.views["Wing - Enlarged"], "shape", [(0, 0), (40, 0), (40, 15), (22, 15), (22, 30), (0, 30)]), "Wing - Enlarged"),
                          [{"view": "Wing - Enlarged", "what": other}])
         self.views["Wing - Enlarged"].box = (0, 0, 44, 30)      # Revit doesn't say where the outline is, but it is another one
-        self.assertEqual(meanwhile(lambda: setattr(self.views["Wing - Enlarged"], "shape", [(0, 0), (40, 0), (40, 16), (22, 16), (22, 30), (0, 30)]), "Wing - Enlarged"),
+        self.assertEqual(meanwhile(lambda: setattr(self.views["Wing - Enlarged"], "shape", [(0, 0), (40, 0), (40, 16), (22, 16), (22, 30), (0, 30)]), "Wing - Enlarged",
+                                   sides="", annotation=True, offsets='1/2"'),
                          [{"view": "Wing - Enlarged", "what": other}])
         view.CropBoxActive, view.scope_box = True, revit.NONE
         self.assertEqual(meanwhile(lambda: setattr(view, "frame", revit.revit_curves.revit_families.Transform(revit.XYZ(), revit.XYZ(0, 1), revit.XYZ(-1, 0)))), [{"view": "Level 1", "what": other}])

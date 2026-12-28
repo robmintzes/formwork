@@ -76,10 +76,10 @@ class ViewChange(object):
         if not same or not plans.same_way(now["frame"], self.facts["frame"]):
             raise Refused("Its crop did not come out as it was drawn.")
         before, after = [plans.depth_in_project(facts["frame"], facts["depth"]) for facts in (self.facts, now)]
-        if not now["looks_down"] and max(abs(a - b) for a, b in zip(before, after)) > plans.SAME_PLACE:
+        if not now["plan"] and max(abs(a - b) for a, b in zip(before, after)) > plans.SAME_PLACE:
             raise Refused("How far the view sees would have changed.")
         self.box = now["box"]
-        if wanted and (now["offsets"] is None or max(abs(a - b) for a, b in zip(wanted, now["offsets"])) > 1e-6):
+        if wanted and (now["offsets"] is None or max(abs(a - b) for a, b in zip(wanted, now["offsets"])) > plans.SAME_PLACE):
             raise Refused("Its annotation crop did not come out as it was drawn.")
 
     def in_words(self):

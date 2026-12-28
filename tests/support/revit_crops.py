@@ -5,8 +5,9 @@ and levels, and lengths as text.
 It runs the tool's real Python in tests, in the browser preview and on pyRevit's IronPython. It is not evidence about
 Revit. What it does the same is what Autodesk documents: a crop box is in its own frame, setting it does nothing while the
 crop has another shape, an outline that is offset moves to the right of the way it runs, the offsets of an annotation crop
-are on the sheet and at least 1/8 inch, and a new crop reads back only after Regenerate. That a scope box keeps its views'
-crops from changing, and that a view keeps its crop when it comes off one, is a choice.
+are on the sheet and at least 1/8 inch, and a new crop reads back only after Regenerate. A plan of any kind is a ViewPlan, a
+unique id stays when the id changes, and who has an element is no dependable answer during a transaction. That a scope box keeps
+its views' crops from changing, and that a view keeps its crop when it comes off one, is a choice.
 
 Runs on CPython 3 and IronPython 2.7: ASCII source, no f-strings, no annotations.
 """
@@ -25,7 +26,33 @@ Refusal, BadArgument = revit_curves.InvalidOperationException, revit_curves.Argu
 LEAST = 1.0 / 96
 
 
+PLANS = "FloorPlan", "CeilingPlan", "EngineeringPlan", "AreaPlan"
+
+
 class Document(revit_curves.Document):
+    """``borrowed`` are the ids of what someone else has, and ``newer`` {id: "UpdatedInCentral" or "DeletedInCentral"}."""
+    IsDetached, newer = False, {}
+
+    def add(self, element):
+        key = revit_curves.Document.add(self, element)
+        element.UniqueId = "7c1c0f5e-6d0b-4a53-9d3e-2f1f0c2b9a11-{0:08x}".format(key.Value)
+        return key
+
+    def GetElement(self, key):
+        """By its id, or by its unique id."""
+        if hasattr(key, "Value"):
+            return revit_curves.Document.GetElement(self, key)
+        found = [element for element in self.elements.values() if element.UniqueId == key]
+        return found[0] if found else None
+
+    def renumber(self, element):
+        """What a sync can do: another id for the same element. Returns the one it had."""
+        old = element.Id
+        del self.elements[old.Value]
+        self.last_id += 1
+        self.elements[self.last_id], element.Id = element, ElementId(self.last_id)
+        return old
+
     def Regenerate(self):
         revit_curves.Document.Regenerate(self)
         for view in [element for element in self.all() if isinstance(element, View) and element.waiting]:
@@ -120,6 +147,8 @@ class View(Element):
 
     def __init__(self, doc, name, kind="FloorPlan", box=None, scale=96, right=None, up=None, origin=None, shape=None, offsets=None, template=False):
         Element.__init__(self, doc, name)
+        if type(self) is View and kind in PLANS:
+            self.__class__ = ViewPlan
         self.ViewType, self.Scale, self.IsTemplate, self.CropBoxActive = kind, scale, template, box is not None
         right, up = right or XYZ(1), up or XYZ(0, 1)
         self.ViewDirection = right.CrossProduct(up)
@@ -180,6 +209,10 @@ class View(Element):
         return round(self.box[2] - self.box[0], 6), round(self.box[3] - self.box[1], 6)
 
 
+class ViewPlan(View):
+    pass
+
+
 class ViewSheet(View):
     def __init__(self, doc, number, name):
         View.__init__(self, doc, name, "DrawingSheet")
@@ -190,6 +223,9 @@ class ViewSheet(View):
 
 
 class Viewport(Element):
+    """``Rotation`` is "None", "Clockwise" or "Counterclockwise"."""
+    Rotation = "None"
+
     def __init__(self, doc, sheet, view):
         Element.__init__(self, doc, view.Name)
         self.SheetId, self.ViewId, self.IsValidObject = sheet.Id, view.Id, True
@@ -257,8 +293,11 @@ def modules(doc, alerts=None):
     """{name: module} for sys.modules: the Revit API, and pyrevit with this document active."""
     found = revit_curves.modules(doc, alerts)
     db = found["Autodesk.Revit.DB"]
-    for kind in (View, ViewSheet, Viewport, Grid, Level, CurveLoop):
+    for kind in (View, ViewPlan, ViewSheet, Viewport, Grid, Level, CurveLoop):
         setattr(db, kind.__name__, kind)
+    db.ModelUpdatesStatus, db.WorksharingUtils = revit_curves.Names(), plain(
+        GetCheckoutStatus=staticmethod(lambda doc, key: "OwnedByOtherUser" if key in doc.borrowed or doc.IsModifiable else "NotOwned"),
+        GetModelUpdatesStatus=staticmethod(lambda doc, key: doc.newer.get(key, "UpdatedInCentral" if doc.IsModifiable else "CurrentWithCentral")))
     db.DisplayUnit = plain(METRIC="METRIC", IMPERIAL="IMPERIAL")
 
     def parse(units, spec, text, value):

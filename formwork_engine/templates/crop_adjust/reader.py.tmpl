@@ -32,8 +32,13 @@ class Words(object):
     def __init__(self, doc):
         self.units, self.metric = doc.GetUnits(), doc.DisplayUnitSystem == DB.DisplayUnit.METRIC
 
-    def length(self, feet):
+    def _rounded(self, feet):
         return DB.UnitFormatUtils.Format(self.units, DB.SpecTypeId.Length, feet, False)
+
+    def length(self, feet):
+        """As the project rounds it, unless that makes it nothing."""
+        text = self._rounded(feet)
+        return text if feet <= plans.NOTHING or text != self._rounded(0.0) else self.sheet(feet)
 
     def sheet(self, feet):
         return plans.sheet_length(feet, self.metric)
@@ -144,7 +149,7 @@ def read(doc, view, sheets, changing=False):
     kind = "{}".format(view.ViewType)
     found = {"view": eid_int(view.Id), "name": view.Name, "kind": kind_of(view), "sheet": sheets.get(eid_int(view.Id), ""), "scale": 0,
              "why_not": "", "frame": None, "box": None, "depth": None, "shaped": False, "corners": None, "outline": None, "scope_box": "", "fixed": False,
-             "offsets": None, "why_no_offsets": "", "primary": "", "dependents": 0, "looks_down": True}
+             "offsets": None, "why_no_offsets": "", "primary": "", "dependents": 0, "looks_down": True, "plan": isinstance(view, DB.ViewPlan)}
 
     def crop():
         if view.IsTemplate:
@@ -211,7 +216,7 @@ def offset_loop(view, by):
 
 
 def reshaped(view, facts, by):
-    """(offset_loop's outline in the crop's own coordinates, or None when nobody knows where it is, None), or (None, why not)."""
+    """(offset_loop's outline in the crop's own coordinates, None), or (None, why not)."""
     def made():
         try:
             return offset_loop(view, by), None
@@ -219,7 +224,7 @@ def reshaped(view, facts, by):
             return None, u"{}".format(reason)
     answer, reason = refused(made)
     loop, why = answer if reason is None else (None, u"Revit can't move the outline of its crop ({}).".format(reason.rstrip(".")))
-    if why or not facts["outline"]:
+    if why:
         return None, why
     place = _in_crop(facts["corners"], facts["frame"], facts["box"])
     return [place(point) for point in corners_of(loop)], None
