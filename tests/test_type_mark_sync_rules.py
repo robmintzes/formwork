@@ -283,7 +283,7 @@ class AnalysisTests(unittest.TestCase):
                 (record("floors", plain(), layer("Substrate", "PL-01"), slab()), [1, 2]),
                 (record("floors", layer("Finish1", name=OAK), layer("Finish2", "UL-01"), slab()), []),
                 (record("roofs", compound=False, sources=[source("panel", "GL-01"), source("panel")]), []),
-                (record("roofs", compound=False, sources=[source("panel", "GL-01"), source("mullion", "MT-02")]), [0, 1]),
+                (record("roofs", compound=False, sources=[source("panel", "GL-01"), source("mullion", "MT-02"), source("mullion")]), [0, 1]),
                 (record("generic", sources=[source("type_param", "A-1"), source("geometry", "B-2"), source("instance_param", "C-3")]), [0, 1]),
                 (record("roofs", layer("Finish1", "RF-01"), layer("Finish2", "SF-02"), scan_incomplete=["a floor"]), [])):
             found = rules.analyze([made])[0]

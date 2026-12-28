@@ -154,6 +154,10 @@ class ReadingTests(ToolCase):
         self.doc.elements.pop(lost.Id.Value)
         self.changed()
         self.assertEqual(self.row(SKYLIGHT, self.preview())["status"], "decision")
+        roof.CurtainGrids = [revit.grid([Placed(self.doc, wall)])]
+        self.doc.elements.pop(wall.Id.Value)
+        self.changed()
+        self.assertEqual(self.row(SKYLIGHT, self.preview())["status"], "decision", "the panel is there, and its type isn't")
 
     def test_what_cannot_be_read_proposes_nothing(self):
         """A mark goes for everything that is made of the type."""
@@ -550,6 +554,9 @@ class WorksharedTests(ToolCase):
         self.doc.mine, self.doc.newer = set(self.ids(RAISED)), []
         with mock.patch.object(self.script.writer.DB.WorksharingUtils, "GetCheckoutStatus", staticmethod(lambda doc, key: "OwnedByOtherUser")):
             self.assertFalse(self.done(TILE)["undo"], "somebody has let go of it since this copy last heard")
+        self.doc.mine, self.doc.others = set(self.ids(RAISED)), dict.fromkeys(self.ids(WALNUT), "ana.reyes")
+        done = self.done(RAISED, WALNUT)
+        self.assertEqual((done["status"], done["undo"]), ("partial", True), "nothing was borrowed: the walnut stays with Ana")
 
     def test_a_project_that_is_not_in_the_central_model_yet(self):
         self.doc.central_path, self.doc.central = "", RuntimeError("There is no central model.")
