@@ -46,7 +46,7 @@ def _location_offsets(wall_type):
     """How far each location line is from the wall's center, toward the exterior. None for a type without layers, or with
     layers that change on the way up, for which Revit gives no such lines."""
     structure = wall_type.GetCompoundStructure()
-    if structure is None or not structure.IsVerticallyHomogeneous():
+    if structure is None:
         return None
     offsets, reason = lines.refused(lambda: dict(
         (value, structure.GetOffsetForLocationLine(line)) for value, line in enumerate(LOCATION_LINES)))
