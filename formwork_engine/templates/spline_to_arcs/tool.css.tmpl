@@ -1,1 +1,73 @@
-/* Spline to Arcs: placeholder. */
+/* Spline to Arcs: the rail, the layers, the readouts and the foot. The shell and controls are
+   workspace.css; the drawing and its strip are fit-preview.css. */
+.sa .ws-rail select { width: 100%; }
+.sa-number { grid-template-columns: minmax(0, 1fr); }
+.sa .sa-number input[type="number"] { text-align: left; }
+.sa-tag { margin-left: 8px; padding: 1px 6px; border: {{ stroke_hairline }} solid var(--line-strong); color: var(--muted); font: var(--fs-label) var(--mono); }
+/* No preset matches, so nothing is marked as chosen. */
+.sa-none .ws-segment__indicator { visibility: hidden; }
+.sa-side { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sa-side__words { margin: 0; color: var(--ink); font-size: var(--fs-mono); line-height: 1.55; }
+.sa-rules { flex-wrap: wrap; row-gap: 4px; }
+.sa-rules__title { font-size: var(--fs-text); color: var(--ink); }
+.sa-rules__line { flex-basis: 100%; color: var(--muted); font-size: var(--fs-mono); line-height: 1.5; }
+.sa-counts { margin-top: 16px; color: var(--ink); font-size: var(--fs-mono); line-height: 1.55; }
+.sa-counts p { margin: 0 0 6px; }
+
+/* What the drawing shows, above it. */
+.sa-layers { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 0 0 10px; }
+.sa-layers__group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.sa-layers__name { color: var(--muted); font: var(--fs-label) var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.sa .sa-layers .ws-check { gap: 7px; margin: 0; font-size: var(--fs-mono); }
+.sa .sa-layers .ws-check__box { flex-basis: 16px; width: 16px; height: 16px; }
+/* The last model stays when a setting can't be read; dashes and words say that it is old. */
+.sa-stale .ws-canvas { border-style: dashed; }
+span.sa-stale { margin-left: auto; margin-right: 8px; padding: 2px 8px; border: {{ stroke_hairline }} dashed var(--line-strong); color: var(--ink); font: var(--fs-label) var(--mono); }
+
+.sa .ws-caption span { white-space: normal; }
+.sa-stats strong { overflow-wrap: anywhere; }
+.sa .sa-stats small.sa-over { color: {{ color_status_danger_fg }}; font-weight: {{ font_weight_strong }}; }
+
+/* The foot: what needs a change, then the buttons. */
+.sa-bottom { flex-shrink: 0; background: var(--card); }
+.sa-dock { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; padding: 10px 28px; border-top: {{ stroke_hairline }} solid var(--line-strong); border-left: 4px solid {{ color_status_danger_fg }}; background: {{ color_status_danger_bg }}; color: var(--ink); }
+.sa-issue { flex: 1 1 320px; min-width: 0; max-height: 22vh; overflow: auto; font-size: var(--fs-mono); line-height: 1.45; }
+.sa-issue p { margin: 0; }
+.sa-issue__title { font-weight: {{ font_weight_label }}; }
+.sa-issue__detail { color: var(--ink); }
+.sa-issue__walls { margin: 0; padding-left: 18px; }
+.sa-issue__summary { color: {{ color_status_danger_fg }}; font-weight: {{ font_weight_strong }}; }
+.sa-issue__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sa-issue__fixes { display: contents; }
+.sa .ws-actions__note { min-width: 0; }
+.sa .ws-primary { justify-content: center; }
+/* Unavailable, not disabled: it keeps focus, and the note beside it says why. */
+.sa .btn--primary[aria-disabled="true"] { border-color: var(--line-strong); background: var(--sunken); color: color-mix(in srgb, {{ color_text_secondary }} 75%, {{ color_text_primary }}); opacity: 1; cursor: not-allowed; }
+.sa .btn--primary[aria-disabled="true"]:hover::before { inset: -6px; }
+.sa .btn--primary[aria-disabled="true"] .ws-primary__icon { transform: none; }
+.sa .btn--secondary[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+
+@media (forced-colors: active) {
+  .sa-dock { border-left-color: CanvasText; }
+  .sa .sa-stats small.sa-over { text-decoration: underline; }
+  .sa .btn[aria-disabled="true"] { forced-color-adjust: none; border-color: GrayText; background: Canvas; color: GrayText; }
+}
+
+@media (max-width: 760px) {
+  /* The note, the buttons and what needs a change stay in view over the page. */
+  html:has(body.sa) { scroll-padding-bottom: 260px; }
+  .sa-bottom { position: sticky; bottom: 0; z-index: 4; }
+  .sa .ws-actions { position: static; gap: 8px; padding: 10px 18px; }
+  .sa .ws-actions .btn:not(.ws-primary) { margin-left: 0; }
+  .sa .ws-actions .ws-primary { flex: 1 1 100%; }
+  .sa .ws-header { padding-top: 10px; }
+  .sa .ws-header__tools { gap: 8px; }
+  .sa .ws-status { flex: 1 1 auto; min-width: 0; }
+  .sa .ws-motion { min-width: 0; padding: 0; gap: 6px; }
+  .sa .usage { padding-left: 4px; padding-right: 4px; white-space: nowrap; }
+  .sa-dock { gap: 6px; padding: 8px 18px; }
+  .sa-issue { flex-basis: 100%; max-height: 80px; }
+  /* What needs a change already says why the button waits; the note is still read out with the button. */
+  .sa-dock:not([hidden]) + .ws-actions .ws-actions__note:not(.problem) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .sa-stats { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
