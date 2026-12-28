@@ -506,6 +506,13 @@ class RoomDoorTests(PlanCase):
         skipped = self.show(**self.numbered_from_rooms(room_convention="from"))["room_derived"]["skipped"]
         self.assertEqual([entry["reason"] for entry in skipped], ["no room on the side it opens from, but there is one on the other"])
 
+    def test_a_door_of_a_room_without_a_number_keeps_its_own(self):
+        self.along[0].Parameters[0].value = ""
+        self.start(self.curves, [self.doors["12"], self.doors["11"]])
+        model = self.show(**self.numbered_from_rooms())
+        self.assertEqual({row["current"]: row["proposed"] for row in model["rows"]}, {"12": "", "11": "024"})
+        self.assertEqual([entry["reason"] for entry in model["room_derived"]["skipped"]], ["its room has no number"])
+
     def test_two_rooms_that_would_lend_one_number_are_refused(self):
         self.along[2].Parameters[0].value = "026"
         self.start(self.curves, [self.doors["12"], self.doors["7"]])

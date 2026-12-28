@@ -374,7 +374,7 @@ def path_findings_messages(findings, labels):
             sides = near + [name(key) for key in keys]
             between = _join(sides) if len(sides) > 1 else u"{0} and another viewport".format(sides[0])
             runs_word = "runs" if len(entry["runs"]) == 1 else "run"
-            messages.append(u"{0} {1} skipped because {2} {3} between {4}, within 1/4\" of each, so it is unclear "
+            messages.append(u"{0} {1} skipped because {2} {3} between {4}, close to each, so it is unclear "
                             u"which one is meant.".format(skipped, verb, paths, runs_word, between))
     return messages
 

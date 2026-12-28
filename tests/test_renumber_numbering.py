@@ -31,10 +31,11 @@ GROUPS = [("Doors", [{"id": 80}, {"id": 68}, {"id": 53}, {"id": 65}]),
 DOOR_PARAMETERS = ["Mark", "Comments", "Finish"]
 CANDIDATES = {"Doors": DOOR_PARAMETERS, "Rooms": ["Number", "Name"]}
 DEFAULTS = {"start": 1, "prefix": "", "padding": 0}
+NUMBERING = ["Number", "Mark"]
 
 
 def settings(groups, state=None, defaults=DEFAULTS, pulled_in=None):
-    return categories.resolve_all_category_settings(groups, CANDIDATES, state, defaults, pulled_in=pulled_in)
+    return categories.resolve_all_category_settings(groups, CANDIDATES, state, defaults, NUMBERING, pulled_in=pulled_in)
 
 
 class FormatTests(unittest.TestCase):
@@ -94,15 +95,6 @@ class CategoryTests(unittest.TestCase):
         written, skipped = categories.plan_category_values(GROUPS, {})
         self.assertEqual((written, len(skipped)), ([], 2))
 
-    def test_the_change_count_is_every_value_written_and_viewport_moved(self):
-        groups = [{"values": ["1", "2", "3"]}, {"values": ["101", "102"]}]
-        moves = {"placements": [{"center_x": 1.0, "center_y": 2.0}]}
-        self.assertEqual(categories.plan_change_count(groups), 5)
-        self.assertEqual(categories.plan_change_count([], moves), 1)
-        for empty in ([], None, [{"values": []}, {"values": []}]):
-            with self.subTest(groups=empty):
-                self.assertEqual(categories.plan_change_count(empty, {"placements": []}), 0)
-
 
 class ParameterTests(unittest.TestCase):
     def test_numbering_opens_on_number_then_mark_then_the_first_one(self):
@@ -111,41 +103,40 @@ class ParameterTests(unittest.TestCase):
                                      (["Comments", "Base Finish"], "Comments"),
                                      ([], None)):
             with self.subTest(candidates=candidates):
-                self.assertEqual(categories.preferred_parameter(candidates), expected)
+                self.assertEqual(categories.preferred_parameter(candidates, NUMBERING), expected)
 
     def test_number_and_mark_are_listed_first_and_nothing_is_lost(self):
         names = ["Comments", "Mark", "RG_DoorNumber", "Number"]
-        self.assertEqual(categories.grouped_parameter_options(names), [
+        self.assertEqual(categories.grouped_parameter_options(names, NUMBERING), [
             {"label": "Numbering", "names": ["Number", "Mark"]},
             {"label": "Other parameters", "names": ["Comments", "RG_DoorNumber"]}])
-        self.assertEqual([g["label"] for g in categories.grouped_parameter_options(["Comments"])], ["Other parameters"])
-        self.assertEqual([g["label"] for g in categories.grouped_parameter_options(["Mark"])], ["Numbering"])
+        self.assertEqual([g["label"] for g in categories.grouped_parameter_options(["Comments"], NUMBERING)], ["Other parameters"])
+        self.assertEqual([g["label"] for g in categories.grouped_parameter_options(["Mark"], NUMBERING)], ["Numbering"])
+
+    def test_the_numbering_parameters_are_the_ones_revit_names_in_its_language(self):
+        names = ["Kommentare", "Mark", "Nummer"]
+        self.assertEqual(categories.preferred_parameter(names, ["Nummer", "Kennzeichen"]), "Nummer")
+        self.assertEqual(categories.grouped_parameter_options(names, ["Nummer", "Kennzeichen"]), [
+            {"label": "Numbering", "names": ["Nummer"]}, {"label": "Other parameters", "names": ["Kommentare", "Mark"]}])
 
     def test_which_parameter_one_category_writes(self):
         cases = (
-            ("one category takes the shared control", {}, "Finish", True, "Finish"),
-            ("a shared value it can't write is ignored", {}, "Nonsense", True, "Mark"),
-            ("its own entry beats the shared control", {"parameter": "Comments"}, "Finish", True, "Comments"),
-            ("an empty entry means skip", {"parameter": ""}, "Mark", False, None),
-            ("several categories ignore the shared control", {}, "Finish", False, "Mark"),
-            ("a parameter that is gone falls back", {"parameter": "Removed"}, None, False, "Mark"),
+            ("no choice yet", {}, "Mark"),
+            ("its own choice", {"parameter": "Comments"}, "Comments"),
+            ("an empty choice means skip", {"parameter": ""}, None),
+            ("a parameter that is gone falls back", {"parameter": "Removed"}, "Mark"),
         )
-        for why, entry, shared, single, expected in cases:
+        for why, entry, expected in cases:
             with self.subTest(why):
-                self.assertEqual(categories.resolve_category_parameter(
-                    DOOR_PARAMETERS, entry, shared_parameter=shared, single=single), expected)
-        self.assertIsNone(categories.resolve_category_parameter([], {}, "Mark", True))
-        self.assertIsNone(categories.resolve_category_parameter([], {"parameter": "Mark"}))
+                self.assertEqual(categories.resolve_category_parameter(DOOR_PARAMETERS, entry, NUMBERING), expected)
+        self.assertIsNone(categories.resolve_category_parameter([], {"parameter": "Mark"}, NUMBERING))
 
-    def test_resolving_the_settings_leaves_the_state_alone_and_honors_it(self):
-        state = {"parameter_name": "Finish", "categories": {}, "start": 1}
+    def test_resolving_the_settings_leaves_the_state_alone(self):
+        state = {"categories": {"Doors": {"parameter": "Comments"}}}
         before = json.dumps(state, sort_keys=True)
-        self.assertEqual(settings(GROUPS[:1], state)["Doors"]["parameter"], "Finish")
+        out = settings(GROUPS, state)
+        self.assertEqual((out["Doors"]["parameter"], out["Rooms"]["parameter"]), ("Comments", "Number"))
         self.assertEqual(json.dumps(state, sort_keys=True), before)
-        mixed = settings(GROUPS, state)
-        self.assertEqual((mixed["Doors"]["parameter"], mixed["Rooms"]["parameter"]), ("Mark", "Number"))
-        state["categories"] = {"Doors": {"parameter": "Comments"}}
-        self.assertEqual(settings(GROUPS[:1], state)["Doors"]["parameter"], "Comments")
 
     def test_a_category_overrides_the_shared_numbers_and_bad_ones_fall_back(self):
         out = settings(GROUPS, {"categories": {"Rooms": {"start": "101", "prefix": "R", "padding": "2"},
@@ -206,18 +197,17 @@ class RoomTests(unittest.TestCase):
         self.assertEqual((stems, problems), ({1: "004", 2: "101"}, []))
         self.assertEqual(numbers(stems, doors((10, 1), (20, 2)), {1: 1, 2: 1}), ["004", "101"])
 
-    def test_a_room_without_a_number_is_reported_not_guessed(self):
+    def test_a_room_without_a_number_lends_none(self):
         stems, problems = rooms.room_stems([{"id": 71, "current": ""}, {"id": 2, "current": "101"}])
-        self.assertEqual(stems, {2: "101"})
-        self.assertEqual(problems, ["The room with ID 71 has no number, so its doors cannot be numbered from it."])
+        self.assertEqual((stems, problems), ({2: "101"}, []))
 
     def test_two_rooms_with_one_number_are_refused(self):
         for second in ({"id": 2, "current": "101"}, {"id": 2, "current": "205", "proposed": "101"}):
             with self.subTest(second=second):
                 stems, problems = rooms.room_stems([{"id": 1, "current": "101"}, second])
                 self.assertEqual(stems, {1: "101"})
-                self.assertEqual(problems, ["The rooms with IDs 1 and 2 would both be numbered 101, "
-                                            "so their doors would get the same numbers."])
+                self.assertEqual(problems, ["Two rooms would have the number 101, so their doors would get the same numbers. "
+                                            "Give one of them another number first (IDs 1 and 2)."])
 
     def test_one_door_takes_the_room_number_and_more_take_letters(self):
         self.assertEqual(numbers({1: "101"}, doors((10, 1)), {1: 1}), ["101"])
@@ -243,7 +233,7 @@ class RoomTests(unittest.TestCase):
             {1: "101"}, doors((10, 1), (11, None), (12, 9)), {1: 1}, {})
         self.assertEqual([v["value"] for v in values], ["101"])
         self.assertEqual(skipped, [{"id": 11, "reason": "no room"},
-                                   {"id": 12, "reason": "its room has no usable number"}])
+                                   {"id": 12, "reason": "its room has no number"}])
 
     def test_a_room_out_of_letters_stops_the_run(self):
         with self.assertRaises(ValueError) as stopped:

@@ -239,11 +239,11 @@ class MessageTests(unittest.TestCase):
         self.assertEqual(paths.path_findings_messages(findings, LABELS), [
             "Detail 2: Section is reached by paths 1 and 2; it is numbered with path 1.",
             "Detail 1: Plan and Detail 2: Section were skipped because path 2 runs between Detail 1: Plan and "
-            "Detail 2: Section, within 1/4\" of each, so it is unclear which one is meant.",
+            "Detail 2: Section, close to each, so it is unclear which one is meant.",
             "Detail 4: Stair was skipped because it overlaps Detail 3: Level 1 on the sheet, so paths 1, 2, and 3 "
             "cannot tell them apart.",
-            "Detail 4: Stair was skipped because path 1 runs between Detail 4: Stair and another viewport, within "
-            "1/4\" of each, so it is unclear which one is meant."])
+            "Detail 4: Stair was skipped because path 1 runs between Detail 4: Stair and another viewport, close to "
+            "each, so it is unclear which one is meant."])
         self.assertEqual(paths.path_findings_messages({"shared": [], "unresolved": []}, {}), [])
 
     def test_a_viewport_without_a_label_is_named_by_its_key(self):
@@ -466,8 +466,8 @@ class IronPythonTests(unittest.TestCase):
                     wide + u" and 2 were skipped because they overlap on the sheet, so path 1 cannot tell them apart."])
                 self.assertEqual(ran["problems"], [
                     u"Curve 9 is a closed loop, so it has no clear start. Use an open path.",
-                    u"The rooms with IDs 1 and 2 would both be numbered " + wide
-                    + u", so their doors would get the same numbers."])
+                    u"Two rooms would have the number " + wide + u", so their doors would get the same numbers. "
+                    u"Give one of them another number first (IDs 1 and 2)."])
                 self.assertEqual(ran["values"], [wide + u"01", wide + u"02"])
                 self.assertEqual(ran["doors"], [wide + u"A|Room " + wide, wide + u"B|Room " + wide])
                 self.assertEqual(ran["sorted"], [u"1", u"1²", u"A2", u"A10", wide, u""])

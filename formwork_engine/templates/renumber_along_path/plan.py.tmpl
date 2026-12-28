@@ -65,6 +65,7 @@ class Review(object):
         self.default_rule = paths.default_waypoint_rule([run["kind"] for run in runs])
         self._picked, self._info, self._rule = records, info or {"steering_count": 0, "messages": []}, self.default_rule
         self._names = {}                # {category: the text parameters its elements share}, read once
+        self._numbering_names = [] if self.on_sheet else reader.numbering_names()
         self.free_curves, self.kept_curves = reader.curves_to_delete(doc, curves)
         self.zone, self.start_point = None, None        # what the user picked on the sheet, for the layout
         self.doors, self.rooms = (None, None) if self.on_sheet else [
@@ -323,7 +324,8 @@ class Review(object):
         groups = categories.group_records_by_category(records)
         names = dict((category, self._parameters(category, members)) for category, members in groups)
         chosen = categories.resolve_all_category_settings(
-            groups, names, settings, numbering, pulled_in=set([self.doors]) if came_along else set())
+            groups, names, settings, numbering, self._numbering_names,
+            pulled_in=set([self.doors]) if came_along else set())
         for category, choice in chosen.items():
             if category != self.doors:
                 choice["source"] = "sequential"
@@ -334,14 +336,14 @@ class Review(object):
         skipped = self._number_from_rooms(written, chosen, settings["room_convention"], came_along)
         without = set(entry["category"] for entry in left_out)
         model["categories"] = [dict(
-            chosen[category], name=category, count=len(members), option_groups=categories.grouped_parameter_options(names[category]),
+            chosen[category], name=category, count=len(members), option_groups=categories.grouped_parameter_options(names[category], self._numbering_names),
             format_options=categories.format_options(chosen[category]["start"], chosen[category]["prefix"]),
             can_derive=category == self.doors, skipped=category in without)
             for category, members in sorted(groups, key=lambda group: bool(came_along) and group[0] == self.doors)]     # what was picked, first
         model["room_derived"] = {"convention": settings["room_convention"], "phase": self.phase_name, "skipped": skipped,
                                  "available": len(self._doors_of_picked_rooms(settings["room_convention"])), "pulled_in": len(came_along)}
         # A category that is left as it is still shows the numbers it has.
-        shown = dict((category, chosen[category]["parameter"] or categories.preferred_parameter(names[category])) for category in chosen)
+        shown = dict((category, chosen[category]["parameter"] or categories.preferred_parameter(names[category], self._numbering_names)) for category in chosen)
         old_values = [reader.value_of(record["element"], shown[record["category"]]) for record in records]
         if not any(names.values()):
             raise ValueError("These elements share no text parameter that can be written to.")

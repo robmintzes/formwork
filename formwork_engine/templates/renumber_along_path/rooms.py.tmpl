@@ -54,8 +54,8 @@ def room_stems(rooms):
     """({room id: the number its doors are built from}, problems).
 
     `rooms` is [{"id", "current", "proposed"}]. A room renumbered in this run lends its proposed
-    number, so its doors follow it. Revit only warns about two rooms with one number, so that is
-    refused here, checked on the numbers after the run.
+    number, so its doors follow it. A room without a number lends none. Revit only warns about two
+    rooms with one number, so that is refused here, checked on the numbers after the run.
     """
     stems = {}
     problems = []
@@ -64,12 +64,10 @@ def room_stems(rooms):
         proposed = entry.get("proposed")
         number = proposed if proposed not in (None, "") else entry.get("current")
         if number in (None, ""):
-            problems.append(u"The room with ID {0} has no number, so its doors cannot be numbered "
-                            u"from it.".format(entry["id"]))
             continue
         if number in seen and seen[number] != entry["id"]:
-            problems.append(u"The rooms with IDs {0} and {1} would both be numbered {2}, so their doors would get "
-                            u"the same numbers.".format(seen[number], entry["id"], number))
+            problems.append(u"Two rooms would have the number {0}, so their doors would get the same numbers. Give one of "
+                            u"them another number first (IDs {1} and {2}).".format(number, seen[number], entry["id"]))
             continue
         seen[number] = entry["id"]
         stems[entry["id"]] = number
@@ -98,7 +96,7 @@ def plan_room_derived_values(stems, doors, sibling_totals, reserved, causes=None
         if stem is None:
             skipped.append({
                 "id": entry["id"],
-                "reason": "no room" if room_id is None else "its room has no usable number",
+                "reason": "no room" if room_id is None else "its room has no number",
             })
             continue
 

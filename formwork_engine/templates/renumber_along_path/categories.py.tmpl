@@ -10,7 +10,6 @@ from __future__ import absolute_import, print_function
 
 __author__ = {{ author_literal }}
 
-NUMBERING_PARAMETERS = ("Number", "Mark")      # what Revit itself numbers with
 FORMAT_SAMPLE = 3
 FORMAT_MAX_WIDTH = 8
 
@@ -111,20 +110,22 @@ def plan_category_values(groups, settings):
 
 # -- parameters and settings -------------------------------------------------------------------
 
-def preferred_parameter(candidates):
+# ``numbering`` is what Revit itself numbers with, Number and then Mark, in the language it runs in.
+
+def preferred_parameter(candidates, numbering):
     """The parameter to start on: Number, then Mark, then the first there is, else None."""
     candidates = list(candidates or [])
-    for name in NUMBERING_PARAMETERS:
+    for name in numbering:
         if name in candidates:
             return name
     return candidates[0] if candidates else None
 
 
-def grouped_parameter_options(candidates):
+def grouped_parameter_options(candidates, numbering):
     """[{"label", "names"}]: the numbering parameters first, then all the others."""
     candidates = list(candidates or [])
-    primary = [name for name in NUMBERING_PARAMETERS if name in candidates]
-    rest = sorted(name for name in candidates if name not in NUMBERING_PARAMETERS)
+    primary = [name for name in numbering if name in candidates]
+    rest = [name for name in candidates if name not in numbering]
     groups = []
     if primary:
         groups.append({"label": "Numbering", "names": primary})
@@ -133,34 +134,29 @@ def grouped_parameter_options(candidates):
     return groups
 
 
-def resolve_category_parameter(candidates, entry, shared_parameter=None, single=False):
+def resolve_category_parameter(candidates, entry, numbering):
     """The parameter one category writes, or None to leave it unnumbered.
 
-    The category's own entry wins, and an empty one means skip, which is not the same as no
-    entry. With one category the page shows the shared control, so `shared_parameter` is the
-    user's choice. Otherwise it is the preferred parameter.
+    An empty choice means skip, which is not the same as no choice. A parameter that isn't there
+    is no choice either.
     """
     candidates = list(candidates or [])
     entry = entry or {}
     if "parameter" in entry:
         wanted = entry.get("parameter") or None
         if wanted and wanted not in candidates:
-            return preferred_parameter(candidates)
+            return preferred_parameter(candidates, numbering)
         return wanted
-    if single and shared_parameter in candidates:
-        return shared_parameter
-    return preferred_parameter(candidates)
+    return preferred_parameter(candidates, numbering)
 
 
-def resolve_all_category_settings(groups, candidates, state, defaults, pulled_in=None):
+def resolve_all_category_settings(groups, candidates, state, defaults, numbering, pulled_in=None):
     """{category: {source, parameter, start, prefix, padding}} for a whole run.
 
     `state` is only read: writing a resolved value back into it before this runs would replace
     the user's choice. `defaults` gives start, prefix and padding where a category has none.
     """
     per_category = (state or {}).get("categories") or {}
-    shared_parameter = (state or {}).get("parameter_name")
-    single = len(groups) == 1
     out = {}
     for category, _records in groups:
         entry = per_category.get(category) or {}
@@ -168,28 +164,13 @@ def resolve_all_category_settings(groups, candidates, state, defaults, pulled_in
             # "sequential" numbers along the path; "room" takes the element's room number. A
             # category brought in for its rooms starts on "room", a picked one on "sequential".
             "source": entry.get("source") or ("room" if category in (pulled_in or ()) else "sequential"),
-            "parameter": resolve_category_parameter(
-                candidates.get(category) or [], entry, shared_parameter=shared_parameter, single=single),
+            "parameter": resolve_category_parameter(candidates.get(category) or [], entry, numbering),
             "start": _as_int(entry.get("start"), defaults.get("start", 1)),
             "prefix": (entry.get("prefix") if entry.get("prefix") is not None
                        else defaults.get("prefix", "")) or "",
             "padding": _as_int(entry.get("padding"), defaults.get("padding", 0)),
         }
     return out
-
-
-def plan_change_count(groups, arrangement=None):
-    """How many changes a plan makes: values written plus viewports moved.
-
-    Zero means a transaction would commit nothing and still report success, so check it before
-    opening one.
-    """
-    count = 0
-    for group in groups or []:
-        count += len(group.get("values") or [])
-    if arrangement:
-        count += len(arrangement.get("placements") or [])
-    return count
 
 
 def _as_int(raw, fallback):
