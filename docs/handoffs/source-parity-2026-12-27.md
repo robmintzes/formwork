@@ -4,7 +4,7 @@ Branches, each stacked on the one before: `robmintzes/source-parity` (foundation
 `robmintzes/workspace-kit-array` (shared kit and Array Along Path, PR #12),
 `robmintzes/gpl-tools` (a license per tool, and Reload, PR #14),
 `robmintzes/pattern-studio` (Pattern Studio, and the kit it needs, PR #15),
-`robmintzes/copy-filters` (Copy Filters, PR #16).
+`robmintzes/copy-filters` (Copy Filters, PR #16), `robmintzes/inplace-to-loadable` (InPlace to Loadable).
 
 ## Goal
 
@@ -18,10 +18,12 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - **Under GPL-3.0-only, one folder each** (Rob, 2026-12-27, [ADR 0011](../decisions/0011-tools-under-gpl.md)):
   Pattern Studio and Reload (pyRevit); Renumber Along Path, Legend Labels, InPlace to Loadable
   (pyChilizer); Copy Filters, 3D by Workset (EF-Tools). The rest of Formwork stays MIT.
-- **Left out for now:** tools credited to others with no permission recorded. Tag Doctor,
-  Replace Element, 3D by Scope Box, BIM Help (Junho Lee); the Mask View buttons (Shuang Bi).
-- **Waiting on Rob:** Legend Labels and 3D by Workset also credit Junho Lee, on top of the GPL authors. The
-  decision for GPL-3.0 covers the GPL part only, so neither is started until Junho's part is cleared.
+- **Waiting on Rob:** the six tools that credit Junho Lee. Compared line by line on 2026-12-27, none of Junho's code is in
+  today's versions. Legend Labels' first version was pyChilizer's with nothing added, and 3D by Workset's had about 30 lines of
+  Junho's (the coordination view type, and its template's worksets). Those two, Tag Doctor, Replace Element, 3D by Scope
+  Box and BIM Help have since been rewritten, and share only stock lines such as imports with what Junho wrote. Rob was
+  asked whether to port them on that basis, with the credit kept. Not started until Rob says so.
+- **Left out for now:** the Mask View buttons (Shuang Bi), with no permission recorded. Not compared.
 - **Pattern Studio is in,** with pyRevit's engine as it is. A clean-room replacement was started
   and stopped the same day; it stays on `robmintzes/pattern-engine`, unmerged.
 
@@ -41,14 +43,17 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    `pyRevit_config.ini.bak-2026-12-27-before-bimxbert-live-check`). In Revit 2024 to 2027: Web Tool
    Demo first, then Array Along Path, Copy Filters, Pattern Studio and Reload. Each tool's list is at the end of its
    guide (`docs/toolbar/tools/` there). Nothing generated here has run in Revit yet.
-2. The Array Along Path bugs that the source tool shares are reported there as issue #874.
-3. The licensed tools: Reload, Pattern Studio and Copy Filters are built and reviewed. Next are InPlace to Loadable and
-   Renumber Along Path, then Legend Labels and 3D by Workset once they are cleared.
+2. Bugs the source tools share are reported there: Array Along Path in issue #874, Copy Filters in #875. InPlace to
+   Loadable's (RELEASE_RECORD R14, "Changed") are not reported yet; ask Rob.
+3. The licensed tools: Reload, Pattern Studio, Copy Filters and InPlace to Loadable are built. Next is Renumber Along Path,
+   then Legend Labels and 3D by Workset once they are cleared.
 4. Then Spline to Arcs, Segment Slicer, Grid Bubbles, Crop Adjust, and the review-table tools.
 
 5. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
    decided; whether to make it MIT is Rob's to say. Its template inventory, planner and runner would suit other
-   view-template tools, which is when the question starts to matter.
+   view-template tools, which is when the question starts to matter. Rob asked for the pros and cons of moving all of
+   Formwork to GPL-3.0; the advice given was to keep the split (it would reach the tools firms build on the kit, and
+   is hard to undo).
 
 ## Incremental Edit Log
 
