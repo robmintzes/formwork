@@ -824,7 +824,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         result, details = self._run(runtime, RENUMBER_SCRIPT, case)
         found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
         self.assertEqual((found["error"], found["values"], found["shelves"]), (None, ["Ä-07", "Ä-08", "Ä-09", "Ä-10", "Ä-11", "Ä-12"], 2), details)
-        self.assertEqual((found["summary"], found["lines"]), ("Renumbered 6 and arranged 6", 1), details)
+        self.assertEqual((found["summary"], found["lines"]), ("Renumbered 6, arranged 6 and deleted 3 lines", 1), details)
         self.assertEqual(found["numbers"], ["Ä-07", "Ä-08", "Ä-09", "Ä-12", "Ä-11", "Ä-10"], details)
         self.assertIn("4 → Ä-10  Möbel - Detail", found["log"], details)
         self.assertEqual([row[:2] for row in found["rows"][:4]], [

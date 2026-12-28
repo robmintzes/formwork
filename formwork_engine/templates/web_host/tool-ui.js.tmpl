@@ -1085,9 +1085,11 @@
   };
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", function () { initUsageBadges(); liveRegion(); }, { once: true });
+    document.addEventListener("DOMContentLoaded", function () {
+      initUsageBadges();
+      liveRegion();                 // it has to be there before its first words, or they may not be read out
+    }, { once: true });
   } else {
     initUsageBadges();
-    liveRegion();                   // it has to be there before its first words, or they may not be read out
   }
 })();
