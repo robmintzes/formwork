@@ -115,15 +115,14 @@ def _others(doc, view, frame, made):
 
 
 def tag_view(doc, view, record, chosen, types, tags):
-    """Tag what ``record`` has of a view. ``chosen`` is {host: rule}, ``types`` {host: the id of its tag type} and ``tags`` a tally.Tagged, which gets the
+    """Tag what ``record`` has of a view, which was made right before with the same ``tags``. ``chosen`` is {host: rule}, ``types`` {host: the id of its tag type} and ``tags`` a tally.Tagged, which gets the
     new ones. Returns a result as tally.py has it. Raises Unsure when Revit didn't confirm that a view is as it was."""
     result = tally.result_of(record)
     owner = reader.held(doc, view)
     if owner:
         result.update(status="left", why=u"{} is editing this view.".format(owner))
         return result
-    # What a view and its dependent views share can have got its tag in the other one.
-    work = [item for item in record["items"] if item["host"] in chosen and not tags.has(record["view"], categories.BY_HOST[item["host"]]["tag"], item["element"])]
+    work = [item for item in record["items"] if item["host"] in chosen]
     kinds = dict([(host, doc.GetElement(eid(types[host]))) for host in set([item["host"] for item in work])])
     frame, scale, kept = reader.frame_of(view), view.Scale, []
 
@@ -135,8 +134,6 @@ def tag_view(doc, view, record, chosen, types, tags):
                 tally.refuse(result, item["host"], reason)
             else:
                 made.append((tag, item))
-        if not made:
-            raise _Nothing()
         doc.Regenerate()
         for tag, item in made:
             box, reason = _one(doc, lambda: _place(tag, view, item, chosen[item["host"]], frame, scale))
@@ -171,9 +168,7 @@ def tag_view(doc, view, record, chosen, types, tags):
 def _mine(doc, unique, owner):
     """A tag that a run has made, or None when it is gone."""
     element = doc.GetElement(unique)
-    if not isinstance(element, (DB.IndependentTag, DB.SpatialElementTag)) or eid_int(element.OwnerViewId) != owner:
-        return None
-    return element
+    return element if element is not None and eid_int(element.OwnerViewId) == owner else None
 
 
 def tags_of(doc, made):

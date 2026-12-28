@@ -166,6 +166,30 @@ class FindTests(ToolCase):
         self.go("find")
         self.assertNotIn(COLUMNS, self.counts())
 
+    def test_more_about_linked_models(self):
+        doc = support.project()
+        empty = rt.RevitLinkInstance(doc, doc.structure)
+        empty.source = None                                     # not loaded
+        by_type = rt.RevitLinkInstance(doc, doc.structure)
+        by_type.kind.ways["Level 1"] = rt.way("ByLinkView", doc.structure.plan)
+        dependent = rt.ViewPlan(doc.structure, "Framing - North", primary=doc.structure.plan)
+        doc.link.ways["Level 1"] = rt.way("Custom", dependent)
+        rt.Space(doc.structure, "Shaft", [(0, 0), (4, 0), (4, 4), (0, 4)], (2, 2))
+        doc.level_1.shows += [empty, by_type]
+        self.start(doc, find=False)
+        self.call("set_scope", "view", linked=True)
+        self.go("find")
+        self.assertEqual(self.counts("to_tag", "tagged")[COLUMNS], (2, 1), "the tags of a dependent view are its primary view's")
+        self.assertEqual(self.state["found"]["links"], [{"name": "Structure.rvt", "to_tag": 2, "by_view": 1}])
+        self.assertNotIn("OST_MEPSpaces", self.counts(), "Revit can't tag a linked space")
+
+    def test_what_has_no_shape_and_what_only_looks_like_a_tag(self):
+        doc = support.project()
+        doc.level_1.shows.append(rt.Thing(doc, "OST_Rooms", "Not placed", None))
+        rt.Thing(doc, "OST_RoomTags", "A symbol in the category of room tags", None)
+        self.start(doc)
+        self.assertEqual((self.counts("to_tag", "tagged")[ROOMS], self.state["found"]["unread"]), ((2, 1), 0))
+
     def test_an_older_revit(self):
         self.start(links=False, columns=False)
         self.assertIn("Revit 2024 and newer", self.state["links_why"])
@@ -173,6 +197,8 @@ class FindTests(ToolCase):
         self.assertFalse(self.state["scope"]["linked"])
         self.go("find")
         self.assertEqual(self.state["found"]["links"], [])
+        self.script.remembered.write("auto-tag", {"linked": True})
+        self.assertFalse(self.script.AutoTagWindow(self.script.uidoc).init_data()["scope"]["linked"], "that was on another computer's Revit")
 
     def test_the_scopes(self):
         doc = support.project()
@@ -182,6 +208,8 @@ class FindTests(ToolCase):
         self.go("find")
         self.assertEqual(self.state["found"]["names"], ["Level 2", "Level 1 - Furniture", "Level 1 - Ceiling"])
         self.assertEqual([each["name"] for each in self.progress], ["", "Level 1 - Furniture", "Level 1 - Ceiling"])
+        self.call("set_scope", "sheets", [], [doc.sheets[1].Id.Value])
+        self.assertFalse(self.state["found"]["current"], "fewer sheets")
         self.assertIn("no such choice", self.refused("set_scope", "everything"))
         self.call("set_scope", "views", [])
         self.assertIn("no views", self.refused("find"))
@@ -210,8 +238,13 @@ class FindTests(ToolCase):
 
     def test_the_views_to_pick(self):
         doc = support.project()
+        planned = rt.ViewSheet(doc, "A-900", "Planned")
+        planned.IsPlaceholder = True
         self.start(doc)
+        asked, answer = [], doc.level_1.get_Parameter
+        doc.level_1.get_Parameter = lambda which: asked.append(which.Name) or answer(which)
         there = self.call("views_to_pick")
+        self.assertEqual(asked, ["Never used", "View category"], "only those of views, because there can be hundreds")
         self.assertEqual(there["by"], ["View type", "View category"], "a parameter of doors is none of a view, and one without a value is no help")
         self.assertEqual([each["name"] for each in there["views"]], ["Gross areas", "Level 1", "Level 1 - Ceiling", "Level 1 - Furniture", "Level 1 - North", "Level 1 - Working", "Level 2"])
         first = there["views"][1]
@@ -236,6 +269,20 @@ class FindTests(ToolCase):
         self.go("find", between=lambda step: self.call("stop") if step == 2 else None)
         self.assertEqual((self.state["found"], self.state["busy"], self.state["categories"]), (None, "", []))
 
+    def test_the_project_is_left_while_it_is_looked_through(self):
+        doc = support.project()
+        self.start(doc)
+        self.call("set_scope", "on_sheets")
+        revit = sys.modules["pyrevit"].revit
+
+        def leave(step):
+            if step == 1:
+                self.assertIsNone(self.call("look_again")["found"], "what was found before is of other views")
+            if step == 2:
+                revit.doc = None
+        self.go("find", between=leave)
+        self.assertEqual((self.state["found"], "Another project is active" in self.state["error"]), (None, True))
+
     def test_only_stop_gets_through_meanwhile(self):
         self.start(on=[ROOMS])
 
@@ -246,6 +293,7 @@ class FindTests(ToolCase):
                     self.assertIn("Wait until this is done", self.refused(method, *args))
                 self.assertEqual(self.call("look_again")["busy"], "find")
                 self.assertEqual(self.call("preview", ROOMS)["state"], "reading")
+                self.assertIn("Wait until this is done", self.refused("preview", ROOMS, read=True))
         self.go("find", between=look)
         self.assertEqual(self.state["busy"], "")
 
@@ -346,6 +394,26 @@ class PlacementTests(ToolCase):
         at = dict([(tag.element._name, (round(tag.head.X, 6), round(tag.head.Y, 6))) for tag in self.tags()])
         self.assertEqual(at, {"Plant room": (2, 2), "Gross area": (20, 17), "Around the court": (3, 3)}, "the middle of the last one is in the court")
 
+    def test_a_rooms_tag_starts_in_the_room(self):
+        doc = support.project()
+        doc.warns = ["Auto Tag: Level 1"]
+        self.start(doc, on=[ROOMS])
+        self.rule(ROOMS, position="E", offset="2")
+        self.assertEqual(self.tag()["views"][0]["warnings"], [], "or Revit would warn about it")
+
+    def test_rooms_that_know_less(self):
+        doc = support.project()
+        doc.lobby.Location = rt.plain()                         # no point of its own
+        near = rt.Room(doc.structure, "Linked room", [(0, 0), (10, 0), (10, 6), (0, 6)], (1, 1))
+        doc.link.place = rt.Transform(rt.XYZ(100, 50), rt.XYZ(0, 1), rt.XYZ(-1, 0))
+        self.start(doc, find=False)
+        self.call("set_scope", "view", linked=True)
+        self.go("find")
+        self.call("choose", [ROOMS], True)
+        self.assertEqual((self.tag()["made"], self.state["result"]["views"][0]["refused"]), (3, []))
+        [tag] = [tag for tag in self.tags() if tag.element is near]
+        self.assertEqual((round(tag.head.X, 6), round(tag.head.Y, 6)), (97, 55), "the middle, which is in the room where the link has it")
+
     def test_another_type_of_a_room_tag(self):
         doc = support.project()
         self.start(doc, on=[ROOMS])
@@ -379,12 +447,17 @@ class PlacementTests(ToolCase):
         self.start(doc, on=[FURNITURE])
         self.assertEqual(self.tag()["made"], 1)
         self.assertAlmostEqual(self.head(self.tags()[0])[0], 33 + 2.5 + EIGHTH * 48 - 3)
+        self.call("take_back")
+        self.rule(FURNITURE, leader=True)
+        self.tag()
+        self.assertAlmostEqual(self.head(self.tags()[0])[0], 33 + 2.5 + EIGHTH * 48 - 3)
 
 
 class RunTests(ToolCase):
     def test_a_run_and_what_it_says(self):
         self.start(on=[ROOMS, DOORS, FURNITURE])
-        done = self.tag()
+        done = self.tag(between=lambda step: self.touch())
+        self.assertEqual(sorted(self.script.remembered.read("auto-tag")["last"]), [DOORS, FURNITURE, ROOMS], "kept before anything can go wrong")
         self.assertEqual((done["status"], done["summary"], self.state["made"], self.state["error"]), ("success", "11 tags in 1 view.", 11, ""))
         self.assertEqual(self.counts("to_tag", "tagged"), {ROOMS: (0, 3), DOORS: (0, 3), FURNITURE: (0, 8), CASEWORK: (1, 0), WALLS: (3, 0)})
         self.assertEqual(self.state["primary"], {"label": "Tag elements", "enabled": False, "why": "All that can get a tag here has one."})
@@ -404,6 +477,7 @@ class RunTests(ToolCase):
         self.assertEqual(self.tag()["made"], 11)
         [desk] = [tag for tag in self.tags() if tag.element is doc.desks[1]]
         self.assertAlmostEqual(PlacementTests.gaps(self, desk, doc.desks[1])[2], EIGHTH * 48, msg="beside where it is now")
+        self.assertEqual(self.counts("to_tag", "tagged"), {ROOMS: (0, 3), DOORS: (0, 3), FURNITURE: (0, 9), CASEWORK: (1, 0), WALLS: (3, 0)}, "as they are now")
         self.assertEqual(len([tag for tag in self.tags(by_hand=True) if tag.element is doc.doors[0]]), 1)
 
     def test_what_is_gone_by_then(self):
@@ -444,6 +518,7 @@ class RunTests(ToolCase):
         done = self.tag()
         self.assertEqual((done["status"], done["summary"], done["views"][0]["refused"][0]["reason"]), ("failed", "No tags were made.", "Revit made no tag."))
         self.assertEqual((self.tags(), self.state["made"]), ([], 0))
+        self.assertEqual([each for each in doc.events if each.startswith("commit")], [], "and no step to undo")
         self.assertIn("nothing to take back", self.refused("take_back"))
 
     def test_an_error_takes_back_the_view_and_no_other(self):
@@ -555,6 +630,16 @@ class TakeBackTests(ToolCase):
         self.assertEqual(len(self.tags()), 2)
         self.assertEqual(self.call("look_again")["made"], 2, "they can still be taken back")
 
+    def test_all_of_them_are_gone(self):
+        doc = support.project()
+        self.start(doc, on=[ROOMS])
+        self.tag()
+        for tag in self.tags():
+            doc.elements.pop(tag.Id.Value)
+        before = len(doc.events)
+        self.call("take_back")
+        self.assertEqual((self.state["notices"], len(doc.events)), (["0 tags are taken back. 2 were gone already."], before))
+
     def test_an_id_that_means_something_else_by_now(self):
         doc = support.project()
         self.start(doc, on=[ROOMS])
@@ -628,6 +713,11 @@ class RuleTests(ToolCase):
         self.assertEqual(self.state["presets"], ["plans"])
         self.assertIn("no such preset", self.refused("use_preset", "Another"))
         self.assertIn("a name", self.refused("save_preset", "  "))
+        self.script.Outside.room = 40
+        self.assertIn("no room for another preset", self.refused("save_preset", "Long"))
+        self.assertEqual(self.call("look_again")["presets"], ["plans"])
+        del self.script.Outside.room
+        self.script.Outside.room = 50000
         for number in range(14):
             self.call("save_preset", f"Preset {number}")
         self.assertIn("room for 15", self.refused("save_preset", "One more"))
@@ -637,7 +727,9 @@ class RuleTests(ToolCase):
         self.start(doc, on=[ROOMS, FURNITURE])
         self.rule(FURNITURE, type=["Furniture Tag", "Mark and description"], position="N")
         self.call("save_preset", "Mine")
+        self.rule(ROOMS, position="W")
         self.window.control.close()
+        self.assertEqual(self.script.remembered.read("auto-tag")["last"][ROOMS]["position"], "W")
         # The next project has no such type, and no room tag at all.
         for kind in (doc.kinds.described, doc.kinds.room, doc.kinds.room_name):
             doc.elements.pop(kind.Id.Value)
@@ -654,13 +746,20 @@ class RuleTests(ToolCase):
         self.assertEqual(self.state["notices"], ["This project doesn't have the tag types of the preset for Furniture. Choose others for them."])
         self.assertFalse(self.category(FURNITURE)["on"])
 
+    def test_all_are_checked_but_for_those_without_a_tag(self):
+        self.start()
+        self.call("choose", [each["host"] for each in self.state["categories"]], True)
+        self.assertEqual([each["host"] for each in self.state["categories"] if each["on"]], [ROOMS, DOORS, FURNITURE, WALLS])
+        self.assertFalse(self.window.control.rules[CASEWORK]["on"], "nor later, when a tag is loaded and nobody thinks of it")
+
     def test_a_damaged_file_is_nothing(self):
         doc = support.project()
         self.start(doc, find=False)
-        for kept in ({"last": [1], "presets": {"a": 1}, "linked": "x"}, {"last": {DOORS: {"position": "Q"}, "OST_Roofs": {}, ROOMS: 5}, "presets": [3, {"name": 4}, {"name": "Good", "rules": {DOORS: {"on": True, "more": 1}}}]}):
+        for kept in ({"last": [1], "presets": {"a": 1}, "linked": "x"}, {"last": {DOORS: {"position": "Q"}, FURNITURE: {"offset": 9.5, "position": "N"}, WALLS: {"offset": True}, "OST_Roofs": {}, ROOMS: 5}, "presets": [3, {"name": 4}, {"name": "Good", "rules": {DOORS: {"on": True, "more": 1}}}]}):
             self.script.remembered.write("auto-tag", kept)
             window = self.script.AutoTagWindow(self.script.uidoc)
             self.assertIn(window.init_data()["presets"], ([], ["Good"]))
+            self.assertEqual(window.control.rules, {})
 
 
 class PreviewTests(ToolCase):
@@ -681,6 +780,7 @@ class PreviewTests(ToolCase):
         self.start()
         shape = self.call("preview", ROOMS, read=True)["tag"]
         self.assertEqual((len(shape["lines"]), len(shape["texts"])), (4, 2), "and no reference line")
+        self.assertEqual(shape["texts"][0]["bold"], True)
         self.rule(ROOMS, type=["Room Tag", "Name only"])
         self.assertEqual(len(self.call("preview", ROOMS)["tag"]["lines"]), 0)
 
@@ -691,6 +791,74 @@ class PreviewTests(ToolCase):
         self.assertEqual((plain["state"], plain["missed"], len(plain["tag"]["lines"])), ("ready", [], 4))
         self.assertTrue(all(copy.closed for opened in doc.copies for copy in [opened, *opened.copies]))
         self.assertAlmostEqual(plain["tag"]["box"][2], 0.36, 2)
+
+    def read(self, draw, names=("Mark",)):
+        """What is drawn of a tag family like this one."""
+        doc = support.project()
+        family = rt.TagFamily(doc, "Trial Tag", draw)
+        for name in names:
+            rt.TagType(doc, "OST_DoorTags", family, name)
+        self.start(doc)
+        self.rule(DOORS, type=["Trial Tag", names[0]])
+        found = self.call("preview", DOORS, read=True)
+        self.assertEqual(found["state"], "ready", found["why"])
+        return found
+
+    def test_what_does_not_print_is_not_drawn(self):
+        def draw(copy):
+            rt.lines(copy, [(0, 0), (1, 0)])
+            rt.lines(copy, [(0, 1), (1, 1)], style="OST_InvisibleLines")
+            rt.lines(copy, [(0, 2), (1, 2)], category="OST_InvisibleLines")
+            rt.lines(copy, [(0, 3), (1, 3)], category="OST_SketchLines")
+            rt.lines(copy, [(0, 4), (1, 4)])[0].CurveElementType = "ReferenceLine"
+            rt.lines(copy, [(0, 5), (1, 5)])[0].IsReferenceLine = True
+            rt.FilledRegion(copy, [(0, 6), (1, 6), (1, 7)], when=lambda tag: False)
+            region = rt.FilledRegion(copy, [(0, 8), (1, 8), (1, 9)])
+            region.sketch.lines[0].LineStyle = rt.plain(GraphicsStyleCategory=rt.plain(Id=rt.Id("OST_InvisibleLines")))
+        tag = self.read(draw)["tag"]
+        self.assertEqual(len(tag["fills"]), 1)
+        self.assertEqual(sorted(set([point[1] for line in tag["lines"] for point in line])), [0, 8, 9])
+        self.assertEqual(len(tag["lines"]), 3, "a line, and two of the three sides of the region")
+
+    def test_a_nested_annotation_has_the_values_that_it_has_in_the_tag(self):
+        def symbol(own_types, kind="A", **more):
+            """How many lines there are of a symbol, whose line shows when its parameter Shown is on."""
+            def draw_symbol(copy):
+                rt.parameter(copy, "Shown", 0)
+                rt.parameter(copy, "Worked out", 1, formula=True)
+                rt.lines(copy, [(0, 0), (1, 0)], when=lambda inner: inner.value("Shown") == 1)
+                rt.lines(copy, [(0, 1), (1, 1)])
+            family = rt.TagFamily(rt.Document("Elsewhere"), "Symbol", draw_symbol, types=own_types)
+
+            def draw(copy):
+                rt.lines(copy, [(0, 5), (1, 5)])
+                rt.AnnotationSymbol(copy, family, kind, **{"values": {"Shown": 1, "Worked out": 7}, **more})
+            found = self.read(draw)
+            return len(found["tag"]["lines"]) - 1, found["missed"]
+        self.assertEqual(symbol(["A", "B"]), (2, []))
+        self.assertEqual(symbol(["A", "B"], values={"Shown": 0}), (1, []))
+        self.assertEqual(symbol(["Only one"]), (2, []), "there is nothing to choose")
+        self.assertEqual(symbol([]), (2, []), "it has its one type only in the tag")
+        self.assertEqual(symbol(["B", "C"]), (0, ["Symbol"]), "nobody knows which")
+        self.assertEqual(symbol(["A"], values={"Shown": rt.ElementId(5)}), (0, ["Symbol"]), "something of the tag's own family")
+
+    def test_annotations_that_are_too_deep_or_do_not_lie_flat(self):
+        elsewhere = rt.Document("Elsewhere")
+        endless = rt.TagFamily(elsewhere, "Endless", None, types=["A"])
+
+        def draw(copy):
+            rt.lines(copy, [(0, 0), (1, 0)])
+            rt.AnnotationSymbol(copy, endless, "A")
+        endless.draw = draw
+        found = self.read(draw)
+        self.assertEqual((len(found["tag"]["lines"]), found["missed"]), (5, ["Endless"]))
+        upright = rt.TagFamily(elsewhere, "Upright", lambda copy: rt.lines(copy, [(0, 0), (1, 0)]), types=["A"])
+
+        def stand(copy):
+            rt.lines(copy, [(0, 0), (1, 0)])
+            rt.AnnotationSymbol(copy, upright, "A").way.BasisY = rt.XYZ(0, 0, 1)
+        found = self.read(stand)
+        self.assertEqual((len(found["tag"]["lines"]), found["missed"]), (1, ["Upright"]))
 
     def test_one_that_cannot_be_drawn_is_left_out(self):
         doc = support.project()

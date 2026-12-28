@@ -83,14 +83,8 @@ def is_sheet(view):
 
 
 def views_on(doc, sheets):
-    """The views on these sheets, each once."""
-    found, seen = [], set()
-    for sheet in sheets:
-        for key in sheet.GetAllPlacedViews():
-            if eid_int(key) not in seen:
-                seen.add(eid_int(key))
-                found.append(doc.GetElement(key))
-    return [view for view in found if view is not None]
+    """The views on these sheets. A plan can only be on one."""
+    return [view for view in [doc.GetElement(key) for sheet in sheets for key in sheet.GetAllPlacedViews()] if view is not None]
 
 
 def all_sheets(doc):
@@ -348,7 +342,7 @@ def read_view(doc, view, tags, with_links=False, links_read=None):
     """A record of a view, as tally.py has it. ``links_read`` keeps the tags of linked models from one view to the next."""
     made = _View(doc, view, tags, {} if links_read is None else links_read)
     made.take(_of(DB.FilteredElementCollector(doc, view.Id), [row["host"] for row in made.rows]), made.rows)
-    if with_links and can_read_links():
+    if with_links:
         for link in list(DB.FilteredElementCollector(doc, view.Id).OfClass(DB.RevitLinkInstance)):
             made.take_link(link)
     return {"view": made.key, "name": view.Name, "kind": made.kind, "scale": view.Scale, "items": made.items, "counts": made.counts, "links": made.links}

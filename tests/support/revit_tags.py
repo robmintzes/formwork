@@ -67,6 +67,7 @@ class Document(revit_marks.Document):
         self.untaggable, self.stuck, self.usual, self.view_texts, self.open_family, self.copies = set(), set(), {}, [], None, []
         self.Create = plain(NewRoomTag=staticmethod(self._room_tag), NewSpaceTag=staticmethod(self._space_tag), NewAreaTag=staticmethod(self._area_tag))
         self.no_tag = False         # Revit can return nothing instead of a tag
+        self.warns = ()             # the names of the transactions in which a tag that starts outside of its room is a warning
 
     def GetDefaultFamilyTypeId(self, category):
         found = [kind for name, kind in self.usual.items() if NUMBERS[name] == category.Value]
@@ -86,7 +87,9 @@ class Document(revit_marks.Document):
         self.must_be_open()
         if self.no_tag:
             return None
-        height = element.Location.Point.Z
+        if not element.has(XYZ(*[getattr((link.GetTotalTransform().Inverse.OfPoint if link is not None else lambda point: point)(XYZ(place.U, place.V)), each) for each in "XY"] + [1])):
+            self.failures = self.failures + [(name, ("Warning", "The tag is outside of its element.")) for name in self.warns]
+        height = 0.0
         return kind(self, self.GetElement(view), self.usual[kind.category], element, link, XYZ(place.U, place.V, height))
 
     def _room_tag(self, room, place, view):
@@ -195,11 +198,12 @@ class Reference(object):
 
 
 class RevitLinkInstance(Element):
-    """``ways`` is {view's name: how it shows this link}, as ``way`` makes one."""
+    """``ways`` is {view's name: how it shows this link}, as ``way`` makes one. Without a ``source`` it isn't loaded."""
 
     def __init__(self, doc, source, place=None):
         Element.__init__(self, doc, source.Title + " : 1")
         self.source, self.place, self.kind, self.ways = source, place or Transform(), Element(doc, source.Title + ".rvt"), {}
+        self.kind.ways = {}         # the same of its type, for views where the link has none of its own
 
     def GetLinkDocument(self):
         return self.source
@@ -405,7 +409,7 @@ class OtherView(revit_legends.View):
 
 def _overrides(view, key):
     link = view.Document.GetElement(key)
-    return link.ways.get(view._name) if isinstance(link, RevitLinkInstance) else None
+    return link.ways.get(view._name)
 
 
 class ViewSheet(revit_legends.ViewSheet):
@@ -456,6 +460,8 @@ class _Manager(object):
 
     def Set(self, parameter, value):
         self._open()
+        if parameter.IsDeterminedByFormula:
+            raise Refusal("The parameter is determined by a formula.")
         parameter.value = value
 
 
@@ -475,7 +481,7 @@ class FamilyCopy(revit_legends.Document):
         return copy
 
     def Close(self, save):
-        assert save is False and not self.IsModifiable
+        assert save is False and not self.IsModifiable and not [each for each in self.events if each.startswith("commit")]
         self.closed = True
 
     def value(self, name):
@@ -606,6 +612,13 @@ def modules(doc, alerts=None, links=True, columns=True):
     db.TagOrientation = db.SpatialElementTagOrientation = plain(Horizontal="Horizontal", Vertical="Vertical")
     db.SpatialElementBoundaryOptions = object
     db.StorageType, db.CurveElementType = plain(String="String"), plain(ReferenceLine="ReferenceLine")
+    status = db.WorksharingUtils.GetCheckoutStatus
+
+    def asked(doc, key):
+        if not doc.IsWorkshared:
+            raise Refusal("The document is not workshared.")
+        return status(doc, key)
+    db.WorksharingUtils.GetCheckoutStatus = asked
     return found
 
 

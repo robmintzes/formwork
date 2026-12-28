@@ -130,6 +130,13 @@ class DrawingTests(RuleCase):
 
 
 class CountTests(RuleCase):
+    def test_a_tag_counts_in_every_view_that_shares_it(self):
+        tags = self.tally.Tagged({2: 1, 3: 1})
+        tags.add(2, "OST_DoorTags", (0, 7))
+        tags.add(1, self.categories.ANY_CATEGORY, (0, 8))
+        self.assertEqual([tags.has(view, "OST_DoorTags", (0, 7)) for view in (1, 2, 3, 4)], [True, True, True, False])
+        self.assertEqual([tags.has(3, "OST_RoomTags", key) for key in ((0, 7), (0, 8), (5, 8))], [False, True, False])
+
     def test_a_report(self):
         def view(name, status="done", made=0, **more):
             return {**self.tally.result_of({"view": 1, "name": name}), "status": status, "made": made, **more}
