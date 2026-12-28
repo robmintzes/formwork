@@ -479,13 +479,13 @@ def problem_text(problem, units_key, short_ft):
         return "Wall %d: the arc's radius is %s, but the wall reaches %s toward its center." % (
             index, fmt(problem["radius_ft"]), fmt(problem["reach_ft"]))
     if code == "cannot_meet":
-        return "Joint %d: the arcs kink %.1f deg, too sharp for these walls to meet." % (
+        return "Joint %d: the arcs bend %.1f deg, too sharp for these walls to meet." % (
             index, problem["kink_deg"])
     if code == "too_short":
         return "Wall %d: trimmed to %s on its centerline where it meets its neighbors." % (
             index, fmt(problem["length_ft"]))
     if code == "invalid_segment":
-        return "Segment %d did not fit, so no wall can be built on it." % index
+        return "Piece %d is outside the limits, so no wall can be built on it." % index
     if code == "height":
         return u"The unconnected height must be more than 0 and at most %s." % fmt(MAX_HEIGHT_FT)
     if code == "top_below_base":

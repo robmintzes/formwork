@@ -63,7 +63,7 @@ def of_line(index, line):
     def find():
         ends = _ends(curve)
         return None if ends is None else (curve, curve.Reference, ends)
-    return Target("Segment {}".format(index + 1), curve.Reference, find)
+    return Target("Piece {}".format(index + 1), curve.Reference, find)
 
 
 def of_wall(index, wall, face, view):

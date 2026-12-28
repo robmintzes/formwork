@@ -42,6 +42,7 @@ TOOL = ToolPort(
         *(("{ns}_arcs_" + name + ".py", name + ".py") for name in MODULES),
         ("tool.html", "tool.html"),
         ("tool.css", "tool.css"),
+        ("fit-preview.css", "fit-preview.css"),
         ("fit-preview.js", "fit-preview.js"),
         ("tool.js", "tool.js"),
     ),

@@ -210,12 +210,17 @@ def main():
         return
     try:
         source = pick(doc, uidoc)
-        if source is None:
-            return
-        problem = lines.problem_with(doc, source)
-        if problem:
-            forms.alert(problem, title=TITLE)
-            return
+    except InvalidOperationException as error:
+        log("Spline to Arcs: picking failed: {}", error)
+        forms.alert(PICK_NOWHERE, title=TITLE)
+        return
+    if source is None:
+        return
+    problem = lines.problem_with(doc, source)
+    if problem:
+        forms.alert(problem, title=TITLE)
+        return
+    try:
         window = SplineToArcsWindow(doc, source)
         application, watch = doc.Application, window.project_changed
         application.DocumentChanged += watch
@@ -223,10 +228,6 @@ def main():
             window.show()
         finally:
             application.DocumentChanged -= watch
-    except InvalidOperationException as error:
-        log("Spline to Arcs: picking failed: {}", error)
-        forms.alert(PICK_NOWHERE, title=TITLE)
-        return
     except WebView2HostError as error:
         forms.alert(u"{}".format(error), title=TITLE)
         return

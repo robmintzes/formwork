@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """Lines in the project, and drawing others in the place of one (generated, managed file).
 
-New lines are the old one's own kind, in its view or on its sketch plane, with its line style. In a family they also take
-over what decides how a line shows: subcategory, visibility settings, the Visible box, and the family parameters that
-drive any of its parameters. Only ``Replacement`` writes, inside a transaction that its caller has open.
+New lines are the old one's own kind, in its view or on its sketch plane, with its line style and workset. In a family they
+also take over what decides how a line shows: subcategory, visibility settings, the Visible box, and the family parameters
+that drive any of its parameters. Only ``Replacement`` writes, inside a transaction that its caller has open.
 """
 from __future__ import absolute_import, print_function
 
@@ -13,6 +13,8 @@ from .changes import Refused, refused
 from .compat import eid_int
 from .log import log
 
+SAME_PLACE = 0.001              # feet
+
 
 def kind_of(element):
     """"detail", "symbolic" or "model", or None for any other line."""
@@ -20,6 +22,18 @@ def kind_of(element):
         if isinstance(element, kind):
             return name
     return None
+
+
+def option_problem(doc, element, called):
+    """Why design options keep a line from being replaced, in a sentence or two, or None. New lines go to the option that is
+    being edited, or else to the main model, and Revit has no way to move them."""
+    if kind_of(element) == "detail" or doc.IsFamilyDocument:
+        return None
+    option, edited = element.DesignOption, DB.DesignOption.GetActiveDesignOptionId(doc)
+    if option is None:
+        return None if edited == DB.ElementId.InvalidElementId else (
+            "{} is in the main model, and a design option is being edited. Finish editing the option first.".format(called))
+    return None if option.Id == edited else u"{} is in the design option {}. Edit that option first.".format(called, option.Name)
 
 
 def attached_to(doc, element):
@@ -66,10 +80,12 @@ class Replacement(object):
         if self.view is None and self.plane is None:
             raise Refused("Revit no longer has the {} that {} is drawn {}.".format(
                 *(("view", called, "in") if self.kind == "detail" else ("sketch plane", called, "on"))))
-        self.drawn = []         # the ids of the new lines
         self.reference = self.kind == "model" and source.IsReferenceLine
-        self.notes = []         # what could not be carried over
+        self.workset = source.WorksetId.IntegerValue if doc.IsWorkshared and self.kind == "model" else None
+        self.drawn = []         # [(new line, the curve it was given)]
         self.links = []         # [(parameter's definition, the family parameter that drives it)]
+        self.unlinked = []      # [(parameter's name, family parameter's name)] that Revit would not link on a new line
+        self.said = []          # what else could not be carried over, or went along
         if self.in_family:
             self._read_family_settings(source)
 
@@ -89,9 +105,15 @@ class Replacement(object):
         visible = source.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
         self.hidden = visible is not None and visible.AsInteger() == 0 and manager.GetAssociatedFamilyParameter(visible) is None
 
+    @property
+    def notes(self):
+        """What the user has to know about the new lines, in sentences."""
+        return [u"{} is no longer driven by the family parameter {}. Link it again on the new lines.".format(*pair)
+                for pair in self.unlinked] + self.said
+
     def draw(self, curve):
         """One line in the old one's place. A setting that Revit refuses raises, because lines that show where the old one was
-        hidden are worse than no lines. A family parameter that can't be linked again is a note."""
+        hidden are worse than no lines. A family parameter that can't be linked again goes to ``unlinked``."""
         factory = self.doc.FamilyCreate if self.in_family else self.doc.Create
         if self.kind == "detail":
             line = factory.NewDetailCurve(self.view, curve)
@@ -101,7 +123,7 @@ class Replacement(object):
             line = factory.NewModelCurve(curve, self.plane)
         if line is None:
             raise Refused("Revit did not draw one of the new lines.")
-        self.drawn.append(eid_int(line.Id))
+        self.drawn.append((line, curve))
         if self.kind == "symbolic":         # before its style, which goes by the kind of reference
             if line.IsDrawnInForeground != self.foreground:         # Revit refuses to set some of these, even to what they are
                 line.IsDrawnInForeground = self.foreground
@@ -111,7 +133,19 @@ class Replacement(object):
             line.LineStyle = self.style
         if self.in_family:
             self._give_family_settings(line)
+        if self.workset is not None:
+            self._keep_workset(line)
         return line
+
+    def _keep_workset(self, line):
+        """Revit puts a new line on the active workset."""
+        parameter = line.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM)
+        if parameter is None or parameter.AsInteger() == self.workset:
+            return
+        if parameter.IsReadOnly or not refused(lambda: parameter.Set(self.workset))[0]:
+            note = "The new lines are on the active workset. Revit would not put them on the workset of {}.".format(self.called)
+            if note not in self.said:
+                self.said.append(note)
 
     def _give_family_settings(self, line):
         if self.kind == "detail":
@@ -131,11 +165,10 @@ class Replacement(object):
             if parameter is not None:
                 _, reason = refused(lambda: self.doc.FamilyManager.AssociateElementParameterToFamilyParameter(parameter, driver))
             if reason is not None:
-                log(u"line elements: {} is not linked to {}: {}", definition.Name, driver.Definition.Name, reason)
-                note = u"{} is no longer driven by the family parameter {}. Link it again on the new lines.".format(
-                    definition.Name, driver.Definition.Name)
-                if note not in self.notes:
-                    self.notes.append(note)
+                pair = definition.Name, driver.Definition.Name
+                log(u"line elements: {} is not linked to {}: {}", pair[0], pair[1], reason)
+                if pair not in self.unlinked:
+                    self.unlinked.append(pair)
 
     def delete_source(self, strict):
         """Delete the old line. When Revit takes along something that ``attached_to`` didn't have, that is a note, or with
@@ -143,7 +176,7 @@ class Replacement(object):
         gone = set(eid_int(key) for key in self.doc.Delete(self.source_id))
         if eid_int(self.source_id) not in gone:
             raise Refused("Revit did not delete {}.".format(self.called))
-        if gone.intersection(self.drawn):
+        if gone.intersection(eid_int(line.Id) for line, _ in self.drawn):
             raise Refused("Revit would delete the new lines along with {}.".format(self.called))
         extra = gone - self.attached["ids"] - set([eid_int(self.source_id)])
         if extra:
@@ -151,7 +184,20 @@ class Replacement(object):
             more = "another element" if len(extra) == 1 else "{} other elements".format(len(extra))
             if strict:
                 raise Refused("Revit would delete {} along with {}.".format(more, self.called))
-            self.notes.append("Revit deleted {} along with {} that the window didn't name.".format(more, self.called))
+            self.said.append("Revit deleted {} along with {} that the window didn't name.".format(more, self.called))
+
+    def check(self):
+        """Raise Refused unless every new line is in the project as it was drawn. An updater, for one, can still change lines
+        while Revit commits them."""
+        for line, curve in self.drawn:
+            now = line.GeometryCurve if line.IsValidObject else None
+            if now is None or not now.IsBound or abs(now.Length - curve.Length) > SAME_PLACE or not _same_ends(now, curve):
+                raise Refused("One of the new lines was changed or deleted while Revit saved them.")
+
+
+def _same_ends(first, second):
+    ends, others = [[curve.GetEndPoint(end) for end in (0, 1)] for curve in (first, second)]
+    return any(max(ends[0].DistanceTo(a), ends[1].DistanceTo(b)) <= SAME_PLACE for a, b in (others, others[::-1]))
 
 
 def _set(line, built_in, value, what):

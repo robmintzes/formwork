@@ -224,7 +224,7 @@ class UnitTests(unittest.TestCase):
     def test_the_log_lists_every_joints_station(self):
         self.assertEqual(fp.joint_stations_line([38.0 / 12.0, 93.5 / 12.0], "ft"),
                          "Joints along the chain from its start: 3'-2\", 7'-9 1/2\"")
-        self.assertEqual(fp.joint_stations_line([], "ft"), "No joints: the fit is one segment.")
+        self.assertEqual(fp.joint_stations_line([], "ft"), "No joints: it is one piece.")
 
 
 class QuickFixTests(unittest.TestCase):
@@ -237,14 +237,14 @@ class QuickFixTests(unittest.TestCase):
 
     def test_a_shorter_minimum_is_offered_only_when_the_span_can_then_split(self):
         # (source length in feet, current minimum in inches, unit, the new minimum, its button)
-        cases = ((8 / 12, 6.0, "ft", 3.0, "Try 3 in min"),
-                 (2.5 / 12, 6.0, "ft", 1.0, "Try 1 in min"),
+        cases = ((8 / 12, 6.0, "ft", 3.0, "Allow pieces of 3 in"),
+                 (2.5 / 12, 6.0, "ft", 1.0, "Allow pieces of 1 in"),
                  (2 / 12, 6.0, "ft", None, None),              # the fitter splits only above twice the minimum
                  (1.5 / 12, 6.0, "ft", None, None),
                  (8 / 12, 3.0, "ft", None, None),              # no smaller than the current one
-                 (170 / 304.8, 150 / 25.4, "mm", 75 / 25.4, "Try 75 mm min"),
-                 (170 / 304.8, 150 / 25.4, "m", 75 / 25.4, "Try 75 mm min"),
-                 (60 / 304.8, 150 / 25.4, "mm", 26 / 25.4, "Try 26 mm min"),
+                 (170 / 304.8, 150 / 25.4, "mm", 75 / 25.4, "Allow pieces of 75 mm"),
+                 (170 / 304.8, 150 / 25.4, "m", 75 / 25.4, "Allow pieces of 75 mm"),
+                 (60 / 304.8, 150 / 25.4, "mm", 26 / 25.4, "Allow pieces of 26 mm"),
                  (40 / 304.8, 150 / 25.4, "mm", None, None),
                  (60 / 304.8, 26 / 25.4, "mm", None, None),
                  (float("nan"), 6.0, "ft", None, None),
@@ -254,15 +254,15 @@ class QuickFixTests(unittest.TestCase):
                 self.check(fp.suggest_min_length_action(length, current, key), "min_length_in", value, label)
 
     def test_a_looser_deviation_is_offered_only_when_the_slider_can_reach_it(self):
-        cases = ((0.68, 0.5, "ft", 0.7, "Use 0.70 in deviation"),
-                 (5.9, 0.5, "ft", 5.95, "Use 5.95 in deviation"),
-                 (5.995, 0.5, "ft", 6.0, "Use 6.00 in deviation"),
+        cases = ((0.68, 0.5, "ft", 0.7, "Allow 0.70 in from the spline"),
+                 (5.9, 0.5, "ft", 5.95, "Allow 5.95 in from the spline"),
+                 (5.995, 0.5, "ft", 6.0, "Allow 6.00 in from the spline"),
                  (8.5, 0.5, "ft", None, None),
                  (0.3, 0.5, "ft", None, None),
                  (None, 0.5, "ft", None, None),
-                 (0.68, 12 / 25.4, "mm", 18 / 25.4, "Use 18 mm deviation"),
-                 (0.68, 12 / 25.4, "m", 18 / 25.4, "Use 18 mm deviation"),
-                 (149.9 / 25.4, 12 / 25.4, "mm", 150 / 25.4, "Use 150 mm deviation"),
+                 (0.68, 12 / 25.4, "mm", 18 / 25.4, "Allow 18 mm from the spline"),
+                 (0.68, 12 / 25.4, "m", 18 / 25.4, "Allow 18 mm from the spline"),
+                 (149.9 / 25.4, 12 / 25.4, "mm", 150 / 25.4, "Allow 150 mm from the spline"),
                  (149.9 / 25.4, 150 / 25.4, "mm", None, None),
                  (9.0, 12 / 25.4, "mm", None, None),
                  (0.2, 12 / 25.4, "mm", None, None))
@@ -276,7 +276,7 @@ class QuickFixTests(unittest.TestCase):
         for measured, current, value in cases:
             with self.subTest(measured=measured, current=current):
                 self.check(fp.suggest_angle_action(measured, current), "max_angle_deg", value,
-                           value and "Use %d deg max kink" % value)
+                           value and "Allow %d degrees at a joint" % value)
 
 
 class IssueTextTests(unittest.TestCase):
@@ -285,27 +285,27 @@ class IssueTextTests(unittest.TestCase):
             return fp.deviation_issue_copy(3, measured, limit, 11.4 / 12.0, minimum, stop, 512, key)
 
         self.assertEqual(issue(None, 0.5, 6.0, "geometry"),
-                         ("Segment 3 could not be turned into an arc or line.",
-                          "Revit could not build valid geometry on this span."))
+                         ("Piece 3 can't be made into an arc or a line.",
+                          "Revit could make neither of them here."))
         self.assertEqual(issue(float("inf"), 0.5, 6.0, "geometry"), issue(None, 0.5, 6.0, "geometry"))
         self.assertEqual(issue(0.68, 0.5, 6.0, "min_length"),
-                         ("Segment 3 is 0.680 in off the spline (limit: 0.500 in).",
-                          "This 11.4 in span cannot split again without going under your 6 in minimum."))
+                         ("Piece 3 is 0.680 in from the spline. The limit is 0.500 in.",
+                          "It is 11.4 in long. Split again, it would be under your shortest piece, 6 in."))
         self.assertEqual(issue(0.68, 12 / 25.4, 150 / 25.4, "min_length", "m"),
-                         ("Segment 3 is 17.3 mm off the spline (limit: 12.0 mm).",
-                          "This 290 mm span cannot split again without going under your 150 mm minimum."))
+                         ("Piece 3 is 17.3 mm from the spline. The limit is 12.0 mm.",
+                          "It is 290 mm long. Split again, it would be under your shortest piece, 150 mm."))
         for stop, detail in (
-                ("segment_limit", "The fit reached the 512-segment cap before this span met your deviation limit."),
+                ("segment_limit", "There are 512 pieces already, which is as many as there can be."),
                 ("depth_limit",
-                 "This bend is too tight to split further. Loosen the deviation or allow shorter segments."),
-                ("fit_limit", "This span is still outside your deviation limit.")):
+                 "The bend is too tight to split further. Allow more distance from the spline, or shorter pieces."),
+                ("fit_limit", "It is still farther from the spline than your limit.")):
             with self.subTest(stop=stop):
                 self.assertEqual(issue(0.6, 0.5, 6.0, stop)[1], detail)
 
     def test_a_kinked_joint_says_what_to_change(self):
         self.assertEqual(fp.tangency_issue_copy(4, 13.44, 10.0), (
-            "Joint after segment 4 bends 13.4 deg (limit: 10.0 deg).",
-            "Allow a shorter minimum length so the bend can split, or raise the max kink angle."))
+            "The joint after piece 4 bends 13.4 deg. The limit is 10.0 deg.",
+            "Allow shorter pieces, so that the bend can be split, or a larger angle."))
 
 
 if __name__ == "__main__":

@@ -2,8 +2,9 @@
 """Spline to Arcs: the run. The only place that changes the project.
 
 The arcs, the deleted spline and the walls go in together or not at all. Revit joins walls only when they are committed,
-so they are measured once more after that, and dimensions on them get a transaction of their own. A group makes it all
-one step to undo, and takes the walls back when one has moved. Dimensions that Revit takes back again cost nothing else.
+and updaters run then too, so arcs and walls are checked once more after that, and dimensions on walls get a transaction
+of their own. A group makes it all one step to undo, and takes it back when something has moved. Dimensions that Revit
+takes back again cost nothing else.
 """
 from __future__ import absolute_import, division, print_function
 
@@ -96,9 +97,12 @@ def _convert(doc, plan_):
         done["placed"] = annotate.place(doc, plan_["view"], plan_["dimensions"], plan_["settings"], lambda index: annotate.of_wall(
             index, done["walls"][index], plan_["settings"]["wall_face"], plan_["view"]))
 
-    def with_walls():
+    def all_of_it():
         in_transaction(doc, UNDO, draw, done["warnings"])
-        build.check_places(doc, job, done["walls"])
+        if not plan_["on_walls"]:
+            replacement.check()
+        if job is not None:
+            build.check_places(doc, job, done["walls"])
         if not (plan_["on_walls"] and wanted):
             return
         try:
@@ -107,10 +111,7 @@ def _convert(doc, plan_):
             done["placed"] = annotate.Placed()
             done["placed"].notes.append(u"The walls have no dimensions. {}".format(reason))
 
-    if job is not None:
-        in_one_step(doc, UNDO, with_walls)
-    else:
-        in_transaction(doc, UNDO, draw, done["warnings"])
+    in_one_step(doc, UNDO, all_of_it)
     return done
 
 
@@ -148,7 +149,7 @@ def report(plan_, done):
         said.append("Dimensions: {} of {} placed.".format(
             len(placed.dimensions), len(plan_["dimensions"]["radial"]) + len(plan_["dimensions"]["arc_length"])))
     said.append("Undo brings the spline back in one step.")
-    items = [{"id": eid_int(line.Id), "label": "Segment {}".format(index + 1), "status": "ok"} for index, line in enumerate(done["lines"])]
+    items = [{"id": eid_int(line.Id), "label": "Piece {}".format(index + 1), "status": "ok"} for index, line in enumerate(done["lines"])]
     items += [{"id": eid_int(wall.Id), "label": u"Wall {}: {}".format(index + 1, job["type_name"]), "status": "ok"}
               for index, wall in enumerate(done["walls"])]
     items += [{"id": eid_int(each.Id), "label": "Dimension", "status": "ok"} for each in placed.dimensions]

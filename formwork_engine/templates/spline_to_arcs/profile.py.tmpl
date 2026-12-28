@@ -176,7 +176,7 @@ def default_arc_length_offset_in(key):
 def joint_stations_line(stations_ft, key):
     """The result-log line that lists every joint's distance along the chain."""
     if not stations_ft:
-        return "No joints: the fit is one segment."
+        return "No joints: it is one piece."
     return "Joints along the chain from its start: " + ", ".join(
         [format_length(station, key) for station in stations_ft])
 
@@ -207,10 +207,10 @@ def suggest_min_length_action(source_length_ft, current_min_in, key):
         raw_mm = float(source_length_ft) * INCHES_PER_FOOT * MM_PER_INCH * 0.45
         suggested_mm = max(26.0, math.floor((raw_mm + 1e-9) / 5.0) * 5.0)
         wire_in = suggested_mm / MM_PER_INCH
-        label = "Try %d mm min" % int(suggested_mm)
+        label = "Allow pieces of %d mm" % int(suggested_mm)
     else:
         wire_in = float(max(1.0, math.floor(float(source_length_ft) * INCHES_PER_FOOT * 0.45 + 1e-9)))
-        label = "Try %d in min" % int(wire_in)
+        label = "Allow pieces of %d in" % int(wire_in)
     if wire_in >= current - 0.01:
         return None
     if not _min_length_can_split(source_length_ft, wire_in):
@@ -247,7 +247,7 @@ def suggest_tolerance_action(measured_in, current_tol_in, key):
         return {
             "setting": "tolerance_in",
             "value": wire_in,
-            "label": "Use %d mm deviation" % int(suggested_mm),
+            "label": "Allow %d mm from the spline" % int(suggested_mm),
         }
     steps = math.ceil((measured + 0.01) / 0.05 - 1e-9)
     suggested_in = float(min(_TOLERANCE_CAP_IN, round(steps * 0.05, 2)))
@@ -258,7 +258,7 @@ def suggest_tolerance_action(measured_in, current_tol_in, key):
     return {
         "setting": "tolerance_in",
         "value": suggested_in,
-        "label": "Use %.2f in deviation" % suggested_in,
+        "label": "Allow %.2f in from the spline" % suggested_in,
     }
 
 
@@ -283,7 +283,7 @@ def suggest_angle_action(measured_deg, current_angle_deg):
     return {
         "setting": "max_angle_deg",
         "value": suggested,
-        "label": "Use %d deg max kink" % int(suggested),
+        "label": "Allow %d degrees at a joint" % int(suggested),
     }
 
 
@@ -293,36 +293,36 @@ def deviation_issue_copy(segment_num, measured_in, tolerance_in, source_length_f
     num = int(segment_num)
     if measured_in is None or not _finite(measured_in):
         return (
-            "Segment %d could not be turned into an arc or line." % num,
-            "Revit could not build valid geometry on this span.",
+            "Piece %d can't be made into an arc or a line." % num,
+            "Revit could make neither of them here.",
         )
     measured_text, limit_text = format_deviation_pair(measured_in, tolerance_in, key)
-    title = "Segment %d is %s off the spline (limit: %s)." % (num, measured_text, limit_text)
+    title = "Piece %d is %s from the spline. The limit is %s." % (num, measured_text, limit_text)
     if stop_reason == "min_length":
         span_len = format_span_length(float(source_length_ft) * INCHES_PER_FOOT, key)
         min_len = format_span_length(min_length_in, key)
         detail = (
-            "This %s span cannot split again without going under your %s minimum."
+            "It is %s long. Split again, it would be under your shortest piece, %s."
             % (span_len, min_len)
         )
     elif stop_reason == "segment_limit":
         detail = (
-            "The fit reached the %d-segment cap before this span met your deviation limit."
+            "There are %d pieces already, which is as many as there can be."
             % int(max_segments)
         )
     elif stop_reason == "depth_limit":
-        detail = "This bend is too tight to split further. Loosen the deviation or allow shorter segments."
+        detail = "The bend is too tight to split further. Allow more distance from the spline, or shorter pieces."
     else:
-        detail = "This span is still outside your deviation limit."
+        detail = "It is still farther from the spline than your limit."
     return (title, detail)
 
 
 def tangency_issue_copy(segment_num, measured_deg, angle_limit_deg):
     """Plain-English (title, detail) for a joint that bends past the max kink angle."""
     measured_text, limit_text = format_angle_pair(measured_deg, angle_limit_deg)
-    title = "Joint after segment %d bends %s (limit: %s)." % (
+    title = "The joint after piece %d bends %s. The limit is %s." % (
         int(segment_num), measured_text, limit_text)
-    detail = "Allow a shorter minimum length so the bend can split, or raise the max kink angle."
+    detail = "Allow shorter pieces, so that the bend can be split, or a larger angle."
     return (title, detail)
 
 
