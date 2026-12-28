@@ -1,3 +1,320 @@
 # -*- coding: utf-8 -*-
-"""Spline to Arcs: placeholder."""
+"""Spline to Arcs: fitting arcs to a Revit spline, and what the page needs to draw the fit.
+
+``Fitter(curve, settings, unit).fit()`` halves the spline until an arc through each piece's ends and middle is
+within the deviation asked for, and then until neighbors meet at a small enough angle. Revit measures every
+deviation (Curve.Distance). Nothing here writes.
+"""
+from __future__ import absolute_import, division, print_function
+import math
+
+from pyrevit import DB
+
+from {{ package }}.preview_frame import PreviewFrame, view_axes
+import {{ ns }}_arcs_profile as profile
+
 __author__ = {{ author_literal }}
+
+INCHES = 12.0                   # in a foot
+MAX_SEGMENTS = 512
+MAX_DEPTH = 14
+MAX_REPAIRS = 24                # splits made only to soften a joint
+DEVIATION_SAMPLES = 17          # along each piece
+LENGTH_SAMPLES = 9
+PREVIEW_SAMPLES = 121           # along the whole spline
+CURVATURE_SAMPLES = 241
+STRAIGHT_RADIUS = 100000.0      # feet: an arc flatter than this is a line
+MOST_PEAKS = 6
+LIMITS = {"tolerance_in": (0.05, 6.0), "min_length_in": (1.0, 120.0), "max_angle_deg": (0.0, 45.0)}
+DEFAULTS = {"tolerance_in": 0.5, "min_length_in": 6.0, "max_angle_deg": 10.0}
+
+
+def settings_from(sent):
+    """The page's fit settings, within their limits."""
+    sent = sent or {}
+    found = {"enforce_tangency": sent.get("enforce_tangency") is not False}
+    for key, (low, high) in LIMITS.items():
+        try:
+            value = float(sent.get(key))
+        except (TypeError, ValueError):
+            value = DEFAULTS[key]
+        found[key] = min(high, max(low, value)) if value == value else DEFAULTS[key]        # "nan" is not itself
+    return found
+
+
+def fingerprint(curve):
+    """The spline's shape, to notice that it changed."""
+    points = list(curve.Tessellate())
+    points = points[::int(math.ceil(len(points) / 64.0)) or 1] + [curve.GetEndPoint(1)]
+    return tuple((round(point.X, 7), round(point.Y, 7), round(point.Z, 7)) for point in points)
+
+
+# -- the frame the page draws in ---------------------------------------------------------------
+
+class Plane(object):
+    """The spline's own plane, and the axes the page draws it in: the view's when it looks straight at that plane."""
+
+    def __init__(self, element, view):
+        sketch = element.SketchPlane
+        plane = None if sketch is None else sketch.GetPlane()
+        self.origin = DB.XYZ.Zero if plane is None else plane.Origin
+        self.x_axis = DB.XYZ.BasisX if plane is None else plane.XVec.Normalize()
+        self.y_axis = DB.XYZ.BasisY if plane is None else plane.YVec.Normalize()
+        self.normal = DB.XYZ.BasisZ if plane is None else plane.Normal.Normalize()
+        self.mirrored = self.normal.Z < 0       # the page sees the plan from below, so its left is the plan's right
+        axes = None if view is None else view_axes(*[
+            (vector.X, vector.Y, vector.Z) for vector in (view.RightDirection, view.UpDirection, self.normal)])
+        if axes is not None:
+            frame = PreviewFrame(axes)
+            self.x_axis = DB.XYZ.BasisX if frame.identity else DB.XYZ(*axes[0])
+            self.y_axis = DB.XYZ.BasisY if frame.identity else DB.XYZ(*axes[1])
+            self.mirrored = frame.mirrored
+
+    def xy(self, point):
+        if point is None:
+            return None
+        way = point - self.origin
+        return [way.DotProduct(self.x_axis), way.DotProduct(self.y_axis)]
+
+
+# -- the fit -----------------------------------------------------------------------------------
+
+class Segment(object):
+    """An arc, or a line where the spline is as good as straight, on the piece of the spline from u0 to u1."""
+
+    def __init__(self, u0, u1, points, curve, kind, source_length):
+        self.u0, self.u1, self.curve, self.kind, self.source_length = u0, u1, curve, kind, source_length
+        self.start, self.middle, self.end = points
+        self.deviation, self.worst = float("inf"), None         # and the point on the spline where it is
+        self.samples = []               # [(point on the spline, its distance from this segment)]
+        self.joint_angle = 0.0          # to the next segment, in degrees
+        self.too_far = self.too_sharp = False
+        self.stopped_by = None          # why it wasn't halved again
+
+    @property
+    def invalid(self):
+        return self.too_far or self.too_sharp or self.curve is None
+
+    @property
+    def length(self):
+        return self.source_length if self.curve is None else self.curve.Length
+
+    @property
+    def radius(self):
+        return self.curve.Radius if self.kind == "arc" else None
+
+    def tangent(self, end):
+        return None if self.curve is None else self.curve.ComputeDerivatives(float(end), True).BasisX
+
+    def deviation_inches(self):
+        return None if math.isinf(self.deviation) else self.deviation * INCHES
+
+
+class Fitter(object):
+    def __init__(self, curve, settings, unit):
+        self.curve, self.settings, self.unit = curve, settings, unit
+        self.tolerance = settings["tolerance_in"] / INCHES
+        self.shortest = settings["min_length_in"] / INCHES
+        self.halvings = 0
+        self.source_length = self._length(0.0, 1.0, PREVIEW_SAMPLES)
+
+    def point(self, u):
+        return self.curve.Evaluate(self.curve.ComputeRawParameter(min(1.0, max(0.0, u))), False)
+
+    def _length(self, u0, u1, count=LENGTH_SAMPLES):
+        points = [self.point(u0 + (u1 - u0) * index / (count - 1.0)) for index in range(count)]
+        return sum(first.DistanceTo(second) for first, second in zip(points, points[1:]))
+
+    def _segment(self, u0, u1):
+        """The arc through both ends and the middle of this piece, measured against it."""
+        points = start, middle, end = self.point(u0), self.point((u0 + u1) / 2.0), self.point(u1)
+        try:
+            curve, kind = DB.Arc.Create(start, end, middle), "arc"
+        except Exception:               # Revit makes no arc through three points on a line
+            curve, kind = None, "invalid"
+        if curve is None or curve.Radius > STRAIGHT_RADIUS:
+            try:
+                curve, kind = DB.Line.CreateBound(start, end), "line"
+            except Exception:           # the ends are too close together
+                curve, kind = None, "invalid"
+        segment = Segment(u0, u1, points, curve, kind, self._length(u0, u1))
+        if curve is not None:
+            for index in range(DEVIATION_SAMPLES):
+                point = self.point(u0 + (u1 - u0) * index / (DEVIATION_SAMPLES - 1.0))
+                segment.samples.append((point, curve.Distance(point)))
+            segment.worst, segment.deviation = max(segment.samples, key=lambda sample: sample[1])
+        return segment
+
+    def _pieces(self, u0, u1, depth=0, halve=False):
+        segment = self._segment(u0, u1)
+        segment.too_far = segment.deviation > self.tolerance
+        if not (segment.too_far or halve):
+            return [segment]
+        segment.stopped_by = (
+            "segment_limit" if self.halvings >= MAX_SEGMENTS - 1 else "depth_limit" if depth >= MAX_DEPTH
+            else "min_length" if segment.source_length <= self.shortest * 2.0 else "fit_limit" if u1 - u0 <= 1e-7 else None)
+        if segment.stopped_by is None:
+            self.halvings += 1
+            middle = (u0 + u1) / 2.0
+            return self._pieces(u0, middle, depth + 1) + self._pieces(middle, u1, depth + 1)
+        if segment.curve is None:
+            segment.stopped_by = "geometry"
+        return [segment]
+
+    def _soften(self, segments):
+        """Halve the longer neighbor of the first joint that is too sharp, until none is or it doesn't help."""
+        limit = self.settings["max_angle_deg"]
+        for _ in range(MAX_REPAIRS):
+            sharp = [index for index, pair in enumerate(zip(segments, segments[1:])) if angle_between(*pair) > limit]
+            if not sharp or len(segments) >= MAX_SEGMENTS:
+                break
+            at = sharp[0]
+            if segments[at].source_length < segments[at + 1].source_length:
+                at += 1
+            if segments[at].source_length <= self.shortest * 2.0:
+                break
+            halves = self._pieces(segments[at].u0, segments[at].u1, halve=True)
+            if len(halves) < 2:
+                break
+            segments = segments[:at] + halves + segments[at + 1:]
+        return segments
+
+    def fit(self):
+        segments = self._pieces(0.0, 1.0)
+        if self.settings["enforce_tangency"]:
+            segments = self._soften(segments)
+        for left, right in zip(segments, segments[1:]):
+            left.joint_angle = angle_between(left, right)
+            if self.settings["enforce_tangency"] and left.joint_angle > self.settings["max_angle_deg"]:
+                left.too_sharp = right.too_sharp = True
+        return Fit(segments, self.settings, self.source_length, self.unit)
+
+
+def angle_between(left, right):
+    """The angle at the joint of two segments, in degrees. As bad as can be when one of them couldn't be made."""
+    out_of, into = left.tangent(1), right.tangent(0)
+    if out_of is None or into is None:
+        return 180.0
+    return math.degrees(out_of.AngleTo(into))
+
+
+class Fit(object):
+    """``valid`` says whether it can replace the spline, ``message`` why not, and ``diagnosis`` what to do about it."""
+
+    def __init__(self, segments, settings, source_length, unit):
+        self.segments, self.settings, self.source_length, self.unit = segments, settings, source_length, unit
+        self.valid, self.message, self.diagnosis = True, "Ready to replace the spline.", None
+        if len(segments) > MAX_SEGMENTS:
+            self.valid, self.message = False, "This fit needs more than {} segments.".format(MAX_SEGMENTS)
+        elif any(segment.invalid for segment in segments):
+            self.diagnosis = self._diagnose()
+            self.valid, self.message = False, self.diagnosis["summary"]
+
+    def _shorter(self, segment):
+        return profile.suggest_min_length_action(segment.source_length, self.settings["min_length_in"], self.unit)
+
+    def _too_far(self, index, segment):
+        limit, measured = self.settings["tolerance_in"], segment.deviation_inches()
+        title, detail = profile.deviation_issue_copy(
+            index + 1, measured, limit, segment.source_length, self.settings["min_length_in"], segment.stopped_by, MAX_SEGMENTS, self.unit)
+        looser = None if measured is None else profile.suggest_tolerance_action(measured, limit, self.unit)
+        shorter = self._shorter(segment)
+        actions = [shorter, looser] if segment.stopped_by == "min_length" else [looser, shorter]
+        return {"kind": "deviation", "segment_index": index, "title": title, "detail": detail, "measured": measured, "limit": limit,
+                "severity": 1000.0 if measured is None else measured / limit, "actions": [action for action in actions if action]}
+
+    def _too_sharp(self, index, left, right):
+        limit = self.settings["max_angle_deg"]
+        title, detail = profile.tangency_issue_copy(index + 1, left.joint_angle, limit)
+        actions = [self._shorter(left if left.source_length <= right.source_length else right),
+                   profile.suggest_angle_action(left.joint_angle, limit)]
+        return {"kind": "tangency", "segment_index": index, "title": title, "detail": detail, "measured": left.joint_angle, "limit": limit,
+                "severity": left.joint_angle / max(limit, 0.1), "actions": [action for action in actions if action]}
+
+    def _diagnose(self):
+        issues = [self._too_far(index, segment) for index, segment in enumerate(self.segments) if segment.too_far]
+        if self.settings["enforce_tangency"]:
+            issues += [self._too_sharp(index, left, right) for index, (left, right) in enumerate(zip(self.segments, self.segments[1:]))
+                       if left.joint_angle > self.settings["max_angle_deg"]]
+        issues.sort(key=lambda issue: -issue["severity"])
+        worst = issues[0]["segment_index"]
+        return {"summary": "{} The worst is segment {}.".format(
+                    "1 place is outside the limits." if len(issues) == 1 else "{} places are outside the limits.".format(len(issues)), worst + 1),
+                "issues": issues, "primary_segment": worst}
+
+    def metrics(self):
+        deviations = [segment.deviation for segment in self.segments if not math.isinf(segment.deviation)]
+        radii = [segment.radius for segment in self.segments if segment.radius is not None]
+        return {
+            "source_length_ft": self.source_length, "segment_count": len(self.segments),
+            "arc_count": len(radii), "line_count": len([1 for segment in self.segments if segment.kind == "line"]),
+            "max_deviation_in": max(deviations) * INCHES if deviations else None, "min_radius_ft": min(radii) if radii else None,
+            "max_joint_angle_deg": max(segment.joint_angle for segment in self.segments),
+            "shortest_segment_ft": min(segment.length for segment in self.segments)}
+
+    def rows(self, xy):
+        """The segments as the modules without Revit take them, with ``xy`` for the points."""
+        return [{"kind": segment.kind, "a": xy(segment.start), "m": xy(segment.middle), "b": xy(segment.end), "length_ft": segment.length,
+                 "radius_ft": segment.radius, "joint_angle_deg": segment.joint_angle,
+                 "samples": [(xy(point), distance) for point, distance in segment.samples]} for segment in self.segments]
+
+    def for_dimensions(self):
+        return [{"index": index, "kind": segment.kind, "radius_ft": segment.radius, "length_ft": segment.length}
+                for index, segment in enumerate(self.segments)]
+
+
+# -- what the page draws -----------------------------------------------------------------------
+
+def segments_for_page(fit, plane, layout):
+    """One dict for each segment, drawn from its own start."""
+    found = []
+    for index, (segment, place) in enumerate(zip(fit.segments, layout["segments"])):
+        points = [] if segment.curve is None else list(segment.curve.Tessellate())
+        if points and points[0].DistanceTo(segment.start) > points[-1].DistanceTo(segment.start):
+            points.reverse()            # Revit doesn't say which end it starts from
+        found.append({
+            "index": index, "kind": segment.kind, "points": [plane.xy(point) for point in points], "a": plane.xy(segment.start), "m": plane.xy(segment.middle),
+            "b": plane.xy(segment.end), "station_start_ft": place["station_start_ft"], "station_end_ft": place["station_end_ft"],
+            "profile": place["profile"], "radius_ft": segment.radius, "length_ft": segment.length, "deviation_in": segment.deviation_inches(),
+            "joint_angle_deg": segment.joint_angle, "invalid": segment.invalid, "invalid_deviation": segment.too_far,
+            "invalid_tangency": segment.too_sharp, "stop_reason": segment.stopped_by, "max_deviation_point": plane.xy(segment.worst)})
+    return found
+
+
+def spline_for_page(curve, plane):
+    """The spline as points."""
+    return [plane.xy(curve.Evaluate(curve.ComputeRawParameter(index / (PREVIEW_SAMPLES - 1.0)), False)) for index in range(PREVIEW_SAMPLES)]
+
+
+def bends_for_page(curve, plane):
+    """{"inflections", "peaks"}: where the spline turns from one side to the other, and where it bends most tightly.
+
+    Signed curvature from Revit's first and second derivatives, which does not depend on how the spline is parameterized."""
+    samples = []
+    for index in range(CURVATURE_SAMPLES):
+        u = index / (CURVATURE_SAMPLES - 1.0)
+        frame = curve.ComputeDerivatives(curve.ComputeRawParameter(u), False)
+        speed = frame.BasisX.GetLength()
+        if speed > 1e-9:
+            samples.append((u, frame.Origin, frame.BasisX.CrossProduct(frame.BasisY).DotProduct(plane.normal) / speed ** 3))
+    most = max([abs(bend) for _, _, bend in samples] or [0.0])
+    if most <= 1e-9:
+        return {"inflections": [], "peaks": []}
+
+    inflections = []
+    bent = [sample for sample in samples if abs(sample[2]) > max(1e-8, most * 0.002)]
+    for (u0, _, before), (u1, _, after) in zip(bent, bent[1:]):
+        if before * after < 0:
+            u = u0 + (u1 - u0) * abs(before) / (abs(before) + abs(after))
+            if 0.001 < u < 0.999 and not (inflections and u - inflections[-1]["u"] <= 0.02):
+                inflections.append({"u": u, "point": plane.xy(curve.Evaluate(curve.ComputeRawParameter(u), False))})
+
+    bends = [abs(bend) for _, _, bend in samples]
+    tops = [index for index in range(1, len(samples) - 1)
+            if bends[index] >= most * 0.15 and bends[index] >= bends[index - 1] and bends[index] >= bends[index + 1]]
+    tightest, peaks = bends.index(most), []
+    for index in [tightest] + sorted(tops, key=lambda index: -bends[index]):
+        u, point, _ = samples[index]
+        if len(peaks) < MOST_PEAKS and not any(abs(u - peak["u"]) < 0.05 for peak in peaks):
+            peaks.append({"u": u, "point": plane.xy(point), "radius_ft": 1.0 / bends[index], "tightest": index == tightest})
+    return {"inflections": inflections, "peaks": sorted(peaks, key=lambda peak: peak["u"])}
