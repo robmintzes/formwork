@@ -727,7 +727,7 @@ assert.equal(names().length, 3);
 await open();
 const owner = name => { const p = row(name).querySelector(".tm-owner"); return p.hidden ? "" : p.textContent; };
 assert.equal(owner("CPT-03 Carpet tile"), "ana.reyes is editing this type.", "before it is checked");
-assert.equal(owner("WD-05 Walnut"), "");
+assert.equal(owner("WD-05 Walnut"), ""); assert.ok(!mark("CPT-03 Carpet tile").getAttribute("aria-invalid"), "nothing is wrong with the mark");
 assert.match(nameButton("CPT-03 Carpet tile").getAttribute("aria-label"), /ana\.reyes is editing it\./);
 await act(box("CPT-03 Carpet tile"));
 assert.equal(note(), "ana.reyes is editing the only type that is checked. Reload the latest in Revit once it is free.");

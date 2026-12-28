@@ -866,7 +866,7 @@
     row.input.disabled = type.blocked;
     attribute(row.input, "placeholder", type.blocked ? "" : "Type a mark");
     attribute(row.input, "aria-label", "New Type Mark of " + type.name);
-    attribute(row.input, "aria-invalid", found && found.mark_problem ? "true" : "");
+    attribute(row.input, "aria-invalid", found && found.mark_problem && !type.owner ? "true" : "");
     toggleClass(row.input, "tm-typed-mark", typed);
     show(row.typed, typed);
     attribute(row.reset, "aria-label", "Use the material's mark for " + type.name);
