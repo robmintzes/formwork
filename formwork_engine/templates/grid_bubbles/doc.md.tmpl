@@ -10,18 +10,19 @@ and where it will be before anything changes.
 1. Open a plan, section, elevation, detail view or sheet and click the button.
 2. Choose the views: the active one, those on its sheet, or any you pick from the list.
 3. Set the bubbles at each edge of the drawing: **On**, **Off** or **No change**. Angled grids that run the same way are a
-   **wing**, with a choice for its upper and its lower ends.
+   **wing**, named by what is in it (**30° wing: W1 to W8**), with a choice for its upper and its lower heads. A curved grid
+   has its own choices, named **Curved grid R**.
 4. To line up heads, check the edges or wings under **Line up heads**. The line starts where most heads are already. Drag it
-   to put it elsewhere, or select it and use the arrow keys. It catches at heads and at the edge of the crop.
+   to put it elsewhere, or select it and use the arrow keys. It snaps to heads and to the edge of the crop.
 5. If one grid should be different, set it under **Exceptions**.
 6. Press the button at the bottom right. The window stays open for the next change.
 
 ## What to know
 
-- **An edge goes by the grid, not by where it is on the sheet.** The upper end of a vertical grid is a top end wherever the
+- **An edge goes by the grid, not by where it is on the sheet.** The upper head of a vertical grid is a top head wherever the
   grid stands. Grids more than 15 degrees off the view's directions belong to a wing instead.
 - **Moving a head is a change in that view only.** A 3D head that has to move goes to 2D there, and from then on it doesn't
-  follow the grid's 3D end in that view. A head that is in place already stays 3D, and so does the other end of the grid.
+  follow the grid's 3D end in that view. A head that is in place already stays 3D, and so does the grid's other head.
 - **Every view has its own line.** A line you place by hand is for the view you see.
 - **Some heads stay where they are,** and the window says why: when the line would cross the grid's other end, or leave the
   grid shorter than 1/2 inch on the printed sheet. Curved grids can have their bubbles changed, but don't move. When Revit

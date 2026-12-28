@@ -39,9 +39,9 @@
       </section>
 
       <section class="ws-step" id="step-views" aria-labelledby="title-views">
-        <h2 id="title-views"><span class="ws-step__index">01</span> Views</h2>
+        <h2 id="title-views"><span class="ws-step__index" aria-hidden="true">01</span> Views</h2>
         <div class="ws-segment" id="scopes" role="radiogroup" aria-labelledby="title-views" aria-describedby="scope-words">
-          <span class="ws-segment__indicator" aria-hidden="true"></span>
+          <span class="ws-segment__indicator" aria-hidden="true" hidden></span>
           <label id="scope-active-label"><input type="radio" name="gb-scope" id="scope-active" value="active"><span>Active view</span></label>
           <label id="scope-sheet-label" hidden><input type="radio" name="gb-scope" id="scope-sheet" value="sheet"><span>On its sheet</span></label>
           <label id="scope-picked-label"><input type="radio" name="gb-scope" id="scope-picked" value="picked"><span>Picked</span></label>
@@ -65,8 +65,9 @@
       </section>
 
       <section class="ws-step" id="step-lines" aria-labelledby="title-lines">
-        <h2 id="title-lines"><span class="ws-step__index">02</span> Line up heads</h2>
-        <p class="gb-lines-note" id="lines-note">A head that moves goes to 2D in that view.</p>
+        <h2 id="title-lines"><span class="ws-step__index" aria-hidden="true">02</span> Line up heads</h2>
+        <p class="gb-own-line" id="own-line" hidden></p>
+        <p class="gb-lines-note" id="lines-note">A head that moves goes to 2D in that view, and no longer follows the grid's 3D end there.</p>
         <ul class="gb-lines" id="line-list"></ul>
         <p class="ws-note" id="no-lines" hidden></p>
         <div class="gb-hand" id="hand" hidden>
@@ -78,7 +79,7 @@
       <section class="ws-step" id="step-exceptions" aria-labelledby="title-exceptions">
         <details id="exceptions">
           <summary>
-            <h2 id="title-exceptions"><span class="ws-step__index">03</span> Exceptions</h2>
+            <h2 id="title-exceptions"><span class="ws-step__index" aria-hidden="true">03</span> Exceptions</h2>
             <span class="gb-summary-count" id="exception-count">None</span>
             <span class="ws-chevron" aria-hidden="true">+</span>
           </summary>
@@ -132,13 +133,7 @@
       <li><svg class="gb-key__mark" viewBox="0 0 18 18" aria-hidden="true"><circle class="gb-key-ghost" cx="9" cy="9" r="6.5"></circle></svg>Where it was</li>
       <li><svg class="gb-key__mark" viewBox="0 0 18 18" aria-hidden="true"><path class="gb-key-stay" d="M9 2L16 9L9 16L2 9Z"></path><path class="gb-key-stay" d="M9 6V10M9 11.6V12.6"></path></svg>Stays, for a reason</li>
     </ul>
-    <p class="ws-caption"><span id="canvas-keys">Pan: middle-drag, arrows. Zoom: wheel, + and -. Fit: F. Heads: click, or [ and ]. Lines: drag, or Tab to one and press arrows (Shift: bigger steps). Home or double-click: automatic. Alt: no catching. Esc: put back.</span></p>
-    <div class="ws-stats" role="group" aria-label="The change in numbers">
-      <div><span>Bubbles on</span><strong id="m-on">…</strong></div>
-      <div><span>Bubbles off</span><strong id="m-off">…</strong></div>
-      <div><span>Heads moved</span><strong id="m-moved">…</strong><small id="m-2d"></small></div>
-      <div><span>Heads left</span><strong id="m-stay">…</strong><small>where they are</small></div>
-    </div>
+    <p class="ws-caption"><span id="canvas-keys">Pan: middle-drag, arrows. Zoom: wheel, + and -. Fit: F. Heads: click, or [ and ]. Lines: drag, or Tab to one and press arrows (Shift: bigger steps). Home or double-click: automatic. Alt: no snapping. Esc: put a line back.</span></p>
   </section>
 </main>
 <footer class="ws-actions">
