@@ -1,3 +1,257 @@
 # -*- coding: utf-8 -*-
-"""Spline to Arcs: placeholder."""
+"""Spline to Arcs: which fitted arcs are worth dimensioning, and why the rest are not.
+
+Free of Revit types, so the selection rule can be tested without a model. The
+planner reads plain segment dicts:
+
+    {"index": int, "kind": "arc"|"line", "radius_ft": float|None, "length_ft": float}
+
+and returns the segments to annotate plus a count of every segment it rejected,
+so the preview can explain itself rather than silently thinning the output.
+"""
+
+from __future__ import absolute_import, division, print_function
+
+import math
+
 __author__ = {{ author_literal }}
+
+
+DEFAULTS = {
+    "place_dimensions": False,
+    "radial": True,
+    "arc_length": False,
+    "min_sweep_deg": 5.0,
+    "max_radius_ft": 100.0,
+    "collapse_equal": True,
+    "collapse_tolerance_pct": 2.0,
+    "arc_length_offset_in": 12.0,
+    "wall_face": "exterior",
+}
+
+# Which face of a curved wall carries its dimensions when Delete the arcs leaves
+# only the walls. Revit dimensions a curved wall on a face, never on its
+# centerline: the location curve has no reference.
+WALL_FACES = ("exterior", "interior")
+
+LIMITS = {
+    "min_sweep_deg": (0.0, 90.0),
+    "max_radius_ft": (1.0, 10000.0),
+    "collapse_tolerance_pct": (0.0, 25.0),
+    "arc_length_offset_in": (0.0, 240.0),
+}
+
+# Element ids of the chosen dimension types. Zero means "whatever the project
+# has set as its default"; they are ids, not measurements, so they are neither
+# coerced to float nor clamped.
+ID_KEYS = ("radial_type_id", "arc_length_type_id")
+
+SKIP_REASONS = ("line", "sweep", "radius", "typical")
+
+
+def _number(value, fallback):
+    """Coerce a bridge value to a finite float, or hand back the fallback.
+
+    None is rejected before float() rather than through the except clause:
+    IronPython 2.7 raises a bare .NET NullReferenceException for float(None)
+    (surfacing as SystemError), not the TypeError CPython raises. The except
+    clause stays broad for the same reason: IronPython's exception types are
+    not CPython's.
+    """
+    if value is None:
+        return fallback
+    try:
+        result = float(value)
+    except Exception:
+        return fallback
+    if math.isnan(result) or math.isinf(result):
+        return fallback
+    return result
+
+
+def _clamp(value, low, high):
+    return max(low, min(high, value))
+
+
+def normalize_settings(raw):
+    """Coerce the page's settings payload into trusted numbers and flags."""
+    raw = raw or {}
+    settings = {}
+    for key, default in DEFAULTS.items():
+        if key == "wall_face":
+            settings[key] = _wall_face(raw.get(key))
+        elif isinstance(default, bool):
+            settings[key] = bool(raw.get(key, default))
+        else:
+            settings[key] = _number(raw.get(key), default)
+    for key, bounds in LIMITS.items():
+        settings[key] = _clamp(settings[key], bounds[0], bounds[1])
+    for key in ID_KEYS:
+        settings[key] = _element_id(raw.get(key))
+    return settings
+
+
+def _wall_face(value):
+    """The wall face to dimension: one of WALL_FACES, else the exterior.
+
+    Handled apart from _number and bool: a face is a word, and bool() would
+    turn any word, including a misspelled one, into True.
+    """
+    if isinstance(value, str) and value in WALL_FACES:
+        return value
+    return DEFAULTS["wall_face"]
+
+
+def _element_id(value):
+    """An element id from the bridge, or 0 for "use the project default".
+
+    The page's select hands back its value as a string, and Revit needs an
+    integer id, so the conversion happens here rather than at the call site.
+    """
+    number = _number(value, 0.0)
+    if number <= 0.0:
+        return 0
+    return int(number)
+
+
+def _sweep_degrees(radius_ft, length_ft):
+    """Central angle of an arc, in degrees. None when the arc is degenerate."""
+    if not radius_ft or radius_ft <= 0.0:
+        return None
+    radius = _number(radius_ft, 0.0)
+    length = _number(length_ft, 0.0)
+    if radius <= 0.0:
+        return None
+    return math.degrees(length / radius)
+
+
+def _radial_reason(segment, settings):
+    """Why this segment cannot carry a radial dimension, or None if it can.
+
+    Reasons are checked in a fixed order so a segment that fails two rules is
+    still reported once, against the first rule it broke.
+    """
+    if segment.get("kind") != "arc":
+        return "line"
+    sweep = _sweep_degrees(segment.get("radius_ft"), segment.get("length_ft"))
+    if sweep is None:
+        return "radius"
+    if sweep < settings["min_sweep_deg"]:
+        return "sweep"
+    if _number(segment.get("radius_ft"), 0.0) > settings["max_radius_ft"]:
+        return "radius"
+    return None
+
+
+def _collapse_runs(qualifying, tolerance_pct):
+    """Group neighboring arcs of near-equal radius into typical runs.
+
+    Each arc is compared against the radius that opened its run, not against
+    its immediate predecessor, so a slow drift cannot chain an arbitrarily
+    wide spread into one run.
+    """
+    runs = []
+    for segment in qualifying:
+        radius = _number(segment.get("radius_ft"), 0.0)
+        if runs:
+            anchor = runs[-1][0]
+            anchor_radius = _number(anchor.get("radius_ft"), 0.0)
+            if anchor_radius > 0.0:
+                drift_pct = abs(radius - anchor_radius) / anchor_radius * 100.0
+                if drift_pct <= tolerance_pct:
+                    runs[-1].append(segment)
+                    continue
+        runs.append([segment])
+    return runs
+
+
+def _representative(run):
+    """The arc a run's single dimension lands on: the longest, so it reads."""
+    best = run[0]
+    for segment in run[1:]:
+        if _number(segment.get("length_ft"), 0.0) > _number(best.get("length_ft"), 0.0):
+            best = segment
+    return best
+
+
+def _radial_entries(segments, settings, skipped):
+    qualifying = []
+    for segment in segments:
+        reason = _radial_reason(segment, settings)
+        if reason is None:
+            qualifying.append(segment)
+        else:
+            skipped[reason] += 1
+
+    if settings["collapse_equal"]:
+        runs = _collapse_runs(qualifying, settings["collapse_tolerance_pct"])
+    else:
+        runs = [[segment] for segment in qualifying]
+
+    entries = []
+    for run in runs:
+        chosen = _representative(run)
+        run_indexes = [segment["index"] for segment in run]
+        skipped["typical"] += len(run) - 1
+        entries.append({
+            "index": chosen["index"],
+            "radius_ft": _number(chosen.get("radius_ft"), 0.0),
+            "length_ft": _number(chosen.get("length_ft"), 0.0),
+            "run_indexes": run_indexes,
+            "run_count": len(run),
+            "typical": len(run) > 1,
+        })
+    return entries
+
+
+def _arc_length_entries(segments, settings):
+    """Every arc that clears the sweep filter.
+
+    Revit witnesses an arc length dimension against two references that meet
+    the ends of the arc, and those come from the arc's own endpoints
+    (Curve.GetEndPointReference), so no segment is a special case: the first
+    and last are dimensioned like any other. A neighbor's whole-curve reference
+    does not identify an end, and Revit refuses it.
+
+    The radius ceiling is deliberately not applied: a far-off center point
+    says nothing about whether a length measured along the curve is useful.
+    Nor is the typical-run collapse: every segment's length is its own number.
+    """
+    entries = []
+    for segment in segments:
+        if segment.get("kind") != "arc":
+            continue
+        sweep = _sweep_degrees(segment.get("radius_ft"), segment.get("length_ft"))
+        if sweep is None or sweep < settings["min_sweep_deg"]:
+            continue
+        entries.append({
+            "index": segment["index"],
+            "radius_ft": _number(segment.get("radius_ft"), 0.0),
+            "length_ft": _number(segment.get("length_ft"), 0.0),
+        })
+    return entries
+
+
+def plan_dimensions(segments, settings):
+    """Select the segments to annotate and account for every one left out.
+
+    `skipped` describes the radial pass only, and its counts plus the radial
+    entries always add up to the total segment count, so the preview can never
+    quietly drop an arc without saying which rule removed it.
+    """
+    segments = list(segments or [])
+    skipped = dict((reason, 0) for reason in SKIP_REASONS)
+    plan = {
+        "radial": [],
+        "arc_length": [],
+        "skipped": skipped,
+        "segment_count": len(segments),
+        "arc_count": len([s for s in segments if s.get("kind") == "arc"]),
+    }
+    if not settings.get("place_dimensions"):
+        return plan
+    if settings.get("radial"):
+        plan["radial"] = _radial_entries(segments, settings, skipped)
+    if settings.get("arc_length"):
+        plan["arc_length"] = _arc_length_entries(segments, settings)
+    return plan
