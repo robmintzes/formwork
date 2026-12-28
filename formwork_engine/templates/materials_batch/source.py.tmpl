@@ -35,7 +35,7 @@ MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 DOC_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 
-_RGB = re.compile(r"(\d{1,3})\s*[,;]\s*(\d{1,3})\s*[,;]\s*(\d{1,3})")
+_RGB = re.compile(r"(?<!\d)(\d{1,3})\s*[,;]\s*(\d{1,3})\s*[,;]\s*(\d{1,3})(?!\d)")
 
 
 def _q(namespace, name):

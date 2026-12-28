@@ -205,6 +205,8 @@ class MarkTests(unittest.TestCase):
             ("Light Gray = 128, 128, 128", (128, 128, 128)),
             ("1;2;3", (1, 2, 3)),
             ("300,1,1", None),
+            ("1000,1,1", None),
+            ("1,1,1000", None),
             ("green", None),
             ("a = b", None),
         ]
@@ -412,6 +414,19 @@ class GraphicsTests(unittest.TestCase):
             with self.subTest(mark=resolution["mark"], mode=mode):
                 self.assertEqual(graphics.effective_values(resolution, mode), used)
                 self.assertEqual(graphics.cells_to_write(resolution, mode), written)
+
+    def test_graphics_that_the_standard_has_nothing_for_stay_in_the_library(self):
+        tiles = blank(SurfaceFgPattern="Hex [Model]", ShadingColor="1,2,3")
+        custom = graphics.resolve_row("PS-XY-01", "Custom", tiles, None, STANDARD)
+        # The library was written where the standard had it, and this computer has another standard, or none.
+        gone = graphics.resolve_row("TL-01", "Standard", tiles, tiles, {})
+        self.assertEqual(gone["state"], graphics.STATE_NO_STANDARD)
+        for found, mode in ((custom, graphics.MODE_STANDARD), (gone, graphics.MODE_STANDARD), (gone, graphics.MODE_CUSTOM)):
+            with self.subTest(mark=found["mark"], mode=mode):
+                self.assertIsNone(graphics.cells_to_write(found, mode))
+                self.assertEqual(graphics.effective_values(found, mode), graphics.blank_values())
+        edited = graphics.apply_edits({"TL-01": gone}, {"TL-01": {"ShadingColor": "4,5,6"}})["TL-01"]
+        self.assertEqual(graphics.cells_to_write(edited, graphics.MODE_CUSTOM), ("Custom", dict(tiles, ShadingColor="4,5,6")))
 
     def test_returned_values_are_copies(self):
         found = graphics.resolve_row("PS-TL-03", "", {}, None, STANDARD)

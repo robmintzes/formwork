@@ -402,7 +402,8 @@ class Control(object):
             where = "none" if look["standard_values"] is None else "standard"
         note = row["note"] if row["not_in_file"] else ""
         if now.mode == graphics.MODE_STANDARD and custom:
-            note = "It has graphics of its own in the library. A run gives it the standard's."
+            note = ("It has graphics of its own in the library. " + (
+                "The standard has none for it, so they stay there and in the project." if look["standard_values"] is None else "A run gives it the standard's."))
         elif where == "custom" and look["state"] == graphics.STATE_EDITED_IN_EXCEL:
             note = "Its graphics were changed in Excel."
         return {"key": key, "mark": row["mark"], "name": row["name"], "status": row["action"], "becomes": row["material_name"], "is": row["model_name"],

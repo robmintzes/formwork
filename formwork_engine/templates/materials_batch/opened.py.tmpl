@@ -169,8 +169,9 @@ class Open(object):
         self.compare()
 
     def custom_rows(self):
-        """The rows with graphics of their own, as {"mark", "name"}."""
-        return [{"mark": row["mark"], "name": row["name"]} for row in self.rows_now() if self.resolutions[row["key"]]["state"] in graphics.CUSTOM_STATES]
+        """The rows with graphics of their own that the standard would replace, as {"mark", "name"}."""
+        return [{"mark": row["mark"], "name": row["name"]} for row in self.rows_now()
+                if self.resolutions[row["key"]]["state"] in graphics.CUSTOM_STATES and self.resolutions[row["key"]]["standard_values"] is not None]
 
     def set_mode(self, mode):
         self.mode = mode

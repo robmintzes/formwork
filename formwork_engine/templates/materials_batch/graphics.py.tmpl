@@ -200,6 +200,7 @@ def resolve_row(mark, marker, cells, snapshot, standards, finish_codes=None):
         "mark": mark,
         "state": None,
         "values": None,
+        "cells": cells,
         "standard_key": key,
         "standard_values": standard,
         "note": "",
@@ -265,21 +266,26 @@ def effective_values(resolution, mode):
 
 
 def cells_to_write(resolution, mode):
-    """(marker, values) that the tool writes for a row, or None in No Graphics."""
+    """(marker, values) that the tool writes for a row, or None when its cells stay as they are.
+
+    That is so in No Graphics, and where the standard has nothing for a row that has graphics in the library. They can be custom ones, or
+    those of a standard that this computer doesn't have, and blank cells would throw them away.
+    """
     _check_mode(mode)
     if mode == MODE_NONE:
         return None
-    standard = dict(resolution.get("standard_values") or blank_values())
     if mode == MODE_CUSTOM and resolution.get("state") in CUSTOM_STATES:
         return MARKER_CUSTOM, normalize_values(resolution.get("values"))
-    return MARKER_STANDARD, standard
+    if resolution.get("standard_values") is None and any(normalize_values(resolution.get("cells")).values()):
+        return None
+    return MARKER_STANDARD, dict(resolution.get("standard_values") or blank_values())
 
 
 def edit_base(resolution):
-    """The values that an edit starts from: a custom row's own, otherwise the standard."""
+    """The values that an edit starts from: a custom row's own, otherwise the standard, otherwise what the library has."""
     if resolution.get("state") in CUSTOM_STATES:
         return normalize_values(resolution.get("values"))
-    return normalize_values(resolution.get("standard_values") or blank_values())
+    return normalize_values(resolution.get("standard_values") or resolution.get("cells"))
 
 
 def apply_edits(resolutions, edits=None, reverts=None):
