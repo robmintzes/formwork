@@ -8,6 +8,7 @@
 .gb-grid--moving { stroke: var(--ink); stroke-width: 2; }
 .gb-dense .gb-grid { stroke-width: .75; }
 .gb-dense .gb-grid--moving { stroke-width: 1.5; }
+.gb-grid--lit, .gb-dense .gb-grid--lit { stroke: var(--accent); stroke-width: 3.5; }
 .gb-trim { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 2 4; opacity: .75; }
 .gb-crop { fill: none; stroke: var(--muted); stroke-width: 1.25; stroke-dasharray: 9 5; }
 .gb-crop--annotation { stroke-width: 1; stroke-dasharray: 2 4; opacity: .8; }
@@ -23,6 +24,9 @@
 .gb-changed .gb-cap { stroke-width: 4; }
 .gb-2d { fill: var(--accent); font: {{ font_weight_strong }} var(--fs-label) var(--mono); pointer-events: none; }
 .gb-stay path { fill: var(--card); stroke: {{ color_status_warning_fg }}; stroke-width: 2; }
+/* A head that moves: an ink ring with an accent fill, which reads where the ring is too small for a name. */
+.gb-moved .gb-ring, .gb-dot { fill: var(--accent); stroke: var(--ink); stroke-width: 1.5; }
+.gb-moved .gb-name { fill: var(--card); font-weight: {{ font_weight_strong }}; }
 /* Where a head was. */
 .gb-ghost .gb-ring { fill: none; stroke: var(--muted); stroke-width: 1.25; stroke-dasharray: 3 3; }
 .gb-ghost .gb-cap { stroke-dasharray: 3 2; opacity: .8; }
@@ -53,5 +57,8 @@
   .gb-name, .gb-changed .gb-name, .gb-2d { fill: CanvasText; }
   .gb-flip, .gb-gone, .gb-line__path, .gb-line__handle { stroke: Highlight; }
   .gb-line:focus-visible .gb-line__handle { fill: Highlight; stroke: CanvasText; }
+  .gb-moved .gb-ring, .gb-dot { fill: Highlight; stroke: CanvasText; }
+  .gb-moved .gb-name { fill: HighlightText; }
+  .gb-grid--lit { stroke: Highlight; }
   .gb-catch { forced-color-adjust: none; background: Highlight; color: HighlightText; }
 }

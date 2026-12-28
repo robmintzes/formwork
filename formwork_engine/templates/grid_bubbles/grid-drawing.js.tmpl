@@ -14,7 +14,7 @@
     var D = {
       data: null, grids: [], ends: [], align: [], placed: {}, layers: { bubbles: true, moves: true, crop: true },
       origin: [0, 0], size: [0, 0], fitted: true, framed: false, easing: null, request: null, travel: null,
-      lines: {}, drag: null, pinned: null, hot: null, hover: null, gap: 0, clicks: 1, leaving: null
+      lines: {}, drag: null, pinned: null, hot: null, hover: null, gap: 0, clicks: 1, leaving: null, lit: []
     };
 
     function el(name, attributes, parent) {
@@ -47,12 +47,6 @@
 
     /* -- words --------------------------------------------------------------- */
 
-    function angleWords(angle) { return (Math.abs(angle - Math.round(angle)) < 0.05 ? String(Math.round(angle)) : angle.toFixed(1)) + "°"; }
-    function edgeWords(band) {
-      var wing = /^wing:([\d.]+):(upper|lower)$/.exec(band || "");
-      if (wing) return wing[2] + " end, " + angleWords(Number(wing[1])) + " wing";
-      return band ? band + " end" : "end";
-    }
     // Inches on the printed sheet, to the nearest 1/64.
     function inches(value) {
       var whole = Math.floor(value + 1 / 128), rest = Math.round((value - whole) * 64), under = 64;
@@ -62,7 +56,10 @@
       if (!rest) return whole + " in";
       return (whole ? whole + " " : "") + rest + "/" + under + " in";
     }
-    function capital(words) { return words.charAt(0).toUpperCase() + words.slice(1); }
+    function headWords(band) {
+      var wing = /^wing:[\d.]+:(upper|lower)$/.exec(band || "");
+      return wing ? wing[1] + " head" : band ? band + " head" : "head";
+    }
     function catchWords(snap) {
       if (snap.what === "head") return "Grid " + snap.name;
       return snap.what === "auto" ? "Automatic" : snap.what === "crop" ? "Crop" : "Annotation crop";
@@ -104,6 +101,8 @@
       return gaps.length ? gaps[Math.floor(gaps.length / 10)] : Infinity;
     }
     function ring() { return Math.max(RING_MIN, Math.min(RING_MAX, D.gap * camera.scale / 2 - 1)); }
+    // Whether heads stand far enough apart on screen for where they were, and for "2D", to be read.
+    function readable() { return D.gap * camera.scale >= 18; }
 
     /* -- what is drawn ------------------------------------------------------- */
 
@@ -145,7 +144,9 @@
     function paintLines() {
       D.grids.forEach(function (G) {
         var moving = G.ends.some(function (end) { return !!end.moved; });
-        set(G.line, { "class": "gb-grid" + (G.data.linear ? "" : " gb-grid--curved") + (moving ? " gb-grid--moving" : ""), d: pathOf(G) });
+        var lit = G.ends.some(function (end) { return D.lit.indexOf(end.data.band) >= 0; });
+        set(G.line, { "class": "gb-grid" + (G.data.linear ? "" : " gb-grid--curved") + (moving ? " gb-grid--moving" : "") +
+          (lit ? " gb-grid--lit" : ""), d: pathOf(G) });
         set(G.trim, { d: trimOf(G) });
         shown(G.trim, D.layers.moves && !!G.trim.getAttribute("d"));
       });
@@ -169,9 +170,9 @@
       }
     }
     function paintHead(end) {
-      var r = ring(), out = outward(end), changed = visibleEnd(end), mark = stays(end);
-      var twoD = end.moved && !end.data.in_2d && D.layers.moves && D.gap * camera.scale >= 18;
-      var look = [end.data.will_have, changed, mark, twoD, r.toFixed(1), out[0].toFixed(2), out[1].toFixed(2), end.grid.data.name].join("|");
+      var r = ring(), out = outward(end), changed = visibleEnd(end), mark = stays(end), moved = !!end.moved && D.layers.moves;
+      var twoD = moved && !end.data.in_2d && readable();
+      var look = [end.data.will_have, changed, mark, moved, twoD, r.toFixed(1), out[0].toFixed(2), out[1].toFixed(2), end.grid.data.name].join("|");
       if (look !== end.look) {
         end.look = look;
         clear(end.node);
@@ -180,6 +181,8 @@
           // Turning on: a second ring around it. Turning off: the ring that goes is left as a dashed one.
           if (changed) el("circle", { "class": end.data.will_have ? "gb-flip" : "gb-gone", r: fixed(end.data.will_have ? r + 4 : r) }, end.node);
         }
+        // A head that moves shows at every size: a filled ring, or a filled dot where it has no bubble.
+        if (moved && !(D.layers.bubbles && end.data.will_have)) el("circle", { "class": "gb-dot", r: 3.5 }, end.node);
         if (mark) {
           var far = (D.layers.bubbles && end.data.will_have ? r : 6) + 10, x = fixed(out[0] * far), y = fixed(out[1] * far);
           var sign = el("g", { "class": "gb-stay", transform: "translate(" + x + " " + y + ")" }, end.node);
@@ -194,10 +197,11 @@
         clear(end.ghost);
         if (end.moved) marker(end.ghost, end, r, end.data.has_bubble && end.data.bubble, out);
       }
-      shown(end.ghost, !!end.moved && D.layers.moves);
+      shown(end.ghost, moved && readable());
       var spot = toScreen(end.pos), was = toScreen(end.data.at);
       set(end.node, { transform: "translate(" + fixed(spot[0]) + " " + fixed(spot[1]) + ")" });
       end.node.classList[changed ? "add" : "remove"]("gb-changed");
+      end.node.classList[moved ? "add" : "remove"]("gb-moved");
       set(end.ghost, { transform: "translate(" + fixed(was[0]) + " " + fixed(was[1]) + ")" });
       end.node.classList[D.hot === end || D.pinned === end ? "add" : "remove"]("gb-hot");
     }
@@ -267,17 +271,29 @@
         set(line.group, { "class": "gb-line gb-cursor-" + cursorFor(info.normal) + (byHand ? " gb-line--hand" : "") +
           (D.drag && D.drag.band === band ? " gb-line--dragged" : "") });
         var moving = members(band).filter(function (end) { return end.moved; }).length;
-        set(line.group, { "aria-label": capital(edgeWords(band).replace(" end", " heads")) + " line",
-          "aria-valuenow": fixed(lineAt(band)),
+        set(line.group, sliderOf(band));
+        set(line.group, { "aria-label": hooks.bandWords(band) + " line",
           "aria-valuetext": placeWords(band, byHand) + ", " + moving + (moving === 1 ? " head moves" : " heads move") });
       });
     }
 
+    // How far out of where it would be by itself a place is, in inches on the printed sheet.
+    function fromAuto(band, at) {
+      var auto = D.data.bands[band].snaps.filter(function (snap) { return snap.what === "auto"; })[0];
+      return auto ? (at - auto.at) / (D.data.scale || 96) * 12 : 0;
+    }
+    // A slider's numbers, in the same inches: the range covers every place the line can snap to.
+    function sliderOf(band) {
+      var normal = normalOf(band), now = fromAuto(band, lineAt(band));
+      var places = D.data.bands[band].snaps.map(function (snap) { return fromAuto(band, snap.at); }).concat(now, 0);
+      return { "aria-orientation": Math.abs(normal[0]) > Math.abs(normal[1]) ? "horizontal" : "vertical",
+        "aria-valuenow": fixed(now), "aria-valuemin": Math.floor(Math.min.apply(null, places)) - 1,
+        "aria-valuemax": Math.ceil(Math.max.apply(null, places)) + 1 };
+    }
     // Where a line is, against where it would be by itself.
     function placeWords(band, byHand) {
       if (!byHand) return "Automatic";
-      var auto = D.data.bands[band].snaps.filter(function (snap) { return snap.what === "auto"; })[0];
-      var off = auto ? (lineAt(band) - auto.at) / (D.data.scale || 96) * 12 : 0;
+      var off = fromAuto(band, lineAt(band));
       if (Math.abs(off) < 1 / 128) return "Placed by hand";
       return "Placed by hand, " + inches(Math.abs(off)) + (off > 0 ? " outward" : " inward") + " of automatic on the sheet";
     }
@@ -394,7 +410,9 @@
     /* -- notes ----------------------------------------------------------------- */
 
     function describe(end) {
-      var grid = end.grid.data, info = end.data, lines = ["Grid " + grid.name + ", " + edgeWords(info.band)];
+      var grid = end.grid.data, info = end.data, lines = ["Grid " + grid.name + ", " + headWords(info.band)];
+      var wing = hooks.wingName(info.band);
+      if (wing) lines.push(wing);
       var was = info.has_bubble ? (info.bubble ? "bubble on" : "bubble off") : "no bubble";
       var will = info.has_bubble ? (info.will_have ? "bubble on" : "bubble off") : "no bubble";
       var now = was + ", " + (info.in_2d ? "2D" : "3D");
@@ -442,9 +460,16 @@
       [old, end].forEach(function (each) { if (each) paintHead(each); });
       paintNote();
     }
-    function goTo(index) {
-      var list = D.ends;
-      var end = list[(index + list.length) % list.length];
+    // [ and ] go through the heads that change or stay, or through all of them when none does.
+    function walk(way) {
+      var list = D.ends.filter(function (end) { return visibleEnd(end) || !!end.moved || stays(end); });
+      if (!list.length) list = D.ends;
+      var at = D.ends.indexOf(D.pinned);
+      var rest = list.filter(function (end) { return at >= 0 && (D.ends.indexOf(end) - at) * way > 0; });
+      if (way > 0) goTo(rest[0] || list[0]);
+      else goTo(rest[rest.length - 1] || list[list.length - 1]);
+    }
+    function goTo(end) {
       pin(end);
       var spot = toScreen(end.pos), width = D.size[0] || 800, height = D.size[1] || 500;
       if (spot[0] < 16 || spot[0] > width - 16 || spot[1] < 16 || spot[1] > height - 16) {
@@ -567,18 +592,16 @@
         pin(null);
         return true;
       }
-      if (group) {
-        var band = group.getAttribute("data-band");
-        if (!hooks.editable()) return false;
-        if (name === "Home") { hooks.reset(band); return true; }
-        return nudge(band, name, event.shiftKey);
+      if (name === "[" || name === "]") {
+        if (!D.ends.length) return false;
+        walk(name === "]" ? 1 : -1);
+        return true;
       }
-      if (!D.ends.length) return false;
-      var at = D.ends.indexOf(D.pinned);
-      if (name === "[") goTo(at < 0 ? D.ends.length - 1 : at - 1);
-      else if (name === "]") goTo(at + 1);
-      else return false;
-      return true;
+      if (!group) return false;
+      var band = group.getAttribute("data-band");
+      if (!hooks.editable()) return false;
+      if (name === "Home") { hooks.reset(band); return true; }
+      return nudge(band, name, event.shiftKey);
     }
 
     window.CanvasNavigation.attach(canvas, {
@@ -687,6 +710,8 @@
       clear: empty,
       // Puts the drawing's own idea of a line back to what was last shown.
       release: function (band) { if (D.data && D.data.bands[band]) { delete D.placed[band]; restore(band); } },
+      // Lights the grids with a head at one of these bands.
+      light: function (bands) { D.lit = bands; if (D.data) paintLines(); },
       setLayers: function (layers) {
         Object.keys(D.layers).forEach(function (name) { D.layers[name] = !!layers[name]; });
         if (!D.data) return;

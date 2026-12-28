@@ -173,7 +173,8 @@ const gridNamed = name => model.drawing.grids.find(g => g.name === name);
 const key = (el, name, more) => { moveFocus(el); keyboard = true;
   return dispatch(el, "keydown", Object.assign({key: name, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false}, more)); };
 function windowEvent(type, props) {
-  const event = Object.assign({type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }}, props);
+  const event = Object.assign({type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() {}, stopImmediatePropagation() {}}, props);
   window.dispatchEvent(event);
   return event;
 }
@@ -241,6 +242,18 @@ class NodeCase(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
+    def test_words_say_head_and_snap_and_nothing_under_the_drawing_repeats_the_foot(self):
+        page = rendered()["tool.html"]
+        self.assertNotIn("ws-stats", page)
+        self.assertIn("Alt: no snapping", page)
+        self.assertIn("Esc: put a line back.", page)
+        self.assertEqual(page.count('class="ws-step__index" aria-hidden="true"'), 3)
+        self.assertRegex(rendered()["tool.css"], r"#main-body\[inert\]\s*\{[^}]*opacity")
+        guide = render_template(TOOL, "doc.md", template_values(profile("bimxbert"), TOOL))
+        self.assertIn("snaps to heads and to the edge of the crop", guide)
+        self.assertIn("Curved grid R", guide)
+        self.assertNotRegex(guide, r"(?i)\bcatch|upper and its lower ends|the other end of the grid")
+
     def test_the_page_is_neutral_mit_and_offline_for_both_profiles(self):
         for name in PROFILES:
             files = rendered(name)
@@ -273,7 +286,7 @@ class RenderTests(unittest.TestCase):
     def test_the_page_uses_the_kits_parts(self):
         page = rendered()["tool.html"]
         for part in ('class="ws-header"', 'class="ws-wordmark"', 'class="ws-motion"', 'data-usage="reusable"', "ws-divider", "ws-actions",
-                     "ws-segment", "ws-check", "ws-canvas", "ws-stats", "ws-caption", "ws-search", "/bridge.js", "/tool-ui.js", "/motion.js",
+                     "ws-segment", "ws-check", "ws-canvas", "ws-caption", "ws-search", "/bridge.js", "/tool-ui.js", "/motion.js",
                      "/canvas-nav.js", "/workspace.css", 'href="grid-drawing.css"', 'src="grid-drawing.js"', 'tabindex="0"'):
             self.assertIn(part, page)
         self.assertLess(page.index('src="grid-drawing.js"'), page.index('src="tool.js"'))
@@ -335,7 +348,6 @@ assert.ok(locked(run()) && !problem()); assert.equal(label(), "Change views");
 assert.match(spoken[spoken.length - 1], /^Preview ready\. Changes the active view, Level 1\. Nothing is asked for yet\./);
 assert.equal(spoken.filter(w => w.startsWith("Preview ready")).length, 1);
 assert.equal(svg().querySelectorAll("g.gb-head").length, model.drawing.grids.length * 2);
-assert.equal($("m-moved").textContent, "0");
 assert.match($("drawing-text").textContent, /^Level 1: 11 grids\.$/);
 ''')
 
@@ -403,11 +415,20 @@ tap($("scope-picked")); assert.equal(asked().views.length, 1, "the view that was
 assert.ok(shown("picker")); assert.equal($("view-list").children.length, 30);
 assert.equal($("pick-count").textContent, "1 of 30 views picked");
 assert.equal($("scope-words").textContent, "Changes the 1 view you picked.");
-type($("view-search"), "level 1");
-assert.equal($("view-list").children.filter(c => !c.hidden).length, 12, "every word somewhere: 01, 10 to 19 and 21");
-assert.equal($("btn-select-found").textContent, "Select 12 found");
-assert.equal($("pick-count").textContent, "1 of 30 views picked · 12 shown");
-tap($("btn-select-found")); assert.equal(asked().views.length, 12, "01 was picked already"); await serve();
+const rows = () => $("view-list").children.filter(c => !c.hidden).length;
+type($("view-search"), "level 1"); assert.equal(rows(), 1, "a number is a whole number: Level 01 alone");
+type($("view-search"), "level 21"); assert.equal(rows(), 1);
+type($("view-search"), "1"); assert.equal(rows(), 1, "1 is also 01");
+type($("view-search"), "level 0"); assert.equal(rows(), 0);
+type($("view-search"), "lev 2"); assert.equal($("btn-select-found").textContent, "Select 1 found");
+assert.equal($("pick-count").textContent, "1 of 30 views picked · 1 shown");
+await wait(600);
+const said = spoken.length;
+type($("view-search"), "le"); type($("view-search"), "lev");
+await wait(499); assert.equal(spoken.length, said, "said once the typing rests");
+await wait(2); assert.equal(spoken[spoken.length - 1], "30 found"); assert.equal(spoken.length, said + 1);
+for (const box of $("view-list").querySelectorAll("input").slice(1, 12)) tap(box);
+await wait(200); assert.equal(asked().views.length, 12); await serve();
 type($("view-search"), "floor plan"); assert.equal($("view-list").children.filter(c => !c.hidden).length, 30, "by kind, too");
 type($("view-search"), "zebra"); assert.ok(shown("no-views-found"));
 type($("view-search"), "");
@@ -452,11 +473,10 @@ assert.equal(note(), "Everything is that way already in this view.");
 await act(top);
 assert.deepEqual(settings().bubbles, {top: false}); assert.equal($("words-top").textContent, "Off");
 assert.equal(model.counts.bubbles_hidden, 4);
-assert.equal(note(), "4 bubbles off. One Undo takes it all back."); assert.equal(label(), "Change 1 view"); assert.ok(!locked(run()));
+assert.equal(note(), "Will turn 4 bubbles off in 1 view. One Undo takes it all back."); assert.equal(label(), "Change 1 view"); assert.ok(!locked(run()));
 assert.equal(state(), "Nothing changed yet");
-assert.equal($("m-off").textContent, "4");
 await wait(500);
-assert.equal(spoken[spoken.length - 1], "Top bubbles: off. Changes the active view, Level 1. Change 1 view. 4 bubbles off. One Undo takes it all back.");
+assert.equal(spoken[spoken.length - 1], "Top bubbles: off. Changes the active view, Level 1. Change 1 view. Will turn 4 bubbles off in 1 view. One Undo takes it all back.");
 await act(top);
 assert.deepEqual(settings().bubbles, {}); assert.equal($("words-top").textContent, "No change");
 assert.ok(locked(run()));
@@ -474,7 +494,7 @@ await act($("btn-all-on")); assert.ok(Object.values(settings().bubbles).every(v 
 await act($("btn-all-none")); assert.deepEqual(settings().bubbles, {});
 const wing = model.wings[0];
 const row = $("wing-list").children[0];
-assert.match(row.textContent, /30° wing/);
+assert.match(row.textContent, /30° wing: W1, W2 and W3/);
 assert.match(row.title, /grids at 30°/);
 const upper = row.querySelectorAll("button")[0];
 await act(upper);
@@ -517,11 +537,11 @@ $("exceptions").open = true; dispatch($("exceptions"), "toggle");
 assert.equal($("grid-list").children.length, model.grids.length);
 const row = $("grid-list").children[0], selects = row.querySelectorAll("select");
 assert.equal(row.querySelector("span").textContent, "Grid 1");
-assert.equal(selects[0].getAttribute("aria-label"), "Bubble at the bottom end of grid 1");
+assert.equal(selects[0].getAttribute("aria-label"), "Bubble at the bottom head of grid 1");
 assert.equal(selects[0].children[0].textContent, "As its edge");
 choose(selects[1], "off"); assert.deepEqual(settings().exceptions, {[model.grids[0].id]: [null, false]}); await serve();
 assert.equal($("exception-count").textContent, "1 grid");
-assert.equal(note(), "1 bubble off. One Undo takes it all back.");
+assert.equal(note(), "Will turn 1 bubble off in 1 view. One Undo takes it all back.");
 assert.equal(selects[1].value, "off");
 choose(selects[1], ""); assert.deepEqual(settings().exceptions, {}); await serve();
 assert.equal($("exception-count").textContent, "None");
@@ -546,11 +566,10 @@ assert.ok(!lines().length);
 tap($("line-list").querySelector('[data-line="top"]')); assert.deepEqual(settings().align, ["top"]); await serve();
 assert.equal(status("top"), "Top heads1 head moves, to 2D");
 assert.deepEqual(lines(), ["top"]);
-assert.equal(note(), "1 head moved, to 2D. One Undo takes it all back.");
+assert.equal(note(), "Will move 1 head to 2D in 1 view. One Undo takes it all back.");
 assert.equal(lineOf("top").getAttribute("aria-label"), "Top heads line");
 assert.equal(lineOf("top").getAttribute("role"), "slider");
 assert.equal(lineOf("top").getAttribute("tabindex"), "0");
-assert.equal($("m-moved").textContent, "1"); assert.equal($("m-2d").textContent, "1 to 2D");
 assert.equal(ghosts().length, 1);
 tap($("line-list").querySelector('[data-line="top"]')); assert.deepEqual(settings().align, []); await serve();
 assert.ok(!lines().length);
@@ -611,7 +630,8 @@ await open();
 tap($("line-list").querySelector('[data-line="top"]')); await serve();
 pointer(lineOf("top").querySelector("path"), "pointerdown", [300, 100]); move([300, 40]);
 assert.ok(windowEvent(NS + ":escape", {cancelable: true}).defaultPrevented, "the line, not the window");
-assert.ok(!windowEvent(NS + ":escape", {cancelable: true}).defaultPrevented, "nothing else to let go of");
+assert.ok(windowEvent(NS + ":escape", {cancelable: true}).defaultPrevented, "the line up is not made yet, so it asks");
+assert.ok(document.body.querySelector(".ws-dialog"));
 ''')
 
     def test_arrows_across_a_line_move_it_by_a_sixteenth(self):
@@ -714,12 +734,12 @@ checkEnds();
 const stuck = model.drawing.grids.filter(g => g.ends[1].why_not.length);
 assert.ok(stuck.length, "a head that would cross its other end stays");
 assert.match(stuck[0].ends[1].why_not[0], /cross its other end/);
-assert.equal($("m-stay").textContent, String(stuck.length));
+assert.match(note(), /Point at a head, or press \[ and \], to see why\.$/);
 assert.match(note(), /has a reason to stay/);
 assert.ok(locked(run()));
 const spot = where(headOf(stuck[0].id, 1));
 hover(spot);
-assert.match(hoverNote(), new RegExp("^Grid " + stuck[0].name + ", top end"));
+assert.match(hoverNote(), new RegExp("^Grid " + stuck[0].name + ", top head"));
 assert.match(hoverNote(), /Stays: the line would cross its other end\./);
 ''')
 
@@ -731,16 +751,16 @@ await act($("edge-bottom"));
 await act($("edge-bottom"));
 const three = gridNamed("3");
 hover(where(headOf(three.id, 1)));
-assert.equal(hoverNote(), "Grid 3, top end\nNow: bubble on, 3D\nThen: head moved 1/4 in on the sheet, goes to 2D");
+assert.equal(hoverNote(), "Grid 3, top head\nNow: bubble on, 3D\nThen: head moved 1/4 in on the sheet, goes to 2D");
 hover([2, 2]); assert.equal(hoverNote(), "");
 click2(where(headOf(three.id, 0)));
-assert.equal(hoverNote(), "Grid 3, bottom end\nNow: bubble off, 3D\nThen: the same");
+assert.equal(hoverNote(), "Grid 3, bottom head\nNow: bubble off, 3D\nThen: the same");
 key(board(), "Escape"); assert.equal(hoverNote(), "");
 const before = spoken.length;
-key(board(), "]"); assert.match(hoverNote(), /^Grid 1, bottom end/);
-key(board(), "]"); assert.match(hoverNote(), /^Grid 1, top end/);
-key(board(), "["); assert.match(hoverNote(), /^Grid 1, bottom end/);
-assert.equal(spoken.length, before + 3); assert.ok(spoken[spoken.length - 1].startsWith("Grid 1, bottom end, Now:"));
+key(board(), "]"); assert.match(hoverNote(), /^Grid 3, top head/, "the one head that changes or stays");
+key(board(), "]"); assert.match(hoverNote(), /^Grid 3, top head/);
+key(board(), "["); assert.match(hoverNote(), /^Grid 3, top head/);
+assert.equal(spoken.length, before + 3); assert.ok(spoken[spoken.length - 1].startsWith("Grid 3, top head, Now:"));
 assert.ok(windowEvent(NS + ":escape", {cancelable: true}).defaultPrevented);
 assert.equal(hoverNote(), "");
 ''')
@@ -793,9 +813,9 @@ const second = sent("preview").filter(m => !m.answered)[1];
 assert.deepEqual(second.kwargs.settings.bubbles, {top: false});
 const fresh = await python(second);
 await answer(second, fresh.result);
-assert.equal(note(), "4 bubbles off. One Undo takes it all back.");
+assert.equal(note(), "Will turn 4 bubbles off in 1 view. One Undo takes it all back.");
 await answer(first, old.result);
-assert.equal(note(), "4 bubbles off. One Undo takes it all back.");
+assert.equal(note(), "Will turn 4 bubbles off in 1 view. One Undo takes it all back.");
 assert.equal($("words-top").textContent, "Off");
 ''')
 
@@ -856,6 +876,243 @@ assert.equal($("words-top").textContent, "On");
 
 
 @unittest.skipUnless(NODE, "Node required")
+class ReviewTests(NodeCase):
+    FORGE = r'''
+async function forge(change) {
+  const message = waiting("preview"), reply = await python(message);
+  change(reply.result); model = reply.result; await answer(message, reply.result);
+}
+const escapeKey = () => windowEvent(NS + ":escape", {cancelable: true});
+const dialog = () => document.body.querySelector(".ws-dialog");
+const answerWith = word => tap(dialog().querySelectorAll("button").find(b => b.textContent === word));
+'''
+
+    def test_the_foot_says_what_will_happen(self):
+        self.run_page(self.FORGE + r'''
+await open();
+const cases = [
+  [{bubbles_hidden: 24, alignments: 5, conversions: 4}, "Will turn 24 bubbles off and move 5 heads, 4 of them to 2D, in 2 views."],
+  [{bubbles_shown: 1}, "Will turn 1 bubble on in 2 views."],
+  [{bubbles_shown: 3, bubbles_hidden: 2}, "Will turn 3 bubbles on and 2 off in 2 views."],
+  [{bubbles_shown: 3, bubbles_hidden: 2, alignments: 1, conversions: 1}, "Will turn 3 bubbles on and 2 off, and move 1 head to 2D, in 2 views."],
+  [{alignments: 2, conversions: 2}, "Will move 2 heads, all of them to 2D, in 2 views."],
+  [{alignments: 2}, "Will move 2 heads in 2 views."],
+];
+for (const [counts, words] of cases) {
+  tap($("edge-top"));
+  await forge(m => { m.counts = Object.assign({changes: 9, skipped: 0}, counts); m.can_run = true;
+    m.views = [1, 2].map(() => Object.assign({}, m.views[0], {counts: {changes: 1}, bands: {}})); });
+  assert.equal(note(), words + " One Undo takes it all back.");
+}
+''')
+
+    def test_after_a_run_the_foot_says_done_and_after_an_error_only_what_went_wrong(self):
+        self.run_page(r'''
+await open();
+tap($("scope-sheet")); await serve();
+await act($("edge-top")); await act($("edge-top"));
+tap(run());
+assert.ok(spoken.includes("Revit is making the change."));
+await serve("apply"); await serve();
+assert.match(note(), /^Done: .* in 2 views\.$/);
+tap($("btn-next-view")); await serve();
+assert.match(note(), /^Done: .* in 2 views\.$/, "drawing another view is no change");
+await act($("edge-top"));
+assert.doesNotMatch(note(), /Done/);
+await act($("btn-all-on"));
+tap(run());
+await answer(waiting("apply"), null, "Revit said no.");
+await serve();
+assert.equal(note(), "Nothing was changed: Revit said no.");
+assert.ok(problem());
+''')
+
+    def test_a_partial_run_marks_what_was_refused_until_a_setting_changes(self):
+        self.run_page(r'''
+await open();
+await act($("btn-all-off"));
+tap($("line-list").querySelector('[data-line="top"]')); await serve();
+tap(run()); await serve("apply");
+const refused = $("result-list").querySelectorAll("ul li").filter(li => li.textContent.startsWith("Grid ")).length;
+assert.ok(refused >= 2);
+assert.equal(document.activeElement, $("result"));
+assert.match(spoken[spoken.length - 1], new RegExp("Revit refused " + refused + " changes"));
+await serve();
+assert.equal(note(), "Done, but Revit refused " + refused + " changes. The report lists them. Pressing again asks Revit for the same " + refused + ".");
+assert.ok(!locked(run()));
+const one = gridNamed("1"), three = gridNamed("3");
+const marked = () => [headOf(one.id, 1), headOf(three.id, 1)].map(node => node.querySelectorAll(".gb-stay").length);
+assert.deepEqual(marked(), [1, 1]);
+assert.equal(headOf(one.id, 1).querySelectorAll(".gb-gone").length, 0, "drawn as it is");
+assert.equal(headOf(one.id, 1).querySelectorAll(".gb-ring").length, 1);
+hover(where(headOf(one.id, 1)));
+assert.match(hoverNote(), /Stays: Revit refused this change\./);
+await act($("btn-all-none"));
+assert.equal(headOf(one.id, 1).querySelectorAll(".gb-stay").length, 0, "a setting changed");
+assert.doesNotMatch(note(), /refused/);
+''', "refuses")
+
+    def test_escape_puts_a_line_placed_by_hand_back(self):
+        self.run_page(self.FORGE + r'''
+await open();
+tap($("line-list").querySelector('[data-line="top"]')); await serve();
+key(lineOf("top"), "ArrowUp"); await wait(200); await serve();
+assert.ok(key(lineOf("top"), "Escape").defaultPrevented);
+assert.deepEqual(settings().lines, {}); await serve();
+key(lineOf("top"), "ArrowUp"); await wait(200); await serve();
+moveFocus(lineOf("top"));
+assert.ok(escapeKey().defaultPrevented, "Revit's Escape, too");
+assert.deepEqual(settings().lines, {}); await serve();
+assert.ok(!dialog());
+''')
+
+    def test_an_escape_that_nothing_else_takes_asks_only_when_changes_are_waiting(self):
+        self.run_page(self.FORGE + r'''
+await open();
+assert.ok(!escapeKey().defaultPrevented, "nothing set up: the window closes"); assert.ok(!dialog());
+await act($("edge-top")); await act($("edge-top"));
+assert.ok(escapeKey().defaultPrevented);
+assert.equal(dialog().querySelector(".ws-dialog__title").textContent, "Close Grid Bubbles?");
+assert.equal(dialog().querySelector(".ws-dialog__body").textContent, "The changes you set up have not been made.");
+assert.ok(escapeKey().defaultPrevented, "a second Escape answers the question, not the window"); await flush();
+assert.ok(!dialog()); assert.equal(sent("close_window").length, 0);
+assert.ok(windowEvent("keydown", {key: "Escape"}).defaultPrevented); answerWith("Close"); await flush();
+assert.equal(sent("close_window").length, 1);
+windowEvent(NS + ":close-request", {cancelable: true}); assert.equal(sent("close_window").length, 2, "the X closes");
+tap($("btn-close")); assert.equal(sent("close_window").length, 3); assert.ok(!dialog());
+tap(run()); await serve("apply"); await serve();
+assert.ok(!escapeKey().defaultPrevented, "they have been made"); assert.ok(!dialog());
+''')
+
+    def test_each_view_has_its_own_line_and_says_so(self):
+        self.run_page(r'''
+await open();
+assert.ok(!shown("own-line"));
+assert.equal($("lines-note").textContent, "A head that moves goes to 2D in that view, and no longer follows the grid's 3D end there.");
+tap($("scope-sheet")); await serve();
+assert.equal($("own-line").textContent, "Each view gets its own line. This is Level 1. Use the arrows above the drawing to see the others.");
+tap($("btn-next-view")); await serve();
+assert.match($("own-line").textContent, /This is Level 2\./);
+tap($("btn-prev-view")); await serve();
+tap($("line-list").querySelector('[data-line="top"]')); await serve();
+key(lineOf("top"), "ArrowUp"); await wait(200); await serve();
+assert.match($("status-top").textContent, /placed by hand in Level 1 only$/);
+''')
+
+    def test_wings_are_named_by_their_grids(self):
+        self.run_page(self.FORGE + r'''
+await open();
+const names = () => $("wing-list").querySelectorAll(".gb-wing__name").map(n => n.textContent);
+assert.deepEqual(names(), ["30° wing: W1, W2 and W3", "Curved grid R"]);
+const force = async list => { tap($("edge-top")); await forge(m => { m.wings = list; }); };
+const wing = (angle, names, curved) => ({angle, upper: "wing:" + angle.toFixed(1) + ":upper", lower: "wing:" + angle.toFixed(1) + ":lower",
+  grids: names.length, names, curved: !!curved});
+await force([wing(29.6, ["W1", "W2", "W3", "W4", "W5"]), wing(30.4, ["X10", "X1", "X2", "X3"]), wing(62, ["Y1"]), wing(100, ["R", "S"], true)]);
+assert.deepEqual(names(), ["29.6° wing: W1 to W5", "30.4° wing: X1 to X10", "62° wing: Y1", "Curved grids R and S"]);
+await force([wing(29.8, ["W1"]), wing(62.2, ["Y1"])]);
+assert.deepEqual(names(), ["30° wing: W1", "62° wing: Y1"]);
+''')
+        self.run_page(r'''
+await open();
+assert.equal($("wing-list").querySelectorAll(".gb-wing__name")[0].textContent, "62° wing: X1 to X8");
+''', "tower")
+
+    def test_the_same_wing_words_everywhere_and_its_grids_light_up(self):
+        self.run_page(r'''
+await open();
+const wing = model.wings[0];
+const row = $("line-list").children.find(li => li.querySelector("input").getAttribute("data-line") === wing.upper);
+assert.match(row.textContent, /^30° wing: W1, W2 and W3, upper heads/);
+$("exceptions").open = true; dispatch($("exceptions"), "toggle");
+const grid = $("grid-list").children.find(li => li.textContent.startsWith("Grid W1"));
+assert.match(grid.textContent, /30° wing: W1, W2 and W3/);
+assert.equal(grid.querySelectorAll("select")[0].getAttribute("aria-label"), "Bubble at the lower head of grid W1");
+hover(where(headOf(gridNamed("W1").id, 1)));
+assert.match(hoverNote(), /^Grid W1, upper head\n30° wing: W1, W2 and W3\n/);
+hover([2, 2]);
+const lit = () => svg().querySelectorAll("path.gb-grid--lit").length;
+const control = $("wing-list").children[0], button = control.querySelectorAll("button")[0];
+assert.equal(button.getAttribute("aria-label"), "30° wing: W1, W2 and W3, upper heads, bubbles: No change. Press for On.");
+assert.equal(lit(), 0);
+dispatch(control, "pointerenter", {}, false); assert.equal(lit(), 3);
+dispatch(control, "pointerleave", {}, false); assert.equal(lit(), 0);
+moveFocus(button); assert.equal(lit(), 3);
+await act(button); assert.equal(lit(), 3, "it stays through the new drawing");
+moveFocus($("btn-fit")); assert.equal(lit(), 0);
+''')
+
+    def test_the_preview_comes_first_in_a_narrow_window(self):
+        order = "Array.prototype.map.call($('main-body').children, c => c.id)"
+        self.run_page("await open();\nassert.deepEqual(%s, ['preview-pane', 'control-rail', 'pane-divider']);" % order,
+                      before="narrow = true;")
+        self.run_page("await open();\nassert.deepEqual(%s, ['control-rail', 'pane-divider', 'preview-pane']);" % order)
+
+    def test_the_drawn_view_is_said_when_stepping(self):
+        self.run_page(r'''
+await open();
+tap($("scope-sheet")); await serve();
+tap($("line-list").querySelector('[data-line="top"]')); await serve(); await wait(600);
+tap($("btn-next-view")); await serve(); await wait(600);
+assert.match(spoken[spoken.length - 1], /^Drawing Level 2: 11 grids(, \d+ heads? moves?)?\.$/);
+''')
+
+    def test_line_sliders_speak_in_inches_on_the_sheet(self):
+        self.run_page(r'''
+await open();
+tap($("line-list").querySelector('[data-line="top"]')); await serve();
+const number = (name) => Number(lineOf("top").getAttribute(name));
+assert.equal(lineOf("top").getAttribute("aria-orientation"), "vertical");
+assert.equal(number("aria-valuenow"), 0, "inches from the automatic line, not feet");
+assert.ok(number("aria-valuemin") <= 0 && number("aria-valuemax") > 0);
+key(lineOf("top"), "ArrowUp", {shiftKey: true}); await wait(200); await serve();
+assert.ok(Math.abs(number("aria-valuenow") - 0.25) < 1e-6);
+assert.ok(number("aria-valuemax") >= 0.25);
+assert.match(lineOf("top").getAttribute("aria-valuetext"), /^Placed by hand, 1\/4 in outward of automatic on the sheet, /);
+tap($("line-list").querySelector('[data-line="left"]')); await serve();
+assert.equal(lineOf("left").getAttribute("aria-orientation"), "horizontal");
+''')
+
+    def test_the_brackets_walk_the_heads_that_change_or_stay_and_work_on_a_line(self):
+        self.run_page(r'''
+await open();
+key(board(), "]"); assert.match(hoverNote(), /^Grid 1, bottom head/, "with nothing changing, every head");
+key(board(), "]"); assert.match(hoverNote(), /^Grid 1, top head/);
+key(board(), "Escape");
+tap($("line-list").querySelector('[data-line="top"]')); await serve();
+await act($("btn-all-off"));
+const changing = model.drawing.grids.flatMap(g => g.ends.filter(e => e.to || e.bubble !== e.will_have || e.why_not.length));
+assert.ok(changing.length > 1);
+const seen = new Set();
+for (let i = 0; i < changing.length; i++) { key(lineOf("top"), "]"); seen.add(hoverNote().split("\n")[0]); }
+assert.equal(seen.size, changing.length);
+assert.equal(document.activeElement, lineOf("top"), "the line keeps focus");
+key(lineOf("top"), "]"); assert.ok(seen.has(hoverNote().split("\n")[0]), "round again");
+''')
+
+    def test_the_scope_control_has_no_bar_while_reading(self):
+        self.run_page(r'''
+const bar = () => $("scopes").querySelector(".ws-segment__indicator");
+assert.ok(bar().hidden);
+await open();
+assert.ok(!bar().hidden);
+''')
+
+    def test_moved_heads_read_at_any_size(self):
+        self.run_page(r'''
+await open();
+tap($("line-list").querySelector('[data-line="top"]')); await serve();
+assert.equal(svg().querySelectorAll("g.gb-head.gb-moved").length, ghosts().length);
+assert.equal(svg().querySelectorAll("g.gb-head.gb-moved circle.gb-ring").length, ghosts().length);
+assert.ok(ghosts().length && svg().querySelectorAll("text.gb-2d").length, "read at this size");
+for (let i = 0; i < 40; i++) dispatch(board(), "keydown", {key: "-", ctrlKey: false, altKey: false, metaKey: false});
+await flush();
+assert.equal(ghosts().length, 0, "too small to read");
+assert.equal(svg().querySelectorAll("text.gb-2d").length, 0);
+assert.ok(svg().querySelectorAll("g.gb-head.gb-moved circle.gb-ring").length, "the moved head still shows");
+''')
+
+
+@unittest.skipUnless(NODE, "Node required")
 class RunTests(NodeCase):
     def test_a_run_reports_keeps_the_settings_and_asks_again(self):
         self.run_page(r'''
@@ -876,12 +1133,12 @@ assert.equal($("result-title").textContent, "Done");
 assert.match($("result-summary").textContent, /4 bubbles off, 1 head moved \(1 to 2D\), in 1 view\./);
 assert.match($("result-list").textContent, /Level 1/);
 assert.ok(!$("main-body").inert && !locked($("btn-close")));
-assert.equal(document.activeElement, run());
+assert.equal(document.activeElement, run(), "a run that did all of it keeps the button");
 assert.equal(sent("preview").length, before + 1);
 assert.equal(settings().bubbles.top, false, "the settings stay");
 await serve();
 assert.equal(state(), "Changed");
-assert.match(note(), /^Done: 4 bubbles off, 1 head moved \(1 to 2D\), in 1 view\. Everything is that way already in this view\.$/);
+assert.equal(note(), "Done: 4 bubbles off, 1 head moved (1 to 2D), in 1 view.");
 assert.ok(locked(run()));
 let copied = "";
 navigator.clipboard = {writeText: words => { copied = words; return Promise.resolve(); }};
@@ -903,7 +1160,7 @@ assert.match($("result-list").textContent, /Grid 1: Revit would not change its b
 assert.match($("result-list").textContent, /Grid 3: Revit would not move this head\./);
 assert.ok(document.body.getAttribute("data-state") === "partial");
 await serve();
-assert.match(note(), /^Done, with refusals\. The report says which\./);
+assert.match(note(), /^Done, but Revit refused \d+ changes\./);
 assert.equal(state(), "Partly changed");
 ''', "refuses")
 
@@ -987,7 +1244,7 @@ assert.match(note(), /^This window needs Revit\./); assert.equal(state(), "Stopp
         self.run_page(r'''
 await open();
 await act($("btn-all-off"));
-assert.match(note(), /bubbles off\. One Undo takes it all back\.$/);
+assert.match(note(), /^Will turn \d+ bubbles off in 1 view\. One Undo takes it all back\.$/);
 ''', name="quillmoor")
 
 
