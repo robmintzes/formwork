@@ -6,6 +6,7 @@ from pyrevit import DB
 
 from {{ package }}.changes import refused
 from {{ package }}.compat import eid_int
+from {{ package }}.log import log
 import {{ ns }}_boxes_plan as plans
 
 __author__ = {{ author_literal }}
@@ -64,7 +65,11 @@ def read(doc):
     links.sort(key=lambda each: (each[2].lower(), eid_int(each[0].Id)))
     names, own_boxes, found = plans.names_of_links([(title, own) for _, _, title, own in links]), boxes_of(doc), []
     for name, (link, source, _, _) in zip(names, links):
-        boxes, reason = refused(lambda: _boxes_in(doc, link, source))
+        try:
+            boxes, reason = refused(lambda: _boxes_in(doc, link, source))
+        except Exception as error:          # one link that breaks costs the others nothing
+            log(u"Copy Scope Boxes: {} can't be read: {}", name, error)
+            boxes, reason = None, "it stopped with an error"
         found.append({"id": eid_int(link.Id), "name": name, "boxes": boxes or [], "note": u"" if reason is None else u"Revit could not read it ({}).".format(reason.rstrip("."))})
     worksets = [] if not doc.IsWorkshared else sorted(
         ({"id": workset.Id.IntegerValue, "name": workset.Name, "open": bool(workset.IsOpen)} for workset in

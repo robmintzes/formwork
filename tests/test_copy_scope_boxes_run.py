@@ -71,6 +71,8 @@ class ReadTests(ToolCase):
         with mock.patch.object(revit.Place, "OfPoint", refuse):
             init = self.window.init_data()
         self.assertEqual((init["links"][0]["boxes"], init["links"][0]["note"]), ([], "Revit could not read it (Not now)."))
+        self.link("Tower : North").GetTotalTransform = lambda: 1 / 0
+        self.assertEqual([link["note"] for link in self.window.init_data()["links"]], ["", "", "Revit could not read it (it stopped with an error).", ""])
         with mock.patch.object(ScopeBox, "get_BoundingBox", lambda box, view: None):
             self.assertEqual([len(link["boxes"]) for link in self.window.init_data()["links"]], [0, 0, 0, 0], "no place, no copy")
 

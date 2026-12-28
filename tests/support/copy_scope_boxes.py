@@ -56,7 +56,7 @@ def loaded(profile: Profile, doc, alerts: list | None = None):
         try:
             script = importlib.import_module("boxes_script")
             script.remembered.FOLDER = str(Path(directory, "remembered"))
-            for module in (script, script.writer, script.remembered, sys.modules[package + ".changes"]):
+            for module in (script, script.reader, script.writer, script.remembered, sys.modules[package + ".changes"]):
                 module.log = lambda *args: None
             yield script
         finally:
