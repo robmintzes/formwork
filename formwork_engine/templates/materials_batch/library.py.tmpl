@@ -1,5 +1,990 @@
 # -*- coding: utf-8 -*-
-"""Materials Batch: read the library, plan what is written into it, and swap files (to be ported)."""
+"""Materials Batch: read the library, plan what is written into it, and swap files.
+
+Reading is raw OOXML or CSV and needs no Excel. An .xlsx or .xlsm library keeps its naming settings and the values it was last
+saved with on a very hidden sheet. A CSV file is only read, to be imported as a library.
+"""
 from __future__ import absolute_import, division, print_function
+import hashlib
+import io
+import os
+import re
+import shutil
+import time
+import zipfile
+
+from System.IO import File, FileAccess, FileAttributes, FileMode, FileShare
+from {{ package }}.log import log
+import {{ ns }}_materials_graphics as graphics
+import {{ ns }}_materials_source as source
 
 __author__ = {{ author_literal }}
+
+METADATA_SHEET = "_MaterialsBatch"
+LISTS_SHEET = "_MaterialsBatchLists"
+METADATA_KEYS = (
+    "mode", "prefix", "separator", "include_mark", "include_item_name",
+    "item_name_case", "last_applied", "model_title", "tool_version",
+    "standard_version", "previous_namings",
+)
+# Leading and trailing spaces are part of these values (a separator of " - "), so they are kept as written.
+UNSTRIPPED_METADATA_KEYS = ("prefix", "separator")
+SNAPSHOT_HEADER = "Mark"
+_FIELD_BY_HEADER = dict(
+    [(source.normalize_header(label), field) for field, label in graphics.COLUMN_HEADERS]
+)
+_FIELD_BY_HEADER[source.normalize_header(graphics.MARKER_HEADER)] = graphics.MARKER_HEADER
+
+
+def error_text(error):
+    """"Type: message" for the log and for notes; never empty.
+
+    Under IronPython a .NET exception without a Python counterpart arrives as SystemError; its .NET type name is the useful one.
+    A generic .NET base name would hide the Python type, so it is not used.
+    """
+    name = type(error).__name__
+    clr_exception = getattr(error, "clsException", None)
+    if clr_exception is not None:
+        try:
+            clr_name = clr_exception.GetType().Name
+        except Exception:
+            clr_name = None
+        if clr_name and clr_name not in ("Exception", "SystemException"):
+            name = clr_name
+    try:
+        message = u"{0}".format(error).strip()
+    except Exception:
+        message = u""
+    return u"{0}: {1}".format(name, message) if message else name
+
+
+def why(error):
+    """What a user is told about an error: the first line of its own message, or its type's name when it has none."""
+    own = getattr(error, "clsException", None)
+    message = getattr(error if own is None else own, "Message", None)
+    if message is None:
+        try:
+            message = u"{0}".format(error)
+        except Exception:
+            message = u""
+    lines = message.strip().splitlines()
+    return lines[0].strip() if lines else error_text(error)
+
+
+def _field_for(value):
+    field = _FIELD_BY_HEADER.get(source.normalize_header(value))
+    return field if field in graphics.GRAPHICS_FIELDS else None
+
+
+def tool_columns(header_values):
+    """Locate the tool's block on the material sheet's header row.
+
+    The block starts at the rightmost Graphics column that has at least one graphics-field header somewhere to its right.
+    Same-named columns to the left of that marker belong to the user and are ignored. Column order is explicit (never dict
+    order), so duplicate headers resolve the same way on every runtime.
+    """
+    columns = source.sorted_columns(header_values)
+    marker_key = source.normalize_header(graphics.MARKER_HEADER)
+    for index in range(len(columns) - 1, -1, -1):
+        if source.normalize_header(header_values[columns[index]]) != marker_key:
+            continue
+        found = {}
+        for column in columns[index + 1:]:
+            field = _field_for(header_values[column])
+            if field and field not in found:
+                found[field] = column
+        if found:
+            found[graphics.MARKER_HEADER] = columns[index]
+            return found
+    return {}
+
+
+def _snapshot_columns(header_values):
+    """Map the snapshot's headers to fields: first match in column order."""
+    found = {}
+    for column in source.sorted_columns(header_values):
+        field = _field_for(header_values[column])
+        if field and field not in found:
+            found[field] = column
+    return found
+
+
+def _snapshot_from_rows(rows):
+    metadata = {}
+    snapshot = {}
+    header = None
+    for row in rows:
+        values = row["values"]
+        first = source.text(values.get("A"))
+        if header is None:
+            if first in UNSTRIPPED_METADATA_KEYS:
+                raw = values.get("B")
+                metadata[first] = u"" if raw is None else u"{0}".format(raw)
+            elif first in METADATA_KEYS:
+                metadata[first] = source.text(values.get("B"))
+            elif source.normalize_header(first) == source.normalize_header(SNAPSHOT_HEADER):
+                header = _snapshot_columns(dict([(c, v) for c, v in values.items() if c != "A"]))
+            continue
+        if first:
+            cells = dict([(f, values.get(c)) for f, c in header.items()])
+            snapshot[source.normalize_key(first)] = graphics.normalize_values(cells)
+    return metadata, snapshot
+
+
+def _read_metadata_xlsx(path):
+    with zipfile.ZipFile(path, "r") as archive:
+        sheets = dict([(name.lower(), target) for name, target in source.workbook_sheets(archive)])
+        target = sheets.get(METADATA_SHEET.lower())
+        if not target:
+            return {}, {}
+        rows = source.read_xlsx_sheet_rows(archive, target, source.read_shared_strings(archive))
+    return _snapshot_from_rows(rows)
+
+
+def _file_fingerprint(path):
+    """{"size", "mtime", "sha1"} of a file, or None when it does not exist."""
+    if not os.path.exists(path):
+        return None
+    digest = hashlib.sha1()
+    with io.open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return {"size": os.path.getsize(path), "mtime": os.path.getmtime(path), "sha1": digest.hexdigest()}
+
+
+def has_changed(library):
+    """(True, message) when the library changed since read_library.
+
+    Compares size, modification time, and the SHA-1 of the bytes. A library dict without a fingerprint (not from read_library)
+    counts as changed, so a save never writes over a file the tool has not seen.
+    """
+    path = library["path"]
+    before = library.get("fingerprint")
+    if not before or _file_fingerprint(path) != before:
+        return True, u"{0} changed since it was loaded. Reload to pick up the changes.".format(display_name(path))
+    return False, ""
+
+
+_SHAPE_SUFFIXES = ((" [Model]", "model"), (" [Drafting]", "drafting"))
+
+
+def _patterns_by_name(pattern_shapes):
+    """[(name, set of targets)], sorted case-insensitively.
+
+    pattern_shapes is keyed "<Name> [Model]" or "<Name> [Drafting]" in the project's own case.
+    """
+    by_name = {}
+    for key in pattern_shapes or {}:
+        for suffix, target in _SHAPE_SUFFIXES:
+            if key.endswith(suffix):
+                by_name.setdefault(key[:-len(suffix)], set()).add(target)
+    return [(name, by_name[name]) for name in sorted(by_name, key=lambda n: (n.lower(), n))]
+
+
+def pattern_groups(pattern_shapes):
+    """A project's fill patterns as cell values, grouped by target.
+
+    {"model": [...], "drafting": [...]}, without None. A name with both targets is written with its suffix (the form a pattern
+    is looked up by); others are bare. The page's pattern picker lists these groups.
+    """
+    model, drafting = [], []
+    for name, targets in _patterns_by_name(pattern_shapes):
+        both = len(targets) > 1
+        if "model" in targets:
+            model.append(name + " [Model]" if both else name)
+        if "drafting" in targets:
+            drafting.append(name + " [Drafting]" if both else name)
+    return {"model": model, "drafting": drafting}
+
+
+def pattern_lists(pattern_shapes):
+    """The library's dropdown lists for a project's fill patterns.
+
+    Values are written as pattern_groups writes them. The surface foreground takes any pattern; the surface background and both
+    cut columns take drafting patterns only (Revit API), so they share the drafting list. Sorted case-insensitively.
+    """
+    surface = []
+    for name, targets in _patterns_by_name(pattern_shapes):
+        if len(targets) > 1:
+            surface.extend([name + " [Model]", name + " [Drafting]"])
+        else:
+            surface.append(name)
+    drafting = pattern_groups(pattern_shapes)["drafting"]
+    return {"graphics": [graphics.MARKER_STANDARD, graphics.MARKER_CUSTOM],
+            "surface": [graphics.NONE_TOKEN] + surface, "drafting": [graphics.NONE_TOKEN] + drafting,
+            "yes_no": ["Yes", "No"]}
+
+
+def _assign_keys(entries):
+    """Each library row's key, the way a read assigns them: (keys, duplicates).
+
+    entries is [(mark, name, row_number)] for the rows with a Mark or a Name, in row order. A row's key is source.row_key. A Mark
+    already seen is a duplicate: its key is None and a "<Mark> (rows <m> and <n>)" text goes in duplicates; blank Marks never
+    are. A Mark-less row whose name: key is taken (Names that differ only by case) is keyed "<key>#<row number>", then
+    "<key>#<row number>.2", ".3", and so on until the key is free, so it keeps its own identity (the review blocks it).
+    _scan_rows and rekeyed_rows both use this, so a reload and its prediction agree.
+    """
+    seen = {}
+    taken = set()
+    keys = []
+    duplicates = []
+    for mark, name, row_number in entries:
+        key = source.row_key(mark, name)
+        if mark:
+            if key in seen:
+                duplicates.append(u"{0} (rows {1} and {2})".format(mark, seen[key], row_number))
+                keys.append(None)
+                continue
+            seen[key] = row_number
+        elif key in taken:
+            base, number = u"{0}#{1}".format(key, row_number), 1
+            key = base
+            while key in taken:
+                number += 1
+                key = u"{0}.{1}".format(base, number)
+        taken.add(key)
+        keys.append(key)
+    return keys, duplicates
+
+
+def _marked_rows(table):
+    """[(row, mark, name)] for the rows below the header with a Mark or a Name, in row order."""
+    by_canonical = dict([(name, column) for column, name in table["header_mapping"].items()])
+    found = []
+    for row in table["rows"][table["header_index"] + 1:]:
+        values = row["values"]
+        mark = source.text(values.get(by_canonical.get("Mark")))
+        name = source.text(values.get(by_canonical.get("Name")))
+        if mark or name:
+            found.append((row, mark, name))
+    return found
+
+
+def _is_known_marker(marker):
+    """Custom, or any "... Standard": a file may name the standard after whoever keeps it."""
+    words = marker.split()
+    return (source.normalize_header(marker) == source.normalize_header(graphics.MARKER_CUSTOM)
+            or words[-1].lower() == graphics.MARKER_STANDARD.lower())
+
+
+def _scan_rows(table, block):
+    """The library rows of a read_raw_table result: (rows, warnings, duplicates).
+
+    A row with a Mark or a Name is a library row; a fully blank row is skipped. Each row carries "key", its identity, assigned by
+    _assign_keys; a duplicate Mark's row is left out and reported.
+    """
+    by_canonical = dict([(name, column) for column, name in table["header_mapping"].items()])
+    found = _marked_rows(table)
+    keys, duplicates = _assign_keys([(mark, name, row["row_number"]) for row, mark, name in found])
+    library_rows = []
+    warnings = []
+    for (row, mark, name), key in zip(found, keys):
+        if key is None:
+            continue
+        values = row["values"]
+        marker = source.text(values.get(block.get(graphics.MARKER_HEADER)))
+        if marker and not _is_known_marker(marker):
+            warnings.append(u"Row {0}: Graphics says \"{1}\", not Standard or Custom. It counts as Standard.".format(
+                row["row_number"], marker))
+        cells = dict([
+            (field, values.get(column)) for field, column in block.items()
+            if field in graphics.GRAPHICS_FIELDS
+        ])
+        library_rows.append({
+            "mark": mark,
+            "name": name,
+            "key": key,
+            "comments": source.text(values.get(by_canonical.get("Comments"))),
+            "row_number": row["row_number"],
+            "marker": marker,
+            "cells": graphics.normalize_values(cells),
+        })
+    return library_rows, warnings, duplicates
+
+
+def read_library(path):
+    # Taken before reading, so a change made during the read is caught later.
+    fingerprint = _file_fingerprint(path)
+    table = source.read_raw_table(path, exclude_sheets=source.TOOL_SHEETS)
+    rows = table["rows"]
+    header_row = rows[table["header_index"]]
+    block = tool_columns(header_row["values"])
+    library_rows, warnings, duplicates = _scan_rows(table, block)
+    if duplicates:
+        raise ValueError(u"The same Mark appears more than once in {0}: {1}. Give each material its own Mark.".format(
+            display_name(path), u"; ".join(duplicates)))
+    kind = os.path.splitext(path)[1].lower()
+    metadata, snapshot = ({}, {}) if kind == ".csv" else _read_metadata_xlsx(path)
+    return {
+        "path": path,
+        "kind": kind,
+        "sheet": table["sheet"],
+        "header_row_number": header_row["row_number"],
+        "header_mapping": table["header_mapping"],
+        "tool_columns": block,
+        "has_tool_columns": bool(block),
+        "raw_rows": rows,
+        "rows": library_rows,
+        "metadata": metadata,
+        "snapshot": snapshot,
+        "warnings": warnings,
+        "fingerprint": fingerprint,
+    }
+
+
+def _import_info(**values):
+    """The inspect_import result shape, with values over its zeros."""
+    info = {"ok": True, "no_mark_column": False, "headers": [], "count": 0, "has_name_column": False,
+            "has_comments_column": False, "no_mark_rows": [], "no_name_rows": [], "duplicates": [],
+            "has_tool_columns": False, "error": ""}
+    info.update(values)
+    return info
+
+
+def _unreadable_info(path, error):
+    """The inspect result for a file whose table could not be read.
+
+    A file the reader found no Mark column in reports the column names it shows; any other failure (not an Excel file, not UTF-8
+    or Windows-1252 text) reports the error instead.
+    """
+    log(u"Materials Batch: could not read {}: {}", path, error_text(error))
+    no_mark = isinstance(error, source.NoMarkColumn)
+    return _import_info(ok=False, no_mark_column=no_mark, headers=source.first_row_values(path) if no_mark else [],
+                        error=why(error))
+
+
+def _row_findings(entries, has_name):
+    """no_mark_rows, no_name_rows, and duplicates for [(mark, name, row number)].
+
+    duplicates is [(mark, [row numbers])], the Mark as its first row writes it, in the order the Marks first appear; blank Marks
+    never count. Without a Name column no row is listed as missing one (the Name column finding says so instead).
+    """
+    no_mark = [number for mark, name, number in entries if not mark]
+    no_name = [number for mark, name, number in entries if not name] if has_name else []
+    first_text, rows_by_key, order = {}, {}, []
+    for mark, name, number in entries:
+        if not mark:
+            continue
+        key = source.row_key(mark, name)
+        if key not in rows_by_key:
+            first_text[key], rows_by_key[key] = mark, []
+            order.append(key)
+        rows_by_key[key].append(number)
+    duplicates = [(first_text[key], rows_by_key[key]) for key in order if len(rows_by_key[key]) > 1]
+    return no_mark, no_name, duplicates
+
+
+def inspect_import(path):
+    """What the import window says about a CSV or an Excel file before it becomes a library.
+
+    Never raises. "count" is the rows with a Mark or a Name, duplicates included; "has_tool_columns" means the file already is a
+    library.
+    """
+    try:
+        table = source.read_raw_table(path, exclude_sheets=source.TOOL_SHEETS)
+        header_values = table["rows"][table["header_index"]]["values"]
+        names = set(table["header_mapping"].values())
+        entries = [(mark, name, row["row_number"]) for row, mark, name in _marked_rows(table)]
+        no_mark, no_name, duplicates = _row_findings(entries, "Name" in names)
+        headers = [source.text(header_values[c]) for c in source.sorted_columns(header_values)
+                   if source.text(header_values[c])]
+        block = tool_columns(header_values)
+    except Exception as exc:
+        return _unreadable_info(path, exc)
+    return _import_info(headers=headers, count=len(entries), has_name_column="Name" in names,
+                        has_comments_column="Comments" in names, no_mark_rows=no_mark, no_name_rows=no_name,
+                        duplicates=duplicates, has_tool_columns=bool(block))
+
+
+def inspect_spec_export(path, finish_codes=None):
+    """inspect_import's shape for a spec export: the rows spec_export_rows would write.
+
+    The new library always has Name and Comments columns, so only rows missing a Mark or a Name, and duplicated Marks, are
+    reported.
+    """
+    try:
+        read = source.read_material_source(path, finish_codes)
+        entries = []
+        for row in read["rows"]:
+            mark, name = source.text(row.get("mark")), source.text(row.get("name"))
+            if mark or name:
+                entries.append((mark, name, row.get("row_number")))
+        no_mark, no_name, duplicates = _row_findings(entries, True)
+    except Exception as exc:
+        return _unreadable_info(path, exc)
+    return _import_info(count=len(entries), has_name_column=True, has_comments_column=True,
+                        no_mark_rows=no_mark, no_name_rows=no_name, duplicates=duplicates)
+
+
+def spec_export_rows(path, finish_codes=None):
+    """Mark, Name, and Comments from an export of a specification program, or from a flat table."""
+    read = source.read_material_source(path, finish_codes)
+    rows = []
+    for row in read["rows"]:
+        mark = source.text(row.get("mark"))
+        name = source.text(row.get("name"))
+        if not mark and not name:
+            continue
+        rows.append({"mark": mark, "name": name, "comments": source.text(row.get("comments"))})
+    return {"rows": rows, "warnings": list(read.get("warnings") or [])}
+
+
+def free_destination(folder, stem, exists=os.path.exists):
+    """<stem>.xlsx in folder, else the first free <stem> (2).xlsx, (3), ...
+
+    The import window's default target, so it never replaces someone's file.
+    """
+    path = os.path.join(folder, stem + ".xlsx")
+    number = 2
+    while exists(path):
+        path = os.path.join(folder, u"{0} ({1}).xlsx".format(stem, number))
+        number += 1
+    return path
+
+
+def column_letter(number):
+    letters = ""
+    while number:
+        number, remainder = divmod(number - 1, 26)
+        letters = chr(65 + remainder) + letters
+    return letters
+
+
+def _last_column_number(library):
+    numbers = [0]
+    for row in library["raw_rows"]:
+        for column, value in row["values"].items():
+            if source.text(value):
+                numbers.append(source.column_number(column))
+    return max(numbers)
+
+
+def _row_key(row):
+    """A library row's identity: read_library's "key", or source.row_key for a row built without one."""
+    return row.get("key") or source.row_key(row.get("mark"), row.get("name"))
+
+
+def _column_named(library, canonical):
+    for column, name in library["header_mapping"].items():
+        if name == canonical:
+            return column
+    return None
+
+
+def _name_column(library):
+    return _column_named(library, "Name")
+
+
+def _mark_column(library):
+    return _column_named(library, "Mark")
+
+
+def rekeyed_rows(library, name_edits, mark_edits=None):
+    """{old key: new key} for every row whose key a write with these edits changes.
+
+    It simulates the reload: each row's Mark and Name as the write leaves them (a name edit is written only into a Name column, a
+    Mark edit only into the Mark column), in row order, through the same _assign_keys a read uses. A row's identity is its Mark,
+    or its Name without one, so a Mark edit re-keys its row, and a rename re-keys a Mark-less row; either can re-key rows that
+    were not edited too (a "#<row>" row whose partner was renamed away reloads under the plain key; a row whose Name another row
+    now takes gets a "#<row>" key). The new keys are distinct, so no row's entry can land on another row's. plan_writes moves
+    snapshot entries and the window moves pending edits and skip reasons with this one mapping.
+    """
+    has_name = _name_column(library) is not None
+    has_mark = _mark_column(library) is not None
+    rows = library["rows"]
+    old = [_row_key(row) for row in rows]
+    entries = []
+    for row, key in zip(rows, old):
+        name = row.get("name")
+        mark = row.get("mark")
+        if has_name and name_edits and key in name_edits:
+            name = name_edits[key]
+        if has_mark and mark_edits and key in mark_edits:
+            mark = mark_edits[key]
+        entries.append((source.text(mark), source.text(name), row.get("row_number")))
+    new, _ = _assign_keys(entries)
+    return dict([(key, new_key) for key, new_key in zip(old, new) if new_key is not None and new_key != key])
+
+
+def plan_writes(library, writes, name_edits=None, mark_edits=None):
+    """The cells, new tool columns, and snapshot a write puts into the library.
+
+    writes is {row key: (marker, values)} for the tool's columns; name_edits and mark_edits are {row key: text} for the Name and
+    Mark columns. The writer gives text in a user column Excel's quote prefix unless the cell is formatted Text, so a Mark such
+    as 0012 stays text.
+    """
+    columns = dict(library["tool_columns"])
+    new_columns = []
+    if writes:
+        next_number = _last_column_number(library) + 1
+        for field in (graphics.MARKER_HEADER,) + graphics.GRAPHICS_FIELDS:
+            if field not in columns:
+                key = column_letter(next_number)
+                columns[field] = key
+                header = field if field == graphics.MARKER_HEADER else dict(graphics.COLUMN_HEADERS)[field]
+                new_columns.append((key, header))
+                next_number += 1
+    name_column = _name_column(library)
+    mark_column = _mark_column(library)
+    cells = {}
+    # Snapshot entries for rows no longer in the library are dropped, and the entry of a row whose key the write changes moves
+    # with it (rekeyed_rows).
+    keys = set([_row_key(row) for row in library["rows"]])
+    moved = rekeyed_rows(library, name_edits, mark_edits)
+    snapshot = dict([(moved.get(key, key), values) for key, values in (library.get("snapshot") or {}).items()
+                     if key in keys])
+    for row in library["rows"]:
+        key = _row_key(row)
+        stored = moved.get(key, key)
+        if key in (writes or {}):
+            marker, values = writes[key]
+            values = graphics.normalize_values(values)
+            cells[(row["row_number"], columns[graphics.MARKER_HEADER])] = marker
+            for field in graphics.GRAPHICS_FIELDS:
+                cells[(row["row_number"], columns[field])] = values[field]
+            snapshot[stored] = values
+        if name_edits and key in name_edits and name_column:
+            cells[(row["row_number"], name_column)] = name_edits[key]
+        if mark_edits and key in mark_edits and mark_column:
+            cells[(row["row_number"], mark_column)] = mark_edits[key]
+    return {"new_columns": new_columns, "columns": columns, "cells": cells, "snapshot": snapshot}
+
+
+def temp_path_for(path):
+    stem, extension = os.path.splitext(path)
+    return stem + ".materialsbatch-tmp" + extension
+
+
+def alternate_temp_path_for(path):
+    """The second temp an Apply writes when it takes skipped Mark edits back out.
+
+    The first temp stays until this one is safely written, so the two need different names; both are working files of kind
+    "temp".
+    """
+    stem, extension = os.path.splitext(path)
+    return stem + ".rewrite.materialsbatch-tmp" + extension
+
+
+def pending_path_for(path):
+    stem, extension = os.path.splitext(path)
+    return stem + ".pending" + extension
+
+
+def _free_pending_path(path):
+    """pending_path_for, else .pending.2, .pending.3, and so on: a copy that waits there is never written over."""
+    stem, extension = os.path.splitext(path)
+    target, number = pending_path_for(path), 2
+    while os.path.exists(target):
+        target = u"{0}.pending.{1}{2}".format(stem, number, extension)
+        number += 1
+    return target
+
+
+def backup_path_for(path):
+    stem, extension = os.path.splitext(path)
+    return stem + ".materialsbatch-bak" + extension
+
+
+def display_name(path):
+    return os.path.basename(path.replace("\\", "/"))
+
+
+def same_path(first, second):
+    return os.path.normcase(os.path.normpath(first)) == os.path.normcase(os.path.normpath(second))
+
+
+def _join_names(names):
+    if len(names) <= 2:
+        return u" and ".join(names)
+    return u", ".join(names[:-1]) + u", and " + names[-1]
+
+
+def lock_message(path):
+    return u"Close {0} in Excel to apply. Graphics are written back to it.".format(display_name(path))
+
+
+def _is_read_only(path):
+    if not os.access(path, os.W_OK):
+        return True
+    try:
+        return (File.GetAttributes(path) & FileAttributes.ReadOnly) == FileAttributes.ReadOnly
+    except Exception:
+        return False  # the open check in is_writable still reports the file
+
+
+def _open_exclusive(path):
+    """Open the file for writing with no sharing and close it; raises when that fails."""
+    File.Open(path, FileMode.Open, FileAccess.ReadWrite, getattr(FileShare, "None")).Close()
+
+
+LOCK_CHECK_ATTEMPTS = 4
+LOCK_CHECK_DELAY = 0.15  # about half a second in all; the check runs on Revit's UI thread
+
+
+def is_writable(path, sleep=time.sleep):
+    """(True, "") when the file can be written now, else (False, message).
+
+    A sharing violation is retried for about half a second before it counts as a lock: right after a copy or a save, antivirus or
+    the search indexer can hold the file for a moment, and the message to close it in Excel would stay until the next check.
+    Excel's own lock lasts, so it is still reported.
+    """
+    name = display_name(path)
+    if not os.path.exists(path):
+        return False, u"{0} was not found.".format(name)
+    if _is_read_only(path):
+        return False, u"{0} is read-only. Clear its read-only setting in File Explorer, then try again.".format(name)
+    for attempt in range(LOCK_CHECK_ATTEMPTS):
+        try:
+            _open_exclusive(path)
+            return True, ""
+        except Exception as exc:
+            if not _is_sharing_error(exc):
+                log(u"Materials Batch: could not open {} for writing: {}", path, error_text(exc))
+                return False, u"Could not open {0} for writing: {1}.".format(name, why(exc).rstrip("."))
+            if attempt + 1 < LOCK_CHECK_ATTEMPTS:
+                sleep(LOCK_CHECK_DELAY)
+    return False, lock_message(path)
+
+
+def _is_retryable(error):
+    """A sharing violation or access denied: worth retrying on the swap.
+
+    Access denied is often brief on Windows (antivirus, the search indexer, or a sync client holding the file, or a delete still
+    pending), so the swap retries it too; is_writable's message still uses _is_sharing_error alone. Access denied is winerror 5,
+    or errno 13 without a winerror, or under IronPython a SystemError wrapping System.UnauthorizedAccessException.
+    """
+    if _is_sharing_error(error):
+        return True
+    winerror = getattr(error, "winerror", None)
+    if winerror is not None:
+        return winerror == 5  # ERROR_ACCESS_DENIED
+    if getattr(error, "errno", None) == 13:  # EACCES
+        return True
+    clr_exception = getattr(error, "clsException", None)
+    if clr_exception is None:
+        return False
+    try:
+        return clr_exception.GetType().Name == "UnauthorizedAccessException"
+    except Exception:
+        return False
+
+
+def _is_sharing_error(error):
+    """A sharing or lock violation: by winerror when the exception has one, else by errno.
+
+    CPython reports a sharing violation as errno 13 with winerror 32, and access denied as errno 13 with winerror 5, so winerror
+    decides when it is present. IronPython reports sharing violations as IOError errno 32 with no winerror.
+    """
+    winerror = getattr(error, "winerror", None)
+    code = getattr(error, "errno", None) if winerror is None else winerror
+    return code in (32, 33)  # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+
+
+def _replace(temp, dest, backup=None):
+    """Move temp over dest; with a backup path, dest's old content is kept there."""
+    if os.path.exists(dest):
+        File.Replace(temp, dest, backup)
+    else:
+        File.Move(temp, dest)
+
+
+def replace_file(temp, dest, attempts=5, delay=0.25, sleep=time.sleep, backup=None):
+    """(True, "") once temp is in place, else (False, why).
+
+    Retries sharing violations and access denied (_is_retryable) within the same bounded attempts; any other error is reported at
+    once.
+    """
+    attempts = max(1, attempts)
+    last = None
+    for attempt in range(attempts):
+        try:
+            _replace(temp, dest, backup)
+            return True, ""
+        except Exception as exc:  # IronPython: UnauthorizedAccessException is SystemError
+            last = exc
+            if not _is_retryable(exc) or attempt == attempts - 1:
+                break
+            sleep(delay)
+    log(u"Materials Batch: could not move {} to {}: {}", temp, dest, error_text(last))
+    return False, why(last)
+
+
+_OWN_MARKERS = (".materialsbatch-tmp.", ".materialsbatch-bak.")
+
+
+def put_away(path):
+    """Delete one of the tool's own temp or backup files. Nothing else in this tool deletes, and this refuses every other name."""
+    name = display_name(path).lower()
+    if not [marker for marker in _OWN_MARKERS if marker in name]:
+        raise ValueError(u"{0} is not one of the working files of Materials Batch, so it stays.".format(display_name(path)))
+    File.Delete(path)
+
+
+def remove_quietly(path):
+    """Put path away if it exists; return [] or ["path: why"]. Never raises."""
+    try:
+        if os.path.exists(path):
+            put_away(path)
+        return []
+    except Exception as exc:
+        log(u"Materials Batch: could not remove {}: {}", path, error_text(exc))
+        return [u"{0}: {1}".format(path, why(exc).rstrip("."))]
+
+
+def discard_temp(pairs):
+    """Remove each temp file; return "path: why" for each that stayed."""
+    failures = []
+    for temp, _ in pairs:
+        failures.extend(remove_quietly(temp))
+    return failures
+
+
+def keep_pending(pairs):
+    """Move each temp to a .pending file of its dest instead of swapping it in.
+
+    Never raises. Returns (saved, left, problems): the .pending paths written, every path that holds a new copy (a temp that
+    could not be moved stays where it is and is listed itself), and one message per move that failed.
+    """
+    saved, left, problems = [], [], []
+    for temp, dest in pairs:
+        target = pending_path_for(dest)
+        try:
+            target = _free_pending_path(dest)
+            File.Move(temp, target)
+            saved.append(target)
+            left.append(target)
+        except Exception as exc:
+            log(u"Materials Batch: could not move {} to {}: {}", temp, target, error_text(exc))
+            left.append(temp)
+            # What the user is told about a temp file refers to this wording ("the new version was saved at").
+            problems.append(u"Could not keep the new copy of {0} as {1} ({2}). The new version was saved at {3} instead.".format(
+                display_name(dest), display_name(target), why(exc).rstrip("."), temp))
+    return saved, left, problems
+
+
+def commit_temp(pairs, sleep=time.sleep):
+    """Swap every temp into place, or leave every library file as it was.
+
+    Each existing dest keeps its old content at backup_path_for(dest) while the commit runs. When a pair fails, each pair already
+    swapped is rolled back: its new content is copied to a .pending file and the backup is restored over it. The failed and
+    remaining temps become .pending files. On success the backups are removed; one that cannot be removed is left in place, which
+    is harmless because the next commit writes over it, and is named in the message of the (True, message, []) result.
+
+    Never raises: it runs after Revit has changed the project, so every failure comes back as (False, message, left_paths), and
+    the message says where each new copy is and which library files hold new or old content.
+    """
+    try:
+        return _commit_pairs(list(pairs), sleep)
+    except Exception as exc:  # last resort; every step below is already guarded
+        log(u"Materials Batch: the swap of the library failed: {}", error_text(exc))
+        return False, (u"Could not finish replacing the library ({0}). Check its folder for files with .pending, "
+                       u".materialsbatch-tmp, or .materialsbatch-bak in their names.").format(why(exc).rstrip(".")), []
+
+
+def _commit_pairs(pairs, sleep):
+    done = []  # (dest, backup or None when dest did not exist before)
+    for index, (temp, dest) in enumerate(pairs):
+        backup = backup_path_for(dest) if os.path.exists(dest) else None
+        ok, error = replace_file(temp, dest, sleep=sleep, backup=backup)
+        if not ok:
+            return _roll_back(pairs, index, backup, error, done, sleep)
+        done.append((dest, backup))
+    failures = []
+    for _, backup in done:
+        if backup is not None:
+            failures.extend(remove_quietly(backup))
+    if failures:
+        return True, u"The library was saved, but these backups could not be removed: {0}.".format(u"; ".join(failures)), []
+    return True, "", []
+
+
+def _roll_back(pairs, index, failed_backup, error, done, sleep):
+    failed_dest = pairs[index][1]
+    new_dests, missing, saved, left, problems = [], [], [], [], []
+    # File.Replace can fail after moving dest to its backup; put the old content back.
+    if failed_backup is not None and os.path.exists(failed_backup):
+        if os.path.exists(failed_dest):
+            problems.extend([u"Could not remove {0}.".format(failure) for failure in remove_quietly(failed_backup)])
+        else:
+            try:
+                File.Move(failed_backup, failed_dest)
+            except Exception as exc:
+                log(u"Materials Batch: could not move {} to {}: {}", failed_backup, failed_dest, error_text(exc))
+                missing.append(failed_dest)
+                problems.append(u"{0} is missing. Its old version is at {1} ({2}).".format(
+                    display_name(failed_dest), failed_backup, why(exc).rstrip(".")))
+    for dest, backup in done:
+        pending = pending_path_for(dest)
+        try:
+            pending = _free_pending_path(dest)
+            if backup is None:  # this commit made dest: moving it away is the whole way back
+                File.Move(dest, pending)
+            else:
+                shutil.copyfile(dest, pending)
+        except Exception as exc:
+            log(u"Materials Batch: could not keep {} as {}: {}", dest, pending, error_text(exc))
+            new_dests.append(dest)
+            left.append(dest)
+            problems.append(u"Could not save the new version of {0} as {1} ({2}), so it was left in place.".format(
+                display_name(dest), display_name(pending), why(exc).rstrip(".")))
+            continue
+        saved.append(pending)
+        left.append(pending)
+        if backup is None:
+            continue
+        ok, restore_error = replace_file(backup, dest, sleep=sleep)
+        if not ok:
+            new_dests.append(dest)
+            problems.append(u"Could not put back the old version of {0} ({1}). It is at {2}.".format(
+                display_name(dest), restore_error.rstrip("."), backup))
+    kept, kept_left, kept_problems = keep_pending(pairs[index:])
+    saved.extend(kept)
+    left.extend(kept_left)
+    problems.extend(kept_problems)
+    messages = [u"Could not replace {0}: {1}.".format(display_name(failed_dest), error.rstrip("."))]
+    saved_text = u""
+    if saved:
+        saved_text = u"The new {0} saved as {1}.".format(
+            u"version is" if len(saved) == 1 else u"versions are", _join_names([display_name(p) for p in saved]))
+    if new_dests:
+        old_dests = [dest for _, dest in pairs if dest not in new_dests and dest not in missing]
+        sentence = u"The library files could not all be put back: {0} {1} the new version".format(
+            _join_names([display_name(d) for d in new_dests]), "holds" if len(new_dests) == 1 else "hold")
+        if old_dests:
+            sentence += u" and {0} {1} the old version".format(
+                _join_names([display_name(d) for d in old_dests]), "holds" if len(old_dests) == 1 else "hold")
+        messages.append(sentence + u".")
+    elif not missing:
+        messages.append(u"The library was not changed.")
+    if saved_text:
+        messages.append(saved_text)
+    return False, u" ".join(messages + problems), left
+
+
+_WORKING_MARKERS = (".pending.",) + _OWN_MARKERS
+
+
+def is_working_file(path):
+    """True for the tool's own temp, pending, and backup files."""
+    name = display_name(path).lower()
+    return bool([marker for marker in _WORKING_MARKERS if marker in name])
+
+
+def _later_pending_paths(path):
+    """The .pending.2, .pending.3, ... files beside path, in that order."""
+    folder = os.path.dirname(path)
+    stem, extension = os.path.splitext(os.path.basename(path))
+    pattern = re.compile(u"^{0}([0-9]+){1}$".format(re.escape(stem + u".pending."), re.escape(extension)),
+                         re.IGNORECASE | re.UNICODE)
+    try:
+        names = os.listdir(folder or u".")
+    except OSError as exc:
+        log(u"Materials Batch: could not list {}: {}", folder, error_text(exc))
+        return []
+    found = [(int(match.group(1)), match.group(0)) for match in [pattern.match(name) for name in names] if match]
+    return [os.path.join(folder, name) for _, name in sorted(found)]
+
+
+def leftover_files(path):
+    """The library's pending, backup, and temp files that exist now.
+
+    While one exists, the project may be ahead of the library, and a new commit would write over the backup a failure message
+    points to. A temp counts too: when keep_pending cannot move it, it is the only copy that matches the project (its message
+    says the new version is saved there), and the next write would remove it. A temp left by a crash, or by a failed write whose
+    cleanup also failed, may be incomplete; it blocks too, which is the safe direction, and leftover_kind gives it its own
+    advice.
+    """
+    candidates = [pending_path_for(path)] + _later_pending_paths(path) + [
+        backup_path_for(path), temp_path_for(path), alternate_temp_path_for(path)]
+    return [candidate for candidate in candidates if os.path.exists(candidate)]
+
+
+def leftover_kind(path):
+    """"temp", "backup", or "pending" for a path leftover_files returned.
+
+    Each kind needs its own advice: a pending file holds the new version, a temp may be an incomplete write, and a backup holds
+    the old version.
+    """
+    name = display_name(path).lower()
+    if ".materialsbatch-tmp." in name:
+        return "temp"
+    if ".materialsbatch-bak." in name:
+        return "backup"
+    return "pending"
+
+
+def copy_workbook(origin, dest):
+    """Copy a plain Excel file's bytes to dest, whole: sheets, formatting, formulas, and macros.
+
+    The copy is written beside dest first and then moved into place, so a failure never leaves half a file; an existing dest is
+    replaced only through replace_file (the caller's Save As confirmed it). dest keeps the origin's extension, so a .xlsm stays a
+    macro file.
+    """
+    extension = os.path.splitext(origin)[1].lower()
+    if os.path.splitext(dest)[1].lower() != extension:
+        raise ValueError(u"A copy of {0} is saved as {1}, not {2}.".format(
+            display_name(origin), extension, os.path.splitext(dest)[1] or "a file without an extension"))
+    if is_working_file(dest):
+        raise ValueError(working_name_message(dest))
+    if same_path(origin, dest):
+        raise ValueError(u"{0} cannot be copied onto itself. Choose another name.".format(display_name(origin)))
+    left = leftover_files(dest)
+    if left:
+        # Never removed here: a temp or pending file beside dest may be the only copy of a newer version.
+        raise ValueError(u"{0} has working files of Materials Batch beside it ({1}). Check them first, or choose another "
+                         u"name.".format(display_name(dest), u", ".join([display_name(p) for p in left])))
+    temp = temp_path_for(dest)
+    placed = False
+    # try/finally with a flag, not except-and-raise: IronPython 2.7's bare raise re-raises the newest handled exception, which
+    # the cleanup's own handling would replace.
+    try:
+        shutil.copyfile(origin, temp)
+        place_new(temp, dest)
+        placed = True
+    finally:
+        if not placed:
+            remove_quietly(temp)
+    return dest
+
+
+def working_name_message(path):
+    return u"Materials Batch keeps the name {0} for its own working files. Choose another name.".format(display_name(path))
+
+
+def import_grid(origin, dest):
+    """(grid, library) for import_table: the checks, then the origin's material sheet as a text grid."""
+    if os.path.splitext(dest)[1].lower() != ".xlsx":
+        raise ValueError(u"An imported library is saved as .xlsx, not {0}.".format(
+            os.path.splitext(dest)[1] or "a file without an extension"))
+    if is_working_file(dest):
+        raise ValueError(working_name_message(dest))
+    left = leftover_files(origin) if os.path.splitext(origin)[1].lower() == ".csv" else []
+    if left:
+        raise ValueError(u"{0} has working files of Materials Batch beside it ({1}), so the project may be ahead of it. Check "
+                         u"them before you import.".format(display_name(origin), u", ".join([display_name(p) for p in left])))
+    library = read_library(origin)
+    width = max([source.column_number(c) for row in library["raw_rows"] for c in row["values"]] or [1])
+    by_number = dict([(row["row_number"], row["values"]) for row in library["raw_rows"]])
+    grid = []
+    for row_number in range(1, max(by_number or {1: None}) + 1):
+        values = dict([(source.column_number(c), v) for c, v in (by_number.get(row_number) or {}).items()])
+        grid.append([_cell_text(values.get(i)) for i in range(1, width + 1)])
+    return grid, library
+
+
+def _cell_text(value):
+    """A cell's raw text for the import: unstripped, u"" for an empty cell."""
+    return u"" if value is None else u"{0}".format(value)
+
+
+def place_new(temp, dest):
+    """Move a finished new library from temp to dest: a rename, or replace_file over an existing file."""
+    if not os.path.exists(dest):
+        os.rename(temp, dest)
+    else:
+        ok, message = replace_file(temp, dest)
+        if not ok:
+            raise IOError(u"Could not replace {0}: {1}.".format(display_name(dest), message.rstrip(".")))

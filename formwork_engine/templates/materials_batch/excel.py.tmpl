@@ -1,5 +1,1270 @@
 # -*- coding: utf-8 -*-
-"""Materials Batch: write the library with Excel itself, which stays hidden (to be ported)."""
+"""Materials Batch: write the library with Excel itself, which stays hidden."""
 from __future__ import absolute_import, division, print_function
+import os
+
+from {{ package }}.log import log
+import {{ ns }}_materials_graphics as graphics
+import {{ ns }}_materials_library as library
+import {{ ns }}_materials_source as source
 
 __author__ = {{ author_literal }}
+
+LIST_NAMES = (("graphics", "MB_Graphics"), ("surface", "MB_SurfacePatterns"),
+              ("drafting", "MB_DraftingPatterns"), ("yes_no", "MB_YesNo"))
+METADATA_TITLE = "Materials Batch keeps its data on this sheet. Don't edit it."
+
+# The formatting pass. dress_spec decides what to do, as data; _apply_dress runs it through Excel. Office enumeration values are
+# numbers, so no interop assembly is needed.
+_XL_VALIDATE_ANY = 0  # xlValidateInputOnly
+_XL_VALIDATE_WHOLE = 1  # xlValidateWholeNumber
+_XL_VALIDATE_LIST = 3  # xlValidateList
+_XL_BETWEEN = 1  # xlBetween
+_XL_ALERT_STOP = 1  # xlValidAlertStop
+_XL_ALERT_INFO = 3  # xlValidAlertInformation
+_XL_NONE = -4142  # xlNone
+_XL_AUTOMATIC = -4105  # xlColorIndexAutomatic
+_INK = 0x161616  # R = G = B, so the BGR integer is the same
+_WHITE = 0xFFFFFF
+VALIDATION_ROWS_PAST_LAST = 1000
+_ADDRESS_LIMIT = 240  # a Range address string stays under Excel's 255
+
+_PATTERN_NOTE = u"A fill pattern name from the project, or None for no pattern. Leave it blank to keep the material's pattern."
+_DRAFTING_PATTERN_NOTE = (u"A drafting pattern name from the project, or None for no pattern. Leave it blank to keep the "
+                          u"material's pattern.")
+_COLOR_INPUT = u"R,G,B (0 to 255 each), or Name = R,G,B. Leave it blank to keep the material's color."
+_COLOR_NOTE = _COLOR_INPUT + u" The fill shows the color after Materials Batch next saves."
+HEADER_NOTES = {
+    graphics.MARKER_HEADER: (u"Managed by Materials Batch. Standard takes patterns and colors from the standard, by finish code. "
+                             u"Custom uses this row's own cells."),
+    "SurfaceFgPattern": _PATTERN_NOTE, "SurfaceBgPattern": _DRAFTING_PATTERN_NOTE,
+    "CutFgPattern": _DRAFTING_PATTERN_NOTE, "CutBgPattern": _DRAFTING_PATTERN_NOTE,
+    "SurfaceFgColor": _COLOR_NOTE, "SurfaceBgColor": _COLOR_NOTE, "CutFgColor": _COLOR_NOTE,
+    "CutBgColor": _COLOR_NOTE, "ShadingColor": _COLOR_NOTE,
+    "ShadingUseRenderAppearance": (u"Yes or No: whether shading uses the render appearance. Leave it blank to keep the "
+                                   u"material's setting."),
+    "ShadingTransparency": u"A whole number from 0 to 100. Leave it blank to keep the material's transparency.",
+}
+_TOOL_WIDTHS = dict([(graphics.MARKER_HEADER, 14)] + [(f, 26) for f in graphics.PATTERN_FIELDS]
+                    + [(f, 18) for f in graphics.COLOR_FIELDS]
+                    + [("ShadingUseRenderAppearance", 12), ("ShadingTransparency", 12)])
+
+
+def _validation(column, first, last, kind, formula1="", formula2="", alert=_XL_ALERT_STOP,
+                error="", input_text=""):
+    return {"range": u"{0}{1}:{0}{2}".format(column, first, last), "kind": kind, "formula1": formula1,
+            "formula2": formula2, "alert": alert, "error": error, "input": input_text}
+
+
+def _bgr(rgb):
+    """An (R, G, B) tuple as the OLE BGR integer Excel's Color properties take."""
+    return rgb[0] + rgb[1] * 256 + rgb[2] * 65536
+
+
+def _font_for(rgb):
+    """White text on a dark fill, ink on a light one."""
+    luminance = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+    return _WHITE if luminance < 140 else _INK
+
+
+def _address_groups(addresses):
+    """Join cell addresses with commas into strings no longer than _ADDRESS_LIMIT."""
+    groups, chunk = [], []
+    for address in addresses:
+        if chunk and len(u",".join(chunk + [address])) > _ADDRESS_LIMIT:
+            groups.append(u",".join(chunk))
+            chunk = []
+        chunk.append(address)
+    if chunk:
+        groups.append(u",".join(chunk))
+    return groups
+
+
+def _color_cells(loaded, plan, columns):
+    """(row_number, column, text) for every library row's color cells after this write.
+
+    Rows come from the library's own row numbers, so blank or reordered rows keep their fills on the right row. Blank cells are
+    included: a blank cell has its fill cleared, so a color the write (or the user) removed loses its fill too.
+    """
+    color_columns = set([columns.get(f) for f in graphics.COLOR_FIELDS if columns.get(f)])
+    raw_by_number = dict([(r["row_number"], r["values"]) for r in loaded.get("raw_rows") or []])
+    cells = {}
+    for row in loaded.get("rows") or []:
+        values = raw_by_number.get(row["row_number"]) or {}
+        for column in color_columns:
+            cells[(row["row_number"], column)] = source.text(values.get(column))
+    for (row_number, column), text in plan["cells"].items():
+        if column in color_columns:
+            cells[(row_number, column)] = source.text(text)
+    return [(r, c, t) for (r, c), t in cells.items()]
+
+
+def dress_spec(header_row, last_row, columns, created, lists, colors, user_widths=None):
+    """What the formatting pass does, as data; _apply_dress executes it.
+
+    columns: {field: letter} of the tool columns to dress ({} when the write touches none). created: letters this write created
+    (only those get widths). lists: library.pattern_lists() output or None (no list sheet, no list validations). colors:
+    _color_cells() output. user_widths: [(letter, width)] for a new library's own columns.
+    """
+    spec = {"freeze_row": header_row, "validations": [], "notes": [], "widths": list(user_widths or []),
+            "fills": [], "clear_fills": [], "lists": lists if columns else None}
+    if not columns:
+        return spec
+    first, last = header_row + 1, last_row + VALIDATION_ROWS_PAST_LAST
+    names = dict(LIST_NAMES)
+    for field in (graphics.MARKER_HEADER,) + graphics.GRAPHICS_FIELDS:
+        column = columns.get(field)
+        if not column:
+            continue
+        spec["notes"].append((u"{0}{1}".format(column, header_row), HEADER_NOTES[field]))
+        if column in (created or ()):
+            spec["widths"].append((column, _TOOL_WIDTHS[field]))
+        if field == graphics.MARKER_HEADER and lists:
+            spec["validations"].append(_validation(column, first, last, _XL_VALIDATE_LIST,
+                                                   "=" + names["graphics"], error=u"Choose Standard or Custom."))
+        elif field in graphics.PATTERN_FIELDS and lists:
+            key = "drafting" if field in graphics.DRAFTING_ONLY_FIELDS else "surface"
+            spec["validations"].append(_validation(
+                column, first, last, _XL_VALIDATE_LIST, "=" + names[key], alert=_XL_ALERT_INFO,
+                error=u"This pattern is not in the list from the project. Materials Batch flags it if the project doesn't "
+                      u"have it."))
+        elif field == "ShadingUseRenderAppearance" and lists:
+            spec["validations"].append(_validation(column, first, last, _XL_VALIDATE_LIST,
+                                                   "=" + names["yes_no"], error=u"Choose Yes or No."))
+        elif field == "ShadingTransparency":
+            spec["validations"].append(_validation(column, first, last, _XL_VALIDATE_WHOLE, "0", "100",
+                                                   error=u"Enter a whole number from 0 to 100."))
+        elif field in graphics.COLOR_FIELDS:
+            spec["validations"].append(_validation(column, first, last, _XL_VALIDATE_ANY,
+                                                   input_text=_COLOR_INPUT))
+    groups, clear = {}, []
+    for row_number, column, text in sorted(colors, key=lambda c: (c[1], c[0])):
+        rgb, _ = source.parse_color(text)
+        address = u"{0}{1}".format(column, row_number)
+        if rgb is None:
+            clear.append(address)
+            continue
+        groups.setdefault((_bgr(rgb), _font_for(rgb)), []).append(address)
+    spec["fills"] = [(fill, font, _address_groups(addresses))
+                     for (fill, font), addresses in sorted(groups.items())]
+    spec["clear_fills"] = _address_groups(clear)
+    return spec
+
+
+_HEADER_FILL = 0xF2F2F2  # light gray, as an OLE BGR integer (R = G = B)
+# Office enumeration values, written as numbers so no interop assembly is needed (Microsoft Learn: MsoAutomationSecurity,
+# XlSheetVisibility, XlFileFormat).
+_XL_AUTOMATION_FORCE_DISABLE = 3  # msoAutomationSecurityForceDisable
+_XL_AUTOMATION_BY_UI = 2  # msoAutomationSecurityByUI
+_XL_SHEET_VERY_HIDDEN = 2  # xlSheetVeryHidden
+_XL_OPEN_XML_WORKBOOK = 51  # xlOpenXMLWorkbook (.xlsx)
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+
+EXCEL_UNAVAILABLE_MESSAGE = "Saving the library needs Excel on this computer."
+
+
+class ExcelUnavailable(RuntimeError):
+    """Excel is not registered or could not start on this computer. The message is the sentence for the user."""
+
+    def __init__(self, message=EXCEL_UNAVAILABLE_MESSAGE):
+        RuntimeError.__init__(self, message)
+
+
+def _clr_reference(*assemblies):
+    """Reference .NET assemblies by name before importing from them (.NET 10 needs this).
+
+    On .NET Framework these types load with System.dll or System.Core.dll; on .NET 10 (Revit 2025+) each lives in its own
+    assembly that IronPython does not reference at startup. Each name is tried; a name the runtime does not have is skipped (the
+    import that follows reports a real gap).
+    """
+    import clr
+    for name in assemblies:
+        try:
+            clr.AddReference(name)
+        except Exception:
+            pass  # the import that follows reports a real gap
+
+
+def _release(com_object):
+    """Release one COM object; return "" or the error text."""
+    try:
+        from System.Runtime.InteropServices import Marshal
+        Marshal.ReleaseComObject(com_object)
+        return ""
+    except Exception as exc:
+        return library.error_text(exc)
+
+
+def _release_all(objects, session):
+    """Release each COM object (None is skipped), newest first; note any failure."""
+    for com_object in reversed(objects):
+        if com_object is None:
+            continue
+        released = _release(com_object)
+        if released:
+            session.note(u"release: {0}".format(released))
+
+
+def _collect():
+    """Finalize released runtime-callable wrappers so Excel sees them go."""
+    from System import GC
+    GC.Collect()
+    GC.WaitForPendingFinalizers()
+    GC.Collect()
+    GC.WaitForPendingFinalizers()
+
+
+# Late-binding layer for every Excel call. On .NET 10 (Revit 2025+) IronPython cannot bind members on the COM objects Excel
+# returns ("'__ComObject' object has no attribute 'Add'"), so every property and method goes through Type.InvokeMember, which
+# works on .NET Framework and .NET 10 alike and needs no interop assembly. Anything that is not a COM object (a test's stand-in,
+# a plain .NET object) uses plain attribute access instead: a property with arguments and a method are both called, as in
+# getattr(obj, "Item")(1).
+
+
+def _is_com_object(obj):
+    if obj is None:
+        return False
+    # Marshal is in System.Private.CoreLib on .NET 10: no reference needed.
+    from System.Runtime.InteropServices import Marshal
+    return Marshal.IsComObject(obj)
+
+
+def _invoke(obj, name, flag, args):
+    """obj.<name> through InvokeMember; a COM error is raised as itself, not wrapped."""
+    # Array, Object, BindingFlags, and TargetInvocationException are in System.Private.CoreLib on .NET 10: no reference needed.
+    from System import Array, Object
+    from System.Reflection import BindingFlags, TargetInvocationException
+    try:
+        return obj.GetType().InvokeMember(
+            name, getattr(BindingFlags, flag), None, obj, Array[Object](list(args)))
+    except TargetInvocationException as exc:
+        inner = exc.InnerException
+        if inner is None:
+            raise
+        # The reflection wrapper says only "Exception has been thrown by the target of an invocation"; the COMException inside
+        # names the error.
+        raise inner
+
+
+def _com_get(obj, name, *args):
+    """Read property name (with args for an indexed property such as Item or Range)."""
+    if _is_com_object(obj):
+        return _invoke(obj, name, "GetProperty", args)
+    if args:
+        return getattr(obj, name)(*args)
+    return getattr(obj, name)
+
+
+def _com_set(obj, name, value, *args):
+    """Set property name to value (args index the property on a COM object)."""
+    if _is_com_object(obj):
+        _invoke(obj, name, "SetProperty", list(args) + [value])
+        return
+    if args:
+        # No caller sets an indexed property on anything but a COM object.
+        raise TypeError(u"_com_set cannot set indexed property {0} on a non-COM object".format(name))
+    setattr(obj, name, value)
+
+
+def _com_call(obj, name, *args):
+    """Call method name with args and return its result."""
+    if _is_com_object(obj):
+        return _invoke(obj, name, "InvokeMethod", args)
+    return getattr(obj, name)(*args)
+
+
+def _excel_process(app):
+    """Return (Process, "") for the Excel behind app, or (None, "failed: pid lookup: ...").
+
+    The Process handle is opened here, while Excel is certainly alive, and is held until ExcelSession.close disposes it; an open
+    handle stops Windows from reusing the process ID while the session watches it. Hwnd is a plain integer, so no intermediate
+    COM object is created here.
+    """
+    process = None
+    try:
+        import ctypes
+        _clr_reference("System.Diagnostics.Process", "System")
+        from System.Diagnostics import Process
+        pid = ctypes.c_ulong(0)
+        ctypes.windll.user32.GetWindowThreadProcessId(
+            ctypes.c_void_p(int(_com_get(app, "Hwnd"))), ctypes.byref(pid))
+        if not pid.value:
+            return None, "failed: pid lookup: GetWindowThreadProcessId returned 0"
+        process = Process.GetProcessById(int(pid.value))
+        process.Handle  # open and cache the handle now
+        return process, ""
+    except Exception as exc:
+        message = u"failed: pid lookup: {0}".format(library.error_text(exc))
+        if process is not None:
+            try:
+                process.Dispose()
+            except Exception as dispose_exc:
+                message += u"; dispose: {0}".format(library.error_text(dispose_exc))
+        return None, message
+
+
+def _job_api():
+    """(kernel32, _ExtendedLimits) with argtypes declared; shared by the job helpers."""
+    import ctypes
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    class _BasicLimits(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_longlong),
+            ("PerJobUserTimeLimit", ctypes.c_longlong),
+            ("LimitFlags", ctypes.c_uint32),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", ctypes.c_uint32),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", ctypes.c_uint32),
+            ("SchedulingClass", ctypes.c_uint32),
+        ]
+
+    class _ExtendedLimits(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _BasicLimits),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel32.SetInformationJobObject.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(_ExtendedLimits), ctypes.c_uint32]
+    kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    return kernel32, _ExtendedLimits
+
+
+def _bind_to_job(process):
+    """Put our Excel in a Job Object that the OS ends when the host process dies.
+
+    This is not a kill path the tool takes: the job handle stays open while the host lives, and Windows ends Excel only when the
+    last handle closes, which happens when Revit (or the test host) exits or crashes. Returns (job_handle, "") or
+    (None, "job: <type>: <message>").
+    """
+    try:
+        import ctypes
+        kernel32, limits_type = _job_api()
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None, "job: CreateJobObjectW failed (error {0})".format(ctypes.get_last_error())
+        info = limits_type()
+        info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel32.SetInformationJobObject(
+                job, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(info), ctypes.sizeof(info)):
+            error = ctypes.get_last_error()
+            kernel32.CloseHandle(job)
+            return None, "job: SetInformationJobObject failed (error {0})".format(error)
+        if not kernel32.AssignProcessToJobObject(job, ctypes.c_void_p(int(process.Handle.ToInt64()))):
+            error = ctypes.get_last_error()
+            # Closing an empty job ends nothing.
+            kernel32.CloseHandle(job)
+            return None, "job: AssignProcessToJobObject failed (error {0})".format(error)
+        return job, ""
+    except Exception as exc:
+        return None, u"job: {0}".format(library.error_text(exc))
+
+
+def _close_job(job):
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        if not kernel32.CloseHandle(job):
+            return "close job: CloseHandle failed (error {0})".format(ctypes.get_last_error())
+        return ""
+    except Exception as exc:
+        return u"close job: {0}".format(library.error_text(exc))
+
+
+def _release_job(job):
+    """Let our Excel outlive the host: clear kill-on-close, then close the job handle.
+
+    Used only when the instance is handed to the user. Returns "" or "release job: <reason>". If clearing the limit fails, the
+    handle is left open on purpose (closing it would end the user's Excel); Windows then ends that Excel when Revit exits, and
+    the note says so.
+    """
+    try:
+        import ctypes
+        kernel32, limits_type = _job_api()
+        info = limits_type()
+        info.BasicLimitInformation.LimitFlags = 0
+        if not kernel32.SetInformationJobObject(
+                job, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(info), ctypes.sizeof(info)):
+            return ("release job: SetInformationJobObject failed (error {0}); this Excel will "
+                    "close when Revit exits".format(ctypes.get_last_error()))
+        if not kernel32.CloseHandle(job):
+            return "release job: CloseHandle failed (error {0})".format(ctypes.get_last_error())
+        return ""
+    except Exception as exc:
+        return u"release job: {0}; this Excel will close when Revit exits".format(library.error_text(exc))
+
+
+class ExcelSession(object):
+    """One hidden Excel for a whole tool session.
+
+    Excel starts on first use, is reused for every save, and quits in close(), which the tool calls when its window closes. The
+    product never kills it. Macros and workbook events are off (AutomationSecurity force-disable, EnableEvents False), so
+    opening a .xlsm runs no code and raises no MsgBox.
+
+    Our Excel process is captured from the application's Hwnd at start, before any workbook opens; if that fails, Excel is asked
+    to quit and start raises, so an Excel we cannot watch never does work. The process is then put in a Job Object that Windows
+    ends only when the host process dies, so a crashed Revit cannot leave an orphan; if that fails, the error is recorded and the
+    session continues.
+
+    Residual risks, accepted without a watchdog: Open or SaveCopyAs can still hang (for example on an unreachable network path),
+    and then the call never returns; if Excel lingers after close(), it keeps running, hidden, until the host exits; and if
+    close() is never called while the host lives, Excel also runs until the host exits. A library that something other than Excel
+    wrote (hand-built OOXML) can make Excel linger after close(); the session bounds that to one hidden instance until the host
+    exits.
+
+    Lifecycle: a session is used once. After close(), or after a failed start, app() raises "ExcelSession is closed" instead of
+    quietly starting a second Excel; make a new session instead. If a workbook cannot be closed after a write, the session is
+    poisoned: it is ended at once (no kill; through end_session, so a user workbook in it is handed over, not discarded), because
+    that workbook would stay open in our Excel, lock the file, and hand a later Open Excel's stale copy.
+
+    Foreign workbooks: a workbook the user opens while this Excel is running can land in it, and with DisplayAlerts off Quit
+    would discard that workbook's unsaved changes. close() itself does not check. The tool ends the session through
+    end_session(), which asks foreign_workbooks() first: with none open it calls close(); with any open (or if the check fails)
+    it calls hand_over(), which never quits, makes the instance visible, and releases it from the Job Object so Revit's exit
+    cannot end it.
+    """
+
+    def __init__(self):
+        self._app = None
+        self._process = None
+        self._job = None
+        self._closed = False
+        self.poisoned = None
+        self.notes = []
+        self.pid = None
+        self.exit_path = None  # how the Excel ended, for the log: "exited", "lingering pid <n>", ..., then any notes
+        # Formatting-pass failures of the latest write ("<what>: <error>"); each write resets it.
+        self.dress_problems = []
+
+    @property
+    def closed(self):
+        return self._closed
+
+    def app(self):
+        if self._closed:
+            reason = u": {0}".format(self.poisoned) if self.poisoned else u""
+            raise RuntimeError(u"ExcelSession is closed{0}; start a new session.".format(reason))
+        if self._app is None:
+            self._start()
+        return self._app
+
+    def note(self, text):
+        if text:
+            self.notes.append(text)
+
+    def poison(self, text):
+        """Mark the session unusable; write_xlsx_temp then closes it and raises."""
+        self.poisoned = text
+        self.note(text)
+
+    def _start(self):
+        """Start Excel by ProgID (no interop assembly) and apply the hidden settings.
+
+        The application object is the only COM object created here; close() or the failure path below releases it.
+        """
+        try:
+            # Activator and Type are in System.Private.CoreLib on .NET 10.
+            from System import Activator, Type
+            excel_type = Type.GetTypeFromProgID("Excel.Application")
+            if excel_type is None:
+                raise RuntimeError("Excel.Application is not registered on this computer")
+            app = Activator.CreateInstance(excel_type)
+        except Exception as exc:
+            self._closed = True
+            self.exit_path = u"not started: " + library.error_text(exc)
+            log(u"Materials Batch: {}", self.exit_path)
+            raise ExcelUnavailable()
+        self.notes = []
+        self.exit_path = None
+        process, error = _excel_process(app)
+        if process is None:
+            notes = [error]
+            try:
+                _com_call(app, "Quit")
+            except Exception as exc:
+                notes.append(u"quit: {0}".format(library.error_text(exc)))
+            released = _release(app)
+            if released:
+                notes.append(u"release: {0}".format(released))
+            app = None
+            _collect()
+            self._closed = True
+            self.exit_path = u"not started: " + u"; ".join(notes)
+            log(u"Materials Batch: {}", self.exit_path)
+            raise RuntimeError("Materials Batch could not identify the hidden Excel it started, so it asked that Excel to quit "
+                               "and wrote nothing.")
+        self._app = app
+        self._process = process
+        self.pid = int(process.Id)
+        self._job, job_error = _bind_to_job(process)
+        self.note(job_error)
+        try:
+            _com_set(app, "Visible", False)
+            _com_set(app, "DisplayAlerts", False)
+            _com_set(app, "ScreenUpdating", False)
+            _com_set(app, "AutomationSecurity", _XL_AUTOMATION_FORCE_DISABLE)
+            _com_set(app, "EnableEvents", False)
+        except Exception as exc:
+            self.note(u"settings: {0}".format(library.error_text(exc)))
+            self.close()
+            # By name: IronPython 2.7's bare raise re-raises the newest handled exception, so cleanup that handles one here must
+            # not replace exc.
+            raise exc
+
+    def close(self, wait_ms=10000):
+        """Quit our Excel and watch it exit for up to wait_ms; never kill it.
+
+        Returns and records (in exit_path) "exited" or "lingering pid <n>", followed by any cleanup errors.
+        """
+        self._closed = True
+        if self._process is None:
+            return self.exit_path
+        if self._app is not None:
+            try:
+                _com_call(self._app, "Quit")
+            except Exception as exc:
+                self.note(u"quit: {0}".format(library.error_text(exc)))
+            released = _release(self._app)
+            if released:
+                self.note(u"release: {0}".format(released))
+            self._app = None
+        try:
+            _collect()
+        except Exception as exc:
+            self.note(u"collect: {0}".format(library.error_text(exc)))
+        process, self._process = self._process, None
+        try:
+            if process.WaitForExit(wait_ms) or process.HasExited:
+                path = "exited"
+                if self._job is not None:
+                    self.note(_close_job(self._job))
+                    self._job = None
+            else:
+                # The job handle stays open on purpose: closing it would end Excel. Windows ends it when the host exits.
+                path = "lingering pid {0}".format(self.pid)
+        except Exception as exc:
+            path = u"failed: wait: {0}".format(library.error_text(exc))
+        finally:
+            try:
+                process.Dispose()
+            except Exception as exc:
+                self.note(u"dispose: {0}".format(library.error_text(exc)))
+        self.exit_path = u"; ".join([path] + self.notes)
+        return self.exit_path
+
+    def foreign_workbooks(self):
+        """Full names of the workbooks open in our Excel, [] before it starts.
+
+        The writer opens and closes the library inside one call, so between writes every open workbook belongs to the user (for
+        example a file double-clicked in Explorer that landed in this hidden instance). Raises when Excel cannot be asked;
+        callers treat that as "foreign". The Workbooks collection and each workbook are released here.
+        """
+        if self._closed or self._app is None:
+            return []
+        names = []
+        books = _com_get(self._app, "Workbooks")
+        try:
+            for index in range(1, int(_com_get(books, "Count")) + 1):
+                book = _com_get(books, "Item", index)
+                try:
+                    names.append(u"{0}".format(_com_get(book, "FullName")))
+                finally:
+                    released = _release(book)
+                    if released:
+                        self.note(u"release workbook: {0}".format(released))
+        finally:
+            released = _release(books)
+            if released:
+                self.note(u"release workbooks: {0}".format(released))
+        return names
+
+    def hand_over(self, reveal=True):
+        """Give our Excel to the user instead of quitting it.
+
+        Makes the window visible when reveal is True (tests pass False), restores interactive settings, releases it from the Job
+        Object so Revit's exit cannot end it, and drops our COM reference. Never quits. The session is closed afterward; a later
+        save starts a new session.
+
+        The reveal comes first and each setting is guarded on its own, so a setter that fails cannot leave the user's workbook
+        in a hidden Excel that nothing will ever show or end. Only the application object is touched; it is released here.
+        """
+        self._closed = True
+        app, self._app = self._app, None
+        if app is not None:
+            if reveal:
+                try:
+                    _com_set(app, "Visible", True)
+                    _com_set(app, "UserControl", True)
+                except Exception as exc:
+                    self.note(u"hand over reveal: {0}".format(library.error_text(exc)))
+            for name in ("ScreenUpdating", "EnableEvents", "DisplayAlerts"):
+                try:
+                    _com_set(app, name, True)
+                except Exception as exc:
+                    self.note(u"hand over {0}: {1}".format(name, library.error_text(exc)))
+            try:
+                _com_set(app, "AutomationSecurity", _XL_AUTOMATION_BY_UI)
+            except Exception as exc:
+                self.note(u"hand over AutomationSecurity: {0}".format(library.error_text(exc)))
+            released = _release(app)
+            if released:
+                self.note(u"release: {0}".format(released))
+        if self._job is not None:
+            self.note(_release_job(self._job))
+            self._job = None
+        process, self._process = self._process, None
+        if process is not None:
+            try:
+                process.Dispose()
+            except Exception as exc:
+                self.note(u"dispose: {0}".format(library.error_text(exc)))
+        try:
+            _collect()
+        except Exception as exc:
+            self.note(u"collect: {0}".format(library.error_text(exc)))
+        self.exit_path = u"; ".join([u"handed over pid {0}".format(self.pid)] + self.notes)
+        return self.exit_path
+
+
+def end_session(session, reveal=True, ours=()):
+    """End the tool's Excel at tool close, or after a poisoned write.
+
+    No foreign workbook: quit as usual. Any foreign workbook, or a failure to list them: hand the instance to the user (visible,
+    out of the Job Object, never quit), so nothing the user opened is lost. ours names workbooks the tool itself left open (one
+    it could not close again); they are not foreign, so they alone never stop a quit.
+    """
+    if session is None or session.closed or session._app is None:
+        if session is not None and not session.closed:
+            session.close()
+        return {"action": "none", "detail": "", "workbooks": []}
+    try:
+        names = [name for name in session.foreign_workbooks()
+                 if not [own for own in ours if library.same_path(name, own)]]
+    except Exception as exc:
+        log(u"Materials Batch: could not list the workbooks in the hidden Excel: {}", library.error_text(exc))
+        names = [u"(could not list workbooks: {0})".format(library.why(exc))]
+    if names:
+        return {"action": "handed_over", "detail": session.hand_over(reveal=reveal), "workbooks": names}
+    return {"action": "closed", "detail": session.close(), "workbooks": []}
+
+
+def _planned_runs(cells_by_row):
+    """Split planned rows into contiguous (first_row, last_row) runs."""
+    rows = sorted(cells_by_row)
+    runs = []
+    first = previous = rows[0]
+    for row_number in rows[1:]:
+        if row_number != previous + 1:
+            runs.append((first, previous))
+            first = row_number
+        previous = row_number
+    runs.append((first, previous))
+    return runs
+
+
+def _discard_partial(path, notes):
+    notes.extend([u"remove partial temp: {0}".format(failure) for failure in library.remove_quietly(path)])
+
+
+def _close_workbook(wb, session):
+    """Close a workbook we opened; a failure poisons the session.
+
+    The workbook is released here; Close creates no other COM object.
+    """
+    try:
+        _com_call(wb, "Close", False)
+    except Exception as exc:
+        session.poison(u"close workbook: {0}".format(library.error_text(exc)))
+    released = _release(wb)
+    if released:
+        session.note(u"release workbook: {0}".format(released))
+
+
+def _is_text_format(number_format):
+    # A run of mixed formats reads back as DBNull through InvokeMember (None through the interop assembly); neither is a string,
+    # so neither is "@".
+    return hasattr(number_format, "lower") and number_format == "@"
+
+
+def _text_formatted(ws, rng, column, first, last, session):
+    """Return, per row of a one-column run, whether the cell is formatted Text.
+
+    Each single-cell Range read here is released before the next is made.
+    """
+    number_format = _com_get(rng, "NumberFormat")
+    if hasattr(number_format, "lower"):
+        return [number_format == "@"] * (last - first + 1)
+    # Mixed formats in the run (DBNull or None): read each cell.
+    found = []
+    for row_number in range(first, last + 1):
+        cell = _com_get(ws, "Range", "{0}{1}".format(column, row_number))
+        try:
+            found.append(_is_text_format(_com_get(cell, "NumberFormat")))
+        finally:
+            _release_all([cell], session)
+    return found
+
+
+def _tool_columns_to_format(plan):
+    """Tool columns the writer formats, or [] when the plan writes none of them.
+
+    A write without graphics puts nothing in the tool columns, so existing ones keep their header fill, note, and number format
+    untouched.
+    """
+    columns = [plan["columns"].get(field) for field in (graphics.MARKER_HEADER,) + graphics.GRAPHICS_FIELDS]
+    columns = [column for column in columns if column]
+    written = set([column for _, column in plan["cells"]]) | set([column for column, _ in plan["new_columns"]])
+    return columns if written & set(columns) else []
+
+
+def _set_range_property(sheet, address, name, value, session, child=None):
+    """Set sheet.Range(address).name, or .child.name (Interior, Font), to value.
+
+    The Range and the child object are released here.
+    """
+    held = []
+    try:
+        target = _com_get(sheet, "Range", address)
+        held.append(target)
+        if child:
+            target = _com_get(target, child)
+            held.append(target)
+        _com_set(target, name, value)
+    finally:
+        _release_all(held, session)
+
+
+def _note(sheet, address, text, session):
+    """Give one cell the note text, replacing a note whose text differs.
+
+    The Range, the existing Comment, and the added Comment are released here.
+    """
+    held = []
+    try:
+        cell = _com_get(sheet, "Range", address)
+        held.append(cell)
+        comment = _com_get(cell, "Comment")
+        if comment is not None:
+            held.append(comment)
+            if u"{0}".format(_com_call(comment, "Text")) == text:
+                return
+            _com_call(comment, "Delete")
+        held.append(_com_call(cell, "AddComment", text))
+    finally:
+        _release_all(held, session)
+
+
+def _write_lists(wb, sheets, lists, session):
+    """Rewrite the very hidden list sheet and its workbook names.
+
+    The list sheet, its Cells, Names, and each name Names.Add returns are released here; each Range by _set_range_property.
+    """
+    from System import Array, Object
+    sheet = _tool_sheet(sheets, library.LISTS_SHEET, session)
+    held = [sheet]
+    try:
+        cells = _com_get(sheet, "Cells")
+        try:
+            _com_call(cells, "Clear")
+            _com_set(cells, "NumberFormat", "@")
+        finally:
+            _release_all([cells], session)
+        names = _com_get(wb, "Names")
+        held.append(names)
+        for index, (key, name) in enumerate(LIST_NAMES):
+            values = lists.get(key) or [graphics.NONE_TOKEN]
+            column = library.column_letter(index + 1)
+            block = Array.CreateInstance(Object, len(values), 1)
+            for row, value in enumerate(values):
+                block[row, 0] = value
+            _set_range_property(sheet, u"{0}1:{0}{1}".format(column, len(values)), "Value2", block, session)
+            # Adding an existing name replaces it.
+            _release_all([_com_call(names, "Add", name, u"='{0}'!${1}$1:${1}${2}".format(
+                library.LISTS_SHEET, column, len(values)))], session)
+        _com_set(sheet, "Visible", _XL_SHEET_VERY_HIDDEN)
+    finally:
+        _release_all(held, session)
+
+
+def _set_validation(ws, item, session):
+    """Replace the data validation on one dress_spec range; Range and Validation are released here."""
+    held = []
+    try:
+        rng = _com_get(ws, "Range", item["range"])
+        held.append(rng)
+        validation = _com_get(rng, "Validation")
+        held.append(validation)
+        _com_call(validation, "Delete")
+        if item["kind"] == _XL_VALIDATE_WHOLE:
+            _com_call(validation, "Add", item["kind"], item["alert"], _XL_BETWEEN, item["formula1"],
+                      item["formula2"])
+        elif item["kind"] == _XL_VALIDATE_LIST:
+            _com_call(validation, "Add", item["kind"], item["alert"], _XL_BETWEEN, item["formula1"])
+        else:
+            _com_call(validation, "Add", item["kind"])
+        if item["error"]:
+            _com_set(validation, "ErrorMessage", item["error"])
+        if item["input"]:
+            _com_set(validation, "InputMessage", item["input"])
+            _com_set(validation, "ShowInput", True)
+    finally:
+        _release_all(held, session)
+
+
+def _freeze(wb, ws, row, session):
+    """Freeze below row unless the sheet already has a freeze or split of its own.
+
+    Freezing acts on the active sheet's window, so the material sheet is activated first (this works with Excel hidden). Windows
+    and the window are released here.
+    """
+    held = []
+    try:
+        _com_call(ws, "Activate")
+        windows = _com_get(wb, "Windows")
+        held.append(windows)
+        window = _com_get(windows, "Item", 1)
+        held.append(window)
+        if bool(_com_get(window, "FreezePanes")) or int(_com_get(window, "SplitRow")) or \
+                int(_com_get(window, "SplitColumn")):
+            return
+        # SplitRow counts from the window's top visible row, not row 1: a library saved scrolled down would otherwise freeze far
+        # below its header, and the next write would keep that freeze.
+        _com_set(window, "ScrollRow", 1)
+        _com_set(window, "ScrollColumn", 1)
+        _com_set(window, "SplitColumn", 0)
+        _com_set(window, "SplitRow", row)
+        _com_set(window, "FreezePanes", True)
+    finally:
+        _release_all(held, session)
+
+
+def _apply_dress(wb, ws, sheets, spec, session):
+    """Run a dress_spec; return problem texts. Never raises: values are already written.
+
+    Each step is attempted on its own, so one refused call (a protected sheet, a threaded comment) costs only that step.
+    """
+    problems = []
+
+    def attempt(what, action, *args):
+        try:
+            action(*args)
+        except Exception as exc:
+            log(u"Materials Batch: formatting, {}: {}", what, library.error_text(exc))
+            problems.append(u"{0}: {1}".format(what, library.why(exc)))
+
+    if spec["lists"]:
+        attempt(u"lists", _write_lists, wb, sheets, spec["lists"], session)
+    for item in spec["validations"]:
+        attempt(u"dropdown {0}".format(item["range"]), _set_validation, ws, item, session)
+    for address, text in spec["notes"]:
+        attempt(u"note {0}".format(address), _note, ws, address, text, session)
+    for column, width in spec["widths"]:
+        attempt(u"width {0}".format(column), _set_range_property, ws, u"{0}:{0}".format(column),
+                "ColumnWidth", width, session)
+    for fill, font, groups in spec["fills"]:
+        for group in groups:
+            attempt(u"fill {0}".format(group), _set_range_property, ws, group, "Color", fill, session,
+                    "Interior")
+            attempt(u"text color {0}".format(group), _set_range_property, ws, group, "Color", font, session,
+                    "Font")
+    for group in spec["clear_fills"]:
+        attempt(u"clear fill {0}".format(group), _set_range_property, ws, group, "ColorIndex", _XL_NONE,
+                session, "Interior")
+        attempt(u"clear text color {0}".format(group), _set_range_property, ws, group, "ColorIndex",
+                _XL_AUTOMATIC, session, "Font")
+    attempt(u"freeze header", _freeze, wb, ws, spec["freeze_row"], session)
+    return problems
+
+
+def _dress(wb, ws, sheets, make_spec, session):
+    """Build the dress_spec with make_spec() and apply it; return problem texts. Never raises."""
+    try:
+        spec = make_spec()
+    except Exception as exc:
+        log(u"Materials Batch: formatting plan: {}", library.error_text(exc))
+        return [u"formatting plan: {0}".format(library.why(exc))]
+    return _apply_dress(wb, ws, sheets, spec, session)
+
+
+def _used_last_row(sheet, session):
+    """The last row of the sheet's UsedRange; UsedRange and its Rows are released here."""
+    held = []
+    try:
+        used = _com_get(sheet, "UsedRange")
+        held.append(used)
+        rows = _com_get(used, "Rows")
+        held.append(rows)
+        return int(_com_get(used, "Row")) + int(_com_get(rows, "Count")) - 1
+    finally:
+        _release_all(held, session)
+
+
+def _metadata_sheet(sheets, session):
+    """The sheet for the tool's data, added after the last sheet when absent."""
+    return _tool_sheet(sheets, library.METADATA_SHEET, session)
+
+
+def _tool_sheet(sheets, name, session):
+    """The sheet called name, added after the last sheet when absent.
+
+    Every other sheet looked at is released here; the caller releases the sheet returned.
+    """
+    # Missing is in System.Private.CoreLib on .NET 10: no reference needed.
+    from System.Reflection import Missing
+
+    # try/finally with a flag, not except-and-raise: IronPython 2.7's bare raise re-raises the newest handled exception, which a
+    # failed release inside _release_all would replace.
+    count = int(_com_get(sheets, "Count"))
+    for index in range(1, count + 1):
+        sheet = _com_get(sheets, "Item", index)
+        keep = False
+        try:
+            keep = _com_get(sheet, "Name") == name
+        finally:
+            if not keep:
+                _release_all([sheet], session)
+        if keep:
+            return sheet
+    last = _com_get(sheets, "Item", count)
+    try:
+        added = _com_call(sheets, "Add", Missing.Value, last)
+    finally:
+        _release_all([last], session)
+    named = False
+    try:
+        _com_set(added, "Name", name)
+        named = True
+    finally:
+        if not named:
+            _release_all([added], session)
+    return added
+
+
+def _fill_workbook(app, loaded, plan, metadata, temp, session):
+    """Write the planned cells and the tool's data sheet into a temp copy, then dress it.
+
+    The formatting pass (_dress) runs after every value is in place; its failures land in session.dress_problems and never stop
+    the save. A write that touches no tool column only freezes the header.
+
+    COM discipline: Workbooks, Worksheets, the material sheet, and the data sheet are held in `held` and released in the finally
+    below; each Range (and its Interior, Font, Comment, UsedRange, Rows, or Cells) is released by the helper or the block that
+    made it; the workbook is closed and released by _close_workbook. write_xlsx_temp's _collect() then finalizes the wrappers.
+
+    Only planned cells are written, as contiguous runs; cells between runs, including formulas and merged cells, are never read
+    or rewritten. Tool columns are formatted as text below the header; user columns keep their number format. Text written to a
+    user column that is not formatted Text gets a leading apostrophe (Excel's quote prefix, not part of the value), so a name
+    like 0012, 1/2, TRUE, or -x is not turned into a number, date, boolean, or formula.
+    """
+    from System import Array, Object
+
+    session.dress_problems = []
+    wb = None
+    held = []
+    try:
+        books = _com_get(app, "Workbooks")
+        held.append(books)
+        wb = _com_call(books, "Open", loaded["path"], 0, True)
+        sheets = _com_get(wb, "Worksheets")
+        held.append(sheets)
+        ws = _com_get(sheets, "Item", loaded["sheet"])
+        held.append(ws)
+        header_row = loaded["header_row_number"]
+        for column, header in plan["new_columns"]:
+            _set_range_property(ws, "{0}{1}".format(column, header_row), "Value2", header, session)
+        tool_columns = _tool_columns_to_format(plan)
+        for column in tool_columns:
+            _set_range_property(ws, "{0}{1}".format(column, header_row), "Color", _HEADER_FILL, session,
+                                child="Interior")
+        last_row = _used_last_row(ws, session)
+        last_row = max([last_row] + [row["row_number"] for row in loaded.get("raw_rows", [])]
+                       + [row_number for row_number, _ in plan["cells"]])
+        if last_row > header_row:
+            for column in tool_columns:
+                _set_range_property(ws, "{0}{1}:{0}{2}".format(column, header_row + 1, last_row),
+                                    "NumberFormat", "@", session)
+        by_column = {}
+        for (row_number, column), text in plan["cells"].items():
+            by_column.setdefault(column, {})[row_number] = text
+        for column, cells_by_row in by_column.items():
+            user_column = column not in tool_columns
+            for first, last in _planned_runs(cells_by_row):
+                rng = _com_get(ws, "Range", "{0}{1}:{0}{2}".format(column, first, last))
+                try:
+                    is_text = _text_formatted(ws, rng, column, first, last, session) if user_column else None
+                    block = Array.CreateInstance(Object, last - first + 1, 1)
+                    for offset in range(last - first + 1):
+                        text = cells_by_row[first + offset]
+                        if user_column and text and not is_text[offset]:
+                            text = u"'" + text
+                        block[offset, 0] = text
+                    _com_set(rng, "Value2", block)
+                finally:
+                    _release_all([rng], session)
+        meta = _metadata_sheet(sheets, session)
+        held.append(meta)
+        _fill_metadata(meta, metadata, plan["snapshot"], session)
+
+        # The formatting pass runs last, after every value and the tool's data are in place, and never raises: a refused step is
+        # recorded in session.dress_problems and the save goes ahead.
+        def library_spec():
+            dressed = dict([(field, plan["columns"][field]) for field in (graphics.MARKER_HEADER,) + graphics.GRAPHICS_FIELDS
+                            if plan["columns"].get(field)]) if tool_columns else {}
+            last_library_row = max([row["row_number"] for row in loaded.get("rows") or []] or [header_row])
+            return dress_spec(header_row, last_library_row, dressed, set([c for c, _ in plan["new_columns"]]),
+                              plan.get("lists"), _color_cells(loaded, plan, dressed) if dressed else [])
+        session.dress_problems = _dress(wb, ws, sheets, library_spec, session)
+        # try/finally with a flag, not except-and-raise (see _tool_sheet).
+        saved = False
+        try:
+            _com_call(wb, "SaveCopyAs", temp)
+            saved = True
+        finally:
+            if not saved:
+                _discard_partial(temp, session.notes)
+    finally:
+        _release_all(held, session)
+        if wb is not None:
+            _close_workbook(wb, session)
+
+
+def _fill_metadata(meta, metadata, snapshot, session):
+    """Rewrite the tool's data sheet with _metadata_grid and make it very hidden.
+
+    Its Cells and each Range are released here; the caller releases meta.
+    """
+    from System import Array, Object
+    cells = _com_get(meta, "Cells")
+    try:
+        _com_call(cells, "Clear")
+        _com_set(cells, "NumberFormat", "@")
+    finally:
+        _release_all([cells], session)
+    grid = _metadata_grid(metadata, snapshot)
+    width = max([len(line) for line in grid])
+    block = Array.CreateInstance(Object, len(grid), width)
+    for r_index, line in enumerate(grid):
+        for c_index, value in enumerate(line):
+            block[r_index, c_index] = value
+    _set_range_property(meta, "A1:{0}{1}".format(library.column_letter(width), len(grid)), "Value2", block, session)
+    _com_set(meta, "Visible", _XL_SHEET_VERY_HIDDEN)
+
+
+def _metadata_grid(metadata, snapshot):
+    labels = [label for _, label in graphics.COLUMN_HEADERS]
+    grid = [[METADATA_TITLE]]
+    for key in library.METADATA_KEYS:
+        if key in metadata:
+            grid.append([key, u"{0}".format(metadata[key])])
+    grid.append([library.SNAPSHOT_HEADER] + labels)
+    for mark in sorted(snapshot):
+        values = graphics.normalize_values(snapshot[mark])
+        grid.append([mark] + [values[f] for f in graphics.GRAPHICS_FIELDS])
+    return grid
+
+
+def write_xlsx_temp(loaded, plan, metadata, session=None, alternate=False):
+    """Write tool columns and the tool's data into a temp copy via Excel.
+
+    alternate writes to library.alternate_temp_path_for instead of temp_path_for, so a first temp can stay in place while a second
+    is written.
+
+    Uses session (an ExcelSession) when given and leaves it open; otherwise starts a temporary session and closes it before
+    returning. On failure the partial temp file is removed and the error is raised. If the library could not be closed again, the
+    session is poisoned: the temp file is removed, the session is ended through end_session (quit, or handed over when a user
+    workbook is open in it; never killed), and RuntimeError is raised.
+    """
+    own = session is None
+    if own:
+        session = ExcelSession()
+    path = loaded["path"]
+    temp = library.alternate_temp_path_for(path) if alternate else library.temp_path_for(path)
+    if os.path.exists(temp):
+        try:
+            library.put_away(temp)
+        except Exception as exc:
+            log(u"Materials Batch: could not remove {}: {}", temp, library.error_text(exc))
+            raise RuntimeError(u"Could not remove the old working file {0}: {1}.".format(temp, library.why(exc).rstrip(".")))
+    try:
+        _fill_workbook(session.app(), loaded, plan, metadata, temp, session)
+    finally:
+        # A failure here must not skip closing a poisoned or temporary session.
+        try:
+            _collect()
+        except Exception as exc:
+            session.note(u"collect: {0}".format(library.error_text(exc)))
+        ended = None
+        if session.poisoned:
+            _discard_partial(temp, session.notes)
+            ended = _end_poisoned(session, [path])
+        elif own:
+            session.close()
+    if session.poisoned:
+        log(u"Materials Batch: {} was not saved: {}", path, session.exit_path)
+        raise RuntimeError(u"Materials Batch could not close {0} in its hidden Excel, so it {1}. Nothing was saved.".format(
+            library.display_name(path), ended))
+    return temp
+
+
+def _end_poisoned(session, ours):
+    """End a poisoned session through end_session; return how, for the error message.
+
+    A user workbook that landed in our Excel must not be discarded by Quit, so the session is handed over instead. ours names the
+    workbook the tool could not close. The session is closed either way.
+    """
+    outcome = end_session(session, ours=ours)
+    if outcome["action"] == "handed_over":
+        return (u"made that Excel visible instead of quitting it, because it also holds {0}"
+                .format(u", ".join(outcome["workbooks"])))
+    return u"asked that Excel to quit"
+
+
+def write_temp(loaded, plan, metadata, session=None, alternate=False):
+    """[(temp, library path)] for library.commit_temp, keep_pending, or discard_temp."""
+    if loaded["kind"] == ".csv":
+        raise ValueError(u"A CSV file can't be the library. Import it first, then apply.")
+    return [(write_xlsx_temp(loaded, plan, metadata, session, alternate), loaded["path"])]
+
+
+def write_new_library(rows, dest, session=None, lists=None):
+    """Write a new two- or three-column .xlsx library and return dest.
+
+    Goes through Excel: one sheet named Materials, every column as text, dressed by the formatting pass with lists when it has
+    tool columns. The file is written beside dest first and swapped in, so a failure never leaves half a library.
+    """
+    if library.is_working_file(dest):
+        raise ValueError(library.working_name_message(dest))
+    kind = os.path.splitext(dest)[1].lower()
+    if kind != ".xlsx":
+        raise ValueError(u"A new library is saved as .xlsx, not {0}.".format(kind or "a file without an extension"))
+    temp = library.temp_path_for(dest)
+    grid = [["Mark", "Name", "Comments"]] + [
+        [r["mark"], r.get("name") or "", r.get("comments") or ""] for r in rows]
+    _write_new_xlsx(grid, temp, session, lists=lists)
+    library.place_new(temp, dest)
+    return dest
+
+
+def import_table(origin, dest, session=None, lists=None):
+    """Save a CSV, or an Excel file's material sheet, as a new .xlsx library at dest.
+
+    Every cell comes across as text, exactly as written (leading and trailing spaces included; an empty cell stays empty). A
+    library's own data comes along to the new one. Title rows above the header come across too, and the formatting pass works
+    from the detected header row. An Excel file brings its material sheet only, as values. The origin is never changed. A CSV is
+    refused when working files sit beside it, because the project may then be ahead of it.
+    """
+    grid, loaded = library.import_grid(origin, dest)
+    temp = library.temp_path_for(dest)
+    _write_new_xlsx(grid, temp, session, lists=lists, metadata=loaded.get("metadata") or None,
+                    snapshot=loaded.get("snapshot") or None, header_row=loaded["header_row_number"])
+    library.place_new(temp, dest)
+    return dest
+
+
+_NEW_LIBRARY_WIDTHS = {"MARK": 14, "NAME": 40, "COMMENTS": 40}  # by source.normalize_header
+
+
+def _new_library_spec(grid, lists, header_row=1):
+    """The dress_spec for a new library grid whose header is on header_row; every tool column is created here."""
+    header = grid[header_row - 1]
+    block = library.tool_columns(dict([(library.column_letter(i + 1), v) for i, v in enumerate(header)]))
+    user_widths = [(library.column_letter(i + 1), _NEW_LIBRARY_WIDTHS[source.normalize_header(v)])
+                   for i, v in enumerate(header) if source.normalize_header(v) in _NEW_LIBRARY_WIDTHS]
+    colors = []
+    for field in graphics.COLOR_FIELDS:
+        column = block.get(field)
+        if not column:
+            continue
+        index = source.column_number(column) - 1
+        for row_number, line in enumerate(grid[header_row:], header_row + 1):
+            text = source.text(line[index]) if index < len(line) else u""
+            if text:  # a new sheet has no fill to clear
+                colors.append((row_number, column, text))
+    return dress_spec(header_row, len(grid), block, set(block.values()), lists, colors, user_widths)
+
+
+def _write_new_xlsx(grid, temp, session, lists=None, metadata=None, snapshot=None, header_row=1):
+    """Write grid to a new workbook at temp through the session's Excel.
+
+    grid is a list of rows; its header is on header_row (1 unless an imported CSV has title rows above it). The sheet is named
+    Materials and every used column is formatted Text; the header row is bold. With metadata or a snapshot, the tool's data sheet
+    is written as _fill_workbook writes it. The formatting pass then runs: Mark, Name, and Comments widths, the frozen header, and
+    for tool columns in the grid the list sheet (from lists), dropdowns, notes, widths, and fills. Its failures land in
+    session.dress_problems and never stop the save.
+
+    COM discipline: Workbooks is released as soon as the workbook exists; Worksheets, the sheet, and the data sheet are held in
+    `held` and released in the inner finally; each Range (and its Font) is released by _set_range_property; the workbook is closed
+    and released by _close_workbook, and _collect() below finalizes the wrappers.
+    """
+    own = session is None
+    if own:
+        session = ExcelSession()
+    session.dress_problems = []
+    if os.path.exists(temp):
+        library.put_away(temp)
+    try:
+        from System import Array, Object
+        app = session.app()
+        books = _com_get(app, "Workbooks")
+        try:
+            wb = _com_call(books, "Add")
+        finally:
+            _release_all([books], session)
+        held = []
+        try:
+            sheets = _com_get(wb, "Worksheets")
+            held.append(sheets)
+            ws = _com_get(sheets, "Item", 1)
+            held.append(ws)
+            _com_set(ws, "Name", "Materials")
+            width = max([len(line) for line in grid])
+            last = library.column_letter(width)
+            # Text for every column: Excel would otherwise parse names like 1/2, TRUE, or -x as dates, booleans, or formulas.
+            _set_range_property(ws, "A:{0}".format(last), "NumberFormat", "@", session)
+            block = Array.CreateInstance(Object, len(grid), width)
+            for r_index, line in enumerate(grid):
+                for c_index, value in enumerate(line):
+                    block[r_index, c_index] = value
+            _set_range_property(ws, "A1:{0}{1}".format(last, len(grid)), "Value2", block, session)
+            _set_range_property(ws, "A{1}:{0}{1}".format(last, header_row), "Bold", True, session, child="Font")
+            if metadata or snapshot:
+                meta = _metadata_sheet(sheets, session)
+                held.append(meta)
+                _fill_metadata(meta, metadata or {}, snapshot or {}, session)
+            session.dress_problems = _dress(wb, ws, sheets, lambda: _new_library_spec(grid, lists, header_row), session)
+            _com_call(wb, "SaveAs", temp, _XL_OPEN_XML_WORKBOOK)
+        finally:
+            _release_all(held, session)
+            _close_workbook(wb, session)
+    finally:
+        try:
+            _collect()
+        except Exception as exc:
+            session.note(u"collect: {0}".format(library.error_text(exc)))
+        ended = None
+        if session.poisoned:
+            # After SaveAs the workbook we could not close is named temp.
+            ended = _end_poisoned(session, [temp])
+        elif own:
+            session.close()
+    if session.poisoned:
+        _discard_partial(temp, session.notes)
+        log(u"Materials Batch: the new library was not saved: {}", session.exit_path)
+        raise RuntimeError(u"Materials Batch could not close the new library in its hidden Excel, so it {0}. Nothing was "
+                           u"saved.".format(ended))
