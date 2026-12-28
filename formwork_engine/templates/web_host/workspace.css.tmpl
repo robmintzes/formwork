@@ -100,6 +100,7 @@ body.ws { display: flex; flex-direction: column; height: 100%; margin: 0; overfl
 .ws-check:has(input:disabled) { opacity: .5; cursor: not-allowed; }
 @media (forced-colors: active) {
   .ws-check__box { forced-color-adjust: none; border-color: CanvasText; background: Canvas; }
+  .ws-check input:focus-visible + .ws-check__box { outline-color: CanvasText; }
   .ws-check input:checked + .ws-check__box { border-color: Highlight; background: Highlight; }
   .ws-check__box polyline { stroke: HighlightText; }
   .ws-segment__indicator, .ws-motion__switch { forced-color-adjust: none; background: Highlight; }

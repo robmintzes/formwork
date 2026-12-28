@@ -80,13 +80,13 @@ class ViewRun(object):
         if reason is None:
             self.counts["on" if op["bubble"] else "off"] += 1
         else:
-            self.problems.append((self._name(op["grid_id"]), u"Revit would not change its bubble ({}).".format(reason)))
+            self.problems.append((self._name(op["grid_id"]), u"Revit would not change its bubble ({}).".format(reason.rstrip("."))))
 
     def _move(self, key, ops):
         """(how many of a grid's heads moved, how many of them went to 2D). Raises Refused."""
         done, reason = refused(lambda: self._try_to_move(self.grids[key], self.rows[key], ops))
         if reason is not None:
-            raise Refused(u"Revit would not move it ({}).".format(reason))
+            raise Refused(u"Revit would not move it ({}).".format(reason.rstrip(".")))
         return done
 
     def _try_to_move(self, grid, row, ops):
@@ -108,7 +108,7 @@ class ViewRun(object):
             raise Refused(decided["refused"][0].upper() + decided["refused"][1:] + ".")
         new = DB.Line.CreateBound(*[start + way * at for at in decided["t"]])
         if not grid.IsCurveValidInView(reader.IN_VIEW, self.view, new):
-            raise Refused("Revit does not take the new line.")
+            raise Refused("Revit would not move this head.")
         grid.SetCurveInView(reader.IN_VIEW, self.view, new)
         for end in decided["revert"]:       # a 3D end that stays where it is stays 3D, too
             grid.SetDatumExtentType(reader.ENDS[end], self.view, reader.MODEL)

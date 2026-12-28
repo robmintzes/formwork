@@ -105,7 +105,8 @@ class GridBubblesWindow(WebToolWindow):
         revision    the number to send to ``apply``
         can_run     whether anything would change
         settings    as they were understood. A wing's name can change with the views, and its settings go with the wing
-        wings       [{"angle", "upper", "lower": their bands, "grids": how many}]: the angled grids, by direction
+        wings       [{"angle", "upper", "lower": their bands, "grids": how many, "names": [name], "curved": whether all of them are
+                    curved}]: the angled grids, by direction
         counts      {"changes", "bubbles_shown", "bubbles_hidden", "alignments", "conversions": heads that go to 2D, "skipped"}
         grids       [{"id", "name", "bands": [end 0's, end 1's]}] in any of these views
         views       [{"id", "name", "scale", "counts", "skipped": [{"grid", "reason"}], "bands": {band: {"heads", "spread_ft",

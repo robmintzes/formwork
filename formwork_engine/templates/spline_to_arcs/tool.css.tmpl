@@ -3,7 +3,9 @@
 .sa .ws-rail select { width: 100%; }
 .sa-number { grid-template-columns: minmax(0, 1fr); }
 .sa .sa-number input[type="number"] { text-align: left; }
-.sa-tag { margin-left: 8px; padding: 1px 6px; border: {{ stroke_hairline }} solid var(--line-strong); color: var(--muted); font: var(--fs-label) var(--mono); }
+.sa-custom { margin-left: 8px; padding: 1px 6px; border: {{ stroke_hairline }} solid var(--line-strong); color: var(--muted); font: var(--fs-label) var(--mono); }
+/* Emptied, not hidden: the presets are described by it, and hidden words are still read out. */
+.sa-custom:empty { display: none; }
 /* No preset matches, so nothing is marked as chosen. */
 .sa-none .ws-segment__indicator { visibility: hidden; }
 .sa-side { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -13,6 +15,8 @@
 .sa-rules__line { flex-basis: 100%; color: var(--muted); font-size: var(--fs-mono); line-height: 1.5; }
 .sa-counts { margin-top: 16px; color: var(--ink); font-size: var(--fs-mono); line-height: 1.55; }
 .sa-counts p { margin: 0 0 6px; }
+/* The kit marks a wrong number; a list the walls can't use is marked the same way. */
+.sa select[aria-invalid="true"] { border-color: {{ color_status_danger_fg }}; background: {{ color_status_danger_bg }}; }
 
 /* What the drawing shows, above it. */
 .sa-layers { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 0 0 10px; }
@@ -25,6 +29,7 @@
 span.sa-stale { margin-left: auto; margin-right: 8px; padding: 2px 8px; border: {{ stroke_hairline }} dashed var(--line-strong); color: var(--ink); font: var(--fs-label) var(--mono); }
 
 .sa .ws-caption span { white-space: normal; }
+.sa .ws-caption span:first-child { white-space: nowrap; }
 .sa-stats strong { overflow-wrap: anywhere; }
 .sa .sa-stats small.sa-over { color: {{ color_status_danger_fg }}; font-weight: {{ font_weight_strong }}; }
 
@@ -40,6 +45,8 @@ span.sa-stale { margin-left: auto; margin-right: 8px; padding: 2px 8px; border: 
 .sa-issue__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .sa-issue__fixes { display: contents; }
 .sa .ws-actions__note { min-width: 0; }
+/* What a run does, and what is lost by it, in ink. */
+.sa .ws-actions__note.sa-does { color: var(--ink); }
 .sa .ws-primary { justify-content: center; }
 /* Unavailable, not disabled: it keeps focus, and the note beside it says why. */
 .sa .btn--primary[aria-disabled="true"] { border-color: var(--line-strong); background: var(--sunken); color: color-mix(in srgb, {{ color_text_secondary }} 75%, {{ color_text_primary }}); opacity: 1; cursor: not-allowed; }
@@ -51,23 +58,52 @@ span.sa-stale { margin-left: auto; margin-right: 8px; padding: 2px 8px; border: 
   .sa-dock { border-left-color: CanvasText; }
   .sa .sa-stats small.sa-over { text-decoration: underline; }
   .sa .btn[aria-disabled="true"] { forced-color-adjust: none; border-color: GrayText; background: Canvas; color: GrayText; }
+  .sa [aria-invalid="true"] { border-width: 2px; border-style: dashed; }
+}
+
+/* With the legend, the strip and the problem bar, the pane can be taller than its room: it scrolls, so that no
+   number is lost under the foot. A short window is set closer, so that it rarely has to. */
+@media (min-width: 761px) {
+  .sa .ws-preview { overflow-y: auto; }
+  .sa .ws-canvas { min-height: 220px; }
+}
+@media (min-width: 761px) and (max-height: 820px) {
+  .sa .ws-preview { padding-top: 12px; padding-bottom: 10px; }
+  .sa .ws-preview__head { margin-bottom: 8px; }
+  .sa .ws-stats { margin-top: 10px; padding-top: 8px; }
 }
 
 @media (max-width: 760px) {
-  /* The note, the buttons and what needs a change stay in view over the page. */
-  html:has(body.sa) { scroll-padding-bottom: 260px; }
-  .sa-bottom { position: sticky; bottom: 0; z-index: 4; }
+  html:has(body.sa) { scroll-padding-bottom: 0; }
   .sa .ws-actions { position: static; gap: 8px; padding: 10px 18px; }
   .sa .ws-actions .btn:not(.ws-primary) { margin-left: 0; }
   .sa .ws-actions .ws-primary { flex: 1 1 100%; }
   .sa .ws-header { padding-top: 10px; }
   .sa .ws-header__tools { gap: 8px; }
   .sa .ws-status { flex: 1 1 auto; min-width: 0; }
-  .sa .ws-motion { min-width: 0; padding: 0; gap: 6px; }
+  .sa .ws-motion { flex: none; min-width: 0; padding: 0; gap: 6px; }
   .sa .usage { padding-left: 4px; padding-right: 4px; white-space: nowrap; }
   .sa-dock { gap: 6px; padding: 8px 18px; }
   .sa-issue { flex-basis: 100%; max-height: 80px; }
   /* What needs a change already says why the button waits; the note is still read out with the button. */
   .sa-dock:not([hidden]) + .ws-actions .ws-actions__note:not(.problem) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .sa-stats { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* A small window: what needs a change is under the drawing, and one line of it stays in view wherever the page is. */
+.sa-short { display: none; }
+.sa .ws-caption #canvas-keys { display: inline; }
+@media (max-width: 760px) and (max-height: 560px) {
+  .sa-short:not([hidden]) { position: sticky; bottom: 0; z-index: 4; display: block; margin: 0; padding: 6px 18px; border-top: {{ stroke_hairline }} solid var(--line-strong); background: {{ color_status_danger_bg }}; color: {{ color_status_danger_fg }}; font-weight: {{ font_weight_strong }}; }
+  .sa .ws-preview .sa-dock { margin: 0 -18px; }
+}
+@media (max-width: 760px) and (max-height: 460px) {
+  .sa .ws-canvas { height: 190px; }
+}
+
+/* The note, the buttons and what needs a change stay in view over the page, when there is height left beside
+   them. The page says how tall they are. */
+@media (max-width: 760px) and (min-height: 561px) {
+  html:has(body.sa) { scroll-padding-bottom: var(--sa-foot, 260px); }
+  .sa-bottom { position: sticky; bottom: 0; z-index: 4; }
 }
