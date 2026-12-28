@@ -224,9 +224,10 @@ class AutoTagWindow(WebToolWindow):
                     on, or "", "position": "NW", "N", ... "C" ... "SE", "offset": as it is written, "offset_why": why it doesn't matter, or "", "leader", "leader_why": why the user has no choice about it, or "",
                     "turned": whether the tags read from the bottom up}]
         primary     {"label", "enabled", "why": why not, in a sentence}
-        result      None, or what the last run did: tally.report. When it goes on with one that was stopped, both together
+        result      None, or what the last run did: tally.report. When it went on with one that left something, both together. It stays when elements are
+                    found again
         made        how many tags of it can be taken back
-        goes_on     whether the next run goes on with one that was stopped
+        goes_on     whether the next run goes on with one that left something: it was stopped, or not all got a tag
         presets     [name]"""
         return self.control.state()
 

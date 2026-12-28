@@ -503,12 +503,13 @@ await open();
 nothingWaits("find"); assert.equal(sent("find").length, 0);
 assert.ok(shown("view-why")); assert.equal($("view-why").textContent, "Only floor, ceiling and area plans can be tagged here.");
 assert.ok(active() === $("scope-view"), "the choice is where to begin");
-assert.ok(shown("pane-empty")); assert.equal($("empty-words").textContent, "Find elements to see what can be tagged.");
 const first = "Section A can't be tagged. Open a floor, ceiling or area plan, or choose other views.";
+assert.ok(shown("pane-empty")); assert.equal($("empty-words").textContent, first);
 assert.equal(note(), first); assert.ok(locked(run())); assert.equal($("what-empty").textContent, "Find elements first, then check the categories that get tags.");
 tap(run()); assert.equal(sent("tag").length, 0); assert.ok(spoken.includes(first));
-await findNow();
-assert.match(note(), /^None of these views can be tagged here\./); assert.ok(problem()); assert.ok(active() === $("btn-find"));
+assert.ok(locked($("btn-find"))); spoken.length = 0;
+await findNow(); assert.equal(sent("find").length, 0); assert.ok(spoken.includes(first), "no button that only refuses");
+await act($("scope-on_sheets")); assert.ok(!shown("view-why"), "it matters no longer"); assert.ok(!locked($("btn-find")));
 ''', query="section")
     def test_a_first_call_that_fails_can_be_tried_again_and_outside_revit_says_so(self):
         self.run_page(r'''
@@ -535,7 +536,7 @@ await checkAll();
 assert.equal(label(), "Tag 14 elements in 1 view");
 await act($("scope-on_sheets"));
 assert.equal(last("set_scope").kwargs.what, "on_sheets");
-assert.equal($("stale").textContent, "What to look at has changed. Press Find elements again.");
+assert.equal($("stale").textContent, "What to look at has changed. Find the elements again.");
 assert.ok($("step-what").classList.contains("at-old")); assert.ok($("found").classList.contains("at-old"));
 assert.ok(locked(run())); assert.equal(note(), "What to look at has changed. Find the elements again.");
 tap(run()); assert.equal(sent("tag").length, 0);
@@ -1035,7 +1036,7 @@ await open();
 await act($("scope-on_sheets")); await findNow(); await checkAll();
 const count = Number(label().match(/^Tag (\d+) elements in 4 views$/)[1]);
 assert.ok(count > 20);
-assert.match(note(), /get tags\. Undo in Revit takes back one view at a time; Take back takes them all\.$/);
+assert.match(note(), /get tags\. Undo in Revit takes back one view at a time; Take back takes them all while this window is open\.$/);
 spoken.length = 0;
 tap(run()); await flush(); await answerDialog("Tag");
 assert.ok($("main-body").inert); assert.equal(label(), "Stop"); assert.ok(active() === run()); assert.equal(state(), "Tagging");
@@ -1089,7 +1090,7 @@ assert.ok(active().closest(".at-cat"), "the focus goes to what follows");
         self.run_page(r'''
 await open();
 await checkAll();
-tap(run()); assert.ok(!dialog(), "one view doesn't ask"); await work(); await held();
+tap(run()); assert.ok(!dialog(), "the first run in one view doesn't ask"); await work(); await held();
 assert.equal(state(), "Done, but not all of it");
 assert.equal($("report-title").textContent, "12 tags in 1 view. 2 elements got none.");
 const lines = resultOf("Level 1").querySelectorAll(".at-result__line");
@@ -1104,8 +1105,10 @@ await control("undone_in_revit");
 await act(resultOf("Level 1").querySelectorAll("button")[1]);
 assert.ok(spoken.includes("Level 1 is open in Revit, nothing is left to select."));
 assert.ok(label().startsWith("Tag "));
-assert.match(note(), /^Pressing again also tries what Revit refused or left alone\. /);
-assert.match(note(), /Take back will then cover only the new tags\.$/);
+assert.equal(note(), "Take back then takes back the new tags and the 12 made before. This tries what got no tag once more. Doors and Furniture get tags.");
+tap(run()); await flush();
+assert.match(asked(), /\? Take back then takes back the new tags and the 12 made before\.$/); await answerDialog("Tag"); await work(); await held();
+assert.match($("btn-takeback").textContent, /^Take back these \d+ tags$/, "and both can be taken back");
 await runAll();
 assert.ok(shown("report"));
 ''', query="refuses")
@@ -1145,9 +1148,10 @@ tap(run()); assert.equal(sent("stop").length, 1, "once");
 await work();
 assert.equal(state(), "Stopped"); assert.match($("report-title").textContent, /Stopped after \d of 4 views\.$/);
 assert.ok(active() === $("report-title"));
-assert.equal(note(), "Goes on with the views that are left. Take back covers both parts.");
-assert.ok(!locked(run()), "the user stopped it, so nothing is pressed by mistake");
 const first = given.made;
+assert.ok(note().startsWith("Take back then takes back the new tags and the " + first + " made before. This goes on with the views that are left. "), note());
+assert.ok(locked(run())); tap(run()); tap(run()); assert.ok(!dialog()); assert.equal(sent("tag").length, 1, "clicks that were meant for Stop");
+await held(); assert.ok(!locked(run()));
 await runAll();
 assert.equal(state(), "Done"); assert.equal(results().length, 4); assert.ok(given.made > first);
 assert.equal(given.made, (await control("tags_made")) - 3, "Take back covers both parts");
@@ -1192,7 +1196,7 @@ await held(); assert.ok(!locked(run()));
 await open();
 await act($("scope-on_sheets")); await findNow(); await checkAll();
 tap(run()); await flush();
-assert.match(asked(), /^Tag \d+ elements in 4 views\? Undo in Revit takes back one view at a time\. Take back takes them all while this window is open\.$/);
+assert.match(asked(), /^Tag \d+ elements in 4 views\? Undo in Revit takes back one view at a time; Take back takes them all while this window is open\.$/);
 assert.equal(dialog().querySelector(".ws-dialog__title").textContent, label() + "?");
 assert.equal(active().textContent, "Not yet", "the safe button has the focus");
 await answerDialog("Not yet"); assert.equal(sent("tag").length, 0);
@@ -1202,6 +1206,32 @@ tap(box("Walls")); tap(run()); await flush(); await settle();
 assert.ok(!dialog()); assert.equal(sent("tag").length, 0); assert.match(note(), /^Check the counts, then press the button again\. /);
 await pressRun(); await work();
 assert.ok(shown("report")); assert.equal(sent("tag").length, 1);
+''')
+
+    def test_what_becomes_of_the_tags_of_the_run_before(self):
+        self.run_page(r'''
+await open();
+await act(box("Doors")); await runAll(); await act(box("Rooms"));
+assert.equal(note(), "The 3 tags made before stay. Take back is then only for the new ones. Rooms get tags.");
+tap(run()); await flush(); assert.match(asked(), /^Tag 2 elements in 1 view\? The 3 tags made before stay\. Take back is then only for the new ones\.$/);
+await answerDialog("Not yet");
+await findNow();
+assert.ok(!shown("report")); assert.ok(shown("rule")); assert.equal(state(), "Ready", "a new look, with the last report at hand");
+await act($("btn-show-report")); assert.ok(shown("report"));
+assert.equal($("btn-takeback").textContent, "Take back these 3 tags");
+const order = Array.from($("report").querySelectorAll("button"));
+assert.ok(order.indexOf($("btn-takeback")) < order.findIndex(b => b.getAttribute("data-view")), "before the views, of which there can be hundreds");
+tap($("btn-takeback")); await answerDialog("Take back");
+assert.equal(await control("tags_made"), 3); assert.match(note(), /The tags are taken back, so these counts are old\. Find the elements again\.$/);
+assert.equal($("stale").textContent, "The tags are taken back, so these counts are old. Find the elements again.");
+''')
+
+    def test_a_press_that_can_do_nothing_promises_nothing(self):
+        self.run_page(r'''
+await open();
+tap($("scope-views")); spoken.length = 0; tap(run());
+assert.ok(!spoken.some(w => /If the count stays the same/.test(w)), spoken.join("|"));
+await settle(); await flush(); assert.equal(sent("tag").length, 0);
 ''')
 
     def test_the_button_says_why_it_cant_be_pressed(self):

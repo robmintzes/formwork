@@ -24,8 +24,8 @@ __author__ = {{ author_literal }}
 
 
 SAME = 1e-3                 # feet
-HIDDEN = "The annotation crop would hide its tag."
-ELSEWHERE = "Revit put its tag somewhere else."
+HIDDEN = "The annotation crop would hide the tag."
+ELSEWHERE = "Revit moved the tag away from its place, so it was deleted again."
 
 
 class _Nothing(Refused):
@@ -133,11 +133,11 @@ def _notes(tags, view, hosts, loose, crop_is_known, unseen, others_are_known):
         if unread:
             found.append("Revit couldn't tell what {} here {} on, so an element of {} can have two now.".format(counted(unread, "tag"), "is" if unread == 1 else "are", labels[host]))
     if loose:
-        found.append("In this turned view, some tags of {} can be further away than the offset.".format(", ".join([labels[host] for host in hosts if host in loose])))
+        found.append("In this rotated view, some tags of {} can be further away than the offset.".format(", ".join([labels[host] for host in hosts if host in loose])))
     if unseen:
         found.append("{} nothing in this view: the text is empty, or a filter hides {}.".format(counted(unseen, "tag shows", "tags show"), "it" if unseen == 1 else "them"))
     if not others_are_known:
-        found.append("In this turned view, nobody can tell whether new tags lie on older ones.")
+        found.append("In this rotated view, nobody can tell whether new tags lie on older ones.")
     if not crop_is_known:
         found.append("The annotation crop of this view can hide some of the new tags. Revit couldn't tell which.")
     return found

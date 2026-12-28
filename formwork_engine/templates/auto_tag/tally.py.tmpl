@@ -71,13 +71,17 @@ def by_category(records, tags):
     return found
 
 
-def views_with(records, hosts, tags):
-    """How many views would get tags of these categories. Those that share their tags are one."""
-    found = set()
-    for record in records:
-        if any(item["host"] in hosts and not tags.has(record["view"], categories.BY_HOST[item["host"]]["tag"], item["element"]) for item in record["items"]):
-            found.add(tags.shared(record["view"]))
-    return len(found)
+def to_do(records, hosts, tags):
+    """Which of the records are of views that would get tags of these categories, by their places in the list. One whose elements all get theirs in a
+    view before it, which shares its tags, is left out."""
+    found, seen = [], set()
+    for index, record in enumerate(records):
+        mine = set([(tags.shared(record["view"]), item["host"], item["element"]) for item in record["items"]
+                    if item["host"] in hosts and not tags.has(record["view"], categories.BY_HOST[item["host"]]["tag"], item["element"])])
+        if mine - seen:
+            found.append(index)
+            seen |= mine
+    return found
 
 
 def by_link(records, tags):
@@ -142,7 +146,7 @@ def said_once(words):
 
 
 def joined(earlier, later, tags):
-    """The results of a run that was stopped and of the one that went on with it, as one. ``tags`` knows what has got a tag since."""
+    """The results of a run that left something and of the one that went on with it, as one. ``tags`` knows what has got a tag since."""
     found = list(earlier)
     for now in later:
         there = [index for index, each in enumerate(found) if each["view"] == now["view"]]

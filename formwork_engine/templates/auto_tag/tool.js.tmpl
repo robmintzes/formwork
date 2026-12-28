@@ -222,14 +222,16 @@
     if (what === "views" || what === "sheets") openPicker(what, mouse);
     else if (S.picker) closePicker(false);
   }
+  // There is nothing to look at: the foot says what to do first.
   function findLocked() {
     var what = S.data.scope.what;
-    return (what === "views" || what === "sheets") && !chosenNow(what).length;
+    return (what === "views" || what === "sheets") && !chosenNow(what).length || what === "view" && !!S.data.active.why;
   }
   function find() {
     if (S.broken || S.busy || !S.data) return;
-    if (findLocked()) { say($("stale").textContent); return; }
+    if (findLocked()) { say(S.data.primary.why); return; }
     if (S.picker) closePicker(false);
+    S.report = false;           // it stays, and so does Take back, but what is found has the pane now
     startBusy("find");
     call("find", undefined, { fail: function (reason) {
       endBusy();
@@ -275,7 +277,7 @@
     show($("scope-views-count"), what === "views");
     show($("scope-sheets-count"), what === "sheets");
     text($("view-why"), s.active.why);
-    show($("view-why"), !!s.active.why);
+    show($("view-why"), what === "view" && !!s.active.why);
     var picking = what === "views" || what === "sheets";
     show($("btn-pick"), picking);
     text($("btn-pick"), what === "sheets" ? "Choose sheets" : "Choose views");
@@ -285,9 +287,8 @@
     show($("links-why"), !!s.links_why);
     lock($("btn-find"), findLocked());
     var found = s.found, stale = !!found && !found.current && !S.busy;
-    // A view that can't be tagged says so under its choice, and finding again wouldn't help.
-    var words = findLocked() && !S.busy ? s.primary.why :
-      stale && !(what === "view" && s.active.why) ? "What to look at has changed. Press Find elements again." : "";
+    // A view that can't be tagged says so under its choice.
+    var words = !S.busy && !(what === "view" && s.active.why) && (findLocked() || stale) ? s.primary.why : "";
     text($("stale"), words);
     show($("stale"), !!words);
     toggleClass($("step-what"), "at-old", stale);
@@ -1025,8 +1026,8 @@
       }
       return;
     }
-    // Stop turns into the next thing to press by itself, and a press that was meant for Stop must not do that.
-    if (!S.stopping) hold();
+    // Stop turns into the next thing to press by itself, and a press that was meant for Stop must not do that, a second one neither.
+    hold();
     endBusy();
     S.finds += 1;
     harvest(state);
@@ -1059,11 +1060,19 @@
     }, HOLD_MS);
   }
   function manyViews() { return / views$/.test(S.data.primary.label); }
-  // Undo in Revit takes back one view at a time, so a run over more than one asks first.
+  // What Take back is for after the next run. Only one run can be taken back, and one that goes on with another is a part of it.
+  function backWords() {
+    var made = S.data.made, those = made === 1 ? "The tag" : "The " + made + " tags";
+    if (made && S.data.goes_on) return "Take back then takes back the new tags and the " + made + " made before.";
+    if (made) return those + " made before " + (made === 1 ? "stays" : "stay") + ". Take back is then only for the new ones.";
+    return manyViews() ? "Undo in Revit takes back one view at a time; Take back takes them all while this window is open." :
+      "Undo in Revit takes them back, or Take back while this window is open.";
+  }
+  // A run over more than one view asks first, and so does one after another run.
   function begin() {
     var label = S.data.primary.label;
-    if (!manyViews()) { run(); return; }
-    ask({ title: label + "?", body: "Undo in Revit takes back one view at a time. Take back takes them all while this window is open.",
+    if (!manyViews() && !S.data.made) { run(); return; }
+    ask({ title: label + "?", body: backWords(),
       confirm: "Tag", cancel: "Not yet" }, function () {
       if (mayRun(label)) run();
       else countsChanged();
@@ -1091,7 +1100,7 @@
   function press() {
     if (S.broken) return;
     if (S.busy) { stopRun(); return; }
-    if (S.holding) return;
+    if (S.holding) { say($("action-note").textContent); return; }
     if (S.retry) {
       var retry = S.retry;
       S.retry = null;
@@ -1105,6 +1114,7 @@
       focusOn($("rule-offset"));
       return;
     }
+    if (!S.data.primary.enabled || !S.data.found.current) { say($("action-note").textContent); return; }
     // What runs is what the user has seen: a change not yet answered is waited for.
     if (S.pending) {
       S.held = S.data.primary.label;
@@ -1112,7 +1122,6 @@
       say(UPDATING);
       return;
     }
-    if (!S.data.primary.enabled || !S.data.found.current) { say($("action-note").textContent); return; }
     begin();
   }
 
@@ -1213,7 +1222,7 @@
     var made = S.data.made;
     if (!made || S.busy) return;
     ask({ title: made === 1 ? "Take back this tag?" : "Take back these " + made + " tags?",
-      body: (made === 1 ? "It is deleted, also if it was" : "They are deleted, also those that were") + " moved since. Tags that this run didn't make stay.",
+      body: (made === 1 ? "It is deleted, also if it was" : "They are deleted, also those that were") + " moved since. Other tags stay.",
       confirm: "Take back", cancel: made === 1 ? "Keep it" : "Keep them" }, function () {
       call("take_back", undefined, { then: function () {
         focusOn(S.current !== null && rows[S.current] ? rows[S.current].open : $("btn-run"));
@@ -1245,7 +1254,7 @@
     if (pane === "report") paintReport();
     else if (pane === "rule") paintRule(c);
     else if (pane === "empty") {
-      text($("empty-words"), S.busy === "find" ? "Finding elements…" : !S.data.found ? "Find elements to see what can be tagged." :
+      text($("empty-words"), S.busy === "find" ? "Finding elements…" : !S.data.found ? findLocked() ? S.data.primary.why : "Find elements to see what can be tagged." :
         "Nothing in these views can be tagged here.");
     }
   }
@@ -1256,16 +1265,12 @@
   }
   // What the button will do, in sentences.
   function willDo() {
-    if (S.data.goes_on) return "Goes on with the views that are left. Take back covers both parts.";
     var s = S.data, on = categories().filter(function (c) { return checked(c) && c.to_tag; }).map(function (c) { return c.label; });
     var words = listed(on) + " get tags.";
-    // Only the tags of the last run can be taken back, so after one that is what has to be said.
-    if (s.made) words += " Take back will then cover only the new tags.";
-    else words += manyViews() ? " Undo in Revit takes back one view at a time; Take back takes them all." :
-      " Undo in Revit takes them back, or Take back while this window is open.";
-    var result = s.result;
-    if (result && result.views.some(function (view) { return view.refused.length || view.status !== "done"; })) words = "Pressing again also tries what Revit refused or left alone. " + words;
-    return words;
+    if (!s.goes_on) return s.made ? backWords() + " " + words : words + " " + backWords();
+    // After another run, what becomes of its tags comes first: the foot can be too low for all of it.
+    return (s.made ? backWords() + " " : "") + (s.result.status === "stopped" || s.result.status === "unsure" ? "This goes on with the views that are left. " :
+      "This tries what got no tag once more. ") + words;
   }
   function noteWords() {
     var s = S.data;
@@ -1300,10 +1305,12 @@
     text($("run-label"), label);
     var locked = S.busy ? S.stopping : !S.retry && (S.holding || !s || !s.primary.enabled || !s.found || !s.found.current || !!S.problem);
     lock($("btn-run"), locked);
+    // The result of a run stays when elements are found again, and is no longer what the window is at.
+    var done = s && s.result && (S.report || s.goes_on) ? s.result : null;
     var state = S.busy === "find" ? "Finding elements" : S.busy === "tag" ? "Tagging" : note.problem ? "Problem" : !s ? "Reading the project…" :
-      s.result ? { success: "Done", partial: "Done, but not all of it", failed: "Nothing was tagged", stopped: "Stopped", unsure: "Look at the project" }[s.result.status] : "Ready";
+      done ? { success: "Done", partial: "Done, but not all of it", failed: "Nothing was tagged", stopped: "Stopped", unsure: "Look at the project" }[done.status] : "Ready";
     text($("tool-state"), state);
-    ui.setState(S.busy ? "submitting" : note.problem ? "failure" : s && s.result ? (s.result.status === "success" ? "done" : "partial") : "ready");
+    ui.setState(S.busy ? "submitting" : note.problem ? "failure" : done ? (done.status === "success" ? "done" : "partial") : "ready");
   }
   function paint() {
     if (S.broken) return;

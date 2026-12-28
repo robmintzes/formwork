@@ -997,7 +997,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   chosen. The source took the category's default type. When there are other views on the sheets than those that were looked at, or a tag type is
   gone, nothing is made until the user has looked again.
 - **Changed for the count:** elements that a view and its dependent views share are counted once, where the source said "up to".
-- **Changed, because it was easy to lose:** a run that goes on after Stop is one run with the part before it, for the report and for taking back.
+- **Changed, because it was easy to lose:** a run that goes on after Stop, or that tries once more what got no tag, is one run with the part before it,
+  for the report and for taking back. Both stay when elements are found again.
   The report can select what got no tag and the tags that lie on others.
 - **Changed, for other firms:** views can be sorted out by Revit's view type and by every text parameter that the project gives its views, where the
   source knew `RG View Category`. Metric projects start with 3 mm.

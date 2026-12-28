@@ -68,7 +68,7 @@
           <button class="ws-tool at-link" id="btn-check-all" type="button">Check all</button>
           <button class="ws-tool at-link" id="btn-uncheck-all" type="button">Uncheck all</button>
         </div>
-        <p class="at-keys" id="cats-keys" hidden>Up and Down move between categories. Space checks one.</p>
+        <p class="at-keys" id="cats-keys" hidden>Up and Down move between categories. Space checks one, Enter shows its rule.</p>
         <ul class="at-cats" id="cats" aria-label="Categories" aria-describedby="cats-keys" hidden></ul>
         <button class="ws-tool at-link" id="btn-show-report" type="button" hidden>Show the report</button>
       </section>
@@ -182,12 +182,12 @@
       <h2 class="at-title" id="report-title" tabindex="-1"></h2>
       <p class="ws-problem" id="report-error" hidden></p>
       <div class="ws-segment at-segment at-chips" id="chips" role="radiogroup" aria-label="Show these views" hidden></div>
-      <ul class="at-results" id="results"></ul>
       <div class="at-report__actions">
-        <button class="ws-tool at-link" id="btn-copy" type="button">Copy report</button>
         <button class="ws-tool at-link" id="btn-takeback" type="button" hidden></button>
+        <button class="ws-tool at-link" id="btn-copy" type="button">Copy report</button>
         <button class="ws-tool at-link" id="btn-dismiss" type="button">Close report</button>
       </div>
+      <ul class="at-results" id="results"></ul>
     </div>
   </section>
 </main>

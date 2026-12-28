@@ -247,6 +247,16 @@ class CountTests(RuleCase):
         self.assertEqual([tags.unread_in(view, "OST_DoorTags") for view in (1, 2, 4, 9)] + [tags.unread_in(1, "OST_RoomTags")], [3, 4, 0, 0, 1], "a link is of the view that shows it")
         self.assertEqual(tags.all_unread(), 4)
 
+    def test_which_views_get_tags(self):
+        def record(view, *items):
+            return {"view": view, "items": [{"host": host, "element": (0, number)} for host, number in items]}
+        tags = self.tally.Tagged()
+        for view, primary in ((1, 1), (2, 1), (3, 3), (4, 1)):
+            tags.renew(view, primary, [("OST_DoorTags", (0, 9))], {})
+        records = [record(1, ("OST_Doors", 7)), record(2, ("OST_Doors", 7), ("OST_Doors", 9)), record(3, ("OST_Doors", 7)), record(4, ("OST_Doors", 7), ("OST_Doors", 8)), record(5, ("OST_Rooms", 1)), record(6)]
+        self.assertEqual(self.tally.to_do(records, ["OST_Doors"], tags), [0, 2, 3], "the second one shows nothing that the first doesn't, and shares its tags")
+        self.assertEqual(self.tally.to_do(records, ["OST_Doors", "OST_Rooms"], tags), [0, 2, 3, 4])
+
     def test_a_report(self):
         def view(name, status="done", made=0, **more):
             return {**self.tally.result_of({"view": 1, "unique": "1", "name": name}), "status": status, "made": made, **more}

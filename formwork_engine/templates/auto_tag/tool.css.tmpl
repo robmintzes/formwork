@@ -36,7 +36,7 @@
 .at-cat { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: start; column-gap: 8px; padding: 6px 6px 7px; border-bottom: {{ stroke_hairline }} solid var(--line); cursor: pointer; }
 .at-cat[data-open="true"] { background: var(--card); box-shadow: inset 3px 0 0 var(--ink); }
 .at .at-cat__check { grid-column: 1; grid-row: 1; margin: 2px 0 0; min-height: 22px; }
-.at .at-cat__open { display: flex; flex-wrap: wrap; grid-column: 2; align-items: baseline; justify-content: space-between; column-gap: 10px; width: 100%; min-height: 26px; padding: 2px 0; border: 0; background: transparent; color: var(--ink); text-align: left; cursor: pointer; }
+.at .at-cat__open { display: flex; flex-wrap: wrap; grid-column: 2; align-items: baseline; justify-content: space-between; column-gap: 10px; width: calc(100% + 8px); min-height: 26px; margin: 0 -4px; padding: 2px 4px; border: 0; background: transparent; color: var(--ink); text-align: left; cursor: pointer; }
 /* Inside the button, so that the ring does not cross the small print under it. */
 .at .at-cat__open:focus-visible { outline-offset: -2px; }
 .at-cat__name { min-width: 0; font: {{ font_weight_strong }} var(--fs-text)/1.4 {{ font_body }}; overflow-wrap: anywhere; }
@@ -45,7 +45,7 @@
 .at-cat__why { margin-top: 3px; color: var(--ink); }
 /* What is wrong, or isn't as it was asked for. */
 .at-cat__why, .at-problem { padding-left: 8px; border-left: 3px solid {{ color_status_warning_fg }}; }
-.at-old .at-cat__count, .at-old .at-cat__name, .at-old .at-found__line, .at-old .at-found__list, .at-old .at-views { color: var(--muted); font-style: italic; }
+.at-old .at-cat__count, .at-old .at-cat__name, .at-old .at-cat__note, .at-old .at-found__line, .at-old .at-found__list, .at-old .at-views { color: var(--muted); font-style: italic; }
 .at #btn-show-report { margin-top: 6px; }
 .at #preset-name, .at #preset-list { width: 100%; }
 
@@ -126,7 +126,7 @@
 .at-result { padding: 10px 0; border-bottom: {{ stroke_hairline }} solid var(--line); overflow-wrap: anywhere; }
 .at-result__name { margin: 0; padding: 0; border: 0; font: {{ font_weight_strong }} var(--fs-text)/1.4 {{ font_body }}; color: var(--ink); }
 .at-result__line { margin: 2px 0; font-size: var(--fs-mono); line-height: 1.45; color: var(--ink); }
-.at-report__actions { display: flex; flex-wrap: wrap; gap: 4px 22px; }
+.at-report__actions { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-top: 8px; }
 
 /* The foot: what the button will do, in ink and in sentences. */
 .at-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
