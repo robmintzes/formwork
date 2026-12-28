@@ -127,7 +127,7 @@ class Plan(object):
         return bool(self.rows) and not any(row["problem"] for row in self.rows) and not (self.workset and self.workset["problem"])
 
     def for_page(self):
-        """The model that the window's ``preview`` describes, but for its revision."""
+        """The model that the window's ``preview`` describes, but for what the window knows itself."""
         wrong = len([row for row in self.rows if row["problem"]])
         return {"can_run": self.can_run(), "affixes": {"prefix": _refused_letters(self.prefix), "suffix": _refused_letters(self.suffix)},
                 "gone": self.gone, "workset": self.workset and dict((name, self.workset[name]) for name in ("id", "name", "note", "problem")),
@@ -191,6 +191,12 @@ def surprises(shown, now):
     elif before is not None and (after is None or any(after[name] != before[name] for name in ("unique", "name", "note", "problem"))):
         found.append({"box": "", "what": u"The workset {} is not what it was. {}".format(before["name"], (after["problem"] or after["note"]) if after else "").strip()})
     return found
+
+
+def same(before, now):
+    """Whether two plans do the same."""
+    rows, others = [[(row["key"], row["name"], row["problem"]) for row in plan.rows] for plan in (before, now)]
+    return rows == others and not surprises(before, now)
 
 
 def names_of_links(links):

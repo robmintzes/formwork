@@ -662,9 +662,10 @@
     S.gone = (names.length === 1 ? names[0] + " is" : names.length + " chosen scope boxes are") + " no longer in the links.";
     ui.announce(S.gone);
   }
-  // What the table and the workset show of a model, to tell whether two show the same.
+  // What the table and the workset show of a model, and the number that goes up when copying would do something else, to tell
+  // whether two are the same.
   function seen(model) {
-    return JSON.stringify([model.rows.map(function (row) { return [row.key, row.link, row.from, row.name, row.problem]; }), model.workset]);
+    return JSON.stringify([model.number, model.rows.map(function (row) { return [row.key, row.link, row.from, row.name, row.problem]; }), model.workset]);
   }
   function take(model) {
     var held = S.held;
@@ -676,8 +677,8 @@
       model.gone.forEach(drop);
       lost(names);
     }
-    // The list of boxes is older than what Python has read.
-    var old = model.gone.length > 0 || model.rows.some(function (row) { return boxes[row.key] && boxes[row.key].box.name !== row.from; });
+    // The list of boxes or of worksets is older than what Python has read.
+    var old = model.gone.length > 0 || model.old;
     // A press while the names were checked again is carried out when they are as they were.
     var run = !!held && !old && model.can_run && seen(model) === held;
     if (run) S.early = false;

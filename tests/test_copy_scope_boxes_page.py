@@ -62,6 +62,22 @@ def add_box(host, title, name):
     _changed(host)
 
 
+def resize(host, title, name, *size):
+    _box(host, title, name).size = size
+    _changed(host)
+
+
+def move_link(host, title, x):
+    _link(host, title).place = revit_links.Place(x)
+    _changed(host)
+
+
+def rename_workset(host, key, name):
+    [workset] = [workset for workset in host.doc.worksets if workset.Id.IntegerValue == key]
+    workset.Name = name
+    _changed(host)
+
+
 def unload(host, title):
     _link(host, title).source = None
     _changed(host)
@@ -134,7 +150,7 @@ def away(host, yes):
 
 
 CONTROLS = {function.__name__: function for function in
-            (rename, add_box, unload, none_loaded, no_boxes, unreadable, refuse, lock_worksets, take_workset, remember, half_undone, away)}
+            (rename, add_box, resize, move_link, rename_workset, unload, none_loaded, no_boxes, unreadable, refuse, lock_worksets, take_workset, remember, half_undone, away)}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -946,11 +962,43 @@ await pick([ST, "Level 2"]);
 await control("take_workset", 2, "Maria");
 await control("add_box", ST, "Level 4");                 // Revit says the project changed, so it is read again
 comeBack(); tap(run()); await serve();
-nothingWaits("apply"); assert.match(note(), /^Check the names, then press again\./);
+nothingWaits("apply"); await serve("init_data"); await serve();
+assert.match(note(), /^Check the names, then press again\./); assert.ok(box(ST, "Level 4"));
 comeBack(); tap(run());
 type($("prefix"), "x "); await wait(250);
 for (const message of sent("preview").filter(m => !m.answered)) { const reply = await python(message); await answer(message, reply.result); }
 nothingWaits("apply");
+''')
+
+    def test_a_press_is_not_carried_out_when_a_link_moved_meanwhile(self):
+        self.run_page(r'''
+await open();
+await pick([ST, "Level 2"]);
+await control("move_link", ST, 250);
+comeBack(); tap(run()); await serve();
+nothingWaits("apply"); nothingWaits("init_data");           // the list says nothing of where a link is
+assert.match(note(), /^Check the names, then press again\./);
+tap(run()); assert.equal(last("apply").kwargs.revision, model.revision);
+await serve("apply"); assert.equal($("result-title").textContent, "Done");
+''')
+
+    def test_a_press_waits_for_the_new_size_of_a_box_and_the_new_name_of_a_workset(self):
+        self.run_page(r'''
+await open();
+await pick([ST, "Level 2"]);
+const line = () => boxesOf(ST).children[1].querySelector(".cs-box__line").textContent;
+assert.match(line(), /^110'-0" x 90'-0"/);
+await control("resize", ST, "Level 2", 150, 90, 12);
+comeBack(); tap(run()); await serve(); nothingWaits("apply");
+await serve("init_data"); await serve(); nothingWaits("apply"); nothingWaits("init_data");
+assert.match(line(), /^150'-0" x 90'-0"/);
+assert.match(note(), /^Check the names, then press again\./);
+await control("rename_workset", 2, "Grids");
+comeBack(); tap(run()); await serve(); nothingWaits("apply");
+await serve("init_data"); await serve(); nothingWaits("apply");
+assert.ok($("workset").children.some(o => o.textContent === "Grids"));
+assert.equal(note(), "Check the names, then press again. Copies 1 scope box to the workset Grids. One Undo takes it all back.");
+tap(run()); assert.equal(sent("apply").length, 1);
 ''')
 
     def test_a_slow_check_says_so_in_the_header_and_the_foot(self):

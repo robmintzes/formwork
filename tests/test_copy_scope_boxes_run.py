@@ -365,6 +365,52 @@ class WindowTests(ToolCase):
         self.doc.IsValidObject = False
         self.window.project_changed(None, types.SimpleNamespace(GetDocument=refuse))
 
+    def test_the_number_goes_up_when_the_run_would_do_something_else(self):
+        link = self.link("Harbor Library - Structure : 1")
+        box, shared = next(each for each in link.source.all() if each._name == "Level 2"), self.doc.worksets[1]
+
+        def number(**how):
+            self.window.project = None              # Revit says that something changed
+            return self.preview("Level 2", **how)["number"]
+        last = number()
+        self.assertEqual((number(), number()), (last, last))
+        for thing, name, value in ((link, "place", revit.Place(250)), (link, "place", revit.Place(250, turned=0.001)), (box, "size", (150, 90, 12)), (box, "turned", 0.1),
+                                   (box, "_name", "Second"), (box, "UniqueId", "x"), (link, "UniqueId", "x"), (link.source, "PathName", "C:/Copy.rvt"),
+                                   (shared, "Name", "Grids"), (shared, "UniqueId", "x"), (shared, "IsOpen", False)):
+            setattr(thing, name, value)
+            now = number()
+            self.assertGreater(now, last, name)
+            last = now
+            self.assertEqual(number(), last, name)
+        for how in (dict(prefix="A "), dict(prefix="A ", own={"Level 2": "Mine"}), dict(workset={"id": 1}), dict(workset={"id": 1}, own={"Level 2": "a:b"}), {}):
+            now = number(**how)
+            self.assertGreater(now, last, how)
+            self.assertEqual(number(**how), now, how)
+            last = now
+        self.window.init_data()
+        self.assertEqual(self.preview("Level 2")["number"], last, "reading again changes nothing")
+        self.assertGreater(self.preview("Level 2", "Level 3")["number"], last)
+
+    def test_a_model_says_when_the_list_on_the_page_is_old(self):
+        link = self.link("Harbor Library - Structure : 1")
+        box, shared = next(each for each in link.source.all() if each._name == "Level 3"), self.doc.worksets[1]
+
+        def old():
+            self.window.project = None
+            return self.preview("Level 2")["old"]
+        self.assertFalse(old())
+        link.place = revit.Place(250)
+        self.assertFalse(old(), "the list doesn't say where a link is")
+        for change in (lambda: setattr(box, "size", (150, 90, 12)), lambda: setattr(box, "_name", "Third"), lambda: setattr(box, "WorksetId", revit.WorksetId(1)),
+                       lambda: setattr(shared, "Name", "Grids"), lambda: setattr(shared, "IsOpen", False), lambda: ScopeBox(self.doc, "Level 10", (0, 0, 0)),
+                       lambda: ScopeBox(link.source, "Level 4", (0, 0, 0)), lambda: setattr(link.source, "Title", "Structure")):
+            change()
+            self.assertTrue(old())
+            self.window.init_data()
+            self.assertFalse(old())
+        link.source = None
+        self.assertTrue(old())
+
     def test_a_project_that_is_away(self):
         model = self.preview("Level 2")
         for change, back, words in ((dict(IsReadOnly=True), dict(IsReadOnly=False), "busy with this project"), (dict(IsModifiable=True), dict(IsModifiable=False), "busy with this project"),
