@@ -1,0 +1,304 @@
+# -*- coding: utf-8 -*-
+"""Materials Batch: a library that is open, beside the project as it was read, with what the user has edited and chosen here.
+
+Nothing here reads or writes a file or the project. Edits stay here until a run has written them, and a row keeps them when its key
+changes with its Mark or its Name.
+"""
+from __future__ import absolute_import, division, print_function
+
+import {{ ns }}_materials_graphics as graphics
+import {{ ns }}_materials_library as library
+import {{ ns }}_materials_review as review
+import {{ ns }}_materials_run as runs
+import {{ ns }}_materials_source as source
+
+__author__ = {{ author_literal }}
+
+LAYERS = {"surface_fg": ("SurfaceFgPattern", "SurfaceFgColor"), "surface_bg": ("SurfaceBgPattern", "SurfaceBgColor"),
+          "cut_fg": ("CutFgPattern", "CutFgColor"), "cut_bg": ("CutBgPattern", "CutBgColor")}
+CASES = ("source", "upper", "title")
+NOT_CUSTOM = "Choose Custom under Graphics to edit patterns and colors."
+STATUS = {review.ACTION_CREATE: "New", review.ACTION_UPDATE: "Update", review.ACTION_UP_TO_DATE: "Up to date", review.ACTION_ATTENTION: "Can't apply",
+          review.ACTION_KEEP: "Leftover", review.ACTION_RETIRE: "Retire", review.ACTION_DELETE: "Delete"}
+
+
+def _percent(value):
+    """A whole number from 0 to 100, or None."""
+    try:
+        number = None if isinstance(value, bool) else int(value)
+        return number if number is not None and number == float(value) and 0 <= number <= 100 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _says_the_same(field, value, there):
+    """Whether an edited value says what the library says already, if perhaps in other words. An empty cell leaves the project alone, so
+    "No" or 0 in its place is an edit all the same."""
+    return value == there or bool(value) and bool(there) and review.field_matches(field, value, there)
+
+
+class Refusal(ValueError):
+    """Why an edit can't be made, in a sentence for the user."""
+
+
+class Open(object):
+    """``library`` is library.py's, ``project`` reader.py's, and ``standards`` graphics.py's."""
+
+    def __init__(self, found, project, standards):
+        self.library, self.project, self.standards = found, project, standards
+        self.there = dict([(each["id"], each["graphics"]) for each in project["materials"]])
+        self.looks, self.reverts, self.names, self.marks, self.choices = {}, set(), {}, {}, {}
+        # {row's key: {"mark", "name"}} that its material still has, when an edit that Revit skipped stayed in the library.
+        self.carried = {}
+        self.naming = runs.naming_from_metadata(found["metadata"])
+        self.mode = graphics.initial_mode(found["metadata"], graphics.resolve_library(found, standards, self.codes()), bool(standards))
+        self.lay_over()
+
+    # -- the rows
+
+    def by_key(self):
+        return dict([(row["key"], row) for row in self.library["rows"]])
+
+    def codes(self):
+        """The finish codes of this firm, as far as the tool can know: the usual ones, its standards', and those that this library uses."""
+        return source.finish_codes([row["mark"] for row in self.library["rows"]] + list(self.marks.values()), self.standards)
+
+    def material_of(self, row):
+        """The Mark and Name that find a row's material: what the library had for it, whatever was edited here since."""
+        return self.carried.get(row["key"]) or {"mark": row["mark"], "name": row["name"]}
+
+    def rows_now(self):
+        """The library's rows with the edits in place."""
+        return [dict(row, mark=self.marks.get(row["key"], row["mark"]), name=self.names.get(row["key"], row["name"]),
+                     match_mark=self.material_of(row)["mark"], match_name=self.material_of(row)["name"]) for row in self.library["rows"]]
+
+    def lay_over(self):
+        """Lay the edits over the library, and compare that with the project. An edit whose row is gone, or that the library has by now,
+        is no edit anymore."""
+        rows, codes = self.by_key(), self.codes()
+        self.marks = dict([(key, text) for key, text in self.marks.items() if key in rows and text != rows[key]["mark"]])
+        self.names = dict([(key, text) for key, text in self.names.items() if key in rows and text != rows[key]["name"]])
+        self.carried = dict([(key, was) for key, was in self.carried.items() if key in rows
+                             and (was["mark"].upper() != rows[key]["mark"].upper() or was["name"] != rows[key]["name"])])
+        self.plain = graphics.resolve_library(self.library, self.standards, codes)
+        for key, mark in self.marks.items():            # the standard goes by the Mark's finish code
+            row = rows[key]
+            self.plain[key] = graphics.resolve_row(mark, row["marker"], row["cells"], self.library["snapshot"].get(key), self.standards, codes)
+        looks = {}
+        for key, changes in self.looks.items():
+            if key in self.plain:
+                there = graphics.edit_base(self.plain[key])
+                kept = dict([(field, value) for field, value in changes.items() if not _says_the_same(field, value, there[field])])
+                if kept:
+                    looks[key] = kept
+        self.looks = looks
+        self.reverts = set([key for key in self.reverts if key in self.plain and self.plain[key]["state"] in graphics.CUSTOM_STATES])
+        self.resolutions = graphics.apply_edits(self.plain, self.looks, self.reverts)
+        self.compare()
+
+    def compare(self):
+        namings = [runs.naming_from_metadata(self.library["metadata"])] + runs.previous_namings(self.library["metadata"])
+        rows = review.build_review(self.rows_now(), self.resolutions, self.project["materials"], self.mode, self.naming,
+                                   self.project["pattern_index"], self.codes(), load_namings=namings)
+        self.rows, self.choices = review.apply_choices(rows, self.choices)
+
+    def take_over(self, other):
+        """Go on with what was edited and chosen in ``other``, the same library before it was read again."""
+        self.looks, self.reverts, self.names, self.marks = other.looks, other.reverts, other.names, other.marks
+        self.choices, self.carried, self.naming = other.choices, other.carried, other.naming
+        custom = self.mode == graphics.MODE_CUSTOM and graphics.custom_marks(list(self.resolutions.values()))
+        # What was edited in Excel is never replaced by the standard without a word.
+        self.mode = graphics.MODE_CUSTOM if custom and other.mode == graphics.MODE_STANDARD else other.mode
+        self.lay_over()
+
+    # -- what a run writes
+
+    def edited(self):
+        return sorted(set(self.looks) | self.reverts | set(self.names) | set(self.marks))
+
+    def marks_to_write(self):
+        """The Marks of the rows that can be applied. The others go into the library once their material can have them, too."""
+        held = set([row["key"] for row in self.rows if row["action"] == review.ACTION_ATTENTION])
+        return dict([(key, text) for key, text in self.marks.items() if key not in held])
+
+    def names_to_write(self):
+        """The same for Names. Only a row without a Mark is found by its Name, so only that has to wait for its material."""
+        held = set([row["key"] for row in self.rows if row["action"] == review.ACTION_ATTENTION and row["material_id"] is not None
+                    and row["key"].startswith(source.NAME_KEY_PREFIX)])
+        return dict([(key, text) for key, text in self.names.items() if key not in held])
+
+    def covered(self):
+        """The keys of the rows whose graphics a run writes into the library."""
+        return set(runs.workbook_writes(self.rows, self.resolutions, self.mode))
+
+    def edits_to_write(self):
+        """How many rows have an edit that a run would write, whether or not the project needs a change."""
+        return len(set(self.marks_to_write()) | set(self.names_to_write()) | (set(self.looks) | self.reverts) & self.covered())
+
+    def after_run(self, done):
+        """Take what a run has written out of the edits, and move the others along with their rows. ``done`` is run.result."""
+        marks, names = done["marks"], done["names"]
+        rows, moved = self.by_key(), library.rekeyed_rows(self.library, names, marks)
+        skipped = set([each["key"] for each in done["skipped"]])
+        carried = dict([(key, was) for key, was in self.carried.items() if key in skipped])
+        carried.update([(key, self.material_of(rows[key])) for key in done["unconfirmed"]])
+        if done["status"] == "ok" and self.mode == graphics.MODE_STANDARD:          # the standard has taken their place
+            covered = self.covered()
+            self.looks = dict([(key, changes) for key, changes in self.looks.items() if key not in covered])
+            self.reverts = set([key for key in self.reverts if key not in covered])
+
+        def along(found, without=()):
+            return dict([(moved.get(key, key), value) for key, value in found.items() if key not in without])
+        self.marks, self.names = along(self.marks, marks), along(self.names, names)
+        self.looks, self.carried, self.reverts = along(self.looks), along(carried), set([moved.get(key, key) for key in self.reverts])
+        done["skipped"] = [dict(each, key=moved.get(each["key"], each["key"])) for each in done["skipped"]]
+
+    # -- edits
+
+    def set_naming(self, naming):
+        now = dict(self.naming)
+        for key in ("prefix", "separator"):
+            if naming.get(key) is not None:
+                now[key] = u"{}".format(naming[key])
+        for key in ("include_mark", "include_item_name"):
+            if key in naming:
+                now[key] = bool(naming[key])
+        if naming.get("item_name_case") in CASES:
+            now["item_name_case"] = naming["item_name_case"]
+        self.naming = now
+        self.compare()
+
+    def custom_rows(self):
+        """The rows with graphics of their own, as {"mark", "name"}."""
+        return [{"mark": row["mark"], "name": row["name"]} for row in self.rows_now() if self.resolutions[row["key"]]["state"] in graphics.CUSTOM_STATES]
+
+    def set_mode(self, mode):
+        self.mode = mode
+        self.compare()
+
+    def choose(self, keys, action):
+        """Keep, retire or delete leftovers. [sentence] about those that can't be."""
+        rows, said = dict([(row["key"], row) for row in self.rows]), []
+        for key in [key for key in keys if key in rows]:
+            ok, reason = review.selection_action(rows[key], action)
+            if not ok:
+                said.append(reason)
+            elif action == review.ACTION_KEEP:
+                self.choices.pop(key, None)
+            else:
+                self.choices[key] = action
+        self.compare()
+        return said
+
+    def edit_look(self, keys, layer, changes):
+        """Give the rows with these keys a pattern and color for a layer, or a shading. ``changes`` has some of "pattern" and "color", or of
+        "color", "render" and "transparency"."""
+        if self.mode != graphics.MODE_CUSTOM:
+            raise Refusal(NOT_CUSTOM)
+        fields = self._fields(layer, changes)
+        for key in [key for key in keys if key in self.plain]:
+            now, there = graphics.edit_base(self.resolutions[key]), graphics.edit_base(self.plain[key])
+            now.update(fields)
+            different = dict([(field, value) for field, value in now.items() if not _says_the_same(field, value, there[field])])
+            self.reverts.discard(key)
+            self.looks.pop(key, None)
+            if different:
+                self.looks[key] = different
+        self.lay_over()
+
+    def _fields(self, layer, changes):
+        """The library's cells for a change of one layer."""
+        fields = {}
+        if changes.get("color") is not None:
+            rgb, _ = source.parse_color(changes["color"])
+            if rgb is None:
+                raise Refusal("A color has three numbers from 0 to 255: red, green and blue.")
+            fields["ShadingColor" if layer == "shading" else LAYERS[layer][1]] = "{},{},{}".format(*rgb)
+        if layer == "shading":
+            if changes.get("render") is not None:
+                fields["ShadingUseRenderAppearance"] = "Yes" if changes["render"] else "No"
+            if changes.get("transparency") is not None:
+                percent = _percent(changes["transparency"])
+                if percent is None:
+                    raise Refusal("Transparency is a whole number from 0 to 100.")
+                fields["ShadingTransparency"] = "{}".format(percent)
+        elif changes.get("pattern") is not None:
+            field, text = LAYERS[layer][0], changes["pattern"].strip()
+            if text.lower() == graphics.NONE_TOKEN.lower():
+                text = graphics.NONE_TOKEN
+            problems = review.value_problems({field: text}, self.project["pattern_index"])
+            if problems or not text:
+                raise Refusal(problems[0] if problems else "Pick a pattern.")
+            fields[field] = text
+        return fields
+
+    def to_standard(self, keys):
+        """Give rows the graphics of the standard back. [sentence] about those that have none."""
+        if self.mode != graphics.MODE_CUSTOM:
+            raise Refusal(NOT_CUSTOM)
+        said = []
+        for key in [key for key in keys if key in self.plain]:
+            there = self.plain[key]
+            if there["standard_values"] is None:
+                said.append(graphics.no_standard_note(there["mark"], self.codes()) if there["mark"] else "A row without a Mark has no standard.")
+                continue
+            self.looks.pop(key, None)
+            if there["state"] in graphics.CUSTOM_STATES:
+                self.reverts.add(key)
+        self.lay_over()
+        return said
+
+    def edit_name(self, key, text):
+        row, text = self.by_key()[key], text.strip()
+        if "Name" not in self.library["header_mapping"].values():
+            raise Refusal("The library has no Name column. Add one in Excel, then press Reload.")
+        if not text and not self.marks.get(key, row["mark"]):
+            raise Refusal("A row needs a Mark or a Name.")
+        self.names[key] = text
+        self.lay_over()
+
+    def edit_mark(self, key, text):
+        """Give a row another Mark. Its material moves along. A Mark that another row gives up is only free once that is applied."""
+        row, text = self.by_key()[key], text.strip()
+        if not text and not self.names.get(key, row["name"]):
+            raise Refusal("A row needs a Mark or a Name.")
+        for other in self.library["rows"]:
+            if text and other["key"] != key and text.upper() in (other["mark"].upper(), self.marks.get(other["key"], "").upper()):
+                raise Refusal(u"Row {} has the Mark {} already.".format(other["row_number"], text))
+        self.marks[key] = text
+        self.lay_over()
+
+    def discard(self):
+        self.looks, self.reverts, self.names, self.marks = {}, set(), {}, {}
+        self.lay_over()
+
+    # -- for the page
+
+    def values_of(self, row):
+        """The graphics that the page shows for a row: those of the project for a leftover, and when graphics stay as they are."""
+        if row["not_in_file"] or self.mode == graphics.MODE_NONE:
+            return self.there.get(row["material_id"], {})
+        return graphics.effective_values(self.resolutions[row["key"]], self.mode) or {}
+
+
+def surprises(shown, now):
+    """What would happen now that the user hasn't seen, as [{"name", "what"}]. Both are rows of review.py."""
+    found, before, after = [], dict([(row["key"], row) for row in shown]), dict([(row["key"], row) for row in now])
+    for key in [row["key"] for row in shown] + [row["key"] for row in now if row["key"] not in before]:
+        was, is_now = before.get(key), after.get(key)
+        if not [row for row in (was, is_now) if row and row["action"] in review.RUN_ACTIONS]:
+            continue
+        name = u" ".join([part for part in ((is_now or was)["mark"], (is_now or was)["name"]) if part])
+        if is_now is None:
+            found.append({"name": name, "what": "It is no longer in the project."})
+        elif was is None:
+            found.append({"name": name, "what": "It is new in the project."})
+        elif was["action"] != is_now["action"]:
+            found.append({"name": name, "what": u"It was \"{}\", and is \"{}\" now.".format(STATUS[was["action"]], STATUS[is_now["action"]])})
+        elif _what(was) != _what(is_now):
+            found.append({"name": name, "what": "Something else would change now."})
+    return found
+
+
+def _what(row):
+    return row["material_id"], row["material_name"], row["model_name"], row["mark"], [(each["field"], each["model"], each["library"]) for each in row["diffs"]]

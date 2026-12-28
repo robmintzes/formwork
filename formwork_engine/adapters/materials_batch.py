@@ -11,7 +11,7 @@ from formwork_engine.adapters.tool_port import ToolPort, render_tool
 from formwork_engine.png import Canvas
 from formwork_engine.profile import Profile
 
-MODULES = ("source", "graphics", "review", "library", "excel", "run", "control", "reader", "writer")
+MODULES = ("source", "graphics", "review", "library", "excel", "run", "opened", "importing", "control", "reader", "writer")
 
 
 def icon(profile: Profile, dark: bool) -> bytes:

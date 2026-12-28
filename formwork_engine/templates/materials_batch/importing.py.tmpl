@@ -1,0 +1,189 @@
+# -*- coding: utf-8 -*-
+"""Materials Batch: a file that is about to become a library.
+
+A CSV or an export of a specification program becomes a new Excel file beside it. An Excel file gets the tool's columns added, in
+place or in a copy. The file is looked at first, and nothing is written before the user says so.
+"""
+from __future__ import absolute_import, division, print_function
+import os
+
+from {{ package }}.log import log
+from {{ package }}.words import counted
+import {{ ns }}_materials_excel as excel
+import {{ ns }}_materials_library as library
+import {{ ns }}_materials_opened as opened
+import {{ ns }}_materials_review as review
+import {{ ns }}_materials_run as runs
+
+__author__ = {{ author_literal }}
+
+MOST_ROWS = 5           # that a finding lists
+Refusal = opened.Refusal
+
+
+def _rows(numbers):
+    """"row 31" or "rows 2, 3, 4, 5, 6 and 2 more"."""
+    more = " and {} more".format(len(numbers) - MOST_ROWS) if len(numbers) > MOST_ROWS else ""
+    return "{} {}{}".format("row" if len(numbers) == 1 else "rows", ", ".join(["{}".format(number) for number in numbers[:MOST_ROWS]]), more)
+
+
+def _found(kind, text):
+    return {"kind": kind, "text": text}
+
+
+def findings(info, name, beside):
+    """What there is to say about a file, as [{"kind": "ok", "note", "look" (it comes in, and needs a look) or "stop", "text"}]. ``info`` is
+    library.inspect_import's, and ``beside`` run.leftover_text."""
+    if info["no_mark_column"] and info["headers"]:
+        said = [_found("stop", u"There is no column for the Mark. The columns are: {}.".format(u", ".join(info["headers"])))]
+    elif not info["ok"] and not info["no_mark_column"]:
+        said = [_found("stop", u"{} can't be read. {}".format(name, info["error"]))]
+    elif not info["count"]:
+        said = [_found("stop", u"{} has no materials.".format(name))]
+    else:
+        said = [_found("ok", u"{} found.".format(counted(info["count"], "material")))]
+        if info["has_name_column"]:
+            said.append(_found("ok", "It has columns for the Mark and the Name."))
+        else:
+            said.append(_found("look", "It has no column for the Name. Materials get their Mark as their name."))
+        if not info["has_comments_column"]:
+            said.append(_found("note", "It has no column for Comments. It doesn't need one."))
+        for numbers, what in ((info["no_mark_rows"], "Mark"), (info["no_name_rows"], "Name")):
+            if numbers:
+                said.append(_found("look", u"{} no {} ({}). You can add it here afterward.".format(
+                    counted(len(numbers), "material has", "materials have"), what, _rows(numbers))))
+        if info["duplicates"]:
+            said.append(_found("stop", u"A Mark can only be there once. More than one row has {}. Change that in the file, then import it again.".format(
+                u", ".join([u"{} ({})".format(mark, _rows(numbers)) for mark, numbers in info["duplicates"]]))))
+    return said + ([_found("stop", beside)] if beside else [])
+
+
+def with_extension(path, extension):
+    """A name from a Save dialog, with the extension that the file has to have. The dialog leaves out what it takes for one, as in "12.Old"."""
+    stem, has = os.path.splitext(path)
+    return path if has.lower() == extension else (stem if has.lower() in (".xlsx", ".xlsm") else path) + extension
+
+
+class Import(object):
+    """``kind`` is "csv", "workbook" or "spec_export"."""
+
+    def __init__(self, control, path, kind):
+        self.control, self.path, self.name = control, path, library.display_name(path)
+        self.kind = "spec_export" if kind == "spec_export" else "csv" if path.lower().endswith(".csv") else "workbook"
+        info = library.inspect_spec_export(path) if self.kind == "spec_export" else library.inspect_import(path)
+        self.findings = findings(info, self.name, runs.leftover_text(path) if self.kind != "spec_export" else "")
+        self.saved, self.failure, self.copied = None, "", None
+        self.extension = os.path.splitext(path)[1].lower() if self.kind == "workbook" else ".xlsx"         # a .xlsm keeps its macros
+        self.target, self.is_default = path if self.kind == "workbook" else self._free(), True
+
+    def _free(self):
+        """A name for the library that nothing has yet."""
+        stem = os.path.splitext(self.name)[0] + (u" Library" if self.kind == "spec_export" else u"")
+        return library.free_destination(os.path.dirname(self.path), stem)
+
+    def can_save(self):
+        return self.saved is None and not [each for each in self.findings if each["kind"] == "stop"]
+
+    def in_place(self):
+        return library.same_path(self.path, self.target)
+
+    def set_target(self, picked):
+        """Save under the name that the user picked in a dialog. It has asked about replacing a file, but not one that only has that name
+        once the extension is there."""
+        target = with_extension(picked, self.extension)
+        if library.same_path(target, self.path) and (self.kind != "workbook" or target != picked):
+            raise Refusal(u"Choose another name. {} is the file that you are importing.".format(self.name))
+        if target != picked and not library.same_path(target, self.path) and os.path.exists(target):
+            raise Refusal(u"There is a file {} already. Choose another name.".format(library.display_name(target)))
+        self.target, self.is_default, self.failure, self.copied = target, False, "", None
+
+    def for_page(self):
+        """name        of the file
+        kind        "csv", "workbook" or "spec_export"
+        findings    as in ``findings``
+        target      {"name", "folder", "in_place": whether it is the file itself}
+        does        what saving it does, in a sentence
+        can_save    whether it can become a library
+        failure     why saving it failed, or ""
+        saved       None, or [sentence] once it is a library and open"""
+        if self.kind == "csv":
+            does = u"This makes an Excel file with columns for the graphics. {} stays as it is.".format(self.name)
+        elif self.kind == "spec_export":
+            does = u"This makes an Excel file with the Marks, Names and Comments. {} stays as it is.".format(self.name)
+        elif self.in_place():
+            does = "This adds columns for the graphics to the file. Everything else in it stays as it is."
+        else:
+            does = u"This makes a copy with columns for the graphics. {} stays as it is.".format(self.name)
+        return {"name": self.name, "kind": self.kind, "findings": self.findings, "does": does, "can_save": self.can_save(), "failure": self.failure, "saved": self.saved,
+                "target": {"name": library.display_name(self.target), "folder": os.path.dirname(self.target), "in_place": self.in_place()}}
+
+    def save(self):
+        """Write the library and open it. When that fails, what was open stays, and so does this."""
+        if not self.can_save():
+            return
+        if self.is_default and self.kind != "workbook" and os.path.exists(self.target):
+            self.target = self._free()              # somebody has saved a file there meanwhile
+        self.failure = ""
+        try:
+            if self.kind == "workbook":
+                self._adopt()
+            else:
+                self._make()
+        except Refusal as reason:
+            self.failure = u"{}".format(reason)
+        except Exception as error:
+            log(u"Materials Batch: {} can't be imported: {}", self.path, error)
+            self.failure = runs.sentence(error)
+        else:
+            self.saved = self._saved()
+
+    def _make(self):
+        """A new Excel file from a CSV or an export."""
+        control = self.control
+        lists, session = library.pattern_lists(control.project_now()["pattern_shapes"]), control.excel()
+        if self.kind == "csv":
+            excel.import_table(self.path, self.target, session=session, lists=lists)
+        else:
+            export = library.spec_export_rows(self.path)
+            excel.write_new_library(export["rows"], self.target, session=session, lists=lists)
+            control.notices += export["warnings"]
+        control.about_format(library.display_name(self.target))
+        control.show(self.target)
+
+    def _adopt(self):
+        """Add the tool's columns to an Excel file, or to a copy of it that has everything the file has."""
+        control = self.control
+        if not self.in_place():
+            if self.copied and library.same_path(self.copied[0], self.target) and os.path.exists(self.target):
+                if self.copied[1] != self._looks_like():
+                    raise Refusal(u"{} has changed since the copy was made. Choose another name.".format(library.display_name(self.target)))
+            else:
+                library.copy_workbook(self.path, self.target)
+                self.copied = self.target, self._looks_like()
+        read = control.read(self.target)
+        beside = runs.leftover_text(self.target)
+        if beside:
+            raise Refusal(beside)
+        done = runs.Run(control.look(read), control.excel()).save()
+        if done["status"] != "ok":
+            raise Refusal(done["message"])
+        control.about_format(library.display_name(self.target))
+        control.show(self.target)
+
+    def _looks_like(self):
+        """What tells whether somebody has worked in the copy since."""
+        there = os.stat(self.target)
+        return there.st_size, int(there.st_mtime)
+
+    def _saved(self):
+        """What there is now, as [sentence]."""
+        control, name = self.control, library.display_name(self.target)
+        rows = [row for row in control.open.rows if not row["not_in_file"]]
+        new = len([row for row in rows if row["action"] == review.ACTION_CREATE])
+        said = [u"{} has the columns for the graphics now.".format(name) if self.in_place() else u"{} is saved in {}.".format(name, os.path.dirname(self.target)),
+                u"{} in it, {} new to this project.".format(counted(len(rows), "material"), new or "none")]
+        if self.kind == "csv":
+            said.append("From now on, change the Excel file, not the CSV.")
+        said.append("It opens by itself the next time you use this tool in this project." if control.outside.key()
+                    else "Save the project, and the library opens by itself the next time.")
+        return said

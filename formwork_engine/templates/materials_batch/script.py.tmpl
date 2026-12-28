@@ -1,5 +1,297 @@
 # -*- coding: utf-8 -*-
-"""Materials Batch: keep the materials of a project in step with an Excel file."""
-from __future__ import absolute_import, division, print_function
+"""Materials Batch: keep the materials of a project in step with a material library, an Excel file with a row for each material.
+
+Generated, managed file. The window stays open. The page shows what would change, has it carried out in the project and the library
+together, and goes on. control.py has what the window knows, and this file what it needs from Revit and Windows for that.
+"""
+from __future__ import absolute_import, print_function
+import datetime
+import os
+
+from pyrevit import forms, revit
+from {{ package }} import remembered
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.log import log
+import {{ ns }}_materials_control as control
+import {{ ns }}_materials_excel as excel
+import {{ ns }}_materials_reader as reader
+import {{ ns }}_materials_writer as writer
 
 __author__ = {{ author_literal }}
+__title__ = "Materials Batch"
+TITLE = "Materials Batch"
+STORE = "materials-batch"
+HERE = os.path.dirname(os.path.abspath(__file__))
+TABLES = "Excel or CSV (*.xlsx;*.xlsm;*.csv)|*.xlsx;*.xlsm;*.csv"
+SAVE_AS = {".xlsx": "Excel workbook (*.xlsx)|*.xlsx", ".xlsm": "Excel workbook with macros (*.xlsm)|*.xlsm"}
+
+
+class Outside(object):
+    """What control.py needs of Revit, Excel and Windows, for one project."""
+    standards = os.path.join(HERE, "standards.csv")
+
+    def __init__(self, doc):
+        self.doc = doc
+
+    def title(self):
+        return self.doc.Title
+
+    def project(self):
+        return reader.project(self.doc)
+
+    def run(self, rows, comments, values, patterns):
+        return writer.run(self.doc, rows, comments, values, patterns)
+
+    def can_undo(self, numbers):
+        return not reader.to_borrow(self.doc, numbers)
+
+    def key(self):
+        return self._ask(reader.key_of)
+
+    def folder(self):
+        return self._ask(reader.folder_of)
+
+    def _ask(self, question):
+        """What Revit says of where the project is. A project from a Revit Server or the cloud can refuse."""
+        try:
+            return question(self.doc)
+        except Exception as error:
+            log(u"Materials Batch: Revit does not say where the project is: {}", error)
+            return ""
+
+    def now(self):
+        return datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    def new_session(self):
+        return excel.ExcelSession()
+
+    def start(self, path):
+        try:
+            os.startfile(path)
+        except Exception as error:
+            log(u"Materials Batch: {} can't be opened: {}", path, error)
+            raise ValueError(u"Windows can't open {}. Open it in Excel yourself.".format(os.path.basename(path)))
+
+    def remembered(self):
+        return remembered.read(STORE)
+
+    def remember(self, more):
+        remembered.write(STORE, dict(remembered.read(STORE), **more))
+
+
+class MaterialsBatchWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes what is open first, and the page asks about edits that weren't applied
+
+    def __init__(self, doc):
+        self.doc, self.outside = doc, Outside(doc)
+        self.control = control.Control(self.outside)
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1320, 820
+        self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
+        if self.doc.IsValidObject and args.GetDocument().Equals(self.doc):
+            self.control.project_is_old = True
+
+    def _at_home(self):
+        """Raise when the window can't work with its project now."""
+        if not self.doc.IsValidObject:
+            raise ValueError("The project this window was opened from is closed. Close this window, too.")
+        if revit.doc is None or not revit.doc.Equals(self.doc):
+            raise ValueError(u"Another project is active in Revit. Go back to {} to go on.".format(self.doc.Title))
+        if self.doc.IsReadOnly or self.doc.IsModifiable:
+            raise ValueError("Revit is busy with this project. Finish what you are doing there, then try again.")
+
+    def _start_folder(self):
+        return self.control.start_folder() or os.path.expanduser("~")
+
+    # -- the page's calls. Each returns the state, but for client_error, remember and close.
+
+    @expose
+    def init_data(self):
+        """The state, and "view": what ``remember`` kept. Every call below returns a new state, or raises with a sentence for the user, and
+        then the last state still counts. The state:
+
+        revision     the number to send to ``apply``
+        title        of the project
+        opening      the name of the library that this project used last, when it is about to be read: call ``open_remembered`` then
+        error        why there is no library open, in a sentence, or ""
+        notices      [sentence], each said once
+        importing    a file that is about to become a library, as importing.Import.for_page describes it, or None
+        standards    {"there": whether the firm has standard graphics, "why": why not, or ""}
+        confirm      None, or [{"mark", "name"}] of the materials whose own graphics the standard would replace. Ask the user, and call
+                     ``set_mode`` again with ``confirmed``.
+        changed      None, or [{"name", "what"}] when ``apply`` has written nothing, because something else would happen than the state
+                     showed. This state shows it as it is now.
+        done         None, or what ``apply`` did, as control.Control._report describes it
+        library      None as long as no library is open, and then there is nothing below, or {"name", "path", "situation": sentences, "by_itself":
+                     whether it was opened because this project had it the last time, "has_names": whether Names can be edited, "warnings"}
+        naming       {"prefix", "separator", "include_mark", "include_item_name", "item_name_case": "source", "upper" or "title"}
+        example      what the first material is called with that
+        mode         "standard", "custom" or "no_graphics"
+        rows         [row], the library's in its order and then the leftovers:
+          key          to send
+          mark, name   as they are here now, with edits. was_mark, was_name: what the library has, when they were edited, or None
+          status       "create", "update", "up_to_date", "attention" (can't be applied), and for a leftover "keep", "retire" or "delete"
+          is, becomes  what the material is called in Revit now, or "", and what a run would call it
+          leftover     whether the library doesn't have it. can_delete: whether nothing in the project uses it. retired_name
+          problems     [{"text", "blocking"}]. A material can be applied unless one is blocking.
+          skipped      why the last run left it out, or ""
+          note         something to know, or ""
+          changes      [{"what", "from", "to"}]: what a run changes in the project
+          owner        who else is editing it, or ""
+          graphics     where its graphics come from: "standard", "custom", "none" (the standard has none for it), "unchanged" (they stay as they
+                       are in the project) or "project" (a leftover)
+          look_edited  whether its graphics were edited here
+          layers       {"surface_fg", "surface_bg", "cut_fg", "cut_bg": {"pattern", "color"}}: a pattern's name, with " [Model]" or " [Drafting]"
+                       behind it or not, "None" for none, or "" for what the library leaves alone, and a color as "255,128,0" or with a name before it
+          shading      {"color", "render": whether it takes the color of the render appearance, "transparency": "0" to "100", or ""}
+        patterns     None when the page has them already, or {"model": [name], "drafting": [name], "shapes": {"Brick [Model]": as fill-pattern.js
+                     wants it}}. Only the foreground of the surface takes model patterns.
+        colors       ["255,128,0"] that the library uses
+        can_delete   whether this Revit can say what is unused. Revit 2023 and older can't.
+        edits        [key] of the rows with edits that were not applied yet
+        primary      {"label", "enabled"}. blocked: why the library can't be written now, or "". again: whether ``look_again`` can help
+        does         ["3 new", "7 changed", "1 deleted"]: what a run does in the project
+        undo         whether Revit will be able to take the run back. In a workshared project it often isn't. It never takes back the library."""
+        self._at_home()
+        return dict(self.control.begin(), view=self.outside.remembered().get("view") or {})
+
+    @expose
+    def open_remembered(self):
+        self._at_home()
+        return self.control.open_remembered()
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Materials Batch client error: {}", message or "(no message)")
+        if stack:
+            log("Materials Batch client stack: {}", stack)
+        return {"logged": True}
+
+    @expose
+    def remember(self, view=None):
+        """Keep how the user likes the list, for ``init_data``'s "view"."""
+        self.outside.remember({"view": dict(view or {})})
+
+    @expose
+    def choose_library(self, kind="table"):
+        """Let the user pick a file: a "table", or a "spec_export" from a specification program. A library opens. Anything else is looked at
+        first, as ``importing``. None when the user cancels."""
+        self._at_home()
+        path = forms.pick_file(files_filter=TABLES, init_dir=self._start_folder(), title="Import from a specification program" if kind == "spec_export" else
+                               "Open or import a material library")
+        return self.control.choose(path, kind) if path else None
+
+    @expose
+    def import_target(self):
+        """Let the user pick where the import is saved. None when the user cancels."""
+        importing = self.control.importing
+        target = importing.for_page()["target"]
+        path = forms.save_file(file_ext=importing.extension[1:], files_filter=SAVE_AS[importing.extension], init_dir=target["folder"], default_name=target["name"],
+                               title="Save the library as")
+        if not path:
+            return None
+        importing.set_target(path)
+        return self.control.state()
+
+    @expose
+    def import_save(self):
+        """Make it a library, and open it. This starts Excel and can take a while."""
+        self._at_home()
+        self.control.importing.save()
+        return self.control.state()
+
+    @expose
+    def import_close(self):
+        """Cancel the import, or go on once it is saved."""
+        self.control.importing = None
+        return self.control.state()
+
+    @expose
+    def reload(self):
+        """Read the library and the project again. Edits are gone, so ask first when there are any."""
+        self._at_home()
+        return self.control.reload()
+
+    @expose
+    def look_again(self, thorough=False):
+        """Whether the library can be written and the project is as it was: when the window has the focus again, and with ``thorough`` when the
+        user wants to try again."""
+        self._at_home()
+        return self.control.look_again(bool(thorough))
+
+    @expose
+    def open_in_excel(self):
+        return self.control.open_in_excel()
+
+    @expose
+    def set_naming(self, naming=None):
+        return self.control.change(lambda now: now.set_naming(naming or {}))
+
+    @expose
+    def set_mode(self, mode="", confirmed=False):
+        return self.control.set_mode(mode, bool(confirmed))
+
+    @expose
+    def choose_action(self, keys=None, action=""):
+        """"keep", "retire" or "delete" leftovers."""
+        return self.control.change(lambda now: now.choose(keys or [], action))
+
+    @expose
+    def edit_mark(self, key="", text=""):
+        return self.control.change(lambda now: now.edit_mark(key, text))
+
+    @expose
+    def edit_name(self, key="", text=""):
+        return self.control.change(lambda now: now.edit_name(key, text))
+
+    @expose
+    def edit_look(self, keys=None, layer="", changes=None):
+        """Change a layer ("surface_fg", "surface_bg", "cut_fg", "cut_bg") of materials with some of {"pattern", "color"}, or "shading" with some of
+        {"color", "render", "transparency"}. Only in "custom"."""
+        return self.control.change(lambda now: now.edit_look(keys or [], layer, changes or {}))
+
+    @expose
+    def to_standard(self, keys=None):
+        """Give materials the standard's graphics back. Only in "custom"."""
+        return self.control.change(lambda now: now.to_standard(keys or []))
+
+    @expose
+    def discard_edits(self):
+        return self.control.change(lambda now: now.discard())
+
+    @expose
+    def apply(self, revision=None):
+        """Carry out what the state with this revision showed, in the project and in the library. Raises unless it was the last one."""
+        self._at_home()
+        return self.control.apply(revision)
+
+
+def main():
+    doc = revit.doc
+    if doc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. This tool works with the materials of a project, not of a family.", title=TITLE)
+        return
+    window = None
+    try:
+        window = MaterialsBatchWindow(doc)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+    finally:
+        if window is not None:
+            window.control.close()
+
+
+if __name__ == "__main__":
+    main()

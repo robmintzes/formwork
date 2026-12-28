@@ -1,5 +1,233 @@
 # -*- coding: utf-8 -*-
-"""Materials Batch: one run: the library and the project together (to be ported)."""
+"""Materials Batch: one run, in which the library and the project change together.
+
+The next time, the library wins. So it may be ahead of the project, but the project never ahead of the library: the new version
+of the file is written beside the old one first, then Revit runs, and only then the new version takes the old one's place.
+
+A row is found again by its Mark, or by its Name when it has none. A Mark or a Name that was edited here is therefore only written
+into the library when the row's material has it, too. Otherwise the row would match nothing the next time, and its material would
+be a leftover.
+"""
 from __future__ import absolute_import, division, print_function
+import json
+
+from {{ package }}.log import log
+import {{ ns }}_materials_excel as excel
+import {{ ns }}_materials_graphics as graphics
+import {{ ns }}_materials_library as library
+import {{ ns }}_materials_review as review
+import {{ ns }}_materials_source as source
 
 __author__ = {{ author_literal }}
+
+NAMING = ("prefix", "separator", "include_mark", "include_item_name", "item_name_case")
+EARLIER = 5             # namings that a library remembers
+_YES = {"yes": True, "true": True, "1": True, "no": False, "false": False, "0": False}
+
+
+# -- what the library remembers ----------------------------------------------------------------
+
+def naming_from_metadata(metadata):
+    """How the materials of a library are named, as its hidden sheet says it."""
+    metadata, naming = metadata or {}, dict(review.DEFAULT_NAMING)
+    for key in ("prefix", "separator", "item_name_case"):
+        if metadata.get(key) is not None:
+            naming[key] = u"{}".format(metadata[key])
+    for key in ("include_mark", "include_item_name"):
+        naming[key] = _YES.get(u"{}".format(metadata.get(key) or "").strip().lower(), naming[key])
+    return naming
+
+
+def _as_text(naming):
+    naming = review.normalize_naming(naming)
+    return dict([(key, ("Yes" if naming[key] else "No") if key.startswith("include") else u"{}".format(naming[key])) for key in NAMING])
+
+
+def previous_namings(metadata):
+    """The namings that the library had before this one, newest first. A row without a Mark is found by them when a change of naming
+    didn't reach its material."""
+    try:
+        entries = json.loads((metadata or {}).get("previous_namings") or "[]")
+    except ValueError:
+        return []
+    return [naming_from_metadata(entry) for entry in entries if isinstance(entry, dict)][:EARLIER] if isinstance(entries, list) else []
+
+
+def build_metadata(mode, naming, context, previous=None, applied=True):
+    """What the hidden sheet says after a write. ``previous`` is what it said when the library was read."""
+    previous, now = previous or {}, _as_text(naming)
+    earlier = []
+    for each in [naming_from_metadata(previous)] + previous_namings(previous):
+        each = _as_text(each)
+        if each != now and each not in earlier:
+            earlier.append(each)
+    # Not ensure_ascii: pyRevit's IronPython 2.7 fails on a prefix like a German one.
+    return dict(now, mode=mode, previous_namings=u"" + json.dumps(earlier[:EARLIER], sort_keys=True, ensure_ascii=False),
+                last_applied=context["now"] if applied else previous.get("last_applied", ""),
+                model_title=context["model_title"] if applied else previous.get("model_title", ""),
+                tool_version=context["tool_version"], standard_version=context["standard_version"])
+
+
+def workbook_writes(rows, resolutions, mode):
+    """{row's key: (marker, {column: text})} of the rows whose graphics a run writes into the library."""
+    writes = {}
+    for row in rows:
+        if not row["not_in_file"] and row["action"] != review.ACTION_ATTENTION and row["key"] in resolutions:
+            cells = graphics.cells_to_write(resolutions[row["key"]], mode)
+            if cells is not None:
+                writes[row["key"]] = cells
+    return writes
+
+
+def sentence(error):
+    text = library.why(error).strip()
+    return text if text[-1:] in (".", "!", "?") else text + "."
+
+
+def in_a_row(names):
+    return u", ".join(names[:-1]) + u" and " + names[-1] if len(names) > 1 else names[0]
+
+
+def leftover_text(path):
+    """What to do about working files of an earlier run beside a library, or "". The page can't know which of them is needed, so it
+    never says to delete one that can have Marks which the project has already."""
+    name, said = library.display_name(path), []
+    beside = dict([(kind, [library.display_name(each) for each in library.leftover_files(path) if library.leftover_kind(each) == kind])
+                   for kind in ("pending", "temp", "backup")])
+    if beside["pending"]:
+        said.append(u"The project may be ahead of {0}. The newer version is beside it: {1}. Give it the name {0} in place of the old file, "
+                    u"then press Reload.".format(name, in_a_row(beside["pending"])))
+    if beside["temp"]:
+        said.append(u"Beside {} is a file that may be unfinished: {}. Use it only if this tool told you that the new version is there. "
+                    u"Otherwise delete it, then press Reload.".format(name, in_a_row(beside["temp"])))
+    if beside["backup"]:
+        said.append(u"Beside {0} is the version from before the last run: {1}. Keep it until you know that {0} is right. Then delete it and "
+                    u"press Reload.".format(name, in_a_row(beside["backup"])))
+    return u" ".join(said)
+
+
+# -- the run -----------------------------------------------------------------------------------
+
+def result(status, message, **more):
+    """status      "ok", "blocked" (nothing was tried), "write_failed" (nothing was changed), "revit_failed" (the library was not
+                changed, and neither was the project unless the message says so), or "swap_failed" (the project has changed, and the
+                library has not)
+    message     what happened, in sentences
+    applied     [row's key], skipped [{"key", "reason"}] and warnings [sentence]: what Revit did
+    undo        whether Revit can take it back
+    marks, names    {row's key: text}: the edits that are in the library now
+    unconfirmed     [row's key] of those among them that the project doesn't have"""
+    return dict({"status": status, "message": message, "applied": [], "skipped": [], "warnings": [], "undo": True, "marks": {}, "names": {},
+                 "unconfirmed": []}, **more)
+
+
+class Run(object):
+    """``look`` is what the window has: {"library", "rows": review.py's, "resolutions", "mode", "naming", "context"}, where the context
+    has "now", "model_title", "tool_version", "standard_version" and "lists", the choices for the library's cells. ``marks`` and
+    ``names`` are {row's key: text}, the edits to write."""
+
+    def __init__(self, look, session, marks=None, names=None):
+        self.look, self.session, self.marks, self.names = look, session, dict(marks or {}), dict(names or {})
+        self.library = look["library"]
+        self.title = library.display_name(self.library["path"])
+
+    def _write(self, applied, alternate=False):
+        """Write the new version beside the library: [(new version, library)]."""
+        look = self.look
+        plan = library.plan_writes(self.library, workbook_writes(look["rows"], look["resolutions"], look["mode"]), self.names, self.marks)
+        plan["lists"] = look["context"]["lists"]
+        metadata = build_metadata(look["mode"], look["naming"], look["context"], self.library["metadata"], applied)
+        return excel.write_temp(self.library, plan, metadata, self.session, alternate=alternate)
+
+    def _prepare(self, applied):
+        """(pairs, None), or (None, why not, as a result). A library that has changed since it was read is not written, so that nothing
+        that was edited in Excel is lost."""
+        try:
+            free, reason = library.is_writable(self.library["path"])
+            if free:
+                changed, reason = library.has_changed(self.library)
+                if not changed:
+                    return self._write(applied), None
+            return None, result("blocked", reason)
+        except Exception as error:
+            log(u"Materials Batch: the library can't be written: {}", error)
+            return None, result("write_failed", u"{} could not be written. {} Nothing was changed.".format(self.title, sentence(error)))
+
+    def _swap(self, pairs, lead, message, **more):
+        """Put the new version in the library's place. ``lead`` says what has changed already, or is empty."""
+        # Looked at again, because writing and Revit take a while: what somebody saved in Excel meanwhile must not be lost.
+        try:
+            changed, reason = library.has_changed(self.library)
+        except Exception as error:
+            changed, reason = True, u"{} can't be read. {}".format(self.title, sentence(error))
+        if changed and not lead:
+            self._discard(pairs)
+            return result("blocked", reason)
+        if changed:
+            saved, _, problems = library.keep_pending(pairs)
+            told = u"{} changed during the run, so it was not replaced.".format(self.title)
+            if saved:
+                told += u" The new version is beside it: {}.".format(u", ".join([library.display_name(path) for path in saved]))
+            return result("swap_failed", u" ".join([lead, told] + list(problems)), **more)
+        done, told, _ = library.commit_temp(pairs)
+        if done:
+            if told:
+                log(u"Materials Batch: {}", told)
+            return result("ok", message, marks=self.marks, names=self.names, **more)
+        return result("swap_failed", u" ".join([part for part in (lead, told) if part]), **more)
+
+    def _discard(self, pairs):
+        for failure in library.discard_temp(pairs) or []:
+            log(u"Materials Batch: a working file stays: {}", failure)
+
+    def save(self):
+        """Write the library alone. No Marks: they change in it only when they do in the project."""
+        if self.marks:
+            raise ValueError("The library can't be written alone with Marks that the project doesn't have.")
+        pairs, failure = self._prepare(False)
+        return failure or self._swap(pairs, "", u"Saved to {}.".format(self.title))
+
+    def apply(self, revit):
+        """``revit(rows)`` changes the project, as writer.run does: it raises with nothing changed, or returns what it did."""
+        pairs, failure = self._prepare(True)
+        if failure:
+            return failure
+        try:
+            done = revit([row for row in self.look["rows"] if row["action"] in review.RUN_ACTIONS])
+        except Exception as error:
+            log(u"Materials Batch: Revit failed: {}", error)
+            self._discard(pairs)
+            return result("revit_failed", u"{} {} was not changed.".format(sentence(error), self.title))
+        # The project may have changed from here on, so every way leads to _swap.
+        skipped = self._held() + done["skipped"]
+        pairs, unconfirmed, note = self._hold_back(pairs, set([each["key"] for each in skipped]))
+        return self._swap(pairs, "The project has changed.", note, applied=done["applied"], skipped=skipped, unconfirmed=unconfirmed,
+                          warnings=done["warnings"], undo=done["undo"])
+
+    def _held(self):
+        """The rows of the library that a run leaves out until something is fixed."""
+        held = [row for row in self.look["rows"] if row["action"] == review.ACTION_ATTENTION and not row["not_in_file"]]
+        return [{"key": row["key"], "reason": [each["text"] for each in row["attention"] if each["blocking"]][0]} for row in held]
+
+    def _hold_back(self, pairs, skipped):
+        """(pairs, [row's key] of edits that couldn't be held back, what to say about them)
+
+        A Mark that Revit skipped goes back out of the new version, and so does the Name of a row without a Mark, because that is what
+        the row is found by. That takes a second new version, and the first one goes once the second is there."""
+        placed = set([row["key"] for row in self.look["rows"] if row["material_id"] is not None])
+        marks = dict([(key, text) for key, text in self.marks.items() if key not in skipped])
+        names = dict([(key, text) for key, text in self.names.items()
+                      if not (key in skipped and key in placed and key.startswith(source.NAME_KEY_PREFIX))])
+        held = (set(self.marks) - set(marks)) | (set(self.names) - set(names))
+        if not held:
+            return pairs, [], ""
+        before, self.marks, self.names = (self.marks, self.names), marks, names
+        try:
+            second = self._write(True, alternate=True)
+        except Exception as error:
+            log(u"Materials Batch: the edits that Revit skipped can't be taken out: {}", error)
+            self.marks, self.names = before
+            return pairs, sorted(held), (u"{} has the Marks and Names that Revit skipped, because it could not be written again without them. "
+                                         u"Apply again before you close this window. Otherwise these rows come back as new materials.").format(self.title)
+        self._discard(pairs)
+        return second, [], ""

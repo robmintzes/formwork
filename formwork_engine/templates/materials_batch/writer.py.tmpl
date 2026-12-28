@@ -1,5 +1,300 @@
 # -*- coding: utf-8 -*-
-"""Materials Batch: change the project's materials (to be ported)."""
+"""Materials Batch: the run in Revit. The only place that changes the project.
+
+All of it is one step to undo. The rows of the library come first, in one transaction in which every material is a part of its
+own: one that Revit refuses costs the others nothing. Each is read back before it is kept. The leftovers that the user chose to
+retire or delete come after, in a transaction of their own, because the library doesn't depend on them.
+
+What run.py goes by: when ``run`` raises, the project is as it was, so the library must stay as it is, too. When it returns,
+the project may have changed, and ``skipped`` has every row that isn't in the project as the library will say.
+"""
 from __future__ import absolute_import, division, print_function
+import time
+
+from System.Collections.Generic import HashSet
+from pyrevit import DB
+
+from {{ package }}.changes import Refused, Unsure, in_one_step, in_part, in_transaction, refused
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+from {{ package }}.words import counted
+import {{ ns }}_materials_graphics as graphics
+import {{ ns }}_materials_library as library
+import {{ ns }}_materials_reader as reader
+import {{ ns }}_materials_review as review
+import {{ ns }}_materials_source as source
 
 __author__ = {{ author_literal }}
+
+UNDO = "Materials Batch"
+PATIENCE = 20.0         # seconds. By itself Revit waits for the central model without an end, and can't be used meanwhile.
+NOT_ANSWERED = "The central model did not answer, or someone is synchronizing. Try again in a minute."
+CHANGED_BY_ANOTHER = "Something else in Revit changed it at the same time."
+
+
+class _Patience(DB.ICentralLockedCallback):
+    """Someone is synchronizing just now. That is usually a matter of seconds."""
+
+    def __init__(self):
+        self.since = time.time()
+
+    def ShouldWaitForLockAvailability(self):
+        return time.time() - self.since < PATIENCE
+
+
+class _Nothing(Refused):
+    """Revit kept nothing. The group is taken back, so that it leaves no step to undo."""
+
+
+def _check_out(doc, rows):
+    """({row's key: why its material can't be changed now}, whether anything was borrowed). All at once, because a material that
+    somebody else has would otherwise take the whole transaction down with it."""
+    rows = [row for row in rows if row["material_id"] is not None and doc.GetElement(eid(row["material_id"])) is not None]
+    if not rows or not reader.is_shared(doc):
+        return {}, False
+    numbers = sorted(set([row["material_id"] for row in rows]))
+    options, wanted = DB.TransactWithCentralOptions(), HashSet[DB.ElementId]()
+    try:
+        options.SetLockCallback(_Patience())
+        for number in numbers:
+            wanted.Add(eid(number))
+        missing = reader.to_borrow(doc, numbers)            # asked first, because the check-out changes the answer
+        got = set([eid_int(key) for key in DB.WorksharingUtils.CheckoutElements(doc, wanted, options)])
+        reasons = [(row["key"], _in_the_way(doc, row["material_id"], got)) for row in rows]
+        return dict([(key, reason) for key, reason in reasons if reason]), bool(got.intersection(missing))
+    except Exception as error:
+        log(u"Materials Batch: the materials could not be borrowed: {}", error)
+        return dict([(row["key"], NOT_ANSWERED) for row in rows]), True
+    finally:
+        options.Dispose()
+
+
+def _in_the_way(doc, number, got):
+    """Why a material can't be changed after the check-out, or ""."""
+    if number not in got:
+        return u"{} is editing it.".format(reader.owner(doc, number))
+    if DB.WorksharingUtils.GetModelUpdatesStatus(doc, eid(number)) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+        return "Someone has changed it in the central model. Reload the latest, then try again."
+    return ""
+
+
+class MaterialRun(object):
+    """``applied`` is [row's key] of what is in the project now, ``skipped`` [{"key", "reason"}] of what isn't."""
+
+    def __init__(self, doc, comments, values, patterns):
+        self.doc, self.comments, self.values, self.patterns = doc, comments, values, patterns
+        self.names = reader.pattern_names(doc)
+        self.applied, self.skipped, self.numbers, self.unused = [], [], {}, set()
+        self.warnings, self.committed = [], False
+
+    def skip(self, row, reason):
+        self.skipped.append({"key": row["key"], "reason": reason})
+
+    def commit(self, rows, write):
+        """A transaction for these rows, each of them a part of it. Raises when Revit doesn't keep it."""
+        kept = []
+
+        def each():
+            for row in rows:
+                try:
+                    in_part(self.doc, lambda: write(row))
+                    kept.append(row["key"])
+                except Unsure:
+                    raise
+                except Refused as reason:
+                    self.skip(row, u"{}".format(reason))
+            if not kept:
+                raise _Nothing()
+        try:
+            in_transaction(self.doc, UNDO, each, self.warnings)
+        except _Nothing:
+            return
+        self.applied += kept
+        self.committed = True
+
+    # -- the rows of the library
+
+    def write(self, row):
+        """Create or change the material of a row."""
+        name = row["material_name"]
+        if row["action"] == review.ACTION_CREATE:
+            key, reason = refused(lambda: DB.Material.Create(self.doc, name))
+            if reason is not None:
+                raise Refused(u"Revit would not make {} ({}).".format(name, reason.rstrip(".")))
+            material = self.doc.GetElement(key)
+        else:
+            material = self._material(row)
+            if material.Name.strip() != name:
+                self._rename(material, name)
+        self.numbers[row["key"]] = eid_int(material.Id)
+        # An empty Mark is only written where there is one to clear.
+        if row["mark"] or reader.text_of(material, reader.MARK):
+            self._set(material, reader.MARK, row["mark"], "Mark")
+        if self.comments.get(row["key"]):
+            self._set(material, reader.COMMENTS, self.comments[row["key"]], "Comments")
+        values = self.values.get(row["key"])
+        if values:
+            _, reason = refused(lambda: self._look(material, values))
+            if reason is not None:
+                raise Refused(u"Revit would not take its graphics ({}).".format(reason.rstrip(".")))
+        wrong = self._wrong(row)
+        if wrong:
+            raise Refused(wrong)
+
+    def _material(self, row):
+        material = self.doc.GetElement(eid(row["material_id"]))
+        if material is None:
+            raise Refused("The material is no longer in the project.")
+        return material
+
+    def _rename(self, material, name):
+        def write():
+            material.Name = name
+        _, reason = refused(write)
+        if reason is not None:
+            raise Refused(u"Revit would not take the name {} ({}).".format(name, reason.rstrip(".")))
+
+    def _set(self, material, which, text, label):
+        parameter = material.get_Parameter(which)
+        if parameter is None or parameter.IsReadOnly:
+            raise Refused(u"Revit does not let the {} of this material be changed.".format(label))
+        done, reason = refused(lambda: parameter.Set(text))
+        if not done:
+            raise Refused(u"Revit would not take the {}{}.".format(label, u" ({})".format(reason.rstrip(".")) if reason else ""))
+
+    def _look(self, material, values):
+        """Write what the library says, and leave alone what it doesn't."""
+        for field, name in reader.PATTERNS:
+            if values.get(field):
+                setattr(material, name, self._pattern(field, values[field]))
+        for field, name in reader.COLORS:
+            if values.get(field):
+                setattr(material, name, self._color(field, values[field]))
+        render = values.get("ShadingUseRenderAppearance")
+        if render:
+            material.UseRenderAppearanceForShading = review.truthy(render)
+        if values.get("ShadingColor") and not review.truthy(render):        # else Revit takes it from the render appearance
+            material.Color = self._color("ShadingColor", values["ShadingColor"])
+        if values.get("ShadingTransparency"):
+            material.Transparency = int(float(values["ShadingTransparency"]))
+
+    def _pattern(self, field, text):
+        problems = review.value_problems({field: text}, self.patterns)
+        if problems:
+            raise Refused(problems[0])
+        name, target = review.split_pattern(text)
+        if target == "none":
+            return DB.ElementId.InvalidElementId
+        there = self.patterns[name]
+        if field in graphics.DRAFTING_ONLY_FIELDS:
+            return eid(there["drafting"])
+        return eid(there[target or ("model" if "model" in there else "drafting")])
+
+    def _color(self, field, text):
+        rgb, problem = source.parse_color(text)
+        if rgb is None:
+            raise Refused(u"{}: {}".format(review.FIELD_LABELS[field], problem))
+        return DB.Color(*rgb)
+
+    def _wrong(self, row):
+        """What of a written row isn't in the project as the library says it, in a sentence, or ""."""
+        material = self.doc.GetElement(eid(self.numbers[row["key"]]))
+        if material is None:
+            return "The material is no longer in the project."
+        name, mark = material.Name.strip(), reader.text_of(material, reader.MARK)
+        if name != row["material_name"]:
+            return u"Its name is {} now.".format(name)
+        if mark != row["mark"]:
+            return u"Its Mark is {} now.".format(mark or "empty")
+        comments = self.comments.get(row["key"])
+        if comments and reader.text_of(material, reader.COMMENTS) != comments:
+            return "Its Comments aren't what the library has."
+        different = review.graphics_diffs(self.values.get(row["key"]) or {}, reader.graphics_of(material, self.names))
+        return u"Revit has something else for: {}.".format(u", ".join([each["label"] for each in different])) if different else ""
+
+    # -- the leftovers
+
+    def leave(self, row):
+        self.delete(row) if row["action"] == review.ACTION_DELETE else self.retire(row)
+
+    def retire(self, row):
+        material = self._material(row)
+        name = review.retired_name(material.Name.strip())
+        if name in [each.Name.strip() for each in reader.materials(self.doc)]:
+            raise Refused(review.retired_name_taken_text(name))
+        self._rename(material, name)
+        if material.Name.strip() != name:
+            raise Refused(u"Revit made it {}.".format(material.Name.strip()))
+
+    def delete(self, row):
+        self._material(row)
+        if row["material_id"] not in self.unused:
+            raise Refused("Something in the project uses it now. It was not deleted.")
+        gone, reason = refused(lambda: set([eid_int(key) for key in self.doc.Delete(eid(row["material_id"]))]))
+        if reason is not None:
+            raise Refused(u"Revit would not delete it ({}).".format(reason.rstrip(".")))
+        if row["material_id"] not in gone:
+            raise Refused("Revit did not delete it.")
+        if len(gone) > 1:
+            raise Refused(u"Revit would delete {} with it. It was not deleted.".format(counted(len(gone) - 1, "other element")))
+
+    def leftovers(self, rows):
+        """Retire and delete. When Revit doesn't keep that, the library's rows stay all the same."""
+        said = len(self.skipped)
+        try:
+            if any([row["action"] == review.ACTION_DELETE for row in rows]):
+                self.unused = reader.unused(self.doc)           # now that the library's rows are in
+            self.commit(rows, self.leave)
+        except Unsure:
+            raise
+        except Exception as error:
+            log(u"Materials Batch: the leftovers stay: {}", error)
+            del self.skipped[said:]
+            for row in rows:
+                self.skip(row, library.why(error))
+
+    # -- once Revit has committed
+
+    def look_again(self, rows):
+        """Another add-in that hears of changes can have had its own idea of a material by now."""
+        for row in [row for row in rows if row["key"] in self.applied]:
+            wrong = self._wrong(row)
+            if wrong:
+                self.applied.remove(row["key"])
+                self.skip(row, u"{} {}".format(wrong, CHANGED_BY_ANOTHER))
+
+
+def run(doc, rows, comments, values, patterns):
+    """Carry out these rows of review.py. ``comments`` is {row's key: text}, ``values`` {row's key: {column: text}, or None for a row whose
+    graphics stay as they are}, and ``patterns`` the project's, as reader.project has them. Raises with nothing changed, or returns
+
+    applied     [row's key] of what is in the project now
+    skipped     [{"key", "reason"}] of what isn't
+    warnings    [sentence] that Revit had
+    undo        whether Revit can take it back. After borrowing a material from the central model it often can't."""
+    blocked, borrowed = _check_out(doc, rows)
+    work = MaterialRun(doc, comments, values, patterns)
+    for row in rows:
+        if row["key"] in blocked:
+            work.skip(row, blocked[row["key"]])
+    rows = [row for row in rows if row["key"] not in blocked]
+    listed = [row for row in rows if row["action"] in (review.ACTION_CREATE, review.ACTION_UPDATE)]
+    left = [row for row in rows if row["action"] in (review.ACTION_RETIRE, review.ACTION_DELETE)]
+
+    def all_of_it():
+        if listed:
+            work.commit(listed, work.write)
+        if left:
+            work.leftovers(left)
+        work.look_again(listed)
+        if not work.committed:
+            raise _Nothing()
+
+    try:
+        in_one_step(doc, UNDO, all_of_it)
+    except _Nothing:
+        pass
+    warnings = work.warnings
+    return {"applied": work.applied, "skipped": work.skipped, "undo": not borrowed,
+            "warnings": [u"Revit warns: {}{}".format(text, " ({} times)".format(warnings.count(text)) if warnings.count(text) > 1 else "")
+                         for text in sorted(set(warnings))]}

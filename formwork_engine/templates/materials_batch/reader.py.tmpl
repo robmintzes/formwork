@@ -1,5 +1,182 @@
 # -*- coding: utf-8 -*-
-"""Materials Batch: what the project has (to be ported)."""
+"""Materials Batch: reading the project. Nothing here writes.
+
+``project`` gives the materials and fill patterns as review.py and the page want them: plain text and numbers, spelled as the
+library spells them. A pattern is "Brick [Model]" or "Sand [Drafting]", no pattern is "None", a color is "255,128,0", and
+whether shading takes the color of the render appearance is "Yes" or "No".
+"""
 from __future__ import absolute_import, division, print_function
+import os
+
+import clr
+clr.AddReference("System.Core")
+from System.Collections.Generic import HashSet
+from pyrevit import DB
+
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+import {{ ns }}_materials_graphics as graphics
 
 __author__ = {{ author_literal }}
+
+INCHES = 12.0           # in a foot
+MOST_GRIDS = 8          # of one pattern that are drawn
+TARGETS = {"model": "Model", "drafting": "Drafting"}
+MARK, COMMENTS = DB.BuiltInParameter.ALL_MODEL_MARK, DB.BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS
+# The library's column, and the property of Revit's material that it goes with.
+PATTERNS = (("SurfaceFgPattern", "SurfaceForegroundPatternId"), ("SurfaceBgPattern", "SurfaceBackgroundPatternId"),
+            ("CutFgPattern", "CutForegroundPatternId"), ("CutBgPattern", "CutBackgroundPatternId"))
+COLORS = (("SurfaceFgColor", "SurfaceForegroundPatternColor"), ("SurfaceBgColor", "SurfaceBackgroundPatternColor"),
+          ("CutFgColor", "CutForegroundPatternColor"), ("CutBgColor", "CutBackgroundPatternColor"))
+
+
+def text_of(element, which):
+    parameter = element.get_Parameter(which)
+    return ((parameter.AsString() or "") if parameter is not None else "").strip()
+
+
+def color_text(color):
+    """"255,128,0", or "" when Revit has none to give."""
+    return "{},{},{}".format(int(color.Red), int(color.Green), int(color.Blue)) if color is not None and color.IsValid else ""
+
+
+def materials(doc):
+    return list(DB.FilteredElementCollector(doc).OfClass(DB.Material))
+
+
+# -- fill patterns -----------------------------------------------------------------------------
+
+def _grid(grid):
+    return {"angle": float(grid.Angle), "offset": float(grid.Offset) * INCHES, "origin": [float(grid.Origin.U) * INCHES, float(grid.Origin.V) * INCHES],
+            "shift": float(grid.Shift) * INCHES, "segments": [float(length) * INCHES for length in grid.GetSegments()]}
+
+
+def _shape(element):
+    """{"name", "target": "drafting" or "model", "solid", "grids": [lines that repeat, in inches], "truncated"}"""
+    pattern = element.GetFillPattern()
+    grids = list(pattern.GetFillGrids())
+    return {"name": element.Name.strip(), "target": "drafting" if pattern.Target == DB.FillPatternTarget.Drafting else "model",
+            "solid": bool(pattern.IsSolidFill), "grids": [_grid(grid) for grid in grids[:MOST_GRIDS]], "truncated": len(grids) > MOST_GRIDS}
+
+
+def _patterns(doc):
+    """({id: "Brick [Model]"}, {"brick": {"model": id}}, {"Brick [Model]": its shape})"""
+    names, lookup, shapes = {}, {}, {}
+    for element in DB.FilteredElementCollector(doc).OfClass(DB.FillPatternElement):
+        shape, number = _shape(element), eid_int(element.Id)
+        if not shape["name"]:
+            continue
+        names[number] = u"{} [{}]".format(shape["name"], TARGETS[shape["target"]])
+        lookup.setdefault(shape["name"].lower(), {})[shape["target"]] = number
+        shapes[names[number]] = shape
+    return names, lookup, shapes
+
+
+def pattern_names(doc):
+    """{id: "Brick [Model]"}"""
+    return _patterns(doc)[0]
+
+
+# -- materials ---------------------------------------------------------------------------------
+
+def _pattern_text(key, names):
+    number = eid_int(key)
+    return graphics.NONE_TOKEN if number < 0 else names.get(number, "")
+
+
+def graphics_of(material, names):
+    """What the material looks like now, in the library's columns."""
+    found = dict([(field, _pattern_text(getattr(material, name), names)) for field, name in PATTERNS]
+                 + [(field, color_text(getattr(material, name))) for field, name in COLORS])
+    found["ShadingColor"] = color_text(material.Color)
+    found["ShadingUseRenderAppearance"] = "Yes" if material.UseRenderAppearanceForShading else "No"
+    found["ShadingTransparency"] = "{}".format(int(material.Transparency))
+    return found
+
+
+def can_list_unused(doc):
+    """Revit 2024 was the first that can say which materials nothing uses."""
+    return hasattr(doc, "GetUnusedElements")
+
+
+def unused(doc):
+    """The ids of the materials that nothing in the project uses."""
+    kinds = HashSet[DB.ElementId]()
+    kinds.Add(DB.ElementId(DB.BuiltInCategory.OST_Materials))
+    return set([eid_int(key) for key in doc.GetUnusedElements(kinds)])
+
+
+def project(doc):
+    """{"materials": [{"id", "uid", "name", "mark", "comments", "graphics": {column: text}, "purge_eligible": whether nothing uses it, or
+    None when Revit doesn't say, "owner": who else is editing it, or ""}],
+     "patterns": {name in small letters: {"model" or "drafting": id}}, "pattern_index": {the same name: ["drafting", "model"]},
+     "pattern_shapes": {"Brick [Model]": its shape}, "can_delete", "warnings": [sentence]}"""
+    names, lookup, shapes = _patterns(doc)
+    warnings, free, can_delete = [], None, can_list_unused(doc)
+    if can_delete:
+        try:
+            free = unused(doc)
+        except Exception as error:
+            log(u"Materials Batch: Revit does not say which materials are unused: {}", error)
+            can_delete = False
+            warnings.append("Revit did not say which materials nothing uses, so none can be deleted here.")
+    found, shared = [], is_shared(doc)
+    for material in materials(doc):
+        number = eid_int(material.Id)
+        found.append({"id": number, "uid": material.UniqueId, "name": material.Name.strip(), "mark": text_of(material, MARK),
+                      "comments": text_of(material, COMMENTS), "graphics": graphics_of(material, names),
+                      "purge_eligible": None if free is None else number in free, "owner": _taken_by(doc, number) if shared else ""})
+    return {"materials": found, "patterns": lookup, "pattern_index": dict([(name, sorted(targets)) for name, targets in lookup.items()]),
+            "pattern_shapes": shapes, "can_delete": can_delete, "warnings": warnings}
+
+
+# -- the project and who else is in it -----------------------------------------------------------
+
+def is_shared(doc):
+    """Whether there is a central model to ask. A detached copy has none, and neither has a project whose worksets are new, until it
+    is saved."""
+    if not doc.IsWorkshared or doc.IsDetached:
+        return False
+    central = doc.GetWorksharingCentralModelPath()
+    return doc.IsModelInCloud or central is not None and not central.Empty
+
+
+def _status(doc, number):
+    """Who has a material, as far as this copy of the project has heard from the central model."""
+    return DB.WorksharingUtils.GetCheckoutStatus(doc, eid(number))
+
+
+def owner(doc, number):
+    return DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, eid(number)).Owner or "Someone else"
+
+
+def _taken_by(doc, number):
+    return owner(doc, number) if _status(doc, number) == DB.CheckoutStatus.OwnedByOtherUser else ""
+
+
+def to_borrow(doc, numbers):
+    """Which of these materials a run has to borrow first. When it does, Revit may forget everything there was to undo."""
+    return [number for number in numbers if _status(doc, number) != DB.CheckoutStatus.OwnedByCurrentUser] if is_shared(doc) else []
+
+
+def _central(doc):
+    """The path of the central model as a user sees it, or ""."""
+    central = doc.GetWorksharingCentralModelPath() if doc.IsWorkshared else None
+    return DB.ModelPathUtils.ConvertModelPathToUserVisiblePath(central) or "" if central is not None else ""
+
+
+def key_of(doc):
+    """What the tool remembers a project by, or "". A project that was never saved has none. Neither has a detached copy: its central
+    path is still the live project's, and a run in a test copy must not write into the library of that one."""
+    if doc.IsDetached:
+        return ""
+    if doc.IsModelInCloud:
+        cloud = doc.GetCloudModelPath()
+        return u"cloud:{}/{}".format(cloud.GetProjectGUID(), cloud.GetModelGUID())
+    return (_central(doc) or doc.PathName or "").lower()
+
+
+def folder_of(doc):
+    """The folder of the central model, or else of the project. "" in the cloud, on a Revit Server and before it was saved."""
+    path = "" if doc.IsModelInCloud else _central(doc) or doc.PathName or ""
+    return os.path.dirname(path) if path and os.path.isabs(path) else ""
