@@ -135,7 +135,7 @@ class Material(Element):
     def get_Parameter(self, which):
         found = Element.get_Parameter(self, which)
         if self.locked and which == "ALL_MODEL_MARK":
-            return plain(AsString=found.AsString, Set=found.Set, IsReadOnly=True)
+            return plain(AsString=staticmethod(lambda: found.AsString()), Set=None, IsReadOnly=True)
         return found
 
 

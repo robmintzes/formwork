@@ -321,7 +321,8 @@ class Control(object):
     def _report(self, done, names):
         """What the page shows of a run:
 
-        status      "success", "partial", "failed", or "library": the project has changed and the library hasn't
+        status      "success", "partial", "failed", "library": the project has changed and the library hasn't, or "unsure": Revit didn't confirm
+                    that the project is as it was
         summary     a few words
         message     sentences about the library, or ""
         applied     [{"name", "what"}], skipped [{"name", "reason"}], warnings [sentence]
@@ -330,10 +331,12 @@ class Control(object):
         marks       whether Marks were edited here: after an Undo the library still has the new ones"""
         applied = [{"name": names[key]["material_name"], "what": self._did(names[key])} for key in done["applied"]]
         skipped = [{"name": names[each["key"]]["material_name"], "reason": each["reason"]} for each in done["skipped"]]
-        status = {"ok": "partial" if skipped else "success", "swap_failed": "library"}.get(done["status"], "failed")
+        status = {"ok": "partial" if skipped else "success", "swap_failed": "library", "unsure": "unsure"}.get(done["status"], "failed")
         if status == "partial" and not applied:
             status = "failed"
         summary = u"{} changed".format(counted(len(applied), "material")) if applied else "Nothing in the project was changed"
+        if status == "unsure":
+            summary = "The change may be partly there"
         if done["status"] == "ok" and not applied and not skipped:
             summary = "The library is saved"
         held = len([row for row in names.values() if row["action"] == review.ACTION_ATTENTION and not row["not_in_file"]])

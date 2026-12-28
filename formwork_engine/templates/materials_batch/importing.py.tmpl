@@ -139,7 +139,22 @@ class Import(object):
 
     def _make(self):
         """A new Excel file from a CSV or an export."""
-        control = self.control
+        control, temp = self.control, library.temp_path_for(self.target)
+        beside = runs.leftover_text(self.target)
+        if beside:                      # one of them can be the only new version of a library
+            raise Refusal(beside)
+        if os.path.exists(self.target):
+            free, reason = library.is_writable(self.target)
+            if not free:
+                raise Refusal(reason)
+        try:
+            self._write(control)
+        finally:
+            library.remove_quietly(temp)            # of this import, if it failed: there was none before
+        control.about_format(library.display_name(self.target))
+        control.show(self.target)
+
+    def _write(self, control):
         lists, session = library.pattern_lists(control.project_now()["pattern_shapes"]), control.excel()
         if self.kind == "csv":
             excel.import_table(self.path, self.target, session=session, lists=lists)
@@ -147,8 +162,6 @@ class Import(object):
             export = library.spec_export_rows(self.path)
             excel.write_new_library(export["rows"], self.target, session=session, lists=lists)
             control.notices += export["warnings"]
-        control.about_format(library.display_name(self.target))
-        control.show(self.target)
 
     def _adopt(self):
         """Add the tool's columns to an Excel file, or to a copy of it that has everything the file has."""
@@ -161,9 +174,6 @@ class Import(object):
                 library.copy_workbook(self.path, self.target)
                 self.copied = self.target, self._looks_like()
         read = control.read(self.target)
-        beside = runs.leftover_text(self.target)
-        if beside:
-            raise Refusal(beside)
         done = runs.Run(control.look(read), control.excel()).save()
         if done["status"] != "ok":
             raise Refusal(done["message"])

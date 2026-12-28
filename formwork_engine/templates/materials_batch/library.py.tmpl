@@ -603,7 +603,7 @@ def _join_names(names):
 
 
 def lock_message(path):
-    return u"Close {0} in Excel to apply. Graphics are written back to it.".format(display_name(path))
+    return u"Close {0} in Excel, then try again. A run writes into it.".format(display_name(path))
 
 
 def _is_read_only(path):

@@ -614,7 +614,7 @@ class LockTests(Case):
         del slept[:]
         with mock.patch.object(File, "Open", sharing):
             self.assertEqual(library.is_writable(path, sleep=slept.append),
-                             (False, "Close Lib.xlsx in Excel to apply. Graphics are written back to it."))
+                             (False, "Close Lib.xlsx in Excel then try again. A run writes into it."))
         self.assertEqual(len(slept), library.LOCK_CHECK_ATTEMPTS - 1)
 
     def test_another_error_gives_its_own_reason(self):

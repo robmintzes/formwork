@@ -11,6 +11,7 @@ be a leftover.
 from __future__ import absolute_import, division, print_function
 import json
 
+from {{ package }}.changes import Unsure
 from {{ package }}.log import log
 import {{ ns }}_materials_excel as excel
 import {{ ns }}_materials_graphics as graphics
@@ -110,8 +111,8 @@ def leftover_text(path):
 
 def result(status, message, **more):
     """status      "ok", "blocked" (nothing was tried), "write_failed" (nothing was changed), "revit_failed" (the library was not
-                changed, and neither was the project unless the message says so), or "swap_failed" (the project has changed, and the
-                library has not)
+                changed, and neither was the project), "unsure" (the same, but Revit didn't confirm that the project is as it was), or
+                "swap_failed" (the project has changed, and the library has not)
     message     what happened, in sentences
     applied     [row's key], skipped [{"key", "reason"}] and warnings [sentence]: what Revit did
     undo        whether Revit can take it back
@@ -181,9 +182,7 @@ class Run(object):
             log(u"Materials Batch: a working file stays: {}", failure)
 
     def save(self):
-        """Write the library alone. No Marks: they change in it only when they do in the project."""
-        if self.marks:
-            raise ValueError("The library can't be written alone with Marks that the project doesn't have.")
+        """Write the library alone."""
         pairs, failure = self._prepare(False)
         return failure or self._swap(pairs, "", u"Saved to {}.".format(self.title))
 
@@ -197,7 +196,7 @@ class Run(object):
         except Exception as error:
             log(u"Materials Batch: Revit failed: {}", error)
             self._discard(pairs)
-            return result("revit_failed", u"{} {} was not changed.".format(sentence(error), self.title))
+            return result("unsure" if isinstance(error, Unsure) else "revit_failed", u"{} {} was not changed.".format(sentence(error), self.title))
         # The project may have changed from here on, so every way leads to _swap.
         skipped = done["skipped"]
         pairs, unconfirmed, note = self._hold_back(pairs, set([each["key"] for each in skipped]))

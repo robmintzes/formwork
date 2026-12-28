@@ -76,9 +76,9 @@ def _name_parts(mark, name, naming):
 
 
 def combined_name(mark, name, naming):
-    """The material name for a Mark and a Name under a naming."""
+    """The material name for a Mark and a Name under a naming. Revit takes off the spaces around it."""
     naming = normalize_naming(naming)
-    return "{0}{1}".format(naming["prefix"], naming["separator"].join(_name_parts(mark, name, naming)))
+    return "{0}{1}".format(naming["prefix"], naming["separator"].join(_name_parts(mark, name, naming))).strip()
 
 
 def retired_name(name):
