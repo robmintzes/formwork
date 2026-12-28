@@ -9,6 +9,8 @@
 
   var SLOW_MS = 400, SAY_MS = 500, TYPE_MS = 250, PAUSE_MS = 900;
   var BROKEN = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
+  var BROKEN_MIDWAY = "The page stopped working while Revit was making the change. Look at the project; one Undo takes the change back. " +
+    "Then close this window and run the tool again.";
   var SIDES = ["top", "bottom", "left", "right"];
   var GROUPS = { sides: SIDES, size: ["width", "height"], offsets: SIDES };
   var LINKS = { sides: "linked", offsets: "annotation_linked" };
@@ -97,11 +99,11 @@
   }
   function breakDown(error) {
     report(reasonOf(error), error && error.stack);
-    stop(BROKEN);
+    stop(S.applying ? BROKEN_MIDWAY : BROKEN);
   }
   window.addEventListener("error", function (event) {
     report(event.message, event.error && event.error.stack);
-    stop(BROKEN);
+    stop(S.applying ? BROKEN_MIDWAY : BROKEN);
   });
   window.addEventListener("unhandledrejection", function (event) { breakDown(event.reason); });
 
@@ -706,6 +708,7 @@
     S.seq += 1;
     S.failure = S.refused = "";
     S.early = false;
+    S.onScreen = null;
   }
   // Only the answer to the newest question is shown.
   function send() {
@@ -770,6 +773,11 @@
     S.gone = count(gone.length, "view is", "views are") + " no longer in the project.";
     ui.announce(S.gone);
   }
+  function asText(model) {
+    var all = copy(model);
+    delete all.revision;
+    return JSON.stringify(all);
+  }
   function take(model) {
     var first = !S.said;
     S.model = model;
@@ -788,8 +796,11 @@
     paintPreview();
     paintDrawing();
     $("main-body").inert = false;
+    var pressed = S.early && S.onScreen === asText(model);         // for just this, so it needs no second press
+    if (pressed) S.early = false;
     paint();
-    say(first);
+    if (pressed) press();
+    else say(first);
   }
   // The result, announced once: the first at once, later ones when they rest, and only what changed.
   // The warning about the wrong place to measure in is said once, when it appears.
@@ -1061,7 +1072,10 @@
   }
   function refresh() {
     if (S.broken || S.applying || !S.data) return;
+    // The user was away, so the same is asked again. A press meanwhile is meant for what is on screen: see take().
+    var shown = S.answered === S.seq && S.model && !S.failure ? asText(S.model) : null;
     moveOn();
+    S.onScreen = shown;
     send();
     paint();
   }

@@ -1326,6 +1326,33 @@ assert.match($("cards").textContent, /40'-0"/);
 windowEvent("focus"); assert.equal(sent("preview").length, before + 1);
 ''')
 
+    def test_a_press_on_coming_back_from_revit(self):
+        self.run_page(r'''
+await open();
+await enter("sides-top", "1/2\"");
+windowEvent("blur"); windowEvent("focus"); tap(run());
+nothingWaits("apply");
+await serve("preview");
+assert.equal(sent("apply").length, 1, "nothing had changed, so one press is enough");
+await serve("apply"); await serve();
+await enter("sides-top", "1/2\"");
+windowEvent("blur"); await control("set_crop", "Level 1", [0, 0, 40, 40]); windowEvent("focus"); tap(run());
+await serve("preview");
+assert.equal(sent("apply").length, 1, "something else would happen now, so it has to be looked at");
+assert.match(note(), /^Check the preview, then press again\./);
+type($("sides-top"), "2\""); tap(run()); await serve();
+assert.equal(sent("apply").length, 1, "what was just typed has not been seen yet");
+''')
+
+    def test_a_page_that_breaks_during_the_run(self):
+        self.run_page(r'''
+await open();
+await enter("sides-top", "1/2\"");
+tap(run());
+windowEvent("error", {message: "boom", error: new Error("boom")});
+assert.equal(words(), "The page stopped working while Revit was making the change. Look at the project; one Undo takes the change back. Then close this window and run the tool again.");
+''')
+
     def test_a_view_that_is_gone_is_said_and_dropped(self):
         self.run_page(r'''
 await open();

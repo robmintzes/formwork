@@ -1249,6 +1249,31 @@ await serve();
 windowEvent("focus"); assert.equal(sent("preview").length, before + 1);
 ''')
 
+    def test_a_press_on_coming_back_from_revit(self):
+        self.run_page(r'''
+await open();
+await act($("btn-all-off"));
+windowEvent("blur"); windowEvent("focus"); tap(run());
+nothingWaits("apply");
+await serve("preview");
+assert.equal(sent("apply").length, 1, "nothing had changed, so one press is enough");
+await serve("apply"); await serve();
+await act($("btn-all-on"));
+windowEvent("blur"); await control("move_grid", 1, 60); windowEvent("focus"); tap(run());
+await serve("preview");
+assert.equal(sent("apply").length, 1, "something else would happen now, so it has to be looked at");
+assert.match(note(), /^Check the preview, then press again\./);
+''')
+
+    def test_a_page_that_breaks_during_the_run(self):
+        self.run_page(r'''
+await open();
+await act($("btn-all-off"));
+tap(run());
+windowEvent("error", {message: "boom", error: new Error("boom")});
+assert.equal(note(), "The page stopped working while Revit was making the change. Look at the project; one Undo takes the change back. Then close this window and run the tool again.");
+''')
+
     def test_a_view_that_is_gone_is_said_and_dropped(self):
         self.run_page(r'''
 await open();
