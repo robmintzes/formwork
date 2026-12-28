@@ -32,6 +32,7 @@ UNDO = "InPlace to Loadable"
 MATERIAL = "Material"
 SHIFT = 0.005             # feet, 1/16 inch: Revit's own centers of curved solids differ by less than this
 SAME_VOLUME = 0.001       # of the whole: Revit measures curved solids by approximation
+LINES = "A family takes lines that lie in one plane and aren't tiny."
 
 
 class Refused(Exception):
@@ -110,11 +111,11 @@ def copy_geometry(family_doc, geometry):
             moved = curve.CreateTransformed(to_origin)
             family_doc.FamilyCreate.NewModelCurve(moved, DB.SketchPlane.Create(family_doc, plane_of(moved)))
         except Exception as error:
-            log("InPlace to Loadable: a line was left out: {}", error)   # not in one plane, or too short
+            log("InPlace to Loadable: a line was left out: {}", error)
         else:
             copied.curves.append(curve)
     if not copied.solids and not copied.curves:
-        raise Refused("Revit could not copy any of the lines. A family's lines must each lie in one plane.")
+        raise Refused("Revit could not copy any of the lines. " + LINES)
     family_doc.Regenerate()
     return copied
 
@@ -291,9 +292,9 @@ def save_file(built, folder, name, replace):
     return path, None
 
 
-def failed(reason, detail=()):
-    return {"status": "failed", "summary": "Nothing was changed", "counts": {"ok": 0, "warn": 0, "fail": 1}, "items": [],
-            "log": [reason] + list(detail), "path": None}
+def failed(reason, summary="Nothing was changed"):
+    return {"status": "failed", "summary": summary, "counts": {"ok": 0, "warn": 0, "fail": 1}, "items": [],
+            "log": [reason], "path": None}
 
 
 def convert(doc, source, geometry, choice):
@@ -322,7 +323,8 @@ def convert(doc, source, geometry, choice):
             log("InPlace to Loadable: failed: {}", error)
             return failed(u"Revit stopped the conversion: {}".format(error))
         if doc.GetElement(placed["instance_id"]) is None:
-            return failed("Revit removed the new family while saving the change. Undo brings back what else changed.")
+            return failed("{}Undo puts the project back as it was.".format("The original was deleted. " if deletes else ""),
+                          "Revit removed the new family while saving the change")
         path, not_saved = save_file(built, folder, name, choice["replace"])
         keep_workspace = path is None
         return report(facts, choice, family, placed["problems"], left_out, deletes, path, not_saved, built)
@@ -334,8 +336,8 @@ def convert(doc, source, geometry, choice):
 def report(facts, choice, family, problems, left_out, deleted, path, not_saved, built):
     warnings = list(problems)
     if left_out:
-        warnings.append("{} could not be copied: a family's lines must each lie in one plane.{}".format(
-            choices.counted(left_out, "line"), " The original was kept for that reason." if choice["delete"] else ""))
+        warnings.append("{} could not be copied. {}{}".format(
+            choices.counted(left_out, "line"), LINES, " The original was kept for that reason." if choice["delete"] else ""))
     if path is None:
         warnings += [u"The file could not be saved in {}: {}".format(choice["folder"], not_saved), u"It is here for now: {}".format(built)]
     lines = [u"Family: {}".format(choice["name"]), u"Category: {}".format(family["category"])]

@@ -458,9 +458,43 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Shared kit:** a scroll cancels a countdown to close, which is also announced; a divider with nowhere to go is hidden;
   the primary's countdown can be reset. The browser preview can run a tool's real Python over a stand-in for Revit.
 
+## R14 - InPlace to Loadable (2026-12-27)
+
+- **License:** GPL-3.0-only, for this tool's folder alone ([ADR 0011](../decisions/0011-tools-under-gpl.md)).
+- **Authorization:** Rob, 2026-12-27.
+- **Original:** pyChilizer's "InPlace to Loadable", copyright (c) Daria Ivanciucova,
+  <https://github.com/ArchilizerLtd/pyChilizer> (GPL-3.0). Rob Mintzes gave it a window in 2025 and 2026. The method is
+  still pyChilizer's: read the solids and lines, build a family around the bounding box's low corner, load it, place it.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R14). SHA-256:
+  - `script.py`: `7953034d19fe71b911ca3dbac56e90aef52966e36a7beb008a23f9013f94a0ea`
+  - `InPlaceToLoadable_UI.xaml`: `c6c9ba8e3559132386e41cc26290c2ef3a9d5b4a11a489df90bb0ab06d28bb49`
+  - `pyChilizer InPlace to Loadable.py`: `437e79e02bba400a69bd81e47604e95404efb2ddb73394b5546feabc7c2d8a58`
+- **Kept:** what is copied and how, the name `<project number>_<family>`, the original kept unless asked otherwise, one
+  Undo step, and Edit family in the result.
+- **Changed, because it could lose work:**
+  - A family of any category with the chosen name now stops the run. The source looked only for placed Generic Models, and
+    otherwise loaded over the project's own family.
+  - An existing file is replaced only when the user agrees, and only after the conversion has worked. The source replaced it
+    without asking, before it knew.
+  - The original is deleted only when the new family has its volume and its center, and every line was copied. The source
+    deleted it once anything had been placed.
+  - A failed run leaves no family file and no open family document behind.
+- **Changed, because it was wrong:** two solids in one subcategory no longer fail, nor does a solid in the family's own
+  category; a full circle is copied; the new family gets the original's phases and workset, not the active view's; the
+  template starts as the one for the original's category, or Generic Model in any of Revit's languages (it was the first in the
+  list outside a metric English folder); a project number with a slash in it makes a usable name.
+- **New in the window:** what will and won't be copied, what Revit deletes along with the original, and why Delete is
+  unavailable (a group, another user, a newer version in the central model). A source in another design option is refused.
+- **Left out:** nothing a user sees. The source's Ctrl+click diagnostics are the web kit's log here.
+- **Verification:** `tests/test_inplace_to_loadable_run.py` and `tests/test_inplace_to_loadable_page.py` on a stand-in for
+  Revit, and the run on pyRevit's IronPython on both .NET runtimes. The template rules were tried on every language folder of
+  Revit 2024, 2026 and 2027. **The port has not been run in Revit.**
+- **Shared kit:** Escape closes an open list and no longer the window under it; a disabled segment is drawn as one.
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R13, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R14, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

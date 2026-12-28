@@ -27,7 +27,7 @@ class Geometry(object):
 
     def __init__(self):
         self.solids, self.curves = [], []
-        self.meshes, self.surfaces = 0, 0
+        self.meshes, self.surfaces, self.polylines = 0, 0, 0
         self.corner, self.size = None, None
 
     def kept(self):
@@ -70,6 +70,8 @@ def _collect(doc, items, found):
             found.curves.append(item)
         elif isinstance(item, DB.Mesh):
             found.meshes += 1
+        elif isinstance(item, DB.PolyLine):         # which is no Curve; an imported drawing has them
+            found.polylines += 1
 
 
 def subcategory_of(doc, item):
@@ -163,6 +165,9 @@ def left_behind(doc, geometry):
     if geometry.surfaces:
         rows.append({"what": choices.counted(geometry.surfaces, "open surface"), "names": [],
                      "why": "Only closed solids are copied."})
+    if geometry.polylines:
+        rows.append({"what": choices.counted(geometry.polylines, "polyline"), "names": [],
+                     "why": "Lines from an imported drawing are not copied."})
     return rows
 
 

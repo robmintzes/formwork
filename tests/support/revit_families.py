@@ -121,6 +121,15 @@ class Mesh(Shape):
         return [self.low, self.high]
 
 
+class PolyLine(Shape):
+    def __init__(self, low, high):
+        Shape.__init__(self)
+        self.low, self.high = low, high
+
+    def corners(self):
+        return [self.low, self.high]
+
+
 class Curve(Shape):
     IsBound = True
 
@@ -523,7 +532,7 @@ def _feet_and_inches(units, spec, value, for_editing):
 
 def revit_db():
     db = revit_views.revit_db()
-    for kind in (XYZ, Transform, Solid, Mesh, Curve, Line, GeometryInstance, Family, FamilySymbol, FamilyInstance, Transaction):
+    for kind in (XYZ, Transform, Solid, Mesh, PolyLine, Curve, Line, GeometryInstance, Family, FamilySymbol, FamilyInstance, Transaction):
         setattr(db, kind.__name__, kind)
     db.Options = type("Options", (object,), {"DetailLevel": None})
     db.SaveAsOptions = type("SaveAsOptions", (object,), {"OverwriteExistingFile": False})

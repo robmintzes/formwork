@@ -616,6 +616,59 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R14",
+      "title": "InPlace to Loadable",
+      "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/substitute.stack/InPlace to Loadable.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/substitute.stack/InPlace to Loadable.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/inplace_to_loadable/script.py.tmpl",
+            "formwork_engine/templates/inplace_to_loadable/source.py.tmpl",
+            "formwork_engine/templates/inplace_to_loadable/choices.py.tmpl",
+            "formwork_engine/templates/inplace_to_loadable/convert.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/substitute.stack/InPlace to Loadable.pushbutton/InPlaceToLoadable_UI.xaml",
+          "targets": [
+            "formwork_engine/templates/inplace_to_loadable/tool.html.tmpl",
+            "formwork_engine/templates/inplace_to_loadable/tool.css.tmpl",
+            "formwork_engine/templates/inplace_to_loadable/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/substitute.stack/InPlace to Loadable.pushbutton/_support/pyChilizer InPlace to Loadable.py",
+          "targets": [
+            "formwork_engine/templates/inplace_to_loadable/choices.py.tmpl",
+            "formwork_engine/templates/inplace_to_loadable/source.py.tmpl",
+            "formwork_engine/templates/inplace_to_loadable/convert.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/substitute.stack/InPlace to Loadable.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/inplace_to_loadable/spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/substitute.stack/InPlace to Loadable.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/inplace_to_loadable/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "docs/toolbar/tools/inplace-to-loadable.md",
+          "targets": [
+            "formwork_engine/templates/inplace_to_loadable/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

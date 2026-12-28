@@ -152,9 +152,9 @@ class ReadingTests(ToolCase):
 
     def test_open_surfaces_and_shapes_inside_shapes_are_found(self):
         sheet = Solid(XYZ(0, 0, 0), XYZ(1, 1, 0))
-        element = self.add(sheet, revit.GeometryInstance([Solid(XYZ(0, 0, 0), XYZ(1, 1, 1))]))
+        element = self.add(sheet, revit.GeometryInstance([Solid(XYZ(0, 0, 0), XYZ(1, 1, 1))]), revit.PolyLine(XYZ(), XYZ(1, 1, 0)))
         facts = self.open(element).facts
-        self.assertEqual((facts["kept"], [row["what"] for row in facts["left_behind"]]), (["1 solid"], ["1 open surface"]))
+        self.assertEqual((facts["kept"], [row["what"] for row in facts["left_behind"]]), (["1 solid"], ["1 open surface", "1 polyline"]))
 
     def test_a_family_it_hosts_goes_with_it_and_its_own_parts_do_not(self):
         element = self.original()
@@ -340,7 +340,8 @@ class RunTests(ToolCase):
         self.doc.removed_at_commit = True
         result = self.convert(delete=True)
         self.assertEqual((result["status"], result["path"], list(self.folder.iterdir())), ("failed", None, []))
-        self.assertRegex(result["log"][0], "Undo brings back")
+        self.assertEqual((result["summary"], result["log"]), ("Revit removed the new family while saving the change",
+                                                              ["The original was deleted. Undo puts the project back as it was."]))
 
     def test_lines_alone_make_a_family_and_a_full_circle_is_one(self):
         result = self.convert(self.add(Line(XYZ(1, 1, 1), XYZ(4, 1, 1)), Line(XYZ(4, 1, 1), XYZ(4, 1, 9)), Arc(XYZ(2, 2, 1), 0.5), Arc(XYZ(2, 2, 1), 1, sweep=2)))
@@ -353,7 +354,7 @@ class RunTests(ToolCase):
         element = self.add(Solid(XYZ(), XYZ(1, 1, 1)), Line(XYZ(), XYZ(2, 0, 0)), bent)
         result = self.convert(element, delete=True)
         self.assertEqual(result["status"], "partial")
-        self.assertRegex(result["log"][0], "^1 line could not be copied: .* The original was kept for that reason.$")
+        self.assertRegex(result["log"][0], "^1 line could not be copied. .* The original was kept for that reason.$")
         self.assertIn("Copied: 1 solid and 1 line", result["log"])
         self.assertIn(element, self.doc.all())
         # The same for lines alone: what was copied is what has to match.
