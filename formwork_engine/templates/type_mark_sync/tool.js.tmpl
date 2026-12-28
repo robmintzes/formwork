@@ -1015,7 +1015,7 @@
       var found = modelRow(key), source = has(S.picks, key) ? S.picks[key] : found && !found.typed ? found.source : null;
       var auto = S.auto[key];
       text(said, has(S.marks, key) ? "You typed this Type Mark. It goes before the material's." :
-        has(S.picks, key) ? "You picked the material." : "");
+        has(S.picks, key) ? "You picked the " + (type.parts.some(function (part) { return part.layer; }) ? "layer." : "material.") : "");
       show(said, !!said.textContent);
       type.parts.forEach(function (part) {
         var made = detail.parts[part.key], governs = !has(S.marks, key) && source === part.key;
@@ -1088,9 +1088,7 @@
     if (!shared) return;
     var keys = {};
     shared.keys.forEach(function (each) { keys[each] = true; });
-    var label = S.data.categories.filter(function (each) { return each.label === shared.category; })[0];
-    S.only = { kind: "shared", keys: keys, words: "Shared mark " + shared.mark + " · " + (label ? label.label : shared.category) + " · " +
-      count(shared.keys.length, "type") };
+    S.only = { kind: "shared", keys: keys, words: "Shared mark " + shared.mark + " · " + shared.category + " · " + count(shared.keys.length, "type") };
     S.current = key;
     refilter(true);
     if (rows[key]) rows[key].shared.focus();
