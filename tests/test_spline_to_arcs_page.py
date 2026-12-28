@@ -309,7 +309,9 @@ class RenderTests(unittest.TestCase):
         tall = css[css.index("@media (max-width: 760px) and (min-height: 561px)"):]
         self.assertIn("position: sticky", tall)
         self.assertIn("scroll-padding-bottom: var(--sa-foot", tall)
-        self.assertEqual(css.count("position: sticky"), 1)
+        small = css[css.index("@media (max-width: 760px) and (max-height: 560px)"):css.index("@media (max-width: 760px) and (min-height: 561px)")]
+        self.assertIn(".sa-short:not([hidden]) { position: sticky", small)
+        self.assertEqual(css.count("position: sticky"), 2, "one line of what needs a change, where the foot doesn't")
 
     def test_the_preview_pane_scrolls_rather_than_losing_its_numbers_under_the_foot(self):
         css = rendered()["tool.css"]
@@ -354,7 +356,7 @@ assert.ok($("chk-smooth").checked && shown("angle-field"));
 assert.ok(!$("chk-walls").checked && !shown("walls-body") && !shown("walls-reason") && !shown("layer-walls-label"));
 assert.ok(!$("chk-dims").checked && !shown("dims-body") && !shown("dims-reason"));
 assert.equal(label(), "Replace with 8 arcs");
-assert.equal(note(), "Deletes the spline and the 2 dimensions on it. One Undo takes it all back.");
+assert.equal(note(), "Deletes the spline and the 2 dimensions on it. The arcs are detail lines in its line style. One Undo takes it all back.");
 assert.ok($("action-note").classList.contains("sa-does"), "what a run does is printed in ink");
 assert.ok(!locked(run()));
 assert.equal(state(), "Ready \u00b7 nothing changed yet");
@@ -773,8 +775,8 @@ assert.deepEqual($("step-dims").scrolled, {block: "nearest"});
 assert.deepEqual($("sel-radial-type").querySelectorAll("option").map(o => o.textContent), ["Project default", "Radius - 3/32\""]);
 assert.deepEqual(lines("counts"), ["Counting…"]);
 await reply("preview", D.dimensioned.model);
-assert.deepEqual(lines("counts"), ["7 of 8 arcs get a radius dimension.", "Left out: 1 turns less than 5\u00b0."]);
-assert.equal(note(), "Deletes the spline and the 2 dimensions on it. Places 7 radius dimensions. One Undo takes it all back.");
+assert.deepEqual(lines("counts"), ["7 of 8 arcs get a radius dimension.", "Left out: 1 arc turns less than 5\u00b0."]);
+assert.equal(note(), "Deletes the spline and the 2 dimensions on it. The arcs are detail lines in its line style. Places 7 radius dimensions. One Undo takes it all back.");
 assert.equal($("rules-line").textContent, "Skips arcs that turn less than 5\u00b0 and radii over 100'-0\". One for equal radii within 2%.");
 ''')
 
@@ -805,7 +807,7 @@ const none = clone(D.dimensioned.model); none.revision = 30; none.dimension_plan
 await reply("preview", none);
 assert.deepEqual(lines("counts"), ["Choose Radius, Arc length, or both."]);
 assert.ok(!locked(run()) && !shown("dock"));
-assert.equal(note(), "Deletes the spline and the 2 dimensions on it. One Undo takes it all back.");
+assert.equal(note(), "Deletes the spline and the 2 dimensions on it. The arcs are detail lines in its line style. One Undo takes it all back.");
 ''')
 
     def test_with_the_arcs_gone_the_walls_are_dimensioned_on_a_face(self):
@@ -860,7 +862,8 @@ assert.equal(note(), "Nothing can be replaced until the fit is within your limit
 assert.ok($("m-deviation-limit").textContent.startsWith("Over your "));
 assert.ok($("m-deviation-limit").classList.contains("sa-over"));
 await wait(700);
-assert.ok(spoken.some(words => words.startsWith(found.summary) && words.includes(found.issues[0].title)));
+assert.ok(spoken.some(words => words.startsWith(found.summary) && words.includes(found.issues[0].title) &&
+  words.endsWith("Suggested: " + found.issues[0].actions[0].label + ".")));
 tap($("btn-show-issue"));
 assert.deepEqual(calls("pin"), [["pin", 0]]); assert.deepEqual(calls("frame"), [["frame", 0]]);
 assert.equal(spoken[spoken.length - 1], "Piece 1, as the drawing says it");
@@ -916,6 +919,24 @@ tap($("issue-fixes").children[0]); await reply("preview", D.first.model);
 assert.ok(!shown("dock"));
 assert.equal(document.activeElement, $("canvas-wrap"), "the bar is gone: the drawing, never the button that runs");
 ''')
+
+    def test_in_a_small_window_what_needs_a_change_is_under_the_drawing(self):
+        self.run_page(self.BLOCKED + r'''
+const found = D.blocked.model.diagnosis;
+const pane = $("canvas-wrap").parentNode, around = pane.children.filter(each => ["canvas-wrap", "dock", "strip"].includes(each.id)).map(each => each.id);
+assert.deepEqual(around, ["canvas-wrap", "dock", "strip"]);
+assert.ok(shown("short-note")); assert.equal($("short-note").textContent, found.summary);
+seen([{isIntersecting: false}, {isIntersecting: true}]); assert.ok(!shown("short-note"), "the bar itself is in view");
+seen([{isIntersecting: false}]); assert.ok(shown("short-note"));
+tap($("issue-fixes").children[0]);
+$("canvas-wrap").getBoundingClientRect = () => ({top: -400, bottom: -120});
+await reply("preview", D.first.model);
+assert.equal(document.activeElement, $("action-note"), "the drawing is out of view, so the note has the keyboard");
+assert.ok(!shown("short-note")); assert.equal($("short-note").textContent, "");
+type($("in-tolerance"), "wide"); await wait(900);
+assert.ok(shown("short-note")); assert.ok($("short-note").textContent.startsWith("Correct the marked field"));
+''', before='let seen; window.IntersectionObserver = class { constructor(fn) { seen = fn; } observe() {} }; '
+            'window.innerHeight = 522; window.matchMedia = query => ({matches: !query.includes("min-"), addEventListener() {}});')
 
     def test_next_takes_the_drawing_along_once_show_it_has_pinned(self):
         self.run_page(self.BLOCKED + r'''
@@ -978,7 +999,7 @@ assert.equal(note(), "Deletes the spline and the 2 dimensions on it. Deletes the
         self.run_page(r'''
 const init = clone(D.init); init.source.losses = "";
 await open(D, null, init);
-assert.equal(note(), "Deletes the spline. One Undo takes it all back.");
+assert.equal(note(), "Deletes the spline. The arcs are detail lines in its line style. One Undo takes it all back.");
 ''')
 
     def test_execute_sends_the_revision_on_screen_then_closes(self):
@@ -1257,7 +1278,7 @@ init.source.losses = "<i>2</i> dimensions";
 await open(D, null, init);
 assert.equal($("sel-type").querySelectorAll("option")[0].textContent, "<img src=x>");
 assert.equal($("sel-base").querySelectorAll("option")[0].textContent, "<b>One</b>");
-assert.equal(note(), "Deletes the spline and the <i>2</i> dimensions on it. One Undo takes it all back.");
+assert.equal(note(), "Deletes the spline and the <i>2</i> dimensions on it. The arcs are detail lines in its line style. One Undo takes it all back.");
 assert.equal(document.body.querySelectorAll("img").filter(el => el.getAttribute("src") === "x").length, 0);
 ''')
 

@@ -598,7 +598,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   some of them; settings are kept when a wall type's name has letters outside ASCII.
 - **Simpler:** the page draws the walls that Python planned; the source had a second copy of that math in the page.
 - **Reworded:** one word for one thing. An arc or straight line of the fit is a piece; its limits are named as the controls are.
-- **Left out:** nothing a user sees.
+- **Left out:** nothing a user sees. The exterior side and "Delete the arcs" are no longer remembered: they belong to one spline.
 - **Shared kit:** `changes.py` and `line_elements.py` in the web host, for any tool that changes the project or draws lines in
   the place of others.
 - **Verification:** `tests/test_spline_arcs_profile.py`, `tests/test_spline_arcs_walls.py` and
@@ -606,6 +606,10 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   `tests/test_spline_to_arcs_drawing.py` and `tests/test_spline_to_arcs_page.py` on a stand-in for Revit; the whole of its
   Python but the window on pyRevit's IronPython on both .NET runtimes. The source passed its own checks in Revit 2022 to
   2027. **The port has not been run in Revit.**
+- **Code review:** round one by GPT-6.3 Astra and Gemini 4 Neon, separately (22 findings, 16 different ones; 11 accepted, three
+  in part). Round two by Astra (nine findings, eight accepted, one in part).
+- **Interface review:** both rounds by Claude Fable 5.2 (21 findings, then six, all accepted). The fixes from both second rounds
+  have tests but no third review.
 
 ## R17 - Segment Slicer (2026-12-28)
 

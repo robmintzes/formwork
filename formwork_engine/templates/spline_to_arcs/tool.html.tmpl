@@ -200,10 +200,11 @@
       <div><span id="m-pieces-name">Pieces</span><strong id="m-pieces">…</strong></div>
       <div><span>Farthest from the spline</span><strong id="m-deviation">…</strong><small id="m-deviation-limit"></small></div>
       <div><span id="m-shortest-name">Shortest piece</span><strong id="m-shortest">…</strong><small id="m-shortest-note"></small></div>
-      <div><span>Smallest radius</span><strong id="m-radius">…</strong></div>
+      <div><span>Smallest radius</span><strong id="m-radius">…</strong><small id="m-radius-note"></small></div>
     </div>
   </section>
 </main>
+<p class="sa-short" id="short-note" aria-hidden="true" hidden></p>
 <div class="sa-bottom" id="foot">
   <div class="sa-dock" id="dock" role="group" aria-label="What needs a change" hidden>
     <div class="sa-issue" id="issue">
@@ -220,7 +221,7 @@
     </div>
   </div>
   <footer class="ws-actions">
-    <p class="ws-actions__note" id="action-note">Reading the spline…</p>
+    <p class="ws-actions__note" id="action-note" tabindex="-1">Reading the spline…</p>
     <button class="btn btn--secondary" id="btn-restore" type="button">Restore defaults</button>
     <button class="btn btn--secondary" id="btn-close" type="button">Close</button>
     <button class="btn btn--primary ws-primary" id="btn-apply" type="button" aria-disabled="true" aria-describedby="action-note"><span class="ws-primary__icon" aria-hidden="true">↗</span><span id="apply-label">Replace spline</span></button>
