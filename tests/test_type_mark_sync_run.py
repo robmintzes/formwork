@@ -429,6 +429,8 @@ class RunTests(ToolCase):
         done = self.done(SLAB, marks={SLAB: "ST-01"})
         self.assertEqual((done["status"], done["duplicates"]), ("success", [{"category": "Floors", "mark": "ST-01", "types": 2}]))
         self.assertEqual(done["warnings"], ["Revit warns: Something else. (2 times)"], "its warning of the same mark is said once, by the tool")
+        self.doc.failures = []
+        self.assertEqual(self.done(OAK)["duplicates"], [], "this run has no part in the other two")
 
     def test_only_the_last_preview_runs(self):
         first = self.preview(OAK)["revision"]
