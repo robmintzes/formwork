@@ -38,6 +38,10 @@ def is_free_workset(doc, name):
     return DB.WorksetTable.IsWorksetNameUnique(doc, name)
 
 
+def user_worksets(doc):
+    return list(DB.FilteredWorksetCollector(doc).OfKind(DB.WorksetKind.UserWorkset))
+
+
 def _workset_of(doc, element):
     workset = doc.GetWorksetTable().GetWorkset(element.WorksetId) if doc.IsWorkshared else None
     return "" if workset is None else workset.Name
@@ -87,7 +91,7 @@ def read(doc):
         found.append({"id": eid_int(link.Id), "name": name, "turned": way, "boxes": boxes or [], "note": u"" if reason is None else u"Revit could not read it ({}).".format(reason.rstrip("."))})
     worksets = [] if not doc.IsWorkshared else sorted(
         ({"id": workset.Id.IntegerValue, "name": workset.Name, "open": bool(workset.IsOpen), "owner": "" if workset.IsEditable else workset.Owner or ""} for workset in
-         DB.FilteredWorksetCollector(doc).OfKind(DB.WorksetKind.UserWorkset)), key=lambda workset: workset["name"].lower())
+         user_worksets(doc)), key=lambda workset: workset["name"].lower())
     return {"names": [box.Name for box in own_boxes], "workshared": bool(doc.IsWorkshared), "worksets": worksets,
             "active": doc.GetWorksetTable().GetActiveWorksetId().IntegerValue if doc.IsWorkshared else None,
             "used": [box.WorksetId.IntegerValue for box in own_boxes] if doc.IsWorkshared else [], "links": found, "unloaded": sorted(set(unloaded))}

@@ -45,7 +45,8 @@ class Copying(object):
 
     def copy(self, row):
         """The name of the copy. Raises Refused."""
-        if self.plan.workset and self.workset is None:
+        # Made in a transaction of its own, a new workset may have been taken back when that ended.
+        if self.plan.workset and self.workset not in [workset.Id.IntegerValue for workset in reader.user_worksets(self.doc)]:
             raise Refused(u"There is no workset {} for it.".format(self.plan.workset["name"]))
         name, reason = refused(lambda: self._copy(row))
         if reason is not None:
@@ -70,7 +71,9 @@ class Copying(object):
             raise Refused("Revit copied {} for it.".format("something else along" if made else "nothing"))
         box = self.doc.GetElement(made[0])
         # Revit doesn't let the Name of a scope box be set, only its parameter.
-        self._set(box, DB.BuiltInParameter.VOLUME_OF_INTEREST_NAME, row["name"], "name")
+        if box.Name != row["name"]:
+            self._set(box, DB.BuiltInParameter.VOLUME_OF_INTEREST_NAME, row["name"], "name")
+        self.doc.Regenerate()
         if box.Name != row["name"]:
             raise Refused(u"Revit called the copy {}.".format(box.Name))
         middle, reach = reader.middle_of(box)
@@ -79,7 +82,7 @@ class Copying(object):
         straight = max(abs(a - b) for a, b in zip(row["link"]["turned"], STRAIGHT)) <= 1e-6
         if max(abs(a - b) for a, b in list(zip(reach, row["box"]["reach"]))[0 if straight else 2:]) > PLACE:       # turned, only its height can be compared
             raise Refused("The copy did not have the size of the original.")
-        if self.workset is not None:            # last: Revit may say less about a copy once it is on a closed workset
+        if self.workset is not None and box.WorksetId.IntegerValue != self.workset:         # last: Revit may say less about a copy once it is on a closed workset
             self._set(box, DB.BuiltInParameter.ELEM_PARTITION_PARAM, self.workset, "workset")
             if box.WorksetId.IntegerValue != self.workset:
                 raise Refused(u"Revit did not put the copy on the workset {}.".format(self.plan.workset["name"]))

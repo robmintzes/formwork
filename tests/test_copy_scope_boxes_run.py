@@ -178,6 +178,13 @@ class RunTests(ToolCase):
         done = self.apply("Level 2", workset={"new": "Scope Boxes"})["done"]
         self.assertEqual((done["status"], done["warnings"], len(self.boxes())), ("failed", ["Revit would not make the workset Scope Boxes (Worksets are locked)."], 2))
         self.assertEqual(self.script.remembered.read("copy-scope-boxes"), {}, "what failed isn't remembered")
+        self.doc.refuses_worksets, self.doc.failures = None, [("Copy Scope Boxes", ("Error", "Not this workset."))]
+        self.doc.at_commit = lambda name: setattr(self.doc, "failures", [])         # it is made, and taken back when that ends
+        done = self.apply("Level 2", workset={"new": "Scope Boxes"})["done"]
+        self.assertEqual((done["status"], done["warnings"], len(self.boxes()), len(self.doc.worksets)), ("failed", ["Revit took the change back: Not this workset."], 2, 4))
+
+    def test_what_is_right_already_is_left_alone(self):
+        self.assertEqual(self.apply("Level 2", workset={"id": self.doc.active_workset})["done"]["status"], "success")
 
     def test_without_worksets(self):
         self.use(revit.project(workshared=False))
@@ -198,7 +205,7 @@ class RunTests(ToolCase):
                                      (dict(without=("ELEM_PARTITION_PARAM",)), dict(without=()), "Revit would not set the workset of the copy."),
                                      (dict(locked=("VOLUME_OF_INTEREST_NAME",)), dict(locked=()), "Revit would not set the name of the copy.")):
             self.doc.__dict__.update(change)
-            self.assertEqual(self.apply("Level 2")["done"]["rows"][0]["reason"], reason)
+            self.assertEqual(self.apply("Level 2", own={"Level 2": "Second"})["done"]["rows"][0]["reason"], reason)
             self.doc.__dict__.update(back)
             self.assertEqual(set(self.boxes()), {"Level 1", "Core"})
         self.doc.keeps_names = True

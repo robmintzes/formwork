@@ -98,6 +98,8 @@ class ScopeBox(Element):
             raise BadArgument("name cannot include prohibited characters.")
         if self._free(value) != value:
             raise BadArgument("Name must be unique.")
+        if value == self._name:
+            return False                # Revit may say no to what is so already
         if not self.Document.keeps_names:
             self._name = value
         return True
@@ -115,6 +117,8 @@ class ScopeBox(Element):
 
     def _move_to(self, workset):
         self.Document.must_be_open()
+        if workset == self.WorksetId.IntegerValue:
+            return False
         if not self.Document.stuck:
             self.WorksetId = WorksetId(workset)
         return True
