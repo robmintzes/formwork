@@ -80,9 +80,13 @@ def views_on(doc, sheet):
     return [eid_int(port.ViewId) for port in ports if port is not None]
 
 
+def is_sheet(view):
+    return isinstance(view, DB.ViewSheet)
+
+
 def sheet_of(doc, active):
     """{"name", "views": [id]} of the active sheet, or the one the active view is on, or None."""
-    sheet = active if isinstance(active, DB.ViewSheet) else None
+    sheet = active if active is not None and is_sheet(active) else None
     if sheet is None and active is not None:
         on = [port.SheetId for port in DB.FilteredElementCollector(doc).OfClass(DB.Viewport) if port.ViewId == active.Id]
         sheet = doc.GetElement(on[0]) if on else None
@@ -93,7 +97,7 @@ def views_in(doc, elements):
     """([id] of the views that some views, viewports and sheets stand for, how many elements were something else)."""
     found, others = [], 0
     for element in elements:
-        if isinstance(element, DB.ViewSheet):
+        if is_sheet(element):
             found += views_on(doc, element)
         elif isinstance(element, DB.Viewport):
             found.append(eid_int(element.ViewId))

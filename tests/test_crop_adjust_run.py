@@ -65,6 +65,7 @@ class StartTests(ToolCase):
         self.assertEqual(init["sheet"], {"name": "A-101 - Floor plans", "views": self.id("Level 1", "Level 2", "Key")})
         self.assertEqual([(view["name"], view["kind"]) for view in init["more"]], [("Key", "Legend")])
         self.assertEqual((init["settings"]["mode"], init["settings"]["measured"], init["settings"]["linked"], init["metric"]), ("expand", "sheet", True, False))
+        self.assertEqual((init["here"], init["one"]), (None, "1'-0\""))
 
     def test_the_selection_comes_first(self):
         grid = next(element for element in self.doc.all() if isinstance(element, revit.Grid))
@@ -79,6 +80,9 @@ class StartTests(ToolCase):
         self.doc.ActiveView = self.views["Details"]
         init = self.window.init_data()
         self.assertEqual((init["start"]["from"], init["start"]["views"], init["active"]), ("sheet", self.id("Wing - Enlarged", "Section 1", "Notes"), None))
+        self.assertIsNone(init["here"], "a sheet is no view to choose")
+        self.doc.ActiveView = self.views["Site"]
+        self.assertEqual(self.window.init_data()["here"], {"name": "Site", "why": "Its crop is off. Turn on Crop View, then come back."})
         for active in ("Site", None):
             self.doc.ActiveView = self.views.get(active)
             init = self.window.init_data()
@@ -111,7 +115,7 @@ class RequestTests(ToolCase):
         self.assertEqual(model["measured"], "1/2\" on the sheet is 4'-0\" at 1/8\" = 1'-0\" and 2'-0\" at 1/4\" = 1'-0\".")
         self.assertEqual((model["asked"]["crop"], model["asked"]["offsets"]), (dict.fromkeys(("top", "bottom", "left", "right"), '1/2"'), {}))
         model = self.preview("Level 1", "Level 1 - East half", mode="shrink", measured="model", linked=False, sides={"top": "2", "left": "0"}, annotation=True, offsets="4'")
-        self.assertEqual(model["asked"], {"crop": {"top": "2'-0\""}, "offsets": dict.fromkeys(("top", "bottom", "left", "right"), "4'-0\"")})
+        self.assertEqual(model["asked"], {"crop": {"top": "2'-0\""}, "offsets": dict.fromkeys(("top", "bottom", "left", "right"), "4'-0\"")}, "its distance is on the sheet all the same")
         self.assertEqual({row["name"]: row["offsets"] for row in model["views"]}, {"Level 1": True, "Level 1 - East half": False})
         model = self.preview("Level 1", "Section 1", sides="2'", measured="model")
         self.assertEqual([row["after"] for row in model["views"]], [["104'-0\"", "84'-0\""], ["98'-0\"", "54'-0\""]])
@@ -133,6 +137,12 @@ class RequestTests(ToolCase):
         self.assertEqual(model["cards"][1:], [{"name": "Width", "value": "50'-0\"", "note": "Was 100'-0\", 50'-0\" narrower"}, {"name": "Height", "value": "80'-0\"", "note": "No change"}])
         self.assertEqual(self.preview(mode="size", size={"width": '10"', "height": '5"'})["views"][0]["after"], ["80'-0\"", "40'-0\""])
         self.assertEqual(self.row(self.preview(mode="size", measured="model", size={"width": "100'"}), "Level 1")["why"], "Its crop has that size already.")
+
+    def test_a_distance_in_the_building_that_is_measured_on_the_sheet(self):
+        self.assertEqual(self.preview(sides="2")["far"], "2'-0\" on the sheet is 192'-0\" in the model at 1/8\" = 1'-0\". For a distance in the building, choose In the model.")
+        self.assertRegex(self.preview(mode="size", size={"width": "40'"})["far"], "^40'-0\" on the sheet is 3840'-0\" in the model")
+        for settings in (dict(sides="2", measured="model"), dict(sides='2"'), dict(sides="2", mode="shrink"), {}, dict(annotation=True, offsets="2")):
+            self.assertEqual(self.preview(**settings)["far"], "", settings)
 
     def test_a_crop_that_would_be_nothing(self):
         for settings, why in ((dict(mode="shrink", sides="60'", measured="model"), "Nothing would be left of its crop."),
@@ -243,7 +253,7 @@ class ViewTests(ToolCase):
         model = self.preview("Wing - Enlarged", sides='1/2"')
         self.assertEqual((model["drawing"]["after"], model["drawing"]["note"]), ([[-2, -2], [46, -2], [46, 32], [-2, 32]], "Drawn as a rectangle, because Revit doesn't say where its outline is."))
         done = self.window.apply(model["revision"])["done"]
-        self.assertEqual((done["status"], done["views"][0]["said"]), ("success", ["44'-0\" x 34'-0\", was 44'-0\" x 30'-0\""]), "the size it has, not the one that was expected")
+        self.assertEqual((done["status"], done["views"][0]["said"]), ("success", ["44'-0\" × 34'-0\", was 44'-0\" × 30'-0\""]), "the size it has, not the one that was expected")
         self.assertEqual((view.box, view.shape[0]), ((-2, -2, 42, 32), (42, -2)))
         view.box, view.shifts_shape = (0, 0, 60, 30), 0.1
         self.assertEqual(self.apply("Wing - Enlarged", sides='1/2"')["done"]["views"][0]["reason"], "Its crop did not come out as it was drawn.", "checked all the same")
@@ -261,13 +271,14 @@ class ViewTests(ToolCase):
         self.assertEqual(model["cards"][3], {"name": "Annotation crop", "value": "1 1/2\"", "note": "Was 1\" from the crop, on the sheet."})
         model = self.preview("Level 2", mode="shrink", annotation=True, annotation_linked=False, offsets={"left": '1/4"'})
         self.assertEqual(model["cards"][3]["note"], "Was top 1\", bottom 1/2\", left 1\" and right 1\" from the crop, on the sheet. Now top 1\", bottom 1/2\", left 3/4\" and right 1\".")
-        model = self.preview(mode="size", measured="model", annotation=True, offsets="4'")
-        self.assertAlmostEqual(self.window.plan.decisions[self.id("Level 1")[0]]["offsets"][0], INCH / 2)
+        for measured in ("sheet", "model"):
+            self.preview(mode="size", measured=measured, annotation=True, offsets='1/2"')
+            self.assertAlmostEqual(self.window.plan.decisions[self.id("Level 1")[0]]["offsets"][0], INCH / 2)
         model = self.preview(sides='1/2"')
         self.assertEqual((model["drawing"]["annotation_after"][0], model["drawing"]["offsets"]), ([-22, -22], []), "it goes along")
 
     def test_the_least_that_an_annotation_crop_can_be(self):
-        model = self.preview(mode="shrink", sides="1'", measured="model", annotation=True, annotation_linked=False, offsets={"top": "10'", "left": "10'", "right": "4'"})
+        model = self.preview(mode="shrink", sides="1'", measured="model", annotation=True, annotation_linked=False, offsets={"top": '10"', "left": '10"', "right": '1/2"'})
         self.assertEqual(model["views"][0]["notes"], ["Its dependent view keeps its own crop.", "Annotation crop: top and left stop at 1/8\", the least that Revit allows."])
         self.assertEqual(self.window.plan.decisions[self.id("Level 1")[0]]["offsets"], [LEAST, INCH, LEAST, INCH / 2])
         self.assertEqual(self.preview("East", mode="shrink", annotation=True, offsets='1"')["views"][0]["why"], "Its annotation crop is as close as Revit allows, 1/8\" on the sheet.")
@@ -318,6 +329,7 @@ class ViewTests(ToolCase):
     def test_metric_projects(self):
         self.use(revit.project(metric=True))
         model = self.preview("Level 1", "Section 1", sides="10")
+        self.assertEqual(self.window.init_data()["one"], "1 mm")
         self.assertEqual((model["views"][0]["scale"], model["measured"]), ("1:96", "10 mm on the sheet is 960 mm at 1:96 and 480 mm at 1:48."))
         self.assertEqual(self.preview(mode="shrink", annotation=True, offsets="100 mm")["views"][0]["notes"][1], "Annotation crop: top, bottom, left and right stop at 3.2 mm, the least that Revit allows.")
 
@@ -332,16 +344,16 @@ class ViewTests(ToolCase):
         names = [name for name, view in self.views.items() if view.ViewType != "DrawingSheet"]
         model = self.preview(*names, sides='1/2"')
         self.assertEqual((len(model["views"]), model["counts"]["stays"], model["counts"]["locked"], model["counts"]["changes"]), (150, 15, 7, 128))
-        self.assertTrue(model["measured"].endswith(" and something else at 2 other scales."), model["measured"])
+        self.assertTrue(model["measured"].endswith(" and other distances at 2 other scales."), model["measured"])
 
 
 class RunTests(ToolCase):
     def test_several_views_in_one_step(self):
         done = self.apply("Level 1", "Section 1", "East", sides='1/2"', annotation=True, offsets='1/8"')["done"]
-        self.assertEqual((done["status"], done["summary"]), ("success", "Changed the crop of 3 views"))
+        self.assertEqual((done["status"], done["summary"]), ("success", "Changed 3 views"))
         self.assertEqual([(view["name"], view["said"]) for view in done["views"]], [
-            ("Level 1", ["108'-0\" x 88'-0\", was 100'-0\" x 80'-0\"", "annotation crop changed"]), ("Section 1", ["98'-0\" x 54'-0\", was 94'-0\" x 50'-0\""]),
-            ("East", ["208'-0\" x 55'-0\", was 200'-0\" x 47'-0\"", "annotation crop changed"])])
+            ("Level 1", ["108'-0\" × 88'-0\", was 100'-0\" × 80'-0\"", "annotation crop changed"]), ("Section 1", ["98'-0\" × 54'-0\", was 94'-0\" × 50'-0\""]),
+            ("East", ["208'-0\" × 55'-0\", was 200'-0\" × 47'-0\"", "annotation crop changed"])])
         self.assertEqual((self.views["Level 1"].box, self.views["Level 1"].depth), ((-14, -14, 94, 74), (-10.0, 0.0)), "how deep it is stays")
         self.assertAlmostEqual(self.views["East"].offsets[2], INCH / 4)
         self.assertEqual(self.doc.events, ["start Bulk Crop Adjust", "commit Bulk Crop Adjust"] * 3 + ["one step: Bulk Crop Adjust", "repaint"])
@@ -349,7 +361,7 @@ class RunTests(ToolCase):
     def test_a_view_comes_off_its_scope_box_and_the_others_stay(self):
         self.views["Section 1"].scope_box = self.views["Level 2"].scope_box
         done = self.apply("Level 1", "Level 2", sides='1/2"', detach=True, left_out=())["done"]
-        self.assertEqual(done["views"][1]["said"], ["104'-0\" x 84'-0\", was 100'-0\" x 80'-0\"", "off scope box Core"])
+        self.assertEqual(done["views"][1]["said"], ["104'-0\" × 84'-0\", was 100'-0\" × 80'-0\"", "off scope box Core"])
         self.assertEqual((self.views["Level 2"].scope_box, self.views["Level 2"].box), (revit.NONE, (-12, -12, 92, 72)))
         self.assertNotEqual(self.views["Section 1"].scope_box, revit.NONE)
         self.setUp()
@@ -414,7 +426,7 @@ class RunTests(ToolCase):
         self.views["Section 1"].refuses = "The view is locked."
         self.views["East"].sticks = True
         done = self.apply("Level 1", "Section 1", "East", sides='1/2"')["done"]
-        self.assertEqual((done["status"], done["summary"]), ("partial", "Changed the crop of 1 view"))
+        self.assertEqual((done["status"], done["summary"]), ("partial", "Changed 1 view; 2 stay as they were"))
         self.assertEqual([view["reason"] for view in done["views"]], ["", "Revit would not change it (The view is locked).", "Its crop did not come out as it was drawn."])
         self.assertEqual(self.views["Level 1"].on_paper(), (108, 88))
 
@@ -500,7 +512,7 @@ class WindowTests(ToolCase):
         self.views["Section 1"].box = (0, 0, 1, 1)
         self.views["Site"].CropBoxActive = True
         self.doc.elements.pop(self.id("Section 1")[0])
-        self.assertEqual(self.window.apply(model["revision"])["done"]["summary"], "Changed the crop of 1 view")
+        self.assertEqual(self.window.apply(model["revision"])["done"]["summary"], "Changed 1 view")
 
     def test_what_was_read_is_old_after_a_change(self):
         model = self.preview(sides="1'", measured="model")

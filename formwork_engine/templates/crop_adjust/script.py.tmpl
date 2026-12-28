@@ -96,11 +96,13 @@ class CropAdjustWindow(WebToolWindow):
         views       [{"id", "name", "kind", "sheet": number or ""}] of every view whose crop is on, for the list to pick from
         start       {"views": [id], "from": "selection", "sheet", "view" or "none"}: what the window opens on, and "ignored": how
                     many selected elements were no views
-        active      the active view, like those in "views", or None when it is a sheet or its crop is off
+        active      the active view, like those in "views", or None when it isn't one of them
+        here        {"name", "why"}: why the active view can't be chosen, when it isn't in "views" and no sheet, or None
         sheet       {"name", "views": [id]} of the sheet that is active or that the active view is on, or None
         more        [view], like those in "views", that are in "start" or "sheet" but can't be picked, such as a legend
         settings    what was used last, as ``preview`` takes it
-        metric      whether examples should be in millimeters"""
+        metric      whether examples should be in millimeters
+        one         what a 1 without a unit is, in words. "" when Revit doesn't read it"""
         self._at_home()
         self.forget()
         listed, active = [reader.for_page(view, self._sheets()) for view in reader.views_with_crops(self.doc)], self.doc.ActiveView
@@ -114,10 +116,16 @@ class CropAdjustWindow(WebToolWindow):
             start = {"views": sheet["views"], "from": "sheet"}
         else:
             start = {"views": [here["id"]] if here else [], "from": "view" if here else "none"}
+        why = None
+        if active is not None and here is None and not reader.is_sheet(active):
+            why = {"name": active.Name, "why": reader.read(self.doc, active, self._sheets())["why_not"]}
+        words = reader.Words(self.doc)
+        one = words.read("1")
         more = sorted(set(start["views"] + (sheet["views"] if sheet else [])) - set(known))
         return {"views": listed, "start": dict(start, ignored=others if chosen else 0), "active": here, "sheet": sheet,
                 "more": [reader.for_page(self.doc.GetElement(eid(view)), self._sheets()) for view in more],
-                "settings": dict(plans.settings_from(remembered.read(STORE)), detach=False), "metric": reader.Words(self.doc).metric}
+                "settings": dict(plans.settings_from(remembered.read(STORE)), detach=False), "metric": words.metric,
+                "here": why, "one": "" if one is None else words.length(one)}
 
     @expose
     def client_error(self, message="", stack=""):
@@ -137,6 +145,7 @@ class CropAdjustWindow(WebToolWindow):
         asked       {"crop": {side, "width" or "height": the distance in the project's words}, "offsets": {side: the same}}
         errors      {"sides.top", "size.width", "offsets.left" and so on: sentence}. With any of them, nothing is asked
         measured    a sentence about where the distances are measured
+        far         a sentence for somebody who seems to have chosen the wrong one, or ""
         views       [{"id", "name", "kind", "sheet", "scale", "state": "changes", "ready", "locked" by its scope box or "stays",
                     "why": why it is locked or stays, "left_out", "notes": [sentence], "scope_box", "now": [width, height] in
                     words or None, "after": the same, when it changes, "offsets": whether its annotation crop changes}], by sheet and

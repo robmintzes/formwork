@@ -1012,7 +1012,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual(found["rows"], [["Key", "stays", None], ["Level 2", "changes", ["104'-0\"", "84'-0\""]], ["M\u00f6bel", "changes", ["108'-0\"", "88'-0\""]],
                                          ["Section 1", "changes", ["98'-0\"", "54'-0\""]], ["Wing - Enlarged", "changes", ["44'-0\"", "34'-0\""]]], details)
         self.assertEqual(found["measured"], "1/2\" on the sheet is 4'-0\" at 1/8\" = 1'-0\" and 2'-0\" at 1/4\" = 1'-0\".", details)
-        self.assertEqual((found["summary"], found["said"]), ("Changed the crop of 4 views", ["104'-0\" x 84'-0\", was 100'-0\" x 80'-0\"", "off scope box Core", "annotation crop changed"]), details)
+        self.assertEqual((found["summary"], found["said"]), ("Changed 4 views", ["104'-0\" × 84'-0\", was 100'-0\" × 80'-0\"", "off scope box Core", "annotation crop changed"]), details)
         self.assertEqual((found["errors"], found["bad"], found["again"], found["page"], found["surprises"], found["events"]), ({}, None, "M\u00f6bel", True, 0, "one step: Bulk Crop Adjust"), details)
 
     def test_crop_adjust_on_netfx(self) -> None:

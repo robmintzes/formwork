@@ -34,6 +34,7 @@ SAME_PLACE = 0.001              # feet
 SMALLEST = 0.01                 # feet: a crop that small is a mistake
 LEAST_OFFSET = 1.0 / 96         # feet on the sheet: Revit keeps an annotation crop 1/8" away
 FARTHEST = 100000.0             # feet: Revit has no room for more
+FAR = 3                         # times its size: a crop that grows more was measured in the wrong place
 LONGEST_TEXT = 40
 SCALES = {384: "1/32", 192: "1/16", 128: "3/32", 96: "1/8", 64: "3/16", 48: "1/4", 32: "3/8", 24: "1/2", 16: "3/4", 12: "1", 8: "1 1/2", 4: "3"}
 
@@ -210,7 +211,7 @@ def settings_from(sent):
     sides       {side: text}, for expand and shrink
     size        {"width", "height": text}, for size
     annotation  whether the offsets of the annotation crop change, too, and "annotation_linked"
-    offsets     {side: text}: added, taken away, or for size the offsets themselves
+    offsets     {side: text}: added, taken away, or for size the offsets themselves. Always on the sheet, as Revit keeps them
     detach      whether views come off their scope box"""
     sent = sent if isinstance(sent, dict) else {}
     return {"mode": sent["mode"] if sent.get("mode") in MODES else "expand",
@@ -309,11 +310,11 @@ def _offsets_after(facts, request, notes, metric):
         return None
     if facts["why_no_offsets"]:
         raise Stays(facts["why_no_offsets"])
-    factor, after, raised = 1.0 if request["measured"] == "sheet" else 1.0 / facts["scale"], [], []
+    after, raised = [], []
     for side, now in zip(SIDES, facts["offsets"]):
         value = now
         if side in given:
-            by = given[side] * factor
+            by = given[side]
             value = by if mode == "size" else now + by if mode == "expand" else now - by
             if value < LEAST_OFFSET - NOTHING:
                 raised.append(side)
@@ -402,8 +403,10 @@ class Plan(object):
                          "after": self._size(decision["box"]), "offsets": decision["offsets"] is not None})
         known = [facts for facts in self.views if facts["view"] == shown]
         written = self.words.sheet if self.request["measured"] == "sheet" else self.words.length
-        asked = dict((group, dict((name, written(value)) for name, value in self.request[group].items())) for group in ("crop", "offsets"))
+        asked = {"crop": dict((name, written(value)) for name, value in self.request["crop"].items()),
+                 "offsets": dict((side, self.words.sheet(value)) for side, value in self.request["offsets"].items())}
         return {"can_run": counts["changes"] > 0, "asks": self.request["asks"], "asked": asked, "counts": counts, "views": rows, "measured": self.measured(),
+                "far": self.far(),
                 "cards": self.cards(known[0]) if known else [], "drawing": self.drawing(known[0], behind) if known and known[0]["box"] else None}
 
     def _size(self, box):
@@ -509,6 +512,18 @@ class Plan(object):
             return self.words.sheet(offsets[0]), ""
         return "Varies", _capital(_join(["{} {}".format(side, self.words.sheet(offset)) for side, offset in zip(SIDES, offsets)]))
 
+    def far(self):
+        """A sentence for somebody who typed a distance in the building and has it measured on the sheet, or ""."""
+        if self.request["measured"] != "sheet":
+            return ""
+        for facts in self.changing():
+            now, after = facts["box"], self.decisions[facts["view"]]["box"]
+            if after and any(after[axis + 2] - after[axis] > FAR * (now[axis + 2] - now[axis]) for axis in (0, 1)):
+                typed = max(self.request["crop"].values())
+                return "{} on the sheet is {} in the model at {}. For a distance in the building, choose In the model.".format(
+                    self.words.sheet(typed), self.words.length(typed * facts["scale"]), self.words.scale(facts["scale"]))
+        return ""
+
     def measured(self):
         """One sentence about what a distance on the sheet is in the model."""
         if self.request["measured"] == "model":
@@ -519,7 +534,7 @@ class Plan(object):
             return "Printed size. Each view turns it into a distance in the model by its own scale."
         parts = ["{} at {}".format(self.words.length(values[0] * scale), self.words.scale(scale)) for scale in scales[:3]]
         if len(scales) > 3:
-            parts.append("something else at {}".format(counted(len(scales) - 3, "other scale")))
+            parts.append("other distances at {}".format(counted(len(scales) - 3, "other scale")))
         return "{} on the sheet is {}.".format(self.words.sheet(values[0]), _join(parts))
 
 
