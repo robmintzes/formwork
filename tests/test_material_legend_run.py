@@ -124,6 +124,8 @@ class ReadTests(ToolCase):
             self.assertRaisesRegex(ValueError, "Another project is active", self.window.preview, self.state)
         self.doc.IsReadOnly = True
         self.assertRaisesRegex(ValueError, "busy", self.window.apply, model["revision"])
+        self.doc.IsReadOnly, self.doc.IsModifiable = False, True
+        self.assertRaisesRegex(ValueError, "busy", self.window.apply, model["revision"])
         self.doc.IsValidObject = False
         self.assertRaisesRegex(ValueError, "closed", self.window.init_data)
 
