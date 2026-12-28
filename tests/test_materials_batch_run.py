@@ -1015,11 +1015,11 @@ class LibraryTests(ToolCase):
         self.call("edit_mark", "WD-02", "WD-20")
         copy, library = str(self.folder / "Finishes.materialsbatch-origin.xlsx"), self.path
 
-        def sort_the_copy(name):
+        def write_into_the_copy(name):
             self.path = copy
-            self.rewrite("CP-01", 0, "CP-02")
+            self.rewrite("CP-01", 3, "Somebody else")
             self.path = library
-        self.doc.at_commit = sort_the_copy
+        self.doc.at_commit = write_into_the_copy
         before = self.in_library()
         self.assertEqual((self.apply()["status"], self.in_library()), ("library", before))
 
@@ -1296,7 +1296,7 @@ class ImportTests(ToolCase):
         session = self.window.control.excel()
         session.others = ["C:/Work/Budget.xlsx"]
         self.call("import_save")
-        self.assertEqual((session.visible, self.window.control.session is session), (True, False))
+        self.assertEqual((session.visible, self.window.control.session is session, session._app), (True, False, None), "it never had anything to do")
 
     def test_what_excel_makes_is_read_before_it_replaces_anything(self):
         self.write("List.csv", "Mark,Name\nTL-02,Quarry tile\n")

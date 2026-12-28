@@ -474,7 +474,7 @@ def build_review(library_rows, resolutions, model_materials, mode,
                 if each_key in by_key or pick >= len(names):
                     continue
                 unmarked = by_unmarked.get(names[pick])
-                if unmarked is not None and unmarked["id"] not in reserved and unmarked["id"] not in claimed:
+                if unmarked is not None and unmarked["id"] not in reserved:
                     reserved[unmarked["id"]] = each_key
                     by_key[each_key] = unmarked
 
