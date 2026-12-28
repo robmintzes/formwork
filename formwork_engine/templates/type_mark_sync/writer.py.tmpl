@@ -40,10 +40,12 @@ def _check_out(doc, numbers):
     """{type's id: why it can't be changed now}, of the types that this user can't have."""
     if not reader.is_shared(doc):
         return {}
-    options = DB.TransactWithCentralOptions()
+    options, wanted = DB.TransactWithCentralOptions(), HashSet[DB.ElementId]()
     options.SetLockCallback(_Patience())
+    for number in numbers:
+        wanted.Add(eid(number))
     try:
-        got = set([eid_int(key) for key in DB.WorksharingUtils.CheckoutElements(doc, HashSet[DB.ElementId]([eid(number) for number in numbers]), options)])
+        got = set([eid_int(key) for key in DB.WorksharingUtils.CheckoutElements(doc, wanted, options)])
     except Exception as error:
         log(u"Type Mark Sync: the types could not be borrowed: {}", error)
         return dict((number, "The central model did not answer, or someone is synchronizing. Try again in a minute.") for number in numbers)

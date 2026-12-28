@@ -268,6 +268,10 @@ class Selection(object):
         self.keys = list(keys)
 
 
+class HashSet(set):
+    Add = set.add
+
+
 def _inches(units, spec, feet, for_editing):
     return u"{0:g}\"".format(round(feet * 12, 4))
 
@@ -289,7 +293,7 @@ def modules(doc, alerts=None):
         GetCheckoutStatus=staticmethod(_status), CheckoutElements=staticmethod(_check_out),
         GetWorksharingTooltipInfo=staticmethod(lambda doc, key: plain(Owner=doc.others.get(key.Value) or "")),
         GetModelUpdatesStatus=staticmethod(lambda doc, key: "UpdatedInCentral" if key in doc.newer else "CurrentWithCentral"))
-    found["System.Collections.Generic"].HashSet = revit_curves.revit_views.Generic(set)
+    found["System.Collections.Generic"].HashSet = revit_curves.revit_views.Generic(HashSet)
     if "clr" in found:
         found["clr"].AddReference = lambda name: None
     return found

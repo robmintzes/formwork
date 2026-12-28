@@ -34,6 +34,7 @@ KINDS = {"floors": DB.FloorType, "ceilings": DB.CeilingType, "roofs": DB.RoofTyp
 # Paint is only a warning, so it may stop early. The other two are there so that no project can hang the tool: past them, the
 # type counts as one that could not be read.
 MOST_PAINTED, MOST_SHAPES, MOST_PARTS = 500, 2000, 20000
+NOT_HERE = "This view shows no floors, ceilings, roofs or Generic Models."
 
 # What a sloped glazing type is made of where nobody has changed it.
 GLAZING = [("panel", "Curtain panel", (DB.BuiltInParameter.AUTO_PANEL, DB.BuiltInParameter.AUTO_PANEL_WALL)),
@@ -284,8 +285,8 @@ def in_view(doc, view):
             found.update([eid_int(key) for key in placed(doc, category, view).ToElementIds()])
     except Exception as error:              # a schedule, a sheet
         log(u"Type Mark Sync: {} can't be read: {}", name_of(view), error)
-        return set(), "This view has no elements to go by."
-    return found, ""
+        return set(), NOT_HERE
+    return found, "" if found else NOT_HERE
 
 
 def selected(doc, uidoc):

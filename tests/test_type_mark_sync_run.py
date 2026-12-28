@@ -173,6 +173,8 @@ class ReadingTests(ToolCase):
         view = self.window.init_data()["view"]
         self.assertEqual((view["name"], bool(view["note"])), ("Plans", True))
         self.assertEqual(self.init["view"], {"name": "Level 1", "note": ""})
+        self.doc.ActiveView = revit.View(self.doc, "Door types", "Legend")
+        self.assertTrue(self.window.init_data()["view"]["note"])
 
     def test_four_hundred_types(self):
         self.doc = tower()
