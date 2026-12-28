@@ -830,11 +830,14 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
     mark, or are walls, and for a Generic Model with one mark on the type and another on its elements.
   - The materials of a panel in the roof count beside those of its type. Shared families in a Generic Model make it a decision when they
     have a mark of their own. A layer whose material is gone is not taken for `<By Category>`.
+  - When every panel of the roof type's own was replaced, or Revit doesn't say what a panel is made of, the user decides. The source
+    could give the roof the mark of glass that isn't there.
   - A layer that the user picked and that has another material since, or no mark, has to be picked again. The source went back to
     the one that it would have chosen itself.
   - A dimension or a rating in a name is no code. The source could turn `3" Slab` into `CN-01" Slab`, and `UL-D916` or `R-30` into `CN-01`.
-- **Changed, because it could write an old mark:** in a workshared project, a type whose material has a newer version in the central
-  model stays as it is until the user has reloaded the latest.
+- **Changed, because it could write an old mark:** in a workshared project, a type stays as it is until the user has reloaded the
+  latest when its material has a newer version in the central model, or anything else that a mark chosen by the tool goes by: the
+  other panels, and the elements and nested families of a Generic Model.
 - **Changed, because it asked again:** a type that has one of the marks that a decision is between counts as decided. In the
   source, a roof with two faces that show needed a decision every time the tool was opened.
 - **Changed, because it could take long:** Generic Models are only read when the user asks for them or has selected one, because
@@ -846,7 +849,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   whole of its Python but the window, with pyRevit's own xlsxwriter, on pyRevit's IronPython on both .NET runtimes. The source has
   been run in Revit 2024, 2026 and 2027, but not in a workshared project. **The port has not been run in Revit.**
 - **Code review:** round one by Gemini 4 Neon (16 findings) and GPT-6.3 Astra (15), one after the other, all accepted, some in part.
-  Round two by Astra (11 findings, all accepted). The fixes from the second round have tests but no third review.
+  Round two by Astra (11 findings, all accepted). Rob asked for a third round, by Astra as well: six of the 11 were solved and
+  five in part, and there were ten findings, all accepted. The fixes from the third round have tests but no further review.
 - **Interface review:** both rounds by Claude Fable 5.2 (14 findings, then eight, all accepted). The same goes for the fixes from its
   second round.
 

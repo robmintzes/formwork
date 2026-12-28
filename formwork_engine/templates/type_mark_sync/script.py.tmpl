@@ -187,10 +187,19 @@ class TypeMarkSyncWindow(WebToolWindow):
             done = writer.run(self.doc, now)
         finally:
             self.project = None
-        written = dict((now.types[each["key"]]["type_id"], each["new"]) for each in done["written"] if each["new"] is not None)
-        done["duplicates"] = [{"category": each["category_label"], "mark": each["mark"], "types": len(each["type_ids"])}
-                              for each in rules.find_duplicates(now.project["rows"], written) if each["changed"]]
+        done["duplicates"] = self._shared([each["key"] for each in done["written"] if each["new"] is not None])
         return {"done": done}
+
+    def _shared(self, keys):
+        """The marks of these types that others have, too, as the project is now. The page's next preview goes by the same reading."""
+        try:
+            rows = self._project(bool(self.state.get("generic")))["rows"]
+        except Exception as error:              # the marks are written all the same
+            log(u"Type Mark Sync: the project can't be read again: {}", error)
+            return []
+        marks = dict((row["type_id"], row["current_mark"]) for row in rows if row["key"] in keys)
+        return [{"category": each["category_label"], "mark": each["mark"], "types": len(each["type_ids"])}
+                for each in rules.find_duplicates(rows, marks) if each["changed"]]
 
     @expose
     def select(self, key="", where="whole"):

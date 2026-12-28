@@ -161,6 +161,8 @@ class Glazing(object):
     def __init__(self, doc, materials, notes):
         self.doc, self.materials, self.notes, self.sources = doc, materials, notes, []
         self.seen, self.found = {}, set()           # {type's id: the materials with a mark that it says itself}, and [(type's id, material's id)] so far
+        self.placed = {"panel": set(), "mullion": set()}        # the types that are in a roof
+        self.relied = set()                         # the ids of everything that was looked at
 
     def add(self, role, key, label, origin, element=None):
         """The materials of a panel's or a mullion's type, and of the ``element`` in the roof, which can have another one. What has no
@@ -171,18 +173,43 @@ class Glazing(object):
                 self.notes.add("the type of a {} could not be read".format(role))
             return
         number, label = eid_int(key), u"{}, {}: ".format(label, name_of(part))
+        self.relied.add(number)
         if number not in self.seen:
             own = material_parameters(part, self.materials, role, self.notes, label, u"{}:{}:".format(origin, number), origin)
             self.seen[number] = set([source["material_id"] for source in own if source["material_mark"]])
             self.found.update([(number, source["material_id"]) for source in own])
             self.sources += [dict(source, from_id=number) for source in own]
-        shapes = self.notes.read("the materials of a " + role, lambda: list(element.GetMaterialIds(False))) if element is not None else []
+        if element is None:
+            return
+        self.placed[role].add(number)
+        shapes = self.notes.read("the materials of a " + role, lambda: list(element.GetMaterialIds(False)))
         as_said = bool(self.seen[number].intersection([eid_int(each) for each in shapes]))
         for each in shapes:
-            material, same = self.materials.get(each), (number, eid_int(each))
-            if same not in self.found and (material["material_mark"] or not as_said):
-                self.found.add(same)
-                self.sources.append(dict(material, key=u"{}:{}".format(role, number), role=role, label=label + "its geometry", origin=origin, from_id=number))
+            material = self.materials.get(each)
+            if material["material_mark"] or not as_said:
+                self._found(material, role, number, label + "its geometry")
+        parts = self.notes.read("the families in a " + role, lambda: _with_nested(self.doc, element, self.notes))
+        self.relied.update([eid_int(each.Id) for each in [element] + parts])
+        nested = [self.materials.get(key) for each in parts[1:] for key in self.notes.read("the materials of a " + role, lambda: list(each.GetMaterialIds(False)))]
+        for material in nested:
+            if material["material_mark"]:           # hardware and gaskets don't count
+                self._found(material, role, number, label + "a family in it")
+        if role == "panel" and not any([source["from_id"] == number for source in self.sources]):
+            self._unexplained(element, number, label)
+
+    def _found(self, material, role, number, label):
+        if (number, material["material_id"]) not in self.found:
+            self.found.add((number, material["material_id"]))
+            self.sources.append(dict(material, key=u"{}:{}".format(role, number), role=role, label=label, origin="placed", from_id=number))
+
+    def _unexplained(self, element, number, label):
+        """A panel of which neither the type nor the geometry says a material. Its own parameters may. An empty panel has no geometry,
+        and is nothing that shows."""
+        own = material_parameters(element, self.materials, "panel", self.notes, label, u"own:{}:".format(number), "placed")
+        for source in own:
+            self._found(source, "panel", number, source["label"])
+        if not own and self.notes.read("the geometry of a panel", lambda: list(element.get_Geometry(DB.Options()) or ())):
+            self._found(dict(self.materials.BY_CATEGORY, material_name="Not known"), "panel", number, label + "its geometry")
 
     def of(self, roof_type, roofs):
         for role, label, parameters in GLAZING:
@@ -198,12 +225,17 @@ class Glazing(object):
                 looked_at += len(parts)
                 if looked_at > MOST_PARTS:
                     self.notes.add("there are more than {} panels and mullions".format(MOST_PARTS))
-                    return self.sources
+                    return self._there()
                 for role, key in parts:
                     element, kind = self.notes.read("a " + role, lambda: (self.doc.GetElement(key), self.doc.GetElement(key).GetTypeId()), (None, None))
                     if element is not None:
                         self.add(role, kind, role.capitalize() + " in a roof", "placed", element)
-        return self.sources
+            self.relied.add(eid_int(roof.Id))
+        return self._there()
+
+    def _there(self):
+        """The sources, each with whether it is in a roof. When nothing is placed, they are what the type says of itself."""
+        return [dict(source, there=not self.placed[source["role"]] or source["from_id"] in self.placed[source["role"]]) for source in self.sources]
 
 
 def _with_nested(doc, element, notes):
@@ -220,8 +252,8 @@ def _with_nested(doc, element, notes):
 
 
 def _generic(doc, symbol, elements, materials, notes):
-    """(sources, names of the material parameters that differ between elements) of a Generic Model type. A mark for all of them is
-    only safe when they agree, so every one of them is read."""
+    """(sources, names of the material parameters that differ between elements, [id] of everything that was looked at) of a Generic
+    Model type. A mark for all of them is only safe when they agree, so every one of them is read."""
     sources = [dict(source, label=source["name"] + " (type)") for source in material_parameters(symbol, materials, "type_param", notes)]
     values, first = {}, {}
     for element in elements:
@@ -233,17 +265,23 @@ def _generic(doc, symbol, elements, materials, notes):
     order = sorted(first, key=lambda same: (first[same]["name"].lower(), same))
     sources += [dict(first[same], label=first[same]["name"] + (" (each element's own)" if same in differ else " (element)")) for same in order]
     covered = set([source["material_id"] for source in sources]).union(*values.values())
+    relied, own, nested = [eid_int(element.Id) for element in elements], [], []
     for element in elements[:MOST_SHAPES]:
         for each in notes.read("the families in an element", lambda: _with_nested(doc, element, notes)):
+            kind = None if each is element else eid_int(each.GetTypeId())
+            relied += [] if kind is None else [eid_int(each.Id), kind]
             for key in notes.read("the materials of an element", lambda: list(each.GetMaterialIds(False))):
-                if eid_int(key) not in covered and is_id(key):
-                    covered.add(eid_int(key))
-                    own = each is element
-                    sources.append(dict(materials.get(key), key="geometry" if own else "nested", role="geometry" if own else "nested", origin="",
-                                        label="Its geometry" if own else "A family in it", from_id=None if own else eid_int(each.GetTypeId())))
+                if is_id(key):
+                    (own if kind is None else nested).append((key, kind))
+    # All of them first, and then its own before a family's: the order in which Revit gives the elements decides nothing.
+    for found, role, label in ((own, "geometry", "Its geometry"), (nested, "nested", "A family in it")):
+        for key, kind in found:
+            if eid_int(key) not in covered:
+                covered.add(eid_int(key))
+                sources.append(dict(materials.get(key), key=role, role=role, origin="", label=label, from_id=kind))
     if len(elements) > MOST_SHAPES:
         notes.add("there are more than {} of them".format(MOST_SHAPES))
-    return sources, [first[same]["name"] for same in order if same in differ]
+    return sources, [first[same]["name"] for same in order if same in differ], relied
 
 
 def scope_of(element_type):
@@ -262,19 +300,20 @@ def record(doc, category, element_type, elements, materials, unread):
             "family_name": element_type.FamilyName or u"", "type_name": name_of(element_type),
             "type_mark": rules.text(parameter.AsString()) if parameter is not None else u"", "type_mark_read_only": parameter is None or bool(parameter.IsReadOnly),
             "rename_scope": scope_of(element_type), "placed_ids": [eid_int(element.Id) for element in elements], "painted_count": painted,
-            "painted_capped": capped, "compound": False, "layers": [], "sources": [], "in_place": False, "instance_varies": []}
+            "painted_capped": capped, "compound": False, "layers": [], "sources": [], "in_place": False, "instance_varies": [], "relied": []}
     evidence, whole = Notes(), Notes()
 
     def look():
         if category == "generic":
             made["in_place"] = bool(element_type.Family.IsInPlace)
-            made["sources"], made["instance_varies"] = _generic(doc, element_type, elements, materials, evidence)
+            made["sources"], made["instance_varies"], made["relied"] = _generic(doc, element_type, elements, materials, evidence)
             return
         structure = element_type.GetCompoundStructure()
         if structure is not None:
             made["compound"], made["layers"] = True, _layers(structure, materials)
         elif category == "roofs":
-            made["sources"] = Glazing(doc, materials, evidence).of(element_type, elements)
+            glazing = Glazing(doc, materials, evidence)
+            made["sources"], made["relied"] = glazing.of(element_type, elements), sorted(glazing.relied)
     whole.read("its materials", look)
     return dict(made, evidence_incomplete=evidence.said, scan_incomplete=unread + whole.said)
 

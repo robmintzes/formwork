@@ -28,10 +28,12 @@ floor is made of. It shows every type, the mark it should have and why, before a
   sees. The best answer is usually to give that material a Mark in Revit.
 - **A layer set to `<By Category>`:** the tool goes on to the next finish layer, and says so.
 - **Membranes** never count.
+- **Panels that somebody has replaced** count as they are in the roof. When none of the roof type's own panels is left, or Revit
+  doesn't say what one is made of, you decide.
 - **Your decision stays:** a roof with a mark on both sides, for example, counts as done once its Type Mark is one of the two.
 - **Walls** are not in the list. They have a finish on each side, and one Type Mark can't be right for both.
 - **Generic Models** are read when you check them in the list on the left. When the elements of a type have different materials, no
-  mark can be right for all of them.
+  mark can be right for all of them, and the type keeps its name, too.
 
 ## What to know
 
@@ -42,12 +44,14 @@ floor is made of. It shows every type, the mark it should have and why, before a
 - **Types that share a mark** are marked in the list. That is fine for the same finish on two build-ups.
 - **What you filter out stays as it is,** even if it is checked. What you only have to scroll to does change.
 - **Workshared projects:** the tool borrows the types from the central model first. One that somebody else is editing stays as it is.
+  So does one whose mark goes by something that is newer in the central model, a material or a panel, until you reload the latest.
   Revit may forget what there is to undo when it borrows something, so the report then lists the old marks and names. Copy it
   if you may need them.
 - **Undo** takes back one press of the button in one step, but for what is said above.
 - **If the project changed** in a way that would write something else than you saw, nothing is written, and the window says what is
   different.
-- **Excel:** the export has the types that are in the list, with their materials and what will change. Nothing reads it back.
+- **Excel:** the export has the types that are in the list, with their materials and the marks and names that they can get. Nothing
+  reads it back.
 
 ## For developers
 
@@ -58,9 +62,11 @@ live check below.
 Revit. `_reader.py` reads the project, `_export.py` makes the Excel file with the xlsxwriter that pyRevit brings along, and
 `_writer.py` is the only one that changes the project: one transaction, in which each mark and each name is a part of its own.
 
-**Live check before production:** floor, ceiling and roof types with one, two and no finish layers, against their sections in Revit; a
-sloped glazing with a panel that was changed by hand; Generic Models with materials on the type, on the element and in the
-geometry; a mark and a name written, and Undo; a name that another type has, in 2024 and in 2027; types that share a mark, and
-Revit's own warning; the view, the selection and Select in Revit; the Excel file, new and over one that is open; a large
-project with Generic Models; a workshared project: a type that another user has, one that is newer in the central model, a run while
-somebody synchronizes, whether the list follows after Reload Latest, and whether Undo is still there after borrowing; a metric project; light and dark icons.
+**Live check before production:** floor, ceiling and roof types with one, two and no finish layers, against their sections in
+Revit; a sloped glazing with a panel that was changed by hand, with every panel replaced, with an empty panel, a door and a wall
+in it; Generic Models with materials on the type, on the element and in the geometry; a mark and a name written, and Undo; a name
+that another type has, in 2024 and in 2027; types that share a mark, and Revit's own warning; the view, the selection and Select
+in Revit; the Excel file, new and over one that is open; a large project with Generic Models; a workshared project: a type that
+another user has, one that is newer in the central model, a run while somebody synchronizes, a panel that is newer in the central
+model, whether the list follows after Reload Latest, and whether Undo is still there after borrowing; a metric project; light and
+dark icons.

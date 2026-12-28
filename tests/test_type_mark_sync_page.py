@@ -568,6 +568,35 @@ assert.ok($("scope-whole").checked, "nothing is selected any more");
 assert.ok(box("Painted gypsum").checked);
 ''')
 
+    def test_read_again_keeps_what_was_set_for_generic_models_that_are_hidden(self):
+        self.run_page(r'''
+await open();
+await choose("All");
+await act(categoryBox("Generic Models")); await settle();
+const top = "Reception counter : ST-01 Stone top";
+type(mark(top), "ST-09"); await wait(250); await settle();
+await act(categoryBox("Generic Models")); await settle();
+assert.ok(!names().includes(top));
+tap($("btn-read")); assert.deepEqual(last("init_data").kwargs, {generic: true});
+await serve("init_data"); await settle();
+assert.ok(!categoryBox("Generic Models").checked);
+await act(categoryBox("Generic Models")); await settle();
+assert.equal(mark(top).value, "ST-09"); assert.ok(box(top).checked);
+''')
+
+    def test_a_name_of_nothing_that_shows(self):
+        """Python says which characters count for nothing, and the page doesn't say otherwise."""
+        self.run_page(r'''
+await open();
+await act($("chk-rename"));
+await openRow("CPT-03 Carpet tile");
+type(nameField("CPT-03 Carpet tile"), "\ufeff"); await wait(250); await settle();
+assert.match(detail("CPT-03 Carpet tile").textContent, /The type name has nothing in it that can be seen\./);
+assert.ok(!detail("CPT-03 Carpet tile").textContent.includes("It keeps the name it has."));
+type(nameField("CPT-03 Carpet tile"), " \u0085 "); await wait(250); await settle();
+assert.ok(detail("CPT-03 Carpet tile").textContent.includes("It keeps the name it has."));
+''')
+
     def test_a_view_or_selection_with_none_of_them(self):
         self.run_page(r'''
 await open();

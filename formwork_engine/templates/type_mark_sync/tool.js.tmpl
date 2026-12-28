@@ -826,11 +826,16 @@
     if (row.status === "nomark") return { words: "Open the row to see why.", bad: false };
     return { words: "", bad: false };
   }
+  // Whether what was typed comes to the name that it has. Which characters count for nothing is Python's to say.
+  function keepsName(key) {
+    var row = modelRow(key);
+    return has(S.names, key) && (row ? !row.name : !S.names[key]);
+  }
   function newNameWords(key) {
     if (!S.rename) return "";
     var row = modelRow(key);
     if (row && row.writes.name && row.name) return "New name: " + row.name;
-    if (has(S.names, key) && !S.names[key].trim()) return "Keeps its name";
+    if (keepsName(key)) return "Keeps its name";
     return "";
   }
   function sharedOf(key) {
@@ -1073,9 +1078,9 @@
         var typedName = has(S.names, key);
         fill(names.field, typedName ? S.names[key] || type.type_name : (found && found.name) || type.type_name);
         var suggested = found ? found.suggested : "";
-        text(names.hint, typedName && !S.names[key].trim() ? "It keeps the name it has." :
+        text(names.hint, keepsName(key) ? "It keeps the name it has." :
           suggested ? "Suggested: " + suggested : "No suggestion for this name.");
-        lock(names.keep, typedName && !S.names[key].trim());
+        lock(names.keep, keepsName(key));
         lock(names.use, !typedName || !suggested);
         var wrong = found && S.rename ? found.name_problem : "", inTheWay = !!wrong && !!S.checked[key];
         text(names.problem, wrong);
@@ -1395,7 +1400,7 @@
     stopWaiting();
     S.reading = true;
     paint();
-    var ask = S.data && S.cats.generic ? { generic: true } : undefined;
+    var ask = S.data && wantsGeneric() ? { generic: true } : undefined;     // also when they are hidden, and something was set for one
     bridge.call("init_data", ask).then(function (data) {
       S.reading = false;
       takeData(data);

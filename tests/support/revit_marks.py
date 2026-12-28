@@ -184,6 +184,10 @@ class Placed(Element):
             raise Refusal("The element has no type.")
         return self.kind.Id
 
+    def get_Geometry(self, options):
+        """``empty`` for a panel that is only a hole."""
+        return None if getattr(self, "empty", False) else ["a solid"]
+
     def GetMaterialIds(self, painted):
         if self.breaks:
             raise Refusal("The geometry can't be read.")
@@ -309,6 +313,8 @@ def modules(doc, alerts=None):
     db.SpecTypeId = plain(Length="length", Reference=plain(Material=MATERIAL))
     db.UnitFormatUtils = plain(Format=staticmethod(_inches))
     db.NamingUtils = plain(IsValidName=staticmethod(lambda name: not any(letter in PROHIBITED for letter in name)))
+    db.Options = object
+    db.LabelUtils = plain(GetLabelFor=staticmethod(lambda which: {"ALL_MODEL_TYPE_MARK": "Type Mark"}[which]))
     db.Category = plain(GetCategory=staticmethod(lambda doc, which: doc.category(which)))
     db.BuiltInFailures = plain(GeneralFailures=plain(DuplicateValue=DUPLICATE))
     db.ICentralLockedCallback, db.TransactWithCentralOptions = object, Options

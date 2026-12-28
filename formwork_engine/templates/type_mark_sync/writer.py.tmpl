@@ -68,9 +68,8 @@ def _in_the_way(doc, change, got):
         return u"{} is editing it.".format(reader.owner(doc, change["type_id"]))
     if _is_old(doc, change["type_id"]):
         return "Someone has changed it in the central model. Reload the latest, then try again."
-    source = change["source"] or {}
-    for number, what in ((source.get("material_id"), u"the material {}".format(change["material"])), (source.get("from_id"), "the type that its mark comes from")):
-        if number is not None and _is_old(doc, number):
+    for number, what in change["relied"]:
+        if _is_old(doc, number):
             return u"Someone has changed {} in the central model. Reload the latest, then try again.".format(what)
     return ""
 
@@ -138,8 +137,11 @@ class TypeRun(object):
 
     def is_expected(self, message):
         """Whether a warning is Revit's that types share a Type Mark, and the report says it of all of them. It has the same one for
-        other parameters, for types that aren't in the list, and for marks that this run has no part in."""
+        other parameters, for types that aren't in the list, and for marks that this run has no part in. When it isn't clear, the
+        user gets to read it."""
         if message.GetFailureDefinitionId().Guid != DB.BuiltInFailures.GeneralFailures.DuplicateValue.Guid:
+            return False
+        if DB.LabelUtils.GetLabelFor(DB.BuiltInParameter.ALL_MODEL_TYPE_MARK).lower() not in message.GetDescriptionText().lower():
             return False
         failing = set([eid_int(key) for keys in (message.GetFailingElementIds(), message.GetAdditionalElementIds()) for key in keys])
         return bool(failing) and any([failing.issubset(numbers) and bool(numbers.intersection(self.marks)) for numbers in self.shared])
@@ -159,7 +161,7 @@ class TypeRun(object):
                 if there == change[old]:
                     del kept[change["type_id"]]
         for change in self.changes:
-            if change["type_id"] in self.names and change["says"] is not None:
+            if self.names.get(change["type_id"]) == change["new_name"] and change["new_name"] is not None and change["says"] is not None:
                 there = self._there("mark", change)
                 if there != change["says"]:
                     self.problems.append((change, "name", u"It has {} in it, and the Type Mark is {}.".format(change["says"], there or "empty")))

@@ -444,10 +444,35 @@ SUGGESTIONS = [
     ("Tile 12 x 24", "12", "TL-01", ""),
     ("Tile 12\" x 24", "24", "TL-01", ""),
     ("Tile 3, 12 mm", "3", "4", "Tile 4, 12 mm"),
+    ('Floor 1 \u00bd" Oak', "1", "TL-01", ""),
+    ("Floor 1\u00bd Oak", "1", "TL-01", ""),
+    ("Floor \u00be x 3 Oak", "3", "TL-01", ""),
+    ("Tile 12 mm x 24", "24", "TL-01", ""),
+    ("Tile 12 mm x 24", "12", "TL-01", ""),
+    ("TILE 12 X 24", "X", "TL-01", ""),
+    ("TILE 12\u00d724", "24", "TL-01", ""),
+    ("TILE 12 X 24 X 3", "3", "TL-01", ""),
+    ("TILE X 24", "X", "TL-01", "TILE TL-01 24"),
+    ("WD-01 x 24 mm", "WD-01", "WD-02", "WD-02 x 24 mm"),
+    ('CPT-03 12" x 24"', "CPT-03", "CPT-01", 'CPT-01 12" x 24"'),
+    ("Type 5 X", "5", "6", "Type 6 X"),
+    ("Oak W3 x 24", "W3", "W4", "Oak W4 x 24"),
 ]
 
 
 class NameTests(unittest.TestCase):
+    def test_what_nobody_can_see(self):
+        nothing = [u"\u200b", u"\ufeff", u"\u200d", u"\u3164", u" \u00ad ", u"\ufe0f"]
+        row = {"type_id": 1, "type_name": "Oak"}
+        for value in nothing:
+            self.assertIn("nothing in it that can be seen", rules.validate_mark(value), repr(value))
+            self.assertIn("nothing in it that can be seen", rules.type_name_problem(value, row, {}, "", {}), repr(value))
+        for value in (u"CPT\u200b-01", u"\ufeffCPT-01", u"CPT-01\u202e", u"CPT\u00ad01", "CPT\n01"):
+            self.assertIn("another hidden character", rules.validate_mark(value), repr(value))
+            self.assertIn("another hidden character", rules.type_name_problem(value, row, {}, "", {}), repr(value))
+        for value in (u"\u0646\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", u"CPT-01 \u2714\ufe0f", u"Gr\u00fcn\u00a01"):
+            self.assertEqual((rules.validate_mark(value), rules.type_name_problem(value, row, {}, "", {})), ("", ""), "at home in its script")
+
     def test_suggestions(self):
         for name, current, proposed, expected in SUGGESTIONS:
             with self.subTest(name=name, current=current, proposed=proposed):

@@ -144,7 +144,7 @@ class ReadingTests(ToolCase):
         wall = revit.Kind(self.doc, "Spandrel", "OST_Walls")
         stone, plywood, glass = [named(self.doc, name) for name in ("Limestone, honed", "Plywood", "Glass, laminated")]
         for shapes, status, marks in (([[stone]], "decision", ["GL-01", "ST-01"]), ([[plywood]], "decision", ["GL-01", ""]),
-                                      ([[glass], [glass]], "missing", ["GL-01", "GL-01"]), ([[]], "missing", ["GL-01"])):
+                                      ([[glass], [glass]], "missing", ["GL-01", "GL-01"]), ([[]], "decision", ["GL-01", ""])):
             with self.subTest(marks):
                 roof.CurtainGrids = [revit.grid([Placed(self.doc, wall, shape=shape) for shape in shapes])]
                 init = self.window.init_data()
@@ -159,6 +159,70 @@ class ReadingTests(ToolCase):
         self.doc.elements.pop(wall.Id.Value)
         self.changed()
         self.assertEqual(self.row(SKYLIGHT, self.preview())["status"], "decision", "the panel is there, and its type isn't")
+
+    def skylight(self, *panels):
+        """Sloped glazing with only these panels in it."""
+        [roof] = [each for each in self.doc.second if each._name == SKYLIGHT]
+        roof.CurtainGrids = [revit.grid(panels)]
+        self.changed()
+        return self.row(SKYLIGHT, self.preview())["status"]
+
+    def test_a_replaced_panel_that_says_no_material(self):
+        """The roof type's own panel is glass, and there is none of it in the roof any more."""
+        other, plywood = revit.Kind(self.doc, "Infill", "OST_CurtainWallPanels"), named(self.doc, "Plywood")
+        own = revit.FamilyInstance(self.doc, other, parameters=[Parameter("Infill", plywood)])
+        self.assertEqual(self.skylight(own), "decision")
+        self.assertIn("Plywood, which has no Material Mark", self.type(SKYLIGHT, self.window.init_data())["reason"])
+        own.Parameters = [Parameter("Infill")]
+        self.assertEqual(self.skylight(own), "decision", "<By Category>, and still no glass")
+        self.assertIn("is in none of the roofs", self.type(SKYLIGHT, self.window.init_data())["reason"])
+        own.Parameters = []
+        self.assertEqual(self.skylight(own), "decision")
+        self.assertIn("Revit doesn't say what some of the panels are made of", self.type(SKYLIGHT, self.window.init_data())["reason"])
+        glass = Placed(self.doc, self.kind("Laminated glass"), shape=[named(self.doc, "Glass, laminated")])
+        self.assertEqual(self.skylight(own, glass), "decision", "also beside the glass")
+        own.empty = True
+        self.assertEqual(self.skylight(own, glass), "missing", "a panel that is only a hole shows nothing")
+        self.assertEqual(self.skylight(own), "decision", "and no glass either")
+        self.kind(SKYLIGHT).values = {"ALL_MODEL_TYPE_MARK": "GL-01"}
+        self.assertEqual(self.skylight(own), "insync", "somebody has decided")
+        self.kind(SKYLIGHT).values = {"ALL_MODEL_TYPE_MARK": ""}
+        own.empty, own.Parameters = False, [Parameter("Infill", named(self.doc, "Glass, laminated"))]
+        self.assertEqual(self.skylight(own), "missing", "it says glass itself")
+
+    def test_what_says_nothing_about_a_glazed_roof(self):
+        """A mullion that doesn't say what it is made of, and a roof type that isn't placed."""
+        glass = Placed(self.doc, self.kind("Laminated glass"), shape=[named(self.doc, "Glass, laminated")])
+        [roof] = [each for each in self.doc.second if each._name == SKYLIGHT]
+        for grids in ([revit.grid([glass], [Placed(self.doc, revit.Kind(self.doc, "Bar", "OST_CurtainWallMullions"))])], []):
+            roof.CurtainGrids = grids
+            self.changed()
+            self.assertEqual(self.row(SKYLIGHT, self.preview())["status"], "missing")
+
+    def test_a_family_in_a_panel(self):
+        other, stone = revit.Kind(self.doc, "Infill", "OST_CurtainWallPanels"), named(self.doc, "Limestone, honed")
+        host = revit.FamilyInstance(self.doc, other)
+        host.nested = [revit.FamilyInstance(self.doc, self.kind(BENCH), shape=[named(self.doc, "Plywood"), stone])]
+        self.assertEqual(self.skylight(host), "decision")
+        parts = [part for part in self.type(SKYLIGHT, self.window.init_data())["parts"] if "a family in it" in part["label"]]
+        self.assertEqual([part["mark"] for part in parts], ["ST-01"], "hardware has no mark, and doesn't count")
+
+    def test_the_order_of_the_elements_decides_nothing(self):
+        """One of them has the oak in a family, and the other one of its own."""
+        oak, bench = named(self.doc, "Oak, white"), self.kind(BENCH)
+        for each in self.doc.second[-4:-2]:
+            self.doc.elements.pop(each.Id.Value)
+        inside, outside = [revit.FamilyInstance(self.doc, bench, shape=shape) for shape in ([], [oak])]
+        inside.nested = [revit.FamilyInstance(self.doc, self.kind(PLANTER), shape=[oak])]
+        found = []
+        for _ in range(2):
+            self.changed()
+            model = self.window.preview({"generic": True})
+            found.append((self.row(BENCH, model)["status"], [(part["label"], part["mark"]) for part in self.type(BENCH, model)["parts"]]))
+            keys = [inside.Id, outside.Id]
+            inside.Id, outside.Id = outside.Id, inside.Id
+            self.doc.elements[keys[1].Value], self.doc.elements[keys[0].Value] = inside, outside
+        self.assertEqual(found, [("missing", [("Its geometry", "WD-01")])] * 2)
 
     def test_a_panel_with_another_material_than_its_type(self):
         """Its type says glass, and somebody has made this one of stone."""
@@ -401,6 +465,18 @@ class NameTests(ToolCase):
         model = self.preview(PLANTER, generic=True, rename=True, names={PLANTER: "MT-02 Planter"})
         self.assertEqual((self.row(PLANTER, model)["name"], self.type(PLANTER, self.window.init_data(True))["can_rename"]), ("", False))
 
+    def test_a_type_that_can_have_no_mark_here_gets_no_name_either(self):
+        """Its elements differed only after a name was typed."""
+        model = self.preview(BENCH, generic=True, rename=True, names={BENCH: "Oak bench"})
+        self.assertEqual((self.row(BENCH, model)["name"], model["will_change"]), ("", []))
+        self.assertFalse(self.type(BENCH, self.window.init_data(True))["can_rename"])
+
+    def test_a_name_that_nobody_can_see(self):
+        model = self.preview(SLAB, OAK, rename=True, names={SLAB: u"\ufeff"}, marks={OAK: u"\u200b"})
+        self.assertIn("can be seen", self.row(SLAB, model)["name_problem"])
+        self.assertIn("can be seen", self.row(OAK, model)["mark_problem"])
+        self.assertEqual(model["will_change"], [])
+
     def test_names_within_a_family(self):
         for name, fine in (("Two materials", False), ("72\"", True)):
             self.assertEqual(self.row(COUNTER, self.preview(COUNTER, generic=True, rename=True, names={COUNTER: name}))["writes"]["name"], fine)
@@ -539,6 +615,46 @@ class RunTests(ToolCase):
         about = revit.About("Elements have duplicate \"Keynote\" values.", [self.kind(SLAB).Id, self.kind(STONE).Id])
         self.doc.failures = [("Type Mark Sync", ("Warning", about))]
         self.assertEqual(self.done(OAK)["warnings"], ["Revit warns: Elements have duplicate \"Keynote\" values."])
+
+    def test_a_warning_about_another_parameter_of_the_same_types(self):
+        """The third type gets the mark of two that have one keynote, too."""
+        self.kind(SLAB).values = {"ALL_MODEL_TYPE_MARK": "CPT-01"}
+        self.kind(TILE).values = {"ALL_MODEL_TYPE_MARK": "CPT-01"}
+        self.changed()
+        both = [self.kind(SLAB).Id, self.kind(TILE).Id]
+        for keys in (both, both + [self.kind(CARPET).Id]):
+            about = revit.About("Elements have duplicate \"Keynote\" values.", keys)
+            self.doc.failures = [("Type Mark Sync", ("Warning", about))]
+            self.assertEqual(self.done(CARPET)["warnings"], ["Revit warns: Elements have duplicate \"Keynote\" values."])
+            self.kind(CARPET).values = {"ALL_MODEL_TYPE_MARK": "CPT-03"}
+            self.changed()
+        self.doc.failures = [("Type Mark Sync", ("Warning", revit.About("Elements have duplicate \"Type Mark\" values.", both)))]
+        done = self.done(CARPET)
+        self.assertEqual((done["warnings"], done["duplicates"][0]["types"]), ([], 3), "the report says it of all three")
+
+    def test_shared_marks_as_they_are_after_the_run(self):
+        """Another add-in gives the other type a mark of its own at the same time."""
+        self.kind(SLAB).values = {"ALL_MODEL_TYPE_MARK": "CPT-01"}
+        self.changed()
+        slab = self.kind(SLAB)
+        self.doc.at_commit = lambda name: setattr(slab, "values", {"ALL_MODEL_TYPE_MARK": "CN-01"})
+        self.assertEqual(self.done(CARPET)["duplicates"], [])
+        self.doc.at_commit = None
+        self.kind(CARPET).values = {"ALL_MODEL_TYPE_MARK": "CPT-03"}
+        self.changed()
+        model, read = self.preview(CARPET, marks={CARPET: "ST-01"}), self.script.reader.project
+        with mock.patch.object(self.script.reader, "project", side_effect=[read(self.doc, False), RuntimeError("Not now.")]):
+            done = self.window.apply(model["revision"])["done"]
+        self.assertEqual((done["status"], done["duplicates"]), ("success", []), "written all the same")
+
+    def test_a_name_that_somebody_changed_again_says_nothing_of_the_mark(self):
+        carpet = self.kind(CARPET)
+
+        def change(name):
+            carpet._name, carpet.values = "Other carpet", {"ALL_MODEL_TYPE_MARK": "CPT-09"}
+        self.doc.at_commit = change
+        done = self.done(CARPET, rename=True)
+        self.assertEqual(sorted(each["reason"].split(".")[0] for each in done["problems"]), ["It is CPT-09 now", "It is Other carpet now"])
 
     def test_another_add_in_deletes_a_type(self):
         oak = self.kind(OAK)
@@ -711,6 +827,39 @@ class WorksharedTests(ToolCase):
         self.doc.newer = [self.kind("Laminated glass").Id]
         self.assertIn("the type that its mark comes from", self.done(SKYLIGHT)["problems"][0]["reason"])
 
+    def test_what_an_automatic_mark_goes_by_that_is_newer_in_the_central_model(self):
+        """The panels agree here, and in the central model one of them may be something else by now."""
+        glass = named(self.doc, "Glass, laminated")
+        other = revit.Kind(self.doc, "Glass, tinted", "OST_CurtainWallPanels", parameters=[Parameter("Material", glass)])
+        [roof] = [each for each in self.doc.second if each._name == SKYLIGHT]
+        first, second = Placed(self.doc, self.kind("Laminated glass"), shape=[glass]), Placed(self.doc, other, shape=[glass])
+        roof.CurtainGrids = [revit.grid([first, second])]
+        counter = self.doc.first[-1]
+        inside = revit.FamilyInstance(self.doc, self.kind(BENCH), shape=[named(self.doc, "Limestone, honed")])
+        counter.nested = [inside]
+        self.changed()
+        for name, relied in ((SKYLIGHT, (other, second, first, roof)), (COUNTER, (counter, inside, self.kind(BENCH), named(self.doc, "Plywood")))):
+            for each in relied:
+                self.doc.newer = [each.Id]
+                done = self.done(name, generic=True)
+                self.assertEqual(done["status"], "failed", each._name)
+                self.assertRegex(done["problems"][0]["reason"], "^Someone has changed (an element or a type that its mark goes by|the material Plywood) in the central model")
+        self.assertEqual(self.done(COUNTER, generic=True, marks={COUNTER: "ST-09"})["status"], "success", "a typed mark goes by nothing")
+        self.kind(COUNTER).values = {"ALL_MODEL_TYPE_MARK": ""}
+        self.changed()
+        [top] = [part["key"] for part in self.type(COUNTER, self.window.init_data(True))["parts"] if part["label"].startswith("Top")]
+        self.assertEqual(self.done(COUNTER, generic=True, picks={COUNTER: top})["status"], "success", "who picks one has looked at it")
+        self.kind(CARPET).values = {"ALL_MODEL_TYPE_MARK": "CPT-01"}
+        self.changed()
+        self.doc.newer = [named(self.doc, "Carpet tile").Id]
+        self.assertEqual(self.done(CARPET, rename=True)["status"], "success", "only its name changes, to the mark that it has")
+        self.doc.newer = [named(self.doc, "Concrete, cast in place").Id]
+        self.assertEqual(self.done(OAK)["status"], "success", "the slab under the oak doesn't show")
+        self.doc.newer = [named(self.doc, "Concrete, polished").Id]
+        self.kind(RAISED).layers = [("Finish1", 0.5, None), ("Finish2", 0.5, named(self.doc, "Bronze, brushed")), ("Structure", 1.5, named(self.doc, "Concrete, polished"))]
+        self.changed()
+        self.assertEqual(self.done(RAISED)["status"], "failed", "without a material on top, every layer has a say")
+
     def test_whatever_was_borrowed_counts(self):
         self.doc.newer, self.doc.mine = [self.kind(CARPET).Id], set(self.ids(OAK))
         done = self.done(OAK, CARPET)
@@ -781,6 +930,15 @@ class ListTests(ToolCase):
         self.assertEqual([(row["name"], row["mark"], row["new_mark"], row["new_name"], row["checked"], row["placed"], row["material_mark"], row["status"]) for row in rows], [
             (OAK, "", "WD-01", "", False, 2, "WD-01", "No Type Mark yet"), (CARPET, "CPT-03", "CPT-01", "CPT-01 Carpet tile", True, 2, "CPT-01", "Mismatch"),
             (STONE, "ST-01", "", "", False, 2, "ST-01", "In sync"), (POLISHED, "", "", "", False, 1, "", "Needs a decision")])
+
+    def test_the_excel_file_has_what_is_checked_and_what_will_be_written(self):
+        """A type that somebody else has is checked all the same, and a name that can't be had isn't its new one."""
+        self.doc.IsWorkshared, self.doc.others = True, {self.kind(CARPET).Id.Value: "ana.reyes"}
+        self.changed()
+        self.preview(CARPET, WALNUT, rename=True)
+        rows = self.window.plan.sheet([self.key(name) for name in (CARPET, WALNUT, OAK)])
+        self.assertEqual([(row["checked"], row["new_mark"], row["new_name"]) for row in rows], [(True, "", ""), (True, "WD-02", ""), (False, "WD-01", "")])
+        self.assertIn("Another type already uses the name", rows[1]["notes"])
 
     def test_a_note_is_in_the_file_once(self):
         self.kind(CARPET).locked = True

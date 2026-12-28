@@ -34,7 +34,7 @@ class Plan(object):
         self.picks, self.marks, self.names = [state.get(name) or {} for name in ("picks", "marks", "names")]
         self.types = dict((row["key"], row) for row in project["rows"])
         self.order = [row["key"] for row in project["rows"]]
-        wanted = set(state.get("checked") or [])
+        self.wanted = wanted = set(state.get("checked") or [])
         self.rows = dict((key, self._becomes(self.types[key])) for key in self.order)
         self._check_names([key for key in self.order if key in wanted])
         self.changes = dict((key, self._change(key)) for key in self.order if key in wanted and any(self.rows[key]["writes"].values()))
@@ -63,7 +63,7 @@ class Plan(object):
             if owner:
                 problem = u"{} is editing this type.".format(owner)
         suggested, name = "", ""
-        if self.renames and row["rename_allowed"]:
+        if self.renames and _can_rename(row):
             # A code in a name says what the Type Mark says, so it only changes to a mark that the type gets, or has.
             if mark and not problem:
                 suggested = rules.planned_type_name(row, rules.suggest_type_name(row["type_name"], row["current_mark"], mark))
@@ -87,11 +87,21 @@ class Plan(object):
                     found["name"], row, self.project["names"][scope], self.letters, queued.get(scope, {})) or ("" if self.is_valid(found["name"]) else NO_LETTERS)
                 found["writes"]["name"] = not found["name_problem"]
 
+    def _relied(self, key):
+        """[(id, what it is)] of what the new mark of a type goes by. Who picks a material or types a mark has looked at it."""
+        row, source = self.types[key], self.source(key)
+        found = [] if source is None else [(source["material_id"], u"the material {}".format(source["material_name"])),
+                                           (source["from_id"], "the type that its mark comes from")]
+        if source is not None and self.picks.get(key) is None:
+            found += [(each["material_id"], u"the material {}".format(each["material_name"])) for each in row["candidates"] if each["material_id"] in row["relies_on"]]
+            found += [(number, "an element or a type that its mark goes by") for number in row["relies_on_elements"]]
+        return [(number, what) for number, what in found if number is not None]
+
     def _change(self, key):
         row, found, source = self.types[key], self.rows[key], self.source(key)
         return {"key": key, "type_id": row["type_id"], "display": row["display_name"], "old": row["current_mark"],
                 "new": found["mark"] if found["writes"]["mark"] else None,
-                "source": source, "material": source and source["material_name"],
+                "source": source, "material": source and source["material_name"], "relied": self._relied(key) if found["writes"]["mark"] else [],
                 "says": found["mark"] if found["name"] and found["name"] == found["suggested"] else None,       # what its new name says its mark is
                 "old_name": row["type_name"], "new_name": found["name"] if found["writes"]["name"] else None,
                 # A suggested name is one for its mark. Without the mark, it would say something that isn't so.
@@ -120,7 +130,7 @@ class Plan(object):
 
     def sheet(self, keys):
         """The rows of the Excel file, for the types in this order: see export.py."""
-        found, checked = [], set(self.changes)
+        found = []
         for key in keys:
             if key not in self.types:
                 continue
@@ -130,12 +140,17 @@ class Plan(object):
             for note in [row["reason"]] + [warning["text"] for warning in row["warnings"]] + [now["mark_problem"], now["name_problem"]]:
                 if note and note not in notes:
                     notes.append(note)
-            found.append({"category": row["category_label"], "kind": row["kind"], "name": row["display_name"], "new_name": now["name"], "placed": len(row["placed"]),
-                          "checked": key in checked, "material": source["material_name"] if source else "",
+            found.append({"category": row["category_label"], "kind": row["kind"], "name": row["display_name"], "new_name": "" if now["name_problem"] else now["name"],
+                          "placed": len(row["placed"]), "checked": key in self.wanted, "material": source["material_name"] if source else "",
                           "material_mark": source["material_mark"] if source else "", "mark": row["current_mark"],
-                          "new_mark": now["mark"] if rules.is_checkable(now["status"]) else "", "status": rules.STATUS_LABELS[now["status"]],
+                          "new_mark": now["mark"] if now["writes"]["mark"] else "", "status": rules.STATUS_LABELS[now["status"]],
                           "notes": "\n".join(notes)})
         return found
+
+
+def _can_rename(row):
+    """A type that can't have a mark here can't get a new name here, either: there is nothing for its code to follow."""
+    return row["rename_allowed"] and not row["blocked"]
 
 
 def in_words(marks, names):
@@ -147,7 +162,7 @@ def types_for_page(project, view, selection, length):
     """[everything about a type that doesn't depend on what the user sets]: see ``init_data``. ``view`` and ``selection`` are ids of
     elements, and ``length(feet)`` says how thick a layer is."""
     return [{"key": row["key"], "category": row["category"], "kind": row["kind"], "name": row["display_name"], "type_name": row["type_name"],
-             "mark": row["current_mark"], "owner": project["owners"].get(row["type_id"], ""), "blocked": row["blocked"], "can_rename": row["rename_allowed"],
+             "mark": row["current_mark"], "owner": project["owners"].get(row["type_id"], ""), "blocked": row["blocked"], "can_rename": _can_rename(row),
              "auto": row["auto_source"], "reason": row["reason"], "warnings": [warning["text"] for warning in row["warnings"]],
              "placed": len(row["placed"]), "in_view": len(view.intersection(row["placed"])), "in_selection": len(selection.intersection(row["placed"])),
              "parts": [{"key": each["key"], "layer": each["role"] == "layer", "label": each["label"], "face": each["face"],
