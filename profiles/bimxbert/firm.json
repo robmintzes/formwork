@@ -129,6 +129,7 @@
     "web-host",
     "array-along-path",
     "spline-to-arcs",
+    "segment-slicer",
     "inplace-to-loadable",
     "copy-filters",
     "renumber-along-path",

@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-slices] {{ tab_display }} slicing tools
+
+## [TB-{{ tab_id }}-slices-elements] Elements Panel
+
+```yaml
+tools:
+  - id: segment-slicer
+    display_name: Segment Slicer
+    type: PushButton
+    category: geometry
+    risk: High
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Split model, detail and symbolic curves where cutting curves cross them, after a live preview. Can delete the pieces inside or outside a closed boundary. One undoable step.
+    source_path: {{ button_path }}
+```

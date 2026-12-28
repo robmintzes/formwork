@@ -54,6 +54,16 @@ templates are `formwork_engine/templates/spline_to_arcs/`; its generated bundle 
 one spline with arcs, and can build walls on them and dimension them, in a single undoable step. High risk, because it
 deletes the spline; live Revit verification is required before production use.
 
+## Generated tool registration: Segment Slicer
+
+The opt-in `segment-slicer` surface registers `segment-slicer` (Segment Slicer, PushButton, geometry, High risk,
+sandbox) in the generated firm's **Elements** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source
+templates are `formwork_engine/templates/segment_slicer/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Elements.panel/SegmentSlicer.pushbutton`. After its window closes it replaces
+curves with the pieces that cutting curves split them into, and can leave out those inside or outside a closed boundary,
+in a single undoable step. High risk, because it deletes the curves; live Revit verification is required before production
+use.
+
 ## Generated tool registration: InPlace to Loadable
 
 The opt-in `inplace-to-loadable` surface registers `inplace-to-loadable` (InPlace to Loadable, PushButton,
