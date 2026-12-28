@@ -593,8 +593,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
     deleted it, and said so in its log alone.
   - The new lines and walls are checked once more after Revit has saved them, and all of it is undone when one has moved.
   - Dimensions on arcs that Revit takes back again no longer take the arcs along.
-- **Changed, because it stopped the tool:** a wall type whose layers change with its height is left out, where one of them kept
-  the source's window from opening; symbolic lines are only given a setting that they don't have yet, because Revit refuses
+- **Changed, because it stopped the tool:** symbolic lines are only given a setting that they don't have yet, because Revit refuses
   some of them; settings are kept when a wall type's name has letters outside ASCII.
 - **Simpler:** the page draws the walls that Python planned; the source had a second copy of that math in the page.
 - **Reworded:** one word for one thing. An arc or straight line of the fit is a piece; its limits are named as the controls are.
