@@ -199,6 +199,11 @@ class MarkTests(unittest.TestCase):
             with self.subTest(stored=stored):
                 self.assertEqual(source.normalize_key(stored), key)
 
+    def test_a_code_behind_a_prefix_with_a_number(self):
+        for mark, code in (("LVL-02-LAM-01", "LAM"), ("FL-3-BRK-XX", "BRK"), ("LAM-01-02", "LAM")):
+            with self.subTest(mark=mark):
+                self.assertEqual(source.finish_codes([mark]) - source.DEFAULT_FINISH_CODES, {code})
+
     def test_colors(self):
         cases = [
             ("128,128,128", (128, 128, 128)),

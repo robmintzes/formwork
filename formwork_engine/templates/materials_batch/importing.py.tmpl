@@ -14,6 +14,7 @@ import {{ ns }}_materials_library as library
 import {{ ns }}_materials_opened as opened
 import {{ ns }}_materials_review as review
 import {{ ns }}_materials_run as runs
+import {{ ns }}_materials_source as source
 
 __author__ = {{ author_literal }}
 
@@ -75,7 +76,7 @@ class Import(object):
         info = library.inspect_spec_export(path) if self.kind == "spec_export" else library.inspect_import(path)
         self.findings = findings(info, self.name, runs.leftover_text(path) if self.kind != "spec_export" else "")
         self.saved, self.failure, self.copied = None, "", None
-        self.extension = os.path.splitext(path)[1].lower() if self.kind == "workbook" else ".xlsx"         # a .xlsm keeps its macros
+        self.extension = ".xlsm" if path.lower().endswith(".xlsm") and self.kind == "workbook" else ".xlsx"         # it keeps its macros
         self._aim(path if self.kind == "workbook" else self._free(), True)
 
     def _aim(self, target, is_default):
@@ -180,7 +181,8 @@ class Import(object):
         if self.kind == "csv":
             excel.import_table(self.path, self.target, **more)
         else:
-            export = library.spec_export_rows(self.path)
+            marks = [row["mark"] for row in library.spec_export_rows(self.path)["rows"]]
+            export = library.spec_export_rows(self.path, source.finish_codes(marks, control.standards))
             excel.write_new_library(export["rows"], self.target, **more)
             control.notices += export["warnings"]
 

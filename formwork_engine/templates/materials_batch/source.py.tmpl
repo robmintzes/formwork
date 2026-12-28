@@ -143,8 +143,8 @@ def finish_codes(marks, standards=()):
     """The finish codes of a firm: the defaults, the standards file's codes, and the codes that the Marks use.
 
     A key of the standards file such as "LOBBY:TL" counts as TL. A Mark in which no known code is followed by an item
-    number (or XX) teaches the word right before its first item number: LAM-01 and L2-LAM-01 give LAM. XX stands for a
-    number not given yet, so it is never a code.
+    number (or XX) teaches the last word that has an item number behind it: LAM-01, L2-LAM-01 and LVL-02-LAM-01 give LAM. XX
+    stands for a number not given yet, so it is never a code.
     """
     known = set(DEFAULT_FINISH_CODES)
     for key in standards:
@@ -157,8 +157,8 @@ def finish_codes(marks, standards=()):
         items = [index for index, token in enumerate(tokens) if _looks_like_item_token(token)]
         if not items or [index for index in items if index and tokens[index - 1] in known]:
             continue
-        if items[0] and tokens[items[0] - 1].isalpha():
-            found.add(tokens[items[0] - 1])
+        words = [tokens[index - 1] for index in items if index and tokens[index - 1].isalpha() and tokens[index - 1] != "XX"]
+        found.update(words[-1:])
     return frozenset(found)
 
 

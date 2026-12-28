@@ -32,7 +32,8 @@ COLORS = (("SurfaceFgColor", "SurfaceForegroundPatternColor"), ("SurfaceBgColor"
 
 def text_of(element, which):
     parameter = element.get_Parameter(which)
-    return ((parameter.AsString() or "") if parameter is not None else "").strip()
+    text = (parameter.AsString() or "") if parameter is not None else ""
+    return text.replace("\r\n", "\n").strip()            # Excel has one sign for the end of a line
 
 
 def color_text(color):
@@ -75,11 +76,6 @@ def _patterns(doc):
         lookup.setdefault(shape["name"].lower(), {})[shape["target"]] = number
         shapes[names[number]] = shape
     return names, lookup, shapes
-
-
-def pattern_names(doc):
-    """{id: "Brick [Model]"}"""
-    return _patterns(doc)[0]
 
 
 # -- materials ---------------------------------------------------------------------------------
@@ -157,6 +153,15 @@ def owner(doc, number):
 
 def _taken_by(doc, number):
     return owner(doc, number) if _status(doc, number) == DB.CheckoutStatus.OwnedByOtherUser else ""
+
+
+def is_all_borrowed(doc, numbers):
+    """Whether a run has nothing to borrow for these materials. Asked for every state, so it stops at the first one."""
+    if is_shared(doc):
+        for number in numbers:
+            if _status(doc, number) != DB.CheckoutStatus.OwnedByCurrentUser:
+                return False
+    return True
 
 
 def to_borrow(doc, numbers):

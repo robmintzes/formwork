@@ -305,7 +305,10 @@ def surprises(shown, now):
     found, before, after = [], dict([(row["key"], row) for row in shown]), dict([(row["key"], row) for row in now])
     for key in [row["key"] for row in shown] + [row["key"] for row in now if row["key"] not in before]:
         was, is_now = before.get(key), after.get(key)
-        if not [row for row in (was, is_now) if row and row["action"] in review.RUN_ACTIONS]:
+        actions = [row["action"] for row in (was, is_now) if row]
+        # What couldn't be applied waits with its edits, so they would be written now, or not anymore.
+        waits = was and is_now and actions[0] != actions[1] and review.ACTION_ATTENTION in actions
+        if not waits and not [action for action in actions if action in review.RUN_ACTIONS]:
             continue
         name = u" ".join([part for part in ((is_now or was)["mark"], (is_now or was)["name"]) if part])
         if is_now is None:

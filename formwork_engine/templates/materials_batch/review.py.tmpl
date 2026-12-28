@@ -433,7 +433,7 @@ def build_review(library_rows, resolutions, model_materials, mode,
             (retired_by_mark if _is_retired(name) else by_mark).setdefault(mark, []).append(material)
         else:
             by_unmarked[name] = material
-        by_name[name] = material
+        by_name[name.lower()] = material        # Revit takes no two that differ only in this
 
     def holders(match_mark, name, match_name):
         # The materials a row matches by its load-time Mark. Retire renames a material and leaves its Mark, so a
@@ -561,7 +561,7 @@ def build_review(library_rows, resolutions, model_materials, mode,
                 lib.get("row_number"), first), "blocking": True})
         else:
             names_taken[expected.lower()] = lib.get("row_number")
-        owner = by_name.get(expected)
+        owner = by_name.get(expected.lower())
         # A Mark that another material holds is the one reason given: fixing it comes first.
         if owner is not None and not taken_by and (len(matches) != 1 or owner["id"] != matches[0]["id"]):
             others = [each for each in (reserved.get(owner["id"]), claimed.get(owner["id"]))
@@ -668,7 +668,7 @@ def _not_in_file_rows(library_rows, library_marks, model_materials, finish_codes
             continue
         for material in _placeholders_for(mark, placeholders, finish_codes):
             replaced_by.setdefault(material["id"], mark)
-    names = set(source.text(m.get("name")) for m in model_materials)
+    names = set([source.text(m.get("name")).lower() for m in model_materials])
     rows = []
     for material in model_materials:
         name = source.text(material.get("name"))
@@ -703,7 +703,7 @@ def _not_in_file_rows(library_rows, library_marks, model_materials, finish_codes
         row["not_in_file"] = True
         row["purge_eligible"] = material.get("purge_eligible")
         # Retire renames to retired_name(name); "" when that name is free.
-        row["retire_blocked"] = retired_name_taken_text(retired_name(name)) if retired_name(name) in names else ""
+        row["retire_blocked"] = retired_name_taken_text(retired_name(name)) if retired_name(name).lower() in names else ""
         if placeholder:
             row["replaced_by"] = replaced_by[material["id"]]
             row["note"] = "Replaced by {0}.".format(row["replaced_by"])

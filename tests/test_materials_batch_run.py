@@ -128,6 +128,13 @@ class FirstRunTests(ToolCase):
         self.assertEqual(carpet.Color.numbers, (88, 96, 110), "Revit takes it from the render appearance")
         self.assertEqual(self.statuses()["CP-01"], "up_to_date")
 
+    def test_lines_in_comments_and_names_that_differ_in_capitals(self):
+        self.open([support.ROWS[0], ["CP-01", "Carpet tile", "First\nSecond", ""], ["TL-01", "Porcelain tile", "", ""]])
+        self.doc.made[2].values = dict(self.doc.made[2].values, ALL_MODEL_INSTANCE_COMMENTS="First\r\nSecond")
+        revit.Material(self.doc, "_TL-01_PORCELAIN TILE")
+        self.call("reload")
+        self.assertEqual((self.statuses()["CP-01"], self.statuses()["TL-01"]), ("up_to_date", "attention"), "Revit would refuse it")
+
     def test_a_mark_that_is_taken_out_and_comments_that_are_not_there(self):
         self.open([support.ROWS[0], ["WD-01", "Oak, white", "", ""], ["CP-01", "Carpet tile", "", "", *support.look(shading="1,2,3", render="Yes", cut="Sand")]])
         self.call("edit_mark", "WD-01", "")
@@ -262,6 +269,15 @@ class RefusalTests(ToolCase):
                 if change is not take_the_name:
                     self.assertEqual(self.apply()["status"], "success", "now that it was on screen")
 
+    def test_what_could_not_be_applied_and_can_now_is_a_surprise(self):
+        self.open([*TWO, ["PT-07", "Paint, sage", "", "", *support.look("Zinc seams")]])
+        self.call("set_naming", {"include_mark": False, "prefix": "_PT-07_"})
+        self.call("edit_mark", "PT-07", "pt-07")
+        self.assertEqual(self.statuses()["PT-07"], "attention")
+        self.doc.made[4]._SurfaceForegroundPatternId = revit.FillPatternElement(self.doc, "Zinc seams").Id
+        self.assertIsNone(self.apply())
+        self.assertIn("PT-07", " ".join(each["name"].upper() for each in self.state["changed"]))
+
     def test_only_the_last_state_can_run(self):
         self.open()
         old = self.state["revision"]
@@ -276,6 +292,10 @@ class RefusalTests(ToolCase):
         self.doc.IsReadOnly = False
         self.script.revit.doc = revit.Document("Another")
         self.assertIn("Another project", self.refused("apply", self.state["revision"]))
+        self.assertIn("Another project", self.refused("edit_name", "WD-01", "Oak"))
+        self.script.revit.doc = self.doc
+        for name in ("import_target", "import_save"):
+            self.assertIn("no import", self.refused(name))
 
 
 class LeftoverTests(ToolCase):
@@ -338,12 +358,20 @@ class LeftoverTests(ToolCase):
         self.assertEqual((len(both), len(done["skipped"])), (2, 1))
         self.assertIn("already has a material named", done["skipped"][0]["reason"])
 
-    def test_leftovers_say_one_reason_when_revit_takes_all_of_them_back(self):
-        self.call("choose_action", [self.sage], "delete")
-        self.call("choose_action", [self.rust], "retire")
-        self.doc.takes_along = [self.doc.floor]
+    def test_a_reason_for_all_takes_the_place_of_the_others(self):
+        twin = revit.Material(self.doc, "__PT-07_Paint, sage", "PT-07")
+        self.call("reload")
+        self.call("choose_action", [self.sage, "model:" + twin.UniqueId], "retire")
         self.doc.at_commit = lambda name: setattr(self.doc, "failures", [("Materials Batch", ("Error", "Not today."))])
         self.assertEqual([each["reason"] for each in self.apply()["skipped"]], ["Revit took the change back: Not today."] * 2)
+
+    def test_retiring_does_not_wait_for_what_is_unused(self):
+        self.call("choose_action", [self.sage], "delete")
+        self.call("choose_action", [self.rust], "retire")
+        self.doc.at_commit = lambda name: setattr(self.doc, "unused_breaks", revit.Refusal("Not now."))
+        done = self.apply()
+        self.assertIsNotNone(self.material("ZZ_PT-08_Paint, rust_DEPRECATED"))
+        self.assertEqual(done["skipped"], [{"name": "_PT-07_Paint, sage", "reason": "Not now."}])
 
     def test_a_retired_material_that_something_renames(self):
         self.call("choose_action", [self.sage], "retire")
@@ -827,14 +855,14 @@ class LibraryTests(ToolCase):
         self.apply()
         self.assertIsNot(self.window.control.session, first)
 
-    def test_nothing_new_is_written_when_revit_took_nothing_and_excel_fails(self):
+    def test_nothing_new_is_written_when_revit_took_nothing(self):
         self.open(ONE)
         self.doc.made[1].locked = True
         self.call("edit_mark", "WD-02", "WD-20")
         before = Path(self.path).read_bytes()
-        self.script.excel.fails = {2: RuntimeError("No."), 3: RuntimeError("No.")}
         done = self.apply()
         self.assertEqual((done["status"], done["applied"], len(done["skipped"]), Path(self.path).read_bytes(), self.beside()), ("failed", [], 1, before, ["Finishes.xlsx"]))
+        self.assertEqual(self.script.excel.writes, 1)
         self.assertEqual((self.state["edits"], self.row("WD-02")["is"]), (["WD-02"], "_WD-02_Walnut"))
 
     def test_excel_that_does_not_start(self):
@@ -1165,9 +1193,10 @@ class SharedTests(ToolCase):
     def test_a_central_model_that_does_not_answer(self):
         self.shared([*TWO, support.ROWS[5]])
         self.doc.central = revit.Refusal("The central model could not be reached.")
+        before = Path(self.path).read_bytes()
         done = self.apply()
-        self.assertEqual([each["name"] for each in done["applied"]], ["_TL-01_Porcelain tile"], "a new one needs nobody")
-        self.assertEqual({each["reason"] for each in done["skipped"]}, {"The central model did not answer, or someone is synchronizing. Try again in a minute."})
+        self.assertEqual((done["status"], self.steps(), Path(self.path).read_bytes()), ("failed", [], before), "not even what is new")
+        self.assertIn("Try again in a minute", done["message"])
 
     def test_what_is_borrowed_already_can_be_undone(self):
         self.shared()

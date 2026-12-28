@@ -209,16 +209,21 @@ class Run(object):
         return self._alone(lambda: self._apply(revit))
 
     def _apply(self, revit):
-        new, failure = self._prepare(True)
+        rows = [row for row in self.look["rows"] if row["action"] in review.RUN_ACTIONS]
+        new, failure = self._prepare(bool(rows))
         if failure:
             return failure
+        if not rows:
+            return self._swap(new, "", "", undo=self.look["undo"])
         try:
-            done = revit([row for row in self.look["rows"] if row["action"] in review.RUN_ACTIONS])
+            done = revit(rows)
         except Exception as error:
             log(u"Materials Batch: Revit failed: {}", error)
             return result("unsure" if isinstance(error, Unsure) else "revit_failed", u"{} {} was not changed.".format(sentence(error), self.title),
                           undo=self.look["undo"])
-        # The project may have changed from here on, so every way but one leads to _swap.
+        if not done["applied"]:
+            return result("revit_failed", u"{} was not changed.".format(self.title), **done)
+        # The project has changed from here on, so every way leads to _swap.
         held = self._held(set([each["key"] for each in done["skipped"]] + [each["key"] for each in done["altered"] if each["lost"]]))
         unconfirmed, note = [], ""
         if held:
@@ -226,13 +231,11 @@ class Run(object):
             if second:
                 new = second
                 self.marks, self.names = [dict([(key, text) for key, text in edits.items() if key not in held]) for edits in (self.marks, self.names)]
-            elif not done["applied"]:
-                return result("write_failed", u"{} was not changed, because Excel could not write it.".format(self.title), **done)
             else:
                 unconfirmed = sorted(held)
                 note = (u"{} has changes that Revit skipped, because Excel could not write it again without them. Apply again before you close "
                         u"this window. Otherwise these rows can come back as new materials.").format(self.title)
-        return self._swap(new, "The project has changed." if done["applied"] else "", note, unconfirmed=unconfirmed, **done)
+        return self._swap(new, "The project has changed.", note, unconfirmed=unconfirmed, **done)
 
     def _held(self, keys):
         """Which of these rows the new version has something new for. What Revit doesn't take isn't written into the library either: a row

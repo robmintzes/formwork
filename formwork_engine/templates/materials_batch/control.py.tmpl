@@ -194,8 +194,14 @@ class Control(object):
             self.session = None
             self.notices.append(u"{} opened in the Excel that this tool uses in the background, so that Excel is visible now.".format(runs.in_a_row(names)))
 
+    def imported(self):
+        if self.importing is None:
+            raise Refusal("There is no import anymore. Choose the file again.")
+        return self.importing
+
     def excel(self):
-        """The hidden Excel. One that is closed, or that couldn't close a file, is replaced."""
+        """The hidden Excel. One that is closed, or that couldn't close a file, is replaced, and so is one that the user has a file in."""
+        self._give_back_excel()
         if self.session is None or self.session.closed or self.session.poisoned:
             self.session = self.outside.new_session()
         return self.session
@@ -214,6 +220,8 @@ class Control(object):
             self.notices.append(u"{} is saved and its values are right, but some of its formatting is missing.".format(name))
 
     def open_in_excel(self):
+        if self.open is None:
+            raise Refusal("Open a library first.")
         if self.session is not None:
             self._end_excel()               # or the file might open in the hidden one
         self.outside.start(self.open.library["path"])

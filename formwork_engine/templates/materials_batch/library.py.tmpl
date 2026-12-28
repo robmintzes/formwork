@@ -933,7 +933,13 @@ def _cell_text(value):
 def place_new(temp, dest, replace=False):
     """Move a finished new library from temp to dest. Only with ``replace`` over a file that is there."""
     if not replace:
-        File.Move(temp, dest)           # which refuses when there is one by now
+        for attempt in range(LOCK_CHECK_ATTEMPTS):          # a virus scanner can hold a new file for a moment
+            try:
+                return File.Move(temp, dest)                # which refuses when there is one by now
+            except Exception as exc:
+                if attempt + 1 == LOCK_CHECK_ATTEMPTS or not _is_retryable(exc):
+                    raise
+            time.sleep(LOCK_CHECK_DELAY)
     else:
         ok, message = replace_file(temp, dest)
         if not ok:

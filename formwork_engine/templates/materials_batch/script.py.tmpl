@@ -44,7 +44,7 @@ class Outside(object):
         return writer.run(self.doc, rows, comments, values, patterns)
 
     def can_undo(self, numbers):
-        return not reader.to_borrow(self.doc, numbers)
+        return reader.is_all_borrowed(self.doc, numbers)
 
     def key(self):
         return self._ask(reader.key_of)
@@ -190,7 +190,8 @@ class MaterialsBatchWindow(WebToolWindow):
     @expose
     def import_target(self):
         """Let the user pick where the import is saved. None when the user cancels."""
-        importing = self.control.importing
+        self._at_home()
+        importing = self.control.imported()
         target = importing.for_page()["target"]
         path = forms.save_file(file_ext=importing.extension[1:], files_filter=SAVE_AS[importing.extension], init_dir=target["folder"], default_name=target["name"],
                                title="Save the library as")
@@ -203,12 +204,13 @@ class MaterialsBatchWindow(WebToolWindow):
     def import_save(self):
         """Make it a library, and open it. This starts Excel and can take a while."""
         self._at_home()
-        self.control.importing.save()
+        self.control.imported().save()
         return self.control.state()
 
     @expose
     def import_close(self):
         """Cancel the import, or go on once it is saved."""
+        self._at_home()
         self.control.importing = None
         return self.control.state()
 
@@ -227,43 +229,49 @@ class MaterialsBatchWindow(WebToolWindow):
 
     @expose
     def open_in_excel(self):
+        self._at_home()
         return self.control.open_in_excel()
+
+    def _change(self, work):
+        self._at_home()
+        return self.control.change(work)
 
     @expose
     def set_naming(self, naming=None):
-        return self.control.change(lambda now: now.set_naming(naming or {}))
+        return self._change(lambda now: now.set_naming(naming or {}))
 
     @expose
     def set_mode(self, mode="", confirmed=False):
+        self._at_home()
         return self.control.set_mode(mode, bool(confirmed))
 
     @expose
     def choose_action(self, keys=None, action=""):
         """"keep", "retire" or "delete" leftovers."""
-        return self.control.change(lambda now: now.choose(keys or [], action))
+        return self._change(lambda now: now.choose(keys or [], action))
 
     @expose
     def edit_mark(self, key="", text=""):
-        return self.control.change(lambda now: now.edit_mark(key, text))
+        return self._change(lambda now: now.edit_mark(key, text))
 
     @expose
     def edit_name(self, key="", text=""):
-        return self.control.change(lambda now: now.edit_name(key, text))
+        return self._change(lambda now: now.edit_name(key, text))
 
     @expose
     def edit_look(self, keys=None, layer="", changes=None):
         """Change a layer ("surface_fg", "surface_bg", "cut_fg", "cut_bg") of materials with some of {"pattern", "color"}, or "shading" with some of
         {"color", "render", "transparency"}. Only in "custom"."""
-        return self.control.change(lambda now: now.edit_look(keys or [], layer, changes or {}))
+        return self._change(lambda now: now.edit_look(keys or [], layer, changes or {}))
 
     @expose
     def to_standard(self, keys=None):
         """Give materials the standard's graphics back. Only in "custom"."""
-        return self.control.change(lambda now: now.to_standard(keys or []))
+        return self._change(lambda now: now.to_standard(keys or []))
 
     @expose
     def discard_edits(self):
-        return self.control.change(lambda now: now.discard())
+        return self._change(lambda now: now.discard())
 
     @expose
     def apply(self, revision=None):
