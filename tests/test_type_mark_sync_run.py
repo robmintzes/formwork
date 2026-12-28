@@ -91,6 +91,7 @@ class ReadingTests(ToolCase):
             ("Finish 1", "Oak, white", "WD-01", "0.75\"", False, True), ("Substrate", "Plywood", "", "0.5\"", False, False),
             ("Structure", "Concrete, cast in place", "", "6\"", True, False)])
         self.assertEqual((oak["parts"][0]["color"], oak["parts"][0]["layer"], oak["kind"]), ("#cdac7d", True, "Compound floor"))
+        self.assertEqual((oak["auto"], self.type(ROOF)["auto"]), (oak["parts"][0]["key"], None))
         self.assertEqual([(part["membrane"], part["material"], part["color"]) for part in self.type(CARPET)["parts"]][1], (True, "Underlay", "#464646"))
         self.assertEqual((self.type(STONE)["parts"][1]["material"], self.type(POLISHED)["parts"][0]["color"]), ("<By Category>", None))
 
@@ -295,6 +296,12 @@ class NameTests(ToolCase):
         self.assertEqual((row["suggested"], row["name"], row["writes"], model["counts"]), (
             "CPT-01 Carpet tile", "CPT-01 Carpet tile", {"mark": True, "name": True}, {"types": 1, "marks": 1, "names": 1}))
         self.assertEqual(self.row(CARPET, self.preview(CARPET))["name"], "", "only when the user wants it")
+
+    def test_an_example_from_the_project(self):
+        self.assertEqual(self.init["example"], [CARPET, "CPT-01 Carpet tile"])
+        self.kind(CARPET).values = self.kind(WALNUT).values = {"ALL_MODEL_TYPE_MARK": ""}
+        self.kind(CARPET)._name, self.kind(WALNUT)._name = "Carpet tile", "Walnut"
+        self.assertIsNone(self.window.init_data()["example"])
 
     def test_a_name_that_another_type_has(self):
         """The foundation slab isn't in the list, and is a floor type all the same."""

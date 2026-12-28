@@ -129,12 +129,22 @@ def types_for_page(project, view, selection, length):
     elements, and ``length(feet)`` says how thick a layer is."""
     return [{"key": row["key"], "category": row["category"], "kind": row["kind"], "name": row["display_name"], "type_name": row["type_name"],
              "mark": row["current_mark"], "blocked": row["blocked"], "can_rename": row["rename_allowed"],
-             "clear": row["base"] == rules.BASE_AUTO, "reason": row["reason"], "warnings": [warning["text"] for warning in row["warnings"]],
+             "auto": row["auto_source"], "reason": row["reason"], "warnings": [warning["text"] for warning in row["warnings"]],
              "placed": len(row["placed"]), "in_view": len(view.intersection(row["placed"])), "in_selection": len(selection.intersection(row["placed"])),
              "parts": [{"key": each["key"], "layer": each["role"] == "layer", "label": each["label"], "face": each["face"],
                         "material": each["material_name"], "mark": each["material_mark"], "color": each["color"], "can_govern": each["selectable"],
                         "width": each.get("width", 0.0), "thick": length(each["width"]) if each.get("width") else "", "core": bool(each.get("core")),
                         "membrane": bool(each.get("membrane"))} for each in row["candidates"]]} for row in project["rows"]]
+
+
+def example(project):
+    """[a type's name, what it becomes along with its mark], for the switch that turns it on, or None."""
+    for row in project["rows"]:
+        mark = rules.effective_mark(row) if row["rename_allowed"] else ""
+        name = rules.planned_type_name(row, rules.suggest_type_name(row["type_name"], row["current_mark"], mark)) if mark else ""
+        if name:
+            return [row["type_name"], name]
+    return None
 
 
 def surprises(shown, now):

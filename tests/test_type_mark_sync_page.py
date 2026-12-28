@@ -106,8 +106,8 @@ def set_color(host, material, red, green, blue):
     _changed(host)
 
 
-def empty_view(host):
-    host.doc.ActiveView.shows = []
+def only_a_generic_model_in_view(host):
+    host.doc.ActiveView.shows = [host.doc.first[-1]]
 
 
 def saved_preference(host):
@@ -115,7 +115,7 @@ def saved_preference(host):
 
 
 CONTROLS = {function.__name__: function for function in
-            (rename, set_mark, set_type_mark, delete_type, select, refuses_marks, odd_names, take, away, export_fails, set_color, empty_view,
+            (rename, set_mark, set_type_mark, delete_type, select, refuses_marks, odd_names, take, away, export_fails, set_color, only_a_generic_model_in_view,
              saved_preference)}
 
 
@@ -399,8 +399,7 @@ assert.equal(state(), "Reading the types…");
 await flush();
 assert.deepEqual(last("init_data").kwargs, {});
 await serve("init_data");
-// The first answer also has names, for an example of what the choice in 03 would do.
-assert.deepEqual(asked(), {generic: false, picks: {}, marks: {}, rename: true, names: {}, checked: []});
+assert.deepEqual(asked(), {generic: false, picks: {}, marks: {}, rename: false, names: {}, checked: []});
 await serve();
 assert.ok(!$("main-body").inert); nothingWaits("preview");
 assert.deepEqual(names(), ["CPT-03 Carpet tile", "Polished concrete", "Raised floor", "WD-01 Oak on sleepers", "WD-05 Walnut",
@@ -456,7 +455,7 @@ assert.equal(categoryCount("Generic Models"), "1");
     def test_from_a_sheet_and_without_types(self):
         self.run_page(r'''
 await open();
-assert.ok($("scope-view").disabled); assert.equal($("view-note").textContent, "This view has no elements to go by.");
+assert.ok($("scope-view").disabled); assert.equal($("view-note").textContent, "This view shows no floors, ceilings, roofs or Generic Models.");
 assert.equal($("scope-view-words").textContent, "In view: Plans");
 assert.ok($("scope-whole").checked);
 ''', "sheet")
@@ -548,11 +547,26 @@ assert.ok(box("Painted gypsum").checked);
     def test_a_view_or_selection_with_none_of_them(self):
         self.run_page(r'''
 await open();
-await control("empty_view"); tap($("btn-read")); await serve("init_data"); await settle();
+await control("only_a_generic_model_in_view"); tap($("btn-read")); await serve("init_data"); await settle();
 await scope("view");
-assert.equal(emptyWords(), "Nothing here | No floor, ceiling, roof or Generic Model type is placed in this view.");
+assert.equal(emptyWords(), "Nothing here | No floor, ceiling or roof type is placed in this view. Check Generic Models to list those, too.");
 assert.ok(!shown("type-list") && !shown("btn-show-all")); assert.ok(locked($("btn-export")));
 assert.equal(note(), "Nothing here needs a change. You can still type a Type Mark.");
+await act(categoryBox("Generic Models"));
+assert.deepEqual(names(), ["Reception counter : ST-01 Stone top"]);
+''')
+
+    def test_a_mark_that_is_right_beside_a_name_that_is_not(self):
+        self.run_page(r'''
+await open();
+await control("set_type_mark", "CPT-03 Carpet tile", "CPT-01"); tap($("btn-read")); await serve("init_data"); await settle();
+assert.ok(!names().includes("CPT-03 Carpet tile"));
+await act($("chk-rename"));
+assert.ok(names().includes("CPT-03 Carpet tile"), "its name has the old code"); assert.equal(showCounts()[0], "To do 8");
+await act(box("CPT-03 Carpet tile"));
+assert.equal(label(), "Write 1 type name");
+await act($("chk-rename"));
+assert.ok(!names().includes("CPT-03 Carpet tile"));
 ''')
 
     def test_nothing_to_do(self):
@@ -685,7 +699,7 @@ assert.equal(names().length, 3);
         self.run_page(r'''
 await open();
 await act(box("CPT-03 Carpet tile"));
-assert.equal(note(), "1 Type Mark changes in 1 type. One Undo takes it all back. Someone else is editing CPT-03 Carpet tile. It will be left as it is.");
+assert.equal(note(), "1 Type Mark changes in 1 type. In this workshared project, Revit may not be able to undo it. The report keeps the old marks and names. Someone else is editing CPT-03 Carpet tile. It will be left as it is.");
 await act(box("WD-05 Walnut"));
 assert.equal(note(), "2 Type Marks change in 2 types. In this workshared project, Revit may not be able to undo it. The report keeps the old marks and names. Someone else is editing CPT-03 Carpet tile. It will be left as it is.");
 ''', "shared")

@@ -22,9 +22,9 @@
 
   var S = {
     data: null, types: [], byKey: {}, genericRead: false, scope: "whole", cats: {}, placedOnly: true, show: "todo", query: "",
-    sort: null, only: null, rename: false, checked: {}, picks: {}, marks: {}, names: {}, byEdit: {}, auto: {}, example: null,
+    sort: null, only: null, rename: false, checked: {}, picks: {}, marks: {}, names: {}, byEdit: {},
     listed: [], relist: true, open: null, current: null,
-    model: null, seq: 0, sent: -1, sentChecked: [], answered: -1, peeked: false, slow: false, slowTimer: null, laterTimer: null,
+    model: null, seq: 0, sent: -1, sentChecked: [], answered: -1, slow: false, slowTimer: null, laterTimer: null,
     sayTimer: null, foundTimer: null, saidWords: "", saidProblems: {}, lead: "", quiet: false, first: true,
     applying: false, reading: false, failure: "", unread: false, early: false, recheck: false, held: null,
     away: false, after: "", gone: "", note: "", exportFailure: "", refused: 0, asking: false, broken: "",
@@ -152,6 +152,11 @@
     var row = modelRow(key);
     return !!row && (row.writes.mark || (S.rename && row.writes.name));
   }
+  // With names on, a type whose mark is right can still have the old one in its name.
+  function toDo(key) {
+    var row = modelRow(key);
+    return !!row && (TODO.indexOf(row.status) >= 0 || (S.rename && !!row.name));
+  }
   function problemsOf(key) {
     var row = modelRow(key), found = [];
     if (!row) return found;
@@ -202,7 +207,7 @@
   }
   function showsStatus(status, key, shared) {
     if (S.show === "all") return true;
-    if (S.show === "todo") return TODO.indexOf(status) >= 0;
+    if (S.show === "todo") return toDo(key);
     if (S.show === "shared") return has(shared, key);
     return status === S.show;
   }
@@ -315,7 +320,7 @@
   function pick(key, part) {
     if (S.broken || S.applying || S.byKey[key].blocked) return;
     delete S.marks[key];                // a typed mark would go before the material's
-    if (S.auto[key] === part) {
+    if (S.byKey[key].auto === part) {
       var had = has(S.picks, key);
       delete S.picks[key];
       if (had) editUndone(key);
@@ -373,11 +378,9 @@
     if (S.broken || S.reading || !S.data) return;
     clearTimeout(S.laterTimer);
     var seq = S.seq, checkedNow = checkedOnScreen(), generic = wantsGeneric();
-    // The first answer also has the names that would change, for an example of what the choice in 03 does.
-    var peek = !S.peeked && !S.rename && !checkedNow.length;
     S.sent = seq;
     S.sentChecked = checkedNow;
-    var state = { generic: generic, picks: copy(S.picks), marks: copy(S.marks), rename: S.rename || peek, names: copy(S.names), checked: checkedNow };
+    var state = { generic: generic, picks: copy(S.picks), marks: copy(S.marks), rename: S.rename, names: copy(S.names), checked: checkedNow };
     if (!S.slowTimer && !S.slow) S.slowTimer = setTimeout(function () { S.slow = true; paint(); }, SLOW_MS);
     bridge.call("preview", { state: state }).then(function (model) {
       if (seq !== S.seq) return;
@@ -428,10 +431,6 @@
       });
     });
     Object.keys(S.byEdit).forEach(function (key) { if (!has(S.byKey, key)) delete S.byEdit[key]; });
-    // Which material the tool chose is only known where nothing about the type has changed.
-    Object.keys(S.auto).forEach(function (key) {
-      if (!has(S.byKey, key) || JSON.stringify(were[key]) !== JSON.stringify(S.byKey[key])) delete S.auto[key];
-    });
     var names = Object.keys(lost).map(function (key) { return lost[key]; });
     if (names.length) {
       S.gone = names.length === 1 ? names[0] + " is no longer in the project." : names.length + " types you set up are no longer in the project.";
@@ -458,14 +457,12 @@
     var held = S.held;
     S.held = null;
     S.answered = S.seq;
-    S.peeked = true;
     if (model.types) {
       takeTypes(model.types);
       S.genericRead = generic || model.types.some(function (type) { return type.category === "generic"; });
     } else if (generic) S.genericRead = true;
     S.genericPending = false;
     S.model = model;
-    learn();
     if (S.relist) relist();
     prune();
     // A type that left the list, or came back into it, changes what is sent.
@@ -484,23 +481,6 @@
     paint();
     if (run) apply();
     else say();
-  }
-  function learn() {
-    Object.keys(S.model.rows).forEach(function (key) {
-      var row = S.model.rows[key], type = S.byKey[key];
-      if (!type) return;
-      if (type.clear && row.source && !has(S.picks, key) && !has(S.marks, key)) S.auto[key] = row.source;
-    });
-    var example = S.example;
-    if (example && !has(S.byKey, example.key)) example = null;
-    for (var i = 0; i < S.types.length; i++) {
-      var key = S.types[i].key, row = modelRow(key);
-      if (row && row.suggested && row.suggested !== S.types[i].type_name) {
-        example = { key: key, from: S.types[i].type_name, to: row.suggested };
-        break;
-      }
-    }
-    S.example = example;
   }
   // A check that has nothing to write is dropped, or it would come back by itself later. One with a problem stays, to be seen.
   function prune() {
@@ -612,7 +592,7 @@
       var status = statusOf(type.key);
       result.show.all += 1;
       if (has(result.show, status)) result.show[status] += 1;
-      if (TODO.indexOf(status) >= 0) result.show.todo += 1;
+      if (toDo(type.key)) result.show.todo += 1;
       if (has(shared, type.key)) result.show.shared += 1;
     });
     return result;
@@ -645,8 +625,8 @@
     $("chk-placed").disabled = !whole;
     show($("placed-note"), !whole);
     $("chk-rename").checked = S.rename;
-    var example = S.example;
-    text($("rename-words"), example ? "In this project, " + example.from + " would become " + example.to + "."
+    var example = S.data.example;
+    text($("rename-words"), example ? "In this project, " + example[0] + " would become " + example[1] + "."
       : "A code in a name changes with the Type Mark: CPT-03 Carpet tile becomes CPT-01 Carpet tile, for example.");
   }
 
@@ -876,7 +856,7 @@
   /* ================================================================
      An open row
      ================================================================ */
-  function signature(key) { return JSON.stringify([S.byKey[key], S.rename, S.auto[key] || ""]); }
+  function signature(key) { return JSON.stringify([S.byKey[key], S.rename]); }
   function sideWords(type) {
     var faces = type.parts.map(function (each) { return each.face; }).join(" ");
     var top = /TOP/.test(faces) ? "Top" : "";
@@ -1013,7 +993,6 @@
 
     detail.paint = function () {
       var found = modelRow(key), source = has(S.picks, key) ? S.picks[key] : found && !found.typed ? found.source : null;
-      var auto = S.auto[key];
       text(said, has(S.marks, key) ? "You typed this Type Mark. It goes before the material's." :
         has(S.picks, key) ? "You picked the " + (type.parts.some(function (part) { return part.layer; }) ? "layer." : "material.") : "");
       show(said, !!said.textContent);
@@ -1022,7 +1001,7 @@
         made.input.checked = governs;
         toggleClass(made.item, "tm-governs", governs);
         var tags = [];
-        if (auto === part.key) tags.push("Chosen by the tool");
+        if (type.auto === part.key) tags.push("Chosen by the tool");
         if (governs) tags.push("Sets the Type Mark");
         text(made.tag, tags.join(" · "));
         show(made.tag, !!tags.length);
@@ -1164,7 +1143,8 @@
         say = "This project has no floor, ceiling or roof types." + (S.cats.generic ? "" : " Generic Models are off under Categories.");
       } else if (!scoped.length) {
         title = "Nothing here";
-        say = S.scope === "view" ? "No floor, ceiling, roof or Generic Model type is placed in this view." :
+        say = S.scope === "view" ? (S.genericRead ? "No floor, ceiling, roof or Generic Model type is placed in this view." :
+            "No floor, ceiling or roof type is placed in this view. Check Generic Models to list those, too.") :
           S.scope === "selected" ? "Nothing selected is a floor, ceiling, roof or Generic Model type." :
           "No type is in use. Uncheck \"Only types that are in use\" to see them all.";
       } else if (!cats.length) {
@@ -1193,7 +1173,7 @@
     if (!S.model) return [];
     return S.listed.filter(function (key) {
       var type = S.byKey[key];
-      return statusOf(key) === "missing" && type.clear && type.category !== "generic" && !type.blocked && !S.checked[key] && writes(key);
+      return statusOf(key) === "missing" && type.auto && type.category !== "generic" && !type.blocked && !S.checked[key] && writes(key);
     });
   }
 
@@ -1215,7 +1195,7 @@
   }
   function idleWords() {
     if (!S.types.length) return "This project has no floor, ceiling or roof types to change.";
-    var todo = S.types.some(function (type) { return inScope(type) && S.cats[type.category] && TODO.indexOf(statusOf(type.key)) >= 0; });
+    var todo = S.types.some(function (type) { return inScope(type) && S.cats[type.category] && toDo(type.key); });
     if (Object.keys(S.checked).length && !checkedOnScreen().length) return "Nothing on screen is checked.";
     return todo ? "Check the types you want to change." : "Nothing here needs a change. You can still type a Type Mark.";
   }
@@ -1624,6 +1604,7 @@
     on("chk-rename", "change", function () {
       if (!S.data) return;
       S.rename = $("chk-rename").checked;
+      S.relist = true;
       change();
     });
     on("btn-read", "click", function () { if (!isLocked($("btn-read"))) { S.after = S.gone = ""; read(); } });

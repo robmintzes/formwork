@@ -88,14 +88,15 @@ class TypeMarkSyncWindow(WebToolWindow):
 
         title        of the project
         types        [{"key", "category", "kind", "name", "type_name": without its family's, "mark", "blocked": its elements
-                     differ, so it can't have a mark, "can_rename", "clear": whether it is plain which material governs, "reason": why
-                     that one, or why none, "warnings": [sentence], "placed", "in_view", "in_selection": how many elements,
+                     differ, so it can't have a mark, "can_rename", "auto": the key of the part that governs unless the user picks
+                     another, or None, "reason": why that one, or why none, "warnings": [sentence], "placed", "in_view", "in_selection": how many elements,
                      "parts": [{"key", "layer": whether it is one, "label", "face": "", or which side of the type shows it, "material",
                      "mark", "color", "can_govern", "width" in feet, "thick": in words, "core", "membrane"}]}] in order. Layers go
                      from the top down.
         categories   [{"key", "label"}], and statuses [{"key", "label"}], in order
         generic      whether Generic Models are among the types: when asked for, or when some are selected in Revit
         view         {"name", "note": why it can't be gone by, or ""}
+        example      [a type's name, what ``rename`` would make of it], or None
         placed_only  whether types without elements stay out of the list, as the user left it"""
         self._at_home()
         self.project, self.plan, self.view = None, None, self.doc.ActiveView
@@ -105,7 +106,7 @@ class TypeMarkSyncWindow(WebToolWindow):
         return {"title": self.doc.Title, "types": types, "generic": generic,
                 "categories": [{"key": key, "label": rules.CATEGORY_LABELS[key]} for key in rules.CATEGORIES],
                 "statuses": [{"key": key, "label": rules.STATUS_LABELS[key]} for key in rules.STATUSES],
-                "view": {"name": reader.name_of(self.view) if self.view is not None else "", "note": self.view_note},
+                "view": {"name": reader.name_of(self.view) if self.view is not None else "", "note": self.view_note}, "example": plans.example(self.project),
                 "placed_only": remembered.read(STORE).get("placed_only") is not False}
 
     @expose
