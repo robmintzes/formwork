@@ -156,6 +156,7 @@ El.prototype.animate = function (frames, options) {
   return made;
 };
 document.getAnimations = () => [];
+document.documentElement = new El("html");
 document.dispatchEvent = event => { document.on.filter(l => l.name === event.type).forEach(l => l.fn(event)); return true; };
 window.requestAnimationFrame = fn => setTimeout(fn, 16);
 window.performance = {now: () => now};
@@ -249,7 +250,8 @@ const pointer = (type, p, more) => dispatch($("canvas-wrap"), type, Object.assig
 const hoverAt = p => pointer("mousemove", onScreen(p));
 function clickAt(p) { pointer("mousedown", onScreen(p)); pointer("mouseup", onScreen(p)); }
 const hoverNote = () => { const node = $("canvas-wrap").querySelector(".ss-note"); return node.classList.contains("visible") ? node.textContent : ""; };
-const legend = () => { const node = $("canvas-wrap").querySelector(".ss-legend"); return node.hidden ? null : node.children.map(c => c.textContent); };
+const legend = () => $("legend").hidden ? null
+  : $("legend").children.filter(c => !c.classList.contains("ss-absent")).map(c => c.textContent);
 function keydown(name, more) {
   moveFocus($("canvas-wrap"));
   return dispatch($("canvas-wrap"), "keydown", Object.assign({key: name, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false}, more));
@@ -372,6 +374,43 @@ class RenderTests(unittest.TestCase):
             self.assertIn(part, page)
         self.assertLess(page.index('/canvas-nav.js"'), page.index('src="tool.js"'))
 
+    def test_the_caption_names_every_key_and_is_never_hidden(self):
+        files = rendered()
+        caption = re.search(r'<span id="canvas-keys">([^<]+)</span>', files["tool.html"]).group(1)
+        for key in ("arrows", "wheel", "+", "-", "[", "]", "Left", "Right", "Home", "End", "Shift", "Enter", "F", "Escape",
+                    "double-click", "Zoom to it"):
+            self.assertIn(key, caption)
+        self.assertRegex(files["tool.css"], r"\.ss \.ws-caption span:last-child \{ display: inline; \}")
+
+    def test_the_choices_are_short_enough_for_one_line_each(self):
+        self.assertIn('<span>Keep all</span>', rendered()["tool.html"])
+
+    def test_the_foot_is_not_sticky_in_a_short_window(self):
+        css = rendered()["tool.css"]
+        short = re.search(r"@media \(max-width: 760px\) and \(max-height: 560px\) \{(.*?)\n\}", css, flags=re.S).group(1)
+        self.assertIn("scroll-padding-bottom: 0", short)
+        self.assertIn(".ss .ws-actions { position: static; }", short)
+        self.assertIn("scroll-padding-bottom: calc(var(--ss-foot", css)
+
+    def test_every_drawn_tone_is_at_least_three_to_one_on_the_card(self):
+        def channels(color):
+            return [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+
+        def luminance(rgb):
+            return sum(w * (v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4)
+                       for w, v in zip((0.2126, 0.7152, 0.0722), rgb))
+
+        for name in PROFILES:
+            shell, css = assets(name)["tool.css"], rendered(name)["tool.css"]
+            ink, card = (channels(re.search(r"--%s-color-%s: (#[0-9a-fA-F]{6});" % (name, key), shell).group(1))
+                         for key in ("text-primary", "surface-card"))
+            share = int(re.search(r"\.ss-next \{ stroke: color-mix\(in srgb, var\(--ink\) (\d+)%, var\(--card\)\)", css).group(1)) / 100
+            tone = [share * a + (1 - share) * b for a, b in zip(ink, card)]
+            with self.subTest(profile=name):
+                self.assertGreaterEqual((luminance(card) + 0.05) / (luminance(tone) + 0.05), 3)
+                # And still told from the darker tone beside it.
+                self.assertGreaterEqual((luminance(tone) + 0.05) / (luminance(ink) + 0.05), 3)
+
     def test_nothing_is_built_from_markup_or_asked_with_a_native_box(self):
         self.assertNotRegex(rendered()["tool.js"], r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\b(confirm|alert|prompt)\(")
 
@@ -415,9 +454,10 @@ assert.deepEqual(last("preview").kwargs, {settings: {}}, "the page starts with n
 await serve(MIX.models);
 assert.ok(!$("main-body").inert);
 assert.equal(label(), "Slice 4 curves");
-assert.equal(note(), "10 new segments replace the sliced curves, the cutting curves stay, 3 curves stay as they are, and one Undo takes it all back.");
+assert.equal(note(), "Replaces 4 curves with 10 new segments. The cutting curves stay. 3 curves stay as they are. One Undo takes it all back.");
+assert.ok($("action-note").classList.contains("ss-says"), "what a run does is in ink");
 assert.ok(!locked(run()) && !problem());
-assert.equal(state(), "Nothing changed yet");
+assert.equal(state(), "Ready · nothing changed yet");
 assert.deepEqual(spoken, ["Preview ready. Slice 4 curves. " + note()], "the first state, once");
 assert.equal($("n-targets").textContent, "7 curves to slice"); assert.equal($("n-cutters").textContent, "4 cutting curves");
 assert.ok(shown("connect-targets") && !shown("connect-cutters"));
@@ -436,7 +476,7 @@ assert.ok(shown("layer-connected-label"));
 assert.deepEqual(["m-sliced", "m-cuts", "m-new", "m-deleted"].map(id => $(id).textContent), ["4", "8", "10", "0"]);
 assert.equal($("drawing-text").textContent,
   "7 curves to slice and 4 cutting curves, 8 cuts, 10 new segments, 3 curves left as they are, 3 connected curves not included.");
-assert.deepEqual(legend(), ["New segment", "Cutting curve", "Stays as it is", "Not included", "Cut"]);
+assert.deepEqual(legend(), ["New segment", "Cutting curve", "Cut", "Stays as it is", "Not included"]);
 ''')
 
     def test_an_open_boundary_is_information_and_points_to_the_choice_that_may_close_it(self):
@@ -463,7 +503,7 @@ assert.equal($("n-cutters").textContent, "4 cutting curves");
         self.run_page(r'''
 await open(F.grid.models);
 assert.equal(label(), "Slice 18 curves");
-assert.equal(note(), "54 new segments replace the sliced curves, the cutting curves stay, and one Undo takes it all back.");
+assert.equal(note(), "Replaces 18 curves with 54 new segments. The cutting curves stay. One Undo takes it all back.");
 assert.ok(!shown("left") && !shown("connect-targets") && !shown("connect-cutters") && !shown("layer-connected-label"));
 assert.ok(!shown("close-hint"), "there is nothing to add");
 assert.equal(items().length, 56);
@@ -481,7 +521,7 @@ await open(F.apart.models);
 assert.ok(locked(run()) && !run().disabled);
 assert.equal(label(), "Slice curves");
 assert.equal(note(), "Nothing would change: no cutting curve crosses a curve to slice. Use Pick again to choose other curves.");
-assert.ok(!problem());
+assert.ok(!problem() && !$("action-note").classList.contains("ss-says"), "a note that says no run stays quiet");
 assert.equal(state(), "Nothing to slice");
 assert.equal(spoken[spoken.length - 1], note());
 tap(run());
@@ -492,10 +532,10 @@ assert.equal(spoken[spoken.length - 1], note());
     def test_why_nothing_would_change_and_curves_in_both_sets_and_chains_that_branch(self):
         self.run_page(r'''
 await open(F.odd.models);
-assert.equal($("both-note").textContent, "1 curve is in both sets. It only cuts.");
+assert.equal($("both-note").textContent, "1 curve is both a curve to slice and a cutting curve. It only cuts.");
 assert.ok(shown("both-note") && shown("stopped-targets") && !shown("stopped-cutters"));
 assert.equal($("stopped-targets").textContent,
-  "A chain of curves to slice stopped where more than two curves meet. To choose which way it goes, use Pick again.");
+  "Connected curves to slice stop where more than two curves meet. To choose which way they go, use Pick again.");
 assert.equal(note(), "Nothing would change. The list “Left as they are” says why.");
 ''')
         self.run_page(r'''
@@ -513,15 +553,26 @@ assert.equal(state(), "Stopped"); assert.ok(locked(run())); assert.equal(documen
 assert.equal(posted.length, 0);
 ''', before="window.bimxbert.hosted = false;")
 
-    def test_a_first_preview_that_fails_leaves_close(self):
+    def test_a_first_preview_that_fails_can_be_tried_again(self):
         self.run_page(r'''
 await flush();
 await fail("preview", "Revit no longer has the plane that the cutting curves are drawn on.");
-assert.equal(note(), "The curves could not be read: Revit no longer has the plane that the cutting curves are drawn on. Close this window and run the tool again.");
-assert.equal(state(), "Stopped"); assert.ok(locked(run()) && $("main-body").inert);
-assert.equal(document.activeElement, $("btn-close"));
-assert.equal(spoken[spoken.length - 1], note());
+const said = "The curves could not be read: Revit no longer has the plane that the cutting curves are drawn on. " +
+  "Press the button to try again, or close this window and run the tool again.";
+assert.equal(note(), said);
+assert.ok(problem() && !locked(run()) && !locked($("btn-close")) && $("main-body").inert);
+assert.equal(label(), "Try again"); assert.equal(state(), "Curves not read");
+assert.equal(document.activeElement, run());
+assert.equal(spoken[spoken.length - 1], said);
 assert.equal(sent("client_error").length, 1);
+tap(run()); tap(run());
+assert.equal(sent("preview").length, 2, "asked once");
+assert.deepEqual(last("preview").kwargs, {settings: {}});
+assert.ok(locked(run()) && !problem()); assert.equal(label(), "Slice curves"); assert.equal(note(), "Reading the curves…");
+await serve(MIX.models);
+assert.ok(!$("main-body").inert && !locked(run()));
+assert.equal(label(), "Slice 4 curves"); assert.equal(state(), "Ready · nothing changed yet");
+assert.equal(sent("execute").length, 0);
 ''')
 
     def test_the_reasons_follow_the_drawing_in_a_narrow_window(self):
@@ -543,19 +594,19 @@ await open();
 await choose("mode-inside");
 assert.deepEqual(asked(), {mode: "inside", add_targets: false, add_cutters: false}, "all settings every time");
 assert.equal(label(), "Slice 4 curves and delete 5 segments");
-assert.equal(note(), "6 new segments replace the sliced curves, 1 curve is deleted completely, the cutting curves stay, 2 curves stay as they are, and one Undo takes it all back.");
+assert.equal(note(), "Deletes 5 segments inside the boundary, 1 curve completely. Draws 6 new segments. The cutting curves stay. 2 curves stay as they are. One Undo takes it all back.");
 assert.equal($("mode-words").textContent, "Segments inside the boundary are deleted.");
 assert.equal($("m-deleted").textContent, "5"); assert.equal($("modes").style["--i"], "1");
 await choose("mode-outside");
 assert.equal(label(), "Slice 4 curves and delete 6 segments");
-assert.equal(note(), "4 new segments replace the sliced curves, the cutting curves stay, 3 curves stay as they are, and one Undo takes it all back.");
+assert.equal(note(), "Deletes 6 segments outside the boundary. Draws 4 new segments. The cutting curves stay. 3 curves stay as they are. One Undo takes it all back.");
 ''')
         self.run_page(r'''
 await open(F.whole.models);
 assert.equal(label(), "Slice curves"); assert.ok(locked(run()));
 await choose("mode-inside", F.whole.models);
 assert.equal(label(), "Delete 1 segment"); assert.ok(!locked(run()));
-assert.equal(note(), "1 curve is deleted completely, the cutting curves stay, 1 curve stays as it is, and one Undo takes it all back.");
+assert.equal(note(), "Deletes 1 segment inside the boundary, 1 curve completely. The cutting curves stay. 1 curve stays as it is. One Undo takes it all back.");
 await choose("mode-outside", F.whole.models);
 assert.equal(label(), "Delete 1 segment");
 ''')
@@ -566,7 +617,7 @@ Object.assign(one.counts, {changed: 1, gone: 0, "new": 3, cutters: 1, unchanged:
 await flush();
 await answer(waiting("preview"), Object.assign(one, {revision: 1}));
 assert.equal(label(), "Slice 1 curve");
-assert.equal(note(), "3 new segments replace the sliced curve, the cutting curve stays, and one Undo takes it all back.");
+assert.equal(note(), "Replaces 1 curve with 3 new segments. The cutting curve stays. One Undo takes it all back.");
 ''')
 
     def test_a_choice_is_announced_once_after_it_is_answered(self):
@@ -616,6 +667,7 @@ assert.equal(mode(), "all", "what Python made of it");
 assert.ok($("mode-inside").disabled);
 assert.equal($("boundary-reason").textContent, "Delete inside was turned off. " + F.open.models["all|00"].boundary.reason);
 assert.ok(note().startsWith("Delete inside is off, so every segment is kept. "), note());
+assert.ok($("action-note").classList.contains("ss-says"));
 assert.equal(label(), "Slice 4 curves");
 await wait(500);
 assert.ok(spoken[spoken.length - 1].startsWith("Delete inside is off"));
@@ -643,8 +695,8 @@ await open();
 const old = note();
 tap($("mode-inside"));
 assert.equal(mode(), "inside"); assert.equal(label(), "Slice 4 curves"); assert.equal(note(), old);
-assert.equal(state(), "Nothing changed yet");
-await wait(399); assert.equal(state(), "Nothing changed yet");
+assert.equal(state(), "Ready · nothing changed yet");
+await wait(399); assert.equal(state(), "Ready · nothing changed yet");
 await wait(1); assert.equal(state(), "Updating the preview…");
 tap(run());
 assert.equal(sent("execute").length, 0);
@@ -652,9 +704,9 @@ assert.equal(note(), "The preview is updating. Check it, then press the button a
 assert.equal(spoken[spoken.length - 1], note());
 assert.equal(sent("preview").length, 2, "it was asked already");
 await serve(MIX.models);
-assert.equal(state(), "Nothing changed yet");
+assert.equal(state(), "Ready · nothing changed yet");
 assert.equal(sent("execute").length, 0, "it does not run by itself");
-assert.ok(note().startsWith("Check the preview, then press again. 6 new segments"), note());
+assert.ok(note().startsWith("Check the preview, then press again. Deletes 5 segments"), note());
 tap(run());
 assert.equal(sent("execute").length, 1);
 assert.equal(last("execute").kwargs.revision, revision);
@@ -668,6 +720,7 @@ await fail("preview", "Revit is busy");
 assert.equal(mode(), "all", "the controls show what is on screen");
 assert.equal(note(), "The preview could not be made: Revit is busy. Your choice was not applied. Press the button to try again.");
 assert.ok(problem() && !locked(run()));
+assert.equal(label(), "Try again");
 assert.equal(state(), "Preview not current");
 assert.equal(spoken[spoken.length - 1], note());
 tap(run());
@@ -675,6 +728,7 @@ assert.equal(sent("execute").length, 0);
 assert.equal(sent("preview").length, 3, "pressing asks again");
 await serve(MIX.models);
 assert.ok(!problem());
+assert.equal(label(), "Slice 4 curves");
 tap(run());
 assert.equal(last("execute").kwargs.revision, revision);
 ''')
@@ -755,6 +809,7 @@ await reply("pick_again", {picked: true});
 await fail("preview", "Revit is busy");
 assert.equal(note(), "The new curves could not be previewed: Revit is busy. The drawing still shows the old ones. Press the button to try again.");
 assert.ok(problem() && !locked(run()));
+assert.equal(label(), "Try again");
 assert.equal(spoken[spoken.length - 1], note());
 tap(run());
 assert.equal(sent("execute").length, 0);
@@ -934,7 +989,7 @@ assert.equal(hoverNote(), "Connected curve, not included\nStays as it is\nCurve 
 await choose("chk-add-targets");
 const added = MIX.models["inside|10"].segments.find(segment => segment.connected);
 hoverAt(along(added, 0.5));
-assert.ok(hoverNote().includes("Added because it touches a curve you picked"), hoverNote());
+assert.ok(hoverNote().includes("\nAdded as connected\n"), hoverNote());
 ''')
 
     def test_what_is_drawn_can_be_chosen(self):
@@ -958,6 +1013,77 @@ assert.equal(sent("preview").length, 2, "only the picture changes");
 await choose("mode-outside");
 assert.equal(hidden("ss-delete"), count("ss-delete"), "it stays as chosen");
 assert.equal(label(), "Slice 4 curves and delete 6 segments", "the button does not change with the picture");
+''')
+
+    def test_the_legend_has_a_row_of_its_own_and_every_entry_keeps_its_place(self):
+        self.run_page(r'''
+assert.ok(!$("canvas-wrap").contains($("legend")), "never on the drawing");
+const row = () => $("legend").children.map(c => c.textContent);
+const all = ["New segment", "Cutting curve", "Cut", "Stays as it is", "Not included", "Added as connected", "Deleted", "Side that is deleted"];
+assert.deepEqual(row(), all, "the row has its height before there is a model");
+assert.deepEqual(legend(), []);
+await open();
+assert.deepEqual(row(), all);
+await choose("mode-inside");
+assert.deepEqual(row(), all);
+assert.ok(legend().includes("Deleted") && legend().includes("Side that is deleted"));
+await choose("chk-add-targets");
+assert.deepEqual(row(), all);
+''')
+
+    def test_a_note_is_docked_in_the_corner_farthest_from_its_curve_and_inside_the_canvas(self):
+        self.run_page(r'''
+await open();
+const node = $("canvas-wrap").querySelector(".ss-note");
+node.offsetWidth = 200; node.offsetHeight = 100;
+const corners = [["8px", "8px"], ["592px", "8px"], ["8px", "392px"], ["592px", "392px"]];
+const model = MIX.models["all|00"];
+const distance = (p, a, b) => {
+  const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dy * t);
+};
+const farthest = curve => {
+  const points = [];
+  for (let i = 0; i <= 64; i++) points.push(onScreen(along(curve, i / 64)));
+  const near = corners.map(c => Math.min(...points.slice(1).map((b, i) => distance([parseFloat(c[0]) + 100, parseFloat(c[1]) + 50], points[i], b))));
+  return corners[near.findIndex(n => n > Math.max(...near) - 0.5)];
+};
+for (const curve of [model.segments[0], model.cutters[0], model.cutters[2]]) {
+  clickAt(along(curve, 0.5));
+  assert.deepEqual([node.style.left, node.style.top], farthest(curve), "pinned, curve " + curve.id);
+  keydown("Escape");
+  hoverAt(along(curve, 0.5));
+  assert.deepEqual([node.style.left, node.style.top], farthest(curve), "pointed at, curve " + curve.id);
+  dispatch($("canvas-wrap"), "mouseleave");
+}
+// A note bigger than the canvas has room for still starts inside it.
+node.offsetWidth = 900; node.offsetHeight = 700;
+clickAt(along(model.segments[0], 0.5));
+assert.deepEqual([node.style.left, node.style.top], ["0px", "0px"]);
+''')
+
+    def test_the_foot_says_its_height_for_the_keyboard_to_clear(self):
+        self.run_page(r'''
+await open();
+const foot = $("actions");
+foot.offsetHeight = 134;
+watched.filter(w => w.el === foot).forEach(w => w.fn());
+assert.equal(document.documentElement.style["--ss-foot"], "134px");
+''', before="const watched = []; window.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe(el) { watched.push({el, fn: this.fn}); } };")
+
+    def test_a_group_is_described_only_by_what_shows(self):
+        self.run_page(r'''
+const described = () => $("modes").getAttribute("aria-describedby");
+assert.equal(described(), "mode-words");
+await open();
+assert.equal(described(), "mode-words");
+''')
+        self.run_page(r'''
+await open(F.open.models);
+const described = () => $("modes").getAttribute("aria-describedby");
+assert.equal(described(), "mode-words boundary-reason close-words");
+await choose("chk-add-cutters", F.open.models);
+assert.equal(described(), "mode-words");
 ''')
 
     def test_pan_zoom_and_showing_everything(self):
@@ -1052,8 +1178,10 @@ await open();
 await choose("mode-inside");
 tap(run());
 assert.deepEqual(last("execute").kwargs, {revision});
-assert.equal(state(), "Submitting"); assert.ok($("main-body").inert && locked(run()) && locked($("btn-close")));
+assert.equal(state(), "Closing…"); assert.ok($("main-body").inert && locked(run()) && locked($("btn-close")));
 assert.equal(note(), "Closing this window to make the change in Revit.");
+assert.equal(spoken[spoken.length - 1], note());
+assert.ok(!$("action-note").classList.contains("ss-says"));
 assert.equal(label(), "Slice 4 curves and delete 5 segments");
 tap(run()); tap($("btn-close"));
 assert.equal(sent("execute").length, 1); assert.equal(sent("close_window").length, 0);
@@ -1069,7 +1197,7 @@ tap(run());
 await fail("execute", F.errors.unseen);
 assert.equal(sent("close_window").length, 0);
 assert.ok(!$("main-body").inert && !locked(run()) && !locked($("btn-close")));
-assert.ok(note().startsWith("Nothing was changed: " + F.errors.unseen + " 10 new segments"), note());
+assert.ok(note().startsWith("Nothing was changed: " + F.errors.unseen + " Replaces 4 curves"), note());
 assert.ok(problem());
 assert.equal(document.activeElement, $("btn-apply"));
 assert.equal(spoken[spoken.length - 1], "Nothing was changed: " + F.errors.unseen);
@@ -1080,6 +1208,16 @@ assert.equal(spoken[spoken.length - 1], "Nothing was changed: " + F.errors.unsee
 tap(run());
 assert.equal(last("execute").kwargs.revision, revision);
 assert.ok(!problem());
+''')
+
+    def test_a_refusal_whose_preview_fails_too_says_both(self):
+        self.run_page(r'''
+await open();
+tap(run());
+await fail("execute", "No");
+await fail("preview", "Revit is busy");
+assert.equal(label(), "Try again");
+assert.equal(note(), "Nothing was changed: No. The preview could not be made: Revit is busy. Press the button to try again.");
 ''')
 
     def test_an_answer_that_does_not_accept_is_a_refusal(self):

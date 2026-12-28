@@ -53,9 +53,9 @@
 
       <section class="ws-step" id="step-after" aria-labelledby="title-after">
         <h2 id="title-after"><span class="ws-step__index">02</span> After slicing</h2>
-        <div class="ws-segment" id="modes" role="radiogroup" aria-labelledby="title-after" aria-describedby="mode-words boundary-note">
+        <div class="ws-segment" id="modes" role="radiogroup" aria-labelledby="title-after" aria-describedby="mode-words">
           <span class="ws-segment__indicator" aria-hidden="true"></span>
-          <label><input type="radio" name="ss-mode" id="mode-all" value="all" checked><span>Keep all segments</span></label>
+          <label><input type="radio" name="ss-mode" id="mode-all" value="all" checked><span>Keep all</span></label>
           <label><input type="radio" name="ss-mode" id="mode-inside" value="inside"><span>Delete inside</span></label>
           <label><input type="radio" name="ss-mode" id="mode-outside" value="outside"><span>Delete outside</span></label>
         </div>
@@ -86,11 +86,12 @@
       </div>
       <div class="ws-preview__tools"><button class="ws-tool" id="btn-all" type="button">Show everything</button></div>
     </div>
+    <div class="ss-legend" id="legend" role="group" aria-label="Legend"></div>
     <div class="ws-canvas" id="canvas-wrap" role="application" tabindex="0" aria-label="Drawing of the curves and their segments" aria-describedby="drawing-text canvas-keys">
       <svg id="drawing" xmlns="http://www.w3.org/2000/svg"></svg>
     </div>
     <p class="sr-only" id="drawing-text"></p>
-    <p class="ws-caption"><span id="canvas-keys">Pan: middle-drag or arrows. Zoom: wheel or + and -. Segments: click one, or press [ and ].</span></p>
+    <p class="ws-caption"><span id="canvas-keys">Pan: middle-drag or arrows. Zoom: wheel, + or -. Segments: click, [ or ]. Zoom to it: double-click, Enter or F. Pinned: Left, Right, Home and End move, Shift+arrows pan, Escape unpins. F with none pinned shows all.</span></p>
     <div class="ws-stats" role="group" aria-label="The result in numbers">
       <div><span>Curves sliced</span><strong id="m-sliced">…</strong></div>
       <div><span>Cuts</span><strong id="m-cuts">…</strong></div>
@@ -99,7 +100,7 @@
     </div>
   </section>
 </main>
-<footer class="ws-actions">
+<footer class="ws-actions" id="actions">
   <p class="ws-actions__note" id="action-note">Reading the curves…</p>
   <button class="btn btn--secondary" id="btn-close" type="button">Close</button>
   <button class="btn btn--primary ws-primary" id="btn-apply" type="button" aria-disabled="true" aria-describedby="action-note"><span class="ws-primary__icon" aria-hidden="true">↗</span><span id="apply-label">Slice curves</span></button>
