@@ -203,6 +203,11 @@ class LineTests(ToolCase):
         self.assertEqual((result["status"], result["summary"]), ("partial", "The spline is now 8 arcs"))
         self.assertEqual(result["log"][0], "Revit deleted another element along with the spline that the window didn't name.")
 
+    def test_new_lines_that_go_with_the_spline_undo_everything(self):
+        draw = self.doc.Create.NewDetailCurve
+        self.doc.Create.NewDetailCurve = lambda view, curve: self.doc.goes_too.append(draw(view, curve)) or self.doc.goes_too[-1]
+        self.undone("would delete the new lines along with the spline")
+
     def test_which_splines_are_refused(self):
         problem, view = self.script.lines.problem_with, self.doc.ActiveView
         closed = DetailCurve(self.doc, NurbSpline(XYZ(), XYZ(5, 5), XYZ(9, 0), XYZ()), view=view)

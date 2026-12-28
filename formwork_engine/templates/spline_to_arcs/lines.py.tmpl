@@ -118,6 +118,7 @@ class Replacement(object):
         if self.view is None and self.plane is None:
             raise Refused("Revit no longer has the {} this spline is drawn {}.".format(
                 *(("view", "in") if self.kind == "detail" else ("sketch plane", "on"))))
+        self.drawn = []         # the ids of the new lines
         self.notes = []         # what could not be carried over
         self.links = []         # [(parameter's definition, the family parameter that drives it)]
         if self.in_family:
@@ -151,6 +152,7 @@ class Replacement(object):
             line = factory.NewModelCurve(curve, self.plane)
         if line is None:
             raise Refused("Revit did not draw one of the new lines.")
+        self.drawn.append(eid_int(line.Id))
         if self.kind == "symbolic":         # before its style, which goes by the kind of reference
             if line.IsDrawnInForeground != self.foreground:         # Revit refuses to set some of these, even to what they are
                 line.IsDrawnInForeground = self.foreground
@@ -190,6 +192,8 @@ class Replacement(object):
         gone = set(eid_int(key) for key in self.doc.Delete(self.source_id))
         if eid_int(self.source_id) not in gone:
             raise Refused("Revit did not delete the spline.")
+        if gone.intersection(self.drawn):
+            raise Refused("Revit would delete the new lines along with the spline.")
         extra = gone - self.attached["ids"] - set([eid_int(self.source_id)])
         if extra:
             log("Spline to Arcs: {} other elements go with the spline: {}", len(extra), sorted(extra)[:20])
