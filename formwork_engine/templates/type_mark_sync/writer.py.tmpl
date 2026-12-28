@@ -1,5 +1,173 @@
 # -*- coding: utf-8 -*-
-"""Type Mark Sync: the run."""
+"""Type Mark Sync: the run. The only place that changes the project.
+
+One transaction, in which every mark and every name is a part of its own: one that Revit refuses costs the others nothing. Each is
+read back before it is kept, and once more after Revit has committed. In a workshared project the types are borrowed first, all
+at once, because a type that somebody else has would otherwise take the whole transaction down with it.
+"""
 from __future__ import absolute_import, division, print_function
+import time
+
+import clr
+clr.AddReference("System.Core")
+from System.Collections.Generic import HashSet
+from pyrevit import DB
+
+from {{ package }}.changes import Refused, Unsure, in_part, in_transaction, refused
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+from {{ package }}.words import counted
+import {{ ns }}_typemark_plan as plans
+import {{ ns }}_typemark_reader as reader
 
 __author__ = {{ author_literal }}
+
+UNDO = "Type Mark Sync"
+PATIENCE = 20.0         # seconds. By itself Revit waits for the central model without an end, and can't be used meanwhile.
+
+
+class _Patience(DB.ICentralLockedCallback):
+    """Someone is synchronizing just now. That is usually a matter of seconds."""
+
+    def __init__(self):
+        self.since = time.time()
+
+    def ShouldWaitForLockAvailability(self):
+        return time.time() - self.since < PATIENCE
+
+
+def _check_out(doc, numbers):
+    """{type's id: why it can't be changed now}, of the types that this user can't have."""
+    if not reader.is_shared(doc):
+        return {}
+    options = DB.TransactWithCentralOptions()
+    options.SetLockCallback(_Patience())
+    try:
+        got = set([eid_int(key) for key in DB.WorksharingUtils.CheckoutElements(doc, HashSet[DB.ElementId]([eid(number) for number in numbers]), options)])
+    except Exception as error:
+        log(u"Type Mark Sync: the types could not be borrowed: {}", error)
+        return dict((number, "The central model did not answer, or someone is synchronizing. Try again in a minute.") for number in numbers)
+    blocked = {}
+    for number in numbers:
+        if number not in got:
+            owner = DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, eid(number)).Owner
+            blocked[number] = u"{} is editing this type.".format(owner or "Someone else")
+        elif DB.WorksharingUtils.GetModelUpdatesStatus(doc, eid(number)) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+            blocked[number] = "Someone has changed this type in the central model. Reload the latest, then try again."
+    return blocked
+
+
+class TypeRun(object):
+    """``marks`` and ``names`` are the changes that were kept, and ``problems`` [(change, "mark", "name" or "type", why not)]."""
+
+    def __init__(self, doc, changes):
+        self.doc, self.changes, self.marks, self.names, self.problems = doc, changes, [], [], []
+
+    def work(self):
+        for change in self.changes:
+            wrote = change["new"] is not None and self._try("mark", change, self.marks, self._mark)
+            if change["new_name"] is None:
+                continue
+            if change["with_mark"] and not wrote:
+                self.problems.append((change, "name", "Its name stays, because it has the new Type Mark in it."))
+            else:
+                self._try("name", change, self.names, self._name)
+        if not self.marks and not self.names:
+            raise Refused("Revit took none of the changes.")
+
+    def _try(self, what, change, kept, write):
+        try:
+            in_part(self.doc, lambda: write(change))
+        except Unsure:
+            raise
+        except Refused as reason:
+            self.problems.append((change, what, u"{}".format(reason)))
+            return False
+        kept.append(change)
+        return True
+
+    def _mark(self, change):
+        parameter = self._type(change).get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_MARK)
+        done, reason = refused(lambda: parameter.Set(change["new"]))
+        if not done:
+            raise Refused(u"Revit would not take the Type Mark {}{}.".format(change["new"], u" ({})".format(reason.rstrip(".")) if reason else ""))
+        self._check("mark", change)
+
+    def _name(self, change):
+        element = self._type(change)
+
+        def write():
+            element.Name = change["new_name"]
+        _, reason = refused(write)
+        if reason is not None:
+            raise Refused(u"Revit would not take the name {} ({}).".format(change["new_name"], reason.rstrip(".")))
+        self._check("name", change)
+
+    def _type(self, change):
+        return self.doc.GetElement(eid(change["type_id"]))
+
+    def _check(self, what, change):
+        element = self._type(change)
+        there = reader.mark_of(element, DB.BuiltInParameter.ALL_MODEL_TYPE_MARK) if what == "mark" else reader.name_of(element)
+        if there != change["new" if what == "mark" else "new_name"]:
+            raise Refused(u"Revit made it {}.".format(there or "empty"))
+
+    def look_again(self):
+        """Revit has committed. Something else that listens to changes can have had its own idea of a mark or a name by then."""
+        for what, kept in (("mark", self.marks), ("name", self.names)):
+            for change in list(kept):
+                try:
+                    self._check(what, change)
+                except Refused as reason:
+                    kept.remove(change)
+                    self.problems.append((change, what, u"{}".format(reason)))
+
+
+def run(doc, plan):
+    """Carry out a plan.Plan of the project as it is now. Returns
+
+    status      "success", "partial" or "failed"
+    summary     what is in the project now, in a few words
+    written     [{"key", "name", "old", "new" or None, "old_name", "new_name" or None}] of the types that were changed
+    problems    [{"name", "what": "mark", "name" or "type", "reason"}]
+    warnings    [sentence]
+    undo        whether Revit can take it back. After borrowing a type from the central model it often can't."""
+    changes = [plan.changes[key] for key in plan.order if key in plan.changes]
+    numbers, warnings = [change["type_id"] for change in changes], []
+    borrowed = reader.to_borrow(doc, numbers)           # asked before the check-out, which changes the answer
+    blocked = _check_out(doc, numbers)
+    work = TypeRun(doc, [change for change in changes if change["type_id"] not in blocked])
+    work.problems += [(change, "type", blocked[change["type_id"]]) for change in changes if change["type_id"] in blocked]
+    try:
+        if not work.changes:
+            raise Refused("")
+        in_transaction(doc, UNDO, work.work, warnings, [DB.BuiltInFailures.GeneralFailures.DuplicateValue])
+    except Unsure as reason:
+        return _failed(work, "The change may be partly there", u"{}".format(reason))
+    except Refused as reason:
+        return _failed(work, "Nothing was changed", u"{}".format(reason) if not work.problems else "")
+    except Exception as error:
+        log(u"Type Mark Sync: failed: {}", error)
+        return _failed(work, "Nothing was changed", u"Revit stopped the change: {}".format(error))
+    work.look_again()
+    return _report(work, warnings, not [number for number in borrowed if number not in blocked])
+
+
+def _problems(work):
+    return [{"name": change["display"], "what": what, "reason": reason} for change, what, reason in work.problems]
+
+
+def _failed(work, summary, reason):
+    return {"status": "failed", "summary": summary, "written": [], "problems": _problems(work), "warnings": [reason] if reason else [], "undo": True}
+
+
+def _report(work, warnings, undo):
+    marks, names = [[change["type_id"] for change in kept] for kept in (work.marks, work.names)]
+    written = [{"key": str(change["type_id"]), "name": change["display"], "old": change["old"], "new": change["new"] if change["type_id"] in marks else None,
+                "old_name": change["old_name"], "new_name": change["new_name"] if change["type_id"] in names else None}
+               for change in work.changes if change["type_id"] in marks + names]
+    return {"status": "failed" if not written else "partial" if work.problems else "success",
+            "summary": "{} written".format(plans.in_words(len(marks), len(names))) if written else "Nothing was changed",
+            "written": written, "problems": _problems(work), "undo": undo,
+            "warnings": [u"Revit warns: {}{}".format(text, " ({} times)".format(warnings.count(text)) if warnings.count(text) > 1 else "")
+                         for text in sorted(set(warnings))]}

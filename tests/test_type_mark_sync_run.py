@@ -1,0 +1,510 @@
+"""Type Mark Sync, end to end on the stand-in Revit: reading the types, the window's calls and the run. What only Revit can answer is
+in the live list at the end of the tool's guide."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+from tests.support import revit_marks as revit
+from tests.support.revit_marks import Parameter, Placed, named
+from tests.support.type_mark_sync import loaded, tower, ui
+from tests.test_tool_ports import profile
+
+PROFILE = profile("bimxbert")
+OAK, CARPET, WALNUT, STONE, POLISHED, RAISED, SLAB, TILE = (
+    "WD-01 Oak on sleepers", "CPT-03 Carpet tile", "WD-05 Walnut", "Limestone 3/4\"", "Polished concrete", "Raised floor", "Concrete slab 6\"", "TL-01 Porcelain")
+GYPSUM, ROOF, SKYLIGHT, COUNTER, TWO, BENCH, PLANTER = "Painted gypsum", "Zinc over oak soffit", "Skylight", "ST-01 Stone top", "Two materials", "72\"", "Planter"
+
+
+class ToolCase(unittest.TestCase):
+    workshared = False
+
+    def setUp(self):
+        self.doc, self.alerts = revit.project(self.workshared), []
+        self.open()
+
+    def open(self, selected=(), **more):
+        if hasattr(self, "script"):
+            self.doCleanups()
+        context = loaded(PROFILE, self.doc, self.alerts, **more)
+        self.script = context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        self.ui = ui(self.doc, selected)
+        self.window = self.script.TypeMarkSyncWindow(self.doc, self.ui)
+        self.init = self.window.init_data()
+        self.state = {}
+        return self.init
+
+    def kind(self, name):
+        """The type with this name."""
+        [found] = [each for each in self.doc.all() if isinstance(each, revit.Kind) and each._name == name]
+        return found
+
+    def key(self, name):
+        return str(self.kind(name).Id.Value)
+
+    def type(self, name, init=None):
+        return {each["key"]: each for each in (init or self.init)["types"]}[self.key(name)]
+
+    def preview(self, *checked, **state):
+        """The model for these types checked. ``picks``, ``marks`` and ``names`` go by the types' names."""
+        self.state = {name: {self.key(kind): value for kind, value in given.items()} if isinstance(given, dict) else given for name, given in state.items()}
+        self.state["checked"] = [self.key(name) for name in checked]
+        return self.window.preview(self.state)
+
+    def row(self, name, model):
+        return model["rows"][self.key(name)]
+
+    def apply(self, *checked, **state):
+        return self.window.apply(self.preview(*checked, **state)["revision"])
+
+    def done(self, *checked, **state):
+        return self.apply(*checked, **state)["done"]
+
+    def changed(self):
+        """Revit says that the project has changed."""
+        self.window.project_changed(None, types.SimpleNamespace(GetDocument=lambda: self.doc))
+
+    def mark(self, kind):
+        """What a type has in the project now, whatever it is called."""
+        return kind.values["ALL_MODEL_TYPE_MARK"]
+
+
+class ReadingTests(ToolCase):
+    def test_what_becomes_of_every_type(self):
+        model = self.window.preview({"generic": True})
+        self.assertEqual({named_["name"]: (model["rows"][named_["key"]]["status"], model["rows"][named_["key"]]["mark"]) for named_ in model["types"]}, {
+            OAK: ("missing", "WD-01"), CARPET: ("mismatch", "CPT-01"), WALNUT: ("mismatch", "WD-02"), STONE: ("insync", "ST-01"), POLISHED: ("decision", ""),
+            RAISED: ("missing", "MT-02"), SLAB: ("nomark", ""), TILE: ("missing", "TL-01"), "ACT-01 2x4 grid": ("insync", "ACT-01"),
+            GYPSUM: ("mismatch", "PT-01"), "Plain": ("nomark", ""), ROOF: ("decision", ""), SKYLIGHT: ("missing", "GL-01"),
+            "Reception counter : " + COUNTER: ("missing", "ST-01"), "Reception counter : " + TWO: ("decision", ""),
+            "Bench : " + BENCH: ("nomark", ""), "Planter : " + PLANTER: ("missing", "MT-02")})
+        self.assertEqual([each["category"] for each in model["types"]], ["floors"] * 8 + ["ceilings"] * 3 + ["roofs"] * 2 + ["generic"] * 4)
+
+    def test_the_layers_from_the_top_down(self):
+        oak = self.type(OAK)
+        self.assertEqual([(part["label"], part["material"], part["mark"], part["thick"], part["core"], part["can_govern"]) for part in oak["parts"]], [
+            ("Finish 1", "Oak, white", "WD-01", "0.75\"", False, True), ("Substrate", "Plywood", "", "0.5\"", False, False),
+            ("Structure", "Concrete, cast in place", "", "6\"", True, False)])
+        self.assertEqual((oak["parts"][0]["color"], oak["parts"][0]["layer"], oak["kind"]), ("#cdac7d", True, "Compound floor"))
+        self.assertEqual([(part["membrane"], part["material"], part["color"]) for part in self.type(CARPET)["parts"]][1], (True, "Underlay", "#464646"))
+        self.assertEqual((self.type(STONE)["parts"][1]["material"], self.type(POLISHED)["parts"][0]["color"]), ("<By Category>", None))
+
+    def test_where_its_elements_are(self):
+        kinds = self.open([self.doc.first[0], self.doc.second[0]])["types"]
+        where = {kind["name"]: (kind["placed"], kind["in_view"], kind["in_selection"]) for kind in kinds}
+        self.assertEqual((where[OAK], where[CARPET], where[TILE]), ((2, 2, 1), (2, 1, 1), (0, 0, 0)))
+        self.assertIn("painted faces", " ".join(self.type(STONE)["warnings"]))
+
+    def test_generic_models_are_read_when_someone_wants_them(self):
+        """Every one of their elements has parameters of its own to look at."""
+        with mock.patch.object(self.script.reader, "_generic", side_effect=AssertionError("read")):
+            self.assertFalse(self.window.init_data()["generic"])
+        model = self.window.preview({"generic": True})
+        self.assertEqual(len(model["types"]), 17)
+        self.assertIsNone(self.window.preview({"generic": True})["types"], "the page has them")
+        self.assertIsNone(self.window.preview({})["types"], "and may keep them")
+        self.assertTrue(self.open([self.doc.first[-1]])["generic"], "one is selected")
+
+    def test_a_generic_model_whose_elements_differ(self):
+        self.window.preview({"generic": True})
+        bench = self.type(BENCH, self.window.init_data(True))
+        self.assertTrue(bench["blocked"])
+        self.assertEqual([part["material"] for part in bench["parts"]], ["Oak, white"])
+        model = self.preview(BENCH, generic=True, marks={BENCH: "BN-01"})
+        self.assertEqual((self.row(BENCH, model)["status"], model["will_change"]), ("nomark", []))
+
+    def test_what_a_generic_model_is_made_of(self):
+        counter = self.type(COUNTER, self.window.init_data(True))
+        self.assertEqual([(part["label"], part["material"], part["can_govern"]) for part in counter["parts"]], [
+            ("Top (type)", "Limestone, honed", True), ("Base (type)", "<By Category>", False), ("Its geometry", "Plywood", False)])
+
+    def test_a_panel_that_somebody_put_in_a_roof(self):
+        steel = revit.Material(self.doc, "Steel, blackened", "MT-03")
+        other = revit.Kind(self.doc, "Steel panel", "OST_CurtainWallPanels", parameters=[Parameter("Material", steel)])
+        [roof] = [each for each in self.doc.second if each._name == SKYLIGHT]
+        roof.CurtainGrids = [revit.grid([Placed(self.doc, other)])]
+        self.changed()
+        model = self.preview()
+        self.assertEqual(self.row(SKYLIGHT, model)["status"], "decision")
+        [part] = [part for part in {each["key"]: each for each in model["types"]}[self.key(SKYLIGHT)]["parts"] if part["mark"] == "MT-03"]
+        self.assertEqual(self.row(SKYLIGHT, self.preview(picks={SKYLIGHT: part["key"]}))["mark"], "MT-03")
+
+    def test_what_cannot_be_read_proposes_nothing(self):
+        """A mark goes for everything that is made of the type."""
+        Placed(self.doc, self.kind(SLAB)).lost = True
+        self.changed()
+        model = self.window.preview({"generic": True})
+        self.assertEqual({self.row(name, model)["status"] for name in (OAK, CARPET, TILE)}, {"decision"})
+        self.assertEqual((self.row(COUNTER, model)["status"], self.row(GYPSUM, model)["status"]), ("missing", "mismatch"), "it is a floor")
+        self.assertEqual(self.row(STONE, model)["status"], "insync", "it has a mark of its own already")
+
+    def test_parameters_that_cannot_be_read(self):
+        counter = named(self.doc, COUNTER)
+        for parameters in ([Parameter("Unknown", breaks=True)], [Parameter("Edge", number=-1), Parameter("Edge", number=-1)]):
+            before, counter.Parameters = counter.Parameters, counter.Parameters + parameters
+            self.changed()
+            self.assertEqual(self.row(COUNTER, self.window.preview({"generic": True}))["status"], "decision")
+            counter.Parameters = before
+        self.doc.first[-1].breaks = True
+        self.changed()
+        self.assertEqual(self.row(COUNTER, self.window.preview({"generic": True}))["status"], "decision")
+
+    def test_more_elements_than_it_looks_at(self):
+        for limit in ("MOST_SHAPES", "MOST_PARTS"):
+            with mock.patch.object(self.script.reader, limit, 0):
+                self.changed()
+                model = self.window.preview({"generic": True})
+                self.assertEqual(self.row(COUNTER if limit == "MOST_SHAPES" else SKYLIGHT, model)["status"], "decision", limit)
+        with mock.patch.object(self.script.reader, "MOST_PAINTED", 1):
+            self.doc.first[1].paint = [named(self.doc, "Zinc")]
+            self.assertEqual(self.type(OAK, self.window.init_data())["warnings"], [], "the first one isn't painted")
+
+    def test_a_layer_whose_material_is_gone(self):
+        self.doc.elements.pop(named(self.doc, "Plywood").Id.Value)
+        self.assertEqual(self.type(OAK, self.window.init_data())["parts"][1]["material"], "<By Category>")
+
+    def test_a_view_that_has_no_elements(self):
+        self.doc.ActiveView = self.doc.sheet
+        view = self.window.init_data()["view"]
+        self.assertEqual((view["name"], bool(view["note"])), ("Plans", True))
+        self.assertEqual(self.init["view"], {"name": "Level 1", "note": ""})
+
+    def test_four_hundred_types(self):
+        self.doc = tower()
+        self.open()
+        self.assertEqual([each["name"] for each in self.init["types"]][:2], ["Concrete slab 6\"", CARPET])
+        self.assertEqual(len(self.window.preview({})["rows"]), 405)
+
+
+class ChoosingTests(ToolCase):
+    def test_a_layer_that_the_user_picks(self):
+        top, bottom = [part["key"] for part in self.type(ROOF)["parts"] if part["can_govern"]]
+        for pick, mark in ((top, "MT-01"), (bottom, "WD-01")):
+            row = self.row(ROOF, self.preview(ROOF, picks={ROOF: pick}))
+            self.assertEqual((row["status"], row["mark"], row["source"]), ("missing", mark, pick))
+
+    def test_what_was_decided_before_stays_decided(self):
+        named(self.doc, ROOF).values = {"ALL_MODEL_TYPE_MARK": "WD-01"}
+        self.changed()
+        row = self.row(ROOF, self.preview())
+        self.assertEqual((row["status"], row["source"]), ("insync", [part["key"] for part in self.type(ROOF)["parts"]][-1]))
+        self.assertEqual(self.row(ROOF, self.preview(picks={ROOF: self.type(ROOF)["parts"][0]["key"]}))["status"], "mismatch", "until somebody decides again")
+        named(self.doc, ROOF).values = {"ALL_MODEL_TYPE_MARK": "RF-1"}
+        self.changed()
+        self.assertEqual(self.row(ROOF, self.preview())["status"], "decision")
+
+    def test_a_mark_that_is_typed(self):
+        model = self.preview(SLAB, STONE, marks={SLAB: " CN-02 ", STONE: "ST-01"})
+        self.assertEqual([(self.row(name, model)["status"], self.row(name, model)["typed"], self.row(name, model)["source"]) for name in (SLAB, STONE)],
+                         [("missing", True, None), ("insync", True, None)])
+        self.assertEqual((model["will_change"], model["primary"]), ([self.key(SLAB)], {"label": "Write 1 Type Mark", "enabled": True}))
+        self.assertFalse(self.row(SLAB, self.preview(marks={SLAB: "  "}))["typed"])
+
+    def test_a_mark_that_cannot_be_written(self):
+        named(self.doc, OAK).locked = True
+        self.changed()
+        model = self.preview(OAK, SLAB, marks={SLAB: "CN\n02"}, rename=True)
+        self.assertEqual((model["will_change"], model["primary"]["enabled"]), ([], False))
+        self.assertTrue(self.row(OAK, model)["mark_problem"] and self.row(SLAB, model)["mark_problem"])
+
+    def test_marks_that_types_share(self):
+        model = self.preview(SLAB, marks={SLAB: "ST-01"})
+        self.assertEqual(model["duplicates"], [{"category": "Floors", "mark": "ST-01", "keys": mock.ANY, "changes": True}])
+        self.assertEqual(set(model["duplicates"][0]["keys"]), {self.key(SLAB), self.key(STONE)})
+        self.assertEqual(self.preview(marks={SLAB: "ST-01"})["duplicates"], [], "nothing is written that isn't checked")
+
+    def test_the_button(self):
+        self.assertEqual(self.preview()["primary"], {"label": "Write Type Marks", "enabled": False})
+        self.assertEqual(self.preview(OAK, CARPET, rename=True)["primary"]["label"], "Write 2 Type Marks and 1 type name")
+        named(self.doc, CARPET).values = {"ALL_MODEL_TYPE_MARK": "CPT-01"}
+        self.changed()
+        self.assertEqual(self.preview(CARPET, rename=True)["primary"]["label"], "Write 1 type name")
+
+    def test_a_checked_type_that_is_gone(self):
+        self.state = {"checked": ["12345", self.key(OAK)]}
+        self.assertEqual(self.window.preview(self.state)["will_change"], [self.key(OAK)])
+
+
+class NameTests(ToolCase):
+    def test_the_code_in_a_name(self):
+        model = self.preview(CARPET, rename=True)
+        row = self.row(CARPET, model)
+        self.assertEqual((row["suggested"], row["name"], row["writes"], model["counts"]), (
+            "CPT-01 Carpet tile", "CPT-01 Carpet tile", {"mark": True, "name": True}, {"types": 1, "marks": 1, "names": 1}))
+        self.assertEqual(self.row(CARPET, self.preview(CARPET))["name"], "", "only when the user wants it")
+
+    def test_a_name_that_another_type_has(self):
+        """The foundation slab isn't in the list, and is a floor type all the same."""
+        row = self.row(WALNUT, self.preview(WALNUT, rename=True))
+        self.assertEqual((row["name"], row["writes"]), ("WD-02 Walnut", {"mark": True, "name": False}))
+        self.assertIn("WD-02 Walnut", row["name_problem"])
+        done = self.done(WALNUT, rename=True)
+        self.assertEqual((done["status"], done["written"][0]["new"], done["written"][0]["new_name"]), ("success", "WD-02", None))
+
+    def test_two_names_that_are_the_same(self):
+        names = {OAK: "Oak", RAISED: "oak "}
+        model = self.preview(OAK, RAISED, rename=True, names=names)
+        self.assertEqual([self.row(name, model)["writes"]["name"] for name in names], [False, False])
+        self.assertTrue(self.row(OAK, self.preview(OAK, rename=True, names=names))["writes"]["name"], "the other one isn't checked")
+        self.assertFalse(self.row(RAISED, self.preview(OAK, rename=True, names=names))["writes"]["name"], "and couldn't be")
+
+    def test_names_that_are_typed(self):
+        model = self.preview(SLAB, CARPET, STONE, rename=True, names={SLAB: "Slab [6\"]", CARPET: "", STONE: STONE + " "})
+        self.assertEqual([self.row(name, model)["name"] for name in (SLAB, CARPET, STONE)], ["Slab [6\"]", "", ""])
+        self.assertIn("[ ]", self.row(SLAB, model)["name_problem"])
+        self.assertEqual(model["will_change"], [self.key(CARPET)])
+
+    def test_a_letter_that_only_revit_knows_of(self):
+        with mock.patch.object(self.script.reader.DB, "NamingUtils", types.SimpleNamespace(IsValidName=lambda name: u"é" not in name)):
+            self.assertTrue(self.row(SLAB, self.preview(SLAB, rename=True, names={SLAB: "Dallé"}))["name_problem"])
+
+    def test_a_type_in_place_is_called_as_its_family(self):
+        model = self.preview(PLANTER, generic=True, rename=True, names={PLANTER: "MT-02 Planter"})
+        self.assertEqual((self.row(PLANTER, model)["name"], self.type(PLANTER, self.window.init_data(True))["can_rename"]), ("", False))
+
+    def test_names_within_a_family(self):
+        for name, fine in (("Two materials", False), ("72\"", True)):
+            self.assertEqual(self.row(COUNTER, self.preview(COUNTER, generic=True, rename=True, names={COUNTER: name}))["writes"]["name"], fine)
+
+
+class RunTests(ToolCase):
+    def test_marks_and_names(self):
+        oak, carpet, before = named(self.doc, OAK), named(self.doc, CARPET), {key: dict(getattr(each, "values", {})) for key, each in self.doc.elements.items()}
+        done = self.done(OAK, CARPET, rename=True)
+        self.assertEqual((self.mark(oak), self.mark(carpet), carpet._name, oak._name), ("WD-01", "CPT-01", "CPT-01 Carpet tile", OAK))
+        self.assertEqual(done, {"status": "success", "summary": "2 Type Marks and 1 type name written", "problems": [], "warnings": [], "undo": True, "duplicates": [],
+                                "written": [{"key": str(carpet.Id.Value), "name": CARPET, "old": "CPT-03", "new": "CPT-01", "old_name": CARPET, "new_name": "CPT-01 Carpet tile"},
+                                            {"key": str(oak.Id.Value), "name": OAK, "old": "", "new": "WD-01", "old_name": OAK, "new_name": None}]})
+        self.assertEqual({key for key, each in self.doc.elements.items() if getattr(each, "values", {}) != before[key]}, {oak.Id.Value, carpet.Id.Value}, "nothing else")
+        self.assertEqual([event for event in self.doc.events if "Type Mark Sync" in event], ["start Type Mark Sync", "commit Type Mark Sync"])
+
+    def test_a_second_run_has_nothing_to_do(self):
+        self.done(OAK, CARPET, rename=True)
+        model = self.window.preview(dict(self.state))
+        self.assertEqual((model["will_change"], len(model["types"])), ([], 13))
+
+    def test_a_mark_that_revit_refuses(self):
+        oak, carpet = named(self.doc, OAK), named(self.doc, CARPET)
+        self.doc.mark_comes_out = lambda mark: mark.replace("CPT-01", "CPT01")
+        done = self.done(OAK, CARPET, rename=True)
+        self.assertEqual((done["status"], self.mark(oak), self.mark(carpet), carpet._name), ("partial", "WD-01", "CPT-03", CARPET))
+        self.assertEqual([(each["name"], each["what"]) for each in done["problems"]], [(CARPET, "mark"), (CARPET, "name")])
+
+    def test_a_name_of_ones_own_goes_without_the_mark(self):
+        carpet = named(self.doc, CARPET)
+        self.doc.refuses_marks = "The parameter is locked by another add-in."
+        done = self.done(OAK, CARPET, rename=True, names={CARPET: "Carpet, blue"})
+        self.assertEqual((done["status"], self.mark(carpet), carpet._name, done["summary"]), ("partial", "CPT-03", "Carpet, blue", "1 type name written"))
+        self.assertIn("locked by another add-in", done["problems"][0]["reason"])
+
+    def test_a_name_that_revit_refuses(self):
+        self.doc.unique_names = True
+        carpet = named(self.doc, CARPET)
+        with mock.patch.object(self.script.rules, "type_name_problem", lambda *args: ""):
+            done = self.done(CARPET, rename=True, names={CARPET: SLAB})
+        self.assertEqual((done["status"], self.mark(carpet), carpet._name), ("partial", "CPT-01", CARPET))
+        self.doc.name_comes_out = lambda name: name.upper()
+        done = self.done(OAK, rename=True, names={OAK: "Oak"})
+        self.assertEqual([(each["what"], each["reason"]) for each in done["problems"]], [("name", "Revit made it OAK.")])
+
+    def test_revit_takes_nothing(self):
+        self.doc.refuses_marks = "The parameter is locked by another add-in."
+        done = self.done(OAK, CARPET)
+        self.assertEqual((done["status"], done["summary"], len(done["problems"]), done["warnings"]), ("failed", "Nothing was changed", 2, []))
+        self.assertEqual(self.doc.events[-1], "rollback Type Mark Sync")
+
+    def test_an_error_takes_everything_back(self):
+        self.doc.failures = [("Type Mark Sync", ("Error", "The types can't be edited."))]
+        done = self.done(OAK, CARPET)
+        self.assertEqual((done["status"], self.mark(named(self.doc, OAK))), ("failed", ""))
+        self.assertIn("The types can't be edited.", done["warnings"][0])
+
+    def test_revit_breaks(self):
+        with mock.patch.object(self.script.writer.TypeRun, "_mark", side_effect=RuntimeError("Out of memory.")):
+            done = self.done(OAK)
+        self.assertEqual((done["status"], done["warnings"]), ("failed", ["Revit stopped the change: Out of memory."]))
+        self.assertFalse(self.doc.IsModifiable)
+
+    def test_revit_does_not_confirm_that_it_took_a_mark_back(self):
+        self.doc.refuses_marks = "No."
+        with mock.patch.object(self.script.writer.DB.SubTransaction, "RollBack", lambda part: "Pending"):
+            done = self.done(OAK, CARPET)
+        self.assertEqual((done["status"], done["summary"]), ("failed", "The change may be partly there"))
+        self.assertEqual(self.doc.events[-1], "rollback Type Mark Sync")
+
+    def test_another_add_in_has_the_last_word(self):
+        """Revit tells other add-ins of a change when it is committed, and they can change it."""
+        def change(name):
+            named(self.doc, OAK).values = {"ALL_MODEL_TYPE_MARK": "X-1"}
+        self.doc.at_commit = change
+        done = self.done(OAK, CARPET)
+        self.assertEqual((done["status"], [each["name"] for each in done["written"]], done["problems"]), (
+            "partial", [CARPET], [{"name": OAK, "what": "mark", "reason": "Revit made it X-1."}]))
+
+    def test_marks_that_are_shared_now(self):
+        self.doc.failures = [("Type Mark Sync", ("Warning", "Something else.")), ("Type Mark Sync", ("Warning", "Something else."))]
+        done = self.done(SLAB, marks={SLAB: "ST-01"})
+        self.assertEqual((done["status"], done["duplicates"]), ("success", [{"category": "Floors", "mark": "ST-01", "types": 2}]))
+        self.assertEqual(done["warnings"], ["Revit warns: Something else. (2 times)"], "its warning of the same mark is said once, by the tool")
+
+    def test_only_the_last_preview_runs(self):
+        first = self.preview(OAK)["revision"]
+        self.preview(CARPET)
+        for revision in (first, None, 99):
+            with self.assertRaisesRegex(ValueError, "preview has changed"):
+                self.window.apply(revision)
+        with self.assertRaisesRegex(ValueError, "preview has changed"):
+            self.window.apply(self.preview()["revision"])
+        self.assertEqual(self.doc.events, [])
+
+    def test_the_project_changes_before_the_run(self):
+        oak, carpet = named(self.doc, OAK), named(self.doc, CARPET)
+        cases = [(lambda: setattr(oak, "_name", "Oak"), OAK, "called Oak"), (lambda: setattr(oak, "values", {"ALL_MODEL_TYPE_MARK": "W-1"}), OAK, "is W-1 now"),
+                 (lambda: setattr(named(self.doc, "Oak, white"), "values", {"ALL_MODEL_MARK": "WD-09"}), OAK, "WD-09, not WD-01"),
+                 (lambda: setattr(named(self.doc, "Oak, white"), "values", {"ALL_MODEL_MARK": ""}), OAK, "no Type Mark for it"),
+                 (lambda: setattr(oak, "locked", True), OAK, "nobody change"), (lambda: self.doc.elements.pop(oak.Id.Value), OAK, "no longer in the project"),
+                 (lambda: setattr(named(self.doc, SLAB), "_name", "CPT-01 Carpet tile"), CARPET, "already"),
+                 (lambda: setattr(carpet, "layers", carpet.layers[1:]), CARPET, "no Type Mark for it")]
+        for change, name, said in cases:
+            with self.subTest(said=said, name=name):
+                model, saved = self.preview(OAK, CARPET, rename=True), self.doc.snapshot()
+                change()
+                self.changed()
+                changed = self.window.apply(model["revision"])["changed"]
+                self.assertEqual([each["name"] for each in changed], [name])
+                self.assertIn(said, changed[0]["what"])
+                self.doc.restore(saved)
+                self.changed()
+        self.assertEqual(self.doc.events, [])
+
+    def test_a_checked_type_that_would_change_now(self):
+        model = self.preview(STONE, OAK)
+        named(self.doc, STONE).values = {"ALL_MODEL_TYPE_MARK": ""}
+        self.assertEqual([each["name"] for each in self.window.apply(model["revision"])["changed"]], [STONE])
+
+    def test_the_project_is_read_once_for_a_preview(self):
+        with mock.patch.object(self.script.reader, "project", mock.Mock(wraps=self.script.reader.project)) as asked:
+            for _ in range(3):
+                self.preview(OAK)
+            self.assertEqual(asked.call_count, 0)
+            self.changed()
+            self.assertEqual(len(self.preview(OAK)["types"]), 13)
+        self.assertEqual(asked.call_count, 1)
+
+    def test_away_from_home(self):
+        model = self.preview(OAK)
+        self.doc.IsModifiable = True
+        for call in (self.window.init_data, self.preview, lambda: self.window.apply(model["revision"]), self.window.select, self.window.export):
+            with self.assertRaisesRegex(ValueError, "Revit is busy"):
+                call()
+
+
+class WorksharedTests(ToolCase):
+    workshared = True
+
+    def ids(self, *names):
+        return [named(self.doc, name).Id.Value for name in names]
+
+    def test_types_are_borrowed_before_the_run(self):
+        """After that, Revit can't be counted on to undo."""
+        self.assertFalse(self.preview(OAK, CARPET)["undo"])
+        done = self.done(OAK, CARPET)
+        self.assertEqual((done["status"], done["undo"], sorted(self.doc.borrowed_now)), ("success", False, sorted(self.ids(OAK, CARPET))))
+        named(self.doc, OAK).values = {"ALL_MODEL_TYPE_MARK": ""}
+        self.changed()
+        self.assertTrue(self.preview(OAK)["undo"], "it is this user's by now")
+        self.assertTrue(self.done(OAK)["undo"])
+
+    def test_a_type_that_somebody_else_has(self):
+        self.doc.others = dict.fromkeys(self.ids(CARPET), "ana.reyes")
+        self.assertEqual(self.preview(OAK, CARPET)["taken"], [CARPET])
+        done = self.done(OAK, CARPET)
+        self.assertEqual((done["status"], done["problems"]), ("partial", [{"name": CARPET, "what": "type", "reason": "ana.reyes is editing this type."}]))
+        self.assertEqual((self.mark(named(self.doc, OAK)), self.mark(named(self.doc, CARPET))), ("WD-01", "CPT-03"))
+        self.assertEqual(self.done(CARPET)["status"], "failed")
+
+    def test_a_type_that_is_newer_in_the_central_model(self):
+        self.doc.newer = [named(self.doc, OAK).Id]
+        done = self.done(OAK)
+        self.assertEqual((done["status"], done["undo"]), ("failed", True))
+        self.assertIn("Reload the latest", done["problems"][0]["reason"])
+        self.assertNotIn("start Type Mark Sync", self.doc.events)
+
+    def test_the_central_model_does_not_answer(self):
+        self.doc.central = RuntimeError("The network is down.")
+        done = self.done(OAK, CARPET)
+        self.assertEqual((done["status"], len(done["problems"]), self.mark(named(self.doc, OAK))), ("failed", 2, ""))
+
+    def test_somebody_is_synchronizing(self):
+        self.doc.locked_for = 3
+        self.assertEqual(self.done(OAK)["status"], "success")
+        with mock.patch.object(self.script.writer, "PATIENCE", 0.0):
+            self.assertEqual(self.done(CARPET)["status"], "failed")
+
+    def test_a_detached_copy_has_nobody_to_ask(self):
+        self.doc.IsDetached, self.doc.central = True, RuntimeError("There is no central model.")
+        self.assertTrue(self.preview(OAK)["undo"])
+        self.assertEqual(self.done(OAK)["status"], "success")
+
+
+class ListTests(ToolCase):
+    def test_selecting_in_revit(self):
+        self.open([self.doc.first[1]])
+        for where, many in (("whole", 2), ("view", 2), ("selection", 1)):
+            self.assertEqual((self.window.select(self.key(OAK), where), len(self.ui.Selection.keys)), ({"selected": many}, many))
+        self.assertEqual(self.window.select(self.key(CARPET), "view"), {"selected": 1})
+
+    def test_what_is_remembered(self):
+        self.assertTrue(self.init["placed_only"])
+        self.window.remember(False)
+        self.assertFalse(self.window.init_data()["placed_only"])
+
+    def export(self, model, *names, path=None, **more):
+        """[(rows, facts, title, author)] of what was asked of the workbook, and what the window answered."""
+        made, asked = types.ModuleType("bimxbert_typemark_export"), []
+        made.workbook = lambda *given: asked.append(given) or b"workbook"
+        self.script.forms.save_file = lambda **given: self.saving.append(given) or path
+        self.saving = []
+        with mock.patch.dict("sys.modules", {"bimxbert_typemark_export": made}):
+            return asked, self.window.export(model["revision"], [self.key(name) for name in names], [["Search", "oak"]], **more)
+
+    def test_the_excel_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder, "marks.xlsx"))
+            model = self.preview(CARPET, rename=True)
+            asked, answer = self.export(model, OAK, CARPET, STONE, POLISHED, path=path)
+            self.assertEqual((answer, Path(path).read_bytes()), ({"file": "marks.xlsx", "types": 4}, b"workbook"))
+        [(rows, facts, title, author, _)] = asked
+        self.assertEqual((facts, title, author), ([("Project", "Harbor Library"), ("Search", "oak")], "Type Mark Sync", self.script.__author__))
+        self.assertEqual([(row["name"], row["mark"], row["new_mark"], row["new_name"], row["checked"], row["placed"], row["material_mark"], row["status"]) for row in rows], [
+            (OAK, "", "WD-01", "", False, 2, "WD-01", "Missing"), (CARPET, "CPT-03", "CPT-01", "CPT-01 Carpet tile", True, 2, "CPT-01", "Mismatch"),
+            (STONE, "ST-01", "", "", False, 2, "ST-01", "In sync"), (POLISHED, "", "", "", False, 1, "", "Needs a decision")])
+
+    def test_an_export_that_is_canceled_or_cannot_be_written(self):
+        model = self.preview()
+        self.assertIsNone(self.export(model, OAK)[1])
+        self.assertEqual(self.saving[0]["default_name"], "Type Mark Sync - Harbor Library")
+        self.doc.Title = "24017: Harbor / Library"
+        self.export(model, OAK)
+        self.assertEqual(self.saving[0]["default_name"], "Type Mark Sync - 24017- Harbor - Library")
+        with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(ValueError, "can't be written"):
+            self.export(model, OAK, path=folder)
+        self.preview(OAK)
+        with self.assertRaisesRegex(ValueError, "list has changed"):
+            self.export(model, OAK)
+
+
+class LifeTests(ToolCase):
+    def test_a_family_has_no_types(self):
+        self.doc.IsFamilyDocument, self.script.revit.uidoc = True, self.ui
+        self.script.main()
+        self.assertEqual(len(self.alerts), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

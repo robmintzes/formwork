@@ -1,5 +1,327 @@
 # -*- coding: utf-8 -*-
-"""Type Mark Sync: reading the project."""
+"""Type Mark Sync: reading the project. Nothing here writes.
+
+``project`` turns every floor, ceiling and roof type, and on request every Generic Model type, into a plain record for rules.py:
+
+    type_id, category ("floors", "ceilings", "roofs" or "generic"), family_name, type_name, type_mark, type_mark_read_only
+    rename_scope         the types whose names must differ from this one's: see ``names``
+    placed_ids           the elements that are made of it
+    painted_count        how many of them have painted faces; painted_capped when only the first MOST_PAINTED were looked at
+    compound, layers     [{index, function, width, core, material}] from the top down, for a type with layers
+    sources              [{key, role, label, origin, material}] for one without: "panel" and "mullion" of a sloped glazing;
+                         "type_param", "instance_param" and "geometry" of a Generic Model
+    in_place, instance_varies    a Generic Model's: [name] of the material parameters that differ between its elements
+    scan_incomplete, evidence_incomplete     what could not be read, in words. rules.py proposes nothing for such a type.
+
+where a layer or a source has its material's ``material_id`` (None for <By Category>), ``material_name``, ``material_mark`` and
+``color`` ("#rrggbb" or None) in it.
+"""
 from __future__ import absolute_import, division, print_function
 
+from pyrevit import DB
+
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+import {{ ns }}_typemark_rules as rules
+
 __author__ = {{ author_literal }}
+
+ALWAYS = "floors", "ceilings", "roofs"
+BUILT_IN = {"floors": DB.BuiltInCategory.OST_Floors, "ceilings": DB.BuiltInCategory.OST_Ceilings, "roofs": DB.BuiltInCategory.OST_Roofs,
+            "generic": DB.BuiltInCategory.OST_GenericModel}
+KINDS = {"floors": DB.FloorType, "ceilings": DB.CeilingType, "roofs": DB.RoofType, "generic": DB.FamilySymbol}
+
+# Paint is only a warning, so it may stop early. The other two are there so that no project can hang the tool: past them, the
+# type counts as one that could not be read.
+MOST_PAINTED, MOST_SHAPES, MOST_PARTS = 500, 2000, 20000
+
+# What a sloped glazing type is made of where nobody has changed it.
+GLAZING = [("panel", "Curtain panel", (DB.BuiltInParameter.AUTO_PANEL, DB.BuiltInParameter.AUTO_PANEL_WALL)),
+           ("mullion", "Interior mullion", (DB.BuiltInParameter.AUTO_MULLION_INTERIOR_GRID1, DB.BuiltInParameter.AUTO_MULLION_INTERIOR_GRID2)),
+           ("mullion", "Border mullion", (DB.BuiltInParameter.AUTO_MULLION_BORDER1_GRID1, DB.BuiltInParameter.AUTO_MULLION_BORDER2_GRID1,
+                                          DB.BuiltInParameter.AUTO_MULLION_BORDER1_GRID2, DB.BuiltInParameter.AUTO_MULLION_BORDER2_GRID2))]
+
+
+# -- small things ------------------------------------------------------------------------------
+
+def name_of(element):
+    return DB.Element.Name.GetValue(element) or u""
+
+
+def mark_of(element, which):
+    parameter = element.get_Parameter(which)
+    return rules.text(parameter.AsString()) if parameter is not None else u""
+
+
+def is_id(key):
+    return key is not None and eid_int(key) > 0
+
+
+def placed(doc, category, view=None):
+    found = DB.FilteredElementCollector(doc) if view is None else DB.FilteredElementCollector(doc, view.Id)
+    return found.OfCategory(BUILT_IN[category]).WhereElementIsNotElementType()
+
+
+def in_words(doc, feet):
+    return DB.UnitFormatUtils.Format(doc.GetUnits(), DB.SpecTypeId.Length, feet, False)
+
+
+class Notes(object):
+    """What could not be read. A type's mark counts for everything that is made of it, so a look at some of it is not enough."""
+
+    def __init__(self):
+        self.said = []
+
+    def add(self, text):
+        if text not in self.said:
+            self.said.append(text)
+
+    def read(self, what, work, otherwise=()):
+        """What ``work`` returns, or ``otherwise``, with a note."""
+        try:
+            return work()
+        except Exception as error:
+            log(u"Type Mark Sync: {} could not be read: {}", what, error)
+            self.add(u"{} could not be read".format(what))
+            return otherwise
+
+
+# -- materials ---------------------------------------------------------------------------------
+
+class Materials(object):
+    BY_CATEGORY = {"material_id": None, "material_name": rules.BY_CATEGORY, "material_mark": u"", "color": None}
+
+    def __init__(self, doc):
+        self.doc, self.known = doc, {}
+
+    def get(self, key):
+        """What a layer or a source says of its material. An id that isn't a material's any more counts as <By Category>."""
+        if not is_id(key):
+            return self.BY_CATEGORY
+        number = eid_int(key)
+        if number not in self.known:
+            material = self.doc.GetElement(key)
+            self.known[number] = self._facts(number, material) if isinstance(material, DB.Material) else self.BY_CATEGORY
+        return self.known[number]
+
+    @staticmethod
+    def _facts(number, material):
+        color = material.Color
+        return {"material_id": number, "material_name": name_of(material), "material_mark": mark_of(material, DB.BuiltInParameter.ALL_MODEL_MARK),
+                "color": "#{:02x}{:02x}{:02x}".format(int(color.Red), int(color.Green), int(color.Blue)) if color is not None and color.IsValid else None}
+
+
+def _is_material(parameter):
+    """Going by what the parameter is for. One that is set to <By Category> has no value to go by."""
+    return parameter.StorageType == DB.StorageType.ElementId and DB.SpecTypeId.Reference.Material.Equals(parameter.Definition.GetDataType())
+
+
+def material_parameters(element, materials, role, notes, prefix=u"", key=u""):
+    """A source for each material parameter. Names are not unique in Revit, and the id of a family's parameter can be invalid, so a
+    parameter goes by both."""
+    found, seen = [], set()
+    for parameter in notes.read("a list of parameters", lambda: list(element.Parameters)):
+        if not notes.read("a parameter", lambda: _is_material(parameter), False):
+            continue
+        name = parameter.Definition.Name
+        same = u"{}|{}".format(eid_int(parameter.Id), name)
+        if same in seen:
+            notes.add(u"two material parameters called {} could not be told apart".format(name))
+            continue
+        seen.add(same)
+        found.append(dict(materials.get(parameter.AsElementId()), key=u"{}{}:{}".format(key, role, same), role=role, label=prefix + name, origin="",
+                          name=name, same=same))
+    return found
+
+
+# -- one type ----------------------------------------------------------------------------------
+
+def _layers(structure, materials):
+    first, last = structure.GetFirstCoreLayerIndex(), structure.GetLastCoreLayerIndex()
+    return [dict(materials.get(layer.MaterialId), index=index, function="{}".format(layer.Function), width=float(layer.Width), core=first <= index <= last)
+            for index, layer in enumerate(structure.GetLayers())]
+
+
+def _painted(elements, notes):
+    looked_at = elements[:MOST_PAINTED]
+    return (len([element for element in looked_at if notes.read("the paint of an element", lambda: list(element.GetMaterialIds(True)))]),
+            len(elements) > len(looked_at))
+
+
+class Glazing(object):
+    """Of what a sloped glazing type is made: its own panels and mullions, and those that someone has put in a roof instead."""
+
+    def __init__(self, doc, materials, notes):
+        self.doc, self.materials, self.notes, self.sources, self.seen = doc, materials, notes, [], set()
+
+    def add(self, role, key, label, origin):
+        """The materials of a panel's or a mullion's type."""
+        if not is_id(key) or (role, eid_int(key)) in self.seen:
+            return
+        self.seen.add((role, eid_int(key)))
+        part = self.doc.GetElement(key)
+        if part is not None:
+            self.sources += [dict(source, origin=origin) for source in material_parameters(
+                part, self.materials, role, self.notes, u"{}, {}: ".format(label, name_of(part)), u"{}:{}:".format(origin, eid_int(key)))]
+
+    def of(self, roof_type, roofs):
+        for role, label, parameters in GLAZING:
+            for which in parameters:
+                parameter = roof_type.get_Parameter(which)
+                if parameter is not None and parameter.StorageType == DB.StorageType.ElementId:
+                    self.add(role, parameter.AsElementId(), label, "default")
+        looked_at = 0
+        for roof in roofs:
+            for grid in self.notes.read("the glazing of a roof", lambda: list(roof.CurtainGrids or ())):
+                parts = self.notes.read("the panels of a roof", lambda: [("panel", key) for key in grid.GetPanelIds()] + [
+                    ("mullion", key) for key in grid.GetMullionIds()])
+                looked_at += len(parts)
+                if looked_at > MOST_PARTS:
+                    self.notes.add("there are more than {} panels and mullions".format(MOST_PARTS))
+                    return self.sources
+                for role, key in parts:
+                    self.add(role, self.notes.read("a " + role, lambda: self.doc.GetElement(key).GetTypeId(), None), role.capitalize() + " in a roof", "placed")
+        return self.sources
+
+
+def _generic(symbol, elements, materials, notes):
+    """(sources, names of the material parameters that differ between elements) of a Generic Model type. A mark for all of them is
+    only safe when they agree, so every one of them is read."""
+    sources = [dict(source, label=source["name"] + " (type)") for source in material_parameters(symbol, materials, "type_param", notes)]
+    values, first = {}, {}
+    for element in elements:
+        for source in material_parameters(element, materials, "instance_param", notes):
+            values.setdefault(source["same"], set()).add(source["material_id"])
+            if source["same"] not in first or first[source["same"]]["material_id"] is None:
+                first[source["same"]] = source
+    differ = [same for same in values if len(values[same]) > 1]
+    order = sorted(first, key=lambda same: (first[same]["name"].lower(), same))
+    sources += [dict(first[same], label=first[same]["name"] + (" (each element's own)" if same in differ else " (element)")) for same in order]
+    covered = set([source["material_id"] for source in sources]).union(*values.values())
+    for element in elements[:MOST_SHAPES]:
+        for key in notes.read("the materials of an element", lambda: list(element.GetMaterialIds(False))):
+            material = materials.get(key)
+            if material["material_id"] not in covered:
+                covered.add(material["material_id"])
+                sources.append(dict(material, key="geometry:{}".format(material["material_id"]), role="geometry", label="Its geometry", origin=""))
+    if len(elements) > MOST_SHAPES:
+        notes.add("there are more than {} of them".format(MOST_SHAPES))
+    return sources, [first[same]["name"] for same in order if same in differ]
+
+
+def scope_of(element_type):
+    """The types that may not share a name. Revit 2027 refuses the same name within a family, and earlier ones take it. Two floor
+    types with one name are of no use to anybody, so here all floor types differ, and so on, whatever the Revit."""
+    if isinstance(element_type, DB.FamilySymbol):
+        return "family:{}".format(eid_int(element_type.Family.Id))
+    return [category for category in ALWAYS if isinstance(element_type, KINDS[category])][0]
+
+
+def record(doc, category, element_type, elements, materials):
+    parameter = element_type.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_MARK)
+    notes = Notes()
+    painted, capped = _painted(elements, notes)
+    made = {"type_id": eid_int(element_type.Id), "category": category, "family_name": element_type.FamilyName or u"", "type_name": name_of(element_type),
+            "type_mark": rules.text(parameter.AsString()) if parameter is not None else u"", "type_mark_read_only": parameter is None or bool(parameter.IsReadOnly),
+            "rename_scope": scope_of(element_type), "placed_ids": [eid_int(element.Id) for element in elements], "painted_count": painted,
+            "painted_capped": capped, "compound": False, "layers": [], "sources": [], "in_place": False, "instance_varies": [], "scan_incomplete": []}
+    if category == "generic":
+        made["in_place"] = bool(element_type.Family.IsInPlace)
+        made["sources"], made["instance_varies"] = _generic(element_type, elements, materials, notes)
+    else:
+        structure = element_type.GetCompoundStructure()
+        if structure is not None:
+            made["compound"], made["layers"] = True, _layers(structure, materials)
+        elif category == "roofs":
+            made["sources"] = Glazing(doc, materials, notes).of(element_type, elements)
+    made["evidence_incomplete"] = notes.said
+    return made
+
+
+# -- the project -------------------------------------------------------------------------------
+
+def _by_type(doc, category):
+    """({type's id: [element]}, notes). An element whose type can't be read could be of any of them."""
+    found, notes = {}, Notes()
+    for element in placed(doc, category):
+        key = notes.read("the type of an element", element.GetTypeId, None)
+        if is_id(key):
+            found.setdefault(eid_int(key), []).append(element)
+    return found, notes.said
+
+
+def names(doc, families=()):
+    """{scope: {type's id: its name}}: see ``scope_of``. Of every floor type, a foundation slab's too, and so on."""
+    found = {}
+    for category in ALWAYS:
+        found[category] = dict((eid_int(each.Id), name_of(each)) for each in DB.FilteredElementCollector(doc).OfClass(KINDS[category]))
+    for family in families:
+        found["family:{}".format(eid_int(family.Id))] = dict((eid_int(key), name_of(doc.GetElement(key))) for key in family.GetFamilySymbolIds())
+    return found
+
+
+def project(doc, generic):
+    """{"rows": what rules.py makes of the records, "names", "generic": whether Generic Models are in it}. They are only read on
+    request, because every element's own parameters have to be looked at."""
+    materials, records, families = Materials(doc), [], {}
+    for category in ALWAYS + (("generic",) if generic else ()):
+        elements, unread = _by_type(doc, category)
+        for element_type in DB.FilteredElementCollector(doc).OfCategory(BUILT_IN[category]).WhereElementIsElementType():
+            if not isinstance(element_type, KINDS[category]):
+                continue                # a floor that was modeled in place, which has a family of its own
+            made = record(doc, category, element_type, elements.get(eid_int(element_type.Id), []), materials)
+            records.append(dict(made, scan_incomplete=unread))
+            if category == "generic":
+                families[eid_int(element_type.Family.Id)] = element_type.Family
+    return {"rows": rules.analyze(records), "names": names(doc, families.values()), "generic": generic}
+
+
+def in_view(doc, view):
+    """(ids of the elements that a view shows, why that can't be said, or "")"""
+    found = set()
+    try:
+        for category in rules.CATEGORIES:
+            found.update([eid_int(key) for key in placed(doc, category, view).ToElementIds()])
+    except Exception as error:              # a schedule, a sheet
+        log(u"Type Mark Sync: {} can't be read: {}", name_of(view), error)
+        return set(), "This view has no elements to go by."
+    return found, ""
+
+
+def selected(doc, uidoc):
+    """(ids of what is selected in Revit, whether a Generic Model is among it)"""
+    keys = list(uidoc.Selection.GetElementIds())
+    generic = DB.Category.GetCategory(doc, BUILT_IN["generic"]).Id
+    elements = [doc.GetElement(key) for key in keys]
+    return set([eid_int(key) for key in keys]), any([
+        isinstance(element, DB.FamilyInstance) and element.Category is not None and element.Category.Id == generic for element in elements])
+
+
+# -- names and owners --------------------------------------------------------------------------
+
+def is_valid_name(name):
+    return DB.NamingUtils.IsValidName(name)
+
+
+def refused_letters():
+    """What this Revit takes in no name, of the letters and signs on a keyboard."""
+    return [sign for sign in [chr(number) for number in range(32, 127)] if not is_valid_name(u"A{}B".format(sign))]
+
+
+def is_shared(doc):
+    """Whether there is a central model to ask. A detached copy has none."""
+    return doc.IsWorkshared and not doc.IsDetached
+
+
+def _having(doc, numbers, wanted):
+    return [number for number in numbers if DB.WorksharingUtils.GetCheckoutStatus(doc, eid(number)) == wanted] if is_shared(doc) else []
+
+
+def taken(doc, numbers):
+    """Which of these types someone else had when this copy of the project last heard from the central model."""
+    return _having(doc, numbers, DB.CheckoutStatus.OwnedByOtherUser)
+
+
+def to_borrow(doc, numbers):
+    """Which of these types a run would borrow. When it does, Revit may forget everything there was to undo."""
+    return _having(doc, numbers, DB.CheckoutStatus.NotOwned)

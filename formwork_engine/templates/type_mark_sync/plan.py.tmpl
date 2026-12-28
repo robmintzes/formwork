@@ -1,5 +1,164 @@
 # -*- coding: utf-8 -*-
-"""Type Mark Sync: the plan."""
+"""Type Mark Sync: what a run would do to the project, without Revit.
+
+``project`` is what reader.py makes of the project: {"rows": of rules.py, "names": {scope: {type's id: its name}}, "generic"}.
+
+``state`` is what the user has set on the page. A type goes by ``key``, its id as text:
+
+    generic   whether Generic Models are listed, too
+    picks     {key: the key of the layer or part whose material governs}, where the user has said so
+    marks     {key: a Type Mark that was typed}, which goes before any material's
+    rename    whether the codes in the names of types change along with their marks
+    names     {key: a name that was typed, or "" to keep the one it has}, for as long as ``rename`` is on
+    checked   [key] of the types to change: only those that are on screen
+"""
 from __future__ import absolute_import, division, print_function
 
+import {{ ns }}_typemark_rules as rules
+from {{ package }}.words import counted
+
 __author__ = {{ author_literal }}
+
+NO_LETTERS = "Revit won't take this name."
+
+
+class Plan(object):
+    """``letters`` are those that Revit takes in no name, and ``is_valid(name)`` is its word on a whole one. ``rows`` has what
+    becomes of every type, and ``changes`` what a run writes, both by key; ``order`` the keys as they are listed."""
+
+    def __init__(self, project, state, letters, is_valid):
+        self.project, self.letters, self.is_valid = project, letters, is_valid
+        self.renames = bool(state.get("rename"))
+        self.picks, self.marks, self.names = [state.get(name) or {} for name in ("picks", "marks", "names")]
+        self.types = dict((row["key"], row) for row in project["rows"])
+        self.order = [row["key"] for row in project["rows"]]
+        wanted = set(state.get("checked") or [])
+        self.gone = sorted(wanted.difference(self.types))
+        self.rows = dict((key, self._becomes(self.types[key])) for key in self.order)
+        self._check_names([key for key in self.order if key in wanted])
+        self.changes = dict((key, self._change(key)) for key in self.order if key in wanted and any(self.rows[key]["writes"].values()))
+        self.duplicates = rules.find_duplicates(project["rows"], dict(
+            (self.types[key]["type_id"], change["new"]) for key, change in self.changes.items() if change["new"] is not None))
+
+    def _becomes(self, row):
+        """What a run would make of one type, before its name is compared with the others'."""
+        key = row["key"]
+        pick, typed = self.picks.get(key), rules.text(self.marks.get(key))
+        status, source = rules.row_status(row, pick, typed), rules.effective_source(row, pick)
+        if status == rules.DECISION:
+            # Somebody has decided already when the type has the mark of one of its materials.
+            settled = [each for each in row["candidates"] if each["selectable"] and each["material_mark"] == row["current_mark"]]
+            if settled:
+                status, source = rules.INSYNC, settled[0]
+        mark = row["current_mark"] if status == rules.INSYNC else rules.effective_mark(row, pick, typed) if rules.is_checkable(status) else ""
+        problem = ""
+        if rules.is_checkable(status):
+            problem = "Revit lets nobody change the Type Mark of this type." if row["mark_read_only"] else rules.validate_mark(mark)
+        suggested, name = "", ""
+        if self.renames and row["rename_allowed"]:
+            # A code in a name says what the Type Mark says, so it only changes to a mark that the type gets, or has.
+            suggested = rules.planned_type_name(row, rules.suggest_type_name(row["type_name"], row["current_mark"], mark)) if mark and not problem else ""
+            name = suggested if self.names.get(key) is None else rules.planned_type_name(row, self.names[key])
+        return {"status": status, "mark": mark, "source": source["key"] if source and not typed else None, "typed": bool(typed) and not row["blocked"],
+                "suggested": suggested, "name": name, "mark_problem": problem, "name_problem": "",
+                "writes": {"mark": rules.is_checkable(status) and not problem, "name": bool(name)}}
+
+    def _check_names(self, checked):
+        """Say which new names can't be had. A checked type is in the way of the others with its new name, too."""
+        queued = {}
+        for key in checked:
+            if self.rows[key]["name"]:
+                row = self.types[key]
+                queued.setdefault(row["rename_scope"], {}).setdefault(rules.name_key(self.rows[key]["name"]), []).append(row["type_id"])
+        for key in self.order:
+            row, found = self.types[key], self.rows[key]
+            if found["name"]:
+                scope = row["rename_scope"]
+                found["name_problem"] = rules.type_name_problem(
+                    found["name"], row, self.project["names"][scope], self.letters, queued.get(scope, {})) or ("" if self.is_valid(found["name"]) else NO_LETTERS)
+                found["writes"]["name"] = not found["name_problem"]
+
+    def _change(self, key):
+        row, found = self.types[key], self.rows[key]
+        return {"type_id": row["type_id"], "display": row["display_name"], "old": row["current_mark"], "new": found["mark"] if found["writes"]["mark"] else None,
+                "old_name": row["type_name"], "new_name": found["name"] if found["writes"]["name"] else None,
+                # A suggested name is one for its mark. Without the mark, it would say something that isn't so.
+                "with_mark": found["writes"]["mark"] and found["name"] == found["suggested"]}
+
+    # -- for the page --------------------------------------------------------------------------
+
+    def counts(self):
+        changes = self.changes.values()
+        return {"types": len(self.changes), "marks": len([1 for change in changes if change["new"] is not None]),
+                "names": len([1 for change in changes if change["new_name"] is not None])}
+
+    def for_page(self):
+        """The model that the window's ``preview`` describes, but for what it adds itself."""
+        counts, does = self.counts(), dict((change["type_id"], True) for change in self.changes.values())
+        return {"rows": self.rows, "counts": counts, "will_change": [key for key in self.order if key in self.changes],
+                "primary": {"label": "Write " + in_words(counts["marks"], counts["names"]) if self.changes else "Write Type Marks", "enabled": bool(self.changes)},
+                "duplicates": [{"category": each["category_label"], "mark": each["mark"], "keys": [str(number) for number in each["type_ids"]],
+                                "changes": any([number in does for number in each["type_ids"]])} for each in self.duplicates]}
+
+    def sheet(self, keys):
+        """The rows of the Excel file, for the types in this order: see export.py."""
+        found, checked = [], set(self.changes)
+        for key in keys:
+            if key not in self.types:
+                continue
+            row, now = self.types[key], self.rows[key]
+            source = [each for each in row["candidates"] if each["key"] == now["source"]]
+            notes = [row["reason"]] + [warning["text"] for warning in row["warnings"]] + [now["mark_problem"], now["name_problem"]]
+            found.append({"category": row["category_label"], "kind": row["kind"], "name": row["display_name"], "new_name": now["name"], "placed": len(row["placed"]),
+                          "checked": key in checked, "material": source[0]["material_name"] if source else "",
+                          "material_mark": source[0]["material_mark"] if source else "", "mark": row["current_mark"],
+                          "new_mark": now["mark"] if rules.is_checkable(now["status"]) else "", "status": rules.STATUS_LABELS[now["status"]],
+                          "notes": "\n".join([note for note in notes if note])})
+        return found
+
+
+def in_words(marks, names):
+    """12 Type Marks and 1 type name"""
+    return " and ".join([counted(number, what) for number, what in ((marks, "Type Mark"), (names, "type name")) if number])
+
+
+def types_for_page(project, view, selection, length):
+    """[everything about a type that doesn't depend on what the user sets]: see ``init_data``. ``view`` and ``selection`` are ids of
+    elements, and ``length(feet)`` says how thick a layer is."""
+    return [{"key": row["key"], "category": row["category"], "kind": row["kind"], "name": row["display_name"], "type_name": row["type_name"],
+             "mark": row["current_mark"], "read_only": row["mark_read_only"], "blocked": row["blocked"], "can_rename": row["rename_allowed"],
+             "clear": row["base"] == rules.BASE_AUTO, "reason": row["reason"], "warnings": [warning["text"] for warning in row["warnings"]],
+             "placed": len(row["placed"]), "in_view": len(view.intersection(row["placed"])), "in_selection": len(selection.intersection(row["placed"])),
+             "parts": [{"key": each["key"], "layer": each["role"] == "layer", "label": each["label"], "face": each["face"],
+                        "material": each["material_name"], "mark": each["material_mark"], "color": each["color"], "can_govern": each["selectable"],
+                        "width": each.get("width", 0.0), "thick": length(each["width"]) if each.get("width") else "", "core": bool(each.get("core")),
+                        "membrane": bool(each.get("membrane"))} for each in row["candidates"]]} for row in project["rows"]]
+
+
+def surprises(shown, now):
+    """[{"name", "what"}]: where a fresh plan does something else than the one on screen."""
+    found = []
+
+    def say(name, what):
+        found.append({"name": name, "what": what})
+    for key in shown.order:
+        before, after = shown.changes.get(key), now.changes.get(key)
+        if before is None and after is None:
+            continue
+        name = (before or after)["display"]
+        if key not in now.types:
+            say(name, "It is no longer in the project.")
+            continue
+        row, fresh = now.types[key], now.rows[key]
+        if row["type_name"] != shown.types[key]["type_name"]:
+            say(name, u"It is called {} now.".format(row["type_name"]))
+        elif row["current_mark"] != shown.types[key]["current_mark"]:
+            say(name, u"Its Type Mark is {} now.".format(row["current_mark"] or "empty"))
+        elif before is None:
+            say(name, "It would change now, too.")
+        elif (after or {}).get("new") != before["new"]:
+            say(name, u"Its new Type Mark would be {}, not {}.".format(after["new"], before["new"]) if after and after["new"] and before["new"] else
+                fresh["mark_problem"] or u"{} {}".format("It would get another Type Mark now." if fresh["mark"] else "There is no Type Mark for it now.", row["reason"]))
+        elif (after or {}).get("new_name") != before["new_name"]:
+            say(name, fresh["name_problem"] or (u"Its new name would be {}.".format(fresh["name"]) if fresh["name"] else "There is no new name for it now."))
+    return found

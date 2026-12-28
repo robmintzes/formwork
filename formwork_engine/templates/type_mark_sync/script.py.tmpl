@@ -1,5 +1,223 @@
 # -*- coding: utf-8 -*-
-"""Type Mark Sync: the mark of the finish material as the Type Mark."""
-from __future__ import absolute_import, division, print_function
+"""Type Mark Sync: write the mark of the finish material into the Type Mark of floor, ceiling, roof and Generic Model types.
+
+Generated, managed file. The window stays open: the page asks what its settings would do, shows it, and has it carried out, as
+often as the user likes. Each run is one step to undo.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+from pyrevit import forms, revit
+from System.Collections.Generic import List
+from {{ package }} import remembered
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.compat import eid
+from {{ package }}.log import log
+import {{ ns }}_typemark_plan as plans
+import {{ ns }}_typemark_reader as reader
+import {{ ns }}_typemark_rules as rules
+import {{ ns }}_typemark_writer as writer
 
 __author__ = {{ author_literal }}
+__title__ = "Type Mark Sync"
+TITLE = "Type Mark Sync"
+STORE = "type-mark-sync"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def file_name(title):
+    """What Windows takes of a project's title."""
+    return u"".join([u"-" if letter in u"\\/:*?\"<>|" else letter for letter in title]).strip() or u"Project"
+
+
+class TypeMarkSyncWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes what is open first
+
+    def __init__(self, doc, uidoc):
+        self.doc, self.uidoc = doc, uidoc
+        self.view, self.selection = doc.ActiveView, set()
+        self.project = None
+        self.sent = False           # whether the page has the types of this project as they are now
+        self.revision = 0           # which model the page got last
+        self.plan = None            # what that model showed
+        self.letters = reader.refused_letters()
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1320, 820
+        self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
+        if self.doc.IsValidObject and args.GetDocument().Equals(self.doc):
+            self.project = None
+
+    def _away(self):
+        """Why the window can't work with its project now, or None."""
+        if not self.doc.IsValidObject:
+            return "The project this window was opened from is closed. Close this window, too."
+        if revit.doc is None or not revit.doc.Equals(self.doc):
+            return u"Another project is active in Revit. Go back to {} to go on.".format(self.doc.Title)
+        if self.doc.IsReadOnly or self.doc.IsModifiable:
+            return "Revit is busy with this project. Finish what you are doing there, then try again."
+        return None
+
+    def _at_home(self):
+        away = self._away()
+        if away:
+            raise ValueError(away)
+
+    def _project(self, generic):
+        if self.project is None or generic and not self.project["generic"]:
+            self.project, self.sent = reader.project(self.doc, generic), False
+            view = self.view if self.view is not None and self.view.IsValidObject else None
+            self.in_view, self.view_note = reader.in_view(self.doc, view) if view is not None else (set(), "No view is open.")
+        return self.project
+
+    def _plan(self):
+        return plans.Plan(self._project(bool(self.state.get("generic"))), self.state, self.letters, reader.is_valid_name)
+
+    def _types(self):
+        self.sent = True
+        return plans.types_for_page(self.project, self.in_view, self.selection, lambda feet: reader.in_words(self.doc, feet))
+
+    @expose
+    def init_data(self, generic=False):
+        """The types of the project, the view and the selection. The page asks again when the user wants to see them as they are now:
+
+        title        of the project
+        types        [{"key", "category", "kind", "name", "type_name": without its family's, "mark", "read_only", "blocked": its elements
+                     differ, so it can't have a mark, "can_rename", "clear": whether it is plain which material governs, "reason": why
+                     that one, or why none, "warnings": [sentence], "placed", "in_view", "in_selection": how many elements,
+                     "parts": [{"key", "layer": whether it is one, "label", "face": "", or which side of the type shows it, "material",
+                     "mark", "color", "can_govern", "width" in feet, "thick": in words, "core", "membrane"}]}] in order. Layers go
+                     from the top down.
+        categories   [{"key", "label"}], and statuses [{"key", "label"}], in order
+        generic      whether Generic Models are among the types: when asked for, or when some are selected in Revit
+        view         {"name", "note": why it can't be gone by, or ""}
+        placed_only  whether types without elements stay out of the list, as the user left it"""
+        self._at_home()
+        self.project, self.plan, self.view = None, None, self.doc.ActiveView
+        self.selection, selected_generic = reader.selected(self.doc, self.uidoc)
+        project = self._project(bool(generic) or selected_generic)
+        return {"title": self.doc.Title, "types": self._types(), "generic": project["generic"],
+                "categories": [{"key": key, "label": rules.CATEGORY_LABELS[key]} for key in rules.CATEGORIES],
+                "statuses": [{"key": key, "label": rules.STATUS_LABELS[key]} for key in rules.STATUSES],
+                "view": {"name": reader.name_of(self.view) if self.view is not None else "", "note": self.view_note},
+                "placed_only": remembered.read(STORE).get("placed_only") is not False}
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Type Mark Sync client error: {}", message or "(no message)")
+        if stack:
+            log("Type Mark Sync client stack: {}", stack)
+        return {"logged": True}
+
+    @expose
+    def remember(self, placed_only=True):
+        remembered.write(STORE, {"placed_only": bool(placed_only)})
+
+    @expose
+    def preview(self, state=None):
+        """What the page's state, as plan.py describes it, would do. The model:
+
+        revision     the number to send to ``apply`` and ``export``
+        types        as in ``init_data``, when the project was read again since the page got them, or None
+        rows         {key: {"status", "mark": the Type Mark that the type should have, or "", "source": the key of the part it comes from, or
+                     None, "typed": whether it was typed, "suggested": the name with the new code, or "", "name": the new name, or "",
+                     "mark_problem", "name_problem": why it can't have it, in a sentence, or "", "writes": {"mark", "name"}: what a run
+                     would write if the type is checked}}
+        will_change  [key] of the types that a run changes: those that are checked and have something to write
+        counts       {"types", "marks", "names"} of these
+        primary      {"label", "enabled"}
+        duplicates   [{"category", "mark", "keys", "changes": whether the run has a part in it}]: types of a category that share a mark
+                     after the run
+        taken        [name] of the types to change that someone else is editing
+        undo         whether Revit will be able to take the run back. In a workshared project it often isn't."""
+        self._at_home()
+        self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
+        self.state = dict(state or {})
+        self.plan = self._plan()
+        names = dict((change["type_id"], change["display"]) for change in self.plan.changes.values())
+        return dict(self.plan.for_page(), revision=self.revision, types=None if self.sent else self._types(),
+                    taken=sorted([names[number] for number in reader.taken(self.doc, names)]), undo=not reader.to_borrow(self.doc, names))
+
+    @expose
+    def apply(self, revision=None):
+        """Carry out what the model with this revision showed. {"changed": [{"name", "what"}]} with nothing written, when the project
+        has changed so that something else would happen, or {"done": what writer.run returns, and "duplicates": [{"category", "mark",
+        "types": how many}], the marks it wrote that other types have, too}. Ask for a new ``preview`` after either. Raises unless it
+        was the last model."""
+        self._at_home()
+        if self.plan is None or revision != self.revision or not self.plan.changes:
+            raise ValueError("The preview has changed. Look at it again, then press the button.")
+        shown, self.plan, self.project = self.plan, None, None
+        now = self._plan()
+        found = plans.surprises(shown, now)
+        if found:
+            return {"changed": found}
+        log("Type Mark Sync: {}", now.counts())
+        try:
+            done = writer.run(self.doc, now)
+        finally:
+            self.project = None
+        written = dict((now.types[each["key"]]["type_id"], each["new"]) for each in done["written"] if each["new"] is not None)
+        done["duplicates"] = [{"category": each["category_label"], "mark": each["mark"], "types": len(each["type_ids"])}
+                              for each in rules.find_duplicates(now.project["rows"], written) if each["changed"]]
+        return {"done": done}
+
+    @expose
+    def select(self, key="", where="whole"):
+        """Select the elements of a type in Revit: all of them, or those in the "view" or the "selection" that the list was made for.
+        {"selected": how many}"""
+        self._at_home()
+        if self.project is None:
+            raise ValueError("The project has changed. Try again.")
+        elements = [element for row in self.project["rows"] if row["key"] == key for element in row["placed"]
+                    if where == "whole" or element in (self.in_view if where == "view" else self.selection)]
+        self.uidoc.Selection.SetElementIds(List[reader.DB.ElementId]([eid(element) for element in elements]))
+        return {"selected": len(elements)}
+
+    @expose
+    def export(self, revision=None, keys=None, facts=None):
+        """Save the types with these keys, in this order and as the model with this revision shows them, as an Excel file. ``facts`` is
+        [[label, value]]: what the list is filtered by. {"file": its name, "types": how many}, or None when the user cancels."""
+        self._at_home()
+        if self.plan is None or revision != self.revision:
+            raise ValueError("The list has changed. Look at it again, then export it.")
+        import datetime
+        import {{ ns }}_typemark_export as export       # not before it is needed: xlsxwriter is pyRevit's, and the tool works without it
+        rows = self.plan.sheet(keys or [])
+        made = export.workbook(rows, [(u"Project", self.doc.Title)] + [tuple(fact) for fact in facts or []], TITLE, __author__, datetime.datetime.now())
+        path = forms.save_file(file_ext="xlsx", default_name=u"{} - {}".format(TITLE, file_name(self.doc.Title)), title="Save the list for Excel")
+        if not path:
+            return None
+        try:
+            with open(path, "wb") as stream:
+                stream.write(made)
+        except (IOError, OSError) as error:
+            log(u"Type Mark Sync: {} can't be written: {}", path, error)
+            raise ValueError(u"{} can't be written. If it is open in Excel, close it there and try again.".format(os.path.basename(path)))
+        return {"file": os.path.basename(path), "types": len(rows)}
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. A family has no floor, ceiling or roof types.", title=TITLE)
+        return
+    try:
+        window = TypeMarkSyncWindow(doc, uidoc)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()
