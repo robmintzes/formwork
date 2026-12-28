@@ -72,28 +72,25 @@ def join_wings(scans):
     return sorted(wings, key=lambda wing: wing["angle"])
 
 
-def _renamed(settings, wings):
-    """The same settings with the names that wings have now. A wing takes another name when other views come in, and its
-    settings go when it isn't in any view."""
+def _names_now(wings):
+    """What a band is called with these wings, as a function. A wing takes another name when other views come in, and a band
+    of a wing that isn't in any view has none."""
     def now(band):
         named = rules.parse_wing_key(band)
         if named is None:
             return band
         near = [(abs(wing["angle"] - named[0]), wing[named[1]]) for wing in wings if abs(wing["angle"] - named[0]) <= SAME_WING]
         return min(near)[1] if near else None
+    return now
 
-    def rename(values):
-        found = {}
-        for band in sorted(values, key=lambda band: (now(band) != band, band)):         # a name that is still good comes first
-            if now(band) is not None:
-                found.setdefault(now(band), values[band])
-        return found
-    align = []
-    for band in settings["align"]:
-        if now(band) is not None and now(band) not in align:
-            align.append(now(band))
-    lines = dict((view, rename(placed)) for view, placed in settings["lines"].items())
-    return dict(settings, bubbles=rename(settings["bubbles"]), align=align, lines=dict((view, placed) for view, placed in lines.items() if placed))
+
+def _renamed(values, now):
+    """{band: value} by the names that bands have now."""
+    found = {}
+    for band in sorted(values, key=lambda band: (now(band) != band, band)):         # a name that is still good comes first
+        if now(band) is not None:
+            found.setdefault(now(band), values[band])
+    return found
 
 
 # -- the plan ----------------------------------------------------------------------------------
@@ -104,9 +101,16 @@ class Plan(object):
 
     def __init__(self, scans, settings):
         self.scans, self.wings = scans, join_wings(scans)
-        self.settings = _renamed(settings, self.wings)
-        in_scope = set(str(scan["view"]) for scan in scans)
-        self.settings["lines"] = dict((view, placed) for view, placed in self.settings["lines"].items() if view in in_scope)
+        now = _names_now(self.wings)
+        self.settings = dict(settings, bubbles=_renamed(settings["bubbles"], now), align=[], lines={})
+        for band in settings["align"]:
+            if now(band) is not None and now(band) not in self.settings["align"]:
+                self.settings["align"].append(now(band))
+        for scan in scans:
+            placed = dict((band, (band, at)) for band, at in settings["lines"].get(str(scan["view"]), {}).items())
+            if _renamed(placed, now):
+                self.settings["lines"][str(scan["view"])] = dict((band, self._same_line(scan, band, was, at))
+                                                                 for band, (was, at) in _renamed(placed, now).items())
         self.views = dict((scan["view"], self.for_view(scan, self.settings["lines"].get(str(scan["view"])))) for scan in scans)
         self.lines = dict((view, dict((band, at) for band, at in plan["align_lines"].items() if at is not None)) for view, plan in self.views.items())
 
@@ -117,6 +121,18 @@ class Plan(object):
         if scan["scale"]:
             request["min_length"] = SHORTEST * scan["scale"]
         return rules.build_apply_plan(scan["grids"], request)
+
+    def _same_line(self, scan, band, was, at):
+        """Where a line is that was placed by hand when its band had another name. A wing's angle can change with its name, and
+        then the line turns around the middle of the wing's heads."""
+        ends = [] if band == was else [row["geometry"][point] for row in scan["grids"] for end, point in (("end0", "p0"), ("end1", "p1"))
+                                       if row["linear"] and self.band_of(scan, row, end) == band]
+        if not ends:
+            return at
+        middle = [sum(point[axis] for point in ends) / len(ends) for axis in (0, 1)]
+        old, new = rules.band_normal(was), rules.band_normal(band)
+        further = at - (middle[0] * old[0] + middle[1] * old[1])
+        return sum((middle[axis] + further * old[axis]) * new[axis] for axis in (0, 1))
 
     def bands(self):
         return list(rules.REGIONS) + [wing[role] for wing in self.wings for role in ("upper", "lower")]

@@ -8,7 +8,7 @@ from __future__ import absolute_import, division, print_function
 
 from pyrevit import DB
 
-from {{ package }}.changes import refused
+from {{ package }}.changes import edited_by_another, refused
 from {{ package }}.compat import eid_int
 from {{ package }}.log import log
 import {{ ns }}_bubbles_rules as rules
@@ -148,6 +148,8 @@ def _row(grid, view, frame):
     row = {"grid_id": str(eid_int(grid.Id)), "name": grid.Name or "", "linear": linear, "geometry": {"p0": p0, "p1": p1},
            "measured": drawn is not None, "pieces": pieces, "orientation": where["orientation"], "angle": round(rules.screen_angle(direction), 3),
            "end0": dict(_end(grid, ENDS[0], view), region=where["end0_region"]), "end1": dict(_end(grid, ENDS[1], view), region=where["end1_region"])}
+    if edited_by_another(view.Document, grid):
+        row["held"] = "someone else is editing it"
     if row["orientation"] == "diagonal":
         row["end0"]["wing_role"], row["end1"]["wing_role"] = rules.wing_roles(p0, p1)
     return row
@@ -204,15 +206,20 @@ def crop_of(view, frame):
         shape = view.GetCropRegionShapeManager()
         if shape is None:
             return
+        crop["loops"] = [_around(loop, frame) for loop in shape.GetCropShape() or []]
         crop["split"] = bool(shape.Split)
-        crop["loops"] = [_around(loop, frame) for loop in shape.GetCropShape()]
+
+    def read_annotation():
+        shape = view.GetCropRegionShapeManager()
         wanted = view.get_Parameter(DB.BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)
         if shape.CanHaveAnnotationCrop and wanted is not None and wanted.AsInteger() == 1:
-            crop["annotation"] = _around(shape.GetAnnotationCropShape(), frame)
+            crop["annotation"] = _around(shape.GetAnnotationCropShape() or [], frame) or None
     _, reason = refused(read)
     if reason is not None:
         log(u"Grid Bubbles: the crop of {} can't be read: {}", view.Name, reason)
-        crop.update(loops=[], annotation=None, note="Revit did not give this view's crop.")
-    elif crop["split"]:
+        crop["note"] = "Revit did not give this view's crop."
+    elif crop["loops"]:
+        ask(read_annotation)
+    if crop["split"]:
         crop["note"] = "This view's crop is split. Its parts are drawn where they are in the model."
     return crop

@@ -119,6 +119,14 @@ class ReadTests(ToolCase):
         self.assertRegex(self.preview()["drawing"]["crop"]["note"], "crop is split")
         crop = self.preview("Level 2")["drawing"]["crop"]
         self.assertEqual((crop["loops"], crop["note"]), ([], "Revit did not give this view's crop."))
+        view = self.views["Level 1"]
+        for annotation, error in (((), None), (None, "The view is not allowed to have an annotation crop.")):
+            self.window.scans, view.annotation, view.annotation_error = {}, annotation, error
+            crop = self.preview()["drawing"]["crop"]
+            self.assertEqual((len(crop["loops"]), crop["annotation"]), (1, None), "the crop is drawn without its annotation crop")
+        view.GetCropRegionShapeManager = lambda: revit_curves.plain(Split=False, CanHaveAnnotationCrop=False, GetCropShape=staticmethod(lambda: None))
+        self.window.scans = {}
+        self.assertEqual(self.preview()["drawing"]["crop"], {"loops": [], "annotation": None, "split": False, "note": ""})
 
 
 class PlanTests(ToolCase):
@@ -178,6 +186,38 @@ class PlanTests(ToolCase):
         self.assertEqual(alone["counts"]["bubbles_hidden"], 3)
         gone = self.preview("Section 1", **alone["settings"])
         self.assertEqual((gone["settings"]["bubbles"], gone["settings"]["align"], gone["wings"]), ({}, [], []))
+
+    def test_a_line_by_hand_stays_in_its_place_when_its_wing_changes_its_name(self):
+        """Far from the view's origin, half a degree at the same distance would be many feet away."""
+        def wing(degrees, index):
+            x, y = 1000 + 6 * index, -10.392 * index
+            way = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+            return x, y, x + 40 * way[0], y + 40 * way[1]
+        for name in ("W1", "W2", "W3"):
+            self.doc.elements.pop(self.grids[name].Id.Value)
+        far = [Grid(self.doc, "X{}".format(index), wing(30, index)) for index in range(3)]
+        for index, grid in enumerate(far):
+            grid.set_line(self.views["Level 2"], *wing(30.5, index))
+        both, upper = self.id("Level 1", "Level 2"), "wing:30.0:upper"
+        lines = {str(both[1]): {upper: 915}}
+        self.window.init_data()
+
+        def heads(model):
+            return [self.drawn(model, grid.Name)["ends"][1]["to"] for grid in far]
+        first = self.window.preview(both, both[1], {"align": [upper], "lines": lines})
+        alone = self.window.preview(both[1:], both[1], first["settings"])
+        self.assertEqual((alone["settings"]["align"], list(alone["settings"]["lines"][str(both[1])])), (["wing:30.5:upper"], ["wing:30.5:upper"]))
+        for before, after in zip(heads(first), heads(alone)):
+            self.assertLess(math.hypot(before[0] - after[0], before[1] - after[1]), 0.2)
+
+    def test_a_grid_that_someone_else_is_editing(self):
+        self.doc.IsWorkshared, self.doc.borrowed = True, [self.grids["3"].Id]
+        model = self.preview(align=["top"], bubbles={"top": False})
+        self.assertEqual((model["counts"]["alignments"], model["counts"]["bubbles_hidden"], model["counts"]["conversions"]), (0, 3, 0))
+        self.assertEqual((model["views"][0]["skipped"], model["drawing"]["bands"]["top"]["moves"], model["drawing"]["bands"]["top"]["to_2d"], model["drawing"]["bands"]["top"]["skipped"]),
+                         ([{"grid": "3", "reason": "someone else is editing it"}], 0, 0, 1))
+        self.assertEqual(self.preview(bubbles={"bottom": True})["views"][0]["skipped"], [{"grid": "3", "reason": "someone else is editing it"}])
+        self.assertEqual(self.preview(bubbles={"left": False})["counts"]["skipped"], 0, "it only matters where it would change")
 
     def test_neighboring_wings_of_one_view_stay_apart(self):
         plans = self.script.plans
@@ -328,6 +368,9 @@ class RunTests(ToolCase):
     def test_what_revit_warns_about_and_what_breaks(self):
         self.doc.failures = [("Grid Bubbles", ("Warning", "Grids are close together."))]
         self.assertEqual(self.apply(align=["top"])["done"]["warnings"], ["Revit warns: Grids are close together."])
+        self.doc.failures = [("Grid Bubbles", ("Warning", "Grids are close together.")), ("Grid Bubbles", ("Error", "Can't keep the change."))]
+        self.assertEqual(self.apply(bubbles={"top": False})["done"]["warnings"], [], "what is taken back needs no warning")
+        self.doc.failures = []
         with mock.patch.object(self.script.writer, "ViewRun", side_effect=RuntimeError("broken")):
             done = self.apply(bubbles={"top": False})["done"]
         self.assertEqual((done["status"], done["warnings"]), ("failed", ["Revit stopped the change: broken"]))
@@ -431,13 +474,15 @@ class WindowTests(ToolCase):
         self.doc.elements.pop(self.grids["2"].Id.Value)
         self.window.project_changed(None, args)
         self.assertEqual([grid["name"] for grid in self.preview()["grids"]][:4], ["1", "3", "4", "10"])
+        self.doc.IsValidObject = False
+        self.window.project_changed(None, types.SimpleNamespace(GetDocument=refuse))        # another project changed after this one was closed
 
     def test_a_project_that_is_away(self):
         model = self.preview(bubbles={"top": False})
         for change, back, words in ((dict(IsReadOnly=True), dict(IsReadOnly=False), "busy with this project"), (dict(IsModifiable=True), dict(IsModifiable=False), "busy with this project"),
                                     (dict(IsValidObject=False), dict(IsValidObject=True), "is closed")):
             self.doc.__dict__.update(change)
-            for call in (lambda: self.window.apply(model["revision"]), self.preview):
+            for call in (lambda: self.window.apply(model["revision"]), self.preview, self.window.init_data):
                 with self.assertRaisesRegex(ValueError, words):
                     call()
             self.doc.__dict__.update(back)

@@ -45,7 +45,7 @@ class GridBubblesWindow(WebToolWindow):
 
     def project_changed(self, sender, args):
         """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
-        if args.GetDocument().Equals(self.doc):
+        if self.doc.IsValidObject and args.GetDocument().Equals(self.doc):
             self.forget()
 
     def _scan(self, view):
@@ -73,6 +73,9 @@ class GridBubblesWindow(WebToolWindow):
     def init_data(self):
         """What the page starts with: {"views": [{"id", "name", "kind"}] of every view that can show grids, "active": the active
         view's id when it is one of them, "sheet": {"name", "views": [id]} for the sheet the active view is on, or None}."""
+        away = self._away()
+        if away:
+            raise ValueError(away)
         self.forget()
         grids = reader.grids_of(self.doc)
         views = reader.views_with_grids(self.doc, grids)

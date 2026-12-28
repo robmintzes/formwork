@@ -668,6 +668,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - A head stays where it is when Revit doesn't say whether it is in 2D or 3D. The source took it for a 2D one, and could
     send a 3D head to 2D without saying so.
   - Grids drawn at exactly 15 degrees all belong to an edge. In the source each went either way, by how its ends were rounded.
+  - A line placed by hand for a wing stays in its place when the wing's angle changes with the views.
+  - One grid that someone else is editing no longer keeps the others in its view from changing.
   - When every view fails, there is nothing to undo. The source left an empty step.
 - **Simpler:** Python joins the wings of several views, finds the places a line catches at, and keeps the plan that is on
   screen; the source's page did all three, and sent the plan back.

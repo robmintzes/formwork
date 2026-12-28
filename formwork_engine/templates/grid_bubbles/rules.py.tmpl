@@ -18,6 +18,7 @@ grid (one scan row): {
     "end0": end_state, "end1": end_state,
     "geometry": {"p0": [x, y], "p1": [x, y]}, # each end where Revit draws it
     "measured": bool,               # optional: False when that is only a guess
+    "held": str                     # optional: why nothing about it can change
 }
 end_state: {"region": str, "has_bubble": bool, "visible": bool,
             "extent": "model" | "view",     # 3D or 2D in this view
@@ -564,6 +565,15 @@ def build_apply_plan(grids, request):
                         "convert_2d": False, "align_t": None, "band": None}
         return ops[key]
 
+    def stay(op):
+        """Take a planned move back."""
+        stats = band_stats[op["band"]]
+        stats["targets"] -= 1
+        stats["skipped"] += 1
+        if op["convert_2d"]:
+            stats["converting"] -= 1
+        op.update(align_t=None, convert_2d=False, band=None)
+
     for grid in grids or []:
         grid_id = grid.get("grid_id")
         diagonal = grid.get("orientation") == "diagonal"
@@ -675,9 +685,20 @@ def build_apply_plan(grids, request):
                 stats["converting"] += 1
 
     # Two heads that each clear the other's current spot can still cross, or
-    # leave a stub, once both have moved. Then neither moves.
+    # leave a stub, once both have moved. Then neither moves. And nothing
+    # changes on a grid that is held.
     for grid_id in sorted(set(key[0] for key in ops)):
         pair = [ops.get((grid_id, end)) for end in (0, 1)]
+        held = by_id[grid_id].get("held")
+        if held:
+            for end, op in enumerate(pair):
+                if op is None:
+                    continue
+                if op.get("align_t") is not None:
+                    stay(op)
+                skip(grid_id, end, held)
+                del ops[(grid_id, end)]
+            continue
         if not all(op is not None and op.get("align_t") is not None
                    for op in pair):
             continue
@@ -686,15 +707,7 @@ def build_apply_plan(grids, request):
         if reason is None:
             continue
         for end, op in enumerate(pair):
-            stats = band_stats.get(op.get("band"))
-            if stats is not None:
-                stats["targets"] -= 1
-                stats["skipped"] += 1
-                if op.get("convert_2d"):
-                    stats["converting"] -= 1
-            op["align_t"] = None
-            op["convert_2d"] = False
-            op["band"] = None
+            stay(op)
             skip(grid_id, end, reason)
             if op.get("bubble") is None:
                 del ops[(grid_id, end)]

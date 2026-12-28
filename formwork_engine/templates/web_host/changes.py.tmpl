@@ -40,6 +40,11 @@ def refused(work):
         return None, lines[0] if lines else type(error).__name__
 
 
+def edited_by_another(doc, element):
+    """Whether someone else has an element checked out, as far as this copy of the project knows."""
+    return doc.IsWorkshared and DB.WorksharingUtils.GetCheckoutStatus(doc, element.Id) == DB.CheckoutStatus.OwnedByOtherUser
+
+
 def _take_back(change):
     """Roll back a transaction or a group, or raise Unsure."""
     try:
@@ -87,9 +92,9 @@ def in_transaction(doc, name, work, warnings):
         made = work()
         if transaction.Commit() != COMMITTED:
             raise Refused(u"Revit took the change back: {}".format(u" ".join(verdict.errors) or "it gave no reason."))
+        warnings += verdict.warnings
         return made
     finally:
-        warnings += verdict.warnings
         try:
             if transaction.HasStarted() and not transaction.HasEnded():
                 _take_back(transaction)

@@ -31,7 +31,7 @@ class View(Element):
         self.RightDirection, self.UpDirection = right or XYZ(1), up or XYZ(0, 1)
         self.crop, self.annotation, self.split, self.hides_grids, self.refuses_crop = crop, None, False, False, False
         self.CropBoxActive, self.CropBoxVisible = crop is not None, crop is not None
-        self.AreAnnotationCategoriesHidden = False
+        self.AreAnnotationCategoriesHidden, self.annotation_error = False, None
 
     def GetCategoryHidden(self, key):
         return self.hides_grids
@@ -44,11 +44,15 @@ class View(Element):
     def GetCropRegionShapeManager(self):
         if self.refuses_crop:
             raise revit_curves.InvalidOperationException("The view has no crop.")
+        def annotation():
+            if self.annotation_error is not None:
+                raise revit_curves.InvalidOperationException(self.annotation_error)
+            return self._loop(self.annotation) if self.annotation else None
         return plain(Split=self.split, CanHaveAnnotationCrop=True, GetCropShape=staticmethod(lambda: [self._loop(self.crop)]),
-                     GetAnnotationCropShape=staticmethod(lambda: self._loop(self.annotation)))
+                     GetAnnotationCropShape=staticmethod(annotation))
 
     def get_Parameter(self, which):
-        return plain(AsInteger=staticmethod(lambda: int(self.annotation is not None)))
+        return plain(AsInteger=staticmethod(lambda: int(self.annotation is not None or self.annotation_error is not None)))
 
 
 class ViewSheet(View):
