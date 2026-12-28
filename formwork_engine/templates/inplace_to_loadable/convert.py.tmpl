@@ -8,13 +8,14 @@ they were:
     1. build the family in a new document and save it in a temporary folder;
     2. in the project, as one step to undo: load it, place it, check that it sits exactly where the
        original does, delete the original when that was asked for, commit, and check again;
-    3. copy the file to the folder the user chose.
+    3. move the file to the folder the user chose.
+
+It deletes no files. A run that fails after step 1 leaves its family in Windows' temporary folder.
 
 Adapted from pyChilizer's InPlace to Loadable by Daria Ivanciucova.
 """
 from __future__ import absolute_import, print_function
 import os
-import shutil
 import tempfile
 
 import clr
@@ -356,9 +357,7 @@ def file_problem(folder, name, replace):
             log("InPlace to Loadable: {} can't be replaced: {}", path, error)
             return u"{} can't be replaced. It is open somewhere, or read-only.".format(path)
     try:
-        handle, path = tempfile.mkstemp(prefix="~", suffix=".tmp", dir=choices.nearest_folder(folder))
-        os.close(handle)
-        os.remove(path)
+        tempfile.TemporaryFile(dir=choices.nearest_folder(folder)).close()      # Windows removes it as it closes
     except Exception as error:
         log("InPlace to Loadable: {} can't be written to: {}", folder, error)
         return u"You can't save files in {}.".format(folder)
@@ -366,29 +365,31 @@ def file_problem(folder, name, replace):
 
 
 def save_file(built, folder, name, replace):
-    """Copy the family file to the user's folder. Returns (path, None), or (None, reason) and the file stays where it is.
+    """Move the family file to the user's folder. Returns (where it is now, None), or (where it is now, why it isn't there).
 
-    The copy arrives beside its place and takes it in one step, so a copy that breaks off never costs the user
-    the file that was there."""
+    It arrives beside its place and takes it in one step, so a move that breaks off never costs the user the
+    file that was there."""
     path = choices.file_path(folder, name)
     arriving = os.path.join(folder, "~{}.tmp".format(os.path.basename(os.path.dirname(built))))
     try:
         if not os.path.isdir(folder):
             os.makedirs(folder)
-        File.Copy(built, arriving, True)
+        File.Move(built, arriving)
         if replace and os.path.exists(path):
             File.Replace(arriving, path, None)
         else:
-            File.Move(arriving, path)       # refuses when there is a file after all
+            File.Move(arriving, path)           # refuses when there is a file after all
+        return path, None
     except Exception as error:
         log("InPlace to Loadable: the family file could not be saved: {}", error)
-        try:
-            if os.path.exists(arriving):
-                os.remove(arriving)
-        except Exception as leftover:
-            log("InPlace to Loadable: {} was left behind: {}", arriving, leftover)
-        return None, u"{}".format(error)
-    return path, None
+        reason = u"{}".format(error)
+    try:
+        if os.path.exists(arriving):
+            File.Move(arriving, built)
+    except Exception as error:
+        log("InPlace to Loadable: the family file is still at {}: {}", arriving, error)
+        return arriving, reason
+    return built, reason
 
 
 def failed(reason):
@@ -406,7 +407,6 @@ def convert(doc, source, geometry, choice):
     if problem:
         return failed(problem)
     workspace = tempfile.mkdtemp(prefix="{{ ns }}-family-")
-    keep_workspace = False
     try:
         built = choices.file_path(workspace, name)      # the file's name becomes the family's
         try:
@@ -429,27 +429,28 @@ def convert(doc, source, geometry, choice):
             log("InPlace to Loadable: failed: {}", error)
             return failed(u"Revit stopped the conversion: {}".format(error))
         path, not_saved = save_file(built, folder, name, choice["replace"])
-        keep_workspace = path is None
-        return report(facts, choice, family, placed, left_out, doc.GetElement(source_id) is None, path, not_saved, built)
+        return report(facts, choice, family, placed, left_out, doc.GetElement(source_id) is None, path, not_saved)
     finally:
-        if not keep_workspace:
-            shutil.rmtree(workspace, ignore_errors=True)
+        try:
+            os.rmdir(workspace)         # only an empty folder goes
+        except Exception as error:
+            log("InPlace to Loadable: {} stays: {}", workspace, error)
 
 
-def report(facts, choice, family, placed, left_out, deleted, path, not_saved, built):
+def report(facts, choice, family, placed, left_out, deleted, path, not_saved):
     warnings = list(placed["problems"])
     if left_out:
         warnings.append("{} could not be copied. {}".format(choices.counted(left_out, "line"), LINES))
     if choice["delete"] and not deleted:
         warnings.append("The original was kept for that reason." if warnings else "Revit kept the original.")
     warnings += family["problems"]
-    if path is None:
-        warnings += [u"The file could not be saved in {}: {}".format(choice["folder"], not_saved), u"It is here for now: {}".format(built)]
+    if not_saved:
+        warnings += [u"The file could not be saved in {}: {}".format(choice["folder"], not_saved), u"It is here for now: {}".format(path)]
     lines = [u"Family: {}".format(choice["name"]), u"Category: {}".format(family["category"])]
     if family["category"] != facts["category"]:
         lines[-1] += u" (the original is {})".format(facts["category"])
     lines.append(u"Level: {}".format(placed["level"]))
-    if path:
+    if not_saved is None:
         lines.append(u"File: {}".format(path))
     lines.append(u"Copied: {}".format(choices.join_words(family["copied"].kept())))
     for row in facts["left_behind"]:
@@ -463,4 +464,4 @@ def report(facts, choice, family, placed, left_out, deleted, path, not_saved, bu
         " and brings the original back" if deleted else ""))
     return {"status": "partial" if warnings else "success",
             "summary": u"Placed '{}' where the original {}".format(choice["name"], "was" if deleted else "is"),
-            "counts": {"ok": 1, "warn": len(warnings), "fail": 0}, "items": [], "log": warnings + lines, "path": path}
+            "counts": {"ok": 1, "warn": len(warnings), "fail": 0}, "items": [], "log": warnings + lines, "path": None if not_saved else path}

@@ -14,7 +14,6 @@ Runs on CPython 3 and IronPython 2.7: ASCII source, no f-strings, no annotations
 """
 import math
 import os
-import shutil
 import types
 
 try:
@@ -661,12 +660,6 @@ def revit_db():
     return db
 
 
-def _copy_file(source, target, overwrite):
-    if os.path.exists(target) and not overwrite:
-        raise IOError("The file '{0}' already exists.".format(target))
-    shutil.copyfile(source, target)
-
-
 def _replace_file(source, target, backup):
     if not os.path.isfile(target):
         raise IOError("Could not find file '{0}'.".format(target))
@@ -695,7 +688,7 @@ def modules(doc, alerts=None):
     selection.ISelectionFilter, selection.ObjectType = object, plain(Element="Element")
     clr, system, system_io = (types.ModuleType(name) for name in ("clr", "System", "System.IO"))
     clr.Reference = Reference()
-    system_io.File = plain(Copy=staticmethod(_copy_file), Move=staticmethod(os.rename), Replace=staticmethod(_replace_file))
+    system_io.File = plain(Move=staticmethod(os.rename), Replace=staticmethod(_replace_file))
     system.Environment = plain(SpecialFolder=plain(MyDocuments="documents"),
                                GetFolderPath=staticmethod(lambda which: os.path.expanduser("~")))
     system.IO = system_io

@@ -58,7 +58,8 @@ class ToolCase(unittest.TestCase):
         return result
 
     def refused(self, reason, element=None, **choice):
-        """A run that fails: it says why, and the project, the user's folder and the temporary one are as before."""
+        """A run that fails: it says why, and the project and the user's folder are as before. All that can be left is
+        the new family, in Windows' temporary folder."""
         before = {key: id(value) for key, value in self.doc.elements.items()}
         files = {path.name: path.read_bytes() for path in self.folder.iterdir()}
         result = self.convert(element, **choice)
@@ -66,7 +67,10 @@ class ToolCase(unittest.TestCase):
         self.assertRegex(result["log"][0], reason)
         self.assertEqual({key: id(value) for key, value in self.doc.elements.items()}, before)
         self.assertEqual({path.name: path.read_bytes() for path in self.folder.iterdir()}, files)
-        self.assertEqual(list(self.temporary.iterdir()), [])
+        left = [path.name for path in self.temporary.rglob("*") if path.is_file()]
+        self.assertIn(left, ([], [self.window.pending["name"] + ".rfa"]))
+        for path in sorted(self.temporary.rglob("*"), reverse=True):
+            path.unlink() if path.is_file() else path.rmdir()
         return result
 
     def placed(self):
@@ -442,13 +446,11 @@ class RunTests(ToolCase):
         file, api = self.folder / "A desk.rfa", self.script.run.File
         file.write_bytes(b"old")
 
-        def broken(source, target, overwrite):
-            Path(target).write_bytes(b"fam")
-            raise IOError("The network name is no longer available")
-        for name, call in (("Copy", broken), ("Replace", mock.Mock(side_effect=IOError("Access is denied")))):
-            with mock.patch.object(api, name, call):
+        for name in ("Move", "Replace"):
+            with mock.patch.object(api, name, mock.Mock(side_effect=IOError("The network name is no longer available"))):
                 result = self.convert(name="A desk", replace=True)
             self.assertEqual((result["status"], file.read_bytes(), list(self.folder.iterdir())), ("partial", b"old", [file]))
+            self.assertEqual(Path(result["log"][1].split(": ", 1)[1]).read_bytes(), b"family")
             family = [e for e in self.doc.all() if isinstance(e, revit.Family) and e.Name == "A desk"][0]
             for each in (self.placed(), family.symbol, family):
                 del self.doc.elements[each.Id.Value]
@@ -461,7 +463,7 @@ class RunTests(ToolCase):
         self.assertEqual(((self.folder / "A desk.rfa").read_bytes(), self.doc.events), (b"new", []))
 
     def test_a_folder_that_cannot_be_written_to_stops_the_run_first(self):
-        with mock.patch.object(tempfile, "mkstemp", side_effect=OSError("Access is denied")):
+        with mock.patch.object(tempfile, "TemporaryFile", side_effect=OSError("Access is denied")):
             self.refused("You can't save files in")
         (self.folder / "A desk.rfa").write_bytes(b"old")
         os.chmod(self.folder / "A desk.rfa", 0o444)
@@ -469,7 +471,7 @@ class RunTests(ToolCase):
         self.refused("read-only", replace=True)
 
     def test_a_file_that_cannot_be_saved_at_the_end_is_not_lost(self):
-        with mock.patch.object(self.script.run.File, "Copy", side_effect=IOError("The network path was not found")):
+        with mock.patch.object(self.script.run.File, "Move", side_effect=IOError("The network path was not found")):
             result = self.convert(delete=True)
         self.assertEqual((result["status"], result["path"]), ("partial", None))
         self.assertRegex(result["log"][0], "could not be saved in .*network path")

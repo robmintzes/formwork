@@ -377,7 +377,8 @@ doc.Application.refuses = "Not a valid solid."
 refused = convert.convert(doc, bench, source.read_geometry(doc, bench), dict(choice, name="B", delete=False))
 key = choices.suggest_template([{"name": u"Mobilier m\u00e9trique"}, {"name": u"Mod\u00e8le g\u00e9n\u00e9rique m\u00e9trique"}], ["Walls"])
 result = {"runs": runs, "gone": desk not in doc.all(), "again": again["log"][0].encode("unicode_escape"), "refused": refused["log"][0],
-          "open": [made.is_open for made in doc.Application.opened], "generic": key, "events": doc.events}
+          "open": [made.is_open for made in doc.Application.opened], "generic": key, "events": doc.events,
+          "files": len(os.listdir(case["folder"]))}
 """
 
 COMPILE_SCRIPT = """\
@@ -761,6 +762,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         result, details = self._run(runtime, INPLACE_SCRIPT, case)
         self.assertEqual(result["runs"], [["success", True, True]] * 2, details)
         self.assertEqual((result["gone"], result["generic"], result["open"]), (True, 1, [False] * 3), details)
+        self.assertEqual(result["files"], 3, details)       # the template and two families: no trace of the trial file
         self.assertIn("There is already a file at", result["again"], details)
         self.assertEqual(result["refused"], "Revit could not copy solid 1 of 1: Not a valid solid.", details)
         self.assertEqual(result["events"], ["start InPlace to Loadable", "commit InPlace to Loadable", "one step: InPlace to Loadable",
