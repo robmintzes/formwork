@@ -34,9 +34,13 @@ class MaterialLegendWindow(WebToolWindow):
         self.doc, self.uidoc = doc, uidoc
         self.started_from = doc.ActiveView      # placing a legend opens another view
         self.snapshot = None
-        self.placed = {}            # {view's id: where the user clicked in it}
+        self.placed = {}            # {view's UniqueId: where the user clicked in it}
         self.revision = 0           # which model the page got last
         self.plan = None            # what that model showed
+        self.made = self.times = None       # the last plan, and how many different ones there were: see preview
+        self.scales = {}            # {"new" or "new_legend": the scale that a view template turned out to give such a view}
+        self.lists = {}             # {"materials", "views" or "line_styles": {id: UniqueId}} as the page has them
+        self.labels = {}            # {view's UniqueId: {material's UniqueId: the label that the page got for it}}
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1240, 800
         self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
@@ -64,7 +68,7 @@ class MaterialLegendWindow(WebToolWindow):
     def _project(self, view=None):
         """The snapshot, with what there is of the legend in one view."""
         if self.snapshot is None:
-            self.snapshot = reader.project(self.doc, self.doc.ActiveView)
+            self.snapshot = dict(reader.project(self.doc, self.doc.ActiveView), kept_scales=self.scales)
             self.seen = set(number for number, facts in self.snapshot["views"].items() if facts["record_text"])
         if view is not None and view not in self.seen:
             reader.look_at(self.doc, self.snapshot, view)
@@ -72,9 +76,54 @@ class MaterialLegendWindow(WebToolWindow):
         return self.snapshot
 
     def _plan(self, state):
+        """(the plan, [{"material_id", "label"}] of the labels that the page has yet to take over), or None when an id in the state
+        is another element's now."""
         view = None if state.get("target") in (None, "") + plans.NEW_TARGETS else int(state["target"])
+        project = self._project(view)
+        if self._mixed_up(project, state, view):
+            return None
+        uid = project["views"][view]["uid"] if view in project["views"] else None
+        rows, edited = self._as_edited(project, state.get("rows") or [], view, uid)
         # A place that was picked is one in its own view. In another it would move a legend that nobody wanted to move.
-        return plans.build_plan(self._project(view), dict(state, anchor=self.placed.get(view) if state.get("anchor") else None))
+        return plans.build_plan(project, dict(state, rows=rows, anchor=self.placed.get(uid) if state.get("anchor") else None)), edited
+
+    def _uids(self, kind):
+        found = self.snapshot[kind]
+        return dict((facts["id"], facts["uid"]) for facts in (found.values() if isinstance(found, dict) else found))
+
+    def _mixed_up(self, project, state, view):
+        """Whether the page means another element than the one with its id now. New elements can get other ids when a workshared
+        project is synchronized. One that is simply gone is for the plan to say."""
+        asked = {"materials": [row["material_id"] for row in state.get("rows") or []], "views": [view], "line_styles": [state.get("line_style_id")]}
+        for kind, numbers in asked.items():
+            now, then = self._uids(kind), self.lists.get(kind) or {}
+            if any(number is not None and int(number) in now and then.get(int(number), now[int(number)]) != now[int(number)] for number in numbers):
+                return True
+        return False
+
+    def _as_edited(self, project, rows, view, uid):
+        """The rows, and those of them that say something else since the page got them, because somebody edited the text in Revit. A
+        label that the user has typed over stays."""
+        facts, got = project["views"].get(view), self.labels.get(uid) or {}
+        record = rules.as_drawn(rules.load_record(facts["record_text"]), facts["notes"]) if facts and got else None
+        says = dict((row["material_id"], row.get("label") or "") for row in record["rows"]) if record else {}
+        found, edited = [], []
+        for row in rows:
+            number = int(row["material_id"])
+            material = project["materials"].get(number)
+            if material and number in says and got.get(material["uid"]) == rules.one_line(row.get("label")) != says[number]:
+                row = {"material_id": number, "label": says[number]}
+                edited.append(row)
+            found.append(row)
+        return found, edited
+
+    def _remember(self, view, rows):
+        """The labels that the page has now for the legend in a view."""
+        facts = self.snapshot["views"].get(view)
+        if facts:
+            self.labels.setdefault(facts["uid"], {}).update(
+                (self.snapshot["materials"][row["material_id"]]["uid"], rules.one_line(row["label"])) for row in rows
+                if row["material_id"] in self.snapshot["materials"])
 
     @expose
     def init_data(self):
@@ -82,7 +131,10 @@ class MaterialLegendWindow(WebToolWindow):
         self._at_home()
         self.snapshot, self.plan = None, None
         active = self._project()["active_view_id"]
-        return dict(plans.init_payload(self._project(active), self.doc.Title, reader.scope(self.doc, self.started_from)), metric=self.snapshot["metric"])
+        found = dict(plans.init_payload(self._project(active), self.doc.Title, reader.scope(self.doc, self.started_from)), metric=self.snapshot["metric"])
+        self.lists = dict((kind, self._uids(kind)) for kind in ("materials", "views", "line_styles"))
+        self._remember(active, found["state"]["rows"])
+        return found
 
     @expose
     def scope_materials(self, key=""):
@@ -101,7 +153,11 @@ class MaterialLegendWindow(WebToolWindow):
         self._at_home()
         facts = self._project(int(view))["views"].get(int(view))
         record = rules.as_drawn(rules.load_record(facts["record_text"]), facts["notes"]) if facts else None
-        return plans.state_from_record(record, self.snapshot["metric"]) if record else None
+        if not record:
+            return None
+        found = plans.state_from_record(record, self.snapshot["metric"])
+        self._remember(int(view), found["rows"])
+        return found
 
     @expose
     def client_error(self, message="", stack=""):
@@ -112,13 +168,25 @@ class MaterialLegendWindow(WebToolWindow):
 
     @expose
     def preview(self, state=None):
-        """What the page's state would do: the plan, as build_plan in plan.py describes it, and "revision", the number to send to
-        ``apply``."""
+        """What the page's state would do: the plan, as build_plan in plan.py describes it, "revision", the number to send to
+        ``apply``, "edited", labels that were edited in Revit and that the page takes over, and "times", which is another number
+        whenever anything about the plan is different, also what the page doesn't show. Or {"reread": True}, when the page has to
+        ask for ``init_data`` first."""
         self._at_home()
         self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
         self.state = dict(state or {})
-        self.plan = self._plan(self.state)
-        return dict((key, value) for key, value in dict(self.plan, revision=self.revision).items() if key not in ("actions", "types", "layout", "settings"))
+        found = self._plan(self.state)
+        if found is None:
+            return {"reread": True}
+        self.plan, edited = found
+        if edited:
+            labels = dict((row["material_id"], row["label"]) for row in edited)
+            self.state["rows"] = [dict(row, label=labels.get(int(row["material_id"]), row["label"])) for row in self.state["rows"]]
+            self._remember(self.plan["target"]["view_id"], edited)
+        if self.plan != self.made:
+            self.made, self.times = self.plan, (self.times or 0) + 1
+        model = dict(self.plan, revision=self.revision, edited=edited, times=self.times)
+        return dict((key, value) for key, value in model.items() if key not in ("actions", "types", "layout", "settings", "dimensions"))
 
     @expose
     def place(self, view=None):
@@ -140,13 +208,13 @@ class MaterialLegendWindow(WebToolWindow):
         except InvalidOperationException as error:
             log(u"Material Legend: no point picked in {}: {}", element.Name, error)
             raise ValueError(u"Revit can't pick a point in {}.".format(element.Name))
-        self.placed[int(view)] = [point.X, point.Y, point.Z]
-        return {"anchor": self.placed[int(view)]}
+        self.placed[element.UniqueId] = [point.X, point.Y, point.Z]
+        return {"anchor": self.placed[element.UniqueId]}
 
     @expose
     def apply(self, revision=None):
-        """Carry out what the model with this revision showed. {"changed": [{"name", "what"}]} with nothing written, when the project
-        has changed so that something else would happen, or {"done": what writer.run returns, and after a success "views", the list
+        """Carry out what the model with this revision showed. {"changed": [{"name", "what"}], and "why" when it isn't that the project
+        has changed} with nothing written, when something else would happen, or {"done": what writer.run returns, and after a success "views", the list
         as it is now, "state", what the page's state becomes: the legend that is there now, and after a new view "next", what to
         do with it}. Ask for a new ``preview`` after
         either. Raises unless it was the last model."""
@@ -154,13 +222,19 @@ class MaterialLegendWindow(WebToolWindow):
         if self.plan is None or revision != self.revision or not self.plan["primary"]["enabled"]:
             raise ValueError("The preview has changed. Look at it again, then press the button.")
         shown, self.plan, self.snapshot = self.plan, None, None
-        now = self._plan(self.state)
+        found = self._plan(self.state)
+        if found is None:
+            return {"changed": [{"name": "", "what": "Revit gave some elements other ids when the project was synchronized. The lists are read again."}]}
+        now = found[0]
         found = plans.surprises(shown, now)
         if found:
             return {"changed": found}
         log("Material Legend: {} {}", now["mode"], now["counts"])
         try:
             done = writer.run(self.doc, self.snapshot, now)
+        except writer.OtherScale as other:
+            self.scales[now["target"]["kind"]] = other.scale
+            return {"changed": [{"name": "", "what": u"{}".format(other)}], "why": "The new view would have another scale than the preview"}
         finally:
             self.snapshot = None
         if done["status"] == "success":
@@ -186,6 +260,8 @@ class MaterialLegendWindow(WebToolWindow):
         try:
             project = self._project()
             done["views"], done["state"]["new_name"] = plans.views_payload(project), plans.default_new_name(project)
+            self.lists["views"] = self._uids("views")
+            self._remember(done["view"], done["state"].get("rows") or [])
         except Exception as error:
             log(u"Material Legend: the project was not read again: {}", error)
 

@@ -483,15 +483,28 @@ class SentenceTests(unittest.TestCase):
         self.assertEqual(labels, ["Create legend", "Update legend", "Create types", "Update types"])
 
     def test_other_legends_that_share_a_type(self):
-        others = [{"view_name": "A", "line_weight": 1, "rows": [{"material_id": 7, "label": "CPT-1"}]},
-                  {"view_name": u"B ü", "line_weight": 3, "rows": [{"material_id": 7, "label": "  "}]},
+        others = [{"view_name": "A", "rows": [{"material_id": 7, "label": "CPT-1"}]},
+                  {"view_name": u"B ü", "rows": [{"material_id": 7, "label": "  "}]},
                   {"view_name": "C", "rows": [{"material_id": 7, "label": "Carpet"}]}]
         found = rules.shared_material_warnings([{"material_id": 7.0, "label": "Carpet"},
-                                                {"material_id": 9, "label": "X"}], 1, others)
+                                                {"material_id": 9, "label": "X"}], others)
         self.assertEqual(found, {7: [
             "Also in A as 'CPT-1'. The two legends share one filled-region type.",
-            u"Also in B ü with no label. The two legends share one filled-region type.",
-            u"Also in B ü with hatch line weight 3. This run sets 1 for both."]})
+            u"Also in B ü with no label. The two legends share one filled-region type."]})
+
+    def test_what_else_changes_along_with_a_type(self):
+        self.assertEqual(rules.also_changes(["Lobby"]), "1 other filled region in Lobby has this type, too, and changes along.")
+        self.assertEqual(rules.also_changes([u"Level 10", u"Level 2", u"Level 2"]),
+                         "3 other filled regions in Level 2 and Level 10 have this type, too, and change along.")
+        self.assertEqual(rules.also_changes(["A", "B", "C", "D", "A"]),
+                         "5 other filled regions in A, B, and 2 more views have this type, too, and change along.")
+        self.assertEqual(rules.also_changes(["A", "B", "C"]), "3 other filled regions in A, B, and C have this type, too, and change along.")
+
+    def test_what_another_size_takes(self):
+        for changed, wanted in ((dict(box_w=1.0), ["sizes"]), (dict(box_h=0.5, pitch=0.625), ["sizes"]), (dict(pitch=0.6), ["pitch"]),
+                                (dict(gap=0.2), ["gap"]), (dict(pitch=0.6, gap=0.2), ["pitch", "gap"]), ({}, []), (dict(gap=0.125 + 1e-12), [])):
+            self.assertEqual(rules.size_changes(INCHES, dict(INCHES, **changed)), wanted)
+        self.assertEqual((rules.size_changes(None, INCHES), rules.size_changes(None, None)), (["sizes"], []))
 
 
 def types_run(taken, result):
@@ -673,10 +686,12 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(out["primary"]["enabled"])
         stale = plan.build_plan(snap, state((1, "A"), (2, "B"), target=10))
         self.assertEqual(actions(stale)[1], ("update", ["label"]))
-        other = snapshot(other=record(row(1, "Old")))
+        other = snapshot(other=record(row(1, "Old")), stamped_types={1: [40, "Legend_Old"]}, uses={40: [[101, 11, "Level 2 Legend"]]})
         other["views"][11]["notes"] = {201: "New words"}
         warned = plan.build_plan(other, state())["rows"][0]["notes"]
         self.assertIn("Also in Level 2 Legend as 'New words'. The two legends share one filled-region type.", warned)
+        # Two users have made a type each, and that legend has the other one.
+        self.assertEqual(plan.build_plan(dict(other, uses={41: [[101, 11, "Level 2 Legend"]]}), state())["rows"][0]["notes"], [])
 
     def test_a_swatch_with_another_type_is_updated(self):
         snap = built([(1, "A")])
@@ -1132,7 +1147,7 @@ class GeneratedLegendTests(unittest.TestCase):
                     if turn == 0 and rng.random() < 0.6:
                         asked["remove_orphans"] = False
                     if rng.random() < 0.3:
-                        asked["sizes"] = dict(asked["sizes"], space=rng.choice(("0", "1/3", "1,5 mm")))
+                        asked["sizes"] = dict(asked["sizes"], **{rng.choice(("space", "gap", "box_w")): rng.choice(("1/2", "1/3", "1,5 mm"))})
                     if rng.random() < 0.15:
                         asked["line_weight"] = rng.choice((1, 4, 16))
                     if rng.random() < 0.15:
@@ -1163,7 +1178,7 @@ class GeneratedLegendTests(unittest.TestCase):
         self.assertGreater(seen["runs"], 500, seen)
         self.assertGreater(seen["reopened"], 300, seen)
         self.assertGreater(seen["types"], 40, seen)
-        self.assertEqual(reasons, {"sizes", "scale", "line_weight", "prefix", "anchor", "label", "order", "slot",
+        self.assertEqual(reasons, {"sizes", "pitch", "gap", "scale", "line_weight", "prefix", "anchor", "label", "order", "slot",
                                    "missing_box", "missing_label", "type", "swatch", "position"} - {"anchor"})
 
 

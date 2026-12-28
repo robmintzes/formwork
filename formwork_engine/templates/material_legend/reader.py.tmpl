@@ -181,7 +181,18 @@ def text_type(doc):
 
 def _line_styles(doc):
     styles = [doc.GetElement(key) for key in DB.FilledRegion.GetValidLineStyleIdsForFilledRegion(doc)]
-    return [{"id": eid_int(style.Id), "name": style.Name} for style in styles if style is not None]
+    return [{"id": eid_int(style.Id), "uid": style.UniqueId, "name": style.Name} for style in styles if style is not None]
+
+
+def _uses(doc, types):
+    """The filled regions that have one of these types: see "uses" in plan.py. A copy of a swatch keeps its type."""
+    found = {}
+    for region in of_class(doc, DB.FilledRegion):
+        number = eid_int(region.GetTypeId())
+        if number in types:
+            view = doc.GetElement(region.OwnerViewId)
+            found.setdefault(number, []).append([eid_int(region.Id), eid_int(region.OwnerViewId), "" if view is None else view.Name])
+    return found
 
 
 def project(doc, active):
@@ -196,25 +207,28 @@ def project(doc, active):
             bases.append({"id": number, "name": name, "masking": bool(region_type.IsMasking), "line_weight": int(region_type.LineWeight)})
         elif owner not in stamped:              # two users can have made one each before they synchronized; the first counts
             stamped[owner], looks[owner] = [number, name], look_of(region_type)
-            last[owner] = text_of(region_type, DB.BuiltInParameter.ALL_MODEL_DESCRIPTION)
-    used, materials, patterns = in_use(doc), {}, set()
+            last[owner] = mark[2]
+    used, materials = in_use(doc), {}
+    patterns = set(look[side]["pattern_id"] for look in looks.values() for side in ("fg", "bg"))
     for material in of_class(doc, DB.Material):
         number, looks_like = eid_int(material.Id), surface(material)
         patterns.update(looks_like[side]["pattern_id"] for side in looks_like)
-        materials[number] = dict(looks_like, id=number, name=material.Name, mark=text_of(material, DB.BuiltInParameter.ALL_MODEL_MARK),
+        materials[number] = dict(looks_like, id=number, uid=material.UniqueId, name=material.Name, mark=text_of(material, DB.BuiltInParameter.ALL_MODEL_MARK),
                                  description=text_of(material, DB.BuiltInParameter.ALL_MODEL_DESCRIPTION), in_use=number in used, last_label=last.get(number))
     everything, views = _views(doc), {}
     for view in everything:
         if kind_of(view):
             mark = stamps.read(doc, view)
-            views[eid_int(view.Id)] = {"id": eid_int(view.Id), "name": view.Name, "kind": kind_of(view), "scale": int(view.Scale),
+            views[eid_int(view.Id)] = {"id": eid_int(view.Id), "uid": view.UniqueId, "name": view.Name, "kind": kind_of(view), "scale": int(view.Scale),
                                        "record_text": mark[2] if mark else "", "alive_ids": [], "displaced_ids": [],
-                                       "retyped_ids": [], "notes": {}, "moved_by": None, "why_not": ""}
+                                       "retyped_ids": [], "reshaped_ids": [], "dimensions": {}, "looks": {}, "notes": {}, "moved_by": None,
+                                       "why_not": ""}
     kind = text_type(doc)
     found = {"materials": materials, "views": views, "active_view_id": eid_int(active.Id) if active is not None and eid_int(active.Id) in views else None,
             "base_types": bases, "stamped_types": stamped, "type_names": names, "type_looks": looks, "text_style": type_name(kind) if kind else "",
             "new_view_scale": 50 if metric else 48, "metric": metric, "patterns": shapes(doc, patterns - set([None])), "line_styles": _line_styles(doc),
-            "legend_source_id": _legend_to_copy(everything), "view_names": [view.Name for view in everything]}
+            "legend_source_id": _legend_to_copy(everything), "view_names": [view.Name for view in everything],
+            "uses": _uses(doc, set(number for number, _ in stamped.values())), "shortest": doc.Application.ShortCurveTolerance}
     for number in [number for number in views if views[number]["record_text"]]:
         look_at(doc, found, number)             # the preview says where else a material is, and with which label
     return found
@@ -232,6 +246,31 @@ def corner_of(region, axes):
     if not points:
         return None
     return min(point.DotProduct(axes[0]) for point in points), max(point.DotProduct(axes[1]) for point in points)
+
+
+def box_of(region, axes):
+    """(left, top, right, bottom) of a swatch, in feet, or None when it isn't one upright rectangle."""
+    loops = [list(loop) for loop in region.GetBoundaries()]
+    if len(loops) != 1 or not loops[0]:
+        return None
+    if any(abs(curve.Length - curve.GetEndPoint(0).DistanceTo(curve.GetEndPoint(1))) > SAME_PLACE for curve in loops[0]):
+        return None                             # one of its sides is an arc
+    along, up = [[curve.GetEndPoint(0).DotProduct(axis) for curve in loops[0]] for axis in axes]
+    box = min(along), max(up), max(along), min(up)
+    corners = set((abs(one - box[0]) > SAME_PLACE, abs(two - box[3]) > SAME_PLACE) for one, two in zip(along, up))
+    straight = all(min(abs(one - box[0]), abs(one - box[2])) <= SAME_PLACE and min(abs(two - box[1]), abs(two - box[3])) <= SAME_PLACE
+                   for one, two in zip(along, up))
+    return box if straight and len(corners) == 4 else None
+
+
+def aligned(note):
+    """Whether the place of a label is its top left corner. Aligned otherwise, the same place is another corner of it."""
+    return note.HorizontalAlignment == DB.HorizontalTextAlignment.Left and note.VerticalAlignment == DB.VerticalTextAlignment.Top
+
+
+def _dimensions_on(doc, swatch):
+    found = [doc.GetElement(key) for key in swatch.GetDependentElements(None)]
+    return [eid_int(element.Id) for element in found if isinstance(element, DB.Dimension)]
 
 
 def label_top(note, place, scale):
@@ -254,13 +293,13 @@ def _by_material(doc, record):
 
 
 def drawn_in(doc, view):
-    """{("swatch" or "label", the material's id or None when it is gone): [element]} of the tool's in a view."""
+    """{("swatch" or "label", the material's UniqueId): [element]} of the tool's in a view."""
     found = {}
     for kind, role in ((DB.FilledRegion, "swatch"), (DB.TextNote, "label")):
         for element in of_class(doc, kind).WherePasses(DB.ElementOwnerViewFilter(view.Id)):
             mark = stamps.read(doc, element)
             if mark:
-                found.setdefault((role, mark[1]), []).append(element)
+                found.setdefault((role, mark[3]), []).append(element)
     return found
 
 
@@ -269,15 +308,13 @@ def _known(doc, view, record):
     found = drawn_in(doc, view)
 
     def element_of(row, role, key):
-        gone = row["material_id"] < 0
-        there = found.get((role, None if gone else row["material_id"]), [])
+        there = found.get((role, row.get("material_uid")), []) if row.get("material_uid") else []
         same = [element for element in there if eid_int(element.Id) == row.get(key)]
-        # Without its material, only the id tells which one it was.
-        return same[0] if same else there[0] if there and not gone else None
+        return (same or there or [None])[0]
     return [(row, element_of(row, "swatch", "box_id"), element_of(row, "label", "label_id")) for row in record["rows"]]
 
 
-def _newer_in_central(doc, element):
+def newer_in_central(doc, element):
     """Whether Revit would ask to reload before this can be changed, as far as this copy of the project knows."""
     if not doc.IsWorkshared or doc.IsDetached:
         return False
@@ -296,7 +333,7 @@ def look_at(doc, snapshot, number):
     elements = [element for _, swatch, label in known for element in (swatch, label) if element is not None]
     if any(edited_by_another(doc, element) for element in [view] + elements):
         facts["why_not"] = u"Someone else is editing {}.".format(view.Name)
-    elif any(_newer_in_central(doc, element) for element in [view] + elements):
+    elif any(newer_in_central(doc, element) for element in [view] + elements):
         facts["why_not"] = u"{} was changed in the central model. Reload Latest, then come back.".format(view.Name)
     elif any(eid_int(element.GroupId) > 0 for element in elements):
         facts["why_not"] = u"The legend in {} is in a group. Ungroup it first.".format(view.Name)
@@ -312,10 +349,28 @@ def look_at(doc, snapshot, number):
     facts["retyped_ids"] = [eid_int(swatch.Id) for row, swatch, _ in known if swatch is not None and row["material_id"] in own
                             and own[row["material_id"]][0] != eid_int(swatch.GetTypeId())]
     facts["displaced_ids"], facts["moved_by"] = _moved(view, record, known)
+    facts["reshaped_ids"] = _reshaped(view, record, known)
+    swatches = [swatch for _, swatch, _ in known if swatch is not None]
+    facts["dimensions"] = dict((eid_int(swatch.Id), _dimensions_on(doc, swatch)) for swatch in swatches)
+    facts["looks"] = dict((eid_int(swatch.Id), look_of(doc.GetElement(swatch.GetTypeId()))) for swatch in swatches)
+    missing = set(look[side]["pattern_id"] for look in facts["looks"].values() for side in ("fg", "bg")) - set([None])
+    snapshot["patterns"].update(shapes(doc, [each for each in missing if str(each) not in snapshot["patterns"]]))
+
+
+def _reshaped(view, record, known):
+    """[id] of the swatches that aren't as large as the record has them, or no rectangles any more."""
+    axes, found = axes_of(view), []
+    width, height = [rules.paper_to_model(record["sizes"][key], record["scale"]) for key in ("box_w", "box_h")]
+    for _, swatch, _ in known:
+        box = None if swatch is None else box_of(swatch, axes)
+        if swatch is not None and (box is None or max(abs(box[2] - box[0] - width), abs(box[1] - box[3] - height)) > SAME_PLACE):
+            found.append(eid_int(swatch.Id))
+    return found
 
 
 def _moved(view, record, known):
-    """([id] of what isn't where the record has it, None), or ([], [x, y, z] in feet) when the whole legend was moved together."""
+    """([id] of what isn't where the record has it, None), or ([id] of labels that are aligned otherwise, [x, y, z] in feet) when the
+    whole legend was moved together."""
     axes, origin = axes_of(view), DB.XYZ(*(record.get("anchor") or [0.0, 0.0, 0.0]))
     start = [origin.DotProduct(axis) for axis in axes]
     swatches, labels, displaced = [], [], []
@@ -330,10 +385,10 @@ def _moved(view, record, known):
             wanted = place["label_left_u"], label_top(label, place, record["scale"])
             off = [label.Coord.DotProduct(axis) - begin - there for axis, begin, there in zip(axes, start, wanted)]
             labels.append(off)
-            if max(abs(off[0]), abs(off[1])) > SAME_PLACE:
+            if max(abs(off[0]), abs(off[1])) > SAME_PLACE or not aligned(label):
                 displaced.append(eid_int(label.Id))
     offset = rules.whole_legend_offset(swatches, labels, SAME_PLACE) if None not in swatches else None
     if offset is None:
         return displaced, None
     way = axes[0] * offset[0] + axes[1] * offset[1]
-    return [], [way.X, way.Y, way.Z]
+    return [eid_int(label.Id) for _, _, label in known if label is not None and not aligned(label)], [way.X, way.Y, way.Z]

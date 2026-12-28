@@ -959,6 +959,13 @@
     return S.rows.some(function (row) { return !has(there, row.material_id) || there[row.material_id] !== nameOf(row.material_id); });
   }
   function take(model) {
+    if (model.reread) { read(); return; }
+    // Somebody edited these labels in Revit, and the user has not typed over them.
+    (model.edited || []).forEach(function (row) {
+      var chosen = rowOf(row.material_id);
+      if (chosen) chosen.label = row.label;
+      if (chosen && labelRows[row.material_id]) labelRows[row.material_id].input.value = row.label;
+    });
     S.model = model;
     S.answered = S.seq;
     if (model.sizes) S.lastSizes = model.sizes;
@@ -1110,8 +1117,22 @@
   /* ================================================================
      Reading the project
      ================================================================ */
+  // Revit can give new elements other ids when a workshared project is synchronized, but not another UniqueId. What is chosen
+  // keeps meaning the same elements; one that is gone gets an id that nothing has.
+  function sameIn(before, now, id) {
+    var was = before.filter(function (item) { return item.id === id; })[0];
+    if (!was) return id;
+    var is = now.filter(function (item) { return item.uid === was.uid; })[0];
+    return is ? is.id : -1;
+  }
+  function keepMeaning(before, now) {
+    S.rows.forEach(function (row) { row.material_id = sameIn(before.materials, now.materials, row.material_id); });
+    if (!isNew(S.target)) S.target = sameIn(before.views, now.views, S.target);
+    S.lineStyle = sameIn(before.line_styles, now.line_styles, S.lineStyle);
+  }
   function takeData(data) {
     var first = !S.data;
+    if (!first) keepMeaning(S.data, data);
     S.data = data;
     materials = {};
     data.materials.forEach(function (material) { materials[material.id] = material; });
@@ -1222,7 +1243,7 @@
     bridge.call("apply", { revision: S.model.revision }).then(function (result) {
       answer = result;
       if (S.broken) answeredBroken(result);
-      else if (result && result.changed) finish(showChanged(result.changed));
+      else if (result && result.changed) finish(showChanged(result.changed, result.why));
       else if (result && result.done) finish(showDone(result.done));
       else throw new Error("Revit did not say what happened.");
     }, function (error) {
@@ -1310,7 +1331,7 @@
     ui.announce(title + ". " + summary);
     return { reread: false };
   }
-  function showChanged(changes) {
+  function showChanged(changes, other) {
     var rows = [], byName = {};
     changes.forEach(function (change) {
       var name = change.name || "The legend";
@@ -1318,11 +1339,12 @@
       if (!row) rows.push(row = byName[name] = { name: name, said: [] });
       row.said.push(sentence(change.what));
     });
-    var words = "The project changed since the preview, so nothing was written. Check the new preview, then press the button again.";
+    var why = other || "The project changed since the preview";
+    var words = why + ", so nothing was written. Check the new preview, then press the button again.";
     showResult("Nothing was written", words, rows);
-    S.after = "Project changed";
+    S.after = other ? "Not changed" : "Project changed";
     ui.setState("ready");
-    ui.announce("Nothing was written. The project changed since the preview. " + count(changes.length, "difference") + " listed in the report.");
+    ui.announce("Nothing was written. " + why + ". " + count(changes.length, "difference") + " listed in the report.");
     return { reread: true };
   }
   function showFailed(reason) {

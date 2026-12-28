@@ -58,6 +58,25 @@ def rename(host, old, new):
     _changed(host)
 
 
+def edit(host, label, words):
+    """Somebody types over a label in Revit."""
+    [note] = [each for each in host.doc.all() if isinstance(each, revit_legends.TextNote) and each._text == label]
+    note._text = words
+    _changed(host)
+
+
+def swap(host, one, two):
+    """The project was synchronized, and two new elements have each other's ids now."""
+    one, two = _named(host, one), _named(host, two)
+    one.Id, two.Id = two.Id, one.Id
+    host.doc.elements[one.Id.Value], host.doc.elements[two.Id.Value] = one, two
+    _changed(host)
+
+
+def keep_scale(host):
+    host.doc.keeps_scale = True
+
+
 def delete(host, name):
     host.doc.elements.pop(_named(host, name).Id.Value)
     _changed(host)
@@ -99,7 +118,7 @@ def away(host, yes):
 
 
 CONTROLS = {function.__name__: function for function in
-            (repaint, rename, delete, add_materials, break_pattern, refuses, no_legend_to_copy, place_fails, away)}
+            (repaint, rename, edit, swap, keep_scale, delete, add_materials, break_pattern, refuses, no_legend_to_copy, place_fails, away)}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -1185,6 +1204,55 @@ comeBack(); await serve(); await serve("init_data"); await serve();
 assert.deepEqual(rowNames(), ["PT-1_Chalk"]);
 ''')
 
+    def test_a_label_that_was_edited_in_revit_comes_along_unless_it_was_typed_over(self):
+        self.run_page(r'''
+await open();
+assert.deepEqual(labels().slice(0, 2), ["FB-1 Felt", "Glass"]);
+type(field(rows()[1]), "Mine"); await wait(250); await serve();
+moveFocus(field(rows()[0]));
+await control("edit", "FB-1 Felt", "FB-1 Wool felt");
+await control("edit", "Glass", "Panel");
+comeBack(); tap(run()); await serve();
+nothingWaits("apply"); assert.match(note(), /^Check the preview, then press again\./);
+assert.deepEqual(labels().slice(0, 2), ["FB-1 Wool felt", "Mine"]);
+assert.equal(previewLabels()[0], "FB-1 Wool felt");
+assert.ok(!notesOf(prows()[0]).includes("New label."), notesOf(prows()[0]).join());
+assert.deepEqual(asked().rows.map(r => r.label).slice(0, 2), ["FB-1 Felt", "Mine"]);
+comeBack(); await serve();
+assert.deepEqual(asked().rows.map(r => r.label).slice(0, 2), ["FB-1 Wool felt", "Mine"], "and it is the page's own now");
+''', "drawn")
+
+    def test_elements_that_got_other_ids_keep_their_places(self):
+        """Without their UniqueIds, a row would go on with another material and the first one's label."""
+        self.run_page(r'''
+await open();
+await check(PAINT, GLASS);
+type(field(rows()[1]), "Clear"); await wait(250); await serve();
+const was = asked().rows[1].material_id;
+await control("swap", GLASS, STONE);
+comeBack(); await serve();
+await serve("init_data"); await serve(); nothingWaits("init_data");
+assert.deepEqual(rowNames(), [PAINT, GLASS]); assert.deepEqual(labels(), ["PT-1 Eggshell, warm white", "Clear"]);
+assert.ok(mat(GLASS).checked && !mat(STONE).checked); assert.notEqual(asked().rows[1].material_id, was);
+await control("swap", GLASS, STONE);
+tap(run()); await serve("apply");
+assert.match($("result-list").textContent, /Revit gave some elements other ids/);
+await serve("init_data"); await serve();
+assert.deepEqual(rowNames(), [PAINT, GLASS]); assert.equal(asked().rows[1].material_id, was);
+''')
+
+    def test_a_view_and_a_border_that_got_other_ids(self):
+        self.run_page(r'''
+await open();
+const view = Number($("view").value), style = asked().line_style_id;
+await control("swap", "Finish notes", "Door types");
+await control("swap", "Thin Lines", "Medium Lines");
+comeBack(); await serve(); await serve("init_data"); await serve(); nothingWaits("init_data");
+assert.match(viewOptions().find(o => o.value === $("view").value).textContent, /^Finish notes /);
+assert.notEqual(asked().target, view); assert.notEqual(asked().line_style_id, style);
+assert.equal(pills()[0], "Changed", "the record goes by the id of the line style, so the border is set once more");
+''', "drawn")
+
     def test_a_renamed_view_and_a_view_that_is_gone(self):
         self.run_page(r'''
 await open();
@@ -1316,6 +1384,21 @@ assert.deepEqual(rowNames(), [PAINT, "WD-1_Oak"]);
 assert.equal(state(), "Project changed");
 assert.equal(note(), "2 rows to add." + UNDO);
 assert.ok(spoken.some(w => w.startsWith("Nothing was written. The project changed since the preview.")));
+''')
+
+    def test_a_view_template_with_another_scale(self):
+        self.run_page(r'''
+await open();
+await check(PAINT);
+await control("keep_scale");
+tap(run()); await serve("apply");
+assert.equal($("result-title").textContent, "Nothing was written");
+assert.match($("result-summary").textContent, /^The new view would have another scale than the preview, so nothing was written\. Check/);
+assert.match($("result-list").textContent, /A view template gives the new view the scale 1:96\./);
+await serve("init_data"); await serve();
+assert.equal(state(), "Not changed"); assert.equal(model.scale, 96);
+tap(run()); await serve("apply");
+assert.equal($("result-title").textContent, "Done");
 ''')
 
     def test_a_run_that_raises_says_so_in_the_report(self):

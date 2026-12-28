@@ -783,9 +783,18 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - Only the preview that is on screen can run, and nothing is written when the project has changed since in a way that matters.
     The source planned again when the button was pressed, and wrote whatever came out.
   - A material that looks different now is a change. The source said "Unchanged" and "Up to date", and changed its type all the same.
-  - Every swatch, label and type is read back before the change is kept. The source looked at nothing after writing it.
+  - Every swatch, label and type is read back before the change is kept, and once more after Revit has committed it. The source
+    looked at nothing after writing it.
+  - The preview says which filled regions outside the legend change along with a type, copies of a swatch among them, and which
+    dimensions go with a swatch that is drawn again or removed. The source said neither.
+  - A swatch that is kept without being chosen is shown as it is in Revit. The source showed its material's new look.
+  - A new view that a view template gives another scale is drawn only after the preview has been made again for that scale: model
+    patterns come out larger or smaller. The source drew it at the scale that it got.
 - **Changed, because it could lose or miss something:**
   - A label that was edited in Revit is kept. The source wrote the old one over it when anything else about its row changed.
+  - Another space between rows or before the labels moves what is there. The source drew every swatch again, and Revit deleted
+    the dimensions on them.
+  - The Description of a type is left to people. The source wrote the label there, also for a row that it called unchanged.
   - Swatches and labels are found by the marks on them, and materials by their UniqueId. The source went by element ids, which can
     change when a workshared project is synchronized: it would have drawn the legend a second time over the first, or put
     another material in a row.
@@ -802,7 +811,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   both .NET runtimes. The source's guide has no recorded run of this version in Revit. **The port has not been run in Revit.**
 - **Code review:** round one by Gemini 4 Neon and Claude Fable 5.2, separately (22 findings, 18 different ones; all accepted, two in
   part). Round two by Neon (six findings, five accepted; the sixth was about records that no version has written). GPT-6.3 Astra was
-  at its usage limit.
+  at its usage limit then, and reviewed it later (12 findings, all accepted, one in part). Those fixes have tests but no further
+  review.
 - **Interface review:** both rounds by Claude Fable 5.2 (11 findings, then six, all accepted, two of them in a lighter form). The
   fixes from the second round have tests but no third review.
 

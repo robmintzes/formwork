@@ -40,16 +40,17 @@ def schema():
     return builder.Finish()
 
 
-def write(element, role, material=None, record=""):
-    """Mark an element, in a transaction."""
+def write(element, role, material="", record=""):
+    """Mark an element, in a transaction. ``material`` is a UniqueId. The record of a type is what a legend last called it."""
     entity = Entity(schema())
-    for name, value in (("role", role), ("uid", element.UniqueId), ("material", "" if material is None else material.UniqueId), ("record", record)):
+    for name, value in (("role", role), ("uid", element.UniqueId), ("material", material or ""), ("record", record)):
         entity.Set[String](name, value)
     element.SetEntity(entity)
 
 
 def read(doc, element):
-    """(role, the id of the material, None when it has none or it is gone, record), or None for an element that isn't the tool's."""
+    """(role, the id of the material, None when it has none or it is gone, record, the material's UniqueId or ""), or None for an
+    element that isn't the tool's."""
     entity = element.GetEntity(schema())
     if not entity.IsValid():
         return None
@@ -57,4 +58,4 @@ def read(doc, element):
     if uid != element.UniqueId:
         return None
     found = doc.GetElement(material) if material else None
-    return role, eid_int(found.Id) if isinstance(found, DB.Material) else None, record
+    return role, eid_int(found.Id) if isinstance(found, DB.Material) else None, record, material

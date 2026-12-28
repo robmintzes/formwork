@@ -13,7 +13,7 @@ import json
 import math
 import re
 
-from {{ package }}.words import counted
+from {{ package }}.words import counted, natural
 
 __author__ = {{ author_literal }}
 
@@ -268,8 +268,10 @@ def duplicate_names(planned, prefix):
 
 # -- what happens to the rows ------------------------------------------------------------------
 
-_LEGEND_KEYS = ("sizes", "scale", "line_style_id", "line_weight", "text_type_id", "prefix")
-_MOVE_REASONS = frozenset(["slot", "position"])
+_LEGEND_KEYS = ("scale", "line_style_id", "line_weight", "text_type_id", "prefix")
+_MOVE_REASONS = frozenset(["slot", "position", "pitch", "gap"])
+# Revit can't give a filled region another outline, so for these a swatch is drawn again, and the old one goes.
+REDRAWN = frozenset(["sizes", "scale", "missing_box", "reshaped"])
 
 
 def _id_or_none(value):
@@ -286,17 +288,16 @@ def _ids(values):
     return set(number for number in (_id_or_none(value) for value in values or ()) if number is not None)
 
 
-def _sizes_differ(stored, current):
-    if not (isinstance(stored, dict) and isinstance(current, dict)):
-        return stored != current
-    if set(stored) != set(current):
-        return True
-    return any(abs(stored[key] - current[key]) > _NOTHING for key in stored)
+def size_changes(stored, current):
+    """What is different between two sizes: "sizes" for the swatches themselves, "pitch" and "gap" for the space between
+    rows and before a label, which only move what is there."""
+    if not (isinstance(stored, dict) and isinstance(current, dict)) or set(stored) != set(current):
+        return [] if stored == current else ["sizes"]
+    changed = [key for key in ("box_w", "box_h", "pitch", "gap") if key in stored and abs(stored[key] - current[key]) > _NOTHING]
+    return ["sizes"] if set(changed) & set(["box_w", "box_h"]) else changed
 
 
 def _legend_differs(key, stored, current):
-    if key == "sizes":
-        return _sizes_differ(stored, current)
     if key == "scale":
         stored_scale, current_scale = _id_or_none(stored), _id_or_none(current)
         if stored_scale is not None and current_scale is not None:
@@ -329,19 +330,26 @@ def _row_action(reasons):
     return "move" if _MOVE_REASONS.issuperset(reasons) else "update"
 
 
+def _moved_by_spacing(spacing, index, label):
+    """The first row stays where it is when the space between rows changes, and a swatch without a label doesn't move for
+    the space before it."""
+    return [key for key in spacing if key == "sizes" or (index > 0 if key == "pitch" else bool(label))]
+
+
 def reconcile(planned, settings, record, alive_ids, remove_orphans, moved=False, displaced_ids=(), retyped_ids=(),
-              stale_ids=(), typed_ids=None):
+              stale_ids=(), typed_ids=None, reshaped_ids=()):
     """What happens to each material's row: add, keep, update, move, remove, or orphan (kept, though not selected).
 
     A row is found again by its material's id in the record, and its swatch and label count only while their ids are in
     alive_ids. With remove_orphans off, an orphan keeps a place after the planned rows. displaced_ids are elements that
     stand away from where the record puts them, so that their row goes back into line; retyped_ids are swatches whose
-    type is no longer their material's filled-region type; stale_ids are materials whose filled-region type no longer
-    looks like them. An orphan is not brought up to date with its material. typed_ids are the materials that have a
+    type is no longer their material's filled-region type; reshaped_ids are swatches with another outline than the
+    record's; stale_ids are materials whose filled-region type no longer looks like them. An orphan is not brought up to date with its material. typed_ids are the materials that have a
     filled-region type, when that is known: an orphan with neither a swatch nor a type can't be drawn, so it goes.
     Returns a list of dicts and changes nothing.
     """
     alive, displaced, retyped, stale = _ids(alive_ids), _ids(displaced_ids), _ids(retyped_ids), _ids(stale_ids)
+    reshaped = _ids(reshaped_ids)
 
     def living(value):
         number = _id_or_none(value)
@@ -355,8 +363,9 @@ def reconcile(planned, settings, record, alive_ids, remove_orphans, moved=False,
     old_rank = dict((mid, rank) for rank, mid in enumerate(
         mid for mid in sorted(old, key=lambda mid: old[mid][0]) if mid in wanted))
     new_rank = dict((mid, rank) for rank, mid in enumerate(mid for mid in planned_ids if mid in old))
-    legend_reasons = []
+    legend_reasons, spacing = [], []
     if record:
+        spacing = size_changes(record.get("sizes"), settings.get("sizes"))
         legend_reasons = [key for key in _LEGEND_KEYS if _legend_differs(key, record.get(key), settings.get(key))]
         if moved:
             legend_reasons.append("anchor")
@@ -371,7 +380,7 @@ def reconcile(planned, settings, record, alive_ids, remove_orphans, moved=False,
             continue
         old_index, row = old[material_id]
         box_id, label_id = living(row.get("box_id")), living(row.get("label_id"))
-        reasons = list(legend_reasons)
+        reasons = _moved_by_spacing(spacing, index, label) + legend_reasons
         if clean_label(row.get("label")) != label:
             reasons.append("label")
         if old_index != index:
@@ -384,6 +393,8 @@ def reconcile(planned, settings, record, alive_ids, remove_orphans, moved=False,
             reasons.append("missing_label")
         if box_id is not None and (box_id in retyped or (typed_ids is not None and material_id not in typed_ids)):
             reasons.append("type")
+        if box_id is not None and box_id in reshaped:
+            reasons.append("reshaped")
         if material_id in stale:
             reasons.append("swatch")
         if (box_id is not None and box_id in displaced) or (label_id is not None and label_id in displaced):
@@ -401,13 +412,13 @@ def reconcile(planned, settings, record, alive_ids, remove_orphans, moved=False,
         if remove_orphans or (action["box_id"] is None and typed_ids is not None and material_id not in typed_ids):
             action.update({"action": "remove", "row": None, "reasons": []})
         else:
-            reasons = list(legend_reasons)
+            reasons = _moved_by_spacing(spacing, slot, action["label"]) + legend_reasons
             if slot != old_index:
                 reasons.append("slot")
             if action["box_id"] is None:
                 reasons.append("missing_box")
-            elif action["box_id"] in retyped:
-                reasons.append("type")
+            else:
+                reasons += [reason for reason, ids in (("type", retyped), ("reshaped", reshaped)) if action["box_id"] in ids]
             if action["label"] and action["label_id"] is None:
                 reasons.append("missing_label")
             if action["box_id"] in displaced or action["label_id"] in displaced:
@@ -644,12 +655,8 @@ def next_step(kind, shown):
     return u"%sNext: drag it from the Project Browser onto %s." % (seen, sheets)
 
 
-def shared_material_warnings(planned, line_weight, others):
-    """{material id: sentences} about other legends that share a material's filled-region type.
-
-    Every legend uses the one type of a material, so a run can change how another legend looks. For each other legend
-    the label and the hatch line weight are looked at separately. A record without a weight says nothing about it.
-    """
+def shared_material_warnings(planned, others):
+    """{material id: sentences} about other legends that share a material's filled-region type and call it something else."""
     out = {}
     for item in planned:
         key = int(item["material_id"])
@@ -658,17 +665,23 @@ def shared_material_warnings(planned, line_weight, others):
             for row in other.get("rows") or []:
                 if int(row["material_id"]) != key:
                     continue
-                messages = out.setdefault(key, [])
                 other_label = clean_label(row.get("label"))
                 if other_label != label:
                     said = u"as '%s'" % other_label if other_label else "with no label"
-                    messages.append(u"Also in %s %s. The two legends share one filled-region type."
-                                    % (other["view_name"], said))
-                theirs = other.get("line_weight")
-                if theirs is not None and int(theirs) != int(line_weight):
-                    messages.append(u"Also in %s with hatch line weight %d. This run sets %d for both."
-                                    % (other["view_name"], int(theirs), int(line_weight)))
-    return dict((key, value) for key, value in out.items() if value)
+                    out.setdefault(key, []).append(u"Also in %s %s. The two legends share one filled-region type."
+                                                   % (other["view_name"], said))
+    return out
+
+
+def also_changes(views):
+    """A sentence about the filled regions outside the legend that change along with a type. views: the name of the view of
+    each, one for one."""
+    names = sorted(set(views), key=natural)
+    if len(names) > 3:
+        names = names[:2] + [counted(len(names) - 2, "more view")]
+    one = len(views) == 1
+    return u"%s in %s %s this type, too, and %s along." % (
+        counted(len(views), "other filled region"), _join(names), "has" if one else "have", "changes" if one else "change")
 
 
 def resolve_types(rows, stamped, by_name, prefix):

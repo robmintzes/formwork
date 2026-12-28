@@ -1093,7 +1093,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertIn("Möbelplatte", found["labels"], details)
         self.assertIn("Legend_Ä-1 Filz", found["types"], details)
         self.assertEqual((len(found["types"]), set(found["pills"]), found["status"]["lead"]), (5, {"Unchanged"}, "Up to date."), details)
-        self.assertEqual((found["used"], found["surprises"], found["page"], found["events"]), (3, 0, True, "commit Material Legend"), details)
+        self.assertEqual((found["used"], found["surprises"], found["page"], found["events"]), (3, 0, True, "one step: Material Legend"), details)
 
     def test_material_legend_on_netfx(self) -> None:
         self._legend_run(ironpython.NETFX)
