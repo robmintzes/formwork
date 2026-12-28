@@ -107,7 +107,7 @@ WING_EXACT_DEG = 0.05
 WING_ROLES = ("upper", "lower")
 
 # Why a head is not moved. The page matches these two sentences word for word.
-GUARD_CROSSES = "the line would cross its other end"
+GUARD_CROSSES = "the line would cross its other head"
 GUARD_TOO_SHORT = "the line would leave it shorter than 1/2 in on the sheet"
 
 _NO_LENGTH = "it has no length in this view"
@@ -594,7 +594,7 @@ def build_apply_plan(grids, request):
             desired = bool(desired)
             if not end.get("has_bubble"):
                 if desired:
-                    skip(grid_id, index, "one end has no bubble in this view")
+                    skip(grid_id, index, "one of its heads has no bubble in this view")
                 continue
             if bool(end.get("visible")) == desired:
                 continue
@@ -629,7 +629,7 @@ def build_apply_plan(grids, request):
                 continue
             if len(in_band) == 2:
                 refused.append((grid_id, None,
-                                "both of its ends would move to the same line"))
+                                "both of its heads would move to the same line"))
                 continue
             geometry = grid.get("geometry") or {}
             if ("p0" not in geometry or "p1" not in geometry

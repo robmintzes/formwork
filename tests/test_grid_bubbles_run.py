@@ -157,7 +157,7 @@ class PlanTests(ToolCase):
         view = str(self.id("Level 1")[0])
         model = self.preview(align=["top"], lines={view: {"top": -20}})
         self.assertEqual((model["can_run"], len(model["views"][0]["skipped"])), (False, 4))
-        self.assertEqual(self.drawn(model, "1")["ends"][1]["why_not"], ["the line would cross its other end"])
+        self.assertEqual(self.drawn(model, "1")["ends"][1]["why_not"], ["the line would cross its other head"])
         self.assertEqual(self.drawn(model, "1")["ends"][0]["why_not"], [])
 
     def test_no_grid_gets_shorter_than_half_an_inch_on_the_sheet(self):

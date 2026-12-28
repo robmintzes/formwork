@@ -732,15 +732,15 @@ pointer(lineOf("top").querySelector("path"), "pointerdown", [300, 100]);
 move([300, 100 + (line + 10) * scale]); release([300, 0]); await serve();
 checkEnds();
 const stuck = model.drawing.grids.filter(g => g.ends[1].why_not.length);
-assert.ok(stuck.length, "a head that would cross its other end stays");
-assert.match(stuck[0].ends[1].why_not[0], /cross its other end/);
+assert.ok(stuck.length, "a head that would cross its other head stays");
+assert.match(stuck[0].ends[1].why_not[0], /cross its other head/);
 assert.match(note(), /Point at a head, or press \[ and \], to see why\.$/);
 assert.match(note(), /has a reason to stay/);
 assert.ok(locked(run()));
 const spot = where(headOf(stuck[0].id, 1));
 hover(spot);
 assert.match(hoverNote(), new RegExp("^Grid " + stuck[0].name + ", top head"));
-assert.match(hoverNote(), /Stays: the line would cross its other end\./);
+assert.match(hoverNote(), /Stays: the line would cross its other head\./);
 ''')
 
     def test_notes_say_now_and_then_by_pointer_and_by_key(self):
