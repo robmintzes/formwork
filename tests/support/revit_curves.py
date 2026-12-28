@@ -163,6 +163,15 @@ class NurbSpline(Curve):
         self.points = self.CtrlPoints = self.ControlPoints = list(points)
         self.IsClosed = points[0].DistanceTo(points[-1]) < 1e-9
 
+    @property
+    def Knots(self):
+        return [0.0] * len(self.points) + [3.0] * len(self.points)
+
+    Parameters = Knots
+
+    def ComputeNormalizedParameter(self, raw):
+        return raw / 3.0
+
     def GetEndParameter(self, end):
         return 3.0 * end
 
@@ -577,6 +586,7 @@ class Transaction(revit_views.Transaction):
 
     def Commit(self):
         messages = [Message(*failure) for name, failure in self.doc.failures if name == self.name]
+        self.doc.regenerated = True
         if self.doc.at_commit:
             self.doc.at_commit(self.name)
         accessor = plain(GetFailureMessages=staticmethod(lambda: messages), DeleteWarning=staticmethod(messages.remove))
