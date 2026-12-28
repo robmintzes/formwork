@@ -43,11 +43,12 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 
 ## Open
 
-1. **Live runs, ready to do.** `D:/Live Check/BIMxBert` holds the PR #25 version, and Rob's pyRevit
+1. **Live runs, ready to do.** `D:/Live Check/BIMxBert` holds the PR #24 version, and Rob's pyRevit
    loads that folder (settings backed up beside the original as
    `pyRevit_config.ini.bak-2026-12-27-before-bimxbert-live-check`). In Revit 2024 to 2027: Web Tool
    Demo first, then Array Along Path, Copy Filters, InPlace to Loadable, Renumber Along Path,
-   Spline to Arcs, Segment Slicer, Grid Bubbles, Bulk Crop Adjust, Copy Scope Boxes, Material Legend, Type Mark Sync, Pattern Studio and Reload. Each tool's list is at the end of its guide (`docs/toolbar/tools/` there). Nothing generated here has run in Revit yet.
+   Spline to Arcs, Segment Slicer, Grid Bubbles, Bulk Crop Adjust, Copy Scope Boxes, Material Legend, Pattern Studio and Reload. Type Mark Sync (PR #25) is
+   not in it yet: its last fixes haven't been reviewed. Each tool's list is at the end of its guide (`docs/toolbar/tools/` there). Nothing generated here has run in Revit yet.
 2. Bugs the source tools share are reported there: Array Along Path in issue #874, Copy Filters in #875. InPlace to
    Loadable's and Renumber Along Path's (RELEASE_RECORD R14 and R15, "Changed") are not reported yet; ask Rob. The one to fix
    there first: Renumber Along Path refuses every arc, and doors take whatever is written to their room as its number.
