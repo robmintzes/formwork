@@ -24,8 +24,8 @@
 .cs-search { display: flex; }
 .cs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 4px; }
 .cs-bar .cs-count { margin-right: auto; }
-.cs-bar__actions { display: flex; gap: 14px; margin-left: auto; }
-.cs-links { flex: 1 1 180px; min-height: 180px; margin: 4px 0 0; padding: 0; overflow: auto; list-style: none; contain: size; border-top: {{ stroke_hairline }} solid var(--line-strong); border-bottom: {{ stroke_hairline }} solid var(--line-strong); }
+.cs-bar__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 14px; margin-left: auto; }
+.cs-links { flex: 1 1 120px; min-height: 120px; margin: 4px 0 0; padding: 0; overflow: auto; list-style: none; contain: size; border-top: {{ stroke_hairline }} solid var(--line-strong); border-bottom: {{ stroke_hairline }} solid var(--line-strong); }
 .cs-link + .cs-link { border-top: {{ stroke_hairline }} solid var(--line); }
 .cs-link__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 12px; padding: 2px 4px; }
 .cs-fold, .cs-link__still { display: flex; flex: 1 1 160px; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; min-height: {{ control_height }}; padding: 4px 0; text-align: left; }
@@ -52,23 +52,27 @@
 .cs-workset-note { margin: 8px 0 0; padding: 2px 0 2px 10px; border-left: 3px dashed {{ color_status_warning_fg }}; font-size: var(--fs-mono); line-height: 1.45; color: var(--ink); }
 .cs-new { margin-top: 10px; }
 
-/* What the last press did. It stays until it is closed. */
-.cs-result { margin-bottom: 22px; padding: 12px 14px; border: {{ stroke_hairline }} solid var(--accent); background: var(--card); font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
-.cs-result h2 { margin: 0 0 6px; padding: 0; border: 0; font: {{ font_weight_display }} {{ font_size_title }}/1.15 var(--display); color: var(--ink); }
-.cs-result__summary { margin: 0 0 8px; }
-.cs-result__list { max-height: 200px; margin: 0; padding: 0; overflow: auto; list-style: none; }
-.cs-result__list > li { margin-top: 6px; }
+/* What the last press did. It stays until it is closed, and scrolls by itself so that the list stays in reach. */
+.cs-result { max-height: min(216px, 40vh); margin-bottom: 14px; padding: 10px 12px; overflow: auto; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); font-size: var(--fs-mono); line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
+.cs-result h2 { margin: 0 0 4px; padding: 0; border: 0; font: {{ font_weight_display }} {{ font_size_title }}/1.15 var(--display); color: var(--ink); }
+.cs-result__summary { margin: 0 0 4px; }
+.cs-result__list { margin: 0; padding: 0; list-style: none; }
+.cs-result__list > li { margin-top: 4px; }
 .cs-result__list strong { display: block; font-weight: {{ font_weight_strong }}; }
 .cs-result__said { display: block; }
-.cs-result__actions { display: flex; gap: 18px; margin-top: 8px; }
+.cs-result__actions { position: sticky; bottom: -10px; display: flex; gap: 18px; margin: 6px 0 -10px; border-top: {{ stroke_hairline }} solid var(--line); background: var(--card); }
+.cs .cs-result__actions .ws-tool { padding-top: 5px; padding-bottom: 5px; }
 
 /* The copies: the names at the top, the table under them. */
 .cs .cs-copies { overflow: auto; padding: 16px 22px; }
-.cs-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 10px; }
+.cs-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 4px; }
 .cs-head__title { margin: 0; padding: 0; border: 0; font: {{ font_weight_display }} {{ font_size_title }}/1.1 var(--display); color: var(--ink); }
+.cs-lands { margin: 0 0 10px; font-size: var(--fs-mono); line-height: 1.45; color: var(--ink); }
 .cs-affixes { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 10px; }
 .cs-affix { display: flex; flex: 1 1 150px; flex-direction: column; gap: 4px; font-size: var(--fs-mono); color: var(--ink); }
+.cs .cs-affix .ws-problem { margin: 0; }
 .cs-affix-note { flex: 0 0 100%; margin: 0; font-size: var(--fs-mono); color: var(--muted); }
+.cs-keys { margin: 0 0 6px; font-size: var(--fs-mono); line-height: 1.45; color: var(--muted); }
 .cs-copies > .ws-problem { margin: 0 0 8px; }
 .cs-placeholder { margin: 0; padding: 18px; border: {{ stroke_hairline }} dashed var(--line-strong); font-size: var(--fs-text); line-height: 1.5; color: var(--ink); }
 .cs-table-wrap { flex: 1 1 0; min-height: 200px; overflow: auto; container-type: inline-size; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); }
@@ -86,7 +90,7 @@
 .cs-problem, .cs-refused { margin: 6px 0 0; padding-left: 8px; font-size: var(--fs-mono); line-height: 1.45; }
 .cs-problem { border-left: 3px solid {{ color_status_danger_fg }}; color: {{ color_status_danger_fg }}; }
 .cs-refused { border-left: 3px dashed {{ color_status_warning_fg }}; color: var(--ink); }
-.cs .cs-remove { min-height: {{ control_height }}; }
+.cs .cs-remove { min-height: {{ control_height }}; scroll-margin-top: 72px; }
 
 /* A narrow table: each copy is two lines, its name and then where it comes from. */
 @container (max-width: 500px) {
@@ -135,7 +139,8 @@
   .cs .cs-step-boxes { display: block; }
   .cs-links { max-height: 300px; min-height: 0; contain: none; }
   .cs .cs-copies { min-height: 0; overflow: visible; padding: 12px 18px; }
-  .cs-table-wrap { flex: none; min-height: 0; overflow: visible; }
+  /* The table scrolls by itself, or hundreds of copies would put the button far down the page. */
+  .cs-table-wrap { flex: none; min-height: 0; max-height: 60vh; }
   .cs .ws-actions { gap: 8px; padding: 8px 18px; }
   .cs .ws-actions .btn:not(.ws-primary) { margin-left: 0; }
 }

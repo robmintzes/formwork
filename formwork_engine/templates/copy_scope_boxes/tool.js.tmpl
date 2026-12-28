@@ -9,15 +9,20 @@
 
   var SLOW_MS = 400, SAY_MS = 500, LATER_MS = 250;
   var OPEN_UP_TO = 30;          // with more scope boxes than this, the links start folded
+  var MOST_NAMED = 10;          // the report names this many of the copies that were made
   var BROKEN = "The page stopped working, so nothing can be copied. Close this window and run the tool again.";
+  var BROKEN_RUNNING = "The page stopped working while Revit was copying. Check the project for the copies; " +
+    "one Undo takes them back. Then close this window and run the tool again.";
   var CHECKING = "Checking the names…";
 
   var S = {
     data: null, chosen: [], own: {}, prefix: "", suffix: "", workset: null, newName: "", touched: false,
     query: "", open: {}, shut: {},
     model: null, seq: 0, sent: -1, answered: -1, slow: false, slowTimer: null, laterTimer: null, sayTimer: null, foundTimer: null,
-    said: "", found: "", quiet: false, early: false, reading: false, applying: false, failure: "", unread: false,
-    refused: {}, again: false, made: false, after: "", gone: "", away: false, asking: false, broken: "", report: ""
+    said: "", found: "", quiet: false, counted: false, early: false, reading: false, applying: false, failure: "", unread: false,
+    refused: {}, again: false, made: false, after: "", gone: "", away: false, asking: false, broken: "", report: "",
+    recheck: false, held: null,     // checking only because the window came back, and what was on screen at a press meanwhile
+    current: "", reveal: false      // the row of the table that Tab stops in, and a reason that just appeared
   };
   var boxes = {};               // key → {box, link}
   var linkRows = {}, tableRows = {};
@@ -61,7 +66,9 @@
   // Nothing on the page can be trusted now, so only Close is left.
   function stop(message) {
     if (S.broken) return;
+    if (S.applying && message === BROKEN) message = BROKEN_RUNNING;
     S.broken = message;
+    S.applying = false;               // the window can be closed now
     S.seq += 1;                       // whatever is still on its way is out of date
     clearTimeout(S.sayTimer);
     clearTimeout(S.laterTimer);
@@ -92,11 +99,22 @@
      ================================================================ */
   function isChosen(key) { return S.chosen.indexOf(key) >= 0; }
   function add(key) { if (!isChosen(key)) S.chosen.push(key); }
+  // The table has the order of the list, whatever was checked first.
+  function sortChosen() {
+    var keys = [];
+    S.data.links.forEach(function (link) { link.boxes.forEach(function (box) { if (isChosen(box.key)) keys.push(box.key); }); });
+    S.chosen = keys;
+  }
+  // A name that was typed comes back when its box is checked again.
   function drop(key) {
     var at = S.chosen.indexOf(key);
     if (at >= 0) S.chosen.splice(at, 1);
-    delete S.own[key];
     delete S.refused[key];
+  }
+  // What is copied, or isn't in the links any more, starts afresh.
+  function forget(key) {
+    drop(key);
+    delete S.own[key];
   }
   // What the copy is called as far as the page knows. Python trims it the same way.
   function nameOf(key) {
@@ -150,12 +168,12 @@
     input.setAttribute("data-at", "box-" + box.key);
     var said = make("span", "cs-box__text", "", label);
     make("span", "cs-box__name", box.name, said);
-    make("span", "cs-box__line", box.size + (box.workset ? " · " + box.workset : ""), said);
-    if (box.here) make("span", "cs-box__here", "In this project", said);
+    make("span", "cs-box__line", box.size + (box.workset ? " · on " + box.workset + " in the link" : ""), said);
+    if (box.here) make("span", "cs-box__here", "Name taken in this project", said);
     input.addEventListener("change", function () {
       if (input.checked) add(box.key);
       else drop(box.key);
-      change();
+      checked();
     });
     return { item: item, input: input };
   }
@@ -179,9 +197,10 @@
     var label = make("label", "ws-check cs-small-check cs-link__all", "", head);
     row.all = check(label);
     row.all.setAttribute("data-at", "all-" + link.id);
-    row.allWords = make("span", "", "Select all", label);
+    row.allWords = make("span", "", "Check all", label);
     row.list = make("ul", "cs-boxes", "", item);
     row.list.id = "boxes-" + link.id;
+    row.list.setAttribute("aria-label", "Scope boxes in " + link.name);
     fold.setAttribute("aria-controls", row.list.id);
     link.boxes.forEach(function (box) { row.boxes[box.key] = buildBox(link, box, row.list); });
     fold.addEventListener("click", function () {
@@ -192,7 +211,7 @@
     row.all.addEventListener("change", function () {
       var on = row.all.checked;
       foundIn(link).forEach(function (box) { if (on) add(box.key); else drop(box.key); });
-      change();
+      checked();
     });
     return row;
   }
@@ -221,15 +240,16 @@
     if (again) again.focus();
   }
   function paintLinks() {
-    var searching = words().length > 0, found = 0;
+    var searching = words().length > 0, found = 0, left = 0;
     S.data.links.forEach(function (link) {
       var row = linkRows[link.id];
       if (!row) return;
       var matching = foundIn(link), picked = link.boxes.filter(function (box) { return isChosen(box.key); }).length;
       found += matching.length;
+      left += matching.filter(function (box) { return !isChosen(box.key); }).length;
       show(row.item, !searching || matching.length > 0);
       var size = link.boxes.length;
-      text(row.count, !size ? "No scope boxes" : (searching ? matching.length + " of " + size : String(size)) +
+      text(row.count, !size ? "No scope boxes" : (searching ? matching.length + " of " : "") + scopeBoxes(size) +
         (picked ? " · " + picked + " chosen" : ""));
       if (!size) return;
       var opened = searching ? !S.shut[link.id] : !!S.open[link.id];
@@ -243,7 +263,7 @@
       var on = matching.filter(function (box) { return isChosen(box.key); }).length;
       row.all.checked = matching.length > 0 && on === matching.length;
       row.all.indeterminate = on > 0 && on < matching.length;
-      var label = searching ? "Select " + matching.length + " found" : "Select all";
+      var label = searching ? "Check " + matching.length + " found" : "Check all";
       text(row.allWords, label);
       row.all.setAttribute("aria-label", label + " in " + link.name);
     });
@@ -254,6 +274,10 @@
     text($("pick-count"), S.chosen.length + " chosen · " +
       (searching ? found + " found" : total() + " in " + count(links, "link")));
     lock($("btn-clear"), !S.chosen.length);
+    var everyFound = $("btn-found"), more = searching && left > 0;
+    if (!more && document.activeElement === everyFound) $("box-search").focus();
+    show(everyFound, more);
+    text(everyFound, "Check " + found + " found");
     show($("no-found"), searching && !found && !empty);
     show($("boxes-empty"), !!empty);
     if (empty) {
@@ -272,7 +296,7 @@
     if (!words().length) { S.found = ""; return; }
     S.foundTimer = setTimeout(function () {
       var number = S.data.links.reduce(function (sum, link) { return sum + (link.note ? 0 : foundIn(link).length); }, 0);
-      var said = number ? number + " found" : "No scope box found.";
+      var said = number ? number + " found" : $("no-found").textContent;
       if (said !== S.found) ui.announce(said);
       S.found = said;
     }, SAY_MS);
@@ -309,6 +333,7 @@
     var about = said && !isNew() && said.id === S.workset.id ? said.note : "";
     text(note, about);
     show(note, !!about);
+    var before = !problem.hidden;
     // While a new answer is on its way, the last word stays, so that nothing flickers under the cursor.
     if (S.answered === S.seq) {
       var wrong = said ? said.problem : "";
@@ -320,10 +345,43 @@
       show(problem, false);
     }
     var marked = !problem.hidden;
+    // In a narrow window the whole page scrolls, so it only moves while the user is at the workset.
+    if (marked && !before && (!window.matchMedia("(max-width: 760px)").matches || $("step-workset").contains(document.activeElement))) {
+      S.reveal = true;
+    }
     attribute(name, "aria-invalid", isNew() && marked ? "true" : "");
     attribute(name, "aria-describedby", marked ? "workset-problem" : "");
     attribute(select, "aria-invalid", !isNew() && marked ? "true" : "");
     attribute(select, "aria-describedby", !isNew() && marked ? "workset-note workset-problem" : "workset-note");
+  }
+
+  /* ================================================================
+     The prefix and the suffix
+     ================================================================ */
+  // Which of the two gives this row of the model its problem. A name that was typed has a problem of its own.
+  function affixesOf(row) {
+    var said = S.model.affixes;
+    return row.own || !row.problem ? [] : ["prefix", "suffix"].filter(function (name) { return said[name] === row.problem; });
+  }
+  // The fields that need a change, and the rows that need another name for a reason of their own.
+  function wrongs() {
+    var fields = {}, rows = [];
+    (S.model ? S.model.rows : []).forEach(function (row) {
+      var from = affixesOf(row);
+      from.forEach(function (name) { fields[name] = true; });
+      if (row.problem && !from.length) rows.push(row.key);
+    });
+    return { fields: ["prefix", "suffix"].filter(function (name) { return fields[name]; }), rows: rows };
+  }
+  function paintAffixes() {
+    var wrong = wrongs().fields;
+    ["prefix", "suffix"].forEach(function (name) {
+      var words = wrong.indexOf(name) >= 0 ? S.model.affixes[name] : "", note = $(name + "-problem");
+      text(note, words);
+      show(note, !!words);
+      attribute($(name), "aria-invalid", words ? "true" : "");
+      attribute($(name), "aria-describedby", words ? "affix-note " + name + "-problem" : "affix-note");
+    });
   }
 
   /* ================================================================
@@ -347,8 +405,8 @@
     input.setAttribute("spellcheck", "false");
     var own = make("div", "cs-own", "", first);
     own.id = "own-" + id;
-    make("span", "", "Typed by hand", own);
-    var again = make("button", "ws-tool cs-link-button", "Follow prefix and suffix", own);
+    make("span", "", "Your own name", own);
+    var again = make("button", "ws-tool cs-link-button", "Use the prefix and suffix", own);
     again.type = "button";
     var problem = make("p", "cs-problem", "", first);
     problem.id = "problem-" + id;
@@ -375,40 +433,74 @@
     remove.addEventListener("click", function () {
       var at = S.chosen.indexOf(key);
       drop(key);
-      change();
+      checked();
       var next = S.chosen[Math.min(at, S.chosen.length - 1)];
       (next ? tableRows[next].remove : $("box-search")).focus();
+    });
+    item.addEventListener("focusin", function () {
+      S.current = key;
+      rove();
+    });
+    // Up and Down go to the same field in the next row, and so does Enter in a name.
+    item.addEventListener("keydown", function (event) {
+      var step = event.key === "ArrowDown" || (event.key === "Enter" && event.target === input) ? 1 : event.key === "ArrowUp" ? -1 : 0;
+      if (!step || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+      var next = tableRows[S.chosen[S.chosen.indexOf(key) + step]];
+      var to = next && (event.target === input ? next.input : event.target === remove ? next.remove :
+        event.target === again ? (next.own.hidden ? next.input : next.again) : null);
+      if (!to) return;
+      event.preventDefault();
+      to.focus();
     });
     tableRows[key] = { item: item, input: input, own: own, again: again, problem: problem, refused: refused, from: from, link: link, remove: remove };
     return tableRows[key];
   }
+  // One row's fields are tab stops, so that hundreds of copies don't make hundreds of stops.
+  function rove() {
+    var current = isChosen(S.current) ? S.current : S.chosen[0];
+    S.chosen.forEach(function (key) {
+      var row = tableRows[key];
+      if (!row) return;
+      [row.input, row.again, row.remove].forEach(function (control) {
+        control.setAttribute("tabindex", key === current ? "0" : "-1");
+      });
+    });
+  }
   function paintTable() {
     var said = {};
     if (S.model) S.model.rows.forEach(function (row) { said[row.key] = row; });
-    var nodes = !S.data ? [] : S.chosen.map(function (key) {
+    var nodes = !S.data ? [] : S.chosen.map(function (key, index) {
       var row = tableRow(key), at = boxes[key], own = has(S.own, key), name = nameOf(key);
       // What is being typed is never written over.
       if (row.input.value !== name && !(own && document.activeElement === row.input)) row.input.value = name;
       var of = "the copy of " + at.box.name + " from " + at.link.name;
       row.input.setAttribute("aria-label", "Name of " + of);
-      row.again.setAttribute("aria-label", "Follow prefix and suffix again: " + of);
+      row.again.setAttribute("aria-label", "Use the prefix and suffix: " + of);
       row.remove.setAttribute("aria-label", "Remove " + of);
       text(row.from, at.box.name);
       text(row.link, at.link.name);
       show(row.own, own);
       var problem = said[key] ? said[key].problem : "", refused = S.refused[key] || "";
-      text(row.problem, problem);
-      show(row.problem, !!problem);
+      // What the prefix or the suffix does wrong is said once, under its field.
+      var fields = said[key] ? affixesOf(said[key]) : [], here = fields.length ? "" : problem;
+      text(row.problem, here);
+      show(row.problem, !!here);
       text(row.refused, refused);
       show(row.refused, !!refused);
       attribute(row.input, "aria-invalid", problem ? "true" : "");
-      attribute(row.input, "aria-describedby",
-        [own ? row.own.id : "", problem ? row.problem.id : "", refused ? row.refused.id : ""].filter(Boolean).join(" "));
+      attribute(row.input, "aria-describedby", [own ? row.own.id : "", here ? row.problem.id : ""]
+        .concat(fields.map(function (name) { return name + "-problem"; }))
+        .concat([refused ? row.refused.id : "", index ? "" : "table-keys"]).filter(Boolean).join(" "));
       return row.item;
     });
-    arrange($("copy-rows"), nodes);
+    var list = $("copy-rows"), held = list.contains(document.activeElement) ? document.activeElement : null;
+    arrange(list, nodes);
+    // A row that moved lost the keyboard on the way.
+    if (held && held !== document.activeElement && list.contains(held)) held.focus();
+    rove();
     var empty = emptyState();
     show($("table-wrap"), nodes.length > 0);
+    show($("table-keys"), nodes.length > 1);
     show($("affixes"), !empty);
     show($("copies-empty"), !nodes.length);
     text($("copies-empty"), empty ? "Nothing to copy yet." : "The scope boxes you check are listed here, with the names of their copies.");
@@ -455,16 +547,21 @@
     var empty = emptyState();
     if (empty) return [empty.join(" "), false];
     if (S.answered !== S.seq) {
+      if (S.held) return [CHECKING, false];
       if (S.early) return ["The names are being checked. Press the button when they are.", false];
       return S.slow ? [CHECKING, false] : null;
     }
     if (!S.chosen.length) return ["Check the scope boxes you want to copy.", false];
-    var model = S.model, wrong = model.counts.wrong, bad = !!(model.workset && model.workset.problem);
+    var model = S.model, found = wrongs(), others = found.rows.length, bad = !!(model.workset && model.workset.problem);
+    var wrong = others > 0 || found.fields.length > 0;
     if (wrong || bad) {
       var parts = [];
-      if (wrong) parts.push(count(wrong, "copy needs", "copies need") + " another name.");
+      if (found.fields.length) {
+        parts.push(found.fields.length > 1 ? "The prefix and the suffix need a change." : "The " + found.fields[0] + " needs a change.");
+      }
+      if (others) parts.push(count(others, "copy needs", "copies need") + " another name.");
       if (bad) parts.push(worksetWords(wrong));
-      return [parts.join(" "), wrong > 0 || !(isNew() && !S.workset["new"].trim()), true];
+      return [parts.join(" "), wrong || !(isNew() && !S.workset["new"].trim()), true];
     }
     return [(S.early ? "Check the names, then press again. " : "") + runWords(model), false];
   }
@@ -502,6 +599,7 @@
     if (S.data) {
       paintLinks();
       paintWorkset();
+      paintAffixes();
       paintTable();
     }
     paintFoot();
@@ -510,6 +608,11 @@
     var problem = S.failure && !S.unread ? "The names on screen are not checked." : S.gone;
     show($("preview-problem"), !!problem);
     text($("preview-problem"), problem);
+    // Last, when nothing moves any more.
+    if (S.reveal) {
+      S.reveal = false;
+      $("workset-problem").scrollIntoView({ block: "nearest" });
+    }
   }
   function sayNote() {
     S.said = $("action-note").textContent;
@@ -527,7 +630,8 @@
   function moveOn() {
     S.seq += 1;
     S.failure = "";
-    S.unread = S.early = false;
+    S.unread = S.early = S.recheck = false;
+    S.held = null;
   }
   // Only the answer to the newest question is shown.
   function send() {
@@ -549,26 +653,40 @@
       stopWaiting();
       report("preview failed: " + reasonOf(error), error.stack);
       S.failure = reasonOf(error);
+      S.held = null;
       paint();
       sayNote();
     }).catch(breakDown);
   }
-  function lost(number) {
-    S.gone = count(number, "chosen scope box is", "chosen scope boxes are") + " no longer in the links.";
+  function lost(names) {
+    S.gone = (names.length === 1 ? names[0] + " is" : names.length + " chosen scope boxes are") + " no longer in the links.";
     ui.announce(S.gone);
   }
+  // What the table and the workset show of a model, to tell whether two show the same.
+  function seen(model) {
+    return JSON.stringify([model.rows.map(function (row) { return [row.key, row.link, row.from, row.name, row.problem]; }), model.workset]);
+  }
   function take(model) {
+    var held = S.held;
+    S.held = null;
     S.model = model;
     S.answered = S.seq;
     if (model.gone.length) {
+      var names = model.gone.map(function (key) { return boxes[key].box.name; });
       model.gone.forEach(drop);
-      lost(model.gone.length);
+      lost(names);
     }
     // The list of boxes is older than what Python has read.
     var old = model.gone.length > 0 || model.rows.some(function (row) { return boxes[row.key] && boxes[row.key].box.name !== row.from; });
+    // A press while the names were checked again is carried out when they are as they were.
+    var run = !!held && !old && model.can_run && seen(model) === held;
+    if (run) S.early = false;
     paint();
-    if (old) read();
-    else say();
+    if (run) apply();
+    else if (old) {
+      read();
+      S.early = !!held;
+    } else say();
   }
   // What the foot says, announced: the first at once, later ones when they rest, and nothing twice.
   function say() {
@@ -579,18 +697,33 @@
       ui.announce("Ready. " + said);
       return;
     }
-    if (S.quiet) { S.quiet = false; S.said = said; return; }
+    var problem = S.counted && said !== S.said && $("foot").classList.contains("problem");
+    S.counted = false;
+    if (S.quiet) {
+      S.quiet = false;
+      S.said = said;
+      if (problem) ui.announce(said);
+      return;
+    }
     S.sayTimer = setTimeout(function () {
       var words = $("action-note").textContent;
       if (words !== S.said) ui.announce(words);
       S.said = words;
     }, SAY_MS);
   }
+  // A box was checked or unchecked: the count is said, and of the foot only a new problem.
+  function checked() {
+    change();
+    S.quiet = S.counted = true;
+    clearTimeout(S.sayTimer);
+    ui.announce(S.chosen.length + " chosen");
+  }
   // A change the user made.
   function change() {
     if (S.broken || S.applying || !S.data) return;
     S.after = S.gone = "";
     S.again = false;
+    sortChosen();
     moveOn();
     send();
     paint();
@@ -610,6 +743,7 @@
      Reading the project
      ================================================================ */
   function takeData(data) {
+    var were = boxes;
     S.data = data;
     boxes = {};
     data.links.forEach(function (link) {
@@ -617,9 +751,11 @@
     });
     var missing = S.chosen.filter(function (key) { return !has(boxes, key); });
     if (missing.length) {
-      missing.forEach(drop);
-      lost(missing.length);
+      var names = missing.map(function (key) { return were[key].box.name; });
+      missing.forEach(forget);
+      lost(names);
     }
+    sortChosen();
     if (!data.workshared) S.workset = null;
     else if (!S.workset) {
       S.workset = copy(data.workset);
@@ -661,7 +797,10 @@
   // Revit may have changed while the user was in it.
   function refresh() {
     if (S.broken || S.applying || S.reading || S.unread || !S.data) return;
+    // Nothing was changed here, so a press meanwhile may still be carried out.
+    var settled = S.recheck || S.answered === S.seq;
     moveOn();
+    S.recheck = settled;
     send();
     paint();
   }
@@ -682,6 +821,7 @@
     // What runs is what the user has seen: a change not yet shown is waited for, and not run.
     if (S.answered !== S.seq) {
       var unsent = S.sent !== S.seq;
+      if (S.recheck && !S.held) S.held = seen(S.model);
       S.early = true;
       if (unsent) send();
       paint();
@@ -694,45 +834,56 @@
   function apply() {
     S.applying = true;
     S.early = false;
-    S.after = S.gone = "";
+    S.after = S.gone = S.report = "";
+    show($("result"), false);               // it is about the run before
     $("main-body").inert = true;
     ui.setState("submitting");
     paint();
+    clearTimeout(S.sayTimer);
+    ui.announce("Revit is copying.");
     bridge.call("apply", { revision: S.model.revision }).then(function (result) {
-      if (result && result.changed) finish(showChanged(result.changed));
-      else if (result && result.done) finish(showDone(result.done));
+      if (S.broken) return;                   // what was said then stands
+      if (result && result.changed) showChanged(result.changed);
+      else if (result && result.done) showDone(result.done);
       else throw new Error("Revit did not say what happened.");
+      finish();
     }, function (error) {
       report("apply failed: " + reasonOf(error), error.stack);
-      finish(showFailed(reasonOf(error)));
+      if (S.broken) return;
+      showFailed(reasonOf(error));
+      finish();
     }).catch(breakDown);
   }
-  // Whatever Revit said, the list and the names are old now. ``look``: not all went well, so the report gets the focus.
-  function finish(look) {
+  // Whatever Revit said, the list and the names are old now, and there is nothing to press until they are read again.
+  function finish() {
     S.applying = false;
     $("main-body").inert = false;
     S.quiet = true;
     read();
-    if (look) $("result").focus();
+    $("result").focus();
   }
 
-  function showResult(title, words, rows) {
+  // ``rows`` is [{"name", "said": [line]}], and a row without lines is a line of its own. ``more``: {"kept": a sentence under
+  // the summary, "all": the rows of the copied report}.
+  function showResult(title, words, rows, more) {
+    var kept = (more && more.kept) || "", all = (more && more.all) || rows;
     show($("result"), true);
     text($("result-title"), title);
     text($("result-summary"), words);
+    text($("result-kept"), kept);
+    show($("result-kept"), !!kept);
     var list = $("result-list");
     clear(list);
-    var lines = [title, words];
     rows.forEach(function (row) {
       var item = make("li", "", "", list);
-      make("strong", "", row.name, item);
-      row.said.forEach(function (said) {
-        make("span", "cs-result__said", said, item);
-        lines.push(row.name + ": " + said);
-      });
+      make(row.said.length ? "strong" : "span", row.said.length ? "" : "cs-result__said", row.name, item);
+      row.said.forEach(function (said) { make("span", "cs-result__said", said, item); });
     });
+    var lines = [title, words].concat(kept || []);
+    all.forEach(function (row) { row.said.forEach(function (said) { lines.push(row.name + ": " + said); }); });
     S.report = "Copy Scope Boxes\n" + lines.join("\n");
     text($("btn-copy"), "Copy report");
+    $("result").scrollTop = 0;
     $("result").scrollIntoView({ block: "nearest" });
   }
   function showDone(done) {
@@ -740,7 +891,7 @@
     S.refused = {};
     rows.forEach(function (row) {
       if (row.reason) S.refused[row.key] = row.reason;
-      else if (!failed) drop(row.key);
+      else if (!failed) forget(row.key);
     });
     S.again = failed && !rows.length;
     S.made = !failed && isNew();
@@ -748,45 +899,59 @@
     var title = status === "success" ? "Done" : status === "partial" ? "Done, but not all of it" :
       unsure ? "Check the project" : "Nothing was copied";
     var words = !failed || unsure ? sentence(done.summary) : rows.length ? "Revit refused every copy." : "Revit would not make the change.";
-    var listed = rows.map(function (row) {
+    function entry(row) {
       var renamed = !row.reason && row.name !== row.from;
       return { name: row.name + (renamed ? " (from " + row.from + ")" : ""), said: [row.reason || "Copied"] };
-    });
-    if (done.warnings.length) listed.push({ name: failed ? "Why" : "Revit also says", said: done.warnings });
-    showResult(title, words, listed);
+    }
+    // What was refused first, as it is what there is left to do.
+    var refused = rows.filter(function (row) { return row.reason; }).map(entry);
+    var copied = rows.filter(function (row) { return !row.reason; }).map(entry);
+    // When all went well, the sentence says it, and the copied report has the names.
+    var listed = refused.length ? refused.concat(copied.slice(0, MOST_NAMED)) : [], all = refused.concat(copied);
+    if (refused.length && copied.length > MOST_NAMED) listed.push({ name: (copied.length - MOST_NAMED) + " more copied", said: [] });
+    if (done.warnings.length) {
+      var warnings = { name: failed ? "Why" : "Revit also says", said: done.warnings };
+      listed.push(warnings);
+      all.push(warnings);
+    }
+    var kept = status !== "partial" ? "" : refused.length === 1 ? "1 was not copied. It is still in the table, with Revit's reason." :
+      refused.length + " were not copied. They are still in the table, each with Revit's reason.";
+    showResult(title, words, listed, { kept: kept, all: all });
     S.after = status === "success" ? "Copied" : status === "partial" ? "Partly copied" : "Not copied";
     ui.setState(status === "success" ? "done" : status === "partial" ? "partial" : "failure");
-    ui.announce(title + ". " + words);
-    return status !== "success";
+    ui.announce(title + ". " + words + (kept && " " + kept));
   }
   function showChanged(changes) {
-    var words = "The project or a link changed since the preview. Check the list and the names, then press the button again.";
+    var words = "The project or a link changed after the names were checked. Check the list and the names, then press the button again.";
     showResult("Nothing was copied", words, changes.map(function (change) {
       return { name: change.box || "Workset", said: [sentence(change.what)] };
     }));
     S.after = "Project changed";
     ui.setState("ready");
     ui.announce("Nothing was copied. The project or a link changed. " + count(changes.length, "difference") + " listed in the report.");
-    return true;
   }
   function showFailed(reason) {
     showResult("Nothing was copied", sentence(reason), []);
     S.after = "Not copied";
     ui.setState("failure");
     ui.announce("Nothing was copied. " + sentence(reason));
-    return true;
   }
 
   /* ================================================================
      Buttons and keys
      ================================================================ */
   function goTo() {
-    var first = S.chosen.filter(function (key) {
-      return tableRows[key] && tableRows[key].input.getAttribute("aria-invalid") === "true";
-    })[0];
-    var target = first ? tableRows[first].input : isNew() ? $("workset-name") : $("workset");
+    var found = wrongs(), row = tableRows[found.rows[0]];
+    var target = found.fields.length ? $(found.fields[0]) : row ? row.input : isNew() ? $("workset-name") : $("workset");
     target.scrollIntoView({ block: "nearest" });
     target.focus();
+    // The reason is under the workset's field, and the field alone does not say it.
+    if ($("step-workset").contains(target) && !$("workset-problem").hidden) $("workset-problem").scrollIntoView({ block: "nearest" });
+  }
+  function uncheckAll() {
+    if (isLocked($("btn-clear"))) return;
+    S.chosen.slice().forEach(drop);
+    checked();
   }
   function close() {
     if (isLocked($("btn-close"))) return;
@@ -807,6 +972,7 @@
   function askToClose() {
     if (S.asking) return;
     S.asking = true;
+    S.held = null;
     ui.ask({
       title: "Close without copying?",
       body: "You chose " + scopeBoxes(S.chosen.length) + ". The choice and the names aren't kept.",
@@ -837,10 +1003,12 @@
   function on(id, name, handler) { $(id).addEventListener(name, handler); }
   function wire() {
     on("box-search", "input", search);
-    on("btn-clear", "click", function () {
-      if (isLocked($("btn-clear"))) return;
-      S.chosen.slice().forEach(drop);
-      change();
+    on("btn-clear", "click", uncheckAll);
+    on("btn-found", "click", function () {
+      S.data.links.forEach(function (link) {
+        if (!link.note) foundIn(link).forEach(function (box) { add(box.key); });
+      });
+      checked();
     });
     on("btn-read", "click", function () { if (!isLocked($("btn-read"))) { S.after = S.gone = ""; read(); } });
     ["prefix", "suffix"].forEach(function (name) {

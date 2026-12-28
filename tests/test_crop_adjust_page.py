@@ -70,7 +70,12 @@ def away(host, yes):
         revit.doc = host.was
 
 
-CONTROLS = {"set_crop": set_crop, "delete_view": delete_view, "activate": activate, "select": select, "away": away}
+def set_crop_on(host, name):
+    _views(host)[name].CropBoxActive = True
+    host.window.forget()
+
+
+CONTROLS = {"set_crop_on": set_crop_on, "set_crop": set_crop, "delete_view": delete_view, "activate": activate, "select": select, "away": away}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -139,7 +144,9 @@ const lastSaid = () => spoken[spoken.length - 1];
 const reported = () => sent("client_error").map(m => m.kwargs.message);
 
 const run = () => $("btn-apply"), label = () => $("apply-label").textContent;
-const note = () => ($("note-words").textContent + ($("btn-why").hidden ? "" : " Show why") + $("note-after").textContent).trim();
+const note = () => { const link = $("btn-why").hidden ? "" : " " + $("btn-why").textContent;
+  return ($("note-words").textContent + link + (link ? "." : "") + ($("note-far").textContent ? " " + $("note-far").textContent : "") +
+    $("note-tail").textContent).trim(); };
 const words = () => $("note-words").textContent;
 const state = () => $("tool-state").textContent;
 const locked = el => el.getAttribute("aria-disabled") === "true";
@@ -181,7 +188,8 @@ const nearAll = (path, feet, within) => { assert.equal(path.length, feet.length)
 const key = (el, name, more) => { moveFocus(el); keyboard = true;
   return dispatch(el, "keydown", Object.assign({key: name, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false}, more)); };
 function windowEvent(type, props) {
-  const event = Object.assign({type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }}, props);
+  const event = Object.assign({type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() {}, stopImmediatePropagation() { this.stopped = true; }}, props);
   window.dispatchEvent(event);
   return event;
 }
@@ -351,7 +359,7 @@ assert.ok(locked(run())); assert.equal(label(), "Change crops");
 assert.match(spoken[spoken.length - 1], /^Preview ready\. 1 view: the active one, Level 1\. Type a distance/);
 assert.equal(spoken.filter(w => w.startsWith("Preview ready")).length, 1);
 assert.ok(drawn("ca-now") && drawn("ca-ann") && !drawn("ca-after"));
-assert.ok(shown("key-ann") && !shown("key-after") && shown("key-behind") && !shown("key-scale"));
+assert.ok(shown("key-ann") && !shown("key-after") && shown("key-behind") && $("key-scale").classList.contains("ca-unseen"));
 assert.equal($("key-behind-words").textContent, "Grid");
 assert.equal($("cards").children[0].textContent, "This viewStays as it isType a distance to see what moves.");
 assert.equal($("views-count").textContent, "1 view: 1 can change.");
@@ -370,7 +378,7 @@ await serve();
 assert.equal(scope(), "selected"); assert.ok(shown("scope-selected-label"));
 assert.equal($("scope-words").textContent, "6 views: the ones you selected.");
 assert.equal($("scope-ignored").textContent, "1 other selected element isn't a view and is left aside.");
-assert.deepEqual($("scope-names").children.map(c => c.textContent), ["Level 1", "Level 2", "Key", "Wing - Enlarged", "Section 1", "Notes"]);
+assert.deepEqual($("scope-names").children.map(c => c.textContent), ["Level 1", "Level 2 · locked by its scope box", "Key · stays as it is", "Wing - Enlarged", "Section 1", "Notes · stays as it is"]);
 assert.equal($("view-shown").children.length, 6);
 assert.equal($("views-count").textContent, "6 views: 3 can change, 1 locked by a scope box, 2 stay as they are.");
 assert.equal(note(), "Type a distance to see what moves. 2 views can't change. 1 view is locked by a scope box. Show why.");
@@ -385,7 +393,7 @@ window.ToolMotion.toggle();
 await serve("init_data"); await serve();
 assert.equal(scope(), "sheet"); assert.ok($("scope-active").disabled);
 assert.equal($("scope-words").textContent, "3 views on A-101 - Floor plans:");
-assert.deepEqual($("scope-names").children.map(c => c.textContent), ["Level 1", "Level 2", "Key"]);
+assert.deepEqual($("scope-names").children.map(c => c.textContent), ["Level 1", "Level 2 · locked by its scope box", "Key · stays as it is"]);
 ''')
         self.run_page(r'''
 await open();
@@ -400,17 +408,25 @@ assert.equal($("views-count").textContent, "No view chosen.");
 assert.equal($("cards").children.length, 0);
 ''', "nothing")
 
-    def test_metric_examples_and_a_section(self):
+    def test_an_empty_box_is_empty_and_the_note_says_what_to_type(self):
+        self.assertNotIn("placeholder", " ".join(re.findall(r'<input type="text"[^>]*>', rendered()["tool.html"])))
+        self.assertNotIn("placeholder =", rendered()["tool.js"])
+        self.assertNotIn("::placeholder", rendered()["tool.css"])
         self.run_page(r'''
 await open();
-assert.equal($("sides-top").placeholder, "10 mm"); assert.equal($("offsets-left").placeholder, "10 mm");
-assert.equal($("size-width").placeholder, "600 mm", "a printed size");
+assert.equal($("type-words").textContent, "Type it as in Revit: 25 mm, 2.5 m or 1/2\". 1 alone is 1 mm.");
 assert.match($("annotation-words").textContent, /keeps its distance/);
 ''', "metric")
         self.run_page(r'''
+await flush(); window.ToolMotion.toggle();
+const message = waiting("init_data"), reply = await python(message);
+reply.result.one = ""; init = reply.result; await answer(message, reply.result);
+await serve();
+assert.equal($("type-words").textContent, "Type it as in Revit: 1/2\", 4' 6\" or 25 mm.", "Revit does not read a number alone");
+''')
+        self.run_page(r'''
 await open();
-assert.equal($("sides-top").placeholder, "1/2\""); assert.equal($("size-height").placeholder, "18\"");
-await act($("measured-model")); assert.equal($("size-height").placeholder, "30'");
+assert.equal($("type-words").textContent, "Type it as in Revit: 1/2\", 4' 6\" or 25 mm. 1 alone is 1'-0\".");
 assert.equal($("view-name").textContent, "Section 1");
 assert.equal($("key-behind-words").textContent, "Level");
 ''', "section")
@@ -428,7 +444,7 @@ assert.equal($("view-list").children.length, init.views.length);
 assert.match($("view-list").children[0].textContent, /Level 01 - CeilingCeiling plan · A-201/);
 type($("view-search"), "a-202 floor");
 assert.equal(list().length, 2, "by sheet and kind: Floor, and Finishes, which is a floor plan");
-assert.equal($("btn-select-found").textContent, "Select 2 found");
+assert.equal($("btn-select-found").textContent, "Pick 2 found");
 assert.equal($("pick-count").textContent, "0 of " + init.views.length + " views picked · 2 shown");
 tap($("btn-select-found")); assert.equal(asked().views.length, 2); await serve();
 assert.equal($("scope-words").textContent, "2 views picked.");
@@ -495,13 +511,15 @@ await open();
 const read = side => $("sides-" + side);
 await enter("sides-top", "1/2\"");
 assert.equal(read("left").value, "1/2\""); assert.equal(read("bottom").readOnly, true); assert.equal(read("top").readOnly, false);
-assert.equal($("sides-words").textContent, "Linked: Top goes for all four sides.");
+assert.equal($("sides-words").textContent, "Linked: Top goes for all four sides. Press the chain to set each side.");
+assert.equal($("sides-link").getAttribute("title"), "Press to set each side");
 assert.equal($("sides-link").getAttribute("aria-pressed"), "true");
 await act($("sides-link"));
 assert.equal(settings().linked, false);
 assert.deepEqual(settings().sides, {top: "1/2\"", bottom: "1/2\"", left: "1/2\"", right: "1/2\""});
 assert.equal(read("left").readOnly, false);
 assert.equal($("sides-words").textContent, "An empty box leaves its side alone.");
+assert.equal($("sides-link").getAttribute("title"), "Press to use one distance for all four sides");
 assert.equal(words(), "Expands 1 crop by 1/2\" on the sheet.");
 await enter("sides-left", ""); await enter("sides-bottom", ""); await enter("sides-right", "");
 await enter("sides-left", "1\"");
@@ -542,19 +560,19 @@ assert.ok(!shown("offsets-group"));
 assert.equal($("annotation-words").textContent, "It keeps its distance from the crop.");
 await act($("chk-annotation"));
 assert.equal(settings().annotation, true); assert.ok(shown("offsets-group"));
-assert.equal($("offsets-label").textContent, "Add to its distance from the crop");
+assert.equal($("offsets-label").textContent, "Add to its distance from the crop, on the sheet");
 await enter("offsets-top", "1/8\"");
 assert.equal($("offsets-left").value, "1/8\""); assert.ok($("offsets-left").readOnly);
-assert.equal(words(), "Changes 1 annotation crop."); assert.equal(label(), "Change 1 annotation crop");
+assert.equal(words(), "Changes 1 annotation crop."); assert.equal(label(), "Change 1 view", "no crop changes, one view does");
 assert.equal(dims().filter(d => d[2]).length, 4);
 await enter("sides-top", "1/2\"");
 assert.equal(words(), "Expands 1 crop by 1/2\" on the sheet. Changes 1 annotation crop, too.");
 assert.equal(label(), "Change 1 crop");
 await act($("offsets-link")); assert.equal(settings().annotation_linked, false);
 await act($("mode-shrink"));
-assert.equal($("offsets-label").textContent, "Take from its distance from the crop");
+assert.equal($("offsets-label").textContent, "Take from its distance from the crop, on the sheet");
 await act($("mode-size"));
-assert.equal($("offsets-label").textContent, "Set its distance from the crop");
+assert.equal($("offsets-label").textContent, "Its distance from the crop, on the sheet");
 await act($("chk-annotation"));
 assert.ok(!shown("offsets-group"));
 ''')
@@ -596,7 +614,8 @@ await enter("sides-top", "1/2\"");
         self.run_page(self.SETUP + r'''
 assert.ok(shown("scope-group"));
 assert.deepEqual($("scope-rows").children.map(li => nameIn(li).textContent), ["Level 2"]);
-assert.match(listRow("Level 2").textContent, /Sheet A-101\. Scope box Core\. Stays at 100'-0" × 80'-0"/);
+assert.match(listRow("Level 2").textContent, /Sheet A-101\. Stays at 100'-0" × 80'-0"/);
+assert.equal(listRow("Level 2").textContent.match(/Scope box Core/g).length, 1, "a scope box is named once");
 assert.match(listRow("Level 2").textContent, /Scope box Core sets its crop\./);
 assert.ok(listRow("Level 2").querySelector("label").hidden, "nothing to leave out");
 assert.match(listRow("Level 1").textContent, /100'-0" × 80'-0" becomes 108'-0" × 88'-0"/);
@@ -609,6 +628,7 @@ await act($("chk-detach"));
 assert.equal(settings().detach, true); assert.equal($("chk-detach").checked, true);
 assert.equal(note(), "Takes 1 view off its scope box. Expands 2 crops by 1/2\" on the sheet. 1 view stays as it is. Show why. One Undo takes it all back.");
 assert.equal(label(), "Change 2 crops");
+assert.match(listRow("Level 2").textContent, /Scope box Core\./, "named where no reason names it");
 assert.match(listRow("Level 2").textContent, /100'-0" × 80'-0" becomes 104'-0" × 84'-0"/);
 assert.equal(note().match(/One Undo/g).length, 1);
 ''')
@@ -701,7 +721,7 @@ assert.deepEqual(dims().filter(x => !x[2]).map(x => x.slice(0, 2)), d.moves.map(
 assert.deepEqual(dims().filter(x => x[2]).map(x => x.slice(0, 2)), d.offsets.map(m => [m.side, m.text]));
 assert.deepEqual(names().slice().sort(), ["1", "2", "3", "4", "5", "A", "B", "R", "Ä"].sort());
 assert.equal(svg().querySelectorAll("path.ca-behind--grid").length >= 9, true);
-assert.ok(shown("key-after") && shown("key-band") && shown("key-ann-after") && !shown("key-scale"));
+assert.ok(shown("key-after") && shown("key-band") && shown("key-ann-after") && $("key-scale").classList.contains("ca-unseen"));
 assert.match($("drawing-text").textContent, /^Level 1: crop 100'-0" × 80'-0" becomes 108'-0" × 88'-0"\. top \+4'-0"/);
 ''')
 
@@ -717,9 +737,22 @@ assert.deepEqual(dims().filter(x => !x[2]), [["all", "+2'-0\"", false]]);
     def test_levels_that_lie_on_each_other_are_joined(self):
         self.run_page(r'''
 await open();
-assert.ok(names().includes("Level 2 - Ceiling +1"), names().join());
-const joined = svg().querySelectorAll("g.ca-name").find(g => g.querySelector("text").textContent === "Level 2 - Ceiling +1");
-assert.equal(joined.querySelector("title").textContent, "Level 2 - Ceiling, Level 2");
+// Two levels almost on each other: one is named at the left end of its line, the other at the right.
+const named = words => svg().querySelectorAll("g.ca-name text").find(t => t.textContent === words);
+assert.equal(named("Level 2 - Ceiling").getAttribute("text-anchor"), "start");
+assert.equal(named("Level 2").getAttribute("text-anchor"), "end");
+assert.ok(Number(named("Level 2").getAttribute("x")) > Number(named("Level 2 - Ceiling").getAttribute("x")));
+''', "section")
+        self.run_page(r'''
+await flush(); window.ToolMotion.toggle();
+await serve("init_data");
+const message = waiting("preview"), reply = await python(message);
+const lines = reply.result.drawing.behind, at = lines[0].lines;
+reply.result.drawing.behind = ["Level 2 - Ceiling", "Level 2", "Level 2 - Steel"].map(name => ({kind: "level", name, lines: at}));
+model = reply.result; await answer(message, reply.result);
+assert.deepEqual(names(), ["Level 2 - Ceiling (+1 more)", "Level 2"], "three on one line: two ends, and the third joins");
+const joined = svg().querySelector("g.ca-name");
+assert.equal(joined.querySelector("title").textContent, "Level 2 - Ceiling, Level 2 - Steel");
 ''', "section")
 
     def test_a_move_too_small_to_see_is_drawn_larger_and_said(self):
@@ -729,11 +762,12 @@ await act($("mode-shrink"));
 await enter("sides-top", "1/64\"");
 const s = scaleOf(), now = corners("ca-now"), after = corners("ca-after");
 assert.ok(Math.abs(model.drawing.moves[0].by) * s < 3, "too small to see");
-[[1, 0], [1, 1], [0, 0]].forEach(([axis, corner]) => assert.ok(Math.abs(Math.abs(after[corner][axis] - now[corner][axis]) - 3) < 0.05, "3 pixels"));
-assert.ok(shown("key-scale"));
+// Wide enough that the hatch shows between the two outlines, which cover 2.4 pixels of it.
+[[1, 0], [1, 1], [0, 0]].forEach(([axis, corner]) => assert.ok(Math.abs(Math.abs(after[corner][axis] - now[corner][axis]) - 7) < 0.05, "7 pixels"));
+assert.ok(!$("key-scale").classList.contains("ca-unseen"));
 assert.match($("key-scale").textContent, /^Not to scale/);
 await enter("sides-top", "1\"");
-assert.ok(!shown("key-scale"));
+assert.ok($("key-scale").classList.contains("ca-unseen"));
 nearAll(corners("ca-after"), model.drawing.after);
 ''', "section")
 
@@ -813,7 +847,7 @@ assert.notEqual(state(), "Updating the preview…");
         self.run_page(r'''
 await flush();
 await answer(waiting("init_data"), null, "Revit is busy.");
-assert.equal(words(), "The views could not be read: Revit is busy. Press Try again.");
+assert.equal(words(), "The views could not be read: Revit is busy.");
 assert.ok(problem()); assert.equal(label(), "Try again"); assert.ok(!locked(run()));
 assert.equal(state(), "Views not read");
 assert.ok(reported().some(m => m.includes("init_data failed")));
@@ -867,7 +901,7 @@ await serve("apply");
 assert.ok(shown("result"));
 assert.equal($("result-title").textContent, "Done");
 assert.equal($("result-summary").textContent, "Changed 2 views.");
-assert.match($("result-list").textContent, /Level 1.*101'-0" x 82'-0".*Level 2.*off scope box Core/);
+assert.match($("result-list").textContent, /Level 1.*101'-0" × 82'-0".*Level 2.*off scope box Core/);
 assert.ok(!$("main-body").inert && !locked($("btn-close")));
 assert.equal(document.activeElement, $("result"), "not the button that runs by itself");
 assert.equal(sent("preview").length, before + 1);
@@ -877,8 +911,11 @@ assert.equal(settings().detach, false);
 assert.equal($("sides-top").value, "");
 await serve();
 assert.equal(state(), "Changed");
-assert.match(words(), /^Changed 2 views\. The distances are cleared\. Type a distance/);
+assert.equal(note(), "Changed 2 views. The distances are cleared.", "after a run the foot says only how it went");
 assert.ok(locked(run()));
+await act($("btn-next-view"));
+assert.equal(note(), "Changed 2 views. The distances are cleared.", "drawing another view is no change");
+assert.equal(state(), "Changed");
 let copied = "";
 navigator.clipboard = {writeText: text => { copied = text; return Promise.resolve(); }};
 tap($("btn-copy")); await flush();
@@ -893,12 +930,27 @@ tap($("btn-dismiss")); assert.ok(!shown("result")); assert.equal(document.active
 await open();
 await enter("sides-top", "1/2\"");
 tap(run()); await serve("apply");
-assert.equal($("result-title").textContent, "Done, but not all of it");
+assert.equal($("result-title").textContent, "Partly changed");
 assert.match($("result-list").textContent, /Section 1.*Revit would not change it \(The view is locked\)\./);
 assert.equal(document.body.getAttribute("data-state"), "partial");
 await serve();
-assert.match(words(), /^Done, with refusals\. The report says which\. The distances are cleared\./);
-assert.equal(state(), "Partly changed");
+assert.equal(note(), "Changed 1 view; 1 stays as it was. The report says why. The distances are cleared.");
+assert.equal(state(), "Partly changed", "the header says what the report's title says");
+''', "refuses")
+
+    def test_a_run_that_changes_nothing_keeps_the_distances_and_escape_still_asks(self):
+        self.run_page(r'''
+await open();
+await enter("sides-top", "1/2\"");
+tap(tick_("Level 1")); await serve();
+tap(run()); await serve("apply"); await serve();
+assert.equal($("result-title").textContent, "Nothing was changed");
+assert.equal(state(), "Nothing was changed", "the header says what the report's title says");
+assert.equal(note(), "Nothing was changed. The report says why.");
+assert.equal(settings().sides.top, "1/2\"");
+moveFocus(document.body);
+assert.ok(windowEvent(NS + ":escape", {cancelable: true}).defaultPrevented);
+assert.ok(document.body.querySelector(".ws-dialog"));
 ''', "refuses")
 
     def test_a_changed_project_writes_nothing_and_is_not_an_error(self):
@@ -936,6 +988,330 @@ assert.ok(!problem());
 ''')
 
 
+# The boxes of the drawing's words, measured as the drawing measures them.
+BOXES = r'''
+const boxOf = t => { const words = t.textContent, width = words.length * 7.2 + 4, x = Number(t.getAttribute("x")), y = Number(t.getAttribute("y"));
+  const anchor = t.getAttribute("text-anchor"), left = anchor === "end" ? x - width : anchor === "middle" ? x - width / 2 : x;
+  return [left, y - 11, left + width, y + 3]; };
+const hit = (a, b) => a[0] < b[2] - 0.05 && b[0] < a[2] - 0.05 && a[1] < b[3] - 0.05 && b[1] < a[3] - 0.05;
+function clearOfEachOther(where) {
+  const all = svg().querySelectorAll("g.ca-name text").concat(svg().querySelectorAll("g.ca-dim text"));
+  all.forEach((a, i) => all.slice(i + 1).forEach(b => assert.ok(!hit(boxOf(a), boxOf(b)), where + ": " + a.textContent + " lies on " + b.textContent)));
+  svg().querySelectorAll("g.ca-dim text").forEach(t => { const box = boxOf(t);
+    assert.ok(box[0] >= 0 && box[1] >= 0 && box[2] <= size[0] && box[3] <= size[1], where + ": " + t.textContent + " is off the drawing " + box); });
+}
+const ends = path => path.getAttribute("d").slice(1).split("L").map(p => p.split(" ").map(Number));
+async function only(name) {
+  tap($("scope-picked")); await serve();
+  tap($("btn-clear-views")); await serve();
+  tap($("view-list").querySelectorAll("input").filter(box => b_name(box) === name)[0]); await wait(250); await serve();
+}
+'''
+
+
+@unittest.skipUnless(NODE, "Node required")
+class LabelTests(NodeCase):
+    def test_no_words_lie_on_each_other_on_a_long_low_elevation(self):
+        for width, height in ((320, 240), (835, 325)):
+            with self.subTest(width=width):
+                self.run_page(BOXES + r'''
+size = [WIDTH, HEIGHT];
+await open();
+windowEvent("resize");
+await only("East");
+await enter("sides-top", "1/2\"");
+clearOfEachOther("expand");
+assert.equal(dims().length, 4);
+await act($("chk-annotation"));
+await enter("offsets-top", "1/4\"");
+assert.equal(dims().length, 8);
+clearOfEachOther("with the annotation crop");
+await act($("mode-shrink"));
+clearOfEachOther("shrink");
+'''.replace("WIDTH", str(width)).replace("HEIGHT", str(height)))
+
+    def test_words_with_no_room_go_outside_the_annotation_crop_with_a_line(self):
+        self.run_page(BOXES + r'''
+size = [320, 240];
+await open();
+windowEvent("resize");
+await only("East");
+await enter("sides-top", "1/2\"");
+const leaders = svg().querySelectorAll("path.ca-leader");
+assert.ok(leaders.length, "there is no room for every side of a crop this low");
+const ann = corners("ca-ann"), xs = ann.map(p => p[0]), ys = ann.map(p => p[1]);
+const round = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+leaders.forEach(line => {
+  const words = line.parentNode.querySelector("text");
+  assert.ok(!hit(boxOf(words), round), words.textContent + " is outside the annotation crop");
+  const [from, to] = ends(line), box = boxOf(words);
+  assert.ok(to[0] >= box[0] - 0.1 && to[0] <= box[2] + 0.1 && to[1] >= box[1] - 0.1 && to[1] <= box[3] + 0.1, "the line ends at the words");
+  assert.ok(Math.hypot(to[0] - from[0], to[1] - from[1]) < 130, "a short line");
+});
+''')
+
+    def test_a_dimension_does_not_lie_on_a_grid(self):
+        self.run_page(BOXES + r'''
+size = [835, 325];
+await open();
+windowEvent("resize");
+await enter("sides-top", "1/2\"");
+const grids = svg().querySelectorAll("path.ca-behind--grid").map(ends);
+svg().querySelectorAll("g.ca-dim").forEach(group => {
+  const [a, b] = ends(group.querySelector("path")), upright = Math.abs(a[0] - b[0]) < Math.abs(a[1] - b[1]), axis = upright ? 0 : 1;
+  grids.filter(line => Math.abs(line[0][axis] - line[line.length - 1][axis]) < 1)
+    .forEach(line => assert.ok(Math.abs(line[0][axis] - a[axis]) >= 5, group.getAttribute("data-side") + " lies on a grid at " + line[0][axis]));
+});
+clearOfEachOther("the first screen");
+''')
+
+    def test_joined_names_never_run_into_each_other(self):
+        self.run_page(BOXES + r'''
+size = [835, 385];
+await open();
+windowEvent("resize");
+await enter("sides-top", "2");
+assert.ok(names().some(words => words.includes("more)")), "grids this close share a name");
+clearOfEachOther("far out");
+''')
+
+    def test_what_changes_is_hatched_in_the_drawing_and_in_the_key(self):
+        files = rendered()
+        self.assertIn('fill="url(#ca-hatch-key)"', files["tool.html"])
+        for drawing, key in (("ca-hatch", "ca-key-hatch"), ("ca-hatch-ground", "ca-key-ground")):
+            rule = lambda name, file: re.search(r"^\.%s \{ ([^}]*) \}" % name, files[file], re.M).group(1)
+            self.assertEqual(rule(drawing, "crop-drawing.css"), rule(key, "tool.css"), "the key draws it the same way")
+        self.run_page(r'''
+await open();
+await enter("sides-top", "1/2\"");
+assert.equal(drawn("ca-band").getAttribute("fill"), "url(#ca-hatch)");
+const pattern = svg().querySelector("pattern");
+assert.equal(pattern.getAttribute("id"), "ca-hatch");
+assert.ok(pattern.querySelector("path.ca-hatch") && pattern.querySelector("rect.ca-hatch-ground"));
+''')
+
+
+@unittest.skipUnless(NODE, "Node required")
+class ReviewTests(NodeCase):
+    def test_a_distance_in_the_building_measured_on_the_sheet_is_warned_about_once(self):
+        self.run_page(r'''
+await open();
+assert.ok(!shown("far-words") && !shown("note-far"));
+const said = () => spoken.filter(w => w.includes("choose In the model")).length;
+await enter("sides-top", "2"); await wait(600);
+assert.ok(model.far);
+assert.equal($("far-words").textContent, model.far); assert.ok(shown("far-words"));
+assert.equal(note(), "Expands 1 crop by 2'-0\" on the sheet. " + model.far + " One Undo takes it all back.");
+assert.ok(!locked(run()), "it locks nothing");
+assert.equal(said(), 1);
+assert.match(lastSaid(), /choose In the model\. One Undo takes it all back\.$/);
+await enter("sides-top", "3"); await wait(600);
+assert.equal(said(), 1, "said when it appears, not with every change");
+assert.match(lastSaid(), /^Expands 1 crop by 3'-0"/);
+assert.doesNotMatch(lastSaid(), /choose In the model/);
+await act($("measured-model")); await wait(600);
+assert.ok(!shown("far-words") && !shown("note-far"));
+await act($("measured-sheet")); await wait(600);
+assert.equal(said(), 2, "and again when it comes back");
+''')
+
+    def test_an_active_view_that_cant_be_chosen_says_why_and_is_looked_at_again(self):
+        self.run_page(r'''
+await open();
+assert.equal($("scope-here").textContent, "Site, the active view: its crop is off. Turn on Crop View, then come back.");
+assert.ok(shown("scope-here") && shown("picker"), "also when nothing is chosen");
+windowEvent("blur"); windowEvent("focus"); await serve("init_data"); await serve();
+assert.ok(shown("scope-here") && $("scope-active").disabled, "nothing was turned on");
+await control("set_crop_on", "Site");
+windowEvent("blur"); windowEvent("focus"); await serve("init_data"); await serve();
+assert.ok(!shown("scope-here")); assert.ok(!$("scope-active").disabled);
+assert.equal(scope(), "active"); assert.equal($("view-name").textContent, "Site");
+const reads = sent("init_data").length;
+windowEvent("blur"); windowEvent("focus"); await serve();
+assert.equal(sent("init_data").length, reads, "no need to read again");
+''', "nothing")
+
+    def test_the_list_is_one_stop_with_the_arrows_inside(self):
+        self.run_page(ListTests.SETUP + r'''
+const stops = () => allRows().flatMap(li => li.querySelectorAll("button,input")).filter(el => el.tabIndex === 0);
+const names = () => allRows().map(li => nameIn(li).textContent);
+assert.equal(stops().length, 1, "one stop for the whole list");
+assert.equal(stops()[0], nameIn(listRow("Level 1")), "the view that is drawn");
+assert.deepEqual(names(), ["Level 2", "Key", "Level 1"].sort((a, b) => names().indexOf(a) - names().indexOf(b)));
+const first = names()[0], last = names()[names().length - 1];
+const down = key(nameIn(listRow(first)), "End"); assert.ok(down.defaultPrevented);
+assert.equal(document.activeElement, nameIn(listRow(last))); assert.deepEqual(stops(), [nameIn(listRow(last))]);
+key(document.activeElement, "ArrowDown"); assert.equal(document.activeElement, nameIn(listRow(last)), "the end is the end");
+key(document.activeElement, "Home"); assert.equal(document.activeElement, nameIn(listRow(first)));
+key(document.activeElement, "ArrowDown"); assert.equal(document.activeElement, nameIn(listRow(names()[1])));
+key(document.activeElement, "ArrowUp"); assert.equal(document.activeElement, nameIn(listRow(first)));
+
+const one = nameIn(listRow("Level 1"));
+assert.equal(one.getAttribute("aria-label"), "Level 1. 100'-0\" × 80'-0\" becomes 108'-0\" × 88'-0\".");
+assert.ok(key(one, " ").defaultPrevented);
+assert.deepEqual(asked().left_out, [idOf("Level 1")]); await serve();
+assert.match(one.getAttribute("aria-label"), /^Level 1\. .*Left out\.$/);
+assert.equal(document.activeElement, one, "the keyboard stays on the row");
+key(one, " "); assert.deepEqual(asked().left_out, []); await serve();
+assert.ok(dispatch(one, "keyup", {key: " "}).defaultPrevented, "Space presses no button on the way up");
+
+const two = nameIn(listRow("Level 2"));
+assert.match(two.getAttribute("aria-label"), /^Level 2\. .*Stays at .* Scope box Core sets its crop\.$/);
+const before = sent("preview").length;
+key(two, " "); assert.equal(sent("preview").length, before, "nothing to leave out");
+assert.ok(key(two, "Enter").defaultPrevented);
+assert.equal(asked().shown, idOf("Level 2")); await serve();
+assert.equal(two.getAttribute("aria-current"), "true");
+assert.deepEqual(stops(), [two]);
+assert.ok(!key(two, "Home", {ctrlKey: true}).defaultPrevented);
+''')
+
+    def test_the_list_and_its_heading_in_a_narrow_window(self):
+        page = rendered()["tool.html"]
+        box = page.index('id="list-scroll"')
+        self.assertLess(page.index('id="views-title"'), box)
+        self.assertLess(page.index('id="views-count"'), box)
+        self.assertLess(box, page.index('id="scope-rows"'))
+        self.assertRegex(page, r'id="scope-names" aria-label="Views in scope"')
+        css = rendered()["tool.css"]
+        self.assertRegex(css, r"\.ca \.ca-preview \{ position: relative;", "what is for a screen reader alone stays in the pane")
+        narrow = css[css.index("@media (max-width: 760px) {"):]
+        self.assertRegex(narrow, r"\.ca-list \{ max-height: 60vh; overflow: auto; \}")
+        self.run_page(r'''
+assert.deepEqual($("main-body").children.map(c => c.id), ["preview-pane", "control-rail", "pane-divider"], "the drawing first");
+''', before="narrow = true;")
+
+    def test_enter_in_a_box_goes_to_the_button_and_does_not_press_it(self):
+        self.run_page(r'''
+await open();
+await enter("sides-top", "1/2\"");
+assert.ok(!locked(run()));
+assert.ok(key($("sides-top"), "Enter").defaultPrevented);
+assert.equal(document.activeElement, run()); nothingWaits("apply");
+assert.ok(dispatch(run(), "keydown", {key: "Enter", repeat: true}).defaultPrevented, "a held Enter presses nothing");
+assert.ok(!dispatch(run(), "keydown", {key: "Enter", repeat: false}).defaultPrevented);
+type($("sides-top"), "wide"); key($("sides-top"), "Enter");
+await wait(250); await serve();
+assert.ok(shown("error-sides-top"), "the mistake is said at once");
+''')
+
+    def test_linked_boxes_are_no_stops_for_tab(self):
+        self.run_page(r'''
+await open();
+const stop = side => $("sides-" + side).tabIndex;
+assert.deepEqual(["top", "left", "right", "bottom"].map(stop), [0, -1, -1, -1]);
+await act($("sides-link"));
+assert.deepEqual(["top", "left", "right", "bottom"].map(stop), [0, 0, 0, 0]);
+''')
+
+    def test_the_start_of_a_run_is_said_and_the_window_dims(self):
+        self.assertRegex(rendered()["tool.css"], r"#main-body\[inert\]\s*\{[^}]*opacity")
+        self.run_page(r'''
+await open();
+await enter("sides-top", "1/2\"");
+tap(run());
+assert.equal(lastSaid(), "Revit is making the change."); assert.ok($("main-body").inert);
+await serve("apply"); await serve();
+''')
+
+    def test_the_button_counts_views_when_they_and_the_crops_differ(self):
+        self.run_page(ListTests.SETUP + r'''
+assert.equal(label(), "Change 1 crop");
+await act($("chk-annotation"));
+await enter("offsets-top", "1/8\"");
+assert.equal(model.views.filter(v => v.state === "changes" && v.after).length, 1);
+assert.equal(label(), "Change 2 views", "one view changes its annotation crop alone");
+''')
+
+    def test_the_link_in_the_foot_says_where_it_goes(self):
+        self.run_page(r'''
+await open();
+await act($("scope-sheet"));
+await enter("sides-top", "1/2\"");
+assert.equal($("btn-why").textContent, "Show why");
+tap(tick_("Level 1")); await serve();
+assert.equal($("btn-why").textContent, "Show why", "a view still stays for a reason");
+''')
+        self.run_page(r'''
+await open();
+tap($("scope-picked")); await serve();
+tap($("btn-clear-views")); await serve();
+for (const name of ["Level 1", "Level 2"]) tap($("view-list").querySelectorAll("input").filter(box => b_name(box) === name)[0]);
+await wait(250); await serve();
+await enter("sides-top", "1/2\"");
+await act($("chk-detach"));
+assert.equal(words(), "Takes 1 view off its scope box. Expands 2 crops by 1/2\" on the sheet.");
+assert.equal($("btn-why").textContent, "Show the list", "nothing stays");
+assert.ok(shown("btn-why"));
+tap(tick_("Level 2")); await serve();
+tap(tick_("Level 1")); await serve();
+assert.equal(words(), "Every view that could change is left out. Check one in the list.");
+assert.equal($("btn-why").textContent, "Show the list");
+''')
+
+    def test_the_picker_and_the_scopes_use_the_words_of_grid_bubbles(self):
+        page = rendered()["tool.html"]
+        for words in ("<span>On its sheet</span>", "<span>Picked only</span>", ">Pick all</button>", ">List of views</button>",
+                      "An empty box keeps the width or the height as it is."):
+            self.assertIn(words, page)
+        self.assertRegex(rendered()["tool.css"], r"\.ws-segment label span \{ white-space: nowrap")
+        self.run_page(r'''
+await open();
+assert.ok($("scopes").classList.contains("ca-four"), "selected, active, its sheet and picked");
+assert.equal($("scopes").style["--col"], "0"); assert.equal($("scopes").style["--row"], "0");
+tap($("scope-picked")); await serve();
+assert.equal($("scopes").style["--col"], "1"); assert.equal($("scopes").style["--row"], "1");
+''', "refuses")
+        self.run_page(r'''
+await open();
+assert.ok(!$("scopes").classList.contains("ca-four"));
+''')
+
+    def test_a_number_in_the_search_is_a_whole_number(self):
+        self.run_page(r'''
+await open();
+tap($("scope-picked")); await serve();
+const found = () => $("view-list").children.filter(c => !c.hidden).map(c => c.textContent);
+type($("view-search"), "level 1"); assert.equal(found().length, 5, "1 is 01, and not 10 or 21");
+assert.ok(found().every(words => words.startsWith("Level 01")));
+type($("view-search"), "level 0"); assert.equal(found().length, 0);
+type($("view-search"), "21 elev"); assert.equal(found().length, 1);
+await wait(500); assert.equal(lastSaid(), "1 found");
+''', "tower")
+
+    def test_escape_asks_before_it_throws_changes_away(self):
+        self.run_page(r'''
+const escape = () => windowEvent(NS + ":escape", {cancelable: true});
+const dialog = () => document.body.querySelector(".ws-dialog");
+const answerWith = word => tap(dialog().querySelectorAll("button").find(b => b.textContent === word));
+await open();
+assert.ok(!escape().defaultPrevented, "nothing was set up: the window closes");
+await enter("sides-top", "1/2\"");
+assert.ok(escape().defaultPrevented);
+assert.equal(dialog().querySelector(".ws-dialog__title").textContent, "Close Bulk Crop Adjust?");
+assert.equal(dialog().querySelector(".ws-dialog__body").textContent, "The changes you set up have not been made.");
+answerWith("Cancel"); await flush(); assert.equal(sent("close_window").length, 0);
+escape(); answerWith("Close"); await flush(); assert.equal(sent("close_window").length, 1);
+type($("sides-top"), "2");
+assert.ok(escape().defaultPrevented, "typed and not yet shown"); answerWith("Cancel"); await flush();
+await wait(250); await serve();
+tap(run()); await serve("apply"); await serve();
+moveFocus(document.body);
+assert.ok(!escape().defaultPrevented, "it was made");
+''')
+
+    def test_what_the_window_opened_with_is_closed_without_asking(self):
+        self.run_page(r'''
+await flush(); window.ToolMotion.toggle();
+const message = waiting("init_data"), reply = await python(message);
+reply.result.settings.sides = {top: "1/2\"", bottom: "", left: "", right: ""};
+init = reply.result; await answer(message, reply.result);
+await serve();
+assert.ok(!locked(run()), "what was used last is there already");
+assert.ok(!windowEvent(NS + ":escape", {cancelable: true}).defaultPrevented);
+''')
+
+
 @unittest.skipUnless(NODE, "Node required")
 class WindowTests(NodeCase):
     def test_focus_back_from_revit_asks_again(self):
@@ -948,6 +1324,60 @@ assert.equal(sent("preview").length, before + 1);
 await serve();
 assert.match($("cards").textContent, /40'-0"/);
 windowEvent("focus"); assert.equal(sent("preview").length, before + 1);
+''')
+
+    def test_a_press_on_coming_back_from_revit(self):
+        self.run_page(r'''
+await open();
+await enter("sides-top", "1/2\"");
+windowEvent("blur"); windowEvent("focus"); tap(run());
+nothingWaits("apply");
+assert.equal(words(), "Looking at the project again. If nothing has changed there, Revit makes the change.");
+await serve("preview");
+assert.equal(sent("apply").length, 1, "nothing had changed, so one press is enough");
+await serve("apply"); await serve();
+await enter("sides-top", "1/2\"");
+windowEvent("blur"); await control("set_crop", "Level 1", [0, 0, 40, 40]); windowEvent("focus"); tap(run());
+await serve("preview");
+assert.equal(sent("apply").length, 1, "something else would happen now, so it has to be looked at");
+assert.match(note(), /^Check the preview, then press again\./);
+type($("sides-top"), "2\""); tap(run()); await serve();
+assert.equal(sent("apply").length, 1, "what was just typed has not been seen yet");
+''')
+
+    def test_a_note_of_the_browser_about_sizes_is_no_error(self):
+        """It comes when a small window is maximized."""
+        self.run_page(r'''
+await open();
+const before = state();
+windowEvent("error", {message: "ResizeObserver loop completed with undelivered notifications."});
+assert.equal(state(), before); assert.ok(!$("main-body").inert);
+windowEvent("error", {message: "boom", error: new Error("boom")});
+assert.equal(state(), "Stopped");
+''')
+
+    def test_a_page_that_breaks_during_the_run(self):
+        self.run_page(r'''
+await open();
+await enter("sides-top", "1/2\"");
+tap(run());
+assert.ok($("near-words").textContent.length > 0);
+windowEvent("error", {message: "boom", error: new Error("boom")});
+assert.equal($("action-note").textContent.trim(), words(), "nothing of the old sentence stays"); assert.equal($("near-words").textContent, "");
+assert.equal(words(), "The page stopped working while Revit was making the change. Look at the project; one Undo takes the change back. Then close this window and run the tool again.");
+''')
+
+    def test_what_went_wrong_is_still_said_after_a_look_at_revit(self):
+        self.run_page(r'''
+await open();
+await enter("sides-top", "1/2\"");
+assert.equal($("near-words").textContent, words(), "beside what is typed, for a window too low to show the foot");
+tap(run()); await answer(waiting("apply"), null, "Revit said no."); await serve();
+assert.equal(words(), "Nothing was changed: Revit said no.");
+windowEvent("blur"); windowEvent("focus"); await serve();
+assert.equal(words(), "Nothing was changed: Revit said no.");
+await enter("sides-top", "1\"");
+assert.doesNotMatch(words(), /Revit said no/);
 ''')
 
     def test_a_view_that_is_gone_is_said_and_dropped(self):

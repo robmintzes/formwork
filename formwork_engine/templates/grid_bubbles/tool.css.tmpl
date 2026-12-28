@@ -40,7 +40,7 @@
 .ws .gb-grid-row__end select { width: 100%; padding: 3px 2px; }
 
 /* What the last press did. It stays until it is closed. */
-.gb-result { margin-bottom: 22px; padding: 12px 14px; border: {{ stroke_hairline }} solid var(--accent); background: var(--card); font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+.gb-result { margin-bottom: 22px; padding: 12px 14px; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
 .gb-result h2 { margin: 0 0 6px; padding: 0; border: 0; font: {{ font_weight_display }} {{ font_size_title }}/1.15 var(--display); color: var(--ink); }
 .gb-result__summary { margin: 0 0 8px; }
 .gb-result__list { max-height: 240px; overflow: auto; }
@@ -111,6 +111,7 @@
 .gb-key-gone { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 3 3; }
 .gb-key-cut { stroke: var(--ink); stroke-width: 3.5; }
 .gb-key-ghost { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.gb-key-moved { fill: var(--accent); stroke: var(--ink); stroke-width: 1.5; }
 .gb-key-stay { stroke: {{ color_status_warning_fg }}; stroke-width: 1.6; }
 .gb .ws-caption { margin-top: 4px; }
 .gb .ws-caption span:first-child, .gb .ws-caption span:last-child { display: inline; white-space: normal; }
@@ -136,6 +137,7 @@
   .gb .gb-boxed[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .gb-wing__glyph, .gb-key-ring, .gb-key-cap, .gb-key-cut, .gb-key-ghost, .gb-key-stay { stroke: CanvasText; }
   .gb-key-flip, .gb-key-gone { stroke: Highlight; }
+  .gb-key-moved { fill: Highlight; stroke: CanvasText; }
   .gb-result__problems { border-left-color: CanvasText; }
 }
 

@@ -111,7 +111,8 @@ def run(doc, plan):
     rows = [{"key": row["key"], "from": row["box"]["name"], "name": row["name"], "reason": reason or ""} for row, (_, reason) in zip(plan.rows, done)]
     worked = len([row for row in rows if not row["reason"]])
     return {"status": "failed" if not worked else "success" if worked == len(rows) else "partial",
-            "summary": u"Copied {}{}".format(plans.copied(worked), plan.where()) if worked else "Nothing was copied", "rows": rows,
+            "summary": u"Copied {}{}{}".format("" if worked == len(rows) else "{} of ".format(worked), plans.copied(len(rows)), plan.where())
+                       if worked else "Nothing was copied", "rows": rows,
             "warnings": [u"Revit warns: {}".format(text) for text in warnings]}
 
 

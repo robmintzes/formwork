@@ -39,15 +39,18 @@ def key_of(link, box):
     return "{}:{}".format(link["id"], box["id"])
 
 
+def _refused_letters(text):
+    """Why Revit won't take a name with this in it, or ""."""
+    return u"Revit names can't have any of these: {}".format(u" ".join(PROHIBITED)) if any(letter in PROHIBITED for letter in text) else ""
+
+
 def wrong_with(name, is_valid):
     """Why Revit won't take a name, in a sentence, or ""."""
     if not name:
         return "Enter a name."
     if len(name) > LONGEST:
         return "Enter a shorter name."
-    if any(letter in PROHIBITED for letter in name) or not is_valid(name):
-        return u"Revit names can't have any of these: {}".format(u" ".join(PROHIBITED))
-    return ""
+    return _refused_letters(name) or ("" if is_valid(name) else "Revit won't take this name.")
 
 
 # -- the workset -------------------------------------------------------------------------------
@@ -117,7 +120,7 @@ class Plan(object):
         for row in self.rows:
             name = same_name(row["name"])
             row["problem"] = wrong_with(row["name"], is_valid) or (
-                "This project has a scope box with this name." if name in taken else "Another copy has this name." if times[name] > 1 else "")
+                "This project has a scope box with this name. If it is the same one, press Remove." if name in taken else "Another copy has this name." if times[name] > 1 else "")
 
     def can_run(self):
         return bool(self.rows) and not any(row["problem"] for row in self.rows) and not (self.workset and self.workset["problem"])
@@ -125,7 +128,8 @@ class Plan(object):
     def for_page(self):
         """The model that the window's ``preview`` describes, but for its revision."""
         wrong = len([row for row in self.rows if row["problem"]])
-        return {"can_run": self.can_run(), "prefix": self.prefix, "suffix": self.suffix, "gone": self.gone, "workset": self.workset,
+        return {"can_run": self.can_run(), "affixes": {"prefix": _refused_letters(self.prefix), "suffix": _refused_letters(self.suffix)},
+                "gone": self.gone, "workset": self.workset,
                 "counts": {"chosen": len(self.rows), "wrong": wrong},
                 "rows": [{"key": row["key"], "link": row["link"]["name"], "from": row["box"]["name"], "name": row["name"], "own": row["own"], "problem": row["problem"]}
                          for row in self.rows]}
@@ -134,7 +138,7 @@ class Plan(object):
         """Where the copies go, as the end of a sentence, or ""."""
         if self.workset is None:
             return u""
-        return u" on the {} workset {}".format("new" if self.workset["id"] is None else "existing", self.workset["name"])
+        return u" to the {}workset {}".format("new " if self.workset["id"] is None else "", self.workset["name"])
 
 
 def text_of_affix(value):

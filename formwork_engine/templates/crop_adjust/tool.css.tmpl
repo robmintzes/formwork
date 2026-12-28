@@ -30,7 +30,6 @@
 .ca-box--right { grid-area: right; }
 .ca-box--bottom { grid-area: bottom; }
 .ws .ca-box input { width: 100%; min-width: 0; text-align: center; }
-.ws .ca-box input::placeholder { color: var(--muted); opacity: 1; }
 .ws .ca-box input.ca-mirrored { border-style: dashed; background: transparent; color: var(--muted); }
 .ca-chain { grid-area: link; justify-self: center; display: inline-flex; align-items: center; justify-content: center; width: {{ control_height }}; height: {{ control_height }}; padding: 0; border: {{ stroke_control }} solid var(--line-strong); border-radius: {{ field_radius }}; background: var(--card); color: var(--ink); cursor: pointer; }
 .ca-chain svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
@@ -38,8 +37,20 @@
 .ca-chain[aria-pressed="false"] .ca-chain__join { display: none; }
 .ca-distances .ws-note { margin-top: 6px; }
 
+/* A warning, beside what it is about. It locks nothing. */
+.ca-unseen { visibility: hidden; }
+/* What will happen, beside what is typed, where the drawing and the foot are out of sight. */
+.ca-near { display: none; margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid var(--accent); font-size: var(--fs-mono); line-height: 1.45; }
+.ca-near:empty { display: none; }
+.ca-warn { margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid {{ color_status_warning_fg }}; background: {{ color_status_warning_bg }}; color: var(--ink); font-size: var(--fs-mono); line-height: 1.45; }
+
+/* Every name on one line. Four scopes go in two rows of two for it. */
+.ca .ws-segment label span { white-space: nowrap; }
+.ca .ca-four { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; }
+.ca .ca-four .ws-segment__indicator { bottom: auto; width: calc((100% - 6px) / 2); height: calc((100% - 6px) / 2); transform: translate(calc(100% * var(--col)), calc(100% * var(--row))); }
+
 /* What the last press did. It stays until it is closed. */
-.ca-result { margin-bottom: 22px; padding: 12px 14px; border: {{ stroke_hairline }} solid var(--accent); background: var(--card); font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+.ca-result { margin-bottom: 22px; padding: 12px 14px; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
 .ca-result h2 { margin: 0 0 6px; padding: 0; border: 0; font: {{ font_weight_display }} {{ font_size_title }}/1.15 var(--display); color: var(--ink); }
 .ca-result__summary { margin: 0 0 8px; }
 .ca-result__list { max-height: 240px; margin: 0; padding: 0; overflow: auto; list-style: none; }
@@ -50,7 +61,8 @@
 .ca-result__actions { display: flex; gap: 18px; margin-top: 8px; }
 
 /* The pane: the drawing and its numbers fill it, and the list of views follows, with its heading in sight. */
-.ca .ca-preview { overflow: auto; padding: 12px 20px 16px; }
+/* Positioned, so that what only a screen reader gets stays inside the pane and doesn't make the window scroll. */
+.ca .ca-preview { position: relative; overflow: auto; padding: 12px 20px 16px; }
 .ca-screen { display: flex; flex: 0 0 auto; flex-direction: column; min-height: calc(100% - 52px); }
 .ca .ca-screen > .ws-canvas { flex: 1 0 240px; min-height: 240px; height: auto; }
 .ca-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; }
@@ -78,7 +90,8 @@
 .ca-key-ann { fill: none; stroke: var(--muted); stroke-width: 1.25; stroke-dasharray: 1.5 4; }
 .ca-key-ann-after { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: 2.5 3.5; }
 .ca-key-behind { fill: none; stroke: var(--muted); stroke-width: 1; opacity: .75; }
-.ca-key-band { fill: var(--accent-soft); stroke: var(--line-strong); stroke-width: 1; }
+.ca-key-ground { fill: var(--accent-soft); stroke: none; }
+.ca-key-hatch { fill: none; stroke: var(--accent); stroke-width: 1.5; }
 
 /* The numbers of the view on screen. */
 .ca-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 14px; margin: 10px 0 0; padding: 0; list-style: none; }
@@ -115,6 +128,9 @@
 .ca .ws-actions__note:not(.problem) { color: var(--ink); }
 .ca .ws-actions__note .ca-link { padding-top: 0; padding-bottom: 0; font: inherit; }
 .ca .ws-actions__note.problem .ca-link { color: inherit; }
+.ca-note-far { padding: 0 6px; border-left: 3px solid {{ color_status_warning_fg }}; background: {{ color_status_warning_bg }}; }
+/* Controls that can't be used while the views are read or Revit works look it. */
+.ca #main-body[inert] { opacity: .55; }
 .ca .ws-primary { justify-content: center; }
 /* Unavailable, not disabled: it keeps focus, and the note beside it says why. */
 .ca .btn--primary[aria-disabled="true"] { border-color: var(--line-strong); background: var(--sunken); color: color-mix(in srgb, {{ color_text_secondary }} 75%, {{ color_text_primary }}); opacity: 1; cursor: not-allowed; }
@@ -127,10 +143,26 @@
   .ca-chain[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .ca-row:has([aria-current="true"]) { box-shadow: none; border-left: 3px solid Highlight; }
   .ca-row__mark { forced-color-adjust: none; border-color: CanvasText; background: linear-gradient(CanvasText, CanvasText) center / 8px 2px no-repeat; }
-  .ca-why, .ca-result__problems { border-left-color: CanvasText; }
-  .ca-key-now, .ca-key-ann, .ca-key-behind, .ca-key-band { stroke: CanvasText; }
+  .ca-why, .ca-result__problems, .ca-warn, .ca-note-far { border-left-color: CanvasText; }
+  .ca-key-now, .ca-key-ann, .ca-key-behind, .ca-key-band, .ca-key-hatch { stroke: CanvasText; }
+  .ca .ca-four .ws-segment__indicator { forced-color-adjust: none; background: Highlight; }
   .ca-key-after, .ca-key-ann-after { stroke: Highlight; }
-  .ca-key-band { fill: none; }
+  .ca-key-band, .ca-key-ground { fill: none; }
+}
+
+/* A window that isn't tall gives the drawing what the header and the foot can spare. */
+@media (min-width: 761px) and (max-height: 800px) {
+  .ca .ws-header { padding-top: 8px; padding-bottom: 8px; }
+  /* The name first, the firm's line after it: one line of header instead of two. */
+  .ca .ws-header > div:first-child { display: flex; flex-direction: row-reverse; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 2px 14px; }
+  .ca .ws-title { margin: 0; font-size: 30px; white-space: nowrap; }
+  .ca .ws-wordmark { height: 40px; }
+  .ca .ws-actions { padding-top: 8px; padding-bottom: 8px; }
+}
+@media (min-width: 761px) and (max-width: 860px) and (max-height: 800px) {
+  .ca .ws-header { column-gap: 10px; padding-left: 18px; padding-right: 18px; }
+  .ca .ws-header__tools { gap: 8px; }
+  .ca .ws-motion { min-width: 0; padding: 0; gap: 6px; }
 }
 
 /* A short window on a wide screen: the drawing keeps its size and the pane scrolls. */
@@ -138,7 +170,8 @@
   .ca .ca-screen > .ws-canvas { flex-basis: 200px; min-height: 200px; }
 }
 
-/* A narrow window: the choices, then the drawing, then the list, on one page. */
+/* A narrow window: the drawing and the list, then the choices, on one page. The list scrolls by itself, so that the
+   button isn't a whole project's views away. */
 @media (max-width: 760px) {
   html:has(body.ca) { scroll-padding-bottom: 210px; }
   .ca .ws-header { padding-top: 8px; padding-bottom: 6px; row-gap: 2px; }
@@ -150,6 +183,7 @@
   .ca .ws-step { margin-bottom: 12px; padding-bottom: 14px; }
   .ca .ws-step h2 { margin-bottom: 8px; }
   .ca-pick { max-height: 180px; }
+  .ca-list { max-height: 60vh; overflow: auto; }
   .ca .ca-preview { overflow: visible; min-height: 0; padding: 12px 18px; }
   .ca-screen { min-height: 0; }
   .ca .ca-screen > .ws-canvas { flex: none; height: 300px; }
@@ -165,4 +199,5 @@
   html:has(body.ca) { scroll-padding-bottom: 0; }
   .ca .ws-actions { position: static; }
   .ca .ca-screen > .ws-canvas { height: 240px; }
+  .ca-near:not(:empty) { display: block; }
 }

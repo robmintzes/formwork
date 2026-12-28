@@ -101,23 +101,23 @@ class PlanTests(ToolCase):
     def test_names_that_are_taken_or_that_two_copies_would_have(self):
         model = self.preview("Level 1", "Level 2", ("Tower (North)", "Podium"), ("Tower (South)", "Podium"))
         self.assertEqual([(row["name"], row["problem"]) for row in model["rows"]], [
-            ("Level 1", "This project has a scope box with this name."), ("Level 2", ""), ("Podium", "Another copy has this name."), ("Podium", "Another copy has this name.")])
+            ("Level 1", "This project has a scope box with this name. If it is the same one, press Remove."), ("Level 2", ""), ("Podium", "Another copy has this name."), ("Podium", "Another copy has this name.")])
         self.assertEqual((model["can_run"], model["counts"]), (False, {"chosen": 4, "wrong": 3}))
         model = self.preview("Level 1", ("Tower (North)", "Podium"), ("Tower (South)", "Podium"), prefix="S - ", own={("Tower (South)", "Podium"): " Podium south "})
         self.assertEqual([(row["name"], row["own"], row["problem"]) for row in model["rows"]], [("S - Level 1", False, ""), ("S - Podium", False, ""), ("Podium south", True, "")])
         self.assertTrue(model["can_run"])
-        self.assertEqual(self.preview("Level 2", own={"Level 2": "CORE"})["rows"][0]["problem"], "This project has a scope box with this name.", "Revit doesn't care about case")
+        self.assertEqual(self.preview("Level 2", own={"Level 2": "CORE"})["rows"][0]["problem"], "This project has a scope box with this name. If it is the same one, press Remove.", "Revit doesn't care about case")
         self.assertEqual(self.preview("Level 2", suffix=" (link)")["rows"][0]["name"], "Level 2 (link)")
         self.assertEqual(self.preview("Level 2", prefix="x" * 200)["rows"][0]["problem"], "Enter a shorter name.")
         ScopeBox(self.doc, "Level 3 ", (0, 0, 0))
         self.window.project = None
-        self.assertEqual(self.preview("Level 3")["rows"][0]["problem"], "This project has a scope box with this name.", "a space at the end is not another name")
+        self.assertEqual(self.preview("Level 3")["rows"][0]["problem"], "This project has a scope box with this name. If it is the same one, press Remove.", "a space at the end is not another name")
 
     def test_names_that_revit_does_not_take(self):
         for name, problem in (("", "Enter a name."), ("  ", "Enter a name."), ("a:b", "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~"), ("x" * 201, "Enter a shorter name.")):
             self.assertEqual(self.preview("Level 2", own={"Level 2": name})["rows"][0]["problem"], problem)
         with mock.patch.object(self.script.reader.DB.NamingUtils, "IsValidName", staticmethod(lambda name: False)):
-            self.assertRegex(self.preview("Level 2")["rows"][0]["problem"], "can't have any")
+            self.assertEqual(self.preview("Level 2")["rows"][0]["problem"], "Revit won't take this name.")
 
     def test_the_workset(self):
         for asked, found in (({"id": 1}, {"id": 1, "name": "Architecture", "note": "", "problem": ""}),
@@ -142,14 +142,14 @@ class PlanTests(ToolCase):
     def test_boxes_that_are_gone_or_named_twice(self):
         key = self.keys["Harbor Library - Structure", "Level 2"]
         model = self.window.preview([{"key": "1:2"}, {"key": key}, {"key": key, "name": "x"}, {"key": "1:2"}], 7, None, self.init["workset"])
-        self.assertEqual((model["gone"], [row["name"] for row in model["rows"]], model["prefix"], model["suffix"]), (["1:2"], ["Level 2"], "", ""))
+        self.assertEqual((model["gone"], [row["name"] for row in model["rows"]], model["affixes"]), (["1:2"], ["Level 2"], {"prefix": "", "suffix": ""}))
         self.assertFalse(self.window.preview(None)["can_run"])
 
 
 class RunTests(ToolCase):
     def test_copies_come_to_the_place_the_link_shows(self):
         done = self.apply("Level 2", ("Tower (North)", "Podium"), ("Tower (South)", "Podium"), own={("Tower (South)", "Podium"): "Podium south"})["done"]
-        self.assertEqual((done["status"], done["summary"]), ("success", "Copied 3 scope boxes on the existing workset Shared Levels and Grids"))
+        self.assertEqual((done["status"], done["summary"]), ("success", "Copied 3 scope boxes to the workset Shared Levels and Grids"))
         boxes = self.boxes()
         north, south = boxes["Podium"].middle, boxes["Podium south"].middle
         self.assertEqual([round(value, 6) for value in (north.X, north.Y, north.Z)], [round(200 + 60 * math.cos(math.radians(30)), 6), 30, 20])
@@ -160,7 +160,7 @@ class RunTests(ToolCase):
 
     def test_a_new_workset_is_part_of_the_step(self):
         done = self.apply("Level 2", workset={"new": "Scope Boxes"})["done"]
-        self.assertEqual(done["summary"], "Copied 1 scope box on the new workset Scope Boxes")
+        self.assertEqual(done["summary"], "Copied 1 scope box to the new workset Scope Boxes")
         self.assertEqual((self.doc.worksets[-1].Name, self.boxes()["Level 2"].WorksetId.IntegerValue), ("Scope Boxes", self.doc.worksets[-1].Id.IntegerValue))
         self.window = self.script.CopyScopeBoxesWindow(self.doc)
         init = self.window.init_data()
@@ -191,10 +191,15 @@ class RunTests(ToolCase):
         done = self.apply("Level 2")["done"]
         self.assertEqual((self.init["workset"], done["summary"]), (None, "Copied 1 scope box"))
 
+    def test_a_prefix_that_no_name_can_have(self):
+        model = self.preview("Level 2", "Level 3", prefix="A: ", suffix=" - new")
+        self.assertRegex(model["affixes"]["prefix"], "can't have any of these")
+        self.assertEqual((model["affixes"]["suffix"], model["counts"]["wrong"]), ("", 2))
+
     def test_one_that_revit_refuses_costs_the_others_nothing(self):
         self.doc.refuses_copies = ("Level 2",)
         done = self.apply("Level 2", "Level 3")["done"]
-        self.assertEqual((done["status"], done["summary"]), ("partial", "Copied 1 scope box on the existing workset Shared Levels and Grids"))
+        self.assertEqual((done["status"], done["summary"]), ("partial", "Copied 1 of 2 scope boxes to the workset Shared Levels and Grids"))
         self.assertEqual([(row["name"], bool(row["reason"])) for row in done["rows"]], [("Level 2", True), ("Level 3", False)])
 
     def test_a_copy_that_comes_out_differently_is_taken_back(self):
@@ -242,11 +247,11 @@ class WindowTests(ToolCase):
     def test_only_the_last_preview_can_run_and_only_once(self):
         first, last = self.preview("Level 2"), self.preview("Level 3")
         for stale in (first["revision"], None):
-            with self.assertRaisesRegex(ValueError, "preview has changed"):
+            with self.assertRaisesRegex(ValueError, "names were checked before"):
                 self.window.apply(stale)
         self.assertEqual(self.window.apply(last["revision"])["done"]["status"], "success")
         for call in (lambda: self.window.apply(last["revision"]), lambda: self.window.apply(self.preview("Level 1")["revision"])):
-            with self.assertRaisesRegex(ValueError, "preview has changed"):
+            with self.assertRaisesRegex(ValueError, "names were checked before"):
                 call()
 
     def test_a_project_or_a_link_that_changed(self):
@@ -277,7 +282,7 @@ class WindowTests(ToolCase):
         self.assertEqual(meanwhile(put(structure, source=None), put(structure, source=source)),
                          [{"box": "Level 2", "what": "It is no longer in Harbor Library - Structure, or the link isn't loaded."}])
         core = self.boxes()["Core"]
-        self.assertEqual(meanwhile(put(core, _name="Level 2"), put(core, _name="Core")), [{"box": "Level 2", "what": "This project has a scope box with this name."}])
+        self.assertEqual(meanwhile(put(core, _name="Level 2"), put(core, _name="Core")), [{"box": "Level 2", "what": "This project has a scope box with this name. If it is the same one, press Remove."}])
         shared = self.doc.worksets[1]
         self.assertEqual(meanwhile(put(shared, Name="Grids"), put(shared, Name="Shared Levels and Grids")), [{"box": "", "what": "The workset Shared Levels and Grids is not what it was."}])
         self.assertEqual(meanwhile(put(shared, IsOpen=False), put(shared, IsOpen=True)),

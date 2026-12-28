@@ -34,7 +34,7 @@ class CopyScopeBoxesWindow(WebToolWindow):
         self.plan = None            # what that model showed
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1240, 800
-        self.MinWidth, self.MinHeight = 390, 560
+        self.MinWidth, self.MinHeight = 390, 600        # any lower, and the page would open without its button
 
     def project_changed(self, sender, args):
         """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
@@ -48,7 +48,7 @@ class CopyScopeBoxesWindow(WebToolWindow):
         if revit.doc is None or not revit.doc.Equals(self.doc):
             return u"Another project is active in Revit. Go back to {} to go on.".format(self.doc.Title)
         if self.doc.IsReadOnly or self.doc.IsModifiable:
-            return "Revit is busy with this project. Finish what you are doing there, then try again."
+            return "Revit is busy with this project. Finish what you are doing there."
         return None
 
     def _at_home(self):
@@ -106,7 +106,7 @@ class CopyScopeBoxesWindow(WebToolWindow):
                     can't have this name, in a sentence, or ""}]
         counts      {"chosen", "wrong": how many can't have their name}
         workset     {"id" or None for a new one, "name", "note", "problem"}, or None in a project without worksets
-        prefix, suffix  as they were understood
+        affixes     {"prefix", "suffix"}: why Revit won't take a name with that in it, or ""
         gone        [key] of the scope boxes that aren't there any more"""
         self._at_home()
         self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
@@ -120,7 +120,7 @@ class CopyScopeBoxesWindow(WebToolWindow):
         ``init_data`` and a new ``preview`` after either. Raises unless it was the last model."""
         self._at_home()
         if self.plan is None or revision != self.revision or not self.plan.can_run():
-            raise ValueError("The preview has changed. Look at it again, then press the button.")
+            raise ValueError("The names were checked before the last change. Look at them again, then press the button.")
         shown, self.plan, self.project = self.plan, None, None
         workset = shown.workset and ({"new": shown.workset["name"]} if shown.workset["id"] is None else {"id": shown.workset["id"]})
         now = self._plan([{"key": row["key"], "name": row["name"] if row["own"] else None} for row in shown.rows], shown.prefix, shown.suffix, workset)
