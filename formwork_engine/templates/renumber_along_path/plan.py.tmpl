@@ -340,7 +340,9 @@ class Review(object):
             for category, members in sorted(groups, key=lambda group: bool(came_along) and group[0] == self.doors)]     # what was picked, first
         model["room_derived"] = {"convention": settings["room_convention"], "phase": self.phase_name, "skipped": skipped,
                                  "available": len(self._doors_of_picked_rooms(settings["room_convention"])), "pulled_in": len(came_along)}
-        old_values = [reader.value_of(record["element"], chosen[record["category"]]["parameter"]) for record in records]
+        # A category that is left as it is still shows the numbers it has.
+        shown = dict((category, chosen[category]["parameter"] or categories.preferred_parameter(names[category])) for category in chosen)
+        old_values = [reader.value_of(record["element"], shown[record["category"]]) for record in records]
         if not any(names.values()):
             raise ValueError("These elements share no text parameter that can be written to.")
         if not written:
