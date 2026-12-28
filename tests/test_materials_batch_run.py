@@ -245,6 +245,15 @@ class RefusalTests(ToolCase):
                 self.assertIn(mark, self.in_library(), "the library goes with what is in the project")
                 self.assertEqual(self.row(mark)["is"], self.doc.made[1]._name)
 
+    def test_another_add_in_and_the_new_name_of_a_row_without_a_mark(self):
+        self.open([*TWO, ["", "Sealant", "", ""]])
+        sealant = revit.Material(self.doc, "_Sealant")
+        self.call("reload")
+        self.call("edit_name", "name:sealant", "Grout")
+        self.doc.meddles = lambda material: material.__dict__.update(_name="_Sealant") if material is sealant else None
+        self.assertEqual(self.apply()["status"], "partial")
+        self.assertEqual(("Sealant" in self.in_library(), self.row("name:sealant")["is"]), (True, "_Sealant"), "it would be found by nothing else")
+
     def test_the_run_does_what_was_on_screen_or_nothing(self):
         def rename():
             self.doc.made[1]._name = "_WD-02_Black walnut"
@@ -277,6 +286,20 @@ class RefusalTests(ToolCase):
         self.doc.made[4]._SurfaceForegroundPatternId = revit.FillPatternElement(self.doc, "Zinc seams").Id
         self.assertIsNone(self.apply())
         self.assertIn("PT-07", " ".join(each["name"].upper() for each in self.state["changed"]))
+
+    def test_a_material_that_is_another_one_by_now(self):
+        self.open(TWO)
+        self.doc.made[1].UniqueId = "another one with the same number"
+        self.assertIsNone(self.apply())
+        self.assertEqual([each["name"] for each in self.state["changed"]], ["WD-02 Walnut, oiled"])
+        run = self.window.outside.run
+
+        def once_more(*args):
+            self.doc.made[1].UniqueId = "and another one"
+            return run(*args)
+        self.window.outside.run = once_more
+        done = self.apply()
+        self.assertEqual((done["skipped"][0]["reason"], self.doc.made[1]._name), ("The material is no longer in the project.", "_WD-02_Walnut"))
 
     def test_only_the_last_state_can_run(self):
         self.open()
@@ -566,6 +589,7 @@ class EditTests(ToolCase):
         self.assertEqual((self.state["does"], self.state["primary"]), ([], {"label": "Save 1 edit to the library", "enabled": True}))
         done = self.apply()
         self.assertEqual((done["status"], done["summary"], self.steps()), ("success", "The library is saved", []))
+        self.assertNotIn("Last applied", self.state["library"]["situation"], "nothing was")
         self.assertEqual(self.in_library()["CP-01"][1], "Carpet tile, gray")
 
     def test_graphics_of_several_materials(self):
@@ -669,6 +693,25 @@ class GraphicsTests(ToolCase):
         self.assertEqual(self.apply()["status"], "partial")
         self.assertEqual(self.in_library()["PT-07"], before)
 
+    def test_graphics_that_revit_refuses_are_not_written(self):
+        self.open(TWO, standards=support.STANDARDS)
+        self.call("edit_look", ["WD-02"], "surface_fg", {"color": "1,2,3"})
+        self.call("set_mode", "standard", confirmed=True)
+        before = self.in_library()
+        self.doc.made[1].locked = True
+        self.assertEqual(self.apply()["status"], "partial")
+        self.assertEqual((self.in_library()["WD-02"], self.in_library()["CP-01"][4]), (before["WD-02"], "Standard"))
+        self.assertEqual(self.state["edits"], ["WD-02"], "and the edit waits")
+
+    def test_what_somebody_chose_in_the_library(self):
+        self.open([support.ROWS[0], ["WD-02", "Walnut", "", "", *support.PLAIN]], standards=support.STANDARDS, mode="standard")
+        self.call("set_mode", "custom")
+        self.assertEqual(self.call("reload")["mode"], "custom", "chosen here, and not written yet")
+        sheets = workbooks.sheets_of(self.module["source"], self.path)
+        next(line for line in sheets["_MaterialsBatch"] if line[0] == "mode")[1] = "no_graphics"
+        workbooks.save(self.path, [(name, lines, "veryHidden") if name.startswith("_") else (name, lines) for name, lines in sheets.items()])
+        self.assertEqual(self.call("reload")["mode"], "no_graphics")
+
     def test_the_standard_never_replaces_what_somebody_changed_in_excel(self):
         self.open([support.ROWS[0], ["WD-02", "Walnut", "", "", *support.PLAIN]], standards=support.STANDARDS, mode="standard")
         self.apply()
@@ -744,6 +787,15 @@ class LibraryTests(ToolCase):
         self.assertEqual((done["status"], self.beside()), ("library", ["Finishes.pending.xlsx", "Finishes.xlsx"]))
         self.assertIn("The network is gone", done["message"])
         self.assertIn("in place of the old file", self.state["blocked"])
+
+    def test_the_only_new_version_is_never_deleted(self):
+        self.open(TWO)
+        broken = staticmethod(lambda *args: (_ for _ in ()).throw(IOError("The network is gone.")))
+        self.script.files.File.Replace = self.script.files.File.Move = broken
+        done = self.apply()
+        self.assertEqual((done["status"], self.beside()), ("library", ["Finishes.materialsbatch-tmp.xlsx", "Finishes.xlsx"]))
+        self.assertIn("Finishes.materialsbatch-tmp.xlsx", done["message"])
+        self.assertEqual(self.in_library(self.folder / "Finishes.materialsbatch-tmp.xlsx")["WD-02"][1], "Walnut, oiled")
 
     def test_what_revit_skips_is_written_from_what_was_read_whatever_somebody_saves(self):
         self.open(TWO)
@@ -883,6 +935,13 @@ class LibraryTests(ToolCase):
         self.assertTrue(session.visible)
         self.assertIn("Budget.xlsx", self.state["notices"][0])
         self.assertIsNone(self.window.control.session)
+        self.call("edit_name", "WD-02", "Walnut")
+        self.apply()
+        session = self.window.control.session
+        session.others = ["C:/Work/Budget.xlsx"]
+        self.call("edit_name", "WD-02", "Walnut, oiled")
+        self.apply()
+        self.assertEqual((session.visible, self.window.control.session is session), (True, False), "nor is it used for the next run")
 
     def test_excel_ends_with_the_window_and_before_the_user_opens_the_library(self):
         self.open(TWO)
@@ -1060,6 +1119,18 @@ class ImportTests(ToolCase):
         self.assertIn("Somebody has just saved Harbor.xlsx", self.call("import_save")["importing"]["failure"])
         self.assertEqual((theirs.read_text(encoding="utf-8"), self.beside()), ("somebody's own", ["Harbor.xlsx", "List.csv"]))
 
+    def test_a_file_that_somebody_saves_there_while_excel_writes(self):
+        self.write("List.csv", "Mark,Name\nTL-02,Quarry tile\n")
+        self.call("choose_library")
+        write = self.script.excel._write_new_xlsx
+
+        def slowly(*args, **more):
+            write(*args, **more)
+            (self.folder / "List.xlsx").write_text("somebody's own", encoding="utf-8")
+        self.script.excel._write_new_xlsx = slowly
+        self.assertTrue(self.call("import_save")["importing"]["failure"])
+        self.assertEqual(((self.folder / "List.xlsx").read_text(encoding="utf-8"), self.beside()), ("somebody's own", ["List.csv", "List.xlsx"]))
+
     def test_a_working_file_that_comes_up_after_the_check(self):
         self.plain()
         self.call("choose_library")
@@ -1183,6 +1254,13 @@ class SharedTests(ToolCase):
         done = self.apply()
         self.assertIn("Reload the latest", done["skipped"][0]["reason"])
         self.assertEqual((self.state["edits"], "WD-02" in self.in_library()), (["WD-02"], True))
+        self.doc.newer = []
+        done = self.apply()
+        self.assertEqual((done["applied"][0]["name"], done["undo"], "WD-20" in done["undo_note"]), ("_WD-20_Walnut, oiled", True, True))
+        self.doc.mine = set()
+        self.call("edit_mark", "WD-20", "WD-21")
+        done = self.apply()
+        self.assertEqual((done["undo"], done["undo_note"]), (False, ""), "nobody should undo that by hand")
 
     def test_undo_after_a_run_that_borrowed_and_failed(self):
         self.shared()

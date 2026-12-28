@@ -886,6 +886,18 @@ class CopyAndImportTests(Case):
         self.assertIn("Copy.pending.xlsx", str(caught.exception))
         self.assertEqual(self.read("Copy.pending.xlsx"), "newer")
 
+    def test_a_new_file_that_a_scanner_holds_for_a_moment(self):
+        temp, real, calls = self.put("New.materialsbatch-tmp.xlsx", "new"), File.Move, []
+
+        def flaky(*args):
+            calls.append(1)
+            if len(calls) < 3:
+                sharing()
+            real(*args)
+        with mock.patch.object(File, "Move", flaky), mock.patch.object(library.time, "sleep", lambda seconds: None):
+            library.place_new(temp, self.path("New.xlsx"))
+        self.assertEqual((len(calls), self.names()), (3, ["New.xlsx"]))
+
     def test_a_copy_that_fails_leaves_no_half_file(self):
         origin = write_library(self.folder / "Plain.xlsx", "Mark\nXX-01\n")
         dest = self.put("Copy.xlsx", "old")
