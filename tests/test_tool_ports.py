@@ -169,6 +169,7 @@ const tx = camera.tx; surface.fire("keydown", {key: "ArrowLeft"}); assert.equal(
 surface.fire("keydown", {key: "f"}); nav.fit(); assert.equal(framed, 2);
 assert.ok(surface.fire("keydown", {key: "Escape"}).stopped); assert.ok(!surface.fire("keydown", {key: "q"}).stopped);
 assert.ok(!surface.fire("keydown", {key: "f", ctrlKey: true}).stopped);                               // the browser's own shortcuts
+assert.ok(surface.fire("keydown", {key: "+", ctrlKey: true, altKey: true, getModifierState: name => name === "AltGraph"}).stopped);    // typed with AltGr
 ''')
 
     def test_a_number_box_says_what_it_accepts(self):

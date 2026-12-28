@@ -128,7 +128,7 @@ class View(Element):
         self.annotates, self.offsets, self.can_annotate = offsets is not None, offsets or (1.0 / 12,) * 4, True
         self.scope_box, self.primary, self.dependents, self.without_box = NONE, NONE, [], None
         self.IsValidObject = True
-        self.curved, self.shifts_shape, self.shifts_depth = False, 0.0, 0.0
+        self.curved, self.shifts_shape, self.shifts_depth, self.leaves_depth = False, 0.0, 0.0, None
         self.refuses, self.refuses_shape, self.refuses_detach, self.sticks, self.waiting = None, False, False, False, {}
 
     def _change(self):
@@ -161,7 +161,7 @@ class View(Element):
         self._change()
         self.scope_box = key
         if key == NONE and self.without_box:            # the frame it has on its own, and its crop there
-            self.waiting = dict(self.waiting, frame=self.without_box[0], box=self.without_box[1])
+            self.waiting = dict(self.waiting, frame=self.without_box[0], box=self.without_box[1], depth=self.leaves_depth or self.depth)
         return True
 
     def GetPrimaryViewId(self):

@@ -598,7 +598,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   some of them; settings are kept when a wall type's name has letters outside ASCII.
 - **Simpler:** the page draws the walls that Python planned; the source had a second copy of that math in the page.
 - **Reworded:** one word for one thing. An arc or straight line of the fit is a piece; its limits are named as the controls are.
-- **Left out:** nothing a user sees.
+- **Left out:** nothing a user sees. The exterior side and "Delete the arcs" are no longer remembered: they belong to one spline.
 - **Shared kit:** `changes.py` and `line_elements.py` in the web host, for any tool that changes the project or draws lines in
   the place of others.
 - **Verification:** `tests/test_spline_arcs_profile.py`, `tests/test_spline_arcs_walls.py` and
@@ -606,6 +606,10 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   `tests/test_spline_to_arcs_drawing.py` and `tests/test_spline_to_arcs_page.py` on a stand-in for Revit; the whole of its
   Python but the window on pyRevit's IronPython on both .NET runtimes. The source passed its own checks in Revit 2022 to
   2027. **The port has not been run in Revit.**
+- **Code review:** round one by GPT-6.3 Astra and Gemini 4 Neon, separately (22 findings, 16 different ones; 11 accepted, three
+  in part). Round two by Astra (nine findings, eight accepted, one in part).
+- **Interface review:** both rounds by Claude Fable 5.2 (21 findings, then six, all accepted). The fixes from both second rounds
+  have tests but no third review.
 
 ## R17 - Segment Slicer (2026-12-28)
 
@@ -646,6 +650,10 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   function; `tests/test_segment_slicer_run.py` on a stand-in for Revit, once as Revit 2026 and 2027 and once as earlier ones;
   `tests/test_segment_slicer_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes.
   **The port has not been run in Revit.**
+- **Code review:** round one by GPT-6.3 Astra and Gemini 4 Neon, separately (22 findings, 17 different ones; 14 accepted, one in
+  part). Round two by Astra (six findings, five accepted, one in part).
+- **Interface review:** both rounds by Claude Fable 5.2 (ten findings, then four, all accepted). The fixes from both second rounds
+  have tests but no third review.
 
 ## R18 - Grid Bubbles (2026-12-28)
 
@@ -698,7 +706,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
     far a section sees. The source looked at the size of a rectangle alone, and at nothing after moving another outline.
   - A view that would turn when it comes off its scope box stays on it.
   - Whether Revit can move an outline that isn't a rectangle is known before the run. The source found out during it.
-  - An outline that would lose or turn a side is refused. The source went by its area alone.
+  - An outline is only moved when every side of it moves by the distance that was asked for. The source went by its area alone.
   - A view that Revit takes back at commit doesn't take the others along: each has a transaction of its own, in one step to
     undo. The source had one transaction, and didn't look at how it ended.
   - A view that someone else is editing is left alone, and says so.
@@ -711,6 +719,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   Revit; `tests/test_crop_adjust_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes.
   The source was used in Revit on elevations on a sheet; its own list of checks has no recorded results. **The port has not
   been run in Revit.**
+- **Code review:** round one by Gemini 4 Neon and Claude Fable 5.2, separately (12 findings, nine different ones; eight accepted,
+  one in part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit.
 
 ## R20 - Copy Scope Boxes (2026-12-28)
 

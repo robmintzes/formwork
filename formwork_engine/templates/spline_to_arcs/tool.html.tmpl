@@ -31,24 +31,24 @@
       <section class="ws-step" id="step-fit" aria-labelledby="title-fit">
         <h2 id="title-fit"><span class="ws-step__index">01</span> Arc fit</h2>
         <div class="ws-field">
-          <span class="ws-field__label"><span id="lbl-preset">Preset</span> <span class="sa-tag" id="preset-custom" hidden>Custom</span></span>
-          <div class="ws-segment" id="presets" role="radiogroup" aria-labelledby="lbl-preset" aria-describedby="preset-custom">
+          <span class="ws-field__label"><span id="lbl-preset">Preset</span> <span class="sa-custom" id="preset-custom"></span></span>
+          <div class="ws-segment sa-none" id="presets" role="radiogroup" aria-labelledby="lbl-preset" aria-describedby="preset-custom">
             <span class="ws-segment__indicator" aria-hidden="true"></span>
             <label><input type="radio" name="sa-preset" id="preset-tight" value="tight"><span>Tight</span></label>
             <label><input type="radio" name="sa-preset" id="preset-standard" value="standard"><span>Standard</span></label>
             <label><input type="radio" name="sa-preset" id="preset-fewer" value="fewer"><span>Fewer arcs</span></label>
           </div>
         </div>
-        <div class="ws-field" data-card-title="Farthest from the spline" data-card-body="How far any arc may drift from the spline. A smaller number follows it more closely, with more arcs.">
+        <div class="ws-field" data-card-title="Farthest from the spline" data-card-body="The farthest any arc may be from the spline. A smaller number follows it more closely, with more arcs.">
           <label for="in-tolerance" id="lbl-tolerance">Farthest from the spline</label>
           <div class="ws-slider"><input type="range" id="sl-tolerance" aria-labelledby="lbl-tolerance"><input type="number" id="in-tolerance" step="any"></div>
         </div>
-        <div class="ws-field" data-card-title="Shortest piece" data-card-body="The shortest arc or line the fit may make. Keep it long enough for openings or panels to fit.">
+        <div class="ws-field" data-card-title="Shortest piece" data-card-body="The shortest arc or straight line the fit may make. Keep it long enough for openings or panels to fit.">
           <label for="in-min-length" id="lbl-min-length">Shortest piece</label>
           <div class="ws-slider"><input type="range" id="sl-min-length" aria-labelledby="lbl-min-length"><input type="number" id="in-min-length" step="any"></div>
         </div>
         <label class="ws-check"><input type="checkbox" id="chk-smooth" checked><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Keep joints smooth</span></label>
-        <div class="ws-field" id="angle-field" data-card-title="Largest angle at a joint" data-card-body="How much two pieces may bend where they meet. At 0 the joint is perfectly smooth.">
+        <div class="ws-field" id="angle-field" data-card-title="Largest angle at a joint" data-card-body="How far a joint may turn where two pieces meet. At 0° the joint is perfectly smooth.">
           <label for="in-angle" id="lbl-angle">Largest angle at a joint (degrees)</label>
           <div class="ws-slider"><input type="range" id="sl-angle" aria-labelledby="lbl-angle"><input type="number" id="in-angle" step="any"></div>
         </div>
@@ -157,7 +157,7 @@
                 </div>
               </div>
               <div class="ws-field" id="arc-offset-field" hidden>
-                <label for="in-arc-offset" id="lbl-arc-offset">Arc length dimension, distance from the arc</label>
+                <label for="in-arc-offset" id="lbl-arc-offset">Arc length dimension offset</label>
                 <div class="ws-slider sa-number"><input type="number" id="in-arc-offset" step="any"></div>
               </div>
             </details>
@@ -183,27 +183,29 @@
         <label class="ws-check" data-card-title="Bends" data-card-body="Marks where the spline turns the other way, and where it bends most tightly."><input type="checkbox" id="layer-analysis"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Bends</span></label>
         <label class="ws-check" id="layer-walls-label" hidden><input type="checkbox" id="layer-walls" checked><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Walls</span></label>
       </div>
-      <div class="sa-layers__group" role="group" aria-labelledby="layers-deviation">
-        <span class="sa-layers__name" id="layers-deviation">Deviation</span>
-        <label class="ws-check" data-card-title="Comb" data-card-body="Short hairs from each arc out to the spline, enlarged so that small gaps show. A longer hair means a bigger gap."><input type="checkbox" id="layer-comb"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Comb</span></label>
-        <label class="ws-check" data-card-title="Strip" data-card-body="The whole length laid out straight under the drawing: how far the arcs stray from the spline, against your limit, with each joint."><input type="checkbox" id="layer-strip"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Strip</span></label>
+      <div class="sa-layers__group" role="group" aria-labelledby="layers-distance">
+        <span class="sa-layers__name" id="layers-distance">Distance from the spline</span>
+        <label class="ws-check" data-card-title="Comb" data-card-body="Short hairs from each arc out to the spline, enlarged so that you can see them. A longer hair means farther from the spline."><input type="checkbox" id="layer-comb"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Comb</span></label>
+        <label class="ws-check" data-card-title="Strip" data-card-body="The whole length laid out straight under the drawing: the distance from the spline, against your limit, with each joint."><input type="checkbox" id="layer-strip"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Strip</span></label>
       </div>
     </div>
+    <div id="legend" hidden></div>
     <div class="ws-canvas" id="canvas-wrap" role="application" tabindex="0" aria-label="Drawing of the spline and the new arcs" aria-describedby="drawing-text canvas-keys">
       <svg id="drawing" xmlns="http://www.w3.org/2000/svg"></svg>
     </div>
     <div id="strip"></div>
     <p class="sr-only" id="drawing-text"></p>
-    <p class="ws-caption"><span id="canvas-keys">Pan: middle-drag or arrows. Zoom: wheel or + and -. Click a piece to pin it; double-click or press F to frame it.</span></p>
+    <p class="ws-caption"><span id="grid-label"></span><span id="canvas-keys">Pan: middle-drag or arrows. Zoom: wheel or + and -. Click a piece, or press [ or ], to pin it. F zooms to it. Esc lets go.</span></p>
     <div class="ws-stats sa-stats" role="group" aria-label="The fit in numbers">
       <div><span id="m-pieces-name">Pieces</span><strong id="m-pieces">…</strong></div>
       <div><span>Farthest from the spline</span><strong id="m-deviation">…</strong><small id="m-deviation-limit"></small></div>
       <div><span id="m-shortest-name">Shortest piece</span><strong id="m-shortest">…</strong><small id="m-shortest-note"></small></div>
-      <div><span>Smallest radius</span><strong id="m-radius">…</strong></div>
+      <div><span>Smallest radius</span><strong id="m-radius">…</strong><small id="m-radius-note"></small></div>
     </div>
   </section>
 </main>
-<div class="sa-bottom">
+<p class="sa-short" id="short-note" aria-hidden="true" hidden></p>
+<div class="sa-bottom" id="foot">
   <div class="sa-dock" id="dock" role="group" aria-label="What needs a change" hidden>
     <div class="sa-issue" id="issue">
       <p class="sa-issue__summary" id="issue-summary"></p>
@@ -214,11 +216,12 @@
     <div class="sa-issue__actions" id="issue-actions">
       <button class="btn btn--secondary" id="btn-show-issue" type="button" aria-describedby="issue-title">Show it</button>
       <button class="btn btn--secondary" id="btn-next-issue" type="button" aria-describedby="issue-title">Next</button>
+      <button class="btn btn--secondary" id="btn-goto" type="button" aria-describedby="wall-problems" hidden>Go to it</button>
       <span class="sa-issue__fixes" id="issue-fixes"></span>
     </div>
   </div>
   <footer class="ws-actions">
-    <p class="ws-actions__note" id="action-note">Reading the spline…</p>
+    <p class="ws-actions__note" id="action-note" tabindex="-1">Reading the spline…</p>
     <button class="btn btn--secondary" id="btn-restore" type="button">Restore defaults</button>
     <button class="btn btn--secondary" id="btn-close" type="button">Close</button>
     <button class="btn btn--primary ws-primary" id="btn-apply" type="button" aria-disabled="true" aria-describedby="action-note"><span class="ws-primary__icon" aria-hidden="true">↗</span><span id="apply-label">Replace spline</span></button>

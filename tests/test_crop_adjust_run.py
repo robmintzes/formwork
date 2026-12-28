@@ -109,6 +109,10 @@ class RequestTests(ToolCase):
         self.assertEqual([(row["name"], row["now"], row["after"]) for row in model["views"]], [
             ("Level 1", ["100'-0\"", "80'-0\""], ["108'-0\"", "88'-0\""]), ("Section 1", ["94'-0\"", "50'-0\""], ["98'-0\"", "54'-0\""])])
         self.assertEqual(model["measured"], "1/2\" on the sheet is 4'-0\" at 1/8\" = 1'-0\" and 2'-0\" at 1/4\" = 1'-0\".")
+        self.assertEqual((model["asked"]["crop"], model["asked"]["offsets"]), (dict.fromkeys(("top", "bottom", "left", "right"), '1/2"'), {}))
+        model = self.preview("Level 1", "Level 1 - East half", mode="shrink", measured="model", linked=False, sides={"top": "2", "left": "0"}, annotation=True, offsets="4'")
+        self.assertEqual(model["asked"], {"crop": {"top": "2'-0\""}, "offsets": dict.fromkeys(("top", "bottom", "left", "right"), "4'-0\"")})
+        self.assertEqual({row["name"]: row["offsets"] for row in model["views"]}, {"Level 1": True, "Level 1 - East half": False})
         model = self.preview("Level 1", "Section 1", sides="2'", measured="model")
         self.assertEqual([row["after"] for row in model["views"]], [["104'-0\"", "84'-0\""], ["98'-0\"", "54'-0\""]])
         self.assertEqual(model["measured"], "The same distance in every view, whatever its scale.")
@@ -199,11 +203,15 @@ class ViewTests(ToolCase):
                              ([box[0], box[2], box[1], box[3]], False), (box[:3], False), (box[:3] + [[9, 9], [0, 2]], False)):
             self.assertIs(same(box, other), found, other)
 
-    def test_sides_that_are_gone_or_turned(self):
-        same, box = self.script.plans.same_sides, [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]]
-        inside_out = [[3, 1, 0], [1, 1, 0], [1, 1.5, 0], [3, 1.5, 0]]
-        for after, found in ((box[1:] + box[:1], True), ([[-1, -1, 0], [5, -1, 0], [5, 3, 0], [-1, 3, 0]], True), (inside_out, False), (box[:3], False)):
-            self.assertIs(same(box, after), found, after)
+    def test_every_side_has_to_move_out_or_in(self):
+        out, box, up = self.script.plans.moved_out, [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]], [0, 0, 1]
+        larger, smaller = [[-1, -1, 0], [5, -1, 0], [5, 3, 0], [-1, 3, 0]], [[0.5, 0.5, 0], [3.5, 0.5, 0], [3.5, 1.5, 0], [0.5, 1.5, 0]]
+        past = [[2.5, 2.5, 0], [1.5, 2.5, 0], [1.5, -0.5, 0], [2.5, -0.5, 0]]           # in by 2.5, and out again on the other side
+        for after, by, found in ((larger, 1, True), (larger[2:] + larger[:2], 1, True), (larger, -1, False), (smaller, -0.5, True), (smaller, -1, False), (past, -2.5, False),
+                                 (larger[:3], 1, False), (larger[:1] + [[2, -1, 0]] + larger[1:], 1, True), ([[-1, -1, 0], [5, -1, 0], [5, 4, 0], [-1, 4, 0]], 1, False)):
+            self.assertIs(out(box, after, up, by), found, (after, by))
+        self.assertTrue(out([[0, 0, 0], [0, 2, 0], [4, 2, 0], [4, 0, 0]], larger[::-1], [0, 0, -1], 1), "drawn the other way around")
+        self.assertIsNone(self.script.plans.normal_of(box[:2]))
 
     def test_a_scope_box_locks_its_views(self):
         model = self.preview("Level 1", "Level 2", sides='1/2"')
@@ -281,6 +289,9 @@ class ViewTests(ToolCase):
         section = self.preview("Section 1")["drawing"]["behind"]
         self.assertEqual([(line["kind"], line["name"], line["lines"][0][0][1]) for line in section], [
             ("level", "Level 1", 0), ("level", "Level 2 - Ceiling", 13.5), ("level", "Level 2", 14), ("level", "Level 3", 28), ("level", "Roof", 41)])
+        self.views["Section 1"].box = (-6, -4, 88, 10)
+        self.window.forget()
+        self.assertEqual([line["name"] for line in self.preview("Section 1")["drawing"]["behind"]], ["Level 1", "Level 2 - Ceiling", "Level 2"], "as far as the drawing goes")
         turned = self.preview("Wing - Enlarged")["drawing"]["behind"]
         (x0, y0), (x1, y1) = next(line for line in turned if line["name"] == "4")["lines"][0]
         self.assertAlmostEqual(math.degrees(math.atan2(y1 - y0, x1 - x0)), 60)
@@ -366,6 +377,15 @@ class RunTests(ToolCase):
             else:
                 self.assertEqual((done["views"][0]["reason"], view.scope_box), ("The view would turn when it comes off scope box Core.", scope))
 
+    def test_how_far_a_section_sees_when_its_origin_moves(self):
+        for depth, status in (((-5.0, 5.0), "success"), ((-10.0, 0.0), "failed")):         # the same planes from another origin, or others
+            self.setUp()
+            view = self.views["Section 1"]
+            view.scope_box, view.box = self.views["Level 2"].scope_box, (-6, -4, 88, 46)
+            view.without_box, view.leaves_depth = (revit.revit_curves.revit_families.Transform(revit.XYZ(0, 35, 0), revit.XYZ(1), revit.XYZ(0, 0, 1), revit.XYZ(0, -1)), view.box), depth
+            done = self.apply("Section 1", sides="1'", detach=True)["done"]
+            self.assertEqual((done["status"], done["views"][0]["reason"]), (status, "" if status == "success" else "How far the view sees would have changed."))
+
     def test_how_far_a_section_sees_stays(self):
         for name, status in (("Section 1", "failed"), ("Level 1", "success")):
             self.views[name].shifts_depth = 1.0
@@ -397,6 +417,12 @@ class RunTests(ToolCase):
         self.assertEqual((done["status"], done["summary"]), ("partial", "Changed the crop of 1 view"))
         self.assertEqual([view["reason"] for view in done["views"]], ["", "Revit would not change it (The view is locked).", "Its crop did not come out as it was drawn."])
         self.assertEqual(self.views["Level 1"].on_paper(), (108, 88))
+
+    def test_a_view_that_loses_its_crop_on_the_way(self):
+        view, regenerate = self.views["Level 1"], self.doc.Regenerate
+        self.doc.Regenerate = lambda: (regenerate(), setattr(view, "CropBoxActive", not view.waiting and view.box == (-10, -10, 90, 70)))
+        done = self.apply("Level 1", "Section 1", sides='1/2"')["done"]
+        self.assertEqual((done["status"], done["views"][0]["reason"]), ("partial", "Its crop is off. Turn on Crop View, then come back."))
 
     def test_an_annotation_crop_that_comes_out_differently(self):
         view = self.views["Level 1"]
@@ -511,7 +537,7 @@ class WindowTests(ToolCase):
         path = remembered._path("crop-adjust")
         remembered.write("crop-adjust", {"mode": "shrink", "name": u"Möbel"})
         self.assertEqual(remembered.read("crop-adjust"), {"mode": "shrink", "name": u"Möbel"})
-        for text in ("", "{", "[]", "{\"version\": 2, \"settings\": {}}", "{\"version\": 1, \"settings\": 4}", " " * (64 * 1024 + 1)):
+        for text in ("", "{", "[]", "{\"version\": 2, \"settings\": {\"mode\": \"shrink\"}}", "{\"version\": 1, \"settings\": 4}", " " * (64 * 1024 + 1)):
             with open(path, "w", encoding="utf-8") as stream:
                 stream.write(text)
             self.assertEqual(remembered.read("crop-adjust"), {}, text[:30])

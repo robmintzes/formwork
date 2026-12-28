@@ -178,7 +178,8 @@ class PlanTests(ToolCase):
             start = grid.curve.start
             grid.set_line(self.views["Level 2"], start.X, start.Y, start.X + 40 * math.cos(turn), start.Y + 40 * math.sin(turn))
         model = self.preview("Level 1", "Level 2", bubbles={"wing:30.0:upper": False}, align=["wing:30.0:lower"])
-        self.assertEqual([(wing["angle"], wing["grids"]) for wing in model["wings"]], [(30.0, 3), (138.7, 1)])
+        self.assertEqual([(wing["angle"], wing["grids"], wing["names"], wing["curved"]) for wing in model["wings"]],
+                         [(30.0, 3, ["W1", "W2", "W3"], False), (138.7, 1, ["R"], True)])
         self.assertEqual([view["counts"]["bubbles_hidden"] for view in model["views"]], [3, 3])
         alone = self.preview("Level 2", **model["settings"])
         self.assertEqual(alone["wings"][0]["angle"], 30.5)
@@ -286,8 +287,8 @@ class RunTests(ToolCase):
         self.assertEqual(self.look("3")[:2], before[:2])
         self.assertEqual((done["status"], done["summary"]), ("partial", "3 bubbles off, 1 head moved (1 to 2D), in 1 view"))
         self.assertEqual(done["views"][0]["problems"], [
-            {"grid": "1", "reason": "Revit would not change its bubble (This datum plane doesn't support bubble operations.)."},
-            {"grid": "3", "reason": "Revit does not take the new line."}])
+            {"grid": "1", "reason": "Revit would not change its bubble (This datum plane doesn't support bubble operations)."},
+            {"grid": "3", "reason": "Revit would not move this head."}])
         with mock.patch.object(Grid, "SetCurveInView", refuse):
             done = self.apply(align=["top", "left"])["done"]
         self.assertEqual((done["status"], done["summary"]), ("failed", "Nothing was changed"))

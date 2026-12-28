@@ -127,29 +127,48 @@ def same_loop(one, other):
                for turned in (other, other[::-1]) for at in range(len(one)))
 
 
-def around(points):
-    """(the normal that a loop of [x, y, z] runs around counterclockwise, its area)."""
+def _cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def _dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def depth_in_project(frame, depth):
+    """How far back and forth a crop goes, measured in the project and not from where its frame happens to be."""
+    toward = _cross(frame[1], frame[2])
+    return [_dot(frame[0], toward) + value for value in depth]
+
+
+def normal_of(points):
+    """The direction that a loop of [x, y, z] runs around counterclockwise, or None when it has no area."""
     total = [0.0, 0.0, 0.0]
     for a, b in zip(points, points[1:] + points[:1]):
-        for axis in (0, 1, 2):
-            one, two = (axis + 1) % 3, (axis + 2) % 3
-            total[axis] += a[one] * b[two] - a[two] * b[one]
-    length = math.sqrt(sum(value * value for value in total))
-    return ([value / length for value in total] if length > NOTHING else None), length / 2
+        total = [value + more for value, more in zip(total, _cross(a, b))]
+    length = math.sqrt(_dot(total, total))
+    return [value / length for value in total] if length > NOTHING else None
 
 
-def same_sides(before, after):
-    """Whether every side of a loop is still there and runs the way it did, when it was moved in or out. The new loop may start
-    at another side."""
-    def ways(points):
+def moved_out(before, after, normal, by):
+    """Whether one loop is the other with every side moved out by some feet, or in when it's less than zero. A side that is gone,
+    or that has passed the one across from it, is neither. The new loop may start at another side."""
+    one, other = _bends(before), _bends(after)
+    if len(one) != len(other):
+        return False
+    ways = []
+    for points in (one, other):
         found = []
         for a, b in zip(points, points[1:] + points[:1]):
             way = [y - x for x, y in zip(a, b)]
-            length = math.sqrt(sum(value * value for value in way)) or 1.0
+            length = math.sqrt(_dot(way, way))
             found.append([value / length for value in way])
-        return found
-    one, other = ways(before), ways(after)
-    return len(one) == len(other) and any(all(sum(x * y for x, y in zip(a, b)) > 0.999 for a, b in zip(one, other[at:] + other[:at])) for at in range(len(one)))
+        ways.append(found)
+
+    def fits(index, at):
+        way, place = ways[0][index], (index + at) % len(other)
+        return _dot(way, ways[1][place]) > 0.999 and abs(_dot([y - x for x, y in zip(one[index], other[place])], _cross(way, normal)) - by) <= SAME_PLACE
+    return any(all(fits(index, at) for index in range(len(one))) for at in range(len(one)))
 
 
 def clip(points, box):
@@ -168,7 +187,7 @@ def clip(points, box):
         if enter >= leave:
             continue
         start, end = [[a[axis] + at * way[axis] for axis in (0, 1)] for at in (enter, leave)]
-        if parts and enter == 0.0 and parts[-1][-1] == start:
+        if parts and parts[-1][-1] == start:
             parts[-1].append(end)
         else:
             parts.append([start, end])
@@ -213,7 +232,7 @@ def request_from(settings, read_length):
             if not text or (linked and name != "top"):
                 continue
             value = read_length(text)
-            if value is None or value - value != 0:
+            if value is None:
                 errors[group + "." + name] = u"\"{}\" is not a length. Try 4' 6\", 1/2\" or 25 mm.".format(text)
             elif value < 0:
                 errors[group + "." + name] = "Enter zero or more." if mode == "size" else "Enter zero or more. {} moves the sides the other way.".format(
@@ -380,9 +399,11 @@ class Plan(object):
             rows.append({"id": facts["view"], "name": facts["name"], "kind": facts["kind"], "sheet": facts["sheet"],
                          "scale": self.words.scale(facts["scale"]) if facts["scale"] else "", "state": decision["state"], "why": decision["why"],
                          "left_out": left, "notes": decision["notes"], "scope_box": facts["scope_box"], "now": self._size(facts["box"]),
-                         "after": self._size(decision["box"])})
+                         "after": self._size(decision["box"]), "offsets": decision["offsets"] is not None})
         known = [facts for facts in self.views if facts["view"] == shown]
-        return {"can_run": counts["changes"] > 0, "asks": self.request["asks"], "counts": counts, "views": rows, "measured": self.measured(),
+        written = self.words.sheet if self.request["measured"] == "sheet" else self.words.length
+        asked = dict((group, dict((name, written(value)) for name, value in self.request[group].items())) for group in ("crop", "offsets"))
+        return {"can_run": counts["changes"] > 0, "asks": self.request["asks"], "asked": asked, "counts": counts, "views": rows, "measured": self.measured(),
                 "cards": self.cards(known[0]) if known else [], "drawing": self.drawing(known[0], behind) if known and known[0]["box"] else None}
 
     def _size(self, box):
@@ -518,12 +539,12 @@ def _comes_out_the_same(shown, now, before, facts):
 
 
 def surprises(shown, now):
-    """[{"view": name, "what"}]: where a fresh plan does something else than the one on screen."""
+    """[{"view": name, "what"}]: where a fresh plan for the same views does something else than the one on screen."""
     found, later = [], dict((facts["view"], facts) for facts in now.changing())
     for facts in shown.changing():
-        other = later.pop(facts["view"], None)
+        other = later.get(facts["view"])
         if other is None:
             found.append({"view": facts["name"], "what": u"It would no longer change. {}".format(now.decisions[facts["view"]]["why"])})
         elif not _comes_out_the_same(shown, now, facts, other):
             found.append({"view": facts["name"], "what": "Its crop is not what it was, so it would come out differently."})
-    return found + [{"view": facts["name"], "what": "It would change now, too."} for facts in now.views if facts["view"] in later]
+    return found

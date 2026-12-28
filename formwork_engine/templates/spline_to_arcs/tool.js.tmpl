@@ -7,7 +7,10 @@
   var $ = function (id) { return document.getElementById(id); };
 
   var SEND_MS = 100, SLOW_MS = 400, SAY_MS = 700, REMEMBER_MS = 500;
+  var TYPING_MS = 700;                 // after the last key, before a number is called wrong
   var PER_FOOT = { mm: 304.8, cm: 30.48, m: 0.3048 };
+  var UNIT_WORDS = { in: "inches", mm: "millimeters", ft: "feet", cm: "centimeters", m: "meters" };
+  var LAST_VALUES = "The preview shows the last values it could use.";
   var BROKEN = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
 
   /* The three fits offered by name, in inches and degrees. */
@@ -21,37 +24,51 @@
 
   var LAYERS = { legend: "layer-legend", source: "layer-source", joints: "layer-joints", analysis: "layer-analysis",
     walls: "layer-walls", comb: "layer-comb", strip: "layer-strip" };
-  var DEFAULT_LAYERS = { legend: true, source: true, joints: true, analysis: false, walls: true, comb: false, strip: false };
+  // The strip takes height from the drawing: it starts off in a narrow window.
+  function defaultLayers() {
+    return { legend: true, source: true, joints: true, analysis: false, walls: true, comb: false,
+      strip: !window.matchMedia("(max-width: 760px)").matches };
+  }
+  /* The wall setting Python names for a problem, and its control. */
+  var WALL_FIELDS = { height_ft: "in-height", top_level_id: "sel-top", base_level_id: "sel-base", type_id: "sel-type" };
 
-  /* Every number field. low and high are what travels (inches, feet, degrees); a slider's track is in the
-     field's unit and steps from round numbers. */
+  /* Every number field. low and high are what travels (inches, feet, degrees). metric is the same two in
+     millimeters, on round numbers inside Python's ranges. A slider's track is in the field's unit and
+     steps from round numbers. */
   var NUMBERS = [
     { input: "in-tolerance", slider: "sl-tolerance", label: "lbl-tolerance", text: "Farthest from the spline", of: "fit", key: "tolerance_in",
-      kind: "small", low: 0.05, high: 6, track: { imperial: [0.05, 6, 0.05], metric: [1.5, 150, 0.5] } },
+      kind: "small", low: 0.05, high: 6, metric: [1.5, 150], track: { imperial: [0.05, 6, 0.05], metric: [1.5, 150, 0.5] } },
     { input: "in-min-length", slider: "sl-min-length", label: "lbl-min-length", text: "Shortest piece", of: "fit", key: "min_length_in",
-      kind: "small", low: 1, high: 120, track: { imperial: [1, 120, 1], metric: [26, 3048, 1] } },
+      kind: "small", low: 1, high: 120, metric: [26, 3000], track: { imperial: [1, 120, 1], metric: [26, 3000, 1] } },
     { input: "in-angle", slider: "sl-angle", label: "lbl-angle", text: "Largest angle at a joint", of: "fit", key: "max_angle_deg",
       kind: "angle", low: 0, high: 45, track: { imperial: [0, 45, 1], metric: [0, 45, 1] } },
-    { input: "in-base-offset", label: "lbl-base-offset", text: "Base offset", of: "walls", key: "base_offset_ft", kind: "length", low: -30000, high: 30000 },
-    { input: "in-height", label: "lbl-height", text: "Height", of: "walls", key: "height_ft", kind: "length", low: 0.01, high: 30000 },
-    { input: "in-top-offset", label: "lbl-top-offset", text: "Top offset", of: "walls", key: "top_offset_ft", kind: "length", low: -30000, high: 30000 },
+    { input: "in-base-offset", label: "lbl-base-offset", text: "Base offset", of: "walls", key: "base_offset_ft", kind: "length",
+      low: -30000, high: 30000, metric: [-9000000, 9000000] },
+    { input: "in-height", label: "lbl-height", text: "Height", of: "walls", key: "height_ft", kind: "length", low: 0.01, high: 30000,
+      metric: [5, 9000000] },
+    { input: "in-top-offset", label: "lbl-top-offset", text: "Top offset", of: "walls", key: "top_offset_ft", kind: "length",
+      low: -30000, high: 30000, metric: [-9000000, 9000000] },
     { input: "in-sweep", of: "dims", key: "min_sweep_deg", kind: "angle", low: 0, high: 90 },
-    { input: "in-max-radius", label: "lbl-max-radius", text: "Largest radius", of: "dims", key: "max_radius_ft", kind: "length", low: 1, high: 10000 },
+    { input: "in-max-radius", label: "lbl-max-radius", text: "Largest radius", of: "dims", key: "max_radius_ft", kind: "length",
+      low: 1, high: 10000, metric: [500, 3000000] },
     { input: "in-run-tolerance", of: "dims", key: "collapse_tolerance_pct", kind: "percent", low: 0, high: 25 },
-    { input: "in-arc-offset", label: "lbl-arc-offset", text: "Arc length dimension, distance from the arc", of: "dims", key: "arc_length_offset_in",
-      kind: "small", low: 0, high: 240 }
+    { input: "in-arc-offset", label: "lbl-arc-offset", text: "Arc length dimension offset", of: "dims", key: "arc_length_offset_in",
+      kind: "small", low: 0, high: 240, metric: [0, 6000] }
   ];
 
   var S = {
     init: null, metric: false, unit: "ft", drawing: null,
     fit: null, layers: null, walls: null, dims: null, face: null, unresolved: {},
     seq: 0, sent: -1, shown: -1, model: null, asked: null, issue: 0,
+    barPin: null,                      // the piece the problem bar has pinned on the drawing
     timer: null, slowTimer: null, slow: false, sayTimer: null, said: "", rememberTimer: null,
-    early: false, failure: "", refused: "", executing: false, stuck: false, broken: "", wasWrong: false
+    due: {}, outlineTimer: null, stripChosen: false,
+    early: false, failure: "", refused: "", executing: false, stuck: false, broken: ""
   };
 
   function copy(value) { return JSON.parse(JSON.stringify(value)); }
   function reasonOf(error) { return (error && error.message) || String(error); }
+  function sentence(words) { return /[.!?]$/.test(words) ? words : words + "."; }
   function count(number, one, many) { return number + " " + (number === 1 ? one : many || one + "s"); }
   function trim(value) { return String(Number(Number(value).toFixed(6))); }
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
@@ -115,12 +132,18 @@
     return 1;
   }
   function storeOf(field) { return field.of === "fit" ? S.fit : field.of === "walls" ? S.walls : S.dims; }
+  // The least and the most a field takes, in what travels.
+  function limitsOf(field) {
+    if (!S.metric || !field.metric) return [field.low, field.high];
+    var per = field.kind === "small" ? 25.4 : PER_FOOT.mm;
+    return [field.metric[0] / per, field.metric[1] / per];
+  }
   function applyUnits() {
     NUMBERS.forEach(function (field) {
-      var input = $(field.input), factor = factorOf(field.kind);
-      input.min = trim(field.low * factor);
-      input.max = trim(field.high * factor);
-      if (field.label) text(field.label, field.text + " (" + unitOf(field.kind) + ")");
+      var input = $(field.input), factor = factorOf(field.kind), limits = limitsOf(field), unit = unitOf(field.kind);
+      input.min = trim(limits[0] * factor);
+      input.max = trim(limits[1] * factor);
+      if (field.label) text(field.label, field.text + " (" + (UNIT_WORDS[unit] || unit) + ")");
       if (!field.slider) return;
       var track = field.track[S.metric ? "metric" : "imperial"], slider = $(field.slider);
       slider.min = String(track[0]);
@@ -128,19 +151,47 @@
       slider.step = String(track[2]);
     });
   }
+  // Whether a field holds a number it takes, without saying anything about it. A hidden field is fine.
+  function right(field) {
+    var input = $(field.input), value = input.value === "" ? NaN : Number(input.value);
+    return input.closest("[hidden]") !== null || (isFinite(value) && value >= Number(input.min) && value <= Number(input.max));
+  }
+  function allGood() { return NUMBERS.every(right); }
+  // A wrong number that has been said at its field.
+  function marked(field) {
+    var message = $(field.input + "-problem");
+    return !!message && !message.hidden;
+  }
+  // Marks a field, or clears it.
   function good(field) {
-    var fine = ui.checkNumber($(field.input), unitOf(field.kind));
+    var input = $(field.input), fine = ui.checkNumber(input, unitOf(field.kind));
+    // The kit puts a space before a unit, and the degree sign takes none.
+    if (!fine && field.kind === "angle") text(field.input + "-problem", "Enter " + input.min + " to " + input.max + "°.");
     if (!fine && $("rules").contains($(field.input))) $("rules").open = true;      // a mistake is never folded away
     return fine;
   }
-  // Every field is asked, so that each one that is wrong says so.
-  function allGood() {
-    return NUMBERS.map(good).every(Boolean);
+  function wait(field) {
+    clearTimeout(S.due[field.input]);
+    delete S.due[field.input];
+  }
+  // Says what is wrong with a field, once, or takes it back. One that is being typed in waits for the pause.
+  function settle(field) {
+    if (S.due[field.input]) return;
+    var was = marked(field);
+    if (!good(field) && !was) ui.announce($(field.input + "-problem").textContent + " " + LAST_VALUES);
+  }
+  // The pause, or the field was left.
+  function judge(field) {
+    if (!S.due[field.input]) return;
+    wait(field);
+    settle(field);
+    paint();
   }
   // Only the fields named by ``of``, so that a preset leaves a mistake elsewhere to be seen.
   function writeNumbers(of) {
     NUMBERS.filter(function (field) { return !of || field.of === of; }).forEach(function (field) {
       var value = trim(storeOf(field)[field.key] * factorOf(field.kind));
+      wait(field);
       $(field.input).value = value;
       if (field.slider) $(field.slider).value = value;
       good(field);
@@ -166,6 +217,11 @@
       var name = matching(kept, S.metric ? PRESETS.imperial : PRESETS.metric);
       if (name && !matching(kept, presets())) fit = copy(presets()[name]);
     }
+    // What was kept in the other system can lie just outside this one's round limits.
+    NUMBERS.filter(function (field) { return field.of === "fit"; }).forEach(function (field) {
+      var limits = limitsOf(field);
+      fit[field.key] = Math.max(limits[0], Math.min(limits[1], fit[field.key]));
+    });
     return fit;
   }
 
@@ -187,7 +243,7 @@
   // Types and levels are kept by name. A name this project lacks stays kept until a choice replaces it.
   function useRememberedWalls(kept) {
     if (!kept) return;
-    ["location_line", "exterior", "base_offset_ft", "top_mode", "height_ft", "top_offset_ft", "join", "delete_arcs"].forEach(function (key) {
+    ["location_line", "base_offset_ft", "top_mode", "height_ft", "top_offset_ft", "join"].forEach(function (key) {
       if (kept[key] !== undefined) S.walls[key] = kept[key];
     });
     [["type_name", "type_id", S.init.walls.types], ["top_level_name", "top_level_id", S.init.walls.levels]].forEach(function (row) {
@@ -239,10 +295,10 @@
     box.style.setProperty("--i", String(at));
   }
   function paintPreset() {
-    var fine = NUMBERS.slice(0, 3).map(good).every(Boolean), name = fine ? matching(S.fit, presets()) : null;
+    var fine = NUMBERS.slice(0, 3).every(right), name = fine ? matching(S.fit, presets()) : null;
     pickRadio("presets", name);
     if (name) $("presets").classList.remove("sa-none"); else $("presets").classList.add("sa-none");
-    show("preset-custom", !name);
+    text("preset-custom", name ? "" : "Custom");
   }
   // The exterior as the drawing shows it: a spline seen from below has its left and right swapped.
   function shownSide(side) {
@@ -262,7 +318,7 @@
     if (d.radial) skips.push("radii over " + S.drawing.formatLength(d.max_radius_ft));
     words = skips.length ? "Skips " + skips.join(" and ") + "." : "Skips nothing.";
     if (d.radial && d.collapse_equal) words += " One for equal radii within " + trim(d.collapse_tolerance_pct) + "%.";
-    if (d.arc_length) words += " Arc lengths " + trim(d.arc_length_offset_in * factorOf("small")) + " " + unitOf("small") + " out.";
+    if (d.arc_length) words += " Arc length dimension offset " + trim(d.arc_length_offset_in * factorOf("small")) + " " + unitOf("small") + ".";
     return words;
   }
   function paintControls() {
@@ -335,14 +391,12 @@
     clearTimeout(S.timer);
     S.timer = null;
     paintControls();
+    NUMBERS.forEach(settle);
     if (!allGood()) {
       stopWaiting();
       paint();
-      if (!S.wasWrong) ui.announce($("action-note").textContent);
-      S.wasWrong = true;
       return;
     }
-    S.wasWrong = false;
     if (delay) S.timer = setTimeout(send, delay);
     else send();
     paint();
@@ -369,7 +423,7 @@
     }, function (error) {
       if (seq !== S.seq) return;
       stopWaiting();
-      S.failure = "The preview could not be made: " + reasonOf(error);
+      S.failure = "The preview could not be made: " + sentence(reasonOf(error));
       report("preview failed: " + reasonOf(error), error.stack);
       paint();
       ui.announce(S.failure);
@@ -420,8 +474,8 @@
   }
   function pieces(metrics) {
     var arcs = metrics.arc_count, lines = metrics.line_count;
-    if (arcs && lines) return count(arcs, "arc") + " and " + count(lines, "line");
-    return lines ? count(lines, "line") : count(arcs, "arc");
+    if (arcs && lines) return count(arcs, "arc") + " and " + count(lines, "straight line");
+    return lines ? count(lines, "straight line") : count(arcs, "arc");
   }
   function wallCount() { return (S.model.walls && S.model.walls.walls.length) || S.model.metrics.segment_count; }
   function buttonLabel() {
@@ -439,18 +493,20 @@
     if (radii) return count(radii, "radius dimension");
     return lengths ? count(lengths, "arc length dimension") : "";
   }
-  // Everything the button does besides what its label says.
+  // Everything the button does besides what its label says, what is lost first.
   function description() {
     var losses = S.init.source.losses, walls = wallsAsked(), placed = dimensionsPlaced(), gone = walls && walls.delete_arcs;
-    var words = "Deletes the spline";
-    if (losses) words += " and the " + losses + " on it";
-    if (gone) words += ", keeps no arcs";
-    if (placed) words += ", places " + placed + (gone ? " on the walls" : "");
-    return words + ", and one Undo takes it all back.";
+    var words = "Deletes the spline" + (losses ? " and the " + losses + " on it." : ".");
+    words += gone ? " Deletes the arcs once the walls are built." : " The arcs are " + S.init.source.kind + " lines in its line style.";
+    if (placed) words += " Places " + placed + (gone ? " on the walls." : ".");
+    return words + " One Undo takes it all back.";
   }
   function summary() {
     var m = S.model, issue = currentIssue(), problems = wallProblems();
-    if (!m.valid) return m.diagnosis ? m.diagnosis.summary + (issue ? " " + issue.title : "") : m.message;
+    if (!m.valid) {
+      if (!m.diagnosis) return m.message;
+      return m.diagnosis.summary + (issue ? " " + issue.title + (issue.actions.length ? " Suggested: " + issue.actions[0].label + "." : "") : "");
+    }
     if (problems.length) return "The walls can't be built. " + problems.join(" ");
     var words = buttonLabel() + ". Farthest from the spline: " + deviationWords(m.metrics.max_deviation_in) + ".";
     var placed = dimensionsPlaced();
@@ -471,6 +527,7 @@
     text("m-shortest", lengthWords(walls ? walls.shortest_ft : metrics.shortest_segment_ft));
     text("m-shortest-note", walls ? "on its centerline" : "");
     text("m-radius", metrics.min_radius_ft === null ? "no arcs" : S.drawing.formatLength(metrics.min_radius_ft));
+    text("m-radius-note", walls && metrics.min_radius_ft !== null ? "on the location line" : "");
   }
 
   // How many get a dimension, how many are left out and why.
@@ -482,7 +539,7 @@
     function gets(number, kind) {
       lines.push(number + " of " + total + " " + what + (number === 1 ? " gets " : " get ") + kind + where + ".");
     }
-    function turns(number) { return number + (number === 1 ? " turns" : " turn") + " less than " + sweep; }
+    function turns(number) { return count(number, gone ? "curved wall" : "arc") + (number === 1 ? " turns" : " turn") + " less than " + sweep; }
     sweep = S.drawing.formatAngle(dims.min_sweep_deg);
     if (dims.radial) {
       var why = [];
@@ -507,12 +564,44 @@
     lines.forEach(function (line) { paragraph(box, line); });
   }
 
+  // The control of the wall setting the walls can't use, or null.
+  function wallField() {
+    var walls = wallProblems().length ? S.model.walls : null;
+    return walls && walls.field ? WALL_FIELDS[walls.field] || null : null;
+  }
+  // Marks that control and ties it to the sentence; takes both back from the others.
+  function paintWallField() {
+    var at = wallField();
+    Object.keys(WALL_FIELDS).forEach(function (key) {
+      var id = WALL_FIELDS[key], node = $(id), on = id === at, was = node.classList.contains("sa-blocked");
+      if (!on && !was) return;
+      var ids = (node.getAttribute("aria-describedby") || "").split(/\s+/).filter(function (each) { return each && each !== "wall-problem"; });
+      if (on) ids.push("wall-problem");
+      if (ids.length) node.setAttribute("aria-describedby", ids.join(" "));
+      else node.removeAttribute("aria-describedby");
+      if (on) {
+        node.setAttribute("aria-invalid", "true");
+        node.classList.add("sa-blocked");
+        return;
+      }
+      node.classList.remove("sa-blocked");
+      var number = NUMBERS.filter(function (field) { return field.input === id; })[0];
+      if (!number || !marked(number)) node.removeAttribute("aria-invalid");
+    });
+  }
+
   // The fit that is outside its limits, or the walls that can't be built.
   function paintDock() {
     var m = S.model, problems = wallProblems(), issue = currentIssue(), on = !!m && (!m.valid || problems.length > 0);
-    var issues = issue ? m.diagnosis.issues.length : 0;
+    var issues = issue ? m.diagnosis.issues.length : 0, field = wallField();
+    // The keyboard stays in the bar when what it was on is rebuilt.
+    var held = $("dock").contains(document.activeElement) ? document.activeElement : null;
     show("dock", on);
-    if (!on) return;
+    if (!on) {
+      // To the drawing, or to the note when that is out of view, never to the button that runs: a second Enter must not.
+      if (held) (inView("canvas-wrap") ? $("canvas-wrap") : $("action-note")).focus({ preventScroll: true });
+      return;
+    }
     text("issue-summary", !m.valid ? (m.diagnosis ? m.diagnosis.summary : m.message)
       : problems.length === 1 ? "The walls can't be built yet." : problems.length + " things stop the walls from being built.");
     text("issue-title", issue ? issue.title + (issues > 1 ? " (" + (S.issue + 1) + " of " + issues + ")" : "") : "");
@@ -520,14 +609,17 @@
     show("issue-title", !!issue);
     show("issue-detail", !!issue);
     clear($("wall-problems"));
-    problems.forEach(function (problem) {
+    problems.forEach(function (problem, index) {
       var item = document.createElement("li");
+      if (!index) item.id = "wall-problem";
       item.textContent = problem;
       $("wall-problems").appendChild(item);
     });
     show("wall-problems", problems.length > 0);
-    show("issue-actions", !!issue);
+    show("issue-actions", !!issue || !!field);
+    show("btn-show-issue", !!issue);
     show("btn-next-issue", issues > 1);
+    show("btn-goto", !!field);
     clear($("issue-fixes"));
     (issue ? issue.actions : []).forEach(function (action) {
       var button = document.createElement("button");
@@ -537,6 +629,20 @@
       button.addEventListener("click", function () { fix(action); });
       $("issue-fixes").appendChild(button);
     });
+    if (held && (!held.isConnected || held.closest("[hidden]"))) focusBar();
+  }
+  function focusBar() {
+    var buttons = [$("btn-show-issue"), $("btn-next-issue"), $("btn-goto")].concat(Array.prototype.slice.call($("issue-fixes").children));
+    var first = buttons.filter(function (button) { return !button.closest("[hidden]"); })[0];
+    (first || $("canvas-wrap")).focus();
+  }
+  // Shows which setting a suggestion changed. The keyboard stays with the problem, beside the next suggestion.
+  function outline(input) {
+    input.classList.add("ws-reveal");
+    clearTimeout(S.outlineTimer);
+    S.outlineTimer = setTimeout(function () { input.classList.remove("ws-reveal"); }, 1500);
+    // In a narrow window the whole page scrolls, and would take the problem out of view.
+    if (!window.matchMedia("(max-width: 760px)").matches) input.scrollIntoView({ block: "nearest" });
   }
   function fix(action) {
     if (S.broken || S.executing) return;
@@ -547,9 +653,19 @@
     writeFit();
     rememberSoon();
     change(0);
-    ui.revealSetting($(field.input));
+    var input = $(field.input);
+    outline(input);
+    ui.announce(field.text + " is now " + input.value + (field.kind === "angle" ? "\u00b0." : " " + unitOf(field.kind) + "."));
+  }
+  // Puts a piece on the drawing: pinned, and in the middle.
+  function present(index) {
+    S.barPin = index;
+    S.drawing.pin(index);
+    S.drawing.frame(index);
+    return S.drawing.noteOf(index);
   }
   function pinned(index) {
+    if (index !== S.barPin) S.barPin = null;
     var issue = currentIssue();
     if (index === null || !issue || issue.segment_index === index) return;
     S.model.diagnosis.issues.some(function (each, at) {
@@ -563,46 +679,60 @@
   /* ================================================================
      The header and the foot
      ================================================================ */
-  // [what the foot says, whether it is a problem], or null to leave it as it is while an answer is on its way.
+  // [what the foot says, "problem", "does" (what a run does) or ""], or null to leave it as it is while an answer is on
+  // its way, or while a number is still being typed.
   function footNote(fine) {
     if (S.executing) {
-      return S.stuck ? ["The window did not close by itself. Close it to make the change.", true]
-        : ["Closing this window to make the change in Revit.", false];
+      return S.stuck ? ["The window did not close by itself. Close it to make the change.", "problem"]
+        : ["Closing this window to make the change in Revit.", ""];
     }
-    if (!S.model) return S.failure ? [S.failure, true] : ["Reading the spline…", false];
-    if (!fine) return ["Correct the marked field to go on. The preview shows the last values that worked.", true];
-    if (S.refused) return [S.refused + " " + description(), true];
-    if (S.failure) return [S.failure + " Press the button to try again.", true];
-    if (S.shown !== S.seq) return S.early ? ["The preview is updating. Check it, then press the button again.", false] : null;
-    if (!S.model.valid) return ["Nothing can be replaced until the fit is within your limits.", false];
-    if (!S.model.can_run) return ["Nothing can be changed until the walls can be built.", false];
-    return [(S.early ? "Check the preview, then press again. " : "") + description(), false];
+    if (!S.model) {
+      if (!fine && NUMBERS.some(marked)) return ["Correct the marked field to go on.", "problem"];
+      return S.failure ? [S.failure + " Press the button to try again, or close this window and run the tool again.", "problem"]
+        : ["Reading the spline…", ""];
+    }
+    if (!fine) return NUMBERS.some(marked) ? ["Correct the marked field to go on. " + LAST_VALUES, "problem"] : null;
+    if (S.refused) return [S.refused + " " + description(), "problem"];
+    if (S.failure) return [S.failure + " Press the button to try again.", "problem"];
+    if (S.shown !== S.seq) return S.early ? ["The preview is updating. Check it, then press the button again.", ""] : null;
+    if (!S.model.valid) return ["Nothing can be replaced until the fit is within your limits.", ""];
+    if (!S.model.can_run) return ["Fix the walls, or turn off Build walls on the arcs, to go on.", ""];
+    return [(S.early ? "Check the preview, then press again. " : "") + description(), "does"];
   }
+  // Not while the bar it repeats is in view.
+  function paintShort() { show("short-note", !!$("short-note").textContent && !S.barSeen); }
   function stateWords(stale) {
-    if (S.executing) return "Submitting";
+    if (S.executing) return "Closing…";
     if (!S.model) return S.failure ? "Preview not loaded" : "Reading the spline…";
     if (S.slow) return "Updating the preview…";
     if (stale) return "Preview not current";
     if (!S.model.valid) return "Outside your limits";
-    return S.model.can_run ? "Nothing changed yet" : "Walls blocked";
+    return S.model.can_run ? "Ready · nothing changed yet" : "Walls blocked";
   }
   function paint() {
     if (S.broken || !S.init) return;
-    var fine = allGood(), stale = !!S.model && (!fine || !!S.failure), note = footNote(fine), button = $("btn-apply");
+    var fine = allGood(), stale = !!S.model && (NUMBERS.some(marked) || !!S.failure), note = footNote(fine), button = $("btn-apply");
     if (note) {
       text("action-note", note[0]);
-      if (note[1]) $("action-note").classList.add("problem"); else $("action-note").classList.remove("problem");
+      ["problem", "does"].forEach(function (kind) {
+        var name = kind === "does" ? "sa-does" : kind;
+        if (note[1] === kind) $("action-note").classList.add(name); else $("action-note").classList.remove(name);
+      });
     }
-    text("apply-label", buttonLabel());
-    if (S.executing || !S.model || !fine) lock(button, true);
+    text("apply-label", S.failure ? "Try again" : buttonLabel());
+    if (S.executing || !fine || (!S.model && !S.failure)) lock(button, true);
     else if (S.shown === S.seq) lock(button, !S.model.can_run);
     else if (S.failure || S.refused) lock(button, false);       // pressing asks again, and runs nothing
     lock($("btn-close"), S.executing && !S.stuck);
     lock($("btn-restore"), S.executing);
     text("tool-state", stateWords(stale));
+    var bar = !$("dock").hidden, wrong = bar ? $("issue-summary").textContent : note && note[1] === "problem" ? note[0] : note ? "" : $("short-note").textContent;
+    text("short-note", wrong);
+    paintShort();
     show("stale-mark", stale);
     if (stale) document.body.classList.add("sa-stale"); else document.body.classList.remove("sa-stale");
     paintCounts();
+    paintWallField();      // after the numbers, which clear their own marks
   }
 
   /* ================================================================
@@ -612,8 +742,8 @@
     var data = S.init.walls, w = S.walls;
     if (!data.available) return (S.init.remembered || {}).walls || null;     // what another project kept stays
     var type = byId(data.types, w.type_id), top = byId(data.levels, w.top_level_id);
-    var walls = { location_line: w.location_line, exterior: w.exterior, base_offset_ft: w.base_offset_ft, top_mode: w.top_mode,
-      height_ft: w.height_ft, top_offset_ft: w.top_offset_ft, join: w.join, delete_arcs: w.delete_arcs };
+    var walls = { location_line: w.location_line, base_offset_ft: w.base_offset_ft, top_mode: w.top_mode,
+      height_ft: w.height_ft, top_offset_ft: w.top_offset_ft, join: w.join };
     var names = { type_name: S.unresolved.type_name || (type && type.name), top_level_name: S.unresolved.top_level_name || (top && top.name) };
     Object.keys(names).forEach(function (key) { if (names[key]) walls[key] = names[key]; });
     return walls;
@@ -626,6 +756,7 @@
   function chosen() {
     var found = copy(S.fit), walls = rememberedWalls();
     found.layers = copy(S.layers);
+    if (!S.stripChosen) delete found.layers.strip;      // it goes by the window's width until it is chosen
     if (walls) found.walls = walls;
     return found;
   }
@@ -638,8 +769,13 @@
      The buttons
      ================================================================ */
   function press() {
-    if (S.broken || S.executing || !S.model) return;
-    if (!allGood()) { ui.announce($("action-note").textContent); return; }
+    if (S.broken || S.executing || (!S.model && !S.failure)) return;
+    if (!allGood()) {
+      NUMBERS.forEach(function (field) { wait(field); good(field); });
+      paint();
+      ui.announce($("action-note").textContent);
+      return;
+    }
     // What runs is what the user has seen: a change not yet shown is asked for, and not run.
     if (S.shown !== S.seq) {
       var again = S.sent !== S.seq || !!S.failure;
@@ -661,12 +797,14 @@
     ui.setState("submitting");
     keep(chosen());
     paint();
+    ui.announce($("action-note").textContent);
     bridge.call("execute", { revision: S.model.revision }).then(function (result) {
       if (!result || !result.accepted) throw new Error("Revit did not accept the change.");
       return bridge.close().catch(function (error) {
         report("close failed: " + reasonOf(error), error.stack);
         S.stuck = true;
         paint();
+        $("btn-close").focus();
         ui.announce($("action-note").textContent);
       });
     }).catch(function (error) {
@@ -693,7 +831,8 @@
     S.init.remembered = {};
     S.unresolved = {};
     S.fit = copy(S.init.fit);
-    S.layers = copy(DEFAULT_LAYERS);
+    S.layers = defaultLayers();
+    S.stripChosen = false;
     S.walls = defaultWalls();
     S.dims = defaultDims();
     S.walls.on = walls;                 // what this run makes is not a setting
@@ -722,16 +861,24 @@
     });
   }
   function intoView(id) { $(id).scrollIntoView({ block: "nearest" }); }
+  function inView(id) {
+    var box = $(id).getBoundingClientRect();
+    return box.bottom > 0 && box.top < window.innerHeight;
+  }
   function wireFields() {
     NUMBERS.forEach(function (field) {
       function typed() {
         if (!S.init) return;
-        if (good(field)) storeOf(field)[field.key] = Number($(field.input).value) / factorOf(field.kind);
+        wait(field);
+        if (right(field)) storeOf(field)[field.key] = Number($(field.input).value) / factorOf(field.kind);
+        // Wrong while it is still being typed: nothing is said until a pause or until the field is left.
+        else if (!marked(field)) S.due[field.input] = setTimeout(function () { judge(field); }, TYPING_MS);
         if (field.of !== "dims") rememberSoon();
         change(SEND_MS);
       }
       if (field.slider) ui.pairSlider($(field.slider), $(field.input), typed);
       else on(field.input, "input", typed);
+      on(field.input, "blur", function () { judge(field); });
     });
     ["preset-tight", "preset-standard", "preset-fewer"].forEach(function (id) {
       choice(id, function (input) { S.fit = copy(presets()[input.value]); writeFit(); }, true);
@@ -745,7 +892,6 @@
     on("btn-flip", "click", function () {
       if (!S.init || S.broken || S.executing) return;
       S.walls.exterior = S.walls.exterior === "left" ? "right" : "left";
-      rememberSoon();
       change(0);
       ui.announce(sideWords());
     });
@@ -753,7 +899,7 @@
     ["top-height", "top-level"].forEach(function (id) { choice(id, function (input) { S.walls.top_mode = input.value; }, true); });
     choice("sel-top", function (list) { S.walls.top_level_id = Number(list.value); delete S.unresolved.top_level_name; }, true);
     choice("chk-join", function (box) { S.walls.join = box.checked; }, true);
-    choice("chk-delete", function (box) { S.walls.delete_arcs = box.checked; if (!box.checked) S.face = null; }, true);
+    choice("chk-delete", function (box) { S.walls.delete_arcs = box.checked; if (!box.checked) S.face = null; }, false);
 
     choice("chk-dims", function (box) { S.dims.on = box.checked; }, false);
     on("chk-dims", "change", function () { if ($("chk-dims").checked) intoView("step-dims"); });
@@ -769,6 +915,7 @@
       on(LAYERS[key], "change", function () {
         if (!S.init || S.broken) return;
         S.layers[key] = $(LAYERS[key]).checked;
+        if (key === "strip") S.stripChosen = true;
         S.drawing.setLayers(copy(S.layers));
         if (key === "strip") S.drawing.resize();
         rememberSoon();
@@ -789,16 +936,47 @@
     on("btn-show-issue", "click", function () {
       var issue = currentIssue();
       if (!issue) return;
-      S.drawing.pin(issue.segment_index);
-      S.drawing.frame(issue.segment_index);
+      var words = present(issue.segment_index);
       intoView("canvas-wrap");
+      ui.announce(words);
     });
     on("btn-next-issue", "click", function () {
       if (!currentIssue()) return;
       S.issue = (S.issue + 1) % S.model.diagnosis.issues.length;
       paintDock();
-      ui.announce($("issue-title").textContent);
+      var words = $("issue-title").textContent;
+      // While the bar has a piece pinned, the drawing goes along.
+      if (S.barPin !== null) words += " " + present(currentIssue().segment_index);
+      ui.announce(words);
     });
+    on("btn-goto", "click", function () {
+      var id = wallField();
+      if (id) ui.revealSetting($(id));
+    });
+  }
+
+  // In a small window the foot isn't in view with the drawing: what needs a change sits right under the drawing there.
+  function wireSmall() {
+    var small = window.matchMedia("(max-width: 760px) and (max-height: 560px)");
+    function place() {
+      var held = $("dock").contains(document.activeElement) ? document.activeElement : null;
+      if (small.matches) $("strip").parentNode.insertBefore($("dock"), $("strip"));
+      else $("foot").insertBefore($("dock"), $("foot").firstChild);
+      if (held) held.focus({ preventScroll: true });
+    }
+    small.addEventListener("change", place);
+    place();
+    if (window.IntersectionObserver) {
+      new window.IntersectionObserver(function (seen) { S.barSeen = seen[seen.length - 1].isIntersecting; paintShort(); }).observe($("dock"));
+    }
+  }
+
+  // The foot lies over the page in a narrow window: a field that gets the keyboard has to clear all of it.
+  function wireFoot() {
+    function measure() { document.documentElement.style.setProperty("--sa-foot", ($("foot").offsetHeight || 0) + "px"); }
+    if (window.ResizeObserver) new window.ResizeObserver(measure).observe($("foot"));
+    else window.addEventListener("resize", measure);
+    measure();
   }
 
   /* ================================================================
@@ -820,9 +998,10 @@
     S.metric = init.unit !== "ft";
     applyUnits();
     S.fit = openingFit(init);
-    S.layers = copy(DEFAULT_LAYERS);
+    S.layers = defaultLayers();
     var kept = init.remembered || {};
     Object.keys(kept.layers || {}).forEach(function (key) { if (LAYERS[key]) S.layers[key] = kept.layers[key]; });
+    S.stripChosen = !!kept.layers && kept.layers.strip !== undefined;
     S.walls = defaultWalls();
     useRememberedWalls(kept.walls);
     S.dims = defaultDims();
@@ -831,7 +1010,8 @@
     fill("sel-top", init.walls.levels);
     fill("sel-radial-type", standard.concat(init.dimensions.radial_types));
     fill("sel-arc-type", standard.concat(init.dimensions.arc_length_types));
-    S.drawing = window.{{ ns }}fit.create({ canvas: $("canvas-wrap"), strip: $("strip"), source: init.source, unit: init.unit, onPin: pinned });
+    S.drawing = window.{{ ns }}fit.create({ canvas: $("canvas-wrap"), strip: $("strip"), legend: $("legend"), gridLabel: $("grid-label"),
+      source: init.source, unit: init.unit, onPin: pinned });
     writeControls();
     S.drawing.setLayers(copy(S.layers));
     $("main-body").inert = false;
@@ -848,6 +1028,8 @@
   wireFields();
   wireDrawing();
   wireDock();
+  wireSmall();
+  wireFoot();
   on("btn-apply", "click", press);
   on("btn-close", "click", close);
   on("btn-restore", "click", restore);

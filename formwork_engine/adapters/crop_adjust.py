@@ -42,6 +42,8 @@ TOOL = ToolPort(
         *(("{ns}_crop_" + name + ".py", name + ".py") for name in MODULES),
         ("tool.html", "tool.html"),
         ("tool.css", "tool.css"),
+        ("crop-drawing.css", "crop-drawing.css"),
+        ("crop-drawing.js", "crop-drawing.js"),
         ("tool.js", "tool.js"),
     ),
     icon=icon,
