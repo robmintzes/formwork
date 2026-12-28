@@ -939,7 +939,12 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   override; without it, that choice is unavailable, and a library opens in Custom, in which empty cells leave the project alone. The
   finish codes of a firm's standards and of its library count beside the usual ones. "RG Standard" in a library is written
   "Standard", and still read. The folder `Scripts and Plugins/Materials` is no longer looked for.
+- **Changed in the window:** graphics that were edited, or given to the standard, can be taken back. An open row says what happens to its
+  material, also when it is made, renamed or deleted. The report says what one Undo takes back. A pattern that is there as a model and as a
+  drafting one says which it is.
 - **Left out:** libraries as CSV with a JSON file beside them, which the source itself only read for old projects.
+- **Reviews:** the code by GPT-6.3 Astra (23 findings, then 16) and Gemini 4 Neon (19); the interface by Claude Fable 5.2 (21, then 6). All but
+  a small part of one were accepted. The fixes after each second round are tested, and no other model has seen them.
 - **Verification:** `tests/test_materials_batch_rules.py`, side by side with the source's on 30,000 libraries (121,265 rows) before the
   changes above; `tests/test_materials_batch_library.py`; `tests/test_materials_batch_run.py` on a stand-in for Revit and one for
   Excel; `tests/test_materials_batch_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes, with

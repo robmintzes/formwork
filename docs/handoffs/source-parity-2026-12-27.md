@@ -61,9 +61,10 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 4. The licensed tools: Reload, Pattern Studio, Copy Filters, InPlace to Loadable and Renumber Along Path are built. Left are
    Legend Labels and 3D by Workset, once they are cleared.
 5. The other review-table tools (Rob, 2026-12-28: once the reviews and their fixes are done, which they are).
-   **Materials Batch is in progress** on `robmintzes/materials-batch`: the Python side, its tests, the guide and the record (R23) are
-   there; the page is being built on `robmintzes/materials-page`, and the code is with GPT-6.3 Astra and Gemini 4 Neon. Then: their findings,
-   the page merged, the interface to Claude Fable 5.2, second rounds, the PR on top of #25, and the live-check folder. **Auto Tag** is next. Tag Legend is Legend Labels under its old name, so it waits with the tools that credit
+   **Materials Batch** is built and reviewed (`robmintzes/materials-batch`, on top of #25). A third code review is worth it before it runs on
+   a real project; a throwaway model and a copy of a library don't need one. **Auto Tag is in progress** on `robmintzes/auto-tag`, on top of
+   Materials Batch: its Python side, tests and guide are there, the page is being built on `robmintzes/auto-tag-page`, and then come the
+   reviews of code and interface. Tag Legend is Legend Labels under its old name, so it waits with the tools that credit
    Junho Lee.
 
 6. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
@@ -117,3 +118,5 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - 2026-12-28: Materials Batch, the Python side. The rules without Revit ported by Claude Sonnet 5.6, side by side with the source on 30,000
   libraries; the library file and the hidden Excel by a second Sonnet, tried with the real Excel; the Revit side, the run, the
   window's logic, the import and the stand-ins by Opus. The firm's standard is a file that each firm fills (`standards.csv`).
+- 2026-12-28: Materials Batch, the rest. The page by a third Sonnet, the joining and the fixes by Opus. Code reviewed by GPT-6.3 Astra (both
+  rounds) and Gemini 4 Neon; interface by Claude Fable 5.2 (both rounds).

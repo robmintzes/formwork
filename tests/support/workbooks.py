@@ -7,7 +7,10 @@ test_web_host_ironpython.py.
 
 from __future__ import annotations
 
+import errno
+import io
 from pathlib import Path
+import time
 import types
 from xml.sax.saxutils import escape, quoteattr
 import zipfile
@@ -47,7 +50,8 @@ def save(path, sheets) -> str:
     kinds = "".join(f'<Override PartName="/xl/worksheets/sheet{number}.xml" ContentType="{KINDS}worksheet+xml"/>' for number, *_ in parts)
     names = "".join(f'<sheet name={quoteattr(name)} sheetId="{number}" r:id="rId{number}"' + (f' state="{state}"/>' if state else "/>")
                     for number, name, _, state in parts)
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+    made = io.BytesIO()
+    with zipfile.ZipFile(made, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("[Content_Types].xml", f'{HEAD}<Types xmlns="{PACKAGE}content-types">'
                          f'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
                          f'<Default Extension="xml" ContentType="application/xml"/>'
@@ -57,6 +61,14 @@ def save(path, sheets) -> str:
         archive.writestr("xl/_rels/workbook.xml.rels", _links([(number, "worksheet", f"worksheets/sheet{number}.xml") for number, *_ in parts]))
         for number, _, grid, _ in parts:
             archive.writestr(f"xl/worksheets/sheet{number}.xml", _sheet(grid))
+    for left in range(20, -1, -1):
+        try:
+            Path(path).write_bytes(made.getvalue())
+            break
+        except OSError as error:            # Windows says this while something else, such as a virus scanner, has the old file mapped
+            if error.errno != errno.EINVAL or not left:
+                raise
+            time.sleep(0.1)
     return str(path)
 
 

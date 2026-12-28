@@ -380,7 +380,7 @@ class RenderTests(unittest.TestCase):
                 self.assertRegex(narrow, r"\.mb-list \{[^}]*max-height: 60vh;[^}]*\}")
                 self.assertRegex(narrow, r"\.mb-panel \{[^}]*max-height: 60vh;[^}]*\}")
                 self.assertNotIn("position: static", css, "the foot stays, and what it says scrolls")
-                self.assertRegex(css, r"@media \(max-height: 560px\) \{\s*\.mb \.ws-actions__note \{ max-height: 2\.9em; overflow: auto; \}")
+                self.assertRegex(css, r"@media \(max-height: 560px\) \{\s*\.mb #action-note \{ max-height: 2\.9em; overflow: auto; \}")
                 self.assertRegex(css, r"@media \(min-width: 761px\) and \(max-height: 800px\) \{[^@]*flex-direction: row-reverse")
                 self.assertRegex(css, r"\.mb-row \{[^}]*content-visibility: auto")
                 # Hidden text stays inside the scroller that it is in, or it would stretch the window.
@@ -477,7 +477,8 @@ assert.ok(locked(run())); assert.ok(problem()); assert.match(note(), /Close Harb
 assert.equal(state(), "Library can't be written");
 assert.ok(shown("btn-again"));
 tap(run()); nothingWaits("apply");
-for (let i = 0; i < 3 && shown("btn-again"); i++) await act($("btn-again"));
+await act($("btn-again")); assert.ok(active() === $("btn-again"), "for the next try");
+for (let i = 0; i < 2 && shown("btn-again"); i++) await act($("btn-again"));
 assert.equal(last("look_again").kwargs.thorough, true);
 tap($("btn-again")); await settle();
 assert.ok(!shown("btn-again")); assert.ok(!locked(run())); assert.ok(!problem());
@@ -873,7 +874,7 @@ tap(box("WD-01"));
 const own = side("WD-01", "surface");
 // It takes the place of graphics that somebody made, so it asks, and it can be taken back.
 await act(at("standard"));
-assert.match(asked(), /^Replace custom graphics with the standard\? This material has patterns and colors of its own\. .* Take back brings back what the library has\.\n\nWD-01 Oak, white$/);
+assert.match(asked(), /^Replace custom graphics with the standard\? This material has patterns and colors of its own\. .* Take back brings back what the library has\. What you changed here is not kept\.\n\nWD-01 Oak, white$/);
 await answerDialog("Keep custom"); assert.deepEqual(given.edits, []); assert.equal(at("takeback"), null);
 await act(at("standard")); await answerDialog("Replace them");
 assert.deepEqual(last("to_standard").kwargs, {keys: ["WD-01"], confirmed: true});
@@ -882,6 +883,7 @@ assert.equal(row("WD-01").querySelector(".mb-edited").textContent, "Graphics edi
 await act(at("takeback"));
 assert.deepEqual(last("take_back_look").kwargs, {keys: ["WD-01"]});
 assert.equal(side("WD-01", "surface"), own); assert.equal(at("takeback"), null); assert.deepEqual(given.edits, []);
+assert.ok(active() === at("standard"), "the keyboard stays in the panel");
 // Also in the row, and only what was done to the graphics.
 await edit("WD-01", "name", "Oak, bleached");
 await act(at("standard")); await answerDialog("Replace them");
@@ -926,12 +928,14 @@ await act(radioFor("no_graphics")); assert.ok(!problem());
 await act(radioFor("custom"));
 // The field was closed, or another material checked, before the answer was there.
 tap(at("cut_fg-color")); type(at("color-text"), "red"); key(at("color-text"), "Enter"); escape(); await settle();
-assert.equal($("look-problem"), null); assert.match(note(), /^A color has three numbers/); assert.ok(problem());
+assert.equal($("look-problem"), null); assert.match(note(), /^The color wasn't changed\. A color has three numbers/); assert.ok(problem());
+tap(at("cut_fg-color")); assert.ok(!problem(), "it isn't said forever"); escape();
 type(at("shading-transparency"), "140"); key(at("shading-transparency"), "Enter"); await settle();
 assert.match($("look-problem").textContent, /whole number from 0 to 100/);
 tap(at("cut_fg-color")); escape(); assert.ok($("look-problem"), "its field is still there");
 type(at("shading-transparency"), "150"); key(at("shading-transparency"), "Enter"); tap(box("TL-01")); await settle();
-assert.equal($("look-problem"), null); assert.match(note(), /^Transparency is a whole number/);
+assert.equal($("look-problem"), null); assert.match(note(), /^The transparency wasn't changed\. Transparency is a whole number/);
+tap(box("TL-01")); assert.ok(!problem());
 ''')
 
     def test_leftovers_are_kept_retired_or_deleted(self):
