@@ -1,3 +1,176 @@
 # -*- coding: utf-8 -*-
-"""Segment Slicer: review. Not written yet."""
+"""Segment Slicer: what the picked curves would become. Nothing here writes.
+
+``Selection`` holds the curves of one pick, with those that touch them end to end. ``Slices`` cuts one choice of them in
+memory. ``Review`` adds what to delete: it is what the page shows, and what run.py carries out.
+"""
+from __future__ import absolute_import, division, print_function
+
+from {{ package }}.changes import Refused, refused
+from {{ package }}.compat import eid_int
+from {{ package }}.line_elements import Replacement
+import {{ ns }}_slice_curves as curves
+import {{ ns }}_slice_cuts as cuts
+import {{ ns }}_slice_geometry as geometry
+
 __author__ = {{ author_literal }}
+
+ROLES = "targets", "cutters"            # the curves to slice, and those that cut them
+MODES = "all", "inside", "outside"      # which segments to delete: none, or those on one side of the boundary
+NO_CUT = "No cutting curve crosses it."
+
+
+def settings_from(sent):
+    """{"mode", "add_targets", "add_cutters"}, whatever the page sends."""
+    sent = sent or {}
+    return {"mode": sent.get("mode") if sent.get("mode") in MODES else "all",
+            "add_targets": sent.get("add_targets") is True, "add_cutters": sent.get("add_cutters") is True}
+
+
+class Selection(object):
+    def __init__(self, doc, view, targets, cutters):
+        self.doc, self.frame = doc, curves.Frame(doc, cutters[0], view)
+        self.picked = {"targets": list(targets), "cutters": list(cutters)}
+        self.connected, self.stopped = {}, {}
+        for role in ROLES:
+            self.connected[role], self.stopped[role] = curves.connected(doc, view, self.picked[role])
+        self.sliced = {}                # {(with connected targets, with connected cutters): Slices}
+
+    def slices(self, settings):
+        key = settings["add_targets"], settings["add_cutters"]
+        if key not in self.sliced:
+            self.sliced[key] = Slices(self, *[self.connected[role] if added else self.picked[role] for role, added in zip(ROLES, key)])
+        return self.sliced[key]
+
+
+class Target(object):
+    """One curve to slice. ``segments`` are Revit's curves and ``drawn`` the same on the plane, in order. ``why`` says why it
+    can't be replaced, and then its one segment is all of it."""
+
+    def __init__(self, selection, element, cutters):
+        self.id, self.why, self.cuts, self.replacement = eid_int(element.Id), None, [], None
+        curve = element.GeometryCurve
+        self.segments = [curve]
+        try:
+            self.why = curves.why_unchanged(selection.doc, element)
+            if self.why is None:
+                at = cuts.places(curve, cutters)
+                self.segments = cuts.segments(curve, at, selection.doc.Application.ShortCurveTolerance)
+                self.cuts = [selection.frame.point(curve.Evaluate(parameter, False)) for parameter in at]
+                self.replacement = Replacement(selection.doc, element, "curve {}".format(self.id))
+        except Refused as reason:
+            self.why, self.segments, self.cuts = u"{}".format(reason), [curve], []
+        self.drawn = [curves.flat(segment, selection.frame) for segment in self.segments]
+
+
+class Slices(object):
+    """These curves cut by these others. ``sides`` has "inside" or "outside" for every segment of a target that can be
+    replaced, when the cutting curves are one closed boundary, and ``no_boundary`` says why they are not."""
+
+    def __init__(self, selection, targets, cutters):
+        cutting = set(eid_int(element.Id) for element in cutters)
+        self.cutters = cutters
+        self.both = len([1 for element in targets if eid_int(element.Id) in cutting])       # only cut, and stay as they are
+        self.cutters_drawn = [curves.flat(element.GeometryCurve, selection.frame) for element in cutters]
+        others = [element for element in targets if eid_int(element.Id) not in cutting]
+        self.targets = [Target(selection, element, [cutter.GeometryCurve for cutter in cutters]) for element in others]
+        self.boundary, self.sides = [], {}
+        self.no_boundary = self._read_boundary()
+
+    def _read_boundary(self):
+        drawn = self.cutters_drawn
+        try:
+            if any(curve["type"] == "polyline" for curve in drawn):
+                return "A boundary can be made of lines, arcs and ellipses. One of the cutting curves is a spline."
+            if max(curve["off"] for curve in drawn) > curves.ON_PLANE:
+                return "The cutting curves are not all on one plane, so they have no inside."
+            boundary = geometry.order_boundary(drawn)
+            crossing, reason = refused(lambda: curves.crossing_problem(self.cutters, drawn))
+            if reason is not None:
+                return u"Revit could not check that the cutting curves are one simple boundary ({}).".format(reason)
+            if crossing:
+                return crossing
+            for target in self.targets:
+                if target.why is not None:
+                    continue
+                if any(curve["type"] == "polyline" for curve in target.drawn):
+                    return "Curve {} is a spline. Only lines, arcs and ellipses can be told to be inside or outside.".format(target.id)
+                if max(curve["off"] for curve in target.drawn) > curves.ON_PLANE:
+                    return "Curve {} is not on the plane of the cutting curves, so it is neither inside nor outside.".format(target.id)
+                self.sides[target.id] = [geometry.classify_piece(curve, boundary) for curve in target.drawn]
+        except ValueError as error:         # geometry.py's sentences
+            return u"{}".format(error)
+        self.boundary = boundary
+        return ""
+
+
+class Review(object):
+    """One choice of settings. ``changes`` is [(target, the segments to keep)] for run.py, and ``unchanged`` [(target, why)]."""
+
+    def __init__(self, selection, settings):
+        self.selection, self.slices, self.settings = selection, selection.slices(settings), dict(settings)
+        if self.slices.no_boundary:
+            self.settings["mode"] = "all"
+        self.mode, self.changes, self.unchanged, self.deleted = self.settings["mode"], [], [], 0
+        self.states = {}                # {target's id: ["keep", "delete" or "same"]}, a state for each segment
+        for target in self.slices.targets:
+            sides = self.slices.sides.get(target.id) if self.mode != "all" else None
+            goes = [side == self.mode for side in sides] if sides and target.why is None else [False] * len(target.segments)
+            if target.why is not None or not (target.cuts or any(goes)):
+                self.unchanged.append((target, target.why or NO_CUT))
+                self.states[target.id] = ["same"] * len(target.segments)
+                continue
+            self.changes.append((target, [segment for segment, gone in zip(target.segments, goes) if not gone]))
+            self.states[target.id] = ["delete" if gone else "keep" for gone in goes]
+            self.deleted += sum(goes)
+
+    @property
+    def cut_count(self):
+        return sum(len(target.cuts) for target, _ in self.changes)
+
+    @property
+    def new_count(self):
+        return sum(len(kept) for _, kept in self.changes)
+
+    def reasons(self):
+        """[(why, [id])] of the curves that stay as they are, each reason once."""
+        found = []
+        for target, why in self.unchanged:
+            same = [ids for other, ids in found if other == why]
+            if same:
+                same[0].append(target.id)
+            else:
+                found.append((why, [target.id]))
+        return found
+
+    def counts(self):
+        return {"targets": len(self.slices.targets), "cutters": len(self.slices.cutters), "changed": len(self.changes), "cuts": self.cut_count,
+                "new": self.new_count, "deleted": self.deleted, "unchanged": len(self.unchanged),
+                "gone": len([1 for _, kept in self.changes if not kept])}
+
+    def for_page(self):
+        """The model that ``preview`` describes, but for its revision."""
+        selection, slices = self.selection, self.slices
+        picked = dict((role, set(eid_int(element.Id) for element in selection.picked[role])) for role in ROLES)
+        used = set(target.id for target in slices.targets).union(eid_int(element.Id) for element in slices.cutters)
+        left_out = {}
+        for role in ROLES:
+            left_out[role] = [dict(_for_page(curves.flat(element.GeometryCurve, selection.frame)), id=eid_int(element.Id))
+                              for element in selection.connected[role] if eid_int(element.Id) not in used]
+        return {
+            "can_run": bool(self.changes), "settings": self.settings,
+            "boundary": {"valid": not slices.no_boundary, "reason": slices.no_boundary, "curves": [_for_page(curve) for curve in slices.boundary]},
+            "cutters": [dict(_for_page(curve), id=eid_int(element.Id), connected=eid_int(element.Id) not in picked["cutters"])
+                        for element, curve in zip(slices.cutters, slices.cutters_drawn)],
+            "segments": [dict(_for_page(curve), id=target.id, state=state, connected=target.id not in picked["targets"])
+                         for target in slices.targets for curve, state in zip(target.drawn, self.states[target.id])],
+            "cuts": [point for target, _ in self.changes for point in target.cuts],
+            "left_out": left_out,
+            "connected": dict((role, {"found": len(selection.connected[role]) - len(picked[role]), "stopped": selection.stopped[role]})
+                              for role in ROLES),
+            "both": slices.both, "unchanged": [{"reason": why, "ids": ids} for why, ids in self.reasons()],
+            "counts": self.counts()}
+
+
+def _for_page(curve):
+    return dict((key, value) for key, value in curve.items() if key != "off")

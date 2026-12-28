@@ -1,3 +1,63 @@
 # -*- coding: utf-8 -*-
-"""Segment Slicer: run. Not written yet."""
+"""Segment Slicer: the run. The only place that changes the project, in one transaction that keeps all of it or nothing."""
+from __future__ import absolute_import, print_function
+
+from {{ package }}.changes import Refused, in_transaction
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+
 __author__ = {{ author_literal }}
+
+UNDO = "Segment Slicer"
+
+
+def failed(reason):
+    return {"status": "failed", "summary": "Nothing was changed", "counts": {"ok": 0, "warn": 0, "fail": 1}, "items": [], "log": [reason]}
+
+
+def run(doc, review):
+    """Carry out what the review shows. Returns a result for the result dialog."""
+    made, warnings = [], []
+
+    def slice_them():
+        for target, kept in review.changes:
+            for segment in kept:
+                made.append((target.id, target.replacement.draw(segment)))
+            target.replacement.delete_source(strict=True)
+    try:
+        in_transaction(doc, UNDO, slice_them, warnings)
+    except Refused as reason:
+        log(u"Segment Slicer: refused: {}", reason)
+        return failed(u"{}".format(reason))
+    except Exception as error:
+        log(u"Segment Slicer: failed: {}", error)
+        return failed(u"Revit stopped the change: {}".format(error))
+    return report(review, made, warnings)
+
+
+def count(number, one, many=None):
+    return "{} {}".format(number, one if number == 1 else many or one + "s")
+
+
+def report(review, made, warnings):
+    """What is in the project now."""
+    notes = []
+    for target, _ in review.changes:
+        notes += [note for note in target.replacement.notes if note not in notes]
+    cut = [target for target, _ in review.changes if target.cuts]
+    summary = "Sliced {} into {}".format(count(len(cut), "curve"), count(sum(len(target.segments) for target in cut), "segment"))
+    if review.mode != "all":
+        gone = "{} {} the boundary".format(count(review.deleted, "segment"), review.mode)
+        summary = summary + " and deleted " + gone if cut else "Deleted " + gone
+    said = notes + [u"Revit warns: {}".format(text) for text in warnings]
+    said += ["Cuts: {}.".format(review.cut_count), "New segments: {}.".format(len(made))]
+    gone = review.counts()["gone"]
+    if gone:
+        said.append("Curves of which nothing is left: {}.".format(gone))
+    said += [u"{} unchanged: {}".format(count(len(ids), "curve"), why) + (" ({})".format(", ".join(str(key) for key in ids)) if len(ids) <= 20 else "")
+             for why, ids in review.reasons()]
+    said.append("Undo brings the curves back in one step.")
+    items = [{"id": eid_int(line.Id), "label": "Segment of curve {}".format(key), "status": "ok"} for key, line in made]
+    left = len(review.unchanged)
+    return {"status": "partial" if notes or left else "success", "summary": summary,
+            "counts": {"ok": len(review.changes), "warn": len(notes) + len(warnings) + left, "fail": 0}, "items": items, "log": said}
