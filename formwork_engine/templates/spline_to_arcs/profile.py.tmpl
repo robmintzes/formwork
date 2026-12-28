@@ -133,7 +133,7 @@ def format_deviation_pair(measured_in, limit_in, key):
 
 
 def _format_degrees(value, places):
-    return "%.*f deg" % (places, _round_half_away(float(value), places))
+    return u"%.*f\u00b0" % (places, _round_half_away(float(value), places))
 
 
 def format_angle_pair(measured_deg, limit_deg):
@@ -166,6 +166,13 @@ def default_settings(key):
     return settings
 
 
+def default_max_radius_ft(key):
+    """First-launch largest radius that gets a dimension: 100 feet, or 30 meters."""
+    if _is_metric(key):
+        return 30000.0 / MM_PER_INCH / INCHES_PER_FOOT
+    return 100.0
+
+
 def default_arc_length_offset_in(key):
     """First-launch arc length dimension offset, in inches: 12 in, or 300 mm."""
     if _is_metric(key):
@@ -177,7 +184,7 @@ def joint_stations_line(stations_ft, key):
     """The result-log line that lists every joint's distance along the chain."""
     if not stations_ft:
         return "No joints: it is one piece."
-    return "Joints along the chain from its start: " + ", ".join(
+    return "Joints, measured along the arcs from the start: " + ", ".join(
         [format_length(station, key) for station in stations_ft])
 
 
@@ -283,7 +290,7 @@ def suggest_angle_action(measured_deg, current_angle_deg):
     return {
         "setting": "max_angle_deg",
         "value": suggested,
-        "label": "Allow %d degrees at a joint" % int(suggested),
+        "label": u"Allow %d\u00b0 at a joint" % int(suggested),
     }
 
 
@@ -299,7 +306,8 @@ def deviation_issue_copy(segment_num, measured_in, tolerance_in, source_length_f
     measured_text, limit_text = format_deviation_pair(measured_in, tolerance_in, key)
     title = "Piece %d is %s from the spline. The limit is %s." % (num, measured_text, limit_text)
     if stop_reason == "min_length":
-        span_len = format_span_length(float(source_length_ft) * INCHES_PER_FOOT, key)
+        span_len = (format_span_length(float(source_length_ft) * INCHES_PER_FOOT, key) if _is_metric(key)
+                    else format_length(source_length_ft, key))
         min_len = format_span_length(min_length_in, key)
         detail = (
             "It is %s long. Split again, it would be under your shortest piece, %s."
@@ -320,7 +328,7 @@ def deviation_issue_copy(segment_num, measured_in, tolerance_in, source_length_f
 def tangency_issue_copy(segment_num, measured_deg, angle_limit_deg):
     """Plain-English (title, detail) for a joint that bends past the max kink angle."""
     measured_text, limit_text = format_angle_pair(measured_deg, angle_limit_deg)
-    title = "The joint after piece %d bends %s. The limit is %s." % (
+    title = u"The joint after piece %d turns %s. The limit is %s." % (
         int(segment_num), measured_text, limit_text)
     detail = "Allow shorter pieces, so that the bend can be split, or a larger angle."
     return (title, detail)

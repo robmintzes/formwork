@@ -263,7 +263,7 @@ class ProblemTests(unittest.TestCase):
             ({"code": "too_tight", "index": 2, "radius_ft": 0.3, "reach_ft": 0.375}, "ft",
              "Wall 3: the arc's radius is 0'-3 5/8\", but the wall reaches 0'-4 1/2\" toward its center."),
             ({"code": "cannot_meet", "index": 0, "kink_deg": 150.0}, "ft",
-             "Joint 1: the arcs bend 150.0 deg, too sharp for these walls to meet."),
+             "Joint 1: the arcs turn 150.0°, too sharp for these walls to meet."),
             ({"code": "too_short", "index": 1, "length_ft": 0.0}, "mm",
              "Wall 2: trimmed to 0 mm on its centerline where it meets its neighbors."),
             ({"code": "invalid_segment", "index": 4}, "ft", "Piece 5 is outside the limits, so no wall can be built on it."),
@@ -344,7 +344,7 @@ class LogTests(unittest.TestCase):
                                             result, "ft", ["Walls overlap."]), [
             "Wall type: Interior - 6in, 0'-9\" wide.",
             "Location line: Finish Face: Exterior, on the arcs.",
-            "Exterior: left of the line, looking along the chain from its start.",
+            "Exterior: left of the line, looking along the arcs from the start.",
             "Base: Level 1, offset 0'-0\".",
             "Top: Unconnected, 10'-0\" high.",
             "Joins: the walls join at the joints.",
@@ -360,7 +360,7 @@ class LogTests(unittest.TestCase):
         self.assertEqual(sw.walls_log_lines(request, u"Wände", WIDTH, {"base": "EG", "top": "OG"}, nothing, "mm", None), [
             u"Wall type: Wände, 229 mm wide.",
             "Location line: Wall Centerline, on the arcs.",
-            "Exterior: right of the line, looking along the chain from its start.",
+            "Exterior: right of the line, looking along the arcs from the start.",
             "Base: EG, offset -152 mm.",
             "Top: up to OG, offset 305 mm.",
             "Joins: off; the walls do not join at their ends.",

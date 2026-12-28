@@ -32,11 +32,11 @@ MEASURED_AT = (0.5, 0.3, 0.7)           # along each wall, away from its ends, w
 
 
 class Problems(Refused):
-    """Why no walls can be built, one sentence each."""
+    """Why no walls can be built, one sentence each. ``field`` is the setting to look at, when it is one."""
 
-    def __init__(self, sentences):
+    def __init__(self, sentences, field=None):
         Refused.__init__(self, u" ".join(sentences))
-        self.sentences = list(sentences)
+        self.sentences, self.field = list(sentences), field
 
 
 def name_of(element):
@@ -125,7 +125,7 @@ def for_page(doc, source, plane, unit):
 def _plan(doc, fit, wall_type, location_line, side):
     offsets = _location_offsets(wall_type)
     if offsets is None:
-        raise Problems(["The chosen wall type has no layers to place a location line on, or they change with its height."])
+        raise Problems(["The chosen wall type has no layers to place a location line on, or they change with its height."], "type_id")
     rows = fit.rows(lambda point: (point.X, point.Y))
     return offsets[location_line], walls.plan_walls(rows, wall_type.Width, offsets[location_line], side, doc.Application.ShortCurveTolerance)
 
@@ -133,14 +133,14 @@ def _plan(doc, fit, wall_type, location_line, side):
 def _basic_type(doc, key):
     wall_type = doc.GetElement(eid(key))
     if not isinstance(wall_type, DB.WallType) or wall_type.Kind != DB.WallKind.Basic:
-        raise Problems(["The chosen wall type is no longer in the project, or is not a basic wall."])
+        raise Problems(["The chosen wall type is no longer in the project, or is not a basic wall."], "type_id")
     return wall_type
 
 
 def _level(doc, key, which):
     level = doc.GetElement(eid(key))
     if not isinstance(level, DB.Level):
-        raise Problems(["The chosen {} level is no longer in the project.".format(which)])
+        raise Problems(["The chosen {} level is no longer in the project.".format(which)], which + "_level_id")
     return level
 
 
@@ -154,15 +154,17 @@ def faces(doc, fit, sent, face):
     return walls.wall_face_segments(fit.for_dimensions(), plan, wall_type.Width, request["side"], face)
 
 
-def drawing(doc, plane, fit, sent, problems):
-    """The walls as the page draws them, with ``problems`` in words, or None when no walls are wanted."""
-    found = {"walls": [], "broken": [], "width_ft": 0.0, "side": walls.LEFT, "shortest_ft": None, "problems": list(problems)}
+def drawing(doc, plane, fit, sent, problem):
+    """The walls as the page draws them, with ``problem``, a Problems or None, or None when no walls are wanted."""
+    found = {"walls": [], "broken": [], "width_ft": 0.0, "side": walls.LEFT, "shortest_ft": None, "arcs_go": False,
+             "problems": problem.sentences if problem else [], "field": problem.field if problem else None}
     try:
         request = walls.placement_request(sent)
         if request is None:
             return None
         wall_type = _basic_type(doc, request["type_id"])
         _, plan = _plan(doc, fit, wall_type, request["location_line"], request["side"])
+        found["arcs_go"] = bool(sent.get("delete_arcs"))
     except (ValueError, Problems) as error:         # a choice that is missing, which ``problems`` says when the fit is good
         log(u"Spline to Arcs: the walls can't be drawn: {}", error)
         return found
@@ -199,7 +201,8 @@ def check(doc, source, plane, fit, sent, unit):
     if too_low:
         problems.append(too_low)
     if problems:
-        raise Problems([walls.problem_text(problem, unit, doc.Application.ShortCurveTolerance) for problem in problems])
+        raise Problems([walls.problem_text(problem, unit, doc.Application.ShortCurveTolerance) for problem in problems],
+                       {"height": "height_ft", "top_below_base": "top_level_id"}.get(problems[0]["code"]))
     return dict(request, wall_type=wall_type, type_name=name_of(wall_type), width_ft=wall_type.Width, location_ft=location, base_level=base,
                 top_level=top, plan=plan, arcs=[segment.curve for segment in fit.segments], unit=unit)
 

@@ -14,7 +14,7 @@ can put walls on the arcs in the same run.
 3. Check the preview. It shows every arc, where they meet, and how far the farthest point is from the spline. When a
    piece can't meet your limits, the window says which one, why, and what would help.
 4. To build walls, turn on **Build walls on the arcs** and choose them as you would in Revit's own Wall tool.
-5. To dimension the arcs, or the walls when the arcs go, turn on **Dimensions** (Revit 2025 and later).
+5. To dimension the arcs, or the walls when the arcs go, turn on **Dimension the arcs** (Revit 2025 and later).
 6. Press the button at the bottom right. The window closes, and a result says what was made. The new walls or arcs stay
    selected, ready for the next tool.
 
@@ -23,7 +23,7 @@ can put walls on the arcs in the same run.
 - **The arcs are the spline's own kind of line,** in the same view or on the same plane, with its line style. In a
   family they also keep its subcategory, its visibility settings, and the family parameters that drive it.
 - **What hangs on the spline goes with it.** The window says how many dimensions, locks and alignments that is. In a
-  family, a spline that other geometry depends on can't be converted.
+  family, a spline that other geometry depends on can't be replaced.
 - **Straight stretches** become straight lines.
 - **Walls** stand where the preview shows them, or nothing is changed: each one is measured against its arc. Neighbors
   meet at every joint. An arc that is too tight for the wall's thickness, or a joint that is too sharp, is shown in the
@@ -32,10 +32,14 @@ can put walls on the arcs in the same run.
   Straight pieces, small angles and very large radii are left out, and arcs in a row with the same radius get one
   dimension marked as typical. A dimension that Revit turns down is listed in the result, and costs nothing else.
 - **Undo** brings the spline back in one step, with everything that hung on it.
-- **Closed splines** have to be split first. Pinned and grouped ones can't be converted, and neither can a family's
+- **Closed splines** have to be split first. Pinned and grouped ones can't be replaced, and neither can a family's
   reference lines.
-- **If the project changed** while the window was open, nothing is converted. Run the tool again.
-- Your limits, the layers you show and your wall settings are remembered. **Restore defaults** forgets them.
+- **If the project changed** while the window was open, nothing is changed. Run the tool again.
+- **Above the drawing** you choose what it shows. **Bends** marks where the spline changes side and where it is tightest.
+  **Comb** draws the distance between the spline and the arcs, enlarged so that you can see it. **Strip** shows the same
+  distance along the arcs, laid out straight, against your limit.
+- Your limits, the layers you show and your wall type, height and joins are remembered. **Restore defaults** forgets them.
+  Whether walls or dimensions are on, whether the arcs go, and the exterior side are not: those are for one spline.
 
 ## For developers
 

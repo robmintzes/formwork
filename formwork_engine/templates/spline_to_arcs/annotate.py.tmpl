@@ -18,7 +18,7 @@ import {{ ns }}_arcs_build as build
 __author__ = {{ author_literal }}
 
 AVAILABLE = hasattr(DB, "RadialDimension") and hasattr(DB, "ArcLengthDimension")
-TOO_OLD = "Revit has radius and arc length dimensions for tools from 2025 on. The conversion works in this version all the same."
+TOO_OLD = "Dimensions need Revit 2025 or later. Arcs and walls work in this version."
 IN_FAMILY = "This tool places dimensions in projects only. Add them to the arcs with Revit's own tools."
 INCHES = 12.0
 SAME_FACE = 1.0 / 192.0         # feet: 1/16 inch, how close an edge has to be to the face it belongs to

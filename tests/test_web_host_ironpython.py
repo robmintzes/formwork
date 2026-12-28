@@ -475,7 +475,7 @@ walls = dict(offered["defaults"], enabled=True, delete_arcs=True, type_id=offere
 dimensions = {"place_dimensions": True, "arc_length": True, "wall_face": u"interior"}
 plan = runner.plan(doc, source, plane, fit, {"walls": walls, "dimensions": dimensions}, "mm")
 page = dumps({"segments": fitter.segments_for_page(fit, plane, profile.chain_layout(fit.rows(plane.xy))),
-              "bends": fitter.bends_for_page(source.GeometryCurve, plane), "walls": build.drawing(doc, plane, fit, walls, [])})
+              "bends": fitter.bends_for_page(source.GeometryCurve, plane), "walls": build.drawing(doc, plane, fit, walls, None)})
 done = runner.run(doc, plan)
 result = {"text": dumps({"status": done["status"], "summary": done["summary"], "log": done["log"], "events": doc.events[-4:], "page": len(page) > 5000,
                          "left": [type(element).__name__ for element in doc.all() if type(element).__name__ in ("DetailCurve", "Wall")]}).encode("unicode_escape")}

@@ -31,7 +31,7 @@ __author__ = {{ author_literal }}
 __title__ = "Spline to Arcs"
 TITLE = "Spline to Arcs"
 HERE = os.path.dirname(os.path.abspath(__file__))
-CHANGED = "The project changed while the window was open, so nothing was converted. Run the tool again to see it as it is now."
+CHANGED = "The project changed while the window was open, so nothing was changed. Run the tool again to see it as it is now."
 PICK_NOWHERE = "Revit can't pick elements in this view. Open the view the spline is drawn in and try again."
 
 
@@ -52,8 +52,8 @@ def pick(doc, uidoc):
         return selected[0]
     try:
         with SelectionGuide(TITLE, steps=1, uidoc=uidoc) as guide:
-            guide.step(1, "Select the spline to convert")
-            return doc.GetElement(uidoc.Selection.PickObject(ObjectType.Element, SplineFilter(), "Select the spline to convert").ElementId)
+            guide.step(1, "Select the spline to replace")
+            return doc.GetElement(uidoc.Selection.PickObject(ObjectType.Element, SplineFilter(), "Select the spline to replace").ElementId)
     except OperationCanceledException:
         return None
 
@@ -105,7 +105,7 @@ class SplineToArcsWindow(WebToolWindow):
                      "elevation_ft"}], "default_type_id", "default_level_id", "plan_mirrored", "short_curve_ft", "defaults"}
         """
         defaults = dimensions.normalize_settings({})
-        defaults["arc_length_offset_in"] = profile.default_arc_length_offset_in(self.unit)
+        defaults.update(arc_length_offset_in=profile.default_arc_length_offset_in(self.unit), max_radius_ft=profile.default_max_radius_ft(self.unit))
         return {
             "source": {"kind": kind_of(self.source), "curve": "Hermite" if isinstance(self.curve, DB.HermiteSpline) else "NURBS",
                        "id": eid_int(self.source.Id), "losses": lines.losses(self.doc, self.source),
@@ -148,7 +148,8 @@ class SplineToArcsWindow(WebToolWindow):
         dimension_plan  dimensions.plan_dimensions: which segments get which dimension, and how many are skipped for what reason
         walls           None, or {"walls": [{"index", "kind", "a", "m", "b", "length_ft"}] on their centerlines, "broken": the
                         indexes of those that can't be built, "width_ft", "side": 1 when the exterior is on the left as the
-                        page draws it and -1 when it is on the right, "shortest_ft", "problems": [sentence]}
+                        page draws it and -1 when it is on the right, "shortest_ft", "arcs_go": whether the arcs are deleted
+                        again, "problems": [sentence], "field": the wall setting to look at for these, or None}
         can_run         whether ``execute`` can take it
         """
         if self.pending is not None:
@@ -159,19 +160,19 @@ class SplineToArcsWindow(WebToolWindow):
             self.fit = fitter.Fitter(self.curve, settings, self.unit).fit()
         made = self.fit
         layout = profile.chain_layout(made.rows(self.plane.xy))
-        choice, problems, plan = {"dimensions": dimensions, "walls": walls}, [], None
+        choice, problem, plan = {"dimensions": dimensions, "walls": walls}, None, None
         if made.valid:
             try:
                 plan = runner.plan(self.doc, self.source, self.plane, made, choice, self.unit)
             except build.Problems as error:
-                problems = error.sentences
+                problem = error
         self.plan = plan
         return {
             "revision": self.revision, "valid": made.valid, "message": made.message, "diagnosis": made.diagnosis, "settings": settings,
             "segments": fitter.segments_for_page(made, self.plane, layout), "joints": layout["joints"], "ends": layout["ends"],
             "chain_length_ft": layout["chain_length_ft"], "metrics": made.metrics(),
             "dimension_plan": runner.dimension_plan(self.doc, made, choice)[0],
-            "walls": build.drawing(self.doc, self.plane, made, walls, problems), "can_run": plan is not None}
+            "walls": build.drawing(self.doc, self.plane, made, walls, problem), "can_run": plan is not None}
 
     @expose
     def execute(self, revision=None):

@@ -104,8 +104,7 @@ def expand_chains(rows, seed_ids, tolerance=TOLERANCE):
 
     rows -- [{"id", "scope", "ends"}]. Only curves of one scope connect. A chain
     stops where more than two curves meet, since which one continues it is the
-    user's choice, and where it is unclear which ends do. Returns (ids, the
-    number of places a chain stopped).
+    user's choice. Returns (ids, the number of places a chain stopped).
     """
     selected = set(seed_ids)
     branches = 0
@@ -116,7 +115,7 @@ def expand_chains(rows, seed_ids, tolerance=TOLERANCE):
     for scoped in scopes.values():
         if not any(row['id'] in selected for row in scoped):
             continue
-        unused, edges, adjacency, unclear = _nodes(scoped, tolerance)
+        edges, adjacency = _nodes(scoped, tolerance)[1:3]
         pending = [i for i, row in enumerate(scoped) if row['id'] in selected]
         visited = set()
         stopped = set()
@@ -128,7 +127,7 @@ def expand_chains(rows, seed_ids, tolerance=TOLERANCE):
             selected.add(scoped[index]['id'])
             for vertex in edges[index]:
                 adjacent = adjacency[vertex]
-                if len(adjacent) > 2 or vertex in unclear:
+                if len(adjacent) > 2:           # and so wherever it is unclear which ends meet
                     stopped.add(vertex)
                     continue
                 pending.extend(i for i in adjacent if i not in visited)

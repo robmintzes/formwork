@@ -139,7 +139,7 @@ def report(plan_, done):
     if placed.dimensions:
         parts.append(_count(len(placed.dimensions), "dimension"))
     said = notes + [u"Revit warns: {}".format(text) for text in done["warnings"]]
-    said += ["Made: {}.".format(made),
+    said += ["{}: {}.".format("Fitted" if plan_["on_walls"] else "Made", made),
              "Farthest from the spline: {}.".format(profile.format_deviation(metrics["max_deviation_in"], unit)),
              "Shortest piece: {}.".format(profile.format_length(metrics["shortest_segment_ft"], unit))]
     layout = profile.chain_layout(fit.rows(lambda point: (point.X, point.Y)))

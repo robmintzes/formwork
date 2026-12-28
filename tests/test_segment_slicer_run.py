@@ -113,7 +113,7 @@ class SliceTests(ToolCase):
     def test_what_does_not_cut(self):
         target = self.drawing.line(0, 0, 10, 0)
         for blade in (self.drawing.line(0, -5, 0, 5), self.drawing.line(10, 0, 20, 0), self.drawing.line(2, 0, 7, 0), self.drawing.line(0, 0, 10, 0),
-                      self.drawing.line(0, 1, 10, 1), self.drawing.line(0.0005, -5, 0.0005, 5)):
+                      self.drawing.line(0, 1, 10, 1), self.drawing.line(0.0005, -5, 0.0005, 5), self.drawing.line(9.9995, -5, 9.9995, 5)):
             self.assertEqual(self.why(target, [blade]), "Not crossed by a cutting curve.", shape(blade))
 
     def test_two_cutting_curves_at_one_point_cut_once(self):
@@ -330,6 +330,12 @@ class BoundaryTests(ToolCase):
         for mode in ("inside", "outside"):
             model = self.window.preview({"mode": mode})
             self.assertEqual((model["can_run"], [segment["state"] for segment in model["segments"]]), (False, ["same", "same"]))
+
+    def test_a_curve_that_has_to_stay_does_not_need_a_side(self):
+        target, box = self.square()
+        spline = self.drawing.draw(NurbSpline(XYZ(-5, 5), XYZ(2, 9), XYZ(8, 1), XYZ(15, 5)))
+        spline.Pinned = True
+        self.assertEqual(self.open([target, spline], box).preview({"mode": "inside"})["counts"]["deleted"], 1)
 
     def test_round_boundaries_and_what_crosses_them(self):
         ring, target = self.drawing.arc(0, 0, 5), self.drawing.arc(5, 0, 5)

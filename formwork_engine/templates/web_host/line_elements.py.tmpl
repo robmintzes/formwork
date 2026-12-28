@@ -217,14 +217,13 @@ class Replacement(object):
 
 
 def _shape(curve):
-    """A curve's length, and points along it: enough to tell it from any other between the same ends."""
-    return curve.Length, [curve.Evaluate(curve.ComputeRawParameter(index / 8.0), False) for index in range(9)]
+    """Points along a curve: enough to tell it from any other between the same ends."""
+    return [curve.Evaluate(curve.ComputeRawParameter(index / 8.0), False) for index in range(9)]
 
 
 def _same_shape(first, second):
     """Whichever way each of them runs."""
-    return abs(first[0] - second[0]) <= SAME_PLACE and any(
-        max(a.DistanceTo(b) for a, b in zip(first[1], points)) <= SAME_PLACE for points in (second[1], second[1][::-1]))
+    return any(max(a.DistanceTo(b) for a, b in zip(first, points)) <= SAME_PLACE for points in (second, second[::-1]))
 
 
 def _try(line, built_in, value):
