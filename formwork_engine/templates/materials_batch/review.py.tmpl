@@ -240,7 +240,7 @@ def _new_row(key, mark, name, material_name, row_number):
     return {
         "key": key, "mark": mark, "name": name, "material_name": material_name,
         "row_number": row_number, "action": "", "material_id": None, "diffs": [],
-        "attention": [], "graphics_state": "", "note": "", "not_in_file": False,
+        "material_uid": None, "attention": [], "graphics_state": "", "note": "", "not_in_file": False,
         "replaced_by": "", "purge_eligible": None, "name_mark": "", "model_name": "",
         "shares_mark": "", "ambiguous": False,
     }
@@ -259,17 +259,22 @@ def _placeholder_signature(material, finish_codes):
     return None, None
 
 
-def _placeholders_for(numbered_mark, model_materials, finish_codes):
-    """The live placeholders that a numbered Mark replaces: those with its prefix first, then those without one."""
+def _live_placeholders(model_materials, finish_codes):
+    """{(prefix, finish code): [the live placeholders of it]}. Made once for a review: a project can have thousands of materials."""
+    found = {}
+    for material in model_materials:
+        if not _is_retired(source.text(material.get("name"))):
+            signature = _placeholder_signature(material, finish_codes)
+            if signature[1]:
+                found.setdefault(signature, []).append(material)
+    return found
+
+
+def _placeholders_for(numbered_mark, placeholders, finish_codes):
+    """The placeholders that a numbered Mark replaces: those with its prefix first, then those without one."""
     for candidate in source.placeholder_mark_candidates(numbered_mark, finish_codes):
         parsed = source.parse_material_mark(candidate, finish_codes)
-        target = (parsed["scope_prefix"], parsed["finish_code"])
-        found = [
-            m for m in model_materials
-            if not _is_retired(source.text(m.get("name")))
-            and (source.text(m.get("mark")).upper() == candidate
-                 or _placeholder_signature(m, finish_codes) == target)
-        ]
+        found = placeholders.get((parsed["scope_prefix"], parsed["finish_code"]))
         if found:
             return found
     return []
@@ -577,7 +582,7 @@ def build_review(library_rows, resolutions, model_materials, mode,
         attention.sort(key=lambda item: not item["blocking"])
         row["attention"] = attention
         if len(matches) == 1:
-            row["material_id"] = matches[0]["id"]
+            row["material_id"], row["material_uid"] = matches[0]["id"], matches[0].get("uid")
             row["model_name"] = source.text(matches[0].get("name"))   # what Revit calls it now
         if any(item["blocking"] for item in attention):
             row["action"] = ACTION_ATTENTION
@@ -656,42 +661,44 @@ def _not_in_file_rows(library_rows, library_marks, model_materials, finish_codes
     matched = matched or set()
     shares = shares or {}
     scope = source.deprecation_scope([r.get("mark") for r in library_rows], finish_codes)
-    replaced_by = {}
+    replaced_by, placeholders = {}, _live_placeholders(model_materials, finish_codes)
     for lib in library_rows:
         mark = source.text(lib.get("mark"))
         if not source.parse_material_mark(mark, finish_codes)["is_numbered"]:
             continue
-        for material in _placeholders_for(mark, model_materials, finish_codes):
+        for material in _placeholders_for(mark, placeholders, finish_codes):
             replaced_by.setdefault(material["id"], mark)
     names = set(source.text(m.get("name")) for m in model_materials)
     rows = []
     for material in model_materials:
         name = source.text(material.get("name"))
         mark = source.text(material.get("mark"))
-        if _is_retired(name):
+        if _is_retired(name) or material["id"] in matched:
             continue
-        shared = shares.get(material["id"]) if material["id"] not in matched else None
+        shared = shares.get(material["id"])
         placeholder = False
+        # The unique id: a choice to delete must never pass to another material that gets the same number.
+        key = "model:{0}".format(material.get("uid") or material["id"])
         if shared:
-            row = _new_row("model:{0}".format(material["id"]), mark, name, name, None)
+            row = _new_row(key, mark, name, name, None)
             row["shares_mark"], row["note"] = shared
         elif mark and mark.upper() in library_marks:
             continue
         else:
             placeholder = material["id"] in replaced_by
             from_name = ""
-            if not mark and not placeholder and material["id"] not in matched:
+            if not mark and not placeholder:
                 from_name = mark_from_name(name, namings or [], finish_codes)
             if from_name and source.mark_is_in_deprecation_scope(from_name, scope, finish_codes):
-                row = _new_row("model:{0}".format(material["id"]), "", name, name, None)
+                row = _new_row(key, "", name, name, None)
                 row["name_mark"] = from_name
                 row["note"] = NO_MARK_NOTE.format(from_name)
             elif not placeholder and not (mark and source.mark_is_in_deprecation_scope(mark, scope, finish_codes)):
                 continue
             else:
-                row = _new_row("model:{0}".format(material["id"]), mark, name, name, None)
+                row = _new_row(key, mark, name, name, None)
         row["action"] = ACTION_KEEP
-        row["material_id"] = material["id"]
+        row["material_id"], row["material_uid"] = material["id"], material.get("uid")
         row["model_name"] = name
         row["not_in_file"] = True
         row["purge_eligible"] = material.get("purge_eligible")

@@ -90,25 +90,25 @@ def stand_in(excel, source, library) -> None:
         if excel.writes in excel.fails:
             raise excel.fails[excel.writes]
 
-    def write_plan(loaded, plan, metadata, session=None, alternate=False):
+    def write_plan(loaded, plan, metadata, origin, temp, session):
+        assert not Path(temp).exists(), "a run writes over nothing"
         count(session)
-        sheets = sheets_of(source, loaded["path"])
+        sheets = sheets_of(source, origin)
         grid = sheets[loaded["sheet"]]
         for column, label in plan["new_columns"]:
             _put(grid[loaded["header_row_number"] - 1], source.column_number(column), label)
         for (number, column), value in plan["cells"].items():
             _put(grid[number - 1], source.column_number(column), value)
         sheets[library.METADATA_SHEET] = excel._metadata_grid(metadata, plan["snapshot"])
-        temp = (library.alternate_temp_path_for if alternate else library.temp_path_for)(loaded["path"])
         save(temp, [(name, lines, "veryHidden") if name == library.METADATA_SHEET else (name, lines) for name, lines in sheets.items()])
         if excel.between:
             excel.between()
-        return temp
 
     def write_grid(grid, temp, session, lists=None, metadata=None, snapshot=None, header_row=1):
+        assert not Path(temp).exists(), "an import writes over nothing"
         count(session)
-        save(temp, [("Materials", grid)])
-    excel.write_xlsx_temp, excel._write_new_xlsx = write_plan, write_grid
+        save(temp, [("Materials", grid), (library.METADATA_SHEET, excel._metadata_grid(metadata or {}, snapshot or {}), "veryHidden")])
+    excel.write_version, excel._write_new_xlsx = write_plan, write_grid
 
 
 class Session:
@@ -174,7 +174,21 @@ def system_io(module=None):
         @staticmethod
         def GetAttributes(path):
             return 0
-    module.File, module.held = File, held
-    module.FileAttributes, module.FileMode = types.SimpleNamespace(ReadOnly=1), types.SimpleNamespace(Open=3)
+
+    class FileStream:
+        """A file that is there for as long as it is open, and that nobody else can open meanwhile."""
+
+        def __init__(self, path, mode, access, share, size, options):
+            free(path)
+            self.path = str(path)
+            Path(path).touch()
+            held.add(self.path)
+
+        def Dispose(self):
+            held.discard(self.path)
+            Path(self.path).unlink()
+    module.File, module.FileStream, module.held = File, FileStream, held
+    module.FileOptions = types.SimpleNamespace(DeleteOnClose=0x4000000)
+    module.FileAttributes, module.FileMode = types.SimpleNamespace(ReadOnly=1), types.SimpleNamespace(Open=3, OpenOrCreate=4)
     module.FileAccess, module.FileShare = types.SimpleNamespace(ReadWrite=3, Read=1), types.SimpleNamespace(**{"None": 0})
     return module

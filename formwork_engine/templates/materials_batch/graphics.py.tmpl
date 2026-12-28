@@ -176,7 +176,7 @@ def standard_values_for_mark(mark, standards, finish_codes=None):
     return key, values
 
 
-def _is_custom_marker(marker):
+def is_custom_marker(marker):
     return source.normalize_header(marker) == source.normalize_header(MARKER_CUSTOM)
 
 
@@ -205,7 +205,7 @@ def resolve_row(mark, marker, cells, snapshot, standards, finish_codes=None):
         "standard_values": standard,
         "note": "",
     }
-    if _is_custom_marker(marker):
+    if is_custom_marker(marker):
         result["state"] = STATE_CUSTOM
         result["values"] = cells
         return result

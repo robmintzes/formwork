@@ -103,29 +103,38 @@ class Open(object):
         self.rows, self.choices = review.apply_choices(rows, self.choices)
 
     def take_over(self, other):
-        """Go on with what was edited and chosen in ``other``, the same library before it was read again."""
+        """Go on with what was edited and chosen in ``other``, the same library before it was read again. Names and graphics are chosen in this
+        window until a run has written them, but when somebody has changed them in the library meanwhile, the library wins."""
         self.looks, self.reverts, self.names, self.marks = other.looks, other.reverts, other.names, other.marks
-        self.choices, self.carried, self.naming = other.choices, other.carried, other.naming
+        self.choices, self.carried = other.choices, other.carried
+        if self.said("naming") == other.said("naming"):
+            self.naming = other.naming
         custom = self.mode == graphics.MODE_CUSTOM and graphics.custom_marks(list(self.resolutions.values()))
         # What was edited in Excel is never replaced by the standard without a word.
-        self.mode = graphics.MODE_CUSTOM if custom and other.mode == graphics.MODE_STANDARD else other.mode
+        if self.said("mode") == other.said("mode") and not (custom and other.mode == graphics.MODE_STANDARD):
+            self.mode = other.mode
         self.lay_over()
+
+    def said(self, what):
+        """What the library itself says of its naming, or its mode."""
+        metadata = self.library["metadata"]
+        return runs.naming_from_metadata(metadata) if what == "naming" else metadata.get("mode")
 
     # -- what a run writes
 
     def edited(self):
         return sorted(set(self.looks) | self.reverts | set(self.names) | set(self.marks))
 
-    def marks_to_write(self):
-        """The Marks of the rows that can be applied. The others go into the library once their material can have them, too."""
+    def _of_rows_that_can_be_applied(self, edits):
+        """The others wait: a row is found by its Mark and its Name, so they only go into the library along with its material."""
         held = set([row["key"] for row in self.rows if row["action"] == review.ACTION_ATTENTION])
-        return dict([(key, text) for key, text in self.marks.items() if key not in held])
+        return dict([(key, text) for key, text in edits.items() if key not in held])
+
+    def marks_to_write(self):
+        return self._of_rows_that_can_be_applied(self.marks)
 
     def names_to_write(self):
-        """The same for Names. Only a row without a Mark is found by its Name, so only that has to wait for its material."""
-        held = set([row["key"] for row in self.rows if row["action"] == review.ACTION_ATTENTION and row["material_id"] is not None
-                    and row["key"].startswith(source.NAME_KEY_PREFIX)])
-        return dict([(key, text) for key, text in self.names.items() if key not in held])
+        return self._of_rows_that_can_be_applied(self.names)
 
     def covered(self):
         """The keys of the rows whose graphics a run writes into the library."""
@@ -140,10 +149,10 @@ class Open(object):
         marks, names = done["marks"], done["names"]
         rows, moved = self.by_key(), library.rekeyed_rows(self.library, names, marks)
         skipped = set([each["key"] for each in done["skipped"]])
-        carried = dict([(key, was) for key, was in self.carried.items() if key in skipped])
+        carried = dict([(key, was) for key, was in self.carried.items() if key not in done["applied"]])
         carried.update([(key, self.material_of(rows[key])) for key in done["unconfirmed"]])
         if done["status"] == "ok" and self.mode == graphics.MODE_STANDARD:          # the standard has taken their place
-            covered = self.covered()
+            covered = self.covered() - skipped
             self.looks = dict([(key, changes) for key, changes in self.looks.items() if key not in covered])
             self.reverts = set([key for key in self.reverts if key not in covered])
 
@@ -251,6 +260,7 @@ class Open(object):
 
     def edit_name(self, key, text):
         row, text = self.by_key()[key], text.strip()
+        self._no_formula(row, "Name")
         if "Name" not in self.library["header_mapping"].values():
             raise Refusal("The library has no Name column. Add one in Excel, then press Reload.")
         if not text and not self.marks.get(key, row["mark"]):
@@ -261,13 +271,21 @@ class Open(object):
     def edit_mark(self, key, text):
         """Give a row another Mark. Its material moves along. A Mark that another row gives up is only free once that is applied."""
         row, text = self.by_key()[key], text.strip()
+        self._no_formula(row, "Mark")
         if not text and not self.names.get(key, row["name"]):
             raise Refusal("A row needs a Mark or a Name.")
         for other in self.library["rows"]:
             if text and other["key"] != key and text.upper() in (other["mark"].upper(), self.marks.get(other["key"], "").upper()):
                 raise Refusal(u"Row {} has the Mark {} already.".format(other["row_number"], text))
         self.marks[key] = text
+        replaced = [each["mark"] or each["name"] for each in self.custom_rows()]
         self.lay_over()
+        if self.mode == graphics.MODE_STANDARD and len(self.custom_rows()) > len(replaced):
+            return [u"{} has graphics of its own in the library. With this Mark there is a standard for it, and a run replaces them.".format(text)]
+
+    def _no_formula(self, row, what):
+        if what in row["formulas"]:
+            raise Refusal(u"The {} in row {} is a formula. Change it in Excel, then press Reload.".format(what, row["row_number"]))
 
     def discard(self):
         self.looks, self.reverts, self.names, self.marks = {}, set(), {}, {}
@@ -302,4 +320,4 @@ def surprises(shown, now):
 
 
 def _what(row):
-    return row["material_id"], row["material_name"], row["model_name"], row["mark"], [(each["field"], each["model"], each["library"]) for each in row["diffs"]]
+    return row["material_uid"], row["material_name"], row["model_name"], row["mark"], [(each["field"], each["model"], each["library"]) for each in row["diffs"]]

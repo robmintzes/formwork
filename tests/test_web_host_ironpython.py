@@ -724,36 +724,44 @@ def files(library, found):
 
     dest = at(u"Swap \u00e4.xlsx")
     write(dest, b"old")
-    write(library.temp_path_for(dest), b"new")
-    found["swap"] = [library.commit_temp([(library.temp_path_for(dest), dest)]), read(dest) == b"new"]
+    def swap(content, meanwhile=None):
+        write(library.temp_path_for(dest), content)
+        read_before = {"path": dest, "fingerprint": library.fingerprint(dest)}
+        if meanwhile:
+            write(dest, meanwhile)
+        return library.swap_in(library.temp_path_for(dest), read_before)
+    found["swap"] = [swap(b"new"), read(dest) == b"new"]
     stream = held(dest)
     try:
-        messages = []
-        for content in (b"newer", b"newest"):
-            write(library.temp_path_for(dest), content)
-            messages.append(library.commit_temp([(library.temp_path_for(dest), dest)])[:2])
-        found["held"] = [messages, library.is_writable(dest)]
+        found["held"] = [[swap(b"newer"), swap(b"newest")], library.is_writable(dest)]
     finally:
         stream.Close()
+    found["conflict"] = [swap(b"ours", b"theirs"), str(read(dest)), str(read(at(u"Swap \u00e4.conflict.xlsx")))]
+    first, second = library.Lease(dest), library.Lease(dest)
+    first.take()
+    try:
+        second.take()
+        found["lease"] = "taken twice"
+    except ValueError as reason:
+        found["lease"] = u"{}".format(reason)
+    first.release()
+    second.take()
+    second.release()
+    found["lock"] = os.path.exists(dest + ".materialsbatch-lock")
     found["kept"] = [[os.path.basename(path), str(read(path))] for path in library.leftover_files(dest)]
     File.SetAttributes(dest, FileAttributes.ReadOnly)
     found["read_only"] = library.is_writable(dest)[1]
     File.SetAttributes(dest, FileAttributes.Normal)
 
-    made, other = at("Made.xlsx"), at("Held.xlsx")
-    write(other, b"old")
-    for path in (made, other):
-        write(library.temp_path_for(path), b"new")
-    stream = held(other)
-    try:
-        ok, message, left = library.commit_temp([(library.temp_path_for(made), made), (library.temp_path_for(other), other)])
-    finally:
-        stream.Close()
-    found["rolled_back"] = [ok, os.path.exists(made), [os.path.basename(path) for path in left], read(other) == b"old"]
+def write_new(library, excel, session, lib, plan, metadata, temp=None):
+    origin, temp = library.take_copy(lib), temp or library.temp_path_for(lib["path"])
+    excel.write_version(lib, plan, metadata, origin, temp, session)
+    library.put_away(origin)
+    return temp
 
 def saved(library, excel, session, lib, plan, metadata, found):
-    pairs = excel.write_temp(lib, plan, metadata, session=session)
-    found["writes"].append([library.commit_temp(pairs), session.dress_problems])
+    temp = write_new(library, excel, session, lib, plan, metadata)
+    found["writes"].append([library.swap_in(temp, lib), session.dress_problems])
     return library.read_library(lib["path"])
 
 def shown(lib):
@@ -782,7 +790,7 @@ def hidden_excel(library, excel, found):
     values = dict(graphics.blank_values(), SurfaceFgPattern="Sand", SurfaceFgColor="10,20,30", ShadingTransparency="5")
     session = excel.ExcelSession()
     try:
-        path = excel.import_table(case["csv"], at(u"Library \u00e4.xlsx"), session=session, lists=lists)
+        path = excel.import_table(case["csv"], at(u"Library \u00e4.xlsx"), session, lists, {"mode": "custom"})
         found["pid"], found["new_problems"] = session.pid, session.dress_problems
         lib = library.read_library(path)
         found["new"] = shown(lib)
@@ -798,18 +806,18 @@ def hidden_excel(library, excel, found):
         found["second"] = shown(lib)
 
         # The second temp takes a Mark edit back out while the first one is still there.
-        first = excel.write_temp(lib, library.plan_writes(lib, {}, mark_edits={"XX-01": "XX-09"}), {}, session=session)
-        again = excel.write_temp(lib, library.plan_writes(lib, {}, {"XX-01": "Kept"}), {}, session=session, alternate=True)
-        found["two_temps"] = [os.path.exists(first[0][0]), os.path.exists(again[0][0]), library.discard_temp(first),
-                              library.commit_temp(again)[0]]
+        first = write_new(library, excel, session, lib, library.plan_writes(lib, {}, mark_edits={"XX-01": "XX-09"}), {})
+        again = write_new(library, excel, session, lib, library.plan_writes(lib, {}, {"XX-01": "Kept"}), {}, library.second_temp_path_for(path))
+        found["two_temps"] = [os.path.exists(first), os.path.exists(again), library.remove_quietly(first), library.swap_in(again, lib)[0]]
         lib = library.read_library(path)
         found["taken_back"] = shown(lib)
 
         stream = held(path)
         try:
-            pairs = excel.write_temp(lib, library.plan_writes(lib, {}, {"XX-01": "While open"}), {}, session=session)
-            ok, message, left = library.commit_temp(pairs)
-            found["locked"] = [ok, message, [os.path.basename(each) for each in left], library.is_writable(path)[1]]
+            temp = write_new(library, excel, session, lib, library.plan_writes(lib, {}, {"XX-01": "While open"}), {})
+            outcome, message = library.swap_in(temp, lib)
+            left = library.leftover_files(path)
+            found["locked"] = [outcome, message, [os.path.basename(each) for each in left], library.is_writable(path)[1]]
         finally:
             stream.Close()
         found["unchanged"] = [shown(library.read_library(path))[0][1], shown(library.read_library(left[0]))[0][1]]
@@ -1508,14 +1516,16 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual([name for name in names if ".materialsbatch-" in name], [], details)
         self.assertEqual(found["read"], [["XX-01", "M\u00f6bel"], ["name:white oak", "White Oak"]], details)
         self.assertEqual((found["free"], found["plan"], found["check"], found["refused"]), (True, [12, ["XX-01"], False], 2, True), details)
-        self.assertEqual(found["swap"], [[True, "", []], True], details)
+        self.assertEqual(found["swap"], [["done", ""], True], details)
         messages, lock = found["held"]
-        self.assertEqual([ok for ok, _ in messages], [False, False], details)
-        self.assertIn("The new version is saved as Swap \u00e4.pending.2.xlsx.", messages[1][1], details)
+        self.assertEqual([outcome for outcome, _ in messages], ["failed", "failed"], details)
+        self.assertIn("The new version is beside it: Swap \u00e4.pending.2.xlsx.", messages[1][1], details)
+        self.assertEqual((found["conflict"][0][0], found["conflict"][1:]), ("conflict", ["theirs", "ours"]), details)
+        self.assertIn("Someone is writing into Swap \u00e4.xlsx just now", found["lease"], details)
+        self.assertFalse(found["lock"], details)
         self.assertEqual(lock, [False, "Close Swap \u00e4.xlsx in Excel, then try again. A run writes into it."], details)
-        self.assertEqual(found["kept"], [["Swap \u00e4.pending.xlsx", "newer"], ["Swap \u00e4.pending.2.xlsx", "newest"]], details)
+        self.assertEqual(found["kept"], [["Swap \u00e4.pending.xlsx", "newer"], ["Swap \u00e4.pending.2.xlsx", "newest"], ["Swap \u00e4.conflict.xlsx", "ours"]], details)
         self.assertIn("is read-only.", found["read_only"], details)
-        self.assertEqual(found["rolled_back"], [False, False, ["Made.pending.xlsx", "Held.pending.xlsx"], True], details)
         if not registered:
             return
 
@@ -1523,16 +1533,16 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertNotIn(found["pid"], before, details)
         self.assertNotIn(found["pid"], _excel_processes(), details)
         self.assertEqual(found["ended"], ["closed", "exited"], details)
-        self.assertEqual((found["new_problems"], found["writes"]), ([], [[[True, "", []], []]] * 3), details)
+        self.assertEqual((found["new_problems"], found["writes"]), ([], [[["done", ""], []]] * 3), details)
         self.assertEqual(found["new"], [["XX-01", "M\u00f6bel", "", ""], ["XX-02", "Oak", "", ""]], details)
         self.assertEqual(found["first"], [[["XX-01", "M\u00f6bel neu", "Standard", "10,20,30"], ["0012", "Oak", "Standard", "10,20,30"]],
                                           "_ ", ["0012", "XX-01"]], details)
         self.assertEqual(found["second"], [["XX-01", "M\u00f6bel neu", "Custom", "200,1,1"], ["XX-02", "1/2", "Standard", "10,20,30"]], details)
-        self.assertEqual(found["two_temps"], [True, True, [], True], details)
+        self.assertEqual(found["two_temps"], [True, True, [], "done"], details)
         self.assertEqual([row[:2] for row in found["taken_back"]], [["XX-01", "Kept"], ["XX-02", "1/2"]], details)
-        ok, message, left, asked = found["locked"]
-        self.assertEqual((ok, left), (False, ["Library \u00e4.pending.xlsx"]), details)
-        self.assertIn("The library was not changed.", message, details)
+        outcome, message, left, asked = found["locked"]
+        self.assertEqual((outcome, left), ("failed", ["Library \u00e4.pending.xlsx"]), details)
+        self.assertIn("could not be replaced", message, details)
         self.assertTrue(asked.startswith("Close Library \u00e4.xlsx in Excel"), details)
         self.assertEqual(found["unchanged"], ["Kept", "While open"], details)
         self.assertEqual(found["adopted"], [["XX-01", "Eiche \u00e4", "Standard", "10,20,30"]], details)

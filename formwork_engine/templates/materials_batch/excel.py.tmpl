@@ -12,7 +12,6 @@ __author__ = {{ author_literal }}
 
 LIST_NAMES = (("graphics", "MB_Graphics"), ("surface", "MB_SurfacePatterns"),
               ("drafting", "MB_DraftingPatterns"), ("yes_no", "MB_YesNo"))
-METADATA_TITLE = "Materials Batch keeps its data on this sheet. Don't edit it."
 
 # The formatting pass. dress_spec decides what to do, as data; _apply_dress runs it through Excel. Office enumeration values are
 # numbers, so no interop assembly is needed.
@@ -957,15 +956,15 @@ def _tool_sheet(sheets, name, session):
     return added
 
 
-def _fill_workbook(app, loaded, plan, metadata, temp, session):
-    """Write the planned cells and the tool's data sheet into a temp copy, then dress it.
+def _fill_workbook(app, loaded, plan, metadata, origin, temp, session):
+    """Open origin, write the planned cells and the tool's data sheet, dress it, and save it as temp.
 
     The formatting pass (_dress) runs after every value is in place; its failures land in session.dress_problems and never stop
     the save. A write that touches no tool column only freezes the header.
 
     COM discipline: Workbooks, Worksheets, the material sheet, and the data sheet are held in `held` and released in the finally
     below; each Range (and its Interior, Font, Comment, UsedRange, Rows, or Cells) is released by the helper or the block that
-    made it; the workbook is closed and released by _close_workbook. write_xlsx_temp's _collect() then finalizes the wrappers.
+    made it; the workbook is closed and released by _close_workbook. write_version's _collect() then finalizes the wrappers.
 
     Only planned cells are written, as contiguous runs; cells between runs, including formulas and merged cells, are never read
     or rewritten. Tool columns are formatted as text below the header; user columns keep their number format. Text written to a
@@ -980,7 +979,7 @@ def _fill_workbook(app, loaded, plan, metadata, temp, session):
     try:
         books = _com_get(app, "Workbooks")
         held.append(books)
-        wb = _com_call(books, "Open", loaded["path"], 0, True)
+        wb = _com_call(books, "Open", origin, 0, True)
         sheets = _com_get(wb, "Worksheets")
         held.append(sheets)
         ws = _com_get(sheets, "Item", loaded["sheet"])
@@ -1068,7 +1067,7 @@ def _fill_metadata(meta, metadata, snapshot, session):
 
 def _metadata_grid(metadata, snapshot):
     labels = [label for _, label in graphics.COLUMN_HEADERS]
-    grid = [[METADATA_TITLE]]
+    grid = [[library.METADATA_TITLE]]
     for key in library.METADATA_KEYS:
         if key in metadata:
             grid.append([key, u"{0}".format(metadata[key])])
@@ -1079,32 +1078,19 @@ def _metadata_grid(metadata, snapshot):
     return grid
 
 
-def write_xlsx_temp(loaded, plan, metadata, session=None, alternate=False):
-    """Write tool columns and the tool's data into a temp copy via Excel.
+def write_version(loaded, plan, metadata, origin, temp, session):
+    """Write a new version of a library to temp with Excel: origin, a copy of the library, with the planned cells and the tool's data.
 
-    alternate writes to library.alternate_temp_path_for instead of temp_path_for, so a first temp can stay in place while a second
-    is written.
-
-    Uses session (an ExcelSession) when given and leaves it open; otherwise starts a temporary session and closes it before
-    returning. On failure the partial temp file is removed and the error is raised. If the library could not be closed again, the
-    session is poisoned: the temp file is removed, the session is ended through end_session (quit, or handed over when a user
-    workbook is open in it; never killed), and RuntimeError is raised.
+    On failure the partial temp file is removed and the error is raised. If origin could not be closed again, the session is
+    poisoned: the temp file is removed, the session is ended through end_session (quit, or handed over when a user workbook is
+    open in it; never killed), and RuntimeError is raised.
     """
-    own = session is None
-    if own:
-        session = ExcelSession()
-    path = loaded["path"]
-    temp = library.alternate_temp_path_for(path) if alternate else library.temp_path_for(path)
-    if os.path.exists(temp):
-        try:
-            library.put_away(temp)
-        except Exception as exc:
-            log(u"Materials Batch: could not remove {}: {}", temp, library.error_text(exc))
-            raise RuntimeError(u"Could not remove the old working file {0}: {1}.".format(temp, library.why(exc).rstrip(".")))
+    if os.path.exists(temp):        # library.leftover_files has looked for it, so this one isn't of this run
+        raise RuntimeError(u"{0} is there already. Press Reload.".format(library.display_name(temp)))
     try:
-        _fill_workbook(session.app(), loaded, plan, metadata, temp, session)
+        _fill_workbook(session.app(), loaded, plan, metadata, origin, temp, session)
     finally:
-        # A failure here must not skip closing a poisoned or temporary session.
+        # A failure here must not skip closing a poisoned session.
         try:
             _collect()
         except Exception as exc:
@@ -1112,14 +1098,11 @@ def write_xlsx_temp(loaded, plan, metadata, session=None, alternate=False):
         ended = None
         if session.poisoned:
             _discard_partial(temp, session.notes)
-            ended = _end_poisoned(session, [path])
-        elif own:
-            session.close()
+            ended = _end_poisoned(session, [origin])
     if session.poisoned:
-        log(u"Materials Batch: {} was not saved: {}", path, session.exit_path)
+        log(u"Materials Batch: {} was not saved: {}", loaded["path"], session.exit_path)
         raise RuntimeError(u"Materials Batch could not close {0} in its hidden Excel, so it {1}. Nothing was saved.".format(
-            library.display_name(path), ended))
-    return temp
+            library.display_name(loaded["path"]), ended))
 
 
 def _end_poisoned(session, ours):
@@ -1135,18 +1118,11 @@ def _end_poisoned(session, ours):
     return u"asked that Excel to quit"
 
 
-def write_temp(loaded, plan, metadata, session=None, alternate=False):
-    """[(temp, library path)] for library.commit_temp, keep_pending, or discard_temp."""
-    if loaded["kind"] == ".csv":
-        raise ValueError(u"A CSV file can't be the library. Import it first, then apply.")
-    return [(write_xlsx_temp(loaded, plan, metadata, session, alternate), loaded["path"])]
+def write_new_library(rows, dest, session, lists, metadata, replace=False):
+    """Write a new .xlsx library with Marks, Names, Comments and the tool's columns, and return dest.
 
-
-def write_new_library(rows, dest, session=None, lists=None):
-    """Write a new two- or three-column .xlsx library and return dest.
-
-    Goes through Excel: one sheet named Materials, every column as text, dressed by the formatting pass with lists when it has
-    tool columns. The file is written beside dest first and swapped in, so a failure never leaves half a library.
+    Goes through Excel: one sheet named Materials, every column as text, dressed by the formatting pass. The file is written
+    beside dest first and moved there, so a failure never leaves half a library. Only with ``replace`` over a file that is there.
     """
     if library.is_working_file(dest):
         raise ValueError(library.working_name_message(dest))
@@ -1154,15 +1130,14 @@ def write_new_library(rows, dest, session=None, lists=None):
     if kind != ".xlsx":
         raise ValueError(u"A new library is saved as .xlsx, not {0}.".format(kind or "a file without an extension"))
     temp = library.temp_path_for(dest)
-    grid = [["Mark", "Name", "Comments"]] + [
-        [r["mark"], r.get("name") or "", r.get("comments") or ""] for r in rows]
-    _write_new_xlsx(grid, temp, session, lists=lists)
-    library.place_new(temp, dest)
+    grid = [["Mark", "Name", "Comments"]] + [[r["mark"], r.get("name") or "", r.get("comments") or ""] for r in rows]
+    _write_new_xlsx(_with_columns(grid, 1), temp, session, lists=lists, metadata=metadata)
+    library.place_new(temp, dest, replace)
     return dest
 
 
-def import_table(origin, dest, session=None, lists=None):
-    """Save a CSV, or an Excel file's material sheet, as a new .xlsx library at dest.
+def import_table(origin, dest, session, lists, metadata, replace=False):
+    """Save a CSV, or an Excel file's material sheet, as a new .xlsx library at dest, with the tool's columns.
 
     Every cell comes across as text, exactly as written (leading and trailing spaces included; an empty cell stays empty). A
     library's own data comes along to the new one. Title rows above the header come across too, and the formatting pass works
@@ -1170,11 +1145,21 @@ def import_table(origin, dest, session=None, lists=None):
     refused when working files sit beside it, because the project may then be ahead of it.
     """
     grid, loaded = library.import_grid(origin, dest)
-    temp = library.temp_path_for(dest)
-    _write_new_xlsx(grid, temp, session, lists=lists, metadata=loaded.get("metadata") or None,
-                    snapshot=loaded.get("snapshot") or None, header_row=loaded["header_row_number"])
-    library.place_new(temp, dest)
+    temp, header_row = library.temp_path_for(dest), loaded["header_row_number"]
+    if not loaded["has_tool_columns"]:
+        grid = _with_columns(grid, header_row)
+    _write_new_xlsx(grid, temp, session, lists=lists, metadata=loaded["metadata"] or metadata, snapshot=loaded["snapshot"] or None,
+                    header_row=header_row)
+    library.place_new(temp, dest, replace)
     return dest
+
+
+def _with_columns(grid, header_row):
+    """The grid with the tool's columns at the right, still empty. With them, the file is a library."""
+    width = max([len(line) for line in grid])
+    labels = [graphics.MARKER_HEADER] + [label for _, label in graphics.COLUMN_HEADERS]
+    return [list(line) + [u""] * (width - len(line)) + (labels if number == header_row else [u""] * len(labels))
+            for number, line in enumerate(grid, start=1)]
 
 
 _NEW_LIBRARY_WIDTHS = {"MARK": 14, "NAME": 40, "COMMENTS": 40}  # by source.normalize_header
@@ -1212,12 +1197,9 @@ def _write_new_xlsx(grid, temp, session, lists=None, metadata=None, snapshot=Non
     `held` and released in the inner finally; each Range (and its Font) is released by _set_range_property; the workbook is closed
     and released by _close_workbook, and _collect() below finalizes the wrappers.
     """
-    own = session is None
-    if own:
-        session = ExcelSession()
     session.dress_problems = []
-    if os.path.exists(temp):
-        library.put_away(temp)
+    if os.path.exists(temp):        # library.leftover_files has looked for it, so this one isn't of this run
+        raise RuntimeError(u"{0} is there already. Choose another name.".format(library.display_name(temp)))
     try:
         from System import Array, Object
         app = session.app()
@@ -1261,8 +1243,6 @@ def _write_new_xlsx(grid, temp, session, lists=None, metadata=None, snapshot=Non
         if session.poisoned:
             # After SaveAs the workbook we could not close is named temp.
             ended = _end_poisoned(session, [temp])
-        elif own:
-            session.close()
     if session.poisoned:
         _discard_partial(temp, session.notes)
         log(u"Materials Batch: the new library was not saved: {}", session.exit_path)

@@ -168,7 +168,7 @@ def parse_material_mark(mark, finish_codes=None):
     The finish code is picked from right to left and should be followed by a numbered or XX item. This stops a prefix
     that happens to be a finish code from being taken for it.
     """
-    finish_codes = set(finish_codes or DEFAULT_FINISH_CODES)
+    finish_codes = finish_codes or DEFAULT_FINISH_CODES
     tokens = _mark_tokens(mark)
     result = {
         "mark": text(mark),
@@ -388,16 +388,19 @@ def read_xlsx_sheet_rows(archive, sheet_path, shared_strings):
     fallback_row = 1
     for row_node in root.findall(".//" + _q(MAIN_NS, "row")):
         cells = row_node.findall(_q(MAIN_NS, "c"))
-        row_values = {}
+        row_values, formulas = {}, []
         for cell in cells:
             ref = cell.get("r", "")
             match = re.match(r"^([A-Z]+)", ref)
             if not match:
                 continue
             row_values[match.group(1)] = _cell_value(cell, shared_strings)
+            if cell.find(_q(MAIN_NS, "f")) is not None:
+                formulas.append(match.group(1))
         rows.append({
             "row_number": _row_number(row_node, cells, fallback_row),
             "values": row_values,
+            "formulas": formulas,
         })
         fallback_row += 1
     return rows
@@ -417,17 +420,26 @@ def sorted_columns(row_values):
     return sorted(row_values, key=column_number)
 
 
+def header_columns(values):
+    """{canonical name: [columns that could be it]}, the one that counts first: that with the very name, else the leftmost."""
+    found = {}
+    for column in sorted_columns(values):
+        canonical = canonical_header(values[column])
+        if canonical:
+            found.setdefault(canonical, []).append(column)
+    for canonical, columns in found.items():
+        columns.sort(key=lambda column: normalize_header(values[column]) != normalize_header(canonical))
+    return found
+
+
 def _find_header(rows):
+    """(index of the head row, {column: canonical name}). One column for each name, for reading and for writing."""
     best = None
     for index, row in enumerate(rows[:50]):
-        mapping = {}
-        for column, value in row["values"].items():
-            canonical = canonical_header(value)
-            if canonical:
-                mapping[column] = canonical
+        mapping = dict([(columns[0], canonical) for canonical, columns in header_columns(row["values"]).items()])
         if "Mark" not in mapping.values():
             continue
-        score = len(set(mapping.values()))
+        score = len(mapping)
         candidate = (score, -index, index, mapping)
         if best is None or candidate > best:
             best = candidate

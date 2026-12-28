@@ -98,6 +98,10 @@ class Control(object):
             self.importing = importing.Import(self, path, kind)
         return self.state()
 
+    def edits(self):
+        """The keys of the rows with something that isn't done yet. One that a run could not take out of the library again is among them."""
+        return sorted(set(self.open.edited()) | set(self.open.carried))
+
     def _no_edits(self):
         if self.open is not None and self.open.edited():
             raise Refusal("Apply or discard your edits first.")
@@ -232,8 +236,8 @@ class Control(object):
 
     def close(self):
         """The window is closing. Edits that were not applied are gone, and the page has asked about them."""
-        if self.open is not None and self.open.edited():
-            log(u"Materials Batch: closed with edits that were not applied: {}", u", ".join(self.open.edited()))
+        if self.open is not None and self.edits():
+            log(u"Materials Batch: closed with edits that were not applied: {}", u", ".join(self.edits()))
         self._end_excel()
 
     # -- what the user does
@@ -259,14 +263,18 @@ class Control(object):
                 return self.state(confirm=custom)
         return self.change(lambda now: now.set_mode(mode))
 
-    def context(self, read):
+    def context(self, project):
         return {"now": self.outside.now(), "model_title": self.outside.title(), "tool_version": VERSION, "standard_version": self.standards_version,
-                "lists": library.pattern_lists(read.project["pattern_shapes"])}
+                "lists": library.pattern_lists(project["pattern_shapes"])}
 
     def look(self, read):
         """What a run goes by."""
         return {"library": read.library, "rows": read.rows, "resolutions": read.resolutions, "mode": read.mode, "naming": read.naming,
-                "context": self.context(read)}
+                "context": self.context(read.project), "undo": self._undo(read)}
+
+    def new_metadata(self, project):
+        """What a library says of itself before its first run."""
+        return runs.build_metadata(graphics.MODE_STANDARD if self.standards else graphics.MODE_CUSTOM, None, self.context(project), applied=False)
 
     def apply(self, revision):
         """Carry out what the state with this revision showed. The state after it has "done" or "changed"."""
@@ -286,7 +294,7 @@ class Control(object):
         comments = dict([(row["key"], row["comments"]) for row in now.library["rows"]])
         log(u"Materials Batch: {} rows, {}", len([row for row in now.rows if row["action"] in review.RUN_ACTIONS]), now.mode)
         try:
-            done = runs.Run(self.look(now), self.excel(), now.marks_to_write(), now.names_to_write()).apply(
+            done = runs.Run(self.look(now), self.excel, now.marks_to_write(), now.names_to_write()).apply(
                 lambda rows: self.outside.run(rows, comments, values, now.project["patterns"]))
         finally:
             self.project_is_old = True
@@ -328,20 +336,31 @@ class Control(object):
         applied     [{"name", "what"}], skipped [{"name", "reason"}], warnings [sentence]
         held        how many rows of the library were left out because they can't be applied, as the list says
         undo        whether Revit can take it back
-        marks       whether Marks were edited here: after an Undo the library still has the new ones"""
+        undo_note   what to do in the library after an Undo, in sentences, or "" when there is nothing"""
         applied = [{"name": names[key]["material_name"], "what": self._did(names[key])} for key in done["applied"]]
         skipped = [{"name": names[each["key"]]["material_name"], "reason": each["reason"]} for each in done["skipped"]]
         status = {"ok": "partial" if skipped else "success", "swap_failed": "library", "unsure": "unsure"}.get(done["status"], "failed")
         if status == "partial" and not applied:
             status = "failed"
+        if status == "success" and done["altered"]:
+            status = "partial"
+        warnings = [u"{}: {}".format(names[each["key"]]["material_name"], each["reason"]) for each in done["altered"]] + done["warnings"]
         summary = u"{} changed".format(counted(len(applied), "material")) if applied else "Nothing in the project was changed"
         if status == "unsure":
             summary = "The change may be partly there"
         if done["status"] == "ok" and not applied and not skipped:
             summary = "The library is saved"
         held = len([row for row in names.values() if row["action"] == review.ACTION_ATTENTION and not row["not_in_file"]])
-        return {"status": status, "summary": summary, "message": done["message"], "applied": applied, "skipped": skipped, "held": held, "warnings": done["warnings"],
-                "undo": done["undo"], "marks": bool(done["marks"])}
+        return {"status": status, "summary": summary, "message": done["message"], "applied": applied, "skipped": skipped, "held": held, "warnings": warnings,
+                "undo": done["undo"], "undo_note": self._undo_note(done, names)}
+
+    def _undo_note(self, done, names):
+        """A row is found by its Mark, or by its Name when it has none. An Undo gives the material the old one back, but not the row."""
+        changed = list(done["marks"]) + [key for key in done["names"] if key not in done["marks"] and not names[key]["mark"]]
+        if not changed or not done["undo"]:
+            return ""
+        return u"If you undo this in Revit, give {} the old Mark or Name back in the library, too. Otherwise the tool makes {} again.".format(
+            runs.in_a_row([names[key]["mark"] or names[key]["name"] for key in changed]), "this material" if len(changed) == 1 else "these materials")
 
     def _did(self, row):
         """What a run did with a row, in a sentence."""
@@ -377,9 +396,9 @@ class Control(object):
             return "Save {} to the library".format(counted(edits, "edit")), not self.blocked, []
         return "Apply", False, []
 
-    def _undo(self):
+    def _undo(self, read):
         """Whether Revit will be able to take the run back."""
-        return self.outside.can_undo([row["material_id"] for row in self.open.rows if row["action"] in review.RUN_ACTIONS and row["material_id"] is not None])
+        return self.outside.can_undo([row["material_id"] for row in read.rows if row["action"] in review.RUN_ACTIONS and row["material_id"] is not None])
 
     def _colors(self):
         """The first colors that the library uses, for the page to offer."""
@@ -442,6 +461,6 @@ class Control(object):
             "naming": now.naming, "example": review.combined_name(first["mark"], first["name"], now.naming), "mode": now.mode,
             "rows": [self._row(row, rows, owners) for row in now.rows], "colors": self._colors(), "can_delete": now.project["can_delete"],
             "patterns": None if self.shapes_sent else dict(library.pattern_groups(shapes), shapes=shapes),
-            "edits": now.edited(), "blocked": self.blocked, "again": self.again, "primary": {"label": label, "enabled": enabled}, "does": does, "undo": self._undo()})
+            "edits": self.edits(), "blocked": self.blocked, "again": self.again, "primary": {"label": label, "enabled": enabled}, "does": does, "undo": self._undo(now)})
         self.shapes_sent = True
         return state

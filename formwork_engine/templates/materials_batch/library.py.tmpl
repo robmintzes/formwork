@@ -13,7 +13,7 @@ import shutil
 import time
 import zipfile
 
-from System.IO import File, FileAccess, FileAttributes, FileMode, FileShare
+from System.IO import File, FileAccess, FileAttributes, FileMode, FileOptions, FileShare, FileStream
 from {{ package }}.log import log
 import {{ ns }}_materials_graphics as graphics
 import {{ ns }}_materials_source as source
@@ -22,6 +22,7 @@ __author__ = {{ author_literal }}
 
 METADATA_SHEET = "_MaterialsBatch"
 LISTS_SHEET = "_MaterialsBatchLists"
+METADATA_TITLE = "Materials Batch keeps its data on this sheet. Don't edit it."
 METADATA_KEYS = (
     "mode", "prefix", "separator", "include_mark", "include_item_name",
     "item_name_case", "last_applied", "model_title", "tool_version",
@@ -99,6 +100,13 @@ def tool_columns(header_values):
     return {}
 
 
+def _own_columns(header_values, metadata):
+    """tool_columns, when they are the tool's: with its hidden sheet, or when all of them are there. A list can have a column of its own
+    that is called Graphics or Transparency."""
+    block = tool_columns(header_values)
+    return block if metadata is not None or len(block) == len(graphics.GRAPHICS_FIELDS) + 1 else {}
+
+
 def _snapshot_columns(header_values):
     """Map the snapshot's headers to fields: first match in column order."""
     found = {}
@@ -132,16 +140,20 @@ def _snapshot_from_rows(rows):
 
 
 def _read_metadata_xlsx(path):
+    """(metadata, snapshot) from the tool's hidden sheet, or (None, {}) without one. Raises when somebody else has a sheet of that name."""
     with zipfile.ZipFile(path, "r") as archive:
         sheets = dict([(name.lower(), target) for name, target in source.workbook_sheets(archive)])
         target = sheets.get(METADATA_SHEET.lower())
-        if not target:
-            return {}, {}
-        rows = source.read_xlsx_sheet_rows(archive, target, source.read_shared_strings(archive))
-    return _snapshot_from_rows(rows)
+        rows = source.read_xlsx_sheet_rows(archive, target, source.read_shared_strings(archive)) if target else []
+    if rows and source.text(rows[0]["values"].get("A")).startswith(METADATA_TITLE[:len("Materials Batch")]):
+        return _snapshot_from_rows(rows)
+    if target or LISTS_SHEET.lower() in sheets:
+        raise ValueError(u"{0} has a sheet called {1} that is not from this tool. Give it another name in Excel first.".format(
+            display_name(path), METADATA_SHEET if target else LISTS_SHEET))
+    return None, {}
 
 
-def _file_fingerprint(path):
+def fingerprint(path):
     """{"size", "mtime", "sha1"} of a file, or None when it does not exist."""
     if not os.path.exists(path):
         return None
@@ -156,16 +168,15 @@ def _file_fingerprint(path):
 
 
 def has_changed(library):
-    """(True, message) when the library changed since read_library.
-
-    Compares size, modification time, and the SHA-1 of the bytes. A library dict without a fingerprint (not from read_library)
-    counts as changed, so a save never writes over a file the tool has not seen.
-    """
+    """(True, message) when the library isn't what read_library has read, down to the last byte."""
     path = library["path"]
-    before = library.get("fingerprint")
-    if not before or _file_fingerprint(path) != before:
-        return True, u"{0} changed since it was loaded. Reload to pick up the changes.".format(display_name(path))
+    if fingerprint(path) != library["fingerprint"]:
+        return True, stale_text(path)
     return False, ""
+
+
+def stale_text(path):
+    return u"{0} changed since it was opened. Press Reload to see what is new.".format(display_name(path))
 
 
 _SHAPE_SUFFIXES = ((" [Model]", "model"), (" [Drafting]", "drafting"))
@@ -301,23 +312,24 @@ def _scan_rows(table, block):
             "row_number": row["row_number"],
             "marker": marker,
             "cells": graphics.normalize_values(cells),
+            "formulas": [name for name, column in by_canonical.items() if column in (row.get("formulas") or ())],
         })
     return library_rows, warnings, duplicates
 
 
 def read_library(path):
     # Taken before reading, so a change made during the read is caught later.
-    fingerprint = _file_fingerprint(path)
+    before = fingerprint(path)
     table = source.read_raw_table(path, exclude_sheets=source.TOOL_SHEETS)
     rows = table["rows"]
     header_row = rows[table["header_index"]]
-    block = tool_columns(header_row["values"])
+    kind = os.path.splitext(path)[1].lower()
+    metadata, snapshot = (None, {}) if kind == ".csv" else _read_metadata_xlsx(path)
+    block = _own_columns(header_row["values"], metadata)
     library_rows, warnings, duplicates = _scan_rows(table, block)
     if duplicates:
         raise ValueError(u"The same Mark appears more than once in {0}: {1}. Give each material its own Mark.".format(
             display_name(path), u"; ".join(duplicates)))
-    kind = os.path.splitext(path)[1].lower()
-    metadata, snapshot = ({}, {}) if kind == ".csv" else _read_metadata_xlsx(path)
     return {
         "path": path,
         "kind": kind,
@@ -328,10 +340,10 @@ def read_library(path):
         "has_tool_columns": bool(block),
         "raw_rows": rows,
         "rows": library_rows,
-        "metadata": metadata,
+        "metadata": metadata or {},
         "snapshot": snapshot,
         "warnings": warnings,
-        "fingerprint": fingerprint,
+        "fingerprint": before,
     }
 
 
@@ -339,7 +351,7 @@ def _import_info(**values):
     """The inspect_import result shape, with values over its zeros."""
     info = {"ok": True, "no_mark_column": False, "headers": [], "count": 0, "has_name_column": False,
             "has_comments_column": False, "no_mark_rows": [], "no_name_rows": [], "duplicates": [],
-            "has_tool_columns": False, "error": ""}
+            "has_tool_columns": False, "doubtful": [], "error": ""}
     info.update(values)
     return info
 
@@ -391,12 +403,15 @@ def inspect_import(path):
         no_mark, no_name, duplicates = _row_findings(entries, "Name" in names)
         headers = [source.text(header_values[c]) for c in source.sorted_columns(header_values)
                    if source.text(header_values[c])]
-        block = tool_columns(header_values)
+        metadata = None if path.lower().endswith(".csv") else _read_metadata_xlsx(path)[0]
+        block = _own_columns(header_values, metadata)
+        doubtful = [(canonical, [source.text(header_values[c]) for c in columns])
+                    for canonical, columns in sorted(source.header_columns(header_values).items()) if len(columns) > 1]
     except Exception as exc:
         return _unreadable_info(path, exc)
     return _import_info(headers=headers, count=len(entries), has_name_column="Name" in names,
                         has_comments_column="Comments" in names, no_mark_rows=no_mark, no_name_rows=no_name,
-                        duplicates=duplicates, has_tool_columns=bool(block))
+                        duplicates=duplicates, has_tool_columns=bool(block), doubtful=doubtful)
 
 
 def inspect_spec_export(path, finish_codes=None):
@@ -456,9 +471,8 @@ def column_letter(number):
 def _last_column_number(library):
     numbers = [0]
     for row in library["raw_rows"]:
-        for column, value in row["values"].items():
-            if source.text(value):
-                numbers.append(source.column_number(column))
+        numbers += [source.column_number(column) for column, value in row["values"].items() if source.text(value)]
+        numbers += [source.column_number(column) for column in row.get("formulas") or ()]      # one that shows nothing now is still one
     return max(numbers)
 
 
@@ -553,39 +567,42 @@ def plan_writes(library, writes, name_edits=None, mark_edits=None):
     return {"new_columns": new_columns, "columns": columns, "cells": cells, "snapshot": snapshot}
 
 
+# -- the tool's own files, beside the library --------------------------------------------------
+
+_WORK, _BACKUP, _PENDING, _CONFLICT = ".materialsbatch-tmp", ".materialsbatch-bak", ".pending", ".conflict"
+
+
+def _beside(path, what):
+    stem, extension = os.path.splitext(path)
+    return stem + what + extension
+
+
 def temp_path_for(path):
-    stem, extension = os.path.splitext(path)
-    return stem + ".materialsbatch-tmp" + extension
+    """A new version of the library, while it is written."""
+    return _beside(path, _WORK)
 
 
-def alternate_temp_path_for(path):
-    """The second temp an Apply writes when it takes skipped Mark edits back out.
-
-    The first temp stays until this one is safely written, so the two need different names; both are working files of kind
-    "temp".
-    """
-    stem, extension = os.path.splitext(path)
-    return stem + ".rewrite.materialsbatch-tmp" + extension
+def second_temp_path_for(path):
+    """The new version that a run writes when Revit has skipped some rows. The first one stays until this one is there."""
+    return _beside(path, ".second" + _WORK)
 
 
-def pending_path_for(path):
-    stem, extension = os.path.splitext(path)
-    return stem + ".pending" + extension
-
-
-def _free_pending_path(path):
-    """pending_path_for, else .pending.2, .pending.3, and so on: a copy that waits there is never written over."""
-    stem, extension = os.path.splitext(path)
-    target, number = pending_path_for(path), 2
-    while os.path.exists(target):
-        target = u"{0}.pending.{1}{2}".format(stem, number, extension)
-        number += 1
-    return target
+def origin_path_for(path):
+    """The copy that both of them are made from."""
+    return _beside(path, ".origin" + _WORK)
 
 
 def backup_path_for(path):
-    stem, extension = os.path.splitext(path)
-    return stem + ".materialsbatch-bak" + extension
+    return _beside(path, _BACKUP)
+
+
+def _free_path(path, what):
+    """X.pending.xlsx, else X.pending.2.xlsx, and so on: a version that waits there is never written over."""
+    target, number = _beside(path, what), 2
+    while os.path.exists(target):
+        target = _beside(path, u"{0}.{1}".format(what, number))
+        number += 1
+    return target
 
 
 def display_name(path):
@@ -594,12 +611,6 @@ def display_name(path):
 
 def same_path(first, second):
     return os.path.normcase(os.path.normpath(first)) == os.path.normcase(os.path.normpath(second))
-
-
-def _join_names(names):
-    if len(names) <= 2:
-        return u" and ".join(names)
-    return u", ".join(names[:-1]) + u", and " + names[-1]
 
 
 def lock_message(path):
@@ -712,7 +723,7 @@ def replace_file(temp, dest, attempts=5, delay=0.25, sleep=time.sleep, backup=No
     return False, why(last)
 
 
-_OWN_MARKERS = (".materialsbatch-tmp.", ".materialsbatch-bak.")
+_OWN_MARKERS = (_WORK + ".", _BACKUP + ".")
 
 
 def put_away(path):
@@ -734,194 +745,133 @@ def remove_quietly(path):
         return [u"{0}: {1}".format(path, why(exc).rstrip("."))]
 
 
-def discard_temp(pairs):
-    """Remove each temp file; return "path: why" for each that stayed."""
-    failures = []
-    for temp, _ in pairs:
-        failures.extend(remove_quietly(temp))
-    return failures
+def _checksum(path):
+    return fingerprint(path)["sha1"]
 
 
-def keep_pending(pairs):
-    """Move each temp to a .pending file of its dest instead of swapping it in.
+class Lease(object):
+    """One run at a time writes into a library. The file that stands for it is open for as long, and Windows deletes it when it is
+    closed, even when Revit crashes."""
 
-    Never raises. Returns (saved, left, problems): the .pending paths written, every path that holds a new copy (a temp that
-    could not be moved stays where it is and is listed itself), and one message per move that failed.
-    """
-    saved, left, problems = [], [], []
-    for temp, dest in pairs:
-        target = pending_path_for(dest)
-        try:
-            target = _free_pending_path(dest)
-            File.Move(temp, target)
-            saved.append(target)
-            left.append(target)
-        except Exception as exc:
-            log(u"Materials Batch: could not move {} to {}: {}", temp, target, error_text(exc))
-            left.append(temp)
-            # What the user is told about a temp file refers to this wording ("the new version was saved at").
-            problems.append(u"Could not keep the new copy of {0} as {1} ({2}). The new version was saved at {3} instead.".format(
-                display_name(dest), display_name(target), why(exc).rstrip("."), temp))
-    return saved, left, problems
+    def __init__(self, path):
+        self.path, self.stream = path, None
 
-
-def commit_temp(pairs, sleep=time.sleep):
-    """Swap every temp into place, or leave every library file as it was.
-
-    Each existing dest keeps its old content at backup_path_for(dest) while the commit runs. When a pair fails, each pair already
-    swapped is rolled back: its new content is copied to a .pending file and the backup is restored over it. The failed and
-    remaining temps become .pending files. On success the backups are removed; one that cannot be removed is left in place, which
-    is harmless because the next commit writes over it, and is named in the message of the (True, message, []) result.
-
-    Never raises: it runs after Revit has changed the project, so every failure comes back as (False, message, left_paths), and
-    the message says where each new copy is and which library files hold new or old content.
-    """
-    try:
-        return _commit_pairs(list(pairs), sleep)
-    except Exception as exc:  # last resort; every step below is already guarded
-        log(u"Materials Batch: the swap of the library failed: {}", error_text(exc))
-        return False, (u"Could not finish replacing the library ({0}). Check its folder for files with .pending, "
-                       u".materialsbatch-tmp, or .materialsbatch-bak in their names.").format(why(exc).rstrip(".")), []
-
-
-def _commit_pairs(pairs, sleep):
-    done = []  # (dest, backup or None when dest did not exist before)
-    for index, (temp, dest) in enumerate(pairs):
-        backup = backup_path_for(dest) if os.path.exists(dest) else None
-        ok, error = replace_file(temp, dest, sleep=sleep, backup=backup)
-        if not ok:
-            return _roll_back(pairs, index, backup, error, done, sleep)
-        done.append((dest, backup))
-    failures = []
-    for _, backup in done:
-        if backup is not None:
-            failures.extend(remove_quietly(backup))
-    if failures:
-        return True, u"The library was saved, but these backups could not be removed: {0}.".format(u"; ".join(failures)), []
-    return True, "", []
-
-
-def _roll_back(pairs, index, failed_backup, error, done, sleep):
-    failed_dest = pairs[index][1]
-    new_dests, missing, saved, left, problems = [], [], [], [], []
-    # File.Replace can fail after moving dest to its backup; put the old content back.
-    if failed_backup is not None and os.path.exists(failed_backup):
-        if os.path.exists(failed_dest):
-            problems.extend([u"Could not remove {0}.".format(failure) for failure in remove_quietly(failed_backup)])
-        else:
+    def take(self):
+        """Raises when somebody else has it."""
+        name = display_name(self.path)
+        for attempt in range(LOCK_CHECK_ATTEMPTS):
             try:
-                File.Move(failed_backup, failed_dest)
+                self.stream = FileStream(self.path + ".materialsbatch-lock", FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                                         getattr(FileShare, "None"), 1, FileOptions.DeleteOnClose)
+                return
             except Exception as exc:
-                log(u"Materials Batch: could not move {} to {}: {}", failed_backup, failed_dest, error_text(exc))
-                missing.append(failed_dest)
-                problems.append(u"{0} is missing. Its old version is at {1} ({2}).".format(
-                    display_name(failed_dest), failed_backup, why(exc).rstrip(".")))
-    for dest, backup in done:
-        pending = pending_path_for(dest)
-        try:
-            pending = _free_pending_path(dest)
-            if backup is None:  # this commit made dest: moving it away is the whole way back
-                File.Move(dest, pending)
+                log(u"Materials Batch: {} can't be reserved: {}", self.path, error_text(exc))
+                if not _is_retryable(exc):
+                    raise ValueError(u"Nothing can be written beside {0} ({1}).".format(name, why(exc).rstrip(".")))
+            if attempt + 1 < LOCK_CHECK_ATTEMPTS:
+                time.sleep(LOCK_CHECK_DELAY)
+        raise ValueError(u"Someone is writing into {0} just now, or its folder is read-only. Try again in a minute.".format(name))
+
+    def release(self):
+        self.stream.Dispose()
+
+
+def take_copy(library):
+    """A copy of the library for Excel to open: everything that is written is made from what was read, whatever happens to the file
+    itself meanwhile. None when that isn't what was read anymore."""
+    origin = origin_path_for(library["path"])
+    shutil.copyfile(library["path"], origin)
+    if _checksum(origin) == library["fingerprint"]["sha1"]:
+        return origin
+    put_away(origin)
+    return None
+
+
+def put_aside(temp, path, conflict=False):
+    """Keep a new version that can't take the library's place beside it, and say in a sentence where it is. Never raises."""
+    try:
+        target = _free_path(path, _CONFLICT if conflict else _PENDING)
+        File.Move(temp, target)
+        return u"The new version is beside it: {0}.".format(display_name(target))
+    except Exception as exc:
+        log(u"Materials Batch: {} can't be kept: {}", temp, error_text(exc))
+        return u"The new version is beside it: {0}.".format(display_name(temp))
+
+
+def swap_in(temp, library, sleep=time.sleep):
+    """Put a new version in the library's place. Returns ("done", ""), ("failed", why), when the library is as it was, or ("conflict", what
+    there is now), when somebody had saved another version in the last moment. That one is the library then.
+
+    Never raises: it runs after Revit has changed the project.
+    """
+    path = library["path"]
+    name, backup = display_name(path), backup_path_for(path)
+    try:
+        done, error = replace_file(temp, path, sleep=sleep, backup=backup)
+        if done:
+            if _checksum(backup) == library["fingerprint"]["sha1"]:
+                remove_quietly(backup)
+                return "done", ""
+            # Windows keeps what was there in the backup, so nothing is lost. It goes back, and ours waits beside it.
+            aside = _free_path(path, _CONFLICT)
+            back, error = replace_file(backup, path, sleep=sleep, backup=aside)
+            if back:
+                return "conflict", u"Somebody saved {0} at the same time, so that version stays. The new version is beside it: {1}.".format(
+                    name, display_name(aside))
+            return "conflict", u"Somebody saved {0} at the same time. That version is beside it now: {1}.".format(name, display_name(backup))
+        # Windows can stop after it has moved the library to the backup.
+        if os.path.exists(backup):
+            if os.path.exists(path):
+                remove_quietly(backup)
             else:
-                shutil.copyfile(dest, pending)
-        except Exception as exc:
-            log(u"Materials Batch: could not keep {} as {}: {}", dest, pending, error_text(exc))
-            new_dests.append(dest)
-            left.append(dest)
-            problems.append(u"Could not save the new version of {0} as {1} ({2}), so it was left in place.".format(
-                display_name(dest), display_name(pending), why(exc).rstrip(".")))
-            continue
-        saved.append(pending)
-        left.append(pending)
-        if backup is None:
-            continue
-        ok, restore_error = replace_file(backup, dest, sleep=sleep)
-        if not ok:
-            new_dests.append(dest)
-            problems.append(u"Could not put back the old version of {0} ({1}). It is at {2}.".format(
-                display_name(dest), restore_error.rstrip("."), backup))
-    kept, kept_left, kept_problems = keep_pending(pairs[index:])
-    saved.extend(kept)
-    left.extend(kept_left)
-    problems.extend(kept_problems)
-    messages = [u"Could not replace {0}: {1}.".format(display_name(failed_dest), error.rstrip("."))]
-    saved_text = u""
-    if saved:
-        saved_text = u"The new {0} saved as {1}.".format(
-            u"version is" if len(saved) == 1 else u"versions are", _join_names([display_name(p) for p in saved]))
-    if new_dests:
-        old_dests = [dest for _, dest in pairs if dest not in new_dests and dest not in missing]
-        sentence = u"The library files could not all be put back: {0} {1} the new version".format(
-            _join_names([display_name(d) for d in new_dests]), "holds" if len(new_dests) == 1 else "hold")
-        if old_dests:
-            sentence += u" and {0} {1} the old version".format(
-                _join_names([display_name(d) for d in old_dests]), "holds" if len(old_dests) == 1 else "hold")
-        messages.append(sentence + u".")
-    elif not missing:
-        messages.append(u"The library was not changed.")
-    if saved_text:
-        messages.append(saved_text)
-    return False, u" ".join(messages + problems), left
+                File.Move(backup, path)
+        return "failed", u"{0} could not be replaced ({1}). {2}".format(name, error.rstrip("."), put_aside(temp, path))
+    except Exception as exc:  # last resort; every step above is already guarded
+        log(u"Materials Batch: the swap of the library failed: {}", error_text(exc))
+        return "failed", (u"{0} could not be replaced ({1}). Look in its folder for files with .pending, .materialsbatch-tmp or "
+                          u".materialsbatch-bak in their names.").format(name, why(exc).rstrip("."))
 
 
-_WORKING_MARKERS = (".pending.",) + _OWN_MARKERS
+_WORKING_MARKERS = (_PENDING + ".", _CONFLICT + ".") + _OWN_MARKERS
+_KINDS = (("temp", _WORK + "."), ("backup", _BACKUP + "."), ("conflict", _CONFLICT + "."), ("pending", _PENDING + "."))
 
 
 def is_working_file(path):
-    """True for the tool's own temp, pending, and backup files."""
+    """True for the tool's own files."""
     name = display_name(path).lower()
     return bool([marker for marker in _WORKING_MARKERS if marker in name])
 
 
-def _later_pending_paths(path):
-    """The .pending.2, .pending.3, ... files beside path, in that order."""
+def _numbered(path, what):
+    """X.pending.xlsx, X.pending.2.xlsx, and so on, as far as they are there, in that order."""
     folder = os.path.dirname(path)
     stem, extension = os.path.splitext(os.path.basename(path))
-    pattern = re.compile(u"^{0}([0-9]+){1}$".format(re.escape(stem + u".pending."), re.escape(extension)),
-                         re.IGNORECASE | re.UNICODE)
-    try:
-        names = os.listdir(folder or u".")
-    except OSError as exc:
-        log(u"Materials Batch: could not list {}: {}", folder, error_text(exc))
-        return []
-    found = [(int(match.group(1)), match.group(0)) for match in [pattern.match(name) for name in names] if match]
+    pattern = re.compile(u"^{0}(?:[.]([0-9]+))?{1}$".format(re.escape(stem + what), re.escape(extension)), re.IGNORECASE | re.UNICODE)
+    found = [(int(match.group(1) or 1), match.group(0)) for match in [pattern.match(name) for name in os.listdir(folder or u".")] if match]
     return [os.path.join(folder, name) for _, name in sorted(found)]
 
 
 def leftover_files(path):
-    """The library's pending, backup, and temp files that exist now.
+    """The files of earlier runs that are still beside the library.
 
-    While one exists, the project may be ahead of the library, and a new commit would write over the backup a failure message
-    points to. A temp counts too: when keep_pending cannot move it, it is the only copy that matches the project (its message
-    says the new version is saved there), and the next write would remove it. A temp left by a crash, or by a failed write whose
-    cleanup also failed, may be incomplete; it blocks too, which is the safe direction, and leftover_kind gives it its own
-    advice.
+    While there is one, the project may be ahead of the library, or two versions of it have to be put together, and nothing may be written.
+    A temp counts, too: it can be the only new version, when it could not be moved. One that a crash has left may be unfinished.
     """
-    candidates = [pending_path_for(path)] + _later_pending_paths(path) + [
-        backup_path_for(path), temp_path_for(path), alternate_temp_path_for(path)]
-    return [candidate for candidate in candidates if os.path.exists(candidate)]
+    return _numbered(path, _PENDING) + _numbered(path, _CONFLICT) + [each for each in (
+        backup_path_for(path), temp_path_for(path), second_temp_path_for(path), origin_path_for(path)) if os.path.exists(each)]
 
 
 def leftover_kind(path):
-    """"temp", "backup", or "pending" for a path leftover_files returned.
-
-    Each kind needs its own advice: a pending file holds the new version, a temp may be an incomplete write, and a backup holds
-    the old version.
-    """
+    """"temp", "backup", "conflict" or "pending" for a path from leftover_files. Each needs its own advice."""
     name = display_name(path).lower()
-    if ".materialsbatch-tmp." in name:
-        return "temp"
-    if ".materialsbatch-bak." in name:
-        return "backup"
-    return "pending"
+    return [kind for kind, marker in _KINDS if marker in name][0]
 
 
-def copy_workbook(origin, dest):
+def copy_workbook(origin, dest, replace=False):
     """Copy a plain Excel file's bytes to dest, whole: sheets, formatting, formulas, and macros.
 
-    The copy is written beside dest first and then moved into place, so a failure never leaves half a file; an existing dest is
-    replaced only through replace_file (the caller's Save As confirmed it). dest keeps the origin's extension, so a .xlsm stays a
-    macro file.
+    The copy is written beside dest first and then moved into place, so a failure never leaves half a file. A file that is there already is
+    only replaced with ``replace``, when the user has said so. dest keeps the origin's extension, so a .xlsm stays a macro file.
     """
     extension = os.path.splitext(origin)[1].lower()
     if os.path.splitext(dest)[1].lower() != extension:
@@ -942,7 +892,7 @@ def copy_workbook(origin, dest):
     # the cleanup's own handling would replace.
     try:
         shutil.copyfile(origin, temp)
-        place_new(temp, dest)
+        place_new(temp, dest, replace)
         placed = True
     finally:
         if not placed:
@@ -980,10 +930,10 @@ def _cell_text(value):
     return u"" if value is None else u"{0}".format(value)
 
 
-def place_new(temp, dest):
-    """Move a finished new library from temp to dest: a rename, or replace_file over an existing file."""
-    if not os.path.exists(dest):
-        os.rename(temp, dest)
+def place_new(temp, dest, replace=False):
+    """Move a finished new library from temp to dest. Only with ``replace`` over a file that is there."""
+    if not replace:
+        File.Move(temp, dest)           # which refuses when there is one by now
     else:
         ok, message = replace_file(temp, dest)
         if not ok:
