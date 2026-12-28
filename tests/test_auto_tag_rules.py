@@ -1,0 +1,155 @@
+"""Auto Tag's rules on their own: where a tag goes, what lies on what, offsets as people write them, and what a drawing covers."""
+
+from __future__ import annotations
+
+import random
+import sys
+import unittest
+
+from tests.support import auto_tag as support
+from tests.support import revit_tags as rt
+from tests.test_tool_ports import profile
+
+BOX = (10, 20, 14, 22)          # an element, four feet by two
+
+
+class RuleCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        held = support.loaded(profile("bimxbert"), rt.Document("Nothing"))
+        held.__enter__()
+        cls.addClassCleanup(held.__exit__, None, None, None)
+        cls.placement, cls.drawing, cls.categories, cls.rules, cls.tally = [
+            sys.modules.get("bimxbert_tags_" + name) for name in ("placement", "drawing", "categories", "rules", "tally")]
+
+
+class PlacementTests(RuleCase):
+    def test_where_a_tag_goes(self):
+        target, head = self.placement.target, self.placement.head
+        eighth = 1 / 96                                                 # half a foot at 1/4" = 1'-0"
+        self.assertEqual([target(BOX, where, eighth, 48) for where in ("E", "NW", "S", "C")], [(14.5, 21), (9.5, 22.5), (12, 19.5), (12, 21)])
+        self.assertEqual(target(BOX, "C", eighth, 48, (10.5, 20.5)), (10.5, 20.5), "the point that a room has")
+        self.assertEqual(target(BOX, "E", eighth, 48, (10.5, 20.5)), (14.5, 21), "which is only for the middle")
+        ink = (99, 49, 103, 52)                                         # a tag whose head at (100, 50) isn't in its middle
+        self.assertEqual(head("E", (14.5, 21), ink, (100, 50)), (15.5, 21), "its left side is there, and the head is level with the element")
+        self.assertEqual(head("NW", (9.5, 22.5), ink, (100, 50)), (6.5, 23.5))
+        self.assertEqual(head("C", (12, 21), ink, (100, 50)), (12, 21))
+        self.assertEqual(self.placement.shifted(ink, (100, 50), (15.5, 21)), (14.5, 20, 18.5, 23))
+
+    def test_between_the_model_and_a_turned_view(self):
+        frame = (3, 5, 0), (0.6, 0.8, 0), (-0.8, 0.6, 0)
+        for point in ((0, 0), (7, -2), (-3.5, 11)):
+            there = self.placement.in_model(point, frame)
+            self.assertTrue(all(abs(a - b) < 1e-9 for a, b in zip(self.placement.in_plane(there, frame), point)))
+        self.assertEqual(self.placement.moved((1, 2, 3), ((10, 0, 0), (0, 1, 0), (-1, 0, 0), (0, 0, 1))), (8, 1, 3))
+
+    def test_inside_and_across(self):
+        court = [[(0, 0), (30, 0), (30, 30), (0, 30)], [(10, 10), (20, 10), (20, 20), (10, 20)]]
+        self.assertEqual([self.placement.is_inside(point, court) for point in ((5, 5), (15, 15), (31, 5))], [True, False, False])
+        notch = [[(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)]]
+        for box, there in (((5, 5, 9, 9), False), ((3, 3, 5, 5), True), ((-5, 1, 15, 2), True), ((-5, -5, 20, 20), True), ((11, 0, 12, 1), False), ((1, 1, 2, 2), True)):
+            with self.subTest(box=box):
+                self.assertEqual(self.placement.meets(box, notch), there)
+
+    def test_overlaps_are_all_found_once(self):
+        chance = random.Random(3)
+
+        def some(number, start):
+            found = []
+            for index in range(number):
+                x, y = chance.uniform(0, 12), chance.uniform(0, 12)
+                found.append((start + index, (x, y, x + chance.uniform(0, 4), y + chance.uniform(0, 4))))
+            return found
+        for _ in range(300):
+            new, others = some(chance.randint(0, 9), 0), some(chance.randint(0, 9), 100)
+            least = self.placement.TOUCHING * 48
+
+            def on(a, b):
+                return min(a[2], b[2]) - max(a[0], b[0]) > least and min(a[3], b[3]) - max(a[1], b[1]) > least
+            wanted = [frozenset((a, b)) for index, (a, one) in enumerate(new) for b, two in new[index + 1:] + others if on(one, two)]
+            found = self.placement.overlaps(new, others, 48)
+            self.assertEqual(sorted(map(sorted, map(frozenset, found))), sorted(map(sorted, wanted)))
+            self.assertTrue(all(one < 100 for one, _ in found), "a new one comes first")
+        touching = [(1, (0, 0, 1, 1)), (2, (1, 0, 2, 1)), (3, (0, 1.0, 1, 2))]
+        self.assertEqual(self.placement.overlaps(touching, [], 48), [])
+
+    def test_offsets_as_people_write_them(self):
+        read, name = self.placement.read_offset, self.placement.offset_name
+        for text, inches in (("1/8", 0.125), (" 1 1/2\" ", 1.5), (".25", 0.25), ("0.25 in", 0.25), ("2", 2), ("0", 0), (u"3/16”", 0.1875), ("1  1/2", 1.5)):
+            self.assertAlmostEqual(read(text, False) * 12, inches)
+        for text, millimeters in (("3", 3), ("2.5mm", 2.5), ("2,5 mm", 2.5), ("50", 50)):
+            self.assertAlmostEqual(read(text, True) * 304.8, millimeters)
+        for text, metric in (("", False), ("x", False), ("1 2", False), ("1/0", False), ("-1", False), ("2.1", False), ("1/8", True), ("51", True), ("nan", False), ("1e-3", False), (None, False)):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                read(text, metric)
+        for parts in range(129):
+            self.assertAlmostEqual(read(name(parts / 64 / 12, False), False) * 12 * 64, parts)
+        self.assertEqual([name(inches / 12, False) for inches in (0, 0.125, 1.5, 2)], ['0"', '1/8"', '1 1/2"', '2"'])
+
+
+class DrawingTests(RuleCase):
+    def text(self, words, **more):
+        return {"text": words, "at": [0, 0], "along": [1, 0], "up": [0, 1], "width": 2.0, "height": 0.15, "h": "Center", "v": "Middle", "font": "Arial", "size": 0.1,
+                "bold": False, "italic": False, "underline": False, "narrow": 1.0, "wraps": False, **more}
+
+    def box(self, words, **more):
+        return [round(side, 4) for side in self.drawing.text_box(self.text(words, **more))]
+
+    def test_a_text_covers_what_it_says_and_not_its_frame(self):
+        self.assertEqual(self.box("12345"), [-0.15, -0.075, 0.15, 0.075])
+        self.assertEqual(self.box("12345", h="Left", v="Top"), [0, -0.15, 0.3, 0])
+        self.assertEqual(self.box("1\r123456789\r12"), [-0.27, -0.075, 0.27, 0.075], "the longest line")
+        self.assertEqual(self.box("1" * 100), [-1, -0.075, 1, 0.075], "it wraps at its frame")
+        self.assertEqual(self.box("12345", narrow=0.5), [-0.075, -0.075, 0.075, 0.075])
+        self.assertEqual(self.box("12345", along=[0, 1], up=[-1, 0]), [-0.075, -0.15, 0.075, 0.15])
+        self.assertEqual(self.box(""), [-1, -0.075, 1, 0.075], "nothing says how wide it will be")
+
+    def test_a_drawing_in_another_one(self):
+        inner = self.drawing.drawing([[(0, 0), (1, 0)]], [{"loops": [[(0, 0), (1, 0), (1, 1)]], "masks": True}], [self.text("1")])
+        there = self.drawing.placed(inner, (5, 5), (0, 1), (-1, 0))
+        self.assertEqual((there["lines"], there["fills"][0]["loops"], there["fills"][0]["masks"]), ([[[5, 5], [5, 6]]], [[[5, 5], [5, 6], [4, 6]]], True))
+        self.assertEqual((there["texts"][0]["at"], there["texts"][0]["along"], there["texts"][0]["up"]), ([5, 5], [0, 1], [-1, 0]))
+        both = self.drawing.joined([inner, there])
+        self.assertEqual((len(both["lines"]), len(both["texts"])), (2, 2))
+        self.assertEqual(self.drawing.drawing()["box"], None)
+        self.assertEqual(inner["lines"], [[(0, 0), (1, 0)]], "the first one is as it was")
+
+    def test_every_category_has_something_to_draw(self):
+        for row in self.categories.ROWS:
+            for room in self.drawing.ROOMS:
+                box, lines, _ = self.drawing.element(row["glyph"], room)
+                self.assertTrue(lines and box[0] < box[2] and box[1] < box[3], row["glyph"])
+                self.assertAlmostEqual(box[0] + box[2], 0)
+                self.assertAlmostEqual(box[1] + box[3], 0)
+
+    def test_the_shapes_of_rooms(self):
+        for room, in_the_middle in (("rectangle", True), ("l", False), ("u", False)):
+            _, outline, point = self.drawing.ROOMS[room]
+            self.assertEqual(self.placement.is_inside((0, 0), [outline]), in_the_middle)
+            self.assertTrue(self.placement.is_inside(point, [outline]))
+
+
+class CountTests(RuleCase):
+    def test_a_report(self):
+        def view(name, status="done", made=0, **more):
+            return {**self.tally.result_of({"view": 1, "name": name}), "status": status, "made": made, **more}
+        refused = {"refused": [{"label": "Doors", "reason": "No.", "number": 1}]}
+        for views, stopped, status, summary in (
+                ([view("A", made=3), view("B")], False, "success", "3 tags in 1 view."), ([view("A", made=1), view("B", made=1)], False, "success", "2 tags in 2 views."),
+                ([view("A", made=3), view("B", "failed")], False, "partial", "3 tags in 1 view."), ([view("A", made=3, **refused)], False, "partial", "3 tags in 1 view."),
+                ([view("A", "left"), view("B", "failed")], False, "failed", "No tags were made."), ([view("A")], False, "success", "No tags were made."),
+                ([view("A", made=3)], True, "stopped", "3 tags in 1 view. Stopped after 1 of 5 views."), ([], True, "stopped", "No tags were made. Stopped after 0 of 5 views.")):
+            with self.subTest(summary=summary, status=status):
+                report = self.tally.report(views, stopped, 5)
+                self.assertEqual((report["status"], report["summary"], len(report["views"])), (status, summary, len(views)))
+                self.assertFalse(any("tags" in each for each in report["views"]), "the page has no use for their ids")
+
+    def test_the_same_reason_is_said_once(self):
+        result = self.tally.result_of({"view": 1, "name": "A"})
+        for host, reason in (("OST_Doors", "No."), ("OST_Doors", "No."), ("OST_Doors", "Never."), ("OST_Rooms", "No.")):
+            self.tally.refuse(result, host, reason)
+        self.assertEqual([(each["label"], each["reason"], each["number"]) for each in result["refused"]], [("Doors", "No.", 2), ("Doors", "Never.", 1), ("Rooms", "No.", 1)])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,740 @@
+"""Auto Tag without its page: what it finds, where its tags go, and what a run leaves in the project. The tool's real Python runs over a stand-in
+for Revit, which is no evidence about Revit."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import sys
+import unittest
+
+from formwork_engine.adapters import layout
+from tests.support import auto_tag as support
+from tests.support import revit_tags as rt
+from tests.test_tool_ports import profile
+
+PROFILE = profile("bimxbert")
+ROOMS, DOORS, FURNITURE, CASEWORK, COLUMNS, LIGHTS, WALLS, AREAS = (
+    "OST_Rooms", "OST_Doors", "OST_Furniture", "OST_Casework", "OST_StructuralColumns", "OST_LightingFixtures", "OST_Walls", "OST_Areas")
+EIGHTH = 1 / 96
+
+
+class ToolCase(unittest.TestCase):
+    def start(self, doc=None, find=True, on=(), **revit):
+        """Open the window over a project, and find what is in its active view."""
+        self.doc = doc = doc or support.project()
+        held = support.loaded(PROFILE, doc, **revit)
+        self.script = held.__enter__()
+        self.addCleanup(held.__exit__, None, None, None)
+        self.window = self.script.AutoTagWindow(self.script.uidoc)
+        package = layout.web_host_package(PROFILE.config.technical)
+        self.bridge = importlib.import_module(package + ".bridge").Bridge(self.window)
+        self.state = self.call("init_data")
+        if find:
+            self.go("find")
+        if on:
+            self.call("choose", list(on), True)
+
+    def call(self, method, *args, **kwargs):
+        """As the page calls it, through the bridge."""
+        answer = json.loads(self.bridge.dispatch_json(json.dumps({"id": "1", "method": method, "args": list(args), "kwargs": kwargs})))
+        self.assertTrue(answer["ok"], answer.get("error"))
+        if isinstance(answer["result"], dict) and "revision" in answer["result"]:
+            self.state = answer["result"]
+        return answer["result"]
+
+    def refused(self, method, *args, **kwargs):
+        answer = json.loads(self.bridge.dispatch_json(json.dumps({"id": "1", "method": method, "args": list(args), "kwargs": kwargs})))
+        self.assertFalse(answer["ok"], "it was not refused")
+        return answer["error"]
+
+    def go(self, what, between=None):
+        """Find or tag, step by step. ``between`` is called with the number of each step before it is done."""
+        self.assertEqual(self.call(what), {"started": what})
+        self.progress, step = [], 0
+        while self.window.queue:
+            if between is not None:
+                between(step)
+            self.window.queue.pop(0)()
+            step += 1
+        sent, self.window.sent = self.window.sent, []
+        self.progress = [each["data"] for each in sent if each["event"] == "tag_progress"]
+        self.assertEqual([each["event"] for each in sent][-1], "tag_finished")
+        self.state = sent[-1]["data"]
+        return self.state["result"]
+
+    def rule(self, host, **changes):
+        self.call("set_rule", host, changes)
+
+    def category(self, host):
+        return [each for each in self.state["categories"] if each["host"] == host][0]
+
+    def counts(self, *names):
+        return dict([(each["host"], tuple([each[name] for name in names])) for each in self.state["categories"]])
+
+    def tags(self, category=None, by_hand=False):
+        """The tags that the tool has made."""
+        found = [tag for tag in self.doc.all() if isinstance(tag, rt.Tag) and (category is None or tag.kind.Category.BuiltInCategory == category)]
+        return found if by_hand else [tag for tag in found if tag.Id.Value > self.last]
+
+    def tag(self, **more):
+        self.last = self.doc.last_id
+        return self.go("tag", **more)
+
+    def touch(self):
+        """Somebody changes the project while the window is open."""
+        self.window.project_changed(None, type("Args", (), {"GetDocument": lambda args: self.doc})())
+
+
+class FindTests(ToolCase):
+    def test_what_is_in_a_view_and_what_has_a_tag(self):
+        self.start()
+        self.assertEqual(self.counts("to_tag", "tagged"), {ROOMS: (2, 1), DOORS: (3, 0), FURNITURE: (6, 2), CASEWORK: (1, 0), WALLS: (3, 0)},
+                         "a multi-category tag counts, too")
+        self.assertEqual([each["label"] for each in self.state["categories"]], ["Rooms", "Doors", "Furniture", "Casework", "Walls"])
+        self.assertEqual((self.state["found"]["views"], self.state["found"]["names"], self.state["found"]["current"]), (1, ["Level 1"], True))
+        self.assertEqual(self.state["primary"], {"label": "Tag elements", "enabled": False, "why": "Check the categories that get tags."})
+        self.call("choose", [ROOMS, DOORS, CASEWORK], True)
+        self.assertEqual(self.state["primary"], {"label": "Tag 5 elements in 1 view", "enabled": True, "why": ""})
+        self.assertFalse(self.category(CASEWORK)["on"], "there is no tag for it")
+        self.assertIn("no tag for Casework", self.category(CASEWORK)["why"])
+        self.assertIn("no tag for Casework", self.refused("set_rule", CASEWORK, {"on": True}))
+
+    def test_a_dependent_view_shares_its_tags(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        views = [doc.level_1.Id.Value, doc.north.Id.Value]
+        self.call("set_scope", "views", views)
+        self.go("find")
+        self.assertEqual(self.counts("to_tag", "tagged")[FURNITURE], (6, 3), "what both show needs one tag, and the desk has it in both")
+        self.call("choose", [ROOMS, DOORS, FURNITURE], True)
+        self.assertEqual(self.state["primary"]["label"], "Tag 11 elements in 1 view")
+        done = self.tag()
+        self.assertEqual(([each["made"] for each in done["views"]], len(self.tags())), ([11, 0], 11))
+        self.assertTrue(all(tag.OwnerViewId == doc.level_1.Id for tag in self.tags()))
+        # And the other way around: made in the dependent view, they are the primary's.
+        self.call("take_back")
+        self.call("set_scope", "views", views[1:])
+        self.go("find")
+        self.assertEqual(self.tag()["made"], 6)
+        self.call("set_scope", "views", views)
+        self.go("find")
+        self.assertEqual(self.counts("to_tag")[DOORS], (1,))
+
+    def test_a_crop_leaves_out_what_is_outside(self):
+        doc = support.project()
+        doc.ActiveView = doc.north
+        doc.north.shows = [*doc.offices, *doc.doors, *doc.desks, *doc.chairs]
+        self.start(doc)
+        self.assertEqual(self.counts("to_tag", "tagged", "outside"), {ROOMS: (1, 1, 0), DOORS: (2, 0, 1), FURNITURE: (3, 1, 4)})
+
+    def test_a_split_crop_and_one_that_is_no_rectangle(self):
+        doc = support.project()
+        doc.ActiveView = doc.furniture
+        doc.furniture.shows = [*doc.desks, *doc.chairs]
+        doc.furniture.crop = [[(15, 20), (23, 20), (23, 40), (15, 40)], [(30, 20), (40, 20), (40, 40), (30, 26)]]
+        self.start(doc)
+        self.assertEqual(self.counts("to_tag", "outside"), {FURNITURE: (4, 4)})
+        self.assertEqual(self.counts("to_tag")[FURNITURE], (4,), "the crop of a turned plan is in the model's coordinates")
+        doc.furniture.RightDirection, doc.furniture.UpDirection = rt.XYZ(0.6, 0.8), rt.XYZ(-0.8, 0.6)
+        self.go("find")
+        self.assertEqual(self.counts("to_tag", "outside"), {FURNITURE: (4, 4)})
+
+    def test_tags_that_a_view_does_not_show_are_not_made(self):
+        doc = support.project()
+        doc.level_1.off.add("OST_DoorTags")
+        self.start(doc)
+        self.assertEqual(self.counts("to_tag", "hidden", "off")[DOORS], (0, 3, 1))
+        doc.level_1.AreAnnotationCategoriesHidden = True
+        self.go("find")
+        self.assertEqual(self.counts("to_tag", "hidden", "tagged")[FURNITURE], (0, 6, 2))
+        self.call("choose", [FURNITURE], True)
+        self.assertEqual(self.state["primary"]["enabled"], False)
+
+    def test_linked_models_by_how_the_view_shows_them(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "on_sheets", linked=True)
+        self.go("find")
+        self.assertEqual(self.state["found"]["links"], [{"name": "Structure.rvt", "to_tag": 5, "by_view": 1}], "all in one view, two in the custom one, none by view")
+        self.assertEqual(self.counts("to_tag", "tagged", "linked")[COLUMNS], (5, 1, 6))
+        self.assertEqual((self.state["found"]["views"], self.state["found"]["others"]), (4, 1))
+        self.call("set_scope", "on_sheets", linked=False)
+        self.assertFalse(self.state["found"]["current"])
+        self.assertEqual(self.state["primary"]["why"], "Find the elements first.")
+        self.assertIn("Find the elements first", self.refused("tag"))
+        self.go("find")
+        self.assertNotIn(COLUMNS, self.counts())
+
+    def test_an_older_revit(self):
+        self.start(links=False, columns=False)
+        self.assertIn("Revit 2024 and newer", self.state["links_why"])
+        self.call("set_scope", "view", linked=True)
+        self.assertFalse(self.state["scope"]["linked"])
+        self.go("find")
+        self.assertEqual(self.state["found"]["links"], [])
+
+    def test_the_scopes(self):
+        doc = support.project()
+        self.start(doc)
+        self.assertEqual((self.state["scope"]["what"], self.state["sheet"]), ("view", None))
+        self.call("set_scope", "sheets", [], [doc.sheets[1].Id.Value, doc.sheets[2].Id.Value])
+        self.go("find")
+        self.assertEqual(self.state["found"]["names"], ["Level 2", "Level 1 - Furniture", "Level 1 - Ceiling"])
+        self.assertEqual([each["name"] for each in self.progress], ["", "Level 1 - Furniture", "Level 1 - Ceiling"])
+        self.assertIn("no such choice", self.refused("set_scope", "everything"))
+        self.call("set_scope", "views", [])
+        self.assertIn("no views", self.refused("find"))
+        self.assertIsNotNone(self.state["found"], "what was found before is still there")
+        # Another view is the active one now.
+        self.call("set_scope", "view")
+        doc.ActiveView = doc.section
+        self.call("look_again")
+        self.assertIn("Only floor, ceiling and area plans", self.state["active"]["why"])
+        self.assertIn("None of these views", self.refused("find"))
+        doc.ActiveView = doc.sheets[0]
+        self.call("look_again")
+        self.assertEqual(self.state["sheet"]["name"], "A-101 First floor")
+        self.call("set_scope", "sheet")
+        self.go("find")
+        self.assertEqual((self.state["found"]["names"], self.state["found"]["others"], self.state["found"]["current"]), (["Level 1"], 1, True))
+        doc.ActiveView = doc.sheets[1]
+        self.call("look_again")
+        self.assertFalse(self.state["found"]["current"], "it was another sheet")
+
+    def test_a_window_that_opens_on_a_sheet(self):
+        doc = support.project()
+        doc.ActiveView = doc.sheets[1]
+        self.start(doc)
+        self.assertEqual((self.state["scope"]["what"], self.state["found"]["views"]), ("sheet", 2))
+
+    def test_the_views_to_pick(self):
+        doc = support.project()
+        self.start(doc)
+        there = self.call("views_to_pick")
+        self.assertEqual(there["by"], ["View type", "View category"], "a parameter of doors is none of a view, and one without a value is no help")
+        self.assertEqual([each["name"] for each in there["views"]], ["Gross areas", "Level 1", "Level 1 - Ceiling", "Level 1 - Furniture", "Level 1 - North", "Level 1 - Working", "Level 2"])
+        first = there["views"][1]
+        self.assertEqual((first["kind"], first["sheet"], first["by"]), ("Floor plan", "A-101", {"View type": "Floor Plan", "View category": "Documentation"}))
+        self.assertEqual([(each["number"], each["views"]) for each in there["sheets"]], [("A-101", 1), ("A-102", 2), ("A-201", 1)])
+
+    def test_a_view_or_a_tag_that_cannot_be_read_costs_the_others_nothing(self):
+        doc = support.project()
+        doc.level_2.breaks = True
+        broken = rt.tagged(doc.level_1, doc.doors[0], doc.kinds.door)
+        broken.GetTaggedElementIds = lambda: 1 / 0
+        self.start(doc, find=False)
+        self.call("set_scope", "on_sheets")
+        self.go("find")
+        self.assertEqual(self.state["found"]["broken"], [{"name": "Level 2", "why": "The view is not valid for element iteration."}])
+        self.assertEqual((self.state["found"]["views"], self.state["found"]["unread"], self.counts("to_tag")[DOORS]), (3, 1, (3,)))
+
+    def test_finding_is_stopped(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "on_sheets")
+        self.go("find", between=lambda step: self.call("stop") if step == 2 else None)
+        self.assertEqual((self.state["found"], self.state["busy"], self.state["categories"]), (None, "", []))
+
+    def test_only_stop_gets_through_meanwhile(self):
+        self.start(on=[ROOMS])
+
+        def look(step):
+            if step == 0:
+                for method, args in (("find", ()), ("tag", ()), ("set_scope", ("view",)), ("set_rule", (ROOMS, {"on": False})), ("choose", ([ROOMS], False)), ("take_back", ()),
+                                     ("save_preset", ("A",)), ("show_view", (1,))):
+                    self.assertIn("Wait until this is done", self.refused(method, *args))
+                self.assertEqual(self.call("look_again")["busy"], "find")
+                self.assertEqual(self.call("preview", ROOMS)["state"], "reading")
+        self.go("find", between=look)
+        self.assertEqual(self.state["busy"], "")
+
+
+class PlacementTests(ToolCase):
+    """Where the tags really are, measured on the stand-in, whose tags start somewhere else when they get a leader."""
+
+    def gaps(self, tag, element, link=None):
+        """How far the tag is from the box around its element to the (left, below, right, above), in the plane of the view and in feet."""
+        frame = tag.view.Origin, tag.view.RightDirection, tag.view.UpDirection
+        left, bottom, right, top = element.box
+        corners = [rt.XYZ(x, y) for x in (left, right) for y in (bottom, top)]
+        corners = [link.place.OfPoint(corner) if link is not None else corner for corner in corners]
+        us, vs = [(corner - frame[0]).DotProduct(frame[1]) for corner in corners], [(corner - frame[0]).DotProduct(frame[2]) for corner in corners]
+        ink = tag.ink()
+        return min(us) - ink[2], min(vs) - ink[3], ink[0] - max(us), ink[1] - max(vs)
+
+    def head(self, tag):
+        way = tag.head - tag.view.Origin
+        return way.DotProduct(tag.view.RightDirection), way.DotProduct(tag.view.UpDirection)
+
+    def test_every_position_with_and_without_a_leader_in_a_turned_view(self):
+        sides = {"W": 0, "S": 1, "E": 2, "N": 3}
+        for turned in (0, 30):
+            for leader in (False, True):
+                for position in ("NW", "N", "NE", "W", "E", "SW", "S", "SE"):
+                    with self.subTest(turned=turned, leader=leader, position=position):
+                        doc = support.project()
+                        plan = rt.ViewPlan(doc, "Turned", scale=48, turned=turned, shows=[doc.desks[1]])
+                        doc.ActiveView = plan
+                        self.start(doc, on=[FURNITURE])
+                        self.rule(FURNITURE, type=["Furniture Tag", "Mark and description"], position=position, offset="1/4", leader=leader)
+                        self.assertEqual(self.tag()["made"], 1)
+                        [tag] = self.tags()
+                        self.assertEqual((tag.leader, tag.kind._name), (leader, "Mark and description"))
+                        gaps = self.gaps(tag, doc.desks[1])
+                        for letter in position:
+                            self.assertAlmostEqual(gaps[sides[letter]], 0.25 / 12 * 48, 9, "a quarter of an inch on paper")
+                        if len(position) == 1:          # and level with the middle of the element
+                            left, bottom, right, top = doc.desks[1].box
+                            middle = rt.XYZ((left + right) / 2, (bottom + top) / 2) - plan.Origin
+                            axis = 1 if position in "EW" else 0
+                            self.assertAlmostEqual(self.head(tag)[axis], middle.DotProduct([plan.RightDirection, plan.UpDirection][axis]), 9)
+
+    def test_the_scale_of_the_view_counts(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "views", [doc.furniture.Id.Value])
+        self.go("find")
+        self.call("choose", [FURNITURE], True)
+        self.tag()
+        chair = [tag for tag in self.tags() if tag.element is doc.chairs[0]][0]
+        self.assertAlmostEqual(self.gaps(chair, doc.chairs[0])[2], EIGHTH * 96)
+
+    def test_a_tag_that_reads_from_the_bottom_up(self):
+        doc = support.project()
+        doc.ActiveView = rt.ViewPlan(doc, "One", shows=[doc.desks[1]])
+        self.start(doc, on=[FURNITURE])
+        self.rule(FURNITURE, turned=True)
+        self.tag()
+        [tag] = self.tags()
+        left, bottom, right, top = tag.ink()
+        self.assertGreater(top - bottom, right - left)
+        self.assertAlmostEqual(self.gaps(tag, doc.desks[1])[2], EIGHTH * 48)
+
+    def test_rooms(self):
+        doc = support.project()
+        self.start(doc, on=[ROOMS])
+        self.tag()
+        at = dict([(tag.element._name, tag.head) for tag in self.tags()])
+        self.assertEqual((round(at["Office 102"].X, 6), round(at["Office 102"].Y, 6)), (33.5, 23.5), "in the middle")
+        self.assertEqual((at["Lobby"].X, at["Lobby"].Y), (6, 8), "the middle of an L is in another room, so it goes to the room's own point")
+        self.assertFalse(any(tag.leader for tag in self.tags()))
+        self.call("take_back")
+        # Outside its room a tag has a leader, whether it was asked for or not.
+        self.rule(ROOMS, position="E", offset="1/8", turned=True)
+        self.assertEqual((self.category(ROOMS)["leader"], "Revit warns" in self.category(ROOMS)["leader_why"]), (True, True))
+        self.assertEqual(self.tag()["made"], 2)
+        for tag in self.tags():
+            self.assertTrue(tag.leader and tag.turned)
+            self.assertAlmostEqual(self.gaps(tag, tag.element)[2], EIGHTH * 48)
+
+    def test_an_area_and_a_space(self):
+        doc = support.project()
+        space = rt.Space(doc, "Plant room", [(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)], (2, 2))
+        doc.usual["OST_MEPSpaceTags"] = rt.TagType(doc, "OST_MEPSpaceTags", rt.TagFamily(doc, "Space Tag"), "Space", usual=True)
+        doc.level_2.shows.append(space)
+        court = rt.Area(doc, "Around the court", [(0, 0), (30, 0), (30, 30), (0, 30)], (3, 3))
+        solid = court.GetBoundarySegments
+        hole = rt.Area(doc, "Court", [(10, 10), (20, 10), (20, 20), (10, 20)], (15, 15))
+        court.GetBoundarySegments = lambda options: solid(options) + hole.GetBoundarySegments(options)
+        doc.gross.shows.append(court)
+        self.start(doc, find=False)
+        self.call("set_scope", "views", [doc.level_2.Id.Value, doc.gross.Id.Value])
+        self.go("find")
+        self.call("choose", ["OST_MEPSpaces", AREAS], True)
+        self.assertEqual(self.tag()["made"], 3)
+        at = dict([(tag.element._name, (round(tag.head.X, 6), round(tag.head.Y, 6))) for tag in self.tags()])
+        self.assertEqual(at, {"Plant room": (2, 2), "Gross area": (20, 17), "Around the court": (3, 3)}, "the middle of the last one is in the court")
+
+    def test_another_type_of_a_room_tag(self):
+        doc = support.project()
+        self.start(doc, on=[ROOMS])
+        self.rule(ROOMS, type=["Room Tag", "Name only"])
+        self.tag()
+        self.assertEqual(set([tag.kind._name for tag in self.tags()]), {"Name only"})
+        self.assertTrue(doc.kinds.room_name.Id == self.tags()[0].GetTypeId())
+
+    def test_something_in_a_link_that_is_moved_and_turned(self):
+        doc = support.project()
+        doc.link.place = rt.Transform(rt.XYZ(100, 50), rt.XYZ(0, 1), rt.XYZ(-1, 0))
+        far = rt.Room(doc.structure, "Linked room", [(0, 0), (20, 0), (20, 4), (4, 4), (4, 20), (0, 20)], (2, 3))
+        self.start(doc, find=False)
+        self.call("set_scope", "view", linked=True)
+        self.go("find")
+        self.assertEqual(self.counts("to_tag", "linked")[COLUMNS], (3, 3))
+        self.call("choose", [COLUMNS, ROOMS], True)
+        self.rule(COLUMNS, position="N", leader=True)
+        self.assertEqual(self.tag()["made"], 6)
+        for tag in self.tags("OST_StructuralColumnTags"):
+            self.assertIs(tag.link, doc.link)
+            self.assertAlmostEqual(self.gaps(tag, tag.element, doc.link)[3], EIGHTH * 48)
+        [room] = [tag for tag in self.tags("OST_RoomTags") if tag.element is far]
+        self.assertEqual((round(room.head.X, 6), round(room.head.Y, 6)), (97, 52), "its own point, where the link has it")
+        self.assertEqual(self.counts("to_tag")[COLUMNS], (0,), "they have theirs now")
+
+    def test_a_tag_that_shows_nothing_goes_there_all_the_same(self):
+        doc = support.project()
+        doc.kinds.furniture.ink = None
+        doc.ActiveView = rt.ViewPlan(doc, "One", shows=[doc.desks[1]])
+        self.start(doc, on=[FURNITURE])
+        self.assertEqual(self.tag()["made"], 1)
+        self.assertAlmostEqual(self.head(self.tags()[0])[0], 33 + 2.5 + EIGHTH * 48 - 3)
+
+
+class RunTests(ToolCase):
+    def test_a_run_and_what_it_says(self):
+        self.start(on=[ROOMS, DOORS, FURNITURE])
+        done = self.tag()
+        self.assertEqual((done["status"], done["summary"], self.state["made"], self.state["error"]), ("success", "11 tags in 1 view.", 11, ""))
+        self.assertEqual(self.counts("to_tag", "tagged"), {ROOMS: (0, 3), DOORS: (0, 3), FURNITURE: (0, 8), CASEWORK: (1, 0), WALLS: (3, 0)})
+        self.assertEqual(self.state["primary"], {"label": "Tag elements", "enabled": False, "why": "All that can get a tag here has one."})
+        self.assertFalse(self.state["found"]["old"], "the tool itself has changed the project")
+        self.assertEqual([name for name in self.doc.undone_names()] if hasattr(self.doc, "undone_names") else [], [])
+
+    def test_views_are_read_again_before_they_are_tagged(self):
+        doc = support.project()
+        self.start(doc, on=[ROOMS, DOORS, FURNITURE])
+        # Meanwhile somebody moves a desk, tags a door by hand, and puts another chair in.
+        doc.desks[1].box = (50, 20, 55, 22.5)
+        rt.tagged(doc.level_1, doc.doors[0], doc.kinds.door)
+        doc.level_1.shows.append(rt.Thing(doc, "OST_Furniture", "Late chair", (60, 0, 62, 2)))
+        self.touch()
+        self.call("look_again")
+        self.assertTrue(self.state["found"]["old"])
+        self.assertTrue(self.state["primary"]["enabled"])
+        self.assertEqual(self.tag()["made"], 11)
+        [desk] = [tag for tag in self.tags() if tag.element is doc.desks[1]]
+        self.assertAlmostEqual(PlacementTests.gaps(self, desk, doc.desks[1])[2], EIGHTH * 48, msg="beside where it is now")
+        self.assertEqual(len([tag for tag in self.tags(by_hand=True) if tag.element is doc.doors[0]]), 1)
+
+    def test_what_is_gone_by_then(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "on_sheets")
+        self.go("find")
+        self.call("choose", [FURNITURE, LIGHTS], True)
+        doc.elements.pop(doc.level_2.Id.Value)
+        done = self.tag()
+        self.assertEqual([(each["name"], each["status"], each["why"]) for each in done["views"]][1], ("Level 2", "left", "It is no longer there."))
+        self.assertEqual(done["status"], "partial")
+
+    def test_what_revit_refuses_is_counted_and_the_others_stay(self):
+        doc = support.project()
+        doc.untaggable.update([doc.desks[1].Id.Value, doc.chairs[0].Id.Value, doc.doors[2].Id.Value])
+        doc.stuck.add(doc.chairs[1].Id.Value)
+        self.start(doc, on=[ROOMS, DOORS, FURNITURE])
+        self.rule(FURNITURE, leader=True)
+        done = self.tag()
+        self.assertEqual((done["status"], done["made"]), ("partial", 7))
+        self.assertEqual(done["views"][0]["refused"], [{"label": "Doors", "reason": "The reference can not be tagged.", "number": 1},
+                                                       {"label": "Furniture", "reason": "The reference can not be tagged.", "number": 2},
+                                                       {"label": "Furniture", "reason": "The tag can't be moved.", "number": 1}])
+        self.assertEqual(len(self.tags()), 7, "one that can't be put where it goes isn't left on its element")
+        self.assertEqual(self.counts("to_tag")[FURNITURE], (3,))
+
+    def test_nothing_can_be_made(self):
+        doc = support.project()
+        doc.no_tag = True
+        self.start(doc, on=[ROOMS])
+        done = self.tag()
+        self.assertEqual((done["status"], done["summary"], done["views"][0]["refused"][0]["reason"]), ("failed", "No tags were made.", "Revit made no tag."))
+        self.assertEqual((self.tags(), self.state["made"]), ([], 0))
+        self.assertIn("nothing to take back", self.refused("take_back"))
+
+    def test_an_error_takes_back_the_view_and_no_other(self):
+        doc = support.project()
+        doc.failures = [("Auto Tag: Level 2", ("Error", "It can't be done.")), ("Auto Tag: Level 1", ("Warning", "Elements are off axis."))]
+        self.start(doc, find=False)
+        self.call("set_scope", "views", [doc.level_1.Id.Value, doc.level_2.Id.Value])
+        self.go("find")
+        self.call("choose", [ROOMS, FURNITURE], True)
+        done = self.tag()
+        self.assertEqual([(each["status"], each["made"], each["warnings"]) for each in done["views"]], [("done", 8, ["Elements are off axis."]), ("failed", 0, [])])
+        self.assertIn("It can't be done.", done["views"][1]["why"])
+        self.assertEqual((len(self.tags()), self.state["made"], self.counts("to_tag")[ROOMS]), (8, 8, (1,)))
+
+    def test_somebody_else_has_the_view_or_the_one_it_depends_on(self):
+        doc = support.project(workshared=True)
+        doc.others[doc.level_1.Id.Value] = "ana.reyes"
+        self.start(doc, find=False)
+        self.call("set_scope", "views", [doc.north.Id.Value, doc.level_2.Id.Value])
+        self.go("find")
+        self.call("choose", [ROOMS], True)
+        done = self.tag()
+        self.assertEqual([(each["status"], each["why"], each["made"]) for each in done["views"]], [("left", "ana.reyes is editing this view.", 0), ("done", "", 1)])
+        self.assertEqual(done["status"], "partial")
+
+    def test_overlaps_are_counted(self):
+        doc = support.project()
+        crowd = [rt.Thing(doc, "OST_Furniture", f"Stool {n}", (n * 0.5, 0, n * 0.5 + 0.4, 0.4)) for n in range(3)]
+        doc.ActiveView = rt.ViewPlan(doc, "Bar", shows=crowd)
+        self.start(doc, on=[FURNITURE])
+        self.assertEqual(self.tag()["views"][0]["overlaps"], 2, "two of three lie on another one")
+        self.assertEqual(self.state["result"]["status"], "success")
+
+    def test_a_run_is_stopped(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "on_sheets")
+        self.go("find")
+        self.call("choose", [ROOMS, FURNITURE, LIGHTS], True)
+        done = self.tag(between=lambda step: self.call("stop") if step == 3 else None)
+        self.assertEqual((done["status"], done["summary"]), ("stopped", "11 tags in 2 views. Stopped after 2 of 4 views."))
+        self.assertEqual(self.state["made"], len(self.tags()))
+        self.assertTrue(self.state["primary"]["enabled"], "the rest can still be done")
+
+    def test_the_project_is_closed_or_another_one_is_active(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "on_sheets")
+        self.go("find")
+        self.call("choose", [ROOMS, FURNITURE, LIGHTS], True)
+        revit = sys.modules["pyrevit"].revit
+
+        def leave(step):
+            revit.doc = None if step == 2 else revit.doc
+        done = self.tag(between=leave)
+        self.assertEqual((done["status"], done["made"], len(done["views"])), ("stopped", 8, 1))
+        self.assertIn("Another project is active", self.state["error"])
+        self.assertIn("Another project is active", self.refused("find"))
+        revit.doc = doc
+        self.call("take_back")
+        self.assertEqual((self.state["error"], self.tags()), ("", []))
+
+    def test_revit_does_not_confirm_that_a_view_is_as_it_was(self):
+        doc = support.project()
+        doc.untaggable.add(doc.chairs[0].Id.Value)
+        self.start(doc, on=[ROOMS, FURNITURE])
+        db = sys.modules["pyrevit"].DB
+        db.SubTransaction = type("Part", (db.SubTransaction,), {"RollBack": lambda part: "Error"})
+        done = self.tag()
+        self.assertEqual((done["status"], done["views"]), ("stopped", []))
+        self.assertIn("Look at the project", self.state["error"])
+
+    def test_a_window_that_is_closed_meanwhile_stops(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "on_sheets")
+        self.go("find")
+        self.call("choose", [FURNITURE], True)
+
+        def shut(step):
+            self.window._disposed = step >= 2
+        self.assertEqual(len(self.tag(between=shut)["views"]), 1)
+
+
+class TakeBackTests(ToolCase):
+    def test_only_what_the_last_run_made(self):
+        doc = support.project()
+        self.start(doc, on=[ROOMS, FURNITURE])
+        self.tag()
+        mine = self.tags()
+        mine[0].head = rt.XYZ(1, 1)                 # somebody has moved one,
+        doc.elements.pop(mine[1].Id.Value)          # deleted another,
+        by_hand = rt.tagged(doc.level_1, doc.doors[0], doc.kinds.door)      # and made one
+        self.touch()
+        self.call("take_back")
+        self.assertEqual((self.state["notices"], self.state["made"], self.state["result"]), (["7 tags are taken back. 1 was gone already."], 0, None))
+        self.assertEqual(len(self.tags(by_hand=True)), 4)
+        self.assertIs(doc.GetElement(by_hand.Id), by_hand)
+        self.assertEqual(self.counts("to_tag")[ROOMS], (2,))
+        self.assertTrue(self.state["found"]["old"], "what somebody else has changed is still not known")
+        self.assertEqual(self.tag()["made"], 8, "and again")
+
+    def test_revit_refuses(self):
+        doc = support.project()
+        self.start(doc, on=[ROOMS])
+        self.tag()
+        doc.failures = [("Auto Tag: take back", ("Error", "It can't be deleted."))]
+        self.assertIn("It can't be deleted.", self.refused("take_back"))
+        self.assertEqual(len(self.tags()), 2)
+        self.assertEqual(self.call("look_again")["made"], 2, "they can still be taken back")
+
+    def test_an_id_that_means_something_else_by_now(self):
+        doc = support.project()
+        self.start(doc, on=[ROOMS])
+        self.tag()
+        tag = self.tags()[0]
+        tag.OwnerViewId = doc.level_2.Id
+        self.call("take_back")
+        self.assertEqual(self.tags(), [tag])
+
+    def test_a_view_and_its_tags_are_shown(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "on_sheets")
+        self.go("find")
+        self.call("choose", [ROOMS], True)
+        self.tag()
+        self.call("show_view", doc.level_2.Id.Value, True)
+        self.assertIs(self.script.uidoc.ActiveView, doc.level_2)
+        self.assertEqual([key.Value for key in self.script.uidoc.Selection.keys], [tag.Id.Value for tag in self.tags() if tag.view is doc.level_2])
+        self.script.uidoc.Selection.keys = []
+        self.call("show_view", doc.level_1.Id.Value)
+        self.assertEqual(self.script.uidoc.Selection.keys, [])
+        self.assertIn("no longer there", self.refused("show_view", 99))
+
+
+class RuleTests(ToolCase):
+    def test_what_a_rule_can_be(self):
+        self.start()
+        self.rule(DOORS, offset=" 1 1/2\" ", position="NE", leader=True, turned=True)
+        door = self.category(DOORS)
+        self.assertEqual((door["offset"], door["position"], door["leader"], door["leader_why"], door["turned"], door["on"]), ('1 1/2"', "NE", True, "", True, False))
+        self.rule(DOORS, position="C")
+        self.assertEqual((self.category(DOORS)["leader"], "middle" in self.category(DOORS)["leader_why"]), (False, True))
+        self.rule(DOORS, position="S")
+        self.assertTrue(self.category(DOORS)["leader"], "it is as it was before")
+        for changes, words in (({"offset": "a bit"}, "like 1/8"), ({"offset": "-1"}, "like 1/8"), ({"offset": "3"}, "at most 2\""), ({"offset": ""}, "like 1/8"), ({"offset": "1/0"}, "like 1/8"),
+                               ({"position": "X"}, "no such choice"), ({"size": 1}, "no such choice"), ({"type": "Door"}, "no such tag type")):
+            with self.subTest(changes=changes):
+                self.assertIn(words, self.refused("set_rule", DOORS, changes))
+        self.assertIn("no such category", self.refused("set_rule", "OST_Roofs", {"on": True}))
+        self.rule(DOORS, on=True)
+        self.rule(DOORS, type=["Door Tag", "Another"])
+        self.assertEqual((self.category(DOORS)["on"], self.category(DOORS)["missing"], self.category(DOORS)["type"]), (False, "Door Tag: Another", None))
+        self.assertIn("Choose a tag type for Doors first", self.refused("set_rule", DOORS, {"on": True}))
+
+    def test_millimeters(self):
+        self.start(support.project(metric=True))
+        self.assertEqual((self.state["metric"], self.category(DOORS)["offset"]), (True, "3 mm"))
+        self.rule(DOORS, offset="2,5 mm")
+        self.assertEqual(self.category(DOORS)["offset"], "2.5 mm")
+        self.assertIn("like 2.5 or 3 mm", self.refused("set_rule", DOORS, {"offset": "1/8"}))
+        self.assertIn("at most 50 mm", self.refused("set_rule", DOORS, {"offset": "80"}))
+
+    def test_presets(self):
+        self.start(on=[ROOMS, DOORS])
+        self.rule(DOORS, position="N", type=["Door Tag", "Door Tag"])
+        self.call("set_scope", "view", linked=True)
+        self.call("save_preset", "  Plans  ")
+        self.assertEqual(self.state["presets"], ["Plans"])
+        self.call("choose", [ROOMS, DOORS], False)
+        self.call("choose", [FURNITURE], True)
+        self.rule(DOORS, position="S")
+        self.call("set_scope", "view", linked=False)
+        self.call("save_preset", "Another")
+        self.call("use_preset", "Plans")
+        self.assertEqual([(each["host"], each["on"], each["position"]) for each in self.state["categories"][:3]], [(ROOMS, True, "C"), (DOORS, True, "N"), (FURNITURE, False, "E")])
+        self.assertTrue(self.state["scope"]["linked"])
+        self.call("save_preset", "plans")
+        self.assertEqual(self.state["presets"], ["Another", "plans"], "the same name replaces it")
+        self.call("delete_preset", "Another")
+        self.assertEqual(self.state["presets"], ["plans"])
+        self.assertIn("no such preset", self.refused("use_preset", "Another"))
+        self.assertIn("a name", self.refused("save_preset", "  "))
+        for number in range(14):
+            self.call("save_preset", f"Preset {number}")
+        self.assertIn("room for 15", self.refused("save_preset", "One more"))
+
+    def test_what_was_used_last_and_a_preset_from_another_project(self):
+        doc = support.project()
+        self.start(doc, on=[ROOMS, FURNITURE])
+        self.rule(FURNITURE, type=["Furniture Tag", "Mark and description"], position="N")
+        self.call("save_preset", "Mine")
+        self.window.control.close()
+        # The next project has no such type, and no room tag at all.
+        for kind in (doc.kinds.described, doc.kinds.room, doc.kinds.room_name):
+            doc.elements.pop(kind.Id.Value)
+        self.window = self.script.AutoTagWindow(self.script.uidoc)
+        self.bridge = importlib.import_module(layout.web_host_package(PROFILE.config.technical) + ".bridge").Bridge(self.window)
+        self.state = self.call("init_data")
+        self.go("find")
+        furniture = self.category(FURNITURE)
+        self.assertEqual((furniture["on"], furniture["position"], furniture["missing"]), (False, "N", "Furniture Tag: Mark and description"))
+        self.assertFalse(self.state["primary"]["enabled"], "nothing runs with a type that nobody has chosen")
+        self.rule(FURNITURE, type=["Furniture Tag", "Mark"])
+        self.assertTrue(self.category(FURNITURE)["on"], "it was on, and has a type now")
+        self.call("use_preset", "Mine")
+        self.assertEqual(self.state["notices"], ["This project doesn't have the tag types of the preset for Furniture. Choose others for them."])
+        self.assertFalse(self.category(FURNITURE)["on"])
+
+    def test_a_damaged_file_is_nothing(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        for kept in ({"last": [1], "presets": {"a": 1}, "linked": "x"}, {"last": {DOORS: {"position": "Q"}, "OST_Roofs": {}, ROOMS: 5}, "presets": [3, {"name": 4}, {"name": "Good", "rules": {DOORS: {"on": True, "more": 1}}}]}):
+            self.script.remembered.write("auto-tag", kept)
+            window = self.script.AutoTagWindow(self.script.uidoc)
+            self.assertIn(window.init_data()["presets"], ([], ["Good"]))
+
+
+class PreviewTests(ToolCase):
+    def test_a_family_is_read_when_it_is_asked_for(self):
+        doc = support.project()
+        self.start(doc)
+        before = self.call("preview", DOORS)
+        self.assertEqual((before["state"], doc.copies), ("reading", []))
+        self.assertEqual(before["tag"]["texts"][0]["text"], "Door Tag", "its name, meanwhile")
+        after = self.call("preview", DOORS, read=True)
+        self.assertEqual((after["state"], after["tag"]["texts"][0]["text"], after["scale"]), ("ready", "101A", "1/4\" = 1'-0\""))
+        self.assertTrue(after["tag"]["fills"][0]["masks"])
+        self.assertTrue(all(copy.closed for copy in doc.copies))
+        self.call("preview", DOORS, read=True)
+        self.assertEqual(len(doc.copies), 1, "once is enough")
+
+    def test_types_show_what_is_on_in_them(self):
+        self.start()
+        shape = self.call("preview", ROOMS, read=True)["tag"]
+        self.assertEqual((len(shape["lines"]), len(shape["texts"])), (4, 2), "and no reference line")
+        self.rule(ROOMS, type=["Room Tag", "Name only"])
+        self.assertEqual(len(self.call("preview", ROOMS)["tag"]["lines"]), 0)
+
+    def test_annotations_in_a_tag(self):
+        doc = support.project()
+        self.start(doc)
+        plain = self.call("preview", FURNITURE, read=True)
+        self.assertEqual((plain["state"], plain["missed"], len(plain["tag"]["lines"])), ("ready", [], 4))
+        self.assertTrue(all(copy.closed for opened in doc.copies for copy in [opened, *opened.copies]))
+        self.assertAlmostEqual(plain["tag"]["box"][2], 0.36, 2)
+
+    def test_one_that_cannot_be_drawn_is_left_out(self):
+        doc = support.project()
+        pill = [family for family in doc.all() if isinstance(family, rt.TagFamily) and family._name == "Pill"][0]
+        pill.draw = lambda copy: 1 / 0
+        self.start(doc)
+        found = self.call("preview", FURNITURE, read=True)
+        self.assertEqual((found["state"], found["missed"], len(found["tag"]["texts"])), ("ready", ["Pill"], 1))
+
+    def test_a_family_that_somebody_has_open_can_be_tried_again(self):
+        doc = support.project()
+        doc.open_family = "Furniture Tag"
+        self.start(doc)
+        found = self.call("preview", FURNITURE, read=True)
+        self.assertEqual((found["state"], found["why"]), ("broken", "This tag can't be drawn here: This family is being edited."))
+        self.assertEqual(self.call("preview", FURNITURE)["state"], "broken")
+        doc.open_family = None
+        self.assertEqual(self.call("preview", FURNITURE, read=True)["state"], "ready")
+
+    def test_where_the_tag_is_drawn(self):
+        self.start()
+        self.call("preview", DOORS, read=True)
+        self.rule(DOORS, position="N", offset="1/4", leader=True)
+        scene, shape = [self.call("preview", DOORS)[name] for name in ("scene", "tag")]
+        self.assertAlmostEqual(scene["head"][1] + shape["box"][1], 0.25 * 12 / 48 + 0.25, 4, "the element ends 3 inches up, and the tag starts a quarter of an inch further, on paper")
+        self.assertEqual((scene["leader"][0], scene["leader"][1], scene["from"], scene["to"]), ([0, 0.0625], [0, 0.3125], [0, 0.0625], [0, 0.3125]))
+        self.rule(DOORS, turned=True)
+        turned = self.call("preview", DOORS)["tag"]["box"]
+        self.assertAlmostEqual(turned[2] - turned[0], shape["box"][3] - shape["box"][1])
+        for room, inside in (("rectangle", [0, 0]), ("l", [-7 / 4, 2 / 4]), ("u", [-7 / 4, 2 / 4]), ("no such", [0, 0])):
+            self.assertEqual(self.call("preview", ROOMS, room)["scene"]["head"], inside)
+        nothing = self.call("preview", CASEWORK)
+        self.assertEqual((nothing["state"], "no tag for Casework" in nothing["why"]), ("none", True))
+
+
+class WindowTests(ToolCase):
+    def test_what_the_window_needs(self):
+        said = []
+        with support.loaded(PROFILE, support.project(), said) as script:
+            sys.modules["pyrevit"].revit.doc = None
+            script.main()
+            self.assertEqual(said, ["Open a project first. This tool tags the views of a project, not of a family."])
+            self.assertIn("Annotation", support.TOOL.panel)
+
+    def test_a_page_error_is_logged(self):
+        self.start(find=False)
+        self.call("client_error", "It broke", "at tool.js:1")
+        self.assertIn("Auto Tag client error: It broke", self.script.said)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -201,12 +201,15 @@ class Control(object):
         if "offset" in changes:
             changes["offset"] = placement.read_offset(changes["offset"], self.project["metric"])
         rule = rules.changed(rule, changes)
-        if rule["on"] and rules.type_of(rule, self.types_of(host)) is None:
-            if changes.get("on"):
-                raise Refusal(self._no_type(host))
-            rule["on"] = False
+        if changes.get("on") and rules.type_of(rule, self.types_of(host)) is None:
+            raise Refusal(self._no_type(host))
         self.rules[host] = rule
         return self.state()
+
+    def _is_on(self, host):
+        """Whether a category gets tags. One whose tag type isn't in this project gets none, until another is chosen."""
+        rule = self.rule_of(host)
+        return rule["on"] and rules.type_of(rule, self.types_of(host)) is not None
 
     def _no_type(self, host):
         label = categories.BY_HOST[host]["label"]
@@ -222,8 +225,7 @@ class Control(object):
 
     def _chosen(self):
         """({host: rule}, {host: the id of its tag type}) of the categories that get tags."""
-        found = [(host, self.rule_of(host)) for host in self.counts]
-        chosen = dict([(host, rule) for host, rule in found if rule["on"]])
+        chosen = dict([(host, self.rule_of(host)) for host in self.counts if self._is_on(host)])
         return chosen, dict([(host, rules.type_of(rule, self.types_of(host))["id"]) for host, rule in chosen.items()])
 
     # -- presets, and what is remembered
@@ -251,7 +253,7 @@ class Control(object):
         if not found:
             raise Refusal("There is no such preset.")
         missing = [host for host, rule in found[0]["rules"].items() if rule["on"] and self.types_of(host) and rules.type_of(rule, self.types_of(host)) is None]
-        self.rules = dict([(host, dict(rule, on=rule["on"] and rules.type_of(rule, self.types_of(host)) is not None)) for host, rule in found[0]["rules"].items()])
+        self.rules = dict(found[0]["rules"])
         self.scope = dict(self.scope, linked=found[0]["linked"] and self.project["links"])
         if missing:
             self.notices.append(u"This project doesn't have the tag types of the preset for {}. Choose others for them.".format(
@@ -333,7 +335,7 @@ class Control(object):
             return "Tag elements", False, NOT_FOUND
         if not self.counts:
             return "Tag elements", False, "Nothing in these views can be tagged here."
-        on = [host for host in self.counts if self.rule_of(host)["on"]]
+        on = [host for host in self.counts if self._is_on(host)]
         total = sum([self.counts[host]["to_tag"] for host in on])
         if not on:
             return "Tag elements", False, NONE_ON
@@ -361,7 +363,7 @@ class Control(object):
         types = self.types_of(host)
         there = rules.type_of(rule, types) is not None
         return dict(counts, host=host, label=row["label"], glyph=row["glyph"], types=[[each["family"], each["name"]] for each in types],
-                    on=rule["on"], type=rule["type"] if there else None, missing=u": ".join(rule["type"]) if rule["type"] and not there and types else "",
+                    on=self._is_on(host), type=rule["type"] if there else None, missing=u": ".join(rule["type"]) if rule["type"] and not there and types else "",
                     why="" if there else self._no_type(host), position=rule["position"], offset=placement.offset_name(rule["offset"], self.project["metric"]),
                     leader=leader, leader_why=leader_why, turned=rule["turned"])
 
