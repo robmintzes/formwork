@@ -125,7 +125,7 @@ def report(doc, plan, overlapped=()):
     left = [move for move in plan["moves"] if move["element"].IsValidObject]
     there = [move for move in left if is_at(move, move["x"], move["y"])]
     touched = touched or len(left) < len(plan["moves"]) or any(not is_at(move, *move["was"]) for move in left)
-    wrong += [u"{} is not where the preview showed it.".format(move["label"]) for move in plan["moves"] if move not in there]
+    wrong += [u"{} is not where the layout drawing showed it.".format(move["label"]) for move in plan["moves"] if move not in there]
     if plan["moves"]:
         lines.append("Viewports arranged: {}".format(len(there)))
     watched = [entry for entry in plans.viewports_of(plan) if entry["element"].IsValidObject]
@@ -136,9 +136,10 @@ def report(doc, plan, overlapped=()):
     if gone < len(plan["delete"]):
         wrong.append("Not every line was deleted.")
     lines.append("Undo takes all of it back in one step.")
-    done = ["renumbered {}".format(changed)] if changed or not plan["moves"] else []
+    done = ["renumbered {}".format(changed)] if changed or not (plan["moves"] or gone) else []
     done += ["arranged {}".format(len(there))] if plan["moves"] else []
-    summary = " and ".join(done)
+    done += ["deleted {}".format("1 line" if gone == 1 else "{} lines".format(gone))] if gone else []
+    summary = done[0] if len(done) == 1 else ", ".join(done[:-1]) + " and " + done[-1]
     if wrong and not (touched or gone):
         return dict(failed(""), summary="Revit kept none of the changes", log=wrong)
     return {"status": "partial" if wrong else "success", "summary": summary[0].upper() + summary[1:],

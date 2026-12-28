@@ -196,7 +196,7 @@ class SheetNumberTests(SheetCase):
         self.start(self.spline)             # 2, 1 and 4; the others have 3, 6 and 5
         model = self.show()
         self.assertEqual([row["proposed"] for row in model["rows"]], ["1", "2", "4"])
-        self.assertEqual(model["notice"], {"kind": "info", "message": "3 is taken by a viewport not on the path, so the numbering skips it."})
+        self.assertEqual(model["notice"], {"kind": "info", "message": "3 is taken by a viewport not on the path, so the numbering skips it.", "check": []})
         self.assertEqual(self.run_it()["status"], "success")
         self.assertEqual(self.numbered()["Lobby - North"], "3")
 
@@ -302,17 +302,19 @@ class ArrangeTests(SheetCase):
         self.assertEqual((shown["viewport_count"], shown["shelf_count"], shown["shelf_word"]), (6, 2, "rows"))
         model = self.show(arrange=True, include_untouched=False, inset=0)
         # Three stay where they are and lie inside the footprint of the three that move.
-        self.assertRegex(model["layout"]["error"], "would cover .*Lobby|would cover .*Reading")
+        self.assertRegex(model["layout"]["error"], "^This layout would cover .*(Lobby|Reading).*\\. Move the other viewports too, pick another area or")
         self.assertFalse(model["apply_enabled"])
 
     def test_a_picked_area_and_corner(self):
-        self.assertRegex(self.show(arrange=True, bounds="picked")["layout"]["error"], "Pick the layout area first")
+        self.assertRegex(self.show(arrange=True, bounds="picked")["layout"]["error"], "Pick the area in Revit to see the layout")
         model = self.window.pick_layout_area({"waypoint_rule": "crossings", "inset": 0})
         area = model["layout"]["preview"]
         self.assertEqual((area["area_label"], round(area["area_width"], 6), round(area["area_height"], 6)), ("Picked area", 29.5, 22.0))
         self.assertEqual((area["start_corner"], area["start_is_auto"]), ("tl", True))
         model = self.window.pick_start_corner(model["state"])
         self.assertEqual((model["layout"]["preview"]["start_corner"], model["layout"]["preview"]["start_is_auto"]), ("bl", False))
+        model = self.window.preview(dict(model["state"], corner="auto"))
+        self.assertEqual((model["layout"]["preview"]["start_corner"], model["layout"]["preview"]["start_is_auto"]), ("tl", True))
         self.assertEqual(self.window.hidden, 2)
 
     def test_escape_at_a_pick_changes_nothing(self):
@@ -419,11 +421,11 @@ class RunTests(SheetCase):
         self.doc.at_commit = lambda: self.viewports["Lobby - North"].SetBoxCenter(self.viewports["Lobby - East"].center)
         result = self.run_it(waypoint_rule="crossings", arrange=True, inset=0)
         self.assertEqual((result["status"], result["summary"]), ("partial", "Renumbered 4 and arranged 5"))
-        self.assertEqual(result["log"][0], "Lobby - North is not where the preview showed it.")
+        self.assertEqual(result["log"][0], "Lobby - North is not where the layout drawing showed it.")
         self.start(self.polyline)
         north = self.viewports["Lobby - North"]
         self.doc.at_commit = lambda: north.SetBoxCenter(north.center + inches(0, 1))
-        self.assertIn("Lobby - North is not where the preview showed it.", self.run_it(waypoint_rule="crossings", arrange=True, inset=0)["log"])
+        self.assertIn("Lobby - North is not where the layout drawing showed it.", self.run_it(waypoint_rule="crossings", arrange=True, inset=0)["log"])
 
     def test_a_line_that_is_still_there_is_reported(self):
         self.start(self.polyline)
@@ -491,6 +493,13 @@ class RunTests(SheetCase):
         self.assertRegex(self.script.writer.run(self.doc, self.window.pending)["log"][0], "something else along with the line")
         self.assertEqual(len(revit.of(self.doc, CurveElement)), 4)
 
+    def test_the_lines_can_go_without_anything_else_to_change(self):
+        self.start(self.polyline)
+        self.run_it(waypoint_rule="crossings")
+        self.start(self.polyline)
+        self.assertFalse(self.show(waypoint_rule="crossings")["apply_enabled"])
+        self.assertEqual(self.run_it(waypoint_rule="crossings", delete_paths=True)["summary"], "Deleted 3 lines")
+
     def test_the_lines_stay_when_not_asked(self):
         self.start(self.polyline)
         self.run_it(waypoint_rule="crossings")
@@ -532,7 +541,8 @@ class RunTests(SheetCase):
             with self.assertRaisesRegex(ValueError, "not the latest list"):
                 self.window.execute(stale)
         shown = self.show(waypoint_rule="crossings")
-        with mock.patch.object(self.window.review, "build", side_effect=RuntimeError("Revit is busy")), self.assertRaises(RuntimeError):
+        with mock.patch.object(self.window.review, "build", side_effect=RuntimeError("no attribute Id")), \
+                self.assertRaisesRegex(ValueError, "^The changes could not be worked out"):
             self.window.preview({})
         with self.assertRaisesRegex(ValueError, "not the latest list"):
             self.window.execute(shown["revision"])
@@ -644,7 +654,8 @@ class PickTests(PlanCase):
         Thing(self.doc, "Base Cabinet", "OST_Casework", XYZ(10, 7), Mark="", Comments="")
         self.start(self.curves, revit.of(self.doc, Thing))
         self.assertEqual(self.show()["notice"], {
-            "kind": "warn", "message": "Two elements are at almost the same place along the path. Check their order."})
+            "kind": "warn", "message": "Two elements are at almost the same place along the path. Check their order.",
+            "check": sorted([self.cabinets[0].Id.Value, revit.of(self.doc, Thing)[-1].Id.Value])})
 
 
 class ParameterTests(PlanCase):
@@ -676,7 +687,15 @@ class ParameterTests(PlanCase):
 
 
     def test_a_group_keeps_what_its_copies_share(self):
+        def offered():
+            self.start(self.curves, self.cabinets)
+            return [name for group in self.show()["categories"][0]["option_groups"] for name in group["names"]]
+        for cabinet in self.cabinets:
+            cabinet.GetParameters("Comments")[0].Definition.VariesAcrossGroups = False
+        self.assertEqual(offered(), ["Mark", "Comments"], "none of them is in a group")
         self.cabinets[0].GroupId = self.curves[0].Id
+        self.cabinets[0].GetParameters("Comments")[0].Definition.VariesAcrossGroups = True
+        self.assertEqual(offered(), ["Mark", "Comments"], "each copy has its own")
         self.cabinets[0].GetParameters("Comments")[0].Definition.VariesAcrossGroups = False
         self.cabinets[0].GetParameters("Mark")[0].Definition.VariesAcrossGroups = False       # Revit's own number is each one's own
         self.start(self.curves, self.cabinets)
@@ -765,7 +784,8 @@ class RoomDoorTests(PlanCase):
     def test_a_number_on_a_door_outside_the_run_is_pointed_out(self):
         self.start(self.curves, self.along[:1])
         model = self.show(pull_in_doors=True)
-        self.assertEqual((model["rows"][1]["proposed"], model["notice"]), ("1", {"kind": "warn", "message": "Already on doors outside this run: 1."}))
+        self.assertEqual((model["rows"][1]["proposed"], model["notice"]), (
+            "1", {"kind": "warn", "message": "1 is already the number of a door that isn't in this list, so two doors would share it.", "check": [self.doors["12"].Id.Value]}))
         self.doors["1"].status = {"New Construction": "Demolished"}
         self.start(self.curves, self.along[:1])
         self.assertIsNone(self.show(pull_in_doors=True)["notice"])
@@ -842,8 +862,15 @@ class RoomDoorTests(PlanCase):
 
     def test_a_number_in_order_that_another_door_has_is_pointed_out_too(self):
         self.start(self.curves, [self.doors["12"]])
-        self.assertEqual(self.show()["notice"], {"kind": "warn", "message": "Already on doors outside this run: 1."})
+        self.assertEqual(self.show()["notice"], {"kind": "warn", "message": "1 is already the number of a door that isn't in this list, so two doors would share it.",
+                                                 "check": [self.doors["12"].Id.Value]})
         self.assertIsNone(self.show(categories={"Doors": {"start": 200}})["notice"])
+
+    def test_several_numbers_that_other_doors_have_are_pointed_out_together(self):
+        for mark, taken in zip(("4", "5"), ("1", "2")):
+            self.doors[mark].Parameters[0].value = taken
+        self.start(self.curves, [self.doors["12"], self.doors["11"]])
+        self.assertEqual(self.show()["notice"]["message"], "1, 2 are already numbers of doors that aren't in this list, so doors would share them.")
 
     def test_which_side_counts_is_the_users_choice_and_a_door_without_a_room_says_why(self):
         self.start(self.curves, [self.doors["12"], self.doors["11"], self.doors["1"]])
@@ -864,7 +891,7 @@ class RoomDoorTests(PlanCase):
     def test_a_door_that_only_has_a_room_on_the_other_side(self):
         self.start(self.curves, [self.doors["1"], self.doors["12"]])          # "1" opens into the corridor, from nowhere
         skipped = self.show(**self.numbered_from_rooms(room_convention="from"))["room_derived"]["skipped"]
-        self.assertEqual([entry["reason"] for entry in skipped], ["no room on the side it opens from, but there is one on the other"])
+        self.assertEqual([entry["reason"] for entry in skipped], ["no room on the side it opens out of, but there is one on the other"])
 
     def test_a_door_of_a_room_without_a_number_keeps_its_own(self):
         self.along[0].Parameters[0].value = ""

@@ -65,6 +65,7 @@ def fixtures():
             ("reversed", "preview", {"reversed": True}),
             ("from_five", "preview", {"start": "5"}),
             ("prefixed", "preview", {"prefix": "A"}),
+            ("deleting", "preview", dict(on, delete_paths=True)),
             ("picked", "pick_layout_area", on),
             ("cornered", "pick_start_corner", on),
         )),
@@ -152,8 +153,7 @@ const locked = el => el.getAttribute("aria-disabled") === "true";
 const shown = id => !$(id).hidden;
 const steps = () => ["order", "numbers", "rooms", "layout", "path"].filter(name => shown(name + "-step"))
   .map(name => $(name + "-index").textContent + " " + name);
-const rows = () => $("rows").children.map(tr => tr.children.map(cell => cell.textContent));
-const changeRows = () => $("rows").children.filter(tr => !tr.classList.contains("rn-band"));
+const changeRows = () => $("list").querySelectorAll("tbody").flatMap(body => body.children).filter(tr => !tr.classList.contains("rn-band"));
 const column = index => changeRows().map(tr => tr.children[index].textContent);
 const heading = () => $("heading").textContent;
 const settings = () => clone(last("preview").kwargs.state);
@@ -273,11 +273,11 @@ assert.ok(locked(run())); assert.equal(status(), "Reading the path…"); assert.
 assert.deepEqual(steps(), []);
 await open();
 assert.ok(!$("wb").inert);
-assert.equal($("tool-state").textContent, "Nothing changed yet");
+assert.equal($("tool-state").textContent, "Ready · nothing changed yet");
 assert.deepEqual(steps(), ["01 order", "02 numbers", "03 layout", "04 path"]);
 assert.ok(shown("rule") && $("rule-crossings").checked && !$("rule-points").checked);
 assert.ok(!shown("skipped-points"));
-assert.equal($("reverse").getAttribute("aria-pressed"), "false");
+assert.ok(!$("reverse").checked);
 assert.equal($("start").value, "1"); assert.equal($("prefix").value, "");
 assert.deepEqual(optionsOf($("format")), ["1, 2, 3", "01, 02, 03", "001, 002, 003"]);
 assert.ok(!shown("arrange-options") && !shown("diagram"));
@@ -293,9 +293,9 @@ assert.deepEqual(column(3), S.init.rows.map(r => r.label));
 assert.deepEqual(changeRows().map(tr => tr.children[2].classList.contains("rn-changed")), S.init.rows.map(r => r.current !== r.proposed));
 assert.equal(label(), "Renumber 4 viewports"); assert.ok(!locked(run()));
 assert.equal(run().getAttribute("aria-describedby"), "status");
-assert.equal(status(), "Nothing changes until you press the button. One Undo takes it all back.");
+assert.equal(status(), "Renumbers 4 viewports. One Undo takes it all back.");
 assert.equal(sent("preview").length, 0);
-assert.deepEqual(spoken, [], "nothing to report yet");
+assert.deepEqual(spoken, ["6 viewports along 1 path. Renumber 4 viewports."]);
 ''')
 
     def test_a_sheet_with_a_spline(self):
@@ -355,7 +355,7 @@ await open();
 tap($("reverse"));
 assert.equal(sent("preview").length, 1, "at once");
 assert.deepEqual(settings(), S.reversed.state);
-assert.equal($("reverse").getAttribute("aria-pressed"), "true");
+assert.ok($("reverse").checked);
 await reply("preview", S.reversed);
 assert.deepEqual(column(3), S.reversed.rows.map(r => r.label));
 ''')
@@ -365,7 +365,7 @@ assert.deepEqual(column(3), S.reversed.rows.map(r => r.label));
 await open();
 type($("start"), "5"); await wait(100);
 assert.equal(sent("preview").length, 0);
-assert.equal(status(), "Nothing changes until you press the button. One Undo takes it all back.", "no flicker");
+assert.equal(status(), "Renumbers 4 viewports. One Undo takes it all back.", "no flicker");
 await wait(50);
 assert.deepEqual(settings(), S.from_five.state);
 $("start").value = "5 ";                            // typed on, not yet seen
@@ -404,7 +404,7 @@ assert.deepEqual(settings(), P.two.state);
 await settle("preview", P.two);
 assert.equal(part("Rooms", "start").value, "101");
 assert.equal(part("Doors", "target").value, "Comments");
-assert.equal(label(), "Renumber " + P.two.changes + " elements");
+assert.equal(label(), "Renumber 5 rooms and 8 doors");
 tap(run()); await flush();
 assert.deepEqual(last("execute").kwargs, {revision: P.two.revision});
 await reply("execute", P.accepted);
@@ -477,7 +477,7 @@ assert.equal($("start").getAttribute("aria-describedby"), "start-problem");
 assert.equal($("start-problem").textContent, why); assert.ok(shown("start-problem") && !shown("numbers-problem"));
 assert.equal(status(), why); assert.ok($("status").classList.contains("problem"));
 assert.ok(locked(run())); assert.equal(label(), "Renumber");
-assert.equal($("stale").textContent, "Not final. " + why);
+assert.equal($("stale").textContent, "This list can't run yet. " + why);
 assert.deepEqual(column(1), S.arranged.rows.map(r => r.current), "the numbers they have are still shown");
 assert.deepEqual(column(2), ["—", "—", "—", "—", "—", "—"]);
 assert.ok(shown("diagram")); assert.equal($("diagram").getAttribute("data-stale"), "true");
@@ -520,9 +520,11 @@ assert.equal($("layout-problem").textContent, S.bad_gap.layout.error);
 assert.ok(!shown("size-problem")); assert.equal($("gap").getAttribute("aria-invalid"), null);
 type($("gap"), "0.5"); await wait(150); await reply("preview", S.arranged);
 tap($("bounds-picked")); await reply("preview", S.no_area);
-assert.equal($("area-problem").textContent, "Pick the layout area first.");
-assert.equal($("bounds-picked").getAttribute("aria-invalid"), "true");
-assert.equal(status(), "Pick the layout area first.");
+assert.equal($("area-note").textContent, "Pick the area in Revit to see the layout. The title block isn't checked. Pick an area inside it.");
+assert.equal(status(), "Pick the area in Revit to see the layout.");
+assert.ok(!$("status").classList.contains("problem") && !shown("stale") && !shown("layout-problem"), "a next step, not a mistake");
+assert.ok(locked(run()));
+assert.ok($("diagram-caption").textContent.startsWith("The last layout that worked: Where they are now, "));
 ''')
 
     def test_a_path_rule_that_reaches_nothing_says_so_at_the_rule(self):
@@ -550,7 +552,7 @@ await open();
 tap($("reverse"));
 await fail("preview", "The model is busy.");
 assert.equal(status(), "The model is busy.");
-assert.equal($("stale").textContent, "Not final. The model is busy.");
+assert.equal($("stale").textContent, "This list can't run yet. The model is busy.");
 assert.ok(!$("wb").inert && !locked(run()));
 assert.equal(last("client_error").kwargs.message, "preview failed: The model is busy.");
 tap(run()); await flush();
@@ -569,7 +571,7 @@ for (const [button, method] of [["pick-area", "pick_layout_area"], ["pick-corner
   assert.equal(status(), "Revit can't pick a point here.");
   assert.ok(!$("wb").inert && !locked($(button)) && !locked(run()));
   assert.equal(document.activeElement, $(button));
-  assert.equal($("tool-state").textContent, "Nothing changed yet");
+  assert.equal($("tool-state").textContent, "Ready · nothing changed yet");
 }
 ''')
 
@@ -580,7 +582,7 @@ tap(run()); await flush();
 await fail("execute", "This run has already been started.");
 assert.equal(status(), "This run has already been started.");
 assert.ok(!$("wb").inert && !locked($("btn-close")) && !locked(run()));
-assert.equal($("stale").textContent, "Not final. This run has already been started.");
+assert.equal($("stale").textContent, "This list can't run yet. This run has already been started.");
 assert.equal(sent("close_window").length, 0);
 assert.ok(spoken.includes("This run has already been started."));
 tap(run()); await flush();
@@ -605,6 +607,7 @@ event.message = "boom"; event.error = {stack: "at tool.js:1"};
 window.dispatchEvent(event); await flush();
 assert.deepEqual(last("client_error").kwargs, {message: "boom", stack: "at tool.js:1"});
 assert.ok(locked(run()) && $("wb").inert);
+assert.equal(document.activeElement, $("btn-close")); assert.ok(spoken[spoken.length - 1].startsWith("This page stopped working"));
 tap(run()); await flush(); assert.equal(sent("execute").length, 0);
 tap($("btn-close")); await flush(); assert.equal(sent("close_window").length, 1);
 ''')
@@ -651,8 +654,47 @@ tap($("arrange")); await reply("preview", S.arranged);
 assert.equal(label(), "Renumber 4 and arrange 6");
 tap($("reverse")); await reply("preview", Object.assign(clone(S.arranged), {changes: 0}));
 assert.equal(label(), "Arrange 6 viewports");
-tap($("reverse")); await reply("preview", Object.assign(clone(S.init), {changes: 1}));
+const one = Object.assign(clone(S.init), {changes: 1}); one.rows.slice(1).forEach(row => { row.proposed = row.current; });
+tap($("reverse")); await reply("preview", one);
 assert.equal(label(), "Renumber 1 viewport");
+''')
+
+    def test_the_footer_says_everything_the_button_does(self):
+        self.run_page(r'''
+await arranged();
+assert.equal(status(), "Renumbers 4 viewports and moves 6. One Undo takes it all back.");
+tap($("delete")); await reply("preview", S.deleting);
+assert.equal(status(), "Renumbers 4 viewports, moves 6 and deletes the 3 lines. One Undo takes it all back.");
+assert.equal(label(), "Renumber 4 and arrange 6");
+tap($("arrange")); await reply("preview", Object.assign(clone(S.init), {changes: 0, state: S.deleting.state, layout: S.init.layout}));
+assert.equal(label(), "Delete the 3 lines"); assert.equal(status(), "Deletes the 3 lines. One Undo takes it all back.");
+''')
+
+    def test_a_warning_is_said_and_shown_where_it_applies(self):
+        self.run_page(r'''
+await pulled();
+const why = "1 is already the number of a door that isn't in this list, so two doors would share it.";
+assert.equal($("notice-lead").textContent, "Check:"); assert.equal($("notice-text").textContent, why);
+assert.deepEqual($("list").querySelectorAll(".rn-tag").map(tag => tag.parentNode.parentNode.children[1].textContent), ["12"], "the row it is about");
+assert.equal(status(), "Renumbers 5 rooms and 8 doors. One Undo takes it all back. Check the note above the list first.");
+await wait(700);
+assert.equal(spoken[spoken.length - 1], "Check: " + why + " Renumber 5 rooms and 8 doors.");
+''')
+
+    def test_a_slow_answer_is_waited_for_in_words(self):
+        self.run_page(r'''
+await open();
+tap($("reverse"));
+assert.equal($("list-wrap").getAttribute("aria-busy"), "true");
+assert.equal($("tool-state").textContent, "Ready · nothing changed yet", "not for an answer that comes at once");
+await wait(400);
+assert.equal($("tool-state").textContent, "Updating the list…");
+tap(run()); await flush(); assert.equal(sent("execute").length, 0);
+await settle("preview", S.reversed);
+assert.equal($("tool-state").textContent, "Ready · nothing changed yet");
+assert.equal($("list-wrap").getAttribute("aria-busy"), "false");
+assert.equal(spoken[spoken.length - 1], "The list has changed. Check it, then press the button again.");
+assert.ok($("status").classList.contains("rn-attention"));
 ''')
 
     def test_the_button_in_a_view(self):
@@ -660,7 +702,7 @@ assert.equal(label(), "Renumber 1 viewport");
 await open(P.init);
 assert.equal(label(), "Renumber 5 rooms");
 tap($("pull")); await reply("preview", P.pulled);
-assert.equal(label(), "Renumber 13 elements");
+assert.equal(label(), "Renumber 5 rooms and 8 doors");
 const one = clone(P.init); one.changes = 1; one.rows.slice(1).forEach(r => { r.proposed = r.current; });
 tap($("reverse")); await reply("preview", one);
 assert.equal(label(), "Renumber 1 room");
@@ -706,6 +748,17 @@ assert.equal(drawing().querySelector("path[data-corner]").getAttribute("data-cor
 assert.ok($("diagram-caption").textContent.includes("starts " + S.cornered.layout.preview.start_corner_name.toLowerCase() + " (picked)"));
 ''')
 
+    def test_a_picked_corner_can_be_taken_back(self):
+        self.run_page(r'''
+await arranged();
+assert.ok(!shown("usual-corner"));
+tap($("pick-corner")); await flush(); await reply("pick_start_corner", S.cornered);
+assert.ok(shown("usual-corner"));
+tap($("usual-corner"));
+assert.equal(settings().corner, "auto"); assert.equal(document.activeElement, $("pick-corner"));
+await settle("preview", S.arranged); assert.ok(!shown("usual-corner"));
+''')
+
     def test_a_pick_drops_an_answer_still_on_its_way(self):
         self.run_page(r'''
 await arranged();
@@ -730,10 +783,10 @@ assert.equal(part("Doors", "source").value, "room");
 assert.ok(part("Doors", "counter").hidden, "start, prefix and format do nothing for a room's number");
 assert.equal(heading(), "5 rooms and 8 doors along 1 path");
 assert.equal(changeRows().length, 13);
-assert.equal($("rows").querySelectorAll(".rn-band").length, 0, "nested, so no bands by category");
+assert.equal($("list").querySelectorAll(".rn-band").length, 0, "nested, so no bands by category");
 const second = changeRows()[1];
 assert.ok(second.classList.contains("rn-nested"));
-assert.equal(second.children[0].textContent, "Door of the room above");
+assert.equal(second.children[0].textContent, "Door of the room aboveCheck");
 const sides = second.children[4].querySelectorAll(".rn-side");
 assert.deepEqual(sides.map(s => s.textContent), ["Room 026 → 1", "not Room 100"]);
 assert.ok(sides[0].classList.contains("rn-side--chosen") && !sides[1].classList.contains("rn-side--chosen"));
@@ -756,7 +809,7 @@ assert.deepEqual(settings(), D.out_of.state);
 await reply("preview", D.out_of);
 const skipped = D.out_of.room_derived.skipped;
 assert.ok(skipped.length);
-assert.deepEqual($("left-out-list").children.map(li => li.querySelectorAll("span").map(c => c.textContent)), skipped.map(s => [s.label, s.reason]));
+assert.deepEqual($("left-out-list").children.map(li => li.querySelectorAll("span").map(c => c.textContent)), skipped.map(s => [s.label.replace("Doors: ", ""), s.reason]));
 ''')
 
     def test_bands_by_path_and_by_category(self):
@@ -765,13 +818,13 @@ const two = clone(S.init);
 two.meta.path_count = 2;
 two.rows.forEach((row, i) => { row.run = i < 2 ? 1 : 2; });
 await open(two);
-assert.deepEqual($("rows").querySelectorAll(".rn-band").map(tr => tr.textContent), ["Path 1", "Path 2"]);
+assert.deepEqual($("list").querySelectorAll(".rn-band").map(tr => tr.textContent), ["Path 1", "Path 2"]);
 assert.equal(heading(), "6 viewports along 2 paths");
 tap($("reverse"));
 const flat = clone(P.pulled);
 flat.rows.forEach(row => { delete row.nested; row.parent_id = null; });
 await reply("preview", flat);
-assert.deepEqual($("rows").querySelectorAll(".rn-band").map(tr => tr.textContent), ["Rooms", "Doors"]);
+assert.deepEqual($("list").querySelectorAll(".rn-band").map(tr => tr.textContent), ["Rooms", "Doors"]);
 ''')
 
     def test_lines_that_stay_say_why(self):
@@ -795,7 +848,7 @@ model.rows.forEach(row => { row.label = row.current = hostile; row.cause = hosti
 model.categories[0].name = hostile;
 model.categories[0].option_groups = [{label: hostile, names: [hostile]}];
 model.room_derived.skipped = [{label: hostile, reason: hostile}];
-model.notice = {kind: "warn", message: hostile};
+model.notice = {kind: "warn", message: hostile, check: []};
 await open(model);
 assert.equal(column(3)[0], hostile); assert.equal(column(1)[0], hostile);
 assert.equal(category(hostile).querySelector(".rn-category__name").textContent, hostile);
@@ -825,6 +878,7 @@ views().forEach((g, i) => {
 assert.ok(size(views()[0].querySelector("rect"), "y") < size(views()[3].querySelector("rect"), "y"));
 assert.ok(rect("rn-inset") && rect("rn-obstacle") && drawing().querySelector("path[data-corner]"));
 assert.equal($("diagram-caption").textContent, "Where they are now, 28.0 × 16.5 in · starts top left · 6 viewports in 2 rows");
+assert.equal($("diagram-key").textContent, "Crossed out: stays where it is. Corner mark: where the first one goes.");
 const words = drawing().getAttribute("aria-label");
 assert.ok(words.includes("Row 1: 1, 2, 3. Row 2: 4, 5, 6") && words.includes("the schedule Finish Schedule"), words);
 ''')

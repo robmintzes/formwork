@@ -105,6 +105,15 @@
       preview.shelf_count + " " + preview.shelf_word;
   }
 
+  // What the kinds of line mean, for those that are in the drawing.
+  function key(preview) {
+    var kept = preview.placements.some(function (place) { return !place.numbered; });
+    var parts = kept ? ["Solid: on the path", "Dashed: moves, keeps its number"] : [];
+    if (preview.obstacles.length) parts.push("Crossed out: stays where it is");
+    parts.push("Corner mark: where the first one goes");
+    return parts.join(". ") + ".";
+  }
+
   // The drawing in words: the numbers row by row, and what stays where it is.
   function words(preview, unit) {
     var rows = [], named = preview.shelf_word.indexOf("column") === 0 ? "Column " : "Row ";
@@ -156,5 +165,5 @@
     svg.setAttribute("aria-label", words(preview, unit));
   }
 
-  window.{{ ns }}diagram = { show: show, caption: caption };
+  window.{{ ns }}diagram = { show: show, caption: caption, key: key };
 }());

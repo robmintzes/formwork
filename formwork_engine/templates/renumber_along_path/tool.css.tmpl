@@ -18,10 +18,6 @@
 .rn-segment label { display: flex; flex-direction: column; }
 .rn-segment label span { display: flex; flex: 1; align-items: center; justify-content: center; }
 .rn-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-.rn-toggle { display: inline-flex; align-items: center; gap: 10px; }
-.rn-segment:not([hidden]) ~ .rn-toggle { margin-top: 16px; }
-.rn-toggle__box { box-sizing: border-box; width: 14px; height: 14px; border: {{ stroke_control }} solid var(--line-strong); background: var(--card); }
-.rn-toggle[aria-pressed="true"] .rn-toggle__box { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--card); }
 .rn-category { margin-bottom: 22px; }
 .rn-category:last-child { margin-bottom: 0; }
 .rn-category__head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0; padding: 0 0 6px; border-bottom: {{ stroke_hairline }} solid var(--line-strong); font: {{ font_weight_label }} var(--fs-text)/1.3 {{ font_body }}; color: var(--ink); }
@@ -44,7 +40,8 @@
 .rn-diagram { flex: 0 0 auto; margin: 0; }
 .rn-diagram svg { display: block; width: 100%; height: clamp(130px, 27vh, 260px); border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); }
 .rn-diagram figcaption { margin-top: 6px; font: var(--fs-label)/1.4 var(--mono); color: var(--muted); }
-.rn-diagram[data-stale="true"] svg { border-style: dashed; opacity: .55; }
+.rn-diagram[data-stale="true"] svg { border-style: dashed; }
+.rn-key { display: block; }
 .rn-area { fill: none; stroke: var(--line-strong); stroke-width: 1.5; }
 .rn-inset { fill: none; stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 4; }
 .rn-obstacle { fill: var(--sunken); stroke: var(--muted); stroke-width: 1; }
@@ -59,22 +56,25 @@
 .rn-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--fs-mono); line-height: 1.45; }
 .rn-table th, .rn-table td { padding: 7px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; border-bottom: {{ stroke_hairline }} solid var(--line); }
 .rn-table thead th { position: sticky; top: 0; z-index: 1; background: var(--sunken); border-bottom: {{ stroke_control }} solid var(--line-strong); font: {{ font_weight_label }} var(--fs-label)/1.4 var(--mono); color: var(--ink); }
-.rn-table th.rn-col-order { width: 58px; }
+.rn-table th.rn-col-order { width: 64px; }
 .rn-table th.rn-col-now, .rn-table th.rn-col-new { width: 16%; }
 .rn-table th.rn-col-room { width: 24%; }
 .rn-table td.rn-col-order { font-family: var(--mono); color: var(--muted); }
+.rn-table tbody th.rn-col-name { font-weight: inherit; }
+.rn-tag { display: block; width: fit-content; padding: 0 3px; white-space: nowrap; border: {{ stroke_hairline }} solid {{ color_status_warning_fg }}; background: {{ color_status_warning_bg }}; color: var(--ink); font: {{ font_weight_label }} var(--fs-label)/1.4 var(--mono); }
 .rn-table td.rn-col-now, .rn-table td.rn-col-new { font-family: var(--mono); }
 .rn-table td.rn-changed { font-size: var(--fs-text); font-weight: {{ font_weight_strong }}; color: var(--ink); background: var(--accent-soft); }
 .rn-table td.rn-quiet { color: var(--muted); }
 .rn-table .rn-band th { background: var(--sunken); font: {{ font_weight_label }} var(--fs-label)/1.4 var(--mono); color: var(--ink); }
 /* A door under its room: a rule down its left edge and its name set in. */
 .rn-table .rn-nested td:first-child { box-shadow: inset 3px 0 0 var(--line-strong); }
-.rn-table .rn-nested td.rn-col-name { padding-left: 22px; }
+.rn-table .rn-nested th.rn-col-name { padding-left: 22px; }
 .rn-side { display: block; color: var(--muted); }
 .rn-side--chosen { color: var(--ink); font-weight: {{ font_weight_label }}; }
 
 /* Footer: the reason, then the buttons. Unavailable keeps focus and reads at full strength. */
 .rn .ws-actions__note { min-width: 0; overflow-wrap: anywhere; }
+.rn .ws-actions__note.rn-attention { padding: 8px 12px; border-left: 6px double {{ color_status_warning_fg }}; background: {{ color_status_warning_bg }}; color: var(--ink); }
 .rn .ws-primary { justify-content: center; }
 .rn .btn[aria-disabled="true"] { opacity: 1; cursor: default; border-color: var(--line); background: var(--sunken); color: color-mix(in srgb, {{ color_text_secondary }} 80%, {{ color_text_primary }}); }
 .rn .btn--primary[aria-disabled="true"]:hover::before { inset: -6px; }
@@ -82,8 +82,7 @@
 /* The rules above load after the kit's, so forced colors are said again. */
 @media (forced-colors: active) {
   .rn .btn[aria-disabled="true"] { border-color: GrayText; background: Canvas; color: GrayText; }
-  .rn-toggle__box { forced-color-adjust: none; border-color: CanvasText; background: Canvas; }
-  .rn-toggle[aria-pressed="true"] .rn-toggle__box { border-color: Highlight; background: Highlight; box-shadow: none; }
+  .rn-diagram svg { forced-color-adjust: none; border-color: CanvasText; background: Canvas; }
   .rn-view, .rn-view--kept, .rn-obstacle { fill: Canvas; stroke: CanvasText; }
   .rn-area, .rn-inset, .rn-obstacle__cross { stroke: CanvasText; }
   .rn-view__number, .rn-corner { fill: CanvasText; }
@@ -101,9 +100,9 @@
   .rn .ws-motion { padding: 0 2px; }
   .rn .ws-preview { padding: 14px 12px; }
   .rn-table th, .rn-table td { padding: 6px 5px; }
-  .rn-table th.rn-col-order { width: 48px; }
+  .rn-table th.rn-col-order { width: 56px; }
   .rn-table th.rn-col-now, .rn-table th.rn-col-new { width: 21%; }
   .rn-table:has(#room-head:not([hidden])) th:is(.rn-col-now, .rn-col-new) { width: 16%; }
   .rn-table th.rn-col-room { width: 27%; }
-  .rn-table .rn-nested td.rn-col-name { padding-left: 14px; }
+  .rn-table .rn-nested th.rn-col-name { padding-left: 14px; }
 }

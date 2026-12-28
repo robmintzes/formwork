@@ -36,7 +36,7 @@
         </div>
         <p class="ws-note" id="skipped-points" hidden></p>
         <p class="ws-problem" id="order-problem" hidden></p>
-        <button class="btn btn--secondary rn-toggle" id="reverse" type="button" aria-pressed="false"><span class="rn-toggle__box" aria-hidden="true"></span><span>Reverse</span></button>
+        <label class="ws-check"><input type="checkbox" id="reverse"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Reverse the order</span></label>
       </section>
       <section class="ws-step" id="numbers-step" aria-labelledby="numbers-title" hidden>
         <h2 id="numbers-title"><span class="ws-step__index" id="numbers-index"></span> Numbers</h2>
@@ -73,6 +73,7 @@
         <h2 id="layout-title"><span class="ws-step__index" id="layout-index"></span> Layout</h2>
         <label class="ws-check"><input type="checkbox" id="arrange"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Arrange the viewports too</span></label>
         <div id="arrange-options" hidden>
+          <label class="ws-check" id="others-field" hidden><input type="checkbox" id="others"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span id="others-label"></span></label>
           <div class="ws-field"><label for="direction">Direction</label>
             <select id="direction">
               <option value="ltr">Left to right</option>
@@ -80,6 +81,10 @@
               <option value="ttb">Top to bottom</option>
               <option value="btt">Bottom to top</option>
             </select>
+          </div>
+          <div class="rn-buttons">
+            <button class="btn btn--secondary" id="pick-corner" type="button">Pick starting corner</button>
+            <button class="ws-tool" id="usual-corner" type="button" hidden>Use the usual corner</button>
           </div>
           <div class="ws-field"><span class="ws-field__label" id="spacing-label">Spacing</span>
             <div class="ws-segment rn-segment" id="spacing" role="radiogroup" aria-labelledby="spacing-label">
@@ -100,12 +105,8 @@
               <label><input type="radio" name="rn-bounds" id="bounds-picked" value="picked"><span>An area you pick</span></label>
             </div>
           </div>
-          <p class="ws-problem" id="area-problem" hidden></p>
-          <div class="rn-buttons">
-            <button class="btn btn--secondary" id="pick-area" type="button">Pick area</button>
-            <button class="btn btn--secondary" id="pick-corner" type="button">Pick first corner</button>
-          </div>
-          <label class="ws-check" id="others-field" hidden><input type="checkbox" id="others"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Move the other viewports too</span></label>
+          <div class="rn-buttons"><button class="btn btn--secondary" id="pick-area" type="button">Pick area</button></div>
+          <p class="ws-note" id="area-note" hidden></p>
           <p class="ws-problem" id="layout-problem" hidden></p>
         </div>
       </section>
@@ -123,21 +124,20 @@
     <p class="rn-stale" id="stale" hidden></p>
     <figure class="rn-diagram" id="diagram" hidden>
       <svg id="layout-svg" role="img" aria-label="Layout drawing"></svg>
-      <figcaption id="diagram-caption"></figcaption>
+      <figcaption><span id="diagram-caption"></span><span class="rn-key" id="diagram-key"></span></figcaption>
     </figure>
-    <div class="rn-table-wrap" id="list-wrap" tabindex="0" role="region" aria-labelledby="heading" hidden>
-      <table class="rn-table">
-        <caption class="sr-only">Every change, in path order</caption>
+    <div class="rn-table-wrap" id="list-wrap" tabindex="0" role="region" aria-labelledby="list-caption" hidden>
+      <table class="rn-table" id="list">
+        <caption class="sr-only" id="list-caption"></caption>
         <thead>
           <tr>
             <th scope="col" class="rn-col-order">Order</th>
-            <th scope="col" class="rn-col-now">Now</th>
+            <th scope="col" class="rn-col-now">Current</th>
             <th scope="col" class="rn-col-new">New</th>
             <th scope="col" class="rn-col-name">Name</th>
             <th scope="col" class="rn-col-room" id="room-head" hidden>Room</th>
           </tr>
         </thead>
-        <tbody id="rows"></tbody>
       </table>
     </div>
   </section>

@@ -27,6 +27,7 @@ CHOICES = {
     "direction": ("ltr", "rtl", "ttb", "btt"),
     "spacing": ("fit", "fixed"),
     "bounds": ("current", "picked"),
+    "corner": ("auto", "picked"),
 }
 SWITCHES = ("reversed", "pull_in_doors", "delete_paths", "arrange", "include_untouched")
 CORNERS = {"tl": "Top left", "tr": "Top right", "bl": "Bottom left", "br": "Bottom right"}
@@ -99,7 +100,7 @@ class Review(object):
             # room is the one it serves, both ways.
             "room_convention": "smaller",
             "pull_in_doors": False, "delete_paths": False,
-            "arrange": False, "include_untouched": True, "direction": "ltr", "spacing": "fit", "bounds": "current",
+            "arrange": False, "include_untouched": True, "direction": "ltr", "spacing": "fit", "bounds": "current", "corner": "auto",
             "gap": gap, "inset": gap,
         }
         settings.update((key, value) for key, value in (sent or {}).items() if key in settings)
@@ -234,7 +235,7 @@ class Review(object):
         other = {"to": out_of, "from": into}.get(convention)
         if convention != "smaller":
             return "no room on the side it opens {}{}".format(
-                "into" if convention == "to" else "from", ", but there is one on the other" if other is not None else "")
+                "into" if convention == "to" else "out of", ", but there is one on the other" if other is not None else "")
         return "its rooms are not enclosed"
 
     # -- the viewports' layout -----------------------------------------------------------------
@@ -256,9 +257,10 @@ class Review(object):
         if settings["bounds"] == "picked":
             zone = self.zone
             if zone is None:
-                raise Wrong("bounds", "Pick the layout area first.")
+                raise Wrong("bounds", "Pick the area in Revit to see the layout.")
         corner = layout.default_start_corner(settings["direction"])
-        if self.start_point is not None:
+        picked = settings["corner"] == "picked" and self.start_point is not None
+        if picked:
             corner = layout.nearest_start_corner(zone, settings["direction"], self.start_point)
         try:
             inner = layout.inset_rectangle(zone, inset)
@@ -273,7 +275,10 @@ class Review(object):
             if collision["obstacle"] not in hit:
                 hit.append(collision["obstacle"])
         if hit:
-            raise ValueError(u"This layout would cover {}. Pick another area or change the spacing.".format(u"; ".join(hit[:3])))
+            staying = set(reader.label_of(self.doc, viewport) for viewport in self.viewports if eid_int(viewport.Id) not in set(record["id"] for record in moving))
+            could_move = not settings["include_untouched"] and staying.intersection(hit)
+            raise ValueError(u"This layout would cover {}. {} another area or change the spacing.".format(
+                u"; ".join(hit[:3]), "Move the other viewports too, pick" if could_move else "Pick"))
         moves = [{"element": record["element"], "id": record["id"], "label": record["label"], "was": item["center"], "x": place["center_x"], "y": place["center_y"], "z": item["z"]}
                  for record, place, item in zip(moving, packed["placements"], items)]
         word = "row" if packed["horizontal"] else "column"
@@ -281,7 +286,7 @@ class Review(object):
             "enabled": True, "valid": True, "error": None, "field": None,
             "preview": {
                 "zone": zone, "packing_zone": inner, "placements": packed["placements"], "obstacles": obstacles,
-                "start_corner": corner, "start_corner_name": CORNERS[corner], "start_is_auto": self.start_point is None,
+                "start_corner": corner, "start_corner_name": CORNERS[corner], "start_is_auto": not picked,
                 "area_label": "Picked area" if settings["bounds"] == "picked" else "Current footprint",
                 "area_width": (zone["max_x"] - zone["min_x"]) * per_foot, "area_height": (zone["max_y"] - zone["min_y"]) * per_foot,
                 "viewport_count": len(moving), "shelf_count": packed["shelf_count"],
@@ -318,7 +323,8 @@ class Review(object):
                 groups, doubles = self._element_values(records, chosen, settings, came_along, model)
             new_values = dict((record["id"], value) for group in groups for record, value in zip(group["records"], group["values"]))
             values = [new_values.get(record["id"], "") for record in records]       # "" stays as it is
-            model["notice"] = self._notice([record for record in records if record["id"] not in came_along], skipped, doubles)
+            model["notice"] = self._notice([record for record in records if record["id"] not in came_along], skipped, [
+                (value, record["id"]) for record, value in zip(records, values) if value in doubles and record["category"] == self.doors])
         except ValueError as error:
             model["numbering_error"], model["numbering_field"] = u"{}".format(error), field_of(error)
             values = []
@@ -344,7 +350,7 @@ class Review(object):
         if model["numbering_error"]:
             return model, None
         model["changes"] = len([1 for old, new in zip(old_values, values) if new and new != old])
-        model["apply_enabled"] = bool(model["changes"] or moves)
+        model["apply_enabled"] = bool(model["changes"] or moves or plan["delete"])
         return model, plan if model["apply_enabled"] else None
 
     def _viewport_values(self, records, numbering):
@@ -390,9 +396,10 @@ class Review(object):
 
     def _element_values(self, records, chosen, settings, came_along, model):
         """(groups to write, the numbers in them that doors outside this run have already)."""
-        problems = model.pop("gone") + [entry["start_problem"] for entry in model["categories"] if entry["start_problem"]]
+        gone = model.pop("gone")
+        problems = gone + [entry["start_problem"] for entry in model["categories"] if entry["start_problem"]]
         if problems:
-            raise ValueError(problems[0])
+            raise Wrong("parameter" if gone else "start", problems[0])
         if not any(entry["option_groups"] for entry in model["categories"]):
             raise ValueError("These elements share no text parameter that can be written to.")
         written, _ = categories.plan_category_values(categories.group_records_by_category(records), chosen)
@@ -402,23 +409,27 @@ class Review(object):
         return written, self._doubles(written)
 
     def _notice(self, records, skipped, doubles):
-        """{"kind", "message"} about the numbers and the order, or None."""
-        messages = []
+        """{"kind", "message", "check": the ids it is about} on the numbers and the order, or None. ``doubles`` are
+        [(number, the id of the door that gets it)]."""
+        messages, check = [], [key for _, key in doubles]
         if skipped:
             messages.append(u"{} {} taken by {} not on the path, so the numbering skips {}.".format(
                 u", ".join(skipped), "is" if len(skipped) == 1 else "are", "a viewport" if len(skipped) == 1 else "viewports",
                 "it" if len(skipped) == 1 else "them"))
-        if doubles:
-            messages.append(u"Already on doors outside this run: {}{}.".format(
-                u", ".join(doubles[:6]), " and {} more".format(len(doubles) - 6) if len(doubles) > 6 else ""))
+        if len(doubles) == 1:
+            messages.append(u"{} is already the number of a door that isn't in this list, so two doors would share it.".format(doubles[0][0]))
+        elif doubles:
+            messages.append(u"{}{} are already numbers of doors that aren't in this list, so doors would share them.".format(
+                u", ".join(value for value, _ in doubles[:6]), " and {} more".format(len(doubles) - 6) if len(doubles) > 6 else ""))
         close = [] if self.on_sheet else paths.ambiguous_neighbors(records)
         if close:
+            check += [record["id"] for pair in close for record in pair]
             messages.append("{} at almost the same place along the path. Check their order.".format(
                 "Two elements are" if len(close) == 1 else "{} pairs of elements are".format(len(close))))
         about_paths = self._info["messages"] if self.on_sheet else []
         if not messages and not about_paths:
             return None
-        return {"kind": "warn" if close or doubles or about_paths else "info", "message": u" ".join(messages + about_paths)}
+        return {"kind": "warn" if close or doubles or about_paths else "info", "message": u" ".join(messages + about_paths), "check": sorted(set(check))}
 
 
 def elements_of(plan):

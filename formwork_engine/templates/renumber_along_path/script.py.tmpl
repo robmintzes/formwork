@@ -9,6 +9,7 @@ the credits.
 """
 from __future__ import absolute_import, print_function
 import os
+import traceback
 
 from pyrevit import DB, forms, revit
 from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
@@ -59,7 +60,7 @@ def can_be_numbered(element):
 
 def pick_for_sheet(doc, uidoc):
     with SelectionGuide(TITLE, steps=1, uidoc=uidoc) as guide:
-        guide.step(1, "Select the lines or splines that lead through the viewports, in order", multi=True)
+        guide.step(1, "Select the lines, arcs or splines that lead through the viewports, in order", multi=True)
         return pick_many(doc, uidoc, reader.is_path, "Select the path; Finish to continue")
 
 
@@ -68,7 +69,7 @@ def pick_for_view(doc, uidoc, view):
     curves = [element for element in (doc.GetElement(key) for key in uidoc.Selection.GetElementIds()) if reader.is_path(element)]
     with SelectionGuide(TITLE, steps=2, uidoc=uidoc) as guide:
         if not curves:
-            guide.step(1, "Select the lines or splines that give the order", multi=True)
+            guide.step(1, "Select the lines, arcs or splines that give the order", multi=True)
             curves = pick_many(doc, uidoc, reader.is_path, "Select the path; Finish to continue")
         if not curves:
             return None
@@ -132,7 +133,11 @@ class RenumberWindow(WebToolWindow):
 
     def _build(self, settings=None):
         self.plan, self.revision = None, self.revision + 1      # nothing can run until there is a new model
-        model, plan = self.review.build(settings)
+        try:
+            model, plan = self.review.build(settings)
+        except Exception as error:      # the review answers for what a user can get wrong; this is something else
+            log("Renumber Along Path: the review failed: {}", traceback.format_exc() or error)
+            raise ValueError("The changes could not be worked out. Close this window and run the tool again.")
         self.plan = plan
         return dict(model, revision=self.revision)
 
@@ -169,7 +174,7 @@ class RenumberWindow(WebToolWindow):
         layout           {"enabled", "valid", "error", "field": the setting the error is about, or None, "preview"}. "preview" has
                          rectangles in feet on the sheet, and a placement has the viewport's "id", its "number" and whether
                          this run gives it that number
-        notice           {"kind": "info" or "warn", "message"} or None
+        notice           {"kind": "info" or "warn", "message", "check": the ids of the rows it is about} or None
         numbering_error  a sentence, or None. "numbering_field" is the setting it is about, when it is about one
         changes          how many numbers would change
         apply_enabled    whether it can run
@@ -196,7 +201,7 @@ class RenumberWindow(WebToolWindow):
         if points is None:
             return self._build(state)
         self.review.start_point = {"x": points[0].X, "y": points[0].Y}
-        return self._build(dict(state or {}, arrange=True))
+        return self._build(dict(state or {}, arrange=True, corner="picked"))
 
     def _pick_points(self, *prompts):
         if not is_active(self.review.doc) or self.uidoc.ActiveView.Id != self.review.view.Id:
