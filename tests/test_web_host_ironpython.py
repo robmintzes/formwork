@@ -1034,7 +1034,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         result, details = self._run(runtime, BOXES_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
         found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
         self.assertEqual(found["names"], ["\u00dc Level 1", "\u00dc Level 2", "\u00dc Level 3", "\u00dc Level 10", "\u00dc M\u00f6bellager", "\u00dc Podium"], details)
-        self.assertEqual(found["summary"], "Copied 5 scope boxes to the new workset M\u00f6bel", details)
+        self.assertEqual(found["summary"], "Copied 5 of 6 scope boxes to the new workset M\u00f6bel", details)
         self.assertEqual([reason for reason in found["reasons"] if reason], ["Revit would not copy it (Can't paste this element)."], details)
         self.assertEqual((found["first"], found["wrong"], found["surprises"], found["events"]),
                          ({"id": 2}, "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~", 0, "one step: Copy Scope Boxes"), details)
