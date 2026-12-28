@@ -79,11 +79,16 @@ def list_templates(configured, program_data, version):
             continue
         for file_name in sorted(os.listdir(folder), key=lambda item: item.lower()):
             stem, extension = os.path.splitext(file_name)
-            if extension.lower() != TEMPLATE or _NOT_ALONE.search(stem) or stem.lower() in names:
+            if extension.lower() != TEMPLATE or not stands_alone(stem) or stem.lower() in names:
                 continue
             names.add(stem.lower())
             found.append(template_at(os.path.join(folder, file_name)))
     return found
+
+
+def stands_alone(template_name):
+    """False when an English name says that the family needs a host, a line, two levels or a view."""
+    return _NOT_ALONE.search(template_name) is None
 
 
 def template_at(path):
@@ -129,7 +134,7 @@ def name_problem(name, taken):
         return "Give the family a name."
     bad = [char for char in _FORBIDDEN if char in name]
     if bad:
-        return "A name can't have {}".format(" ".join(bad))
+        return "A name can't have these characters: {}".format(" ".join(bad))
     if any(ord(char) < 32 for char in name):
         return "The name has a character that doesn't show. Type it again."
     if name != name.strip() or name.endswith("."):

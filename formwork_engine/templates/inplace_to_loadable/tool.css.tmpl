@@ -10,8 +10,9 @@
 .il-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .il .il-row > :is(select, input) { flex: 1 1 170px; box-sizing: border-box; min-width: 0; max-width: 100%; }
 .il .il-row .btn { margin-left: auto; }
-/* A path needs the width, so its button goes under it. */
-.il .il-folder > input { flex-basis: 100%; }
+/* A path needs the width, so its button goes under it, after what there is to say about it. */
+.il .il-path input { box-sizing: border-box; width: 100%; }
+.il-under { margin-top: 8px; }
 .il-suffixed { display: flex; align-items: center; gap: 6px; }
 .il .il-suffixed input { flex: 1; box-sizing: border-box; min-width: 0; width: 100%; }
 .il-suffix { font: var(--fs-mono) var(--mono); color: var(--muted); }
@@ -49,7 +50,6 @@
 /* One name to a line, never a run of commas: names can hold commas. */
 .il-names { list-style: none; margin: 4px 0; padding: 0 0 0 10px; border-left: 2px solid var(--line-strong); }
 .il-why { display: block; font-size: var(--fs-mono); color: var(--muted); }
-.il-list > .il-always { font-size: var(--fs-mono); color: var(--muted); }
 
 /* Footer: the reason, then the buttons. Unavailable keeps focus and reads at full strength. */
 .il .ws-actions__note { min-width: 0; overflow-wrap: anywhere; }

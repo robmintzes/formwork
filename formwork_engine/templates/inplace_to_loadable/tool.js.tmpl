@@ -12,10 +12,10 @@
   var $ = function (id) { return document.getElementById(id); };
   var ELLIPSIS = "…";
   var CHECK_DELAY_MS = 200;
-  var MORE_LEFT = "Parameter values, joins with other elements, and voids that cut other elements.";
+  var NEVER_COPIED = "Never copied: parameter values, joins with other elements, and cuts its voids make in other elements.";
   var BROKEN = "This page stopped working, so nothing can be made. Close this window and run the tool again.";
   var REPLACE_NOTE = "A file with this name is there already. You'll be asked before it is replaced.";
-  var FOLDER_NOTE = "The folder will be made.";
+  var FOLDER_NOTE = "This folder isn't there yet. It will be made.";
   var BUSY_WORDS = {
     browsing: "Waiting for the file window" + ELLIPSIS,
     picking: "Select the in-place family in Revit. Press Escape there to go back.",
@@ -35,6 +35,7 @@
     failure: "",            // why Python refused, until the next change
     broken: "",             // nothing more can be done in this window
     heard: {},              // what each field last said, so it is announced once
+    holding: null,          // sentences to say together, once a new original has been checked
     note: ""
   };
 
@@ -61,9 +62,22 @@
     else node.removeAttribute("aria-describedby");
   }
 
-  // A path's end says which folder it is, so that is the part left in view.
+  // The live region holds one sentence at a time, so what follows from one step is said in one go.
+  function say(text) {
+    if (!text) return;
+    if (state.holding) state.holding.push(text);
+    else ui.announce(text);
+  }
+  function sayHeld() {
+    var held = state.holding;
+    state.holding = null;
+    if (held) ui.announce(held.join(" "));
+  }
+
+  // A path's end says which folder it is, so that is the part left in view. The whole of it is the tooltip
+  // of what is around the field: on the field itself it would be read out twice.
   function showEnd(input) {
-    input.title = input.value;
+    input.parentNode.title = input.value;
     if (document.activeElement !== input) input.scrollLeft = input.scrollWidth;
   }
 
@@ -75,6 +89,7 @@
   function breakDown(message, stack) {
     report(message, stack);
     state.broken = BROKEN;
+    $("wb").inert = true;
     paintFooter();
   }
   window.addEventListener("error", function (event) { breakDown(event.message, event.error && event.error.stack); });
@@ -107,7 +122,7 @@
     fill($("kept"), (source.kept.length ? source.kept : ["Nothing."]).map(words));
     fill($("subcategories"), source.subcategories.map(words));
     $("sub-block").hidden = !source.subcategories.length;
-    fill($("left"), source.left_behind.map(leftRow).concat([el("li", "il-always", MORE_LEFT)]));
+    fill($("left"), source.left_behind.map(leftRow).concat([words(NEVER_COPIED)]));
     fill($("goes-list"), source.goes_with.map(function (entry) {
       var item = el("li", "il-count-row");
       item.appendChild(el("span", "", entry.name));
@@ -144,15 +159,16 @@
     var chosen = state.template === null ? null : state.templates[state.template];
     if (!state.source) return "";
     if (!chosen) return state.templates.length ? "Choose a family template." : "No family template was found. Choose one with Browse.";
-    return chosen.suits ? "Keeps the category: " + state.source.category + "."
-      : "The new family takes this template's category instead of " + state.source.category + ".";
+    return (chosen.suits ? "Keeps the category: " + state.source.category + "."
+      : "The new family takes this template's category instead of " + state.source.category + ".") +
+      (chosen.stands_alone ? "" : " This looks like a template for a family that can't stand on its own. If it is, nothing will be converted.");
   }
   function paintTemplate() { $("template-note").textContent = categoryLine(); }
 
   /* ---- step 2: the name and the folder ---- */
   // Says what is new under a field, once.
   function hear(key, text) {
-    if (text && state.heard[key] !== text) ui.announce(text);
+    if (state.heard[key] !== text) say(text);
     state.heard[key] = text || "";
   }
   function paintField(input, problem, note, always) {
@@ -191,13 +207,15 @@
         state.checkError = "";
         paintCheck();
         paintFooter();
+        sayHeld();
       }, function (error) {
         if (seq !== state.checkSeq) return;
         state.pending = false;
         state.check = null;
-        state.checkError = "Couldn't check the name and folder. " + reasonOf(error);
+        state.checkError = "Couldn't check the name and folder. Change either one to try again. " + reasonOf(error);
         paintCheck();
         paintFooter();
+        sayHeld();
       });
     }, delay);
     paintFooter();
@@ -213,7 +231,8 @@
     else keep.checked = true;
     $("original").style.setProperty("--i", state.remove ? "1" : "0");
     lock(remove, !!problem);
-    $("original-note").textContent = problem ? "Delete isn't available. " + problem : "";
+    $("original-note").textContent = problem ? "Delete isn't available. " + problem
+      : state.remove ? "The new family takes the original's place." : "The new family is placed on top of the original.";
     $("goes").hidden = !goes;
     describedBy(remove, problem ? ["original-note"] : goes ? ["goes"] : []);
   }
@@ -224,7 +243,8 @@
     paintOriginal();
     paintFooter();
     if (state.remove && state.source.goes_with.length) {
-      ui.announce("Also deletes: " + state.source.goes_with.map(function (entry) { return entry.name + " " + entry.count; }).join("; ") + ".");
+      $("goes").scrollIntoView({ block: "nearest" });
+      say("Also deletes: " + state.source.goes_with.map(function (entry) { return entry.name + " " + entry.count; }).join("; ") + ".");
     }
   }
 
@@ -250,13 +270,18 @@
     var why = blocker();
     if (why === null) return state.note ? null : [state.source ? "Checking the name and folder" + ELLIPSIS : "Reading the model" + ELLIPSIS, false];
     if (why) return [why, !!state.source.problem || why === state.checkError];
-    return [state.remove ? "The window closes, then Revit makes the family and deletes the original."
-      : "The window closes, then Revit makes the family. The original stays.", false];
+    return [whatHappens(), false];
+  }
+  function whatHappens() {
+    if (!state.remove) return "The window closes, then Revit makes the family and places it where the original is. The original stays, so both will be there.";
+    var more = state.source.goes_with.reduce(function (sum, entry) { return sum + entry.count; }, 0);
+    return "The window closes, then Revit makes the family, places it where the original is, and deletes the original" +
+      (more ? " and " + more + (more === 1 ? " element" : " elements") + " attached to it." : ".");
   }
   function paintFooter() {
     var note = footerNote(), status = $("status"), run = $("btn-run");
     if (note) {
-      if (note[0] !== state.note && (note[1] || state.busy === "running" || state.busy === "stuck")) ui.announce(note[0]);
+      if (note[0] !== state.note && (note[1] || state.busy === "running" || state.busy === "stuck")) say(note[0]);
       state.note = note[0];
       status.textContent = note[0];
       status.classList[note[1] ? "add" : "remove"]("problem");
@@ -315,8 +340,9 @@
     call("change_source").then(function (reply) {
       back();
       if (reply && !reply.canceled) {
+        state.holding = ["The original is now " + reply.source.name + "."];
+        state.heard = {};
         takeSource(reply);
-        ui.announce("The original is now " + reply.source.name + ".");
       } else if (state.pending) {
         askCheck(0);
       }

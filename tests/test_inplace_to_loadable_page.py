@@ -254,7 +254,7 @@ assert.ok(!$("sub-block").hidden);
 // One name to a line: a comma in a name is part of the name.
 assert.deepEqual($("left").querySelector(".il-names").children.map(li => li.textContent), ["Oak, white", "Steel, blackened"]);
 assert.equal(items("left").length, F.init.source.left_behind.length + 1);
-assert.equal(items("left").pop(), "Parameter values, joins with other elements, and voids that cut other elements.");
+assert.equal(items("left").pop(), "Never copied: parameter values, joins with other elements, and cuts its voids make in other elements.");
 assert.ok($("source-problem").hidden);
 assert.equal(name().value, F.init.name); assert.equal($("folder").value, F.init.folder);
 assert.deepEqual(last("check").kwargs, {name: F.init.name, folder: F.init.folder});
@@ -262,7 +262,7 @@ assert.ok($("original-keep").checked && !$("original-delete").checked && !locked
 assert.ok($("goes").hidden);
 assert.ok(!locked(run())); assert.equal(run().textContent, "Make the family");
 assert.equal(run().getAttribute("aria-describedby"), "status");
-assert.equal(status(), "The window closes, then Revit makes the family. The original stays.");
+assert.equal(status(), "The window closes, then Revit makes the family and places it where the original is. The original stays, so both will be there.");
 assert.equal($("tool-state").textContent, "Ready · nothing changed yet");
 assert.equal(name().getAttribute("aria-describedby"), "name-suffix");
 ''')
@@ -380,7 +380,7 @@ assert.equal($("folder").getAttribute("aria-describedby"), "folder-problem");
 assert.equal(status(), "Fix the folder first."); assert.ok(locked(run()));
 type($("folder"), F.init.folder + "\\Families"); await wait(200); await reply("check", C.new_folder);
 assert.ok($("folder-problem").hidden); assert.equal($("folder").getAttribute("aria-invalid"), null);
-assert.equal($("folder-note").textContent, "The folder will be made.");
+assert.equal($("folder-note").textContent, "This folder isn't there yet. It will be made.");
 assert.equal($("folder").getAttribute("aria-describedby"), "folder-note");
 assert.ok(!locked(run()));
 await pick(F.bench, C.bench);
@@ -415,6 +415,22 @@ await pick(F.bench, C.bench);
 assert.equal($("template").value, String(F.browsed.template), "a picked file is the user's choice");
 ''')
 
+    def test_a_template_that_looks_hosted_is_questioned_before_the_window_closes(self):
+        self.run_page(r'''
+await open();
+tap($("btn-template")); await flush();
+const templates = F.init.templates.concat([{name: "Casework wall based", group: "Mine", suits: false, stands_alone: false}]);
+await reply("browse_template", {templates, template: templates.length - 1});
+assert.ok($("template-note").textContent.endsWith("This looks like a template for a family that can't stand on its own. If it is, nothing will be converted."));
+assert.ok(!locked(run()), "a guess from a name doesn't stop anyone");
+''')
+
+    def test_the_path_is_a_tooltip_of_the_row_and_not_said_twice(self):
+        self.run_page(r'''
+await open();
+assert.ok(!$("folder").title); assert.equal($("folder").parentNode.title, F.init.folder);
+''')
+
 
 @unittest.skipUnless(shutil.which("node"), "Node required")
 class OriginalTests(NodeCase):
@@ -423,16 +439,32 @@ class OriginalTests(NodeCase):
 await open();
 tap($("original-delete"));
 assert.equal(run().textContent, "Make it and delete the original");
-assert.equal(status(), "The window closes, then Revit makes the family and deletes the original.");
-assert.ok(!$("goes").hidden);
+assert.equal(status(), "The window closes, then Revit makes the family, places it where the original is, and deletes the original and 3 elements attached to it.");
+assert.equal($("original-note").textContent, "The new family takes the original's place.");
+assert.ok(!$("goes").hidden); assert.deepEqual($("goes").scrolled, {block: "nearest"}, "brought into view");
 assert.deepEqual(items("goes-list"), ["Casework Tags 1", "Dimensions 2"]);
 assert.equal($("original-delete").getAttribute("aria-describedby"), "goes");
 assert.ok(spoken.includes("Also deletes: Casework Tags 1; Dimensions 2."));
 tap($("original-keep"));
 assert.equal(run().textContent, "Make the family"); assert.ok($("goes").hidden);
+assert.equal($("original-note").textContent, "The new family is placed on top of the original.");
 await pick(F.bench, C.bench);
 tap($("original-delete"));
 assert.ok($("goes").hidden, "nothing goes with the bench");
+assert.ok(status().endsWith("and deletes the original."), status());
+''')
+
+    def test_what_follows_from_a_pick_is_said_in_one_go(self):
+        self.run_page(r'''
+await open();
+spoken.length = 0;
+await pick(F.bench, Object.assign({}, C.bench, {exists: true}));
+assert.deepEqual(spoken, ["The original is now Lobby Bench. A file with this name is there already. You'll be asked before it is replaced."]);
+spoken.length = 0;
+await pick(F.empty, C.first);
+assert.deepEqual(spoken, ["The original is now Empty. " + F.empty.source.problem]);
+type(name(), "a/b"); await wait(250); await reply("check", Object.assign({}, C.first, {name_problem: "No."}));
+assert.equal(spoken[spoken.length - 1], "No.", "and each thing by itself again");
 ''')
 
     def test_delete_is_unavailable_with_its_reason_and_stays_reachable(self):
@@ -569,7 +601,7 @@ assert.ok(dialog(), "so the next press asks");
 tap(button("Cancel")); await flush();
 type(name(), "My desk");
 await wait(200); await reply("check", C.mine);
-assert.equal(status(), "The window closes, then Revit makes the family. The original stays.");
+assert.equal(status(), "The window closes, then Revit makes the family and places it where the original is. The original stays, so both will be there.");
 ''')
 
 

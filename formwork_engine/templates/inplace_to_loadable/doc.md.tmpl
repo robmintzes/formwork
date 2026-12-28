@@ -9,14 +9,14 @@ where the original is.
 ## Use it
 
 1. Select an in-place family and click the button, or click it and pick one.
-2. Check **What gets copied** and **What doesn't**. **Pick another** goes back to Revit for a different family.
+2. Check **What gets copied** and **What isn't copied**. **Pick another** goes back to Revit for a different family.
 3. Choose the **family template**. The tool starts with the one for the original's category, or Generic Model.
    The new family takes the template's category.
 4. Check the **name** and the **folder**. The name is the file's and the family's, and starts as the project
    number and the original's name.
-5. Say what happens to the **original**. It stays unless you choose to delete it.
-6. Press the button. The window closes, the family is made, and a result says what was done. **Edit family** in
-   the result opens it in Revit's family editor.
+5. Say what happens to the **original**. It stays, under the new family, unless you choose to delete it.
+6. Press **Make the family**. The window closes, the family is made and placed, and a result says what was done.
+   **Edit family** in the result opens it in Revit's family editor.
 
 ## What to know
 
@@ -26,11 +26,12 @@ where the original is.
   that cut other elements are left out too.
 - **Solids arrive as free-form shapes.** They have no sketches to edit.
 - **The place is checked.** The new family has to have the original's volume and center, or nothing is changed.
-  It gets the original's phases and workset.
+  It gets the original's phases and workset, and goes on the closest level below it.
 - **Deleting the original** also deletes its tags and dimensions and anything it hosts. The window lists them. The
-  original is kept if a line could not be copied. It can't be deleted here while it is in a group or someone else
-  is editing it.
-- **Files.** A file with the same name is replaced only if you agree, and only after the conversion has worked.
+  original is kept if a line could not be copied, or if the new family did not get its phases and workset. It can't be
+  deleted here while it is in a group, someone else is editing it, or it changed in the central model.
+- **Files.** A file with the same name is replaced only if you agree, and only after the conversion has worked. A run
+  that fails can leave its family in Windows' temporary folder.
 - **Undo** takes back the project's changes in one step. The family file stays in its folder.
 - **Templates for hosted families,** such as doors or wall-based ones, are not in the list, because the new family
   is placed at a point. **Browse** takes any file, and the tool says so if it can't be used.

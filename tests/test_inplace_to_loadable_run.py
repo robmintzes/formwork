@@ -124,7 +124,7 @@ class ChoiceTests(ToolCase):
 
     def test_a_name_has_to_do_for_revit_and_for_windows(self):
         problem = self.choices.name_problem
-        for name, words in (("", "Give"), ("   ", "Give"), ("a/b", "can't have /$"), ("a`b?", r"can't have \? `$"), ("a\tb", "doesn't show"),
+        for name, words in (("", "Give"), ("   ", "Give"), ("a/b", "characters: /$"), ("a`b?", r"characters: \? `$"), ("a\tb", "doesn't show"),
                             (" a", "space"), ("a.", "period"), ("a.rfa", "Leave out .rfa"), ("Nul", "Windows"), ("com1.x", "Windows"),
                             ("DESK", "already has")):
             self.assertRegex(problem(name, ["Desk"]) or "", words, name)
@@ -226,7 +226,7 @@ class WindowTests(ToolCase):
         window = self.open()
         data = window.init_data()
         self.assertEqual((data["name"], data["folder"], data["templates"][data["template"]]),
-                         ("24017_Reception Desk", str(self.folder), {"name": "Casework", "group": "English-Imperial", "suits": True}))
+                         ("24017_Reception Desk", str(self.folder), {"name": "Casework", "group": "English-Imperial", "suits": True, "stands_alone": True}))
         self.assertEqual(self.send(window, template=data["template"], name=data["name"], folder=data["folder"]), {"accepted": True})
         with self.assertRaisesRegex(ValueError, "already been started"):
             self.send(window, name="B")
@@ -240,7 +240,7 @@ class WindowTests(ToolCase):
         self.assertNotIn("folder", data)
         self.assertEqual((window.element, window.hidden), (bench, 1))
         lines = self.open(self.original("Soffit Lines")).init_data()
-        self.assertEqual(lines["templates"][lines["template"]], {"name": "Generic Model", "group": "English-Imperial", "suits": False})
+        self.assertEqual(lines["templates"][lines["template"]], {"name": "Generic Model", "group": "English-Imperial", "suits": False, "stands_alone": True})
 
     def test_a_pick_that_does_not_happen_changes_nothing(self):
         from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
@@ -271,11 +271,12 @@ class WindowTests(ToolCase):
     def test_browse_adds_a_template_once(self):
         window = self.open()
         count = len(window.templates)
-        path = str(self.script.workspace / "Office.rft")
+        path = str(self.script.workspace / "Office hosted.rft")
         with mock.patch.object(self.script.forms, "pick_file", create=True, side_effect=[path, path.upper(), window.templates[2]["path"], None]):
             for _ in range(2):
                 answer = window.browse_template()
-                self.assertEqual((answer["template"], answer["templates"][-1]["name"], len(answer["templates"])), (count, "Office", count + 1))
+                self.assertEqual((answer["template"], len(answer["templates"])), (count, count + 1))
+                self.assertEqual((answer["templates"][-1]["name"], answer["templates"][-1]["stands_alone"]), ("Office hosted", False))
             self.assertEqual(window.browse_template()["template"], 2)
             self.assertEqual(window.browse_template(), {"canceled": True})
         with mock.patch.object(self.script.forms, "pick_folder", create=True, side_effect=["C:\\Families", None]):

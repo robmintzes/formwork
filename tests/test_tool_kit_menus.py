@@ -459,6 +459,20 @@ assert.equal(left.style.visibility, "", "there is room again"); assert.equal(lef
 assert.equal(wide("--a"), 260, "and its pane has not moved by itself");
 ''')
 
+    def test_dividers_are_measured_again_once_the_panes_are_back_in_order(self):
+        self.run_node(kit() + r'''
+const body = add(make("div")), rail = body.appendChild(make("div", "ws-rail")), preview = body.appendChild(make("div", "ws-preview"));
+const narrow = {matches: true, addEventListener(name, fn) { this.change = fn; }};
+window.matchMedia = () => narrow;
+const order = [];
+window.dispatchEvent = event => order.push(event.type + ": " + body.children.map(c => c.className).join(", "));
+body.insertBefore = (c, before) => { body.removeChild(c); body.children.splice(body.children.indexOf(before), 0, c); c.parentNode = body; };
+ui.keepWorkspaceOrder(body);
+assert.deepEqual(body.children, [preview, rail]); assert.deepEqual(order, []);
+narrow.matches = false; narrow.change();
+assert.deepEqual(order, ["resize: ws-rail, ws-preview"]);
+''')
+
     def test_a_found_setting_is_shown_focused_and_marked_for_a_while(self):
         self.run_node(kit() + r'''
 const field = add(make("input"));

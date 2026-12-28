@@ -339,7 +339,11 @@
       if (narrow.matches) body.insertBefore(preview, rail);
       else body.appendChild(preview);
     }
-    narrow.addEventListener("change", arrange);
+    narrow.addEventListener("change", function () {
+      arrange();
+      // A divider was measured when the window changed size, which is before its panes were back in order.
+      window.dispatchEvent(new Event("resize"));
+    });
     arrange();
   }
 

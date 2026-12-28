@@ -93,8 +93,8 @@ class InPlaceToLoadableWindow(WebToolWindow):
                    "left_behind" [{"what", "names" [text], "why"}], "goes_with" [{"name", "count"}],
                    "delete_problem" and "problem" (a sentence, or None)
         name       a name for the family that is free in the project
-        templates  [{"name", "group", "suits"}] in the order to show them; "suits" when it is the source's category.
-                   A template is named by its place in this list
+        templates  [{"name", "group", "suits", "stands_alone"}] in the order to show them; "suits" when it is the
+                   source's category. A template is named by its place in this list
         template   the one to start with, or None
         folder     where to save the file
         """
@@ -105,8 +105,8 @@ class InPlaceToLoadableWindow(WebToolWindow):
         return {
             "source": facts,
             "name": choices.suggest_name(self.doc.ProjectInformation.Number, facts["name"], reader.family_names(self.doc)),
-            "templates": [{"name": item["name"], "group": item["group"], "suits": choices.suits(item["name"], categories)}
-                          for item in self.templates],
+            "templates": [{"name": item["name"], "group": item["group"], "suits": choices.suits(item["name"], categories),
+                           "stands_alone": choices.stands_alone(item["name"])} for item in self.templates],
             "template": choices.suggest_template(self.templates, categories),
         }
 

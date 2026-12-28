@@ -477,10 +477,12 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
     otherwise loaded over the project's own family.
   - An existing file is replaced only when the user agrees, and only after the conversion has worked. The source replaced it
     without asking, before it knew.
-  - The original is deleted only when the new family has its volume and its center, and every line was copied. The source
-    deleted it once anything had been placed.
-  - A failed run leaves no family file and no open family document behind.
-- **Changed, because it was wrong:** two solids in one subcategory no longer fail, nor does a solid in the family's own
+  - The original is deleted only when the new family has its volume, center, phases and workset, every line was copied, and
+    nothing goes with it that the window did not list. The source deleted it once anything had been placed.
+  - The new family is checked again after Revit has saved the change. If Revit moved or removed it, everything is taken back.
+  - A failed run leaves no open family document, and nothing in the user's folder.
+- **Changed, because it was wrong:** the new family is placed on a level, as Revit's documentation asks for a family of this
+  kind, and then put where the original is; two solids in one subcategory no longer fail, nor does a solid in the family's own
   category; a full circle is copied; the new family gets the original's phases and workset, not the active view's; the
   template starts as the one for the original's category, or Generic Model in any of Revit's languages (it was the first in the
   list outside a metric English folder); a project number with a slash in it makes a usable name.
@@ -490,7 +492,9 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Verification:** `tests/test_inplace_to_loadable_run.py` and `tests/test_inplace_to_loadable_page.py` on a stand-in for
   Revit, and the run on pyRevit's IronPython on both .NET runtimes. The template rules were tried on every language folder of
   Revit 2024, 2026 and 2027. **The port has not been run in Revit.**
-- **Shared kit:** Escape closes an open list and no longer the window under it; a disabled segment is drawn as one.
+- **Shared kit:** Escape closes an open list and no longer the window under it; a disabled segment is drawn as one; in a narrow
+  window the action row no longer covers the field that has the keyboard; the side pane gets its width back when a narrow
+  window is widened at once.
 
 ## Not imported (remaining material)
 

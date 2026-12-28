@@ -48,12 +48,10 @@
         </div>
         <div class="ws-field">
           <label for="folder">Folder</label>
-          <div class="il-row il-folder">
-            <input type="text" id="folder" autocomplete="off" spellcheck="false">
-            <button class="btn btn--secondary" id="btn-folder" type="button" aria-label="Browse for a folder">Browse…</button>
-          </div>
+          <div class="il-path"><input type="text" id="folder" autocomplete="off" spellcheck="false"></div>
           <p class="ws-problem il-problem" id="folder-problem" hidden></p>
           <p class="ws-note" id="folder-note" hidden></p>
+          <div class="il-row il-under"><button class="btn btn--secondary" id="btn-folder" type="button" aria-label="Browse for a folder">Browse…</button></div>
         </div>
       </section>
       <section class="ws-step il-last" aria-labelledby="step-original">
@@ -95,7 +93,7 @@
           </div>
         </section>
         <section aria-labelledby="left-title">
-          <h3 class="il-heading" id="left-title">What doesn't</h3>
+          <h3 class="il-heading" id="left-title">What isn't copied</h3>
           <ul class="il-list" id="left"></ul>
         </section>
       </div>
