@@ -767,7 +767,7 @@ await open();
 tap($("preset-fewer")); await reply("preview", D.blocked.model);
 tap($("btn-next-issue")); tap($("btn-next-issue"));
 const angle = $("issue-fixes").children[1];
-assert.equal(angle.textContent, "Allow 18 degrees at a joint");
+assert.equal(angle.textContent, "Allow 18° at a joint");
 tap(angle);
 assert.equal(asked().fit.max_angle_deg, 18); assert.equal(asked().fit.enforce_tangency, true); assert.equal(value("in-angle"), "18");
 ''')

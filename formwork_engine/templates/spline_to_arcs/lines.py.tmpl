@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Spline to Arcs: which splines can be converted, and what goes with one."""
+"""Spline to Arcs: which splines can be replaced, and what goes with one."""
 from __future__ import absolute_import, print_function
 
 from pyrevit import DB
@@ -14,7 +14,7 @@ def is_spline(element):
 
 
 def problem_with(doc, element):
-    """Why this spline can't be converted, in a sentence or two, or None."""
+    """Why this spline can't be replaced, in a sentence or two, or None."""
     if not is_spline(element) or kind_of(element) is None:
         return "Pick a spline drawn as a detail, model or symbolic line."
     if element.GeometryCurve.IsClosed:

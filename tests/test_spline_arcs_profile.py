@@ -202,9 +202,9 @@ class UnitTests(unittest.TestCase):
                  (fp.format_deviation_pair, (0.5001, 0.5, "ft"), ("0.5001 in", "0.5000 in")),
                  (fp.format_deviation_pair, (12.001 / 25.4, 12.0 / 25.4, "mm"), ("12.001 mm", "12.000 mm")),
                  (fp.format_deviation_pair, (0.5, 0.5, "ft"), ("0.500 in", "0.500 in")),
-                 (fp.format_angle_pair, (13.44, 10.0), ("13.4 deg", "10.0 deg")),
-                 (fp.format_angle_pair, (10.0001, 10.0), ("10.0001 deg", "10.0000 deg")),
-                 (fp.format_angle_pair, (-0.01, 0.0), ("0.0 deg", "0.0 deg")))
+                 (fp.format_angle_pair, (13.44, 10.0), ("13.4°", "10.0°")),
+                 (fp.format_angle_pair, (10.0001, 10.0), ("10.0001°", "10.0000°")),
+                 (fp.format_angle_pair, (-0.01, 0.0), ("0.0°", "0.0°")))
         for function, args, want in cases:
             with self.subTest(args=args):
                 self.assertEqual(function(*args), want)
@@ -223,7 +223,7 @@ class UnitTests(unittest.TestCase):
 
     def test_the_log_lists_every_joints_station(self):
         self.assertEqual(fp.joint_stations_line([38.0 / 12.0, 93.5 / 12.0], "ft"),
-                         "Joints along the chain from its start: 3'-2\", 7'-9 1/2\"")
+                         "Joints, measured along the arcs from the start: 3'-2\", 7'-9 1/2\"")
         self.assertEqual(fp.joint_stations_line([], "ft"), "No joints: it is one piece.")
 
 
@@ -276,7 +276,7 @@ class QuickFixTests(unittest.TestCase):
         for measured, current, value in cases:
             with self.subTest(measured=measured, current=current):
                 self.check(fp.suggest_angle_action(measured, current), "max_angle_deg", value,
-                           value and "Allow %d degrees at a joint" % value)
+                           value and "Allow %d° at a joint" % value)
 
 
 class IssueTextTests(unittest.TestCase):
@@ -290,7 +290,7 @@ class IssueTextTests(unittest.TestCase):
         self.assertEqual(issue(float("inf"), 0.5, 6.0, "geometry"), issue(None, 0.5, 6.0, "geometry"))
         self.assertEqual(issue(0.68, 0.5, 6.0, "min_length"),
                          ("Piece 3 is 0.680 in from the spline. The limit is 0.500 in.",
-                          "It is 11.4 in long. Split again, it would be under your shortest piece, 6 in."))
+                          "It is 0'-11 3/8\" long. Split again, it would be under your shortest piece, 6 in."))
         self.assertEqual(issue(0.68, 12 / 25.4, 150 / 25.4, "min_length", "m"),
                          ("Piece 3 is 17.3 mm from the spline. The limit is 12.0 mm.",
                           "It is 290 mm long. Split again, it would be under your shortest piece, 150 mm."))
@@ -304,7 +304,7 @@ class IssueTextTests(unittest.TestCase):
 
     def test_a_kinked_joint_says_what_to_change(self):
         self.assertEqual(fp.tangency_issue_copy(4, 13.44, 10.0), (
-            "The joint after piece 4 bends 13.4 deg. The limit is 10.0 deg.",
+            "The joint after piece 4 turns 13.4°. The limit is 10.0°.",
             "Allow shorter pieces, so that the bend can be split, or a larger angle."))
 
 
