@@ -56,7 +56,7 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    change that line if it is known to be wrong. It isn't yet, so it stays.
 3. Bugs that the source tools share are reported in design-technology: Array Along Path #874, Copy Filters #875, Segment Slicer
    #877, InPlace to Loadable #878, Renumber Along Path #879, Grid Bubbles #880, Bulk Crop Adjust #881, Copy Scope Boxes #882,
-   Spline to Arcs #883, Material Legend and Type Mark Sync in the two after that. Rob gives #877 to an agent there: Revit 2027 has
+   Spline to Arcs #883, Material Legend #885, Type Mark Sync #886. Rob gives #877 to an agent there: Revit 2027 has
    no `Curve.Intersect` that the source calls, and in any year it can delete on the wrong side of a boundary.
 4. The licensed tools: Reload, Pattern Studio, Copy Filters, InPlace to Loadable and Renumber Along Path are built. Left are
    Legend Labels and 3D by Workset, once they are cleared.
