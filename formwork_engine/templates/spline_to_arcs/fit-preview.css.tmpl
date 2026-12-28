@@ -37,8 +37,10 @@
 .sa-wall__band { fill: var(--accent-soft); fill-opacity: .55; stroke: none; }
 .sa-wall__outer { fill: none; stroke: var(--ink); stroke-width: 2.5; }
 .sa-wall__inner { fill: none; stroke: var(--line-strong); stroke-width: 1; }
-/* The exterior face is where the arc is: wide enough to show on both sides of it. */
-.sa-wall__outer.sa-on-arc { stroke-width: 7.5; }
+/* The exterior face is where the arc is: a wide stroke with a gap down it shows as a heavy line on both sides,
+   and leaves the arc readable, thin and dashed ones too. */
+.sa-wall__outer.sa-on-arc { stroke-width: 9; }
+.sa-wall__gap { fill: none; stroke: var(--card); stroke-width: 5; }
 .sa-broken .sa-wall__band { fill: {{ color_status_danger_bg }}; }
 .sa-broken .sa-wall__outer, .sa-broken .sa-wall__inner { stroke: {{ color_status_danger_fg }}; stroke-dasharray: 5 3; }
 .sa-wall__cross { fill: none; stroke: {{ color_status_danger_fg }}; stroke-width: 2; }
@@ -56,6 +58,9 @@
 
 /* Two spaces part a name from its value. */
 .sa-note { z-index: 3; max-width: min(320px, calc(100% - 16px)); max-height: calc(100% - 16px); overflow: hidden; white-space: pre-wrap; }
+/* On a small canvas the note is set tighter, and on a short wide one in two columns, so that all of it shows. */
+.sa-note.sa-note--small { padding: 6px 10px; line-height: 1.35; }
+.sa-note.sa-note--columns { width: 500px; max-width: calc(100% - 16px); column-count: 2; column-gap: 20px; }
 
 /* The chain unrolled, under the canvas. */
 .sa-strip { flex: none; margin-top: 8px; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); cursor: crosshair; }
@@ -98,4 +103,5 @@
   .sa-strip__band { fill: none; }
   .sa-strip__zero, .sa-strip__limit, .sa-strip__joint, .sa-strip__cursor { stroke: CanvasText; }
   .sa-strip__over { fill: CanvasText; }
+  .sa-wall__gap { stroke: Canvas; }
 }

@@ -536,6 +536,41 @@ open("onface"); assert.ok(on().length && on().every(Boolean), on().join());
 D.show(F.walls.model, {move: false}); assert.ok(!on().some(Boolean), "a centerline wall stands clear");
 const wide = Number(CSS.match(/\.sa-wall__outer\.sa-on-arc \{[^}]*stroke-width: ([\d.]+)/)[1]);
 assert.ok(wide >= 7, "wider than the arc over it, on both sides");
+// A card-colored gap parts the arc from it, so a thin or dashed arc stays readable.
+open("onface");
+const gap = Number(CSS.match(/\.sa-wall__gap \{[^}]*stroke-width: ([\d.]+)/)[1]);
+assert.ok(gap > 3 && wide - gap >= 3, "gap " + gap + " of " + wide);
+assert.equal(find("path.sa-wall__gap").length, find("path.sa-wall__outer").length);
+assert.equal(d(find("path.sa-wall__gap")[0]), d(find("path.sa-wall__outer")[0]));
+D.show(F.walls.model, {move: false}); assert.equal(find("path.sa-wall__gap").length, 0);
+''')
+
+    def test_a_framed_piece_stands_clear_of_its_note(self):
+        self.run_drawing(r'''
+const model = open("base");
+for (const [width, height, noteWidth, noteHeight] of [[800, 500, 320, 230], [574, 278, 320, 190], [336, 278, 320, 180], [821, 158, 500, 120]]) {
+  Object.assign(canvas, {clientWidth: width, clientHeight: height}); D.resize();
+  Object.assign(note(), {offsetWidth: noteWidth, offsetHeight: noteHeight});
+  for (let i = 0; i < model.segments.length; i++) {
+    D.pin(i); D.frame(i); await wait(400);
+    const left = parseFloat(note().style.left), top = parseFloat(note().style.top);
+    arc(i).forEach(p => assert.ok(!(p[0] > left && p[0] < left + noteWidth && p[1] > top && p[1] < top + noteHeight),
+      "piece " + i + " under its note at " + width + " x " + height));
+    arc(i).forEach(p => assert.ok(p[0] >= 0 && p[0] <= width && p[1] >= 0 && p[1] <= height, "piece " + i + " off " + width + " x " + height));
+  }
+}
+''')
+
+    def test_the_note_is_set_tighter_on_a_small_canvas(self):
+        self.run_drawing(r'''
+open("base");
+const has = name => note().classList.contains(name);
+D.pin(0); assert.ok(!has("sa-note--small") && !has("sa-note--columns"));
+Object.assign(canvas, {clientWidth: 821, clientHeight: 158}); D.resize();
+assert.ok(has("sa-note--small") && has("sa-note--columns"), "short and wide: two columns");
+Object.assign(canvas, {clientWidth: 336, clientHeight: 278}); D.resize();
+assert.ok(has("sa-note--small") && !has("sa-note--columns"), "narrow: one");
+assert.match(CSS, /\.sa-note\.sa-note--columns \{[^}]*column-count: 2/);
 ''')
 
     def test_the_pinned_note_docks_away_from_its_piece_and_stays_on_the_canvas(self):

@@ -401,9 +401,11 @@
       chain.walls = S.target.walls.map(function (band, i) {
         var index = model.walls.walls[i].index, mod = broken[index] ? " sa-broken" : "";
         var group = el("g", { "class": "sa-wall" + mod, "data-wall": index }, chain.wallGroup);
-        var outer = "sa-wall__outer" + (underArc(model.segments[index], band.outer[(POINTS - 1) / 2]) ? " sa-on-arc" : "");
+        var under = underArc(model.segments[index], band.outer[(POINTS - 1) / 2]);
         return { band: el("path", { "class": "sa-wall__band" }, group), inner: el("path", { "class": "sa-wall__inner" }, group),
-          outer: el("path", { "class": outer }, group), cross: broken[index] ? el("path", { "class": "sa-wall__cross" }, group) : null };
+          outer: el("path", { "class": "sa-wall__outer" + (under ? " sa-on-arc" : "") }, group),
+          gap: under ? el("path", { "class": "sa-wall__gap" }, group) : null,
+          cross: broken[index] ? el("path", { "class": "sa-wall__cross" }, group) : null };
       });
     }
 
@@ -511,8 +513,10 @@
 
     /* -- the camera ------------------------------------------------------------ */
 
-    function cameraFor(points, limit) {
-      var w = S.size[0] || 800, h = S.size[1] || 500;
+    // The camera that shows these points in the middle of the canvas, or of the part of it given as [left, top].
+    function cameraFor(points, limit, from) {
+      var left = from ? from[0] : 0, upper = from ? from[1] : 0;
+      var w = (S.size[0] || 800) - left, h = (S.size[1] || 500) - upper;
       var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
       points.forEach(function (p) {
         x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]);
@@ -521,7 +525,7 @@
       var margin = Math.min(36, w * 0.1, h * 0.1);      // room for the marks and labels around the chain
       var scale = Math.min((w - 2 * margin) / Math.max(x1 - x0, 0.01), Math.max(h - 2 * margin, 20) / Math.max(y1 - y0, 0.01));
       if (limit) scale = Math.min(scale, limit);
-      return { scale: scale, tx: w / 2 - (x0 + x1) / 2 * scale, ty: h / 2 + (y0 + y1) / 2 * scale };
+      return { scale: scale, tx: left + w / 2 - (x0 + x1) / 2 * scale, ty: upper + h / 2 + (y0 + y1) / 2 * scale };
     }
 
     function fitCamera() {
@@ -536,7 +540,16 @@
     function segmentCamera(index) {
       var points = S.target.segments[index].points.slice();
       if (wallsShown() && S.target.walls[index]) points = points.concat(S.target.walls[index].outer, S.target.walls[index].inner);
-      return cameraFor(points, fitCamera().scale * 64);
+      var limit = fitCamera().scale * 64;
+      if (index !== S.pinned || !note.offsetWidth) return cameraFor(points, limit);
+      // Its note is on the canvas: the piece is framed beside it or under it, whichever shows it larger.
+      var w = S.size[0] || 800, h = S.size[1] || 500, best = null;
+      [[note.offsetWidth + 16, 0], [0, note.offsetHeight + 16]].forEach(function (from) {
+        if (w - from[0] < 48 || h - from[1] < 48) return;
+        var found = cameraFor(points, limit, from);
+        if (!best || found.scale > best.scale) best = found;
+      });
+      return best || cameraFor(points, limit);
     }
 
     function setCamera(to) { camera.scale = to.scale; camera.tx = to.tx; camera.ty = to.ty; }
@@ -721,6 +734,7 @@
         var nodes = chain.walls[i], last = outer.length - 1;
         nodes.band.setAttribute("d", pathOf(outer.concat(inner.slice().reverse())) + "Z");
         nodes.outer.setAttribute("d", pathOf(outer));
+        if (nodes.gap) nodes.gap.setAttribute("d", pathOf(outer));
         nodes.inner.setAttribute("d", pathOf(inner) + "M" + px(outer[0]) + "L" + px(inner[0]) +
           "M" + px(outer[last]) + "L" + px(inner[last]));
         if (nodes.cross) nodes.cross.setAttribute("d", cross(screen(band.middle), 6));
@@ -1078,6 +1092,9 @@
       else if (S.pinned !== null && S.shown) text = segmentNote(S.pinned);
       if (text === null) { note.classList.remove("visible"); note.textContent = ""; return; }
       note.textContent = text;
+      var w = S.size[0] || 800, h = S.size[1] || 500, small = w < 480 || h < 260;
+      note.classList[small ? "add" : "remove"]("sa-note--small");
+      note.classList[h < 260 && w >= 560 ? "add" : "remove"]("sa-note--columns");
       note.classList.add("visible");
       if (at) ui().placeBeside(note, canvas, at[0], at[1]);
       else dockNote(S.pinned);

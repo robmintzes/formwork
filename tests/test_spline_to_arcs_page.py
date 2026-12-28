@@ -311,6 +311,11 @@ class RenderTests(unittest.TestCase):
         self.assertIn("scroll-padding-bottom: var(--sa-foot", tall)
         self.assertEqual(css.count("position: sticky"), 1)
 
+    def test_the_preview_pane_scrolls_rather_than_losing_its_numbers_under_the_foot(self):
+        css = rendered()["tool.css"]
+        wide = css[css.index("@media (min-width: 761px)"):]
+        self.assertIn(".sa .ws-preview { overflow-y: auto; }", wide)
+
     def test_the_pages_classes_stay_clear_of_the_drawings(self):
         ours = set(re.findall(r"\bsa-[\w-]+", rendered()["tool.html"] + rendered()["tool.css"]))
         self.assertFalse({name for name in ours if re.match(r"sa-(strip|comb|joint|segment|legend|source|wall|dim|drawing)", name)}, ours)
@@ -541,6 +546,27 @@ type($("in-tolerance"), "0.4"); assert.equal(problemAt("in-tolerance"), ""); ass
 await wait(100); await reply("preview", D.first.model);
 type($("in-tolerance"), ""); tap(run());
 assert.equal(sent("execute").length, 0); assert.equal(problemAt("in-tolerance"), "Enter 0.05 to 6 in.");
+''')
+
+    def test_an_angle_says_its_range_with_the_sign(self):
+        self.run_page(r'''
+await open();
+type($("in-angle"), "90"); await wait(700);
+assert.equal(problemAt("in-angle"), "Enter 0 to 45°.");
+moveFocus($("in-tolerance"));
+assert.equal(problemAt("in-angle"), "Enter 0 to 45°.");
+''')
+
+    def test_a_wrong_number_with_no_preview_yet_does_not_claim_to_be_reading(self):
+        self.run_page(r'''
+await flush();
+await reply("init_data", D.init);
+await fail("preview", "Revit was busy.");
+type($("in-tolerance"), "99"); await wait(700);
+assert.equal(note(), "Correct the marked field to go on."); assert.ok(locked(run()));
+type($("in-tolerance"), "0.5"); await wait(100);
+assert.equal(note(), "Reading the spline…"); await reply("preview", D.first.model);
+assert.ok(!locked(run()));
 ''')
 
     def test_metric_limits_are_round_and_inside_pythons(self):

@@ -164,7 +164,9 @@
   }
   // Marks a field, or clears it.
   function good(field) {
-    var fine = ui.checkNumber($(field.input), unitOf(field.kind));
+    var input = $(field.input), fine = ui.checkNumber(input, unitOf(field.kind));
+    // The kit puts a space before a unit, and the degree sign takes none.
+    if (!fine && field.kind === "angle") text(field.input + "-problem", "Enter " + input.min + " to " + input.max + "°.");
     if (!fine && $("rules").contains($(field.input))) $("rules").open = true;      // a mistake is never folded away
     return fine;
   }
@@ -681,6 +683,7 @@
         : ["Closing this window to make the change in Revit.", ""];
     }
     if (!S.model) {
+      if (!fine && NUMBERS.some(marked)) return ["Correct the marked field to go on.", "problem"];
       return S.failure ? [S.failure + " Press the button to try again, or close this window and run the tool again.", "problem"]
         : ["Reading the spline…", ""];
     }
