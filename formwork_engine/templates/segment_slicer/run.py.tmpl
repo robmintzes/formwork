@@ -6,7 +6,7 @@ transaction takes it back when one of them has changed.
 """
 from __future__ import absolute_import, print_function
 
-from {{ package }}.changes import Refused, in_one_step, in_transaction
+from {{ package }}.changes import Refused, Unsure, in_one_step, in_transaction
 from {{ package }}.compat import eid_int
 from {{ package }}.log import log
 
@@ -15,8 +15,8 @@ __author__ = {{ author_literal }}
 UNDO = "Segment Slicer"
 
 
-def failed(reason):
-    return {"status": "failed", "summary": "Nothing was changed", "counts": {"ok": 0, "warn": 0, "fail": 1}, "items": [], "log": [reason]}
+def failed(reason, summary="Nothing was changed"):
+    return {"status": "failed", "summary": summary, "counts": {"ok": 0, "warn": 0, "fail": 1}, "items": [], "log": [reason]}
 
 
 def run(doc, review):
@@ -38,6 +38,8 @@ def run(doc, review):
             target.replacement.check()
     try:
         in_one_step(doc, UNDO, and_look)
+    except Unsure as reason:
+        return failed(u"{}".format(reason), "The change may be partly there")
     except Refused as reason:
         log(u"Segment Slicer: refused: {}", reason)
         return failed(u"{}".format(reason))

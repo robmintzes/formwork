@@ -22,6 +22,10 @@ def shape(element):
     return tuple(round(value, 6) for end in (0, 1) for value in (curve.GetEndPoint(end).X, curve.GetEndPoint(end).Y))
 
 
+def refuse():
+    raise revit.InvalidOperationException("Not now.")
+
+
 class ToolCase(unittest.TestCase):
     KIND, OVERLAPS = "detail", True
 
@@ -403,6 +407,13 @@ class WindowTests(ToolCase):
         self.open([self.drawing.line(0, 0, 10, 0)], [self.drawing.line(4, -5, 4, 5)])
         self.assertEqual([[round(value, 9) for value in point] for point in self.window.preview()["cuts"]], [[5, 0]])
 
+    def test_a_view_without_directions_is_no_trouble(self):
+        self.use(Drawing("model"))
+        target, box = self.square()
+        with mock.patch.object(revit.ViewPlan, "RightDirection", property(lambda view: refuse()), create=True):
+            window = self.open([target], box)
+        self.assertEqual(window.preview()["counts"]["new"], 3)
+
     def test_picking_again_is_over_once_a_run_has_started(self):
         target, box = self.square()
         self.open([target], box)
@@ -452,6 +463,12 @@ class RunTests(ToolCase):
             self.lines()[-1].IsValidObject = False
         self.doc.at_commit = erase
         self.undone("changed or deleted while Revit saved them")
+
+    def test_a_change_that_may_be_partly_there_is_not_called_undone(self):
+        with mock.patch.object(self.doc.Create, "NewDetailCurve", staticmethod(lambda view, curve: None)), \
+                mock.patch.object(revit.Transaction, "RollBack", return_value="Pending"):
+            result = self.run_it()
+        self.assertEqual((result["status"], result["summary"]), ("failed", "The change may be partly there"))
 
     def test_something_that_goes_unannounced_undoes_everything(self):
         self.doc.goes_too = [Thing(self.doc, "Tag", "OST_DetailComponentTags")]

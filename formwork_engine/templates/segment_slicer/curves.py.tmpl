@@ -75,7 +75,8 @@ class Frame(object):
         if plane is None:
             raise Refused("Revit no longer has the plane that the cutting curves are drawn on.")
         self.origin, self.x, self.y, self.normal = plane
-        axes = view_axes(*[(way.X, way.Y, way.Z) for way in (view.RightDirection, view.UpDirection, self.normal)])
+        ways, _ = refused(lambda: [(way.X, way.Y, way.Z) for way in (view.RightDirection, view.UpDirection, self.normal)])
+        axes = None if ways is None else view_axes(*ways)       # a schedule, for one, has no directions
         if axes is not None:
             self.x, self.y = DB.XYZ(*axes[0]), DB.XYZ(*axes[1])
 
