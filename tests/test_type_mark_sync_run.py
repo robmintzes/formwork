@@ -178,6 +178,10 @@ class ReadingTests(ToolCase):
         model = self.window.preview({"generic": True})
         self.assertEqual(self.row(COUNTER, model)["status"], "decision")
         self.assertEqual([part["mark"] for part in self.type(COUNTER, model)["parts"] if part["label"] == "A family in it"], ["WD-02"])
+        self.kind(COUNTER).Parameters = []
+        counter.shape = []
+        self.changed()
+        self.assertEqual(self.row(COUNTER, self.window.preview({"generic": True}))["status"], "decision", "also when it is the only mark")
         with mock.patch.object(self.script.reader, "MOST_NESTED", 1):
             self.changed()
             self.assertIn("more than 1 families", " ".join(self.type(COUNTER, self.window.preview({"generic": True}))["warnings"]))

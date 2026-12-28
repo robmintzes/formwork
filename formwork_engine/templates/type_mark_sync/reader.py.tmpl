@@ -177,8 +177,7 @@ class Glazing(object):
             self.found.update([(number, source["material_id"]) for source in own])
             self.sources += [dict(source, from_id=number) for source in own]
         shapes = self.notes.read("the materials of a " + role, lambda: list(element.GetMaterialIds(False))) if element is not None else []
-        # Revit can have nothing to say of an element's geometry. Then what its type says has to do.
-        as_said = bool(self.seen[number]) and (not shapes or bool(self.seen[number].intersection([eid_int(each) for each in shapes])))
+        as_said = bool(self.seen[number].intersection([eid_int(each) for each in shapes]))
         for each in shapes:
             material, same = self.materials.get(each), (number, eid_int(each))
             if same not in self.found and (material["material_mark"] or not as_said):
