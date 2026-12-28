@@ -93,7 +93,8 @@
 .cf .cf-row[tabindex]:focus-visible { outline-offset: -2px; }
 .cf-cell { display: flex; align-items: center; min-width: 0; }
 .cf-cell--name { flex: 1 1 150px; }
-.cf-row--template .cf-cell--name { flex-basis: 280px; }
+/* As wide as the name, beside the arrow and the box: what follows drops a line only when it has to. */
+.cf-row--template .cf-cell--name { flex-basis: auto; max-width: calc(100% - 64px); }
 .cf-cell--aside { flex: 0 1 auto; justify-content: flex-end; flex-wrap: wrap; gap: 2px 10px; margin-left: auto; }
 .cf-row__name { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-mono); line-height: 1.6; }
 label.cf-row__name { cursor: pointer; }
@@ -185,10 +186,13 @@ label.cf-row__name { cursor: pointer; }
 .cf-lead { color: var(--ink); font-weight: {{ font_weight_label }}; }
 .cf .ws-actions .btn { white-space: nowrap; }
 .cf .ws-primary { justify-content: center; }
-/* Locked, not faded. While a copy runs the primary keeps its own look: its label says what is being copied. */
+/* Locked, not faded. */
 .cf .btn[aria-disabled="true"] { opacity: 1; cursor: default; }
 .cf .btn--secondary[aria-disabled="true"], .cf:not([data-copying]) .btn--primary[aria-disabled="true"] { border-color: var(--line); background: var(--sunken); color: color-mix(in srgb, {{ color_text_secondary }} 80%, {{ color_text_primary }}); }
 .cf .btn--primary[aria-disabled="true"]:hover::before { inset: -6px; }
+/* While it copies the button says what is being copied: locked like the others, its words at full strength. */
+.cf[data-copying] .ws-actions .btn--primary[aria-disabled="true"] { border-color: var(--line); background: var(--sunken); color: var(--ink); cursor: progress; }
+.cf[data-copying] .ws-actions .btn--primary[aria-disabled="true"]::before { content: none; }
 
 /* Activity: a drawer between the header and the footer, which stay in reach. */
 .cf-shade { justify-content: flex-end; align-items: stretch; padding: 0; }
@@ -250,5 +254,5 @@ label.cf-row__name { cursor: pointer; }
   .cf .ws-rail[inert] .cf-option[aria-selected="true"] .cf-disc, .cf .ws-rail[inert] .ws-check input:checked + .ws-check__box { border-color: GrayText; background: GrayText; }
   .cf .ws-actions .btn[aria-disabled="true"] { border-color: GrayText; background: Canvas; color: GrayText; }
   .cf[data-copying] .ws-actions .btn[aria-disabled="true"] { color: CanvasText; }
-  .cf[data-copying] .ws-actions .btn--primary[aria-disabled="true"] { border-color: Highlight; background: Highlight; color: HighlightText; }
+  .cf[data-copying] .ws-actions .btn--primary[aria-disabled="true"] { border-color: GrayText; background: Canvas; color: CanvasText; }
 }
