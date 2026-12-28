@@ -147,7 +147,8 @@ class MaterialLegendWindow(WebToolWindow):
     def apply(self, revision=None):
         """Carry out what the model with this revision showed. {"changed": [{"name", "what"}]} with nothing written, when the project
         has changed so that something else would happen, or {"done": what writer.run returns, and after a success "views", the list
-        as it is now, and "state", what the page's state becomes: the legend that is there now}. Ask for a new ``preview`` after
+        as it is now, "state", what the page's state becomes: the legend that is there now, and after a new view "next", what to
+        do with it}. Ask for a new ``preview`` after
         either. Raises unless it was the last model."""
         self._at_home()
         if self.plan is None or revision != self.revision or not self.plan["primary"]["enabled"]:
@@ -169,15 +170,19 @@ class MaterialLegendWindow(WebToolWindow):
     def _after(self, done, plan):
         """What the page goes on with. The legend is drawn, whatever comes now."""
         done["state"], done["views"], self.placed = dict(self.state, anchor=None), None, {}
+        new, shown = plan["mode"] == "draw" and plan["target"]["view_id"] is None, False
         if done["view"] is not None:
             done["state"]["target"] = done["view"]
         try:
-            if plan["mode"] == "draw" and plan["target"]["view_id"] is None:
+            if new:
                 self.uidoc.ActiveView = self.doc.GetElement(eid(done["view"]))
+                shown = True
             else:
                 self.uidoc.RefreshActiveView()      # Revit doesn't repaint by itself while this window is open
         except Exception as error:
             log(u"Material Legend: the view was not shown: {}", error)
+        if new:
+            done["next"] = rules.next_step(plan["target"]["kind"], shown)
         try:
             project = self._project()
             done["views"], done["state"]["new_name"] = plans.views_payload(project), plans.default_new_name(project)

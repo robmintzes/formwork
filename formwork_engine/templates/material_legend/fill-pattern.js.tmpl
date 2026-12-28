@@ -112,11 +112,11 @@
     var say = function (words) { if (notes.indexOf(words) < 0) notes.push(words); };
     var svg = make("svg", { "class": "ml-swatch", width: width, height: height, viewBox: "0 0 " + width + " " + height,
       overflow: "hidden", "aria-hidden": "true", focusable: "false" });
-    var bg = layer(svg, swatch && swatch.bg, patterns, options, say);
-    var fg = layer(svg, swatch && swatch.fg, patterns, options, say);
-    var frame = make("rect", { "class": "ml-frame", x: 0.5, y: 0.5, width: Math.max(0, width - 1), height: Math.max(0, height - 1),
+    // Without a pattern, only the solid frame is left, which is what prints.
+    layer(svg, swatch && swatch.bg, patterns, options, say);
+    layer(svg, swatch && swatch.fg, patterns, options, say);
+    make("rect", { "class": "ml-frame", x: 0.5, y: 0.5, width: Math.max(0, width - 1), height: Math.max(0, height - 1),
       fill: "none" }, svg);
-    if (!bg && !fg) frame.setAttribute("stroke-dasharray", "2 2");
     return { element: svg, notes: notes };
   }
 

@@ -803,6 +803,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Code review:** round one by Gemini 4 Neon and Claude Fable 5.2, separately (22 findings, 18 different ones; all accepted, two in
   part). Round two by Neon (six findings, five accepted; the sixth was about records that no version has written). GPT-6.3 Astra was
   at its usage limit.
+- **Interface review:** both rounds by Claude Fable 5.2 (11 findings, then six, all accepted, two of them in a lighter form). The
+  fixes from the second round have tests but no third review.
 
 ## R22 - Type Mark Sync (2026-12-28)
 

@@ -15,6 +15,9 @@
   var BROKEN_MIDWAY = "The page stopped working while Revit was making the change. Look at the project; one Undo takes the change back. " +
     "Then close this window and run the tool again.";
   var UNSURE = "The change may be partly there";
+  var UNDO = "One Undo takes it all back.";
+  var REFUSED = "You can try once more. If Revit refuses again, copy the report and send it to whoever looks after your toolbar.";
+  var REFUSED_AGAIN = "Revit refused again. Copy the report and send it to whoever looks after your toolbar.";
   var SIZES = ["box_w", "box_h", "space", "gap"];
   var NEW_TARGETS = ["new", "new_legend"];
   var USUAL = { box_w: 0.75, box_h: 0.375, pitch: 0.5, gap: 0.125 };      // inches, until the plan has its own
@@ -27,9 +30,9 @@
     removeOrphans: true, anchor: null,
     show: "in_use", query: "", scopes: {}, current: null, row: null, lastSizes: null,
     model: null, seq: 0, sent: -1, answered: -1, slow: false, slowTimer: null, laterTimer: null, sayTimer: null, foundTimer: null,
-    typing: {}, pauseTimers: {}, said: null, found: "", lead: "", quiet: false, early: false, onScreen: null,
+    typing: {}, pauseTimers: {}, said: null, found: "", lead: "", quiet: false, early: false, onScreen: null, rule: "", how: "",
     reading: false, viewing: false, viewSeq: 0, unreadView: null, placing: false, applying: false,
-    failure: "", failed: "", gone: "", placeProblem: "", again: false, after: "", dirty: false, touched: false, away: false,
+    failure: "", failed: "", gone: "", placeProblem: "", again: false, retried: false, after: "", dirty: false, touched: false, away: false,
     asking: false, broken: "", report: ""
   };
   var materials = {}, items = {}, labelRows = {}, previewRows = {};
@@ -182,13 +185,14 @@
   }
   function paintWhere() {
     var draw = S.mode === "draw", data = S.data;
-    ["draw", "types"].forEach(function (name) { $("mode-" + name).checked = name === S.mode; });
-    $("modes").style.setProperty("--n", "2");
-    $("modes").style.setProperty("--i", draw ? "0" : "1");
+    $("mode-types").checked = !draw;
     show($("types-words"), !draw);
-    show($("where-draw"), draw);
-    if (!draw) return;
+    // Making types only, no view is needed. What was chosen stays in sight, and can't be changed.
+    $("view").disabled = $("new-name").disabled = !draw;
+    show($("where-words"), draw);
+    show($("place-block"), draw);
     paintViews();
+    if (!draw) return;
     text($("no-legend-words"), "A new legend view is not available. Revit can only make one by copying a legend view, and this project has none. " +
       "Make one in Revit: View > Legends > Legend.");
     show($("no-legend-words"), !data.can_make_legend);
@@ -196,24 +200,27 @@
     show($("name-field"), fresh);
     if (fresh && document.activeElement !== name && name.value !== S.newName) name.value = S.newName;
     var m = modelFor();
-    if (m) text($("sheet-rule"), m.target.sheet_rule);
-    else if (!S.model || S.answered === S.seq) text($("sheet-rule"), "");
+    if (m) S.rule = m.target.sheet_rule;
+    else if (!S.model || S.answered === S.seq) S.rule = "";
     paintPlace();
   }
+  // One note under the view: which sheets it can go on, and where in it the legend goes.
   function paintPlace() {
-    var m = modelFor(), button = $("btn-place"), words = $("place-words");
+    var m = modelFor(), button = $("btn-place");
     show($("place-block"), !isNew(S.target));
-    if (S.viewing) { text(words, "Reading the legend in this view…"); show(button, false); }
+    if (S.viewing) { S.how = "Reading the legend in this view…"; show(button, false); }
     else if (m && m.placement_label) {
-      text(words, m.needs_placement ? "Press Place legend, then click in the view where the top left corner of the legend goes."
-        : "A place is picked. The top left corner of the legend goes where you clicked.");
+      S.how = m.needs_placement ? "Press Place legend, then click in the view where the top left corner of the legend goes."
+        : "A place is picked. The top left corner of the legend goes where you clicked.";
       text(button, m.needs_placement ? m.placement_label : "Pick another place");
       show(button, true);
     } else if (m && m.target.has_legend) {
-      text(words, m.followed_move ? "You moved this legend in Revit. It is updated where it is now."
-        : "The legend is updated where it is. To move it, drag the whole legend in Revit.");
+      S.how = m.followed_move ? "You moved this legend in Revit. It is updated where it is now."
+        : "The legend is updated where it is. To move it, drag the whole legend in Revit.";
       show(button, false);
-    } else if (!m && S.answered === S.seq) { text(words, ""); show(button, false); }
+    } else if (!m && S.answered === S.seq) { S.how = ""; show(button, false); }
+    // While another view's legend is read, the rule is still the last view's.
+    text($("where-words"), [S.viewing ? "" : S.rule, isNew(S.target) ? "" : S.how].filter(Boolean).join(" "));
     lock(button, S.placing || S.viewing);
     text($("place-problem"), S.placeProblem);
     show($("place-problem"), !!S.placeProblem);
@@ -274,7 +281,7 @@
     if (words().length) return "No material matches. Try fewer letters.";
     var scope = scopeOf(S.show), read = S.scopes[S.show];
     if (scope) return !read || read.loading ? scope.loading : read.error ? read.error : scope.empty;
-    return S.show === "all" ? "No material to list." : "No material is in use yet. Show all materials to see more.";
+    return S.show === "all" ? "No material to list." : "No material is in use yet. Set Show to All materials to see more.";
   }
   function paintMaterials() {
     var shown = found(), ids = {};
@@ -289,6 +296,8 @@
       one.box.tabIndex = material.id === S.current ? 0 : -1;
     });
     var searching = words().length > 0, open = shown.filter(function (material) { return !rowOf(material.id); }).length;
+    // Without a material there is nothing to count or to check, only the reason and Read again.
+    ["pick-count", "btn-check", "btn-uncheck", "show-words"].forEach(function (id) { show($(id), S.data.materials.length > 0); });
     text($("pick-count"), S.rows.length + " checked · " + (searching ? shown.length + " found" : shown.length + " listed"));
     text($("btn-check"), searching ? "Check " + shown.length + " found" : "Check all " + shown.length);
     lock($("btn-check"), !open);
@@ -504,8 +513,10 @@
     show($("labels-words"), nodes.length > 1);
     show($("labels-empty"), !nodes.length);
     var named = S.model ? S.model.rows.filter(function (row) { return row.type_name; })[0] : null;
-    text($("prefix-words"), "Each material gets a filled-region type named " + S.prefix + " plus its label" +
-      (named ? ", like " + named.type_name + "." : "."));
+    text($("shared-words"), "Each material gets one filled-region type, named " + (S.prefix.trim() ? S.prefix + " and" : "after") + " its label. All legends share it: " +
+      "a new label here renames the type, but the text in other legends stays.");
+    text($("prefix-words"), named ? "For example: " + named.type_name : "");
+    show($("prefix-words"), !!named);
   }
   function focusRow(id, part) {
     S.row = id;
@@ -521,7 +532,9 @@
     S.rows.splice(to, 0, S.rows.splice(at, 1)[0]);
     S.row = id;
     S.touched = S.dirty = true;
-    change(nameOf(id) + " moved to row " + (to + 1) + " of " + S.rows.length + ".");
+    // At once: the row has moved, whatever the preview says next.
+    ui.announce(nameOf(id) + " moved to row " + (to + 1) + " of " + S.rows.length + ".");
+    change("");
     if (part) focusRow(id, part);
   }
   function takeOut(id) {
@@ -693,10 +706,13 @@
     $("label-list").setAttribute("data-border", borderLook());
     show(list, nodes.length > 0);
 
+    var types = S.mode === "types";
+    text($("title-preview"), types ? "The types" : "The legend");
+    attribute($("sheet"), "aria-label", (types ? "The types" : "The legend") + " as " + (types ? "they" : "it") + " will be");
     var empty = "";
-    if (!nodes.length) {
-      empty = !S.data.materials.length ? "This project has no materials. Add some in Revit, then press Read again."
-        : !S.rows.length ? "Check materials to see the legend here." : "No preview yet.";
+    if (!nodes.length && S.data.materials.length) {
+      empty = S.rows.length ? "No preview yet." : types ? "Check materials to see the types here."
+        : "Check materials to see the legend here. To update a legend that this tool drew, choose its view.";
     }
     text($("preview-empty"), empty);
     show($("preview-empty"), !!empty);
@@ -716,8 +732,10 @@
         return !!shape && shape.target === "model" && !shape.solid;
       });
     });
-    var said = !rows.length ? "" : S.mode === "types" ? "The swatches show what each filled-region type looks like." :
-      fit < 0.995 ? "Shown at " + Math.max(1, Math.round(fit * 100)) + "% of printed size, to fit." : "Shown at printed size.";
+    // Only the swatches are to scale: rows keep a height that can be read. Revit's API gives no width for a line weight.
+    var size = fit < 0.995 ? Math.max(1, Math.round(fit * 100)) + "% of printed size, to fit" : "printed size";
+    var said = !rows.length ? "" : (types ? "The swatches show what each filled-region type looks like."
+      : "Swatches at " + size + ". Labels and spacing are not to scale, and a label prints beside the middle of its swatch.") + " Line weights are not shown.";
     if (model) said += " Model patterns are drawn at the view's scale, 1:" + m.scale + ".";
     text($("sheet-words"), said);
   }
@@ -802,7 +820,7 @@
       return S.slow ? { words: "Updating the preview…" } : null;
     }
     var m = S.model;
-    if (!S.data.materials.length) return { words: "This project has no materials, so there is no legend to make." };
+    if (!S.data.materials.length) return { words: "Nothing to make yet." };     // the materials say why
     if (m.errors.length) {
       var first = visibleErrors()[0];
       return first ? { words: "Can't run yet. " + first.message, problem: true } : { words: "Reading what you type…" };
@@ -810,7 +828,7 @@
     var said = (m.status.lead + " " + m.status.rest).trim();
     if (!m.primary.enabled) return { words: said };
     var lead = S.again ? "Pressing again tries the same change. " : S.early ? "Check the preview, then press again. " : "";
-    return { words: lead + said + " One Undo takes it all back." };
+    return { words: lead + said + " " + UNDO };
   }
   function stateWords() {
     if (S.applying) return "Changing in Revit…";
@@ -819,6 +837,7 @@
     if (S.viewing) return "Reading the legend…";
     if (S.slow) return "Updating the preview…";
     if (S.failure) return S.failed === "read" ? "Project not read" : "Preview not current";
+    if (S.data && !S.data.materials.length) return "No materials";
     if (S.after) return S.after;
     if (S.answered !== S.seq || !S.model) return null;
     if (visibleErrors().length) return "Check the settings";
@@ -880,7 +899,8 @@
     S.sayTimer = setTimeout(function () {
       var words = $("action-note").textContent, parts = [];
       if (S.lead) parts.push(S.lead);
-      if (words !== S.said) parts.push(words);
+      // Only what changed: the sentence about Undo, once said, is not said after every check.
+      if (words !== S.said) parts.push(S.said.indexOf(UNDO) >= 0 ? words.replace(UNDO, "").trim() : words);
       if (parts.length) ui.announce(parts.join(" "));
       S.said = words;
       S.lead = "";
@@ -1011,8 +1031,8 @@
     S.asking = true;
     ui.ask({
       title: "Use the legend in " + (view ? view.name : "this view") + "?",
-      body: "That legend has " + count(theirs.length, "row") + " and its own sizes. They would replace the " +
-        count(S.rows.length, "row") + " that you set up.",
+      body: (view ? view.name : "This view") + " has a legend with " + count(theirs.length, "row") + " and its own sizes. Use them, or keep the " +
+        count(S.rows.length, "row") + " that you set up? If you keep yours, they replace that legend when you press Update legend.",
       confirm: "Use its rows",
       cancel: "Keep my rows"
     }).then(function (yes) {
@@ -1028,10 +1048,10 @@
     moveOn();
     paint();
     bridge.call("target_defaults", { view: view }).then(function (defaults) {
-      if (seq !== S.viewSeq) return;
+      if (seq !== S.viewSeq || S.broken) return;
       viewRead(defaults);
     }, function (error) {
-      if (seq !== S.viewSeq) return;
+      if (seq !== S.viewSeq || S.broken) return;
       report("target_defaults failed: " + reasonOf(error), error.stack);
       S.viewing = false;
       S.unreadView = view;
@@ -1067,8 +1087,9 @@
       if (words) ui.announce(words);
     }
     bridge.call("place", { view: S.target }).then(function (result) {
+      if (S.broken) return;
       var anchor = result && result.anchor;
-      back(anchor ? "" : "No place was picked.");
+      back(anchor ? "" : S.anchor ? "The place stays where it was." : "No place was picked.");
       if (anchor) {
         S.anchor = anchor;
         S.dirty = true;
@@ -1077,6 +1098,7 @@
       if (!$("btn-place").hidden) $("btn-place").focus();
     }, function (error) {
       report("place failed: " + reasonOf(error), error.stack);
+      if (S.broken) return;
       back("");
       S.placeProblem = sentence(reasonOf(error));
       paint();
@@ -1130,6 +1152,7 @@
     paint();
     bridge.call("init_data").then(function (data) {
       S.reading = false;
+      if (S.broken) return;
       takeData(data);
       $("main-body").inert = false;
       send();
@@ -1137,6 +1160,7 @@
     }, function (error) {
       report("init_data failed: " + reasonOf(error), error.stack);
       S.reading = S.quiet = false;
+      if (S.broken) return;
       S.failure = reasonOf(error);
       S.failed = "read";
       paint();
@@ -1185,6 +1209,7 @@
   function apply() {
     S.applying = true;
     S.early = false;
+    S.retried = S.again;
     forget();
     S.report = "";
     show($("result"), false);               // it is about the run before
@@ -1193,14 +1218,34 @@
     ui.setState("submitting");
     ui.announce("Revit is making the change.");
     paint();
+    var answer = null;
     bridge.call("apply", { revision: S.model.revision }).then(function (result) {
-      if (result && result.changed) finish(showChanged(result.changed));
+      answer = result;
+      if (S.broken) answeredBroken(result);
+      else if (result && result.changed) finish(showChanged(result.changed));
       else if (result && result.done) finish(showDone(result.done));
       else throw new Error("Revit did not say what happened.");
     }, function (error) {
       report("apply failed: " + reasonOf(error), error.stack);
-      finish(showFailed(reasonOf(error)));
-    }).catch(breakDown);
+      if (S.broken) answeredBroken(null);
+      else finish(showFailed(reasonOf(error)));
+    }).catch(function (error) {
+      breakDown(error);
+      answeredBroken(answer);
+    });
+  }
+  // The page broke during the run, and stays as it stopped. All that is left to say is what Revit answered.
+  function answeredBroken(result) {
+    var done = result && result.done, words;
+    if (done && done.status === "success") words = "Revit made the change: " + sentence(done.summary) + " One Undo takes it back.";
+    else if (done && done.summary === UNSURE) words = sentence(UNSURE) + " Look at the legend in Revit. One Undo takes the change back.";
+    else if (result && !done && !result.changed) words = "Revit did not say what happened. Look at the project.";
+    else words = "Nothing was changed.";
+    S.applying = false;
+    S.broken = "The page stopped working. " + words + " Close this window and run the tool again.";
+    text($("action-note"), S.broken);
+    ui.setState(done && done.status === "success" ? "done" : "failure");
+    ui.announce(S.broken);
   }
   // Whatever Revit said, the preview on screen is old now. When not all of it went well, the report takes the focus, so
   // that the same press isn't the next thing to hand.
@@ -1239,8 +1284,8 @@
   function showDone(done) {
     var warnings = done.warnings || [];
     if (done.status === "success") {
-      var words = sentence(done.summary);
-      showResult("Done", words, warnings.length ? [{ name: "Revit also says", said: warnings }] : []);
+      var words = sentence(done.summary) + (done.next ? " " + done.next : "");
+      showResult("Done", words, warnings.length ? [{ name: "Also", said: warnings }] : []);
       var state = done.state;
       takeLegend(state);
       S.target = state.target;
@@ -1257,7 +1302,7 @@
     }
     var unsure = done.summary === UNSURE;
     var title = unsure ? "Check the project" : "Nothing was changed";
-    var summary = unsure ? sentence(done.summary) + " Look at the legend in Revit. One Undo takes the change back." : "Revit would not make the change.";
+    var summary = unsure ? sentence(done.summary) + " Look at the legend in Revit. One Undo takes the change back." : S.retried ? REFUSED_AGAIN : REFUSED;
     showResult(title, summary, warnings.length ? [{ name: "Why", said: warnings }] : []);
     S.again = true;
     S.after = "Not changed";
@@ -1336,13 +1381,11 @@
 
   function on(id, name, handler) { $(id).addEventListener(name, handler); }
   function wire() {
-    ["draw", "types"].forEach(function (name) {
-      on("mode-" + name, "change", function () {
-        if (!S.data) return;
-        S.mode = name;
-        S.dirty = true;
-        change("");
-      });
+    on("mode-types", "change", function () {
+      if (!S.data) return;
+      S.mode = $("mode-types").checked ? "types" : "draw";
+      S.dirty = true;
+      change("");
     });
     on("view", "change", chooseView);
     on("new-name", "input", function () {
@@ -1411,7 +1454,8 @@
     on("btn-close", "click", close);
     on("btn-copy", "click", copyReport);
     on("btn-dismiss", "click", closeReport);
-    bridge.onCloseRequest(function () { if (!S.applying && !S.placing) close(); });
+    // A page that broke always closes: what it was waiting for no longer matters to it.
+    bridge.onCloseRequest(function () { if (S.broken || (!S.applying && !S.placing)) close(); });
     // In Revit, Escape reaches the page as this event and not as a key.
     window.addEventListener("{{ ns }}:escape", escape);
     window.addEventListener("keydown", function (event) { if (event.key === "Escape") escape(event); });

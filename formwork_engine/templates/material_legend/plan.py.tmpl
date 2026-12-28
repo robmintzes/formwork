@@ -46,7 +46,7 @@ Plan:
     needs_placement, placement_label, anchor, followed_move
     sizes: {box_w, box_h, pitch, gap} in inches, or None
     rows: the preview, [{material_id, name, label, row, action, pill {text, tone}, struck, duplicate, type_name,
-          notes [sentences], swatch {bg {pattern, color}, fg, no_pattern}}]
+          why [sentences], notes [sentences, those of why first], swatch {bg {pattern, color}, fg, no_pattern}}]
     patterns, scale, disclosure, status {lead, rest}, primary {label, enabled}, counts
     for the run: actions, types, layout, settings, warnings, border_name, text_style
 """
@@ -62,7 +62,7 @@ NEW_VIEW_NAME = "Finish Legend"
 NEW_TARGETS = ("new", "new_legend")
 DEFAULT_LINE_STYLE_NAME = "Thin Lines"
 NO_LEGEND_TO_COPY = ("Revit can only make a legend by copying one, and this project has none. "
-                     "Make one in Revit (View > Legends > Legend), then choose New legend again.")
+                     "Make one in Revit (View > Legends > Legend), then choose New legend view again.")
 
 GONE = "A material that is no longer in the project"
 
@@ -72,8 +72,30 @@ PILLS = {
     "keep": ("Unchanged", "neutral"),
     "move": ("Moved", "neutral"),
     "remove": ("Will be removed", "warn"),
-    "orphan": ("Kept, not selected", "warn"),
+    "orphan": ("Kept, unchecked", "warn"),
 }
+
+# What a row says when it is drawn differently: for what rules.reconcile found and, for its type, what the type shows
+# other than its material. A row that only shifts ("slot") says enough with its mark.
+WHY = (
+    ("missing_box", "Its swatch was deleted in Revit, and is drawn again."),
+    ("missing_label", "Its label was deleted in Revit, and is written again."),
+    ("retyped", "It has another type in Revit, and gets its own back."),
+    ("untyped", "Its filled-region type is gone, so a new one is made."),
+    ("color", "Its color or pattern changed in Revit."),
+    ("masking", "Masking was turned on for its type in Revit. It is turned off again."),
+    ("label", "New label."),
+    ("no_label", "Its label is removed."),
+    ("prefix", "Its filled-region type gets a new name."),
+    ("order", "It has a new place in the order."),
+    ("anchor", "It goes to the place that you picked."),
+    ("end", "It goes to the end."),
+    ("position", "It was moved in Revit, and goes back in line."),
+    ("sizes", "New size, so it is drawn again."),
+    ("scale", "New view scale, so it is drawn again."),
+    ("line_style_id", "New border."),
+    ("line_weight", "New line weight for the hatch."),
+)
 
 # The page asks for the space between rows (edge to edge). The rows are laid out by their pitch (top to top), which is
 # the swatch height plus that space.
@@ -125,9 +147,9 @@ def sheet_rule(kind):
     if kind == "legend":
         return "A legend view can go on many sheets."
     if kind == "new_legend":
-        return "A legend can go on many sheets. Drag it from the Project Browser onto each sheet."
+        return "A legend can go on many sheets."
     if kind == "new":
-        return "A new drafting view can go on one sheet. Drag it from the Project Browser onto the sheet."
+        return "A new drafting view can go on one sheet."
     return "A drafting view can go on one sheet."
 
 
@@ -270,20 +292,41 @@ def _pattern(layer):
     return None if pattern_id is None or pattern_id < 0 else pattern_id
 
 
-def _looks_like(look, material, line_weight):
-    """Whether a filled-region type shows what its material shows, without masking and with this hatch line weight.
+def _look_differences(look, material, line_weight):
+    """What a filled-region type shows other than its material does, without masking and with this hatch line weight:
+    a set of "color" (the pattern, too), "line_weight" and "masking".
 
     A color of "" on the material's side means that Revit has none to give, so it is no difference.
     """
-    if look.get("masking") or _int(look.get("line_weight")) != line_weight:
-        return False
+    found = set()
+    if look.get("masking"):
+        found.add("masking")
+    if _int(look.get("line_weight")) != line_weight:
+        found.add("line_weight")
     for key in ("fg", "bg"):
         have, want = look.get(key) or {}, material.get(key) or {}
-        if _pattern(have) != _pattern(want):
-            return False
-        if want.get("color") and have.get("color") != want.get("color"):
-            return False
-    return True
+        if _pattern(have) != _pattern(want) or want.get("color") and have.get("color") != want.get("color"):
+            found.add("color")
+    return found
+
+
+def _why(action, differs, typed, renamed):
+    """Why a row is drawn differently, a sentence for each reason. differs: see _look_differences; typed: whether the
+    material has a filled-region type; renamed: whether the run renames it."""
+    reasons = set(action["reasons"])
+    if "swatch" in reasons:
+        reasons |= differs
+    if "type" in reasons:
+        reasons.add("retyped" if typed else "untyped")
+    if "label" in reasons and not action["label"]:
+        reasons = reasons - set(["label"]) | set(["no_label"])
+    if not renamed:
+        reasons.discard("prefix")
+    if action["action"] == "orphan":
+        reasons.discard("line_weight")      # its type stays as it is
+        if "slot" in reasons:
+            reasons.add("end")
+    return [words for reason, words in WHY if reason in reasons]
 
 
 def _swatch(material):
@@ -325,7 +368,7 @@ def _unsaid(actions, types):
     if renamed:
         parts.append("%s to rename" % (renamed if made else counted(renamed, "filled-region type")))
     if redrawn:
-        parts.append("%s to redraw" % counted(redrawn, "unselected row"))
+        parts.append("%s to redraw" % counted(redrawn, "unchecked row"))
     return parts
 
 
@@ -424,12 +467,14 @@ def build_plan(snapshot, state):
                 "base_type_id": base_type_id, "line_style_id": line_style_id, "line_weight": line_weight,
                 "text_type_id": None, "prefix": prefix}
 
-    # The materials whose filled-region type no longer looks like them.
-    stale = set()
+    # How the filled-region types differ from their materials, for those that do.
+    differs = {}
     for row in rows_in:
         look = _by_id(snapshot.get("type_looks"), row["material_id"])
-        if look and not _looks_like(look, _by_id(snapshot.get("materials"), row["material_id"]), line_weight):
-            stale.add(row["material_id"])
+        if look:
+            found = _look_differences(look, _by_id(snapshot.get("materials"), row["material_id"]), line_weight)
+            if found:
+                differs[row["material_id"]] = found
 
     stamped = dict((int(key), (value[0], value[1])) for key, value in (snapshot.get("stamped_types") or {}).items())
     actions = []
@@ -438,7 +483,10 @@ def build_plan(snapshot, state):
                                   bool(state.get("remove_orphans", True)),
                                   moved=bool(picked) and has_legend,
                                   displaced_ids=view.get("displaced_ids"), retyped_ids=view.get("retyped_ids"),
-                                  stale_ids=stale, typed_ids=set(stamped))
+                                  stale_ids=set(differs), typed_ids=set(stamped))
+        if not rows_in:
+            # Nothing can run without a material, so nothing happens to what is there.
+            actions = [dict(action, action="keep", reasons=[]) for action in actions]
 
     by_name = dict((key, (value[0], value[1])) for key, value in (snapshot.get("type_names") or {}).items())
     types = {"materials": {}, "renames": [], "creates": []}
@@ -461,8 +509,8 @@ def build_plan(snapshot, state):
         layout = rules.row_layout(len(drawn), sizes, target["scale"])
 
     if mode == "types":
-        ordered = [{"material_id": row["material_id"], "label": row["label"], "action": None, "row": index}
-                   for index, row in enumerate(rows_in)]
+        ordered = [{"material_id": row["material_id"], "label": row["label"], "action": None, "row": index,
+                    "reasons": ["swatch", "prefix"]} for index, row in enumerate(rows_in)]
     else:
         ordered = sorted((action for action in actions if action["row"] is not None), key=lambda a: a["row"]) + \
             [action for action in actions if action["row"] is None]
@@ -472,7 +520,9 @@ def build_plan(snapshot, state):
         material_id = entry["material_id"]
         material = _by_id(snapshot.get("materials"), material_id) or {"name": GONE}
         type_entry = types["materials"].get(material_id) or {}
-        notes = list(warnings.get(material_id, []))
+        why = [] if type_entry.get("create") and mode == "types" else _why(
+            entry, differs.get(material_id, set()), material_id in stamped, bool(type_entry.get("rename")))
+        notes = why + warnings.get(material_id, [])
         if type_entry.get("note"):
             notes.append(type_entry["note"])
         swatch = _swatch(material)
@@ -483,7 +533,7 @@ def build_plan(snapshot, state):
         elif type_entry.get("create"):
             pill = ("New type", "ok")
             new_types += 1
-        elif not type_entry or type_entry.get("rename") or material_id in stale:
+        elif not type_entry or type_entry.get("rename") or material_id in differs:
             pill = ("Update type", "neutral")
             updated_types += 1 if type_entry else 0
         else:
@@ -493,7 +543,7 @@ def build_plan(snapshot, state):
                         "pill": {"text": pill[0], "tone": pill[1]},
                         "struck": entry["action"] == "remove",
                         "duplicate": material_id in duplicate_ids,
-                        "type_name": type_entry.get("name") or u"", "notes": notes, "swatch": swatch})
+                        "type_name": type_entry.get("name") or u"", "why": why, "notes": notes, "swatch": swatch})
 
     border_name = _line_style_name(snapshot, line_style_id) or "the default line style"
     text_style = snapshot.get("text_style") or "the project's default text type"
@@ -521,6 +571,8 @@ def build_plan(snapshot, state):
 
     if errors:
         status = {"lead": "Can't run yet.", "rest": errors[0]["message"]}
+    elif not rows_in and has_legend and mode == "draw":
+        status = {"lead": "A legend needs at least one material.", "rest": "To remove this one, delete it in Revit."}
     elif not rows_in:
         status = {"lead": "Check the materials", "rest": "that go in the legend."}
     elif needs_placement:
@@ -532,7 +584,8 @@ def build_plan(snapshot, state):
     elif followed_move and not rows_change:
         status = {"lead": "Save the new place.", "rest": "No rows change."}
     else:
-        status = rules.plan_status(tally)
+        settled = [action for action in actions if action["action"] == "orphan" and not action["reasons"]]
+        status = rules.plan_status(dict(tally, orphan=len(settled)))
     enabled = bool(rows_in) and not errors and not needs_placement and changes
 
     return {
@@ -561,7 +614,7 @@ ACTION_CHANGES = {
     "keep": "It would stay as it is now.",
     "move": "It would be moved now.",
     "remove": "It would be removed now.",
-    "orphan": "It would be kept now, though not selected.",
+    "orphan": "It would be kept now, though unchecked.",
 }
 
 
@@ -614,6 +667,9 @@ def _row_change(shown, before, now, after):
     if before is None:
         return "It would be removed now." if after["action"] == "remove" else "It would be added now."
     if after["action"] != before["action"]:
+        # A row that changes says what about it, in the words of the preview.
+        if after["action"] == "update" and after["why"]:
+            return u" ".join(after["why"])
         return ACTION_CHANGES[after["action"]]
     if after["row"] != before["row"]:
         return "Its place in the legend has changed."
@@ -711,12 +767,12 @@ def scope_option(scope):
     if scope["key"] == "sheet":
         where = u"%s on sheet %s" % (counted(_int(scope["views"]), "view"), scope.get("number") or title)
         return {"key": "sheet", "label": u"On this sheet: %s" % title,
-                "desc": u"Materials on walls, floors, ceilings, or roofs shown in %s." % where,
-                "empty": "No materials on this sheet match. Show all project materials to see more.",
+                "desc": u"Materials in walls, floors, roofs and ceilings shown in %s." % where,
+                "empty": "No materials on this sheet match. Set Show to All materials to see more.",
                 "loading": "Reading the views on this sheet."}
     return {"key": "view", "label": u"In this view: %s" % title,
-            "desc": u"Materials on walls, floors, ceilings, or roofs shown in %s." % title,
-            "empty": "No materials in this view match. Show all project materials to see more.",
+            "desc": u"Materials in walls, floors, roofs and ceilings shown in %s." % title,
+            "empty": "No materials in this view match. Set Show to All materials to see more.",
             "loading": "Reading this view."}
 
 

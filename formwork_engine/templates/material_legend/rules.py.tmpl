@@ -224,9 +224,9 @@ def validate_prefix(prefix):
     """The prefix unchanged, or ValueError with a sentence. Call before any write."""
     text = prefix or ""
     if not text.strip():
-        raise ValueError("Enter a filled-region type name prefix, like %s." % DEFAULT_PREFIX)
+        raise ValueError("Enter a beginning for the names, like %s." % DEFAULT_PREFIX)
     if any(_refused(char) for char in text):
-        raise ValueError("A prefix can't contain \\ : { } [ ] | ; < > ? ` ~ or line breaks.")
+        raise ValueError("The beginning of a name can't contain \\ : { } [ ] | ; < > ? ` ~ or line breaks.")
     return prefix
 
 
@@ -578,13 +578,13 @@ def _join(items):
 def plan_status(counts_by_action):
     """The footer before a run: the changes lead, and what stays follows.
 
-    {'lead': '2 rows to add, 1 to update.', 'rest': '3 unchanged.'}
+    {'lead': '2 rows to add, 1 to change.', 'rest': '3 unchanged.'}
     """
     parts = []
-    for key in ("add", "update", "remove"):
+    for key, verb in (("add", "add"), ("update", "change"), ("remove", "remove")):
         number = counts_by_action.get(key)
         if number:
-            parts.append("%s to %s" % (number if parts else counted(number, "row"), key))
+            parts.append("%s to %s" % (number if parts else counted(number, "row"), verb))
     moves = counts_by_action.get("move", 0)
     kept = counts_by_action.get("keep", 0) + counts_by_action.get("orphan", 0)
     moving = "%s %s into place." % (counted(moves, "row"), "moves" if moves == 1 else "move") if moves else ""
@@ -599,7 +599,8 @@ def plan_status(counts_by_action):
 def disclosure(plan):
     """The sentences under the preview, from plan_summary and the names of the view and the two styles."""
     rows = []
-    for verb, number in (("adds", plan["adds"]), ("updates", plan["updates"]), ("removes", plan["removes"])):
+    for verb, number in (("adds", plan["adds"]), ("changes", plan["updates"]), ("moves", plan["moves"]),
+                         ("removes", plan["removes"])):
         if number:
             # The first of them says what is counted.
             rows.append("%s %s" % (verb, number if rows else counted(number, "row")))
@@ -635,9 +636,12 @@ def types_only_disclosure(new_types, updated_types):
     return head + " Draws nothing."
 
 
-def result_status(made, view_name):
-    return {"lead": u"%s in %s." % ("Created" if made else "Updated", view_name),
-            "rest": "Next: drag it onto a sheet."}
+def next_step(kind, shown):
+    """What comes after a new view, said after what the run made. kind: "new" (a drafting view) or "new_legend"; shown:
+    whether Revit shows the view."""
+    seen = "Revit shows the view now. " if shown else ""
+    sheets = "as many sheets as you like" if kind == "new_legend" else "a sheet"
+    return u"%sNext: drag it from the Project Browser onto %s." % (seen, sheets)
 
 
 def shared_material_warnings(planned, line_weight, others):
@@ -750,7 +754,7 @@ def plan_summary(actions, types):
     new_notes = sum(1 for action in actions
                     if action["action"] in ("add", "update", "move", "orphan") and clean_label(action.get("label"))
                     and action.get("label_id") is None)
-    return {"adds": tally["add"], "updates": tally["update"], "removes": tally["remove"],
+    return {"adds": tally["add"], "updates": tally["update"], "moves": tally["move"], "removes": tally["remove"],
             "new_types": sum(1 for entry in entries if entry.get("create")),
             "new_notes": new_notes,
             "renamed_types": sum(1 for entry in entries if entry.get("rename"))}

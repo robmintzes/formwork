@@ -39,27 +39,21 @@
 
       <section class="ws-step" id="step-where" aria-labelledby="title-where">
         <h2 id="title-where"><span class="ws-step__index" aria-hidden="true">01</span> Where it goes</h2>
-        <div class="ws-segment" id="modes" role="radiogroup" aria-labelledby="title-where">
-          <span class="ws-segment__indicator" aria-hidden="true"></span>
-          <label><input type="radio" name="ml-mode" id="mode-draw" value="draw"><span>Draw a legend</span></label>
-          <label><input type="radio" name="ml-mode" id="mode-types" value="types"><span>Only make the filled-region types</span></label>
-        </div>
-        <p class="ws-note" id="types-words" hidden>Nothing is drawn. Each checked material gets a filled-region type that you can use in Revit.</p>
+        <p class="ws-note" id="types-words" hidden>No view is needed: only the filled-region types are made.</p>
         <div id="where-draw">
-          <div class="ws-field">
+          <div class="ws-field ml-inline">
             <label for="view">View</label>
             <select class="ml-wide" id="view"></select>
             <p class="ws-problem" id="error-target" hidden></p>
             <p class="ws-note" id="no-legend-words" hidden></p>
           </div>
-          <div class="ws-field" id="name-field" hidden>
+          <div class="ws-field ml-inline" id="name-field" hidden>
             <label for="new-name">Name of the new view</label>
             <input class="ml-wide" type="text" id="new-name" maxlength="200" autocomplete="off" spellcheck="false">
             <p class="ws-problem" id="error-new_name" hidden></p>
           </div>
-          <p class="ws-note" id="sheet-rule"></p>
+          <p class="ws-note" id="where-words"></p>
           <div class="ml-place" id="place-block">
-            <p class="ml-place__words" id="place-words"></p>
             <button class="btn btn--secondary" id="btn-place" type="button" hidden>Place legend</button>
             <p class="ws-problem" id="place-problem" hidden></p>
           </div>
@@ -68,8 +62,10 @@
 
       <section class="ws-step" id="step-materials" aria-labelledby="title-materials">
         <h2 id="title-materials"><span class="ws-step__index" aria-hidden="true">02</span> Materials</h2>
-        <label class="ml-label-text" for="show">Show</label>
-        <select class="ml-wide" id="show" aria-describedby="show-words"></select>
+        <div class="ml-show">
+          <label class="ml-label-text" for="show">Show</label>
+          <select class="ml-wide" id="show" aria-describedby="show-words"></select>
+        </div>
         <p class="ws-note" id="show-words"></p>
         <div class="ws-search ml-search">
           <svg class="ws-search__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
@@ -89,6 +85,7 @@
 
       <section class="ws-step" id="step-labels" aria-labelledby="title-labels">
         <h2 id="title-labels"><span class="ws-step__index" aria-hidden="true">03</span> Labels</h2>
+        <p class="ws-note" id="shared-words"></p>
         <p class="ws-note" id="labels-words" hidden>Row 1 is at the top. Drag a row by its grip, or use its arrows.</p>
         <ol class="ml-labels" id="label-list" aria-label="Rows of the legend, top first. Up and Down move between them."></ol>
         <p class="ws-note" id="labels-empty">Each checked material gets a row here, with its label.</p>
@@ -138,6 +135,8 @@
           <p class="ws-problem" id="error-line_weight" hidden></p>
           <p class="ws-problem" id="error-base" hidden></p>
         </div>
+        <label class="ws-check ml-types"><input type="checkbox" id="mode-types" aria-describedby="types-hint"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Only make the filled-region types</span></label>
+        <p class="ws-note" id="types-hint">Without a legend: for a legend that you draw yourself.</p>
       </section>
     </div>
   </aside>
@@ -148,11 +147,11 @@
       <p class="ml-count" id="row-count"></p>
     </div>
     <p class="ml-disclosure" id="disclosure"></p>
-    <label class="ws-check ml-orphans" id="orphans-field" hidden><input type="checkbox" id="remove-orphans"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Remove rows for materials that aren't chosen</span></label>
+    <label class="ws-check ml-orphans" id="orphans-field" hidden><input type="checkbox" id="remove-orphans"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Remove rows for unchecked materials</span></label>
     <p class="ws-problem" id="preview-problem" hidden></p>
     <div class="ml-sheet" id="sheet" tabindex="0" role="region" aria-label="The legend as it will be">
       <ol class="ml-rows" id="preview-rows"></ol>
-      <p class="ml-empty" id="preview-empty">Check materials to see the legend here.</p>
+      <p class="ml-empty" id="preview-empty">Check materials to see the legend here. To update a legend that this tool drew, choose its view.</p>
     </div>
     <p class="ml-caption" id="sheet-words"></p>
   </section>
