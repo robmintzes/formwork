@@ -37,7 +37,7 @@ def grids_of(doc):
 def views_with_grids(doc, grids):
     """The views that some grid can be seen in, by name. Templates and sheets don't count."""
     found = [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View)
-             if not view.IsTemplate and any(ask(lambda: grid.CanBeVisibleInView(view), False) for grid in grids)]
+             if not view.IsTemplate and not isinstance(view, DB.ViewSheet) and any(ask(lambda: grid.CanBeVisibleInView(view), False) for grid in grids)]
     return sorted(found, key=lambda view: view.Name.lower())
 
 
@@ -182,7 +182,8 @@ def natural(name):
 
 def _around(loop, frame):
     """A crop's boundary as points, the first not repeated at the end."""
-    points = [frame.xy(point) for curve in loop for point in list(curve.Tessellate())[:-1]]
+    points = [frame.xy(point) for curve in loop
+              for point in ([curve.GetEndPoint(0)] if isinstance(curve, DB.Line) else list(curve.Tessellate())[:-1])]
     if len(points) <= MOST_SEGMENTS:
         return points
     return [points[index * len(points) // MOST_SEGMENTS] for index in range(MOST_SEGMENTS)]
@@ -197,6 +198,8 @@ def crop_of(view, frame):
         if not view.CropBoxActive:
             return
         shape = view.GetCropRegionShapeManager()
+        if shape is None:
+            return
         crop["split"] = bool(shape.Split)
         crop["loops"] = [_around(loop, frame) for loop in shape.GetCropShape()]
         wanted = view.get_Parameter(DB.BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)

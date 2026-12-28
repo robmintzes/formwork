@@ -10,7 +10,7 @@ from formwork_engine.adapters.tool_port import ToolPort, render_tool
 from formwork_engine.png import Canvas, circle, ring
 from formwork_engine.profile import Profile
 
-MODULES = ("reader", "rules", "writer")
+MODULES = ("plan", "reader", "rules", "writer")
 
 
 def icon(profile: Profile, dark: bool) -> bytes:

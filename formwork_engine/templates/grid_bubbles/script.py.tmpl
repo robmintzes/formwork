@@ -1,3 +1,180 @@
 # -*- coding: utf-8 -*-
-"""Grid Bubbles: script. Not written yet."""
+"""Grid Bubbles: show, hide and line up grid heads in many views.
+
+Generated, managed file. The window stays open: the page asks for a plan, draws it, and has it carried out, as often as the
+user likes. Each run is one step to undo.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+from pyrevit import forms, revit
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+import {{ ns }}_bubbles_plan as plans
+import {{ ns }}_bubbles_reader as reader
+import {{ ns }}_bubbles_writer as writer
+
 __author__ = {{ author_literal }}
+__title__ = "Grid Bubbles"
+TITLE = "Grid Bubbles"
+HERE = os.path.dirname(os.path.abspath(__file__))
+SURPRISES = {"on": "its bubble would now go on", "off": "its bubble would now go off", "move": "its head would now move",
+             "move in 2D": "its head would now move and go to 2D", "stay": "its head would no longer move"}
+
+
+class GridBubblesWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape lets go of a line that is being dragged first
+
+    def __init__(self, doc):
+        self.doc, self.grids = doc, reader.grids_of(doc)
+        self.scans = {}             # {view's id: its scan}, since the last change to the project
+        self.revision = 0           # which model the page got last
+        self.plan = None            # what that model showed
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1240, 800
+        self.MinWidth, self.MinHeight = 390, 560
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
+        if args.GetDocument().Equals(self.doc):
+            self.scans = {}
+
+    def _scan(self, view):
+        """One view's grids, or None when the view is gone."""
+        if view not in self.scans:
+            element = self.doc.GetElement(eid(view))
+            if element is None:
+                return None
+            self.scans[view] = reader.scan(self.doc, element, self.grids)
+        return self.scans[view]
+
+    def _away(self):
+        """Why the window can't work with its project now, or None."""
+        if not self.doc.IsValidObject:
+            return "The project this window was opened from is closed. Close this window, too."
+        if revit.doc is None or not revit.doc.Equals(self.doc):
+            return u"Another project is active in Revit. Go back to {} to go on.".format(self.doc.Title)
+        if self.doc.IsReadOnly or self.doc.IsModifiable:
+            return "Revit is busy with this project. Finish what you are doing there, then try again."
+        return None
+
+    @expose
+    def init_data(self):
+        """What the page starts with: {"views": [{"id", "name", "kind"}] of every view that can show grids, "active": the active
+        view's id when it is one of them, "sheet": {"name", "views": [id]} for the sheet the active view is on, or None}."""
+        self.grids = reader.grids_of(self.doc)
+        views = reader.views_with_grids(self.doc, self.grids)
+        active = self.doc.ActiveView
+        ids = [eid_int(view.Id) for view in views]
+        return {"views": [reader.for_page(view) for view in views], "active": eid_int(active.Id) if active is not None and eid_int(active.Id) in ids else None,
+                "sheet": reader.sheet_of(self.doc, active, self.grids)}
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Grid Bubbles client error: {}", message or "(no message)")
+        if stack:
+            log("Grid Bubbles client stack: {}", stack)
+        return {"logged": True}
+
+    @expose
+    def preview(self, views=None, shown=None, settings=None):
+        """What ``settings`` would do in these ``views``, a list of ids, with the one to draw in ``shown``. The settings are
+
+        bubbles     {band: True or False}: the bubbles to turn on or off. A band is "top", "bottom", "left", "right", or the
+                    "upper" or "lower" of a wing
+        align       [band]: the heads to move to one line
+        lines       {view's id: {band: where a line was placed by hand}}
+        exceptions  {grid's id: [end 0, end 1]}, each True, False or None: what a single grid does instead
+
+        The model:
+        revision    the number to send to ``apply``
+        can_run     whether anything would change
+        settings    as they were understood. A wing's name can change with the views, and its settings go with the wing
+        wings       [{"angle", "upper", "lower": their bands, "grids": how many}]: the angled grids, by direction
+        counts      {"changes", "bubbles_shown", "bubbles_hidden", "alignments", "conversions": heads that go to 2D, "skipped"}
+        grids       [{"id", "name", "bands": [end 0's, end 1's]}] in any of these views
+        views       [{"id", "name", "scale", "counts", "skipped": [{"grid", "reason"}], "bands": {band: {"heads", "spread_ft",
+                    "spread_in": on the printed sheet, or None, and when it is aligned "moves", "to_2d", "skipped", "line",
+                    "by_hand"}}}]
+        gone        [id] of the views that aren't there any more
+        drawing     the view in ``shown``, or None: {"view", "name", "scale", "crop": {"loops": [[[x, y]]], "annotation": [[x, y]]
+                    or None, "split", "note"}, "bands": as above, with "normal": the direction its lines go outward, and "snaps":
+                    [{"at", "what": "auto", "head", "crop" or "annotation crop", "name"}], "grids": [{"id", "name", "linear",
+                    "pieces": [[[x, y]]], "ends": [{"band", "at": [x, y], "in_2d", "has_bubble", "bubble": is it on, "will_have",
+                    "to": [x, y] or None, "to_2d", "why_not": [sentence]}]}]}
+
+        Everything is in feet in the view's own directions, y up. A line's place is its distance along the band's normal."""
+        away = self._away()
+        if away:
+            raise ValueError(away)
+        self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
+        wanted = []
+        for view in views or []:
+            if view not in wanted:
+                wanted.append(view)
+        scans = [(view, self._scan(view)) for view in wanted]
+        plan = plans.Plan([scan for _, scan in scans if scan is not None], plans.settings_from(settings))
+        self.plan = plan
+        return dict(plan.for_page(shown), revision=self.revision, gone=[view for view, scan in scans if scan is None])
+
+    @expose
+    def apply(self, revision=None):
+        """Carry out what the model with this revision showed. {"done": what writer.run returns} or, when the project has changed
+        so that something else would happen, {"changed": [{"view", "grid", "what"}]} with nothing written. Ask for a new
+        ``preview`` after either. Raises unless it was the last model."""
+        away = self._away()
+        if away:
+            raise ValueError(away)
+        if self.plan is None or revision != self.revision or not self.plan.counts().get("changes"):
+            raise ValueError("The preview has changed. Look at it again, then press the button.")
+        shown, self.plan = self.plan, None
+        self.scans, self.grids = {}, reader.grids_of(self.doc)
+        scans = [self._scan(scan["view"]) for scan in shown.scans]
+        if None in scans:
+            return {"changed": [{"view": scan["name"], "grid": "", "what": "This view is no longer in the project."}
+                                for scan, now in zip(shown.scans, scans) if now is None]}
+        # The lines stay where the preview had them, whatever the heads would vote for now.
+        lines = dict((str(view), at) for view, at in shown.lines.items())
+        now = plans.Plan(scans, dict(shown.settings, lines=lines))
+        found = plans.surprises(shown, now)
+        if found:
+            names = dict((scan["view"], scan["name"]) for scan in scans)
+            grids = dict((grid["id"], grid["name"]) for grid in shown.grids() + now.grids())
+            return {"changed": [{"view": names[view], "grid": grids[grid], "what": SURPRISES[what]} for view, grid, _, what in found]}
+        log("Grid Bubbles: {}", now.counts())
+        try:
+            return {"done": writer.run(self.doc, now)}
+        finally:
+            self.scans = {}
+
+
+def main():
+    doc = revit.doc
+    if doc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. A family has no grids.", title=TITLE)
+        return
+    grids = reader.grids_of(doc)
+    if not grids:
+        forms.alert("This project has no grids of its own.", title=TITLE)
+        return
+    if not reader.views_with_grids(doc, grids):
+        forms.alert("No view in this project can show its grids.", title=TITLE)
+        return
+    try:
+        window = GridBubblesWindow(doc)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

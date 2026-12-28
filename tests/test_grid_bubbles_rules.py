@@ -468,23 +468,10 @@ class AlignmentPlanTests(unittest.TestCase):
         self.assertEqual(reasons(got), [("S", 1, CROSSES)])
 
 
-class PreviewMatchTests(unittest.TestCase):
+class CountTests(unittest.TestCase):
     PLAN = {"ops": [{"grid_id": "A", "end": 1, "bubble": None, "convert_2d": True, "align_t": 1.1},
                     {"grid_id": "B", "end": 0, "bubble": True, "convert_2d": False, "align_t": None},
                     {"grid_id": "C", "end": 1, "bubble": False, "convert_2d": False, "align_t": 0.9}], "skipped": []}
-
-    def test_only_the_heads_that_move_are_compared(self):
-        self.assertEqual(gb.moving_set(self.PLAN), {("A", 1, True), ("C", 1, False)})
-        self.assertEqual(gb.moving_set(None), set())
-        cases = (
-            ("the same, whatever the distances", [["A", 1, True], ["C", 1, False]], [], []),
-            ("as JSON brings it back", [[u"A", 1.0, 1], ["C", "1", 0]], [], []),
-            ("one more, one less", [["A", 1, True], ["D", 0, False]], [["C", 1, False]], [["D", 0, False]]),
-            ("a changed switch is both", [["A", 1, False], ["C", 1, False]], [["A", 1, True]], [["A", 1, False]]),
-            ("nothing was expected", None, [["A", 1, True], ["C", 1, False]], []))
-        for why, expected, added, removed in cases:
-            with self.subTest(why):
-                self.assertEqual(gb.plan_changes(expected, self.PLAN), {"added": added, "removed": removed})
 
     def test_counts(self):
         ops = self.PLAN["ops"]
@@ -658,7 +645,6 @@ def scenario(gb):
                "lines": {"bottom": -5}, "min_length": 4.0,
                "wing_members": dict(("%.1f" % wing["angle"], wing["angle"]) for wing in wings)}
     plan = gb.build_apply_plan(rows, request)
-    movers = sorted(list(item) for item in gb.moving_set(plan))
     write = gb.grid_write_plan([20, 0], [20, 44], [{"end": 1, "band": "top", "switched": True}],
                                [[20, 0], [20, 44]], ["view", "model"], plan["align_lines"])
 
@@ -672,8 +658,7 @@ def scenario(gb):
         return value
 
     plan["skipped"].sort(key=lambda item: (item["grid_id"], item["reason"], str(item["end"])))
-    return rounded({"wings": wings, "plan": plan, "movers": movers, "write": write,
-                    "changes": gb.plan_changes(movers[1:], plan),
+    return rounded({"wings": wings, "plan": plan, "write": write,
                     "counts": gb.summarize_ops(plan["ops"], plan["skipped"])})
 """
 
@@ -712,8 +697,7 @@ class IronPythonTests(unittest.TestCase):
         namespace = {}
         exec(SCENARIO, namespace)
         here = json.loads(json.dumps(namespace["scenario"](gb)))
-        self.assertEqual(here["changes"]["added"], here["movers"][:1])
-        self.assertGreaterEqual(len(here["movers"]), 3)
+        self.assertGreaterEqual(len([op for op in here["plan"]["ops"] if op["align_t"] is not None]), 3)
         self.assertEqual(len(here["wings"]), 1)
         self.assertIn(u"Küche", [item["name"] for item in here["plan"]["skipped"]])
         for runtime in (ironpython.NETFX, ironpython.NETCORE):

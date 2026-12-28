@@ -698,35 +698,6 @@ def build_apply_plan(grids, request):
             "band_stats": band_stats}
 
 
-def _mover(grid_id, end, convert_2d):
-    return (str(grid_id), int(float(end)), bool(convert_2d))
-
-
-def moving_set(plan):
-    """{(grid_id, end, convert_2d)} for every op that aligns a head.
-
-    The identity of what an Apply will move: two plans with the same set
-    move the same heads, even if by different distances.
-    """
-    return set(_mover(op["grid_id"], op["end"], op.get("convert_2d"))
-               for op in (plan or {}).get("ops") or []
-               if op.get("align_t") is not None)
-
-
-def plan_changes(expected, plan):
-    """How a fresh plan's movers differ from a preview's.
-
-    expected: [[grid_id, end, convert_2d], ...] as the page sends it back
-    (JSON values are normalized). Returns {"added": [...], "removed": [...]}
-    as sorted [grid_id, end, convert_2d] lists; both empty means the plan
-    moves exactly the heads the preview showed.
-    """
-    want = set(_mover(item[0], item[1], item[2]) for item in expected or [])
-    have = moving_set(plan)
-    return {"added": [list(item) for item in sorted(have - want)],
-            "removed": [list(item) for item in sorted(want - have)]}
-
-
 def summarize_ops(ops, skipped):
     """Counts for the result dialog. One op can carry several changes."""
     counts = {"changes": 0, "bubbles_shown": 0, "bubbles_hidden": 0,
