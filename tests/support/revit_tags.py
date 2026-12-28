@@ -159,7 +159,8 @@ class _Bindings(object):
 
 class Thing(Element):
     """``box`` is (left, bottom, right, top) in its own coordinates, or None for something without a shape, and ``way`` how it stands in its
-    model. ``extra`` is a point of it that its geometry doesn't tell about."""
+    model. ``extra`` is a point of it that its geometry doesn't tell about, and ``base`` how high it starts."""
+    base = 0.0
 
     def __init__(self, doc, category, name, box, height=3.0, way=None):
         Element.__init__(self, doc, name, category)
@@ -172,7 +173,7 @@ class Thing(Element):
 
     def get_BoundingBox(self, view):
         assert view is None, "a box in a view makes Revit draw the view"
-        return _around(self.corners() + ([self.extra] if self.extra else []), 0, self.height) if self.box is not None else None
+        return _around(self.corners() + ([self.extra] if self.extra else []), self.base, self.base + self.height) if self.box is not None else None
 
     def get_Geometry(self, options):
         """Revit builds walls itself, and what is of a family has the shape of the family, turned and moved."""
@@ -197,7 +198,7 @@ class GeometryInstance(object):
 
 
 class Room(Thing):
-    category, asks = "OST_Rooms", "IsPointInRoom"
+    category, asks, Area = "OST_Rooms", "IsPointInRoom", 100.0
 
     def __init__(self, doc, name, outline, point):
         xs, ys = [x for x, _ in outline], [y for _, y in outline]
@@ -347,7 +348,7 @@ class Tag(Element):
     def get_BoundingBox(self, view):
         """Along the axes of the model. A leader goes down to the element."""
         assert view is not None
-        if not self.measured or self.kind.ink is None:
+        if not self.measured or self.kind.ink is None or view.filtered:
             return None
         return _around([_to_model(self.view, u, v) for u, v in self._drawn()] + ([_middle(self.element, self.link)] if self.leader else []), 0, 0)
 
@@ -413,8 +414,16 @@ def tagged(view, element, kind, at=None, link=None):
 
 class ViewPlan(revit_legends.View):
     """``shows`` are the elements in it, ``crop`` the outlines of its crop in the model, or None, ``annotation`` that of its annotation crop, or None, ``off`` the
-    tag categories that are turned off, ``turned`` how far it is turned, in degrees, and ``primary`` the view that it depends on."""
-    annotation = None
+    tag categories that are turned off, ``turned`` how far it is turned, in degrees, and ``primary`` the view that it depends on. ``underlay`` is the level that
+    shows under it, ``planes`` {plane of its view range: (a level or one of PlanViewRange's own, offset)}, and ``filtered`` whether a filter hides its tags."""
+    annotation = underlay = GenLevel = None
+    filtered = False
+
+    def GetUnderlayBaseLevel(self):
+        return self.underlay.Id if self.underlay is not None else NONE
+
+    def GetViewRange(self):
+        return plain(GetLevelId=staticmethod(lambda plane: self.planes[plane][0]), GetOffset=staticmethod(lambda plane: self.planes[plane][1]))
 
     def __init__(self, doc, name, kind="FloorPlan", scale=48, shows=(), crop=None, turned=0, primary=None, template=False, of_type=None, **texts):
         revit_legends.View.__init__(self, doc, name, kind, scale, template, shows)
@@ -463,6 +472,8 @@ class OtherView(revit_legends.View):
 
 def _overrides(view, key):
     link = view.Document.GetElement(key)
+    if getattr(link, "nested", False):
+        raise BadArgument("The input id is not a valid RevitLinkInstance or RevitLinkType id.")
     return link.ways.get(view._name)
 
 
@@ -655,7 +666,8 @@ def modules(doc, alerts=None, links=True, columns=True):
     for kind in (ViewPlan, ViewSheet, RevitLinkInstance, IndependentTag, SpatialElementTag, LinkElementId, Reference, CurveElement, TextElement, FilledRegion, Sketch,
                  AnnotationSymbol, InstanceBinding, Line, Solid, GeometryInstance):
         setattr(db, kind.__name__, kind)
-    db.SpatialElement = Room
+    db.SpatialElement, db.Level = Room, revit_curves.Level
+    db.PlanViewRange, db.PlanViewPlane = plain(Current=Id(-1010), LevelAbove=Id(-1011), LevelBelow=Id(-1012), Unlimited=Id(-1013)), revit_numbers.Names()
     for name in NUMBERS:
         setattr(Name, name, Name(name) if columns or name != "OST_ColumnTags" else None)
     db.BuiltInCategory = Name

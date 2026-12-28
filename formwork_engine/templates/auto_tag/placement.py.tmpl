@@ -128,6 +128,12 @@ def meets(box, outlines):
     return False
 
 
+def seen_part(box, outlines):
+    """The part of an element's box that a crop leaves. A tag in the middle of a wall can be far outside of the view otherwise."""
+    around = extents([point for outline in outlines if meets(box, [outline]) for point in outline])
+    return max(box[0], around[0]), max(box[1], around[1]), min(box[2], around[2]), min(box[3], around[3])
+
+
 def _around(box):
     left, bottom, right, top = box
     return [(left, bottom), (right, bottom), (right, top), (left, top)]
@@ -178,7 +184,7 @@ def read_offset(text, metric):
     if number is None:
         raise ValueError("Write the offset like {}.".format("2.5 or 3 mm" if metric else "1/8 or 1 1/2\""))
     feet = number / MM if metric else number / 12
-    if feet > MOST_OFFSET + 1e-9:
+    if feet > (50 / MM if metric else MOST_OFFSET) + 1e-9:
         raise ValueError("The offset is at most {} on paper.".format("50 mm" if metric else "2\""))
     return feet
 

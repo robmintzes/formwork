@@ -19,6 +19,7 @@ import {{ ns }}_tags_tally as tally
 __author__ = {{ author_literal }}
 
 NEAR = 0.01                 # feet
+BELOW = 4.0                 # feet: a plan still shows floors that are this far below its range
 HERE = 0                    # stands for the link of an element that isn't in one
 ROOM_TAGS, SPACE_TAGS, AREA_TAGS = SPATIAL_TAGS = "OST_RoomTags", "OST_MEPSpaceTags", "OST_AreaTags"
 
@@ -92,6 +93,15 @@ def all_sheets(doc):
     return [sheet for sheet in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheet) if not sheet.IsPlaceholder]
 
 
+def sheets_of(doc):
+    """{view's id: the number of the sheet that it is on}"""
+    found = {}
+    for sheet in sorted(all_sheets(doc), key=lambda each: natural(each.SheetNumber)):
+        for key in sheet.GetAllPlacedViews():
+            found.setdefault(eid_int(key), sheet.SheetNumber)
+    return found
+
+
 def _texts_of_views(doc):
     """[(name, definition)] of the text parameters that this project gives its views. Offices sort their views by them."""
     views, found = number_of("OST_Views"), []
@@ -106,12 +116,9 @@ def views_to_pick(doc):
     """What the page offers: {"views": [{"id", "name", "kind", "sheet", "by": {what: value}}], "by": [what], "sheets": [{"id", "number", "name",
     "views": how many of its views can be tagged}]}. ``by`` is what the views can be sorted out by: Revit's view type, and the project's own
     parameters that have a value anywhere."""
-    sheet_of, sheets = {}, []
-    for sheet in sorted(all_sheets(doc), key=lambda each: natural(each.SheetNumber)):
-        mine = [view for view in views_on(doc, [sheet]) if kind_of(view)]
-        for view in mine:
-            sheet_of.setdefault(eid_int(view.Id), sheet.SheetNumber)
-        sheets.append({"id": eid_int(sheet.Id), "number": sheet.SheetNumber, "name": sheet.Name, "views": len(mine)})
+    sheet_of = sheets_of(doc)
+    sheets = [{"id": eid_int(sheet.Id), "number": sheet.SheetNumber, "name": sheet.Name, "views": len([view for view in views_on(doc, [sheet]) if kind_of(view)])}
+              for sheet in sorted(all_sheets(doc), key=lambda each: natural(each.SheetNumber))]
     try:
         texts = _texts_of_views(doc)
     except Exception as error:          # the list is only easier to look through with them
@@ -249,6 +256,33 @@ def _holds(outer, inner):
     return outer[0] < inner[0] + NEAR and outer[1] < inner[1] + NEAR and outer[2] > inner[2] - NEAR and outer[3] > inner[3] - NEAR
 
 
+def _heights_of(doc, view):
+    """(from, to), the heights that a plan shows itself, each None without a limit, or None for a plan without an underlay. With one, Revit also
+    lists what is on another level and only shows in gray."""
+    if view.GetUnderlayBaseLevel() == DB.ElementId.InvalidElementId or view.GenLevel is None:
+        return None
+    there, levels = view.GetViewRange(), sorted(DB.FilteredElementCollector(doc).OfClass(DB.Level), key=lambda each: each.ProjectElevation)
+    own = [index for index, level in enumerate(levels) if level.Id == view.GenLevel.Id][0]
+    beside = {eid_int(DB.PlanViewRange.Current): own, eid_int(DB.PlanViewRange.LevelAbove): own + 1, eid_int(DB.PlanViewRange.LevelBelow): own - 1}
+
+    def height(plane):
+        key = there.GetLevelId(plane)
+        found = [index for index, level in enumerate(levels) if level.Id == key]
+        place = found[0] if found else beside.get(eid_int(key), -1)             # else there is no limit
+        return levels[place].ProjectElevation + there.GetOffset(plane) if 0 <= place < len(levels) else None
+    planes = DB.PlanViewPlane
+    return (height(planes.CutPlane), height(planes.ViewDepthPlane)) if kind_of(view) == "CeilingPlan" else (height(planes.ViewDepthPlane), height(planes.TopClipPlane))
+
+
+def _is_under(row, element, heights, lift):
+    """Whether an element is not in the heights that a plan shows itself. ``lift`` is how much higher its model is in this one."""
+    box, (low, high) = element.get_BoundingBox(None), heights
+    if row["creator"] == "area":                # flat, and only in the plans of its own level
+        return False
+    slack = -BELOW if row["host"] == "OST_Floors" else NEAR
+    return low is not None and box.Max.Z + lift < low + slack or high is not None and box.Min.Z + lift > high - NEAR
+
+
 def box_of(element, frame, transform=None, view=None):
     """An element's box in the plane of a view, and how high its middle is in its own model, or (None, None). ``view`` for the box of what is
     drawn in it."""
@@ -340,7 +374,7 @@ class _View(object):
         self.doc, self.view, self.tags, self.links_read = doc, view, tags, links_read
         self.key, self.kind, self.frame = eid_int(view.Id), kind_of(view), frame_of(view)
         renew(doc, view, tags)
-        self.crop = crop_of(view, self.frame)
+        self.crop, self.heights = crop_of(view, self.frame), _heights_of(doc, view)
         self.rows = [row for row in rows() if self.kind in row["kinds"]]
         none = view.AreAnnotationCategoriesHidden
         self.hidden = set([row["host"] for row in self.rows if none or refused(lambda: view.GetCategoryHidden(eid(number_of(row["tag"]))))[0]])
@@ -359,20 +393,22 @@ class _View(object):
                 continue
             row = categories.BY_HOST[host]
             box, height = box_of(element, self.frame, transform)
-            if box is None:                 # a room that isn't placed, or something without a shape
+            # A room that isn't placed or has no walls around it, one that is there twice, or something without a shape.
+            if box is None or categories.is_spatial(row) and not element.Area > 0:
                 continue
             box, exact = _closer(element, box, self.frame, transform) if placement.is_turned(right) else (box, True)
             counts = self.counts.setdefault(host, tally.new_counts())
             key = (HERE if link is None else eid_int(link.Id), eid_int(element.Id))
-            if link is not None:
-                counts["linked"] += 1
             if self.crop is not None and not placement.meets(box, self.crop):       # the collector finds them all the same
                 counts["outside"] += 1
+            elif self.heights is not None and _is_under(row, element, self.heights, transform[0][2] if transform else 0.0):
+                counts["under"] += 1
             elif self.tags.has(self.key, row["tag"], key) or any((tag, key[1]) in its_tags for tag in (row["tag"], categories.ANY_CATEGORY)):
                 counts["tagged"] += 1
             elif host in self.hidden:
                 counts["hidden"] += 1
             else:
+                box = placement.seen_part(box, self.crop) if self.crop is not None else box
                 inside = _point_inside(row, element, box, height, self.frame, link) if categories.is_spatial(row) else None
                 self.items.append({"host": host, "element": key, "box": box, "exact": exact, "inside": inside})
 
@@ -381,8 +417,14 @@ class _View(object):
         if model is None:               # not loaded
             return
         kind = self.doc.GetElement(link.GetTypeId())
-        way, own = _way_of(self.view, link)
-        self.links.append({"id": eid_int(link.Id), "name": name_of(kind) if kind is not None else model.Title, "way": way})
+        row = {"id": eid_int(link.Id), "name": name_of(kind) if kind is not None else model.Title, "way": "unread"}
+        self.links.append(row)
+        both, reason = refused(lambda: _way_of(self.view, link))
+        if reason:                      # one link is no reason to leave out the view
+            log(u"Auto Tag: how {} shows {} can't be read: {}", self.view.Name, row["name"], reason)
+            return
+        way, own = both
+        row["way"] = way
         if way == "by view":            # it brings the tags of that view along
             return
         its_tags = ()

@@ -64,8 +64,6 @@ def _make(doc, view, item, rule, kind, frame, scale):
     row, (element, link) = categories.BY_HOST[item["host"]], _find(doc, item["element"])
     if element is None or kind is None:
         raise Refused("It is no longer there." if element is None else "The tag type is no longer there.")
-    if not kind.IsActive:
-        kind.Activate()
     # A tag of a room starts in the room. It can only leave it once it has a leader.
     position = "C" if categories.is_spatial(row) else rule["position"]
     point = DB.XYZ(*placement.in_model(placement.target(item["box"], position, rule["offset"], scale, item["inside"]), frame))
@@ -111,7 +109,8 @@ def _place(tag, view, item, rule, frame, scale, crop, ink):
     if leader:
         tag.HasLeader = True
     if leader or not _is_at(tag, frame, head):
-        tag.TagHeadPosition = DB.XYZ(*placement.in_model(head, frame))
+        there = placement.in_model(head, frame)
+        tag.TagHeadPosition = DB.XYZ(there[0], there[1], tag.TagHeadPosition.Z)
     return box, head
 
 
@@ -126,7 +125,7 @@ def _others(doc, view, frame, made):
     return found
 
 
-def _notes(tags, view, hosts, loose, crop_is_known):
+def _notes(tags, view, hosts, loose, crop_is_known, unseen, others_are_known):
     """What the user should know of a view that has its tags."""
     found, labels = [], dict([(host, categories.BY_HOST[host]["label"]) for host in hosts])
     for host in hosts:
@@ -135,6 +134,10 @@ def _notes(tags, view, hosts, loose, crop_is_known):
             found.append("Revit couldn't tell what {} here {} on, so an element of {} can have two now.".format(counted(unread, "tag"), "is" if unread == 1 else "are", labels[host]))
     if loose:
         found.append("In this turned view, some tags of {} can be further away than the offset.".format(", ".join([labels[host] for host in hosts if host in loose])))
+    if unseen:
+        found.append("{} nothing in this view: the text is empty, or a filter hides {}.".format(counted(unseen, "tag shows", "tags show"), "it" if unseen == 1 else "them"))
+    if not others_are_known:
+        found.append("In this turned view, nobody can tell whether new tags lie on older ones.")
     if not crop_is_known:
         found.append("This view has an annotation crop, but Revit couldn't tell where. It can hide some of the new tags.")
     return found
@@ -154,17 +157,23 @@ def tag_view(doc, view, record, chosen, types, tags, shapes):
     (crop, crop_is_known), loose = reader.annotation_crop_of(view, frame), set()
     drawn = dict([(host, drawings.Turned(shape, frame)) for host, shape in shapes.items()])
 
+    unseen, others = [], []
+
     def drop(tag, item, reason):
         """It would lie on its element, or nobody would see it."""
         doc.Delete(tag.Id)
-        tally.refuse(result, item["host"], reason)
+        tally.refuse(result, item, reason)
 
     def tag_all():
-        made = []
+        made, asleep = [], [kind for kind in kinds.values() if kind is not None and not kind.IsActive]
+        for kind in asleep:             # a type that was never used has no shape before
+            kind.Activate()
+        if asleep:
+            doc.Regenerate()
         for item in work:
             tag, reason = _one(doc, lambda: _make(doc, view, item, chosen[item["host"]], kinds[item["host"]], frame, scale))
             if tag is None:
-                tally.refuse(result, item["host"], reason)
+                tally.refuse(result, item, reason)
             else:
                 made.append((tag, item))
         doc.Regenerate()
@@ -183,14 +192,22 @@ def tag_view(doc, view, record, chosen, types, tags, shapes):
         for tag, item, box, head in there:          # Revit can have an idea of its own
             if _is_at(tag, frame, head):
                 kept.append((tag, item, box))
+                if tag.get_BoundingBox(view) is None:
+                    unseen.append(tag)
             else:
                 drop(tag, item, ELSEWHERE)
         if not kept:
             raise _Nothing()
         new = [(eid_int(tag.Id), box) for tag, _, box in kept]
-        result["overlaps"] = len(set([one for one, _ in placement.overlaps(new, _others(doc, view, frame, set([key for key, _ in new])), scale)]))
-        # A tag's id can become another one while Revit runs, and its unique id can't.
-        result["tags"] = [(tag.UniqueId, eid_int(tag.OwnerViewId)) for tag, _, _ in kept]
+        others.extend(_others(doc, view, frame, set([key for key, _ in new])))
+        # Revit's box of an older tag is too large in a turned view, and it would lie on tags beside it.
+        pairs = placement.overlaps(new, others if not record["turned"] else [], scale)
+        on_others = set([key for pair in pairs for key in pair])
+        # An id can become another one when the project is synchronized, and a unique id can't.
+        owners = dict([(eid_int(key), doc.GetElement(key).UniqueId) for key in [tag.OwnerViewId for tag, _, _ in kept]])
+        result["tags"] = [(tag.UniqueId, owners[eid_int(tag.OwnerViewId)]) for tag, _, _ in kept]
+        result["on_others"] = [mine for mine, (key, _) in zip(result["tags"], new) if key in on_others]
+        result["overlaps"] = len(result["on_others"])
     try:
         if work:
             in_transaction(doc, u"Auto Tag: {}".format(view.Name), tag_all, result["warnings"])
@@ -203,7 +220,9 @@ def tag_view(doc, view, record, chosen, types, tags, shapes):
         tally.fail(result, _reason(error))
         return result
     with_some = set([item["host"] for _, item, _ in kept])
-    result["notes"] += _notes(tags, record["view"], [row["host"] for row in categories.ROWS if row["host"] in with_some], loose & with_some, crop_is_known)
+    result["notes"] += _notes(tags, record["view"], [row["host"] for row in categories.ROWS if row["host"] in with_some], loose & with_some, crop_is_known, len(unseen),
+                              not (record["turned"] and others))
+    result["warnings"] = tally.said_once(result["warnings"])
     for _, item, _ in kept:
         tags.add(record["view"], categories.BY_HOST[item["host"]]["tag"], item["element"])
     result["made"] = len(kept)
@@ -213,11 +232,12 @@ def tag_view(doc, view, record, chosen, types, tags, shapes):
 def _mine(doc, unique, owner):
     """A tag that a run has made, or None when it is gone."""
     element = doc.GetElement(unique)
-    return element if element is not None and eid_int(element.OwnerViewId) == owner else None
+    view = doc.GetElement(element.OwnerViewId) if element is not None else None
+    return element if view is not None and view.UniqueId == owner else None
 
 
 def tags_of(doc, made):
-    """The tags of a run that are still there, of its [(unique id, owner view's id)]."""
+    """The tags of a run that are still there, of its [(unique id, owner view's unique id)]."""
     return [tag for tag in [_mine(doc, unique, owner) for unique, owner in made] if tag is not None]
 
 

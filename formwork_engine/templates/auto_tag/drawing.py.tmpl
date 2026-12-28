@@ -165,7 +165,9 @@ def element(glyph, room="rectangle"):
 
 def scene(tag, glyph, position, offset, scale, leader, room="rectangle"):
     """What the page draws, in inches on paper, with the middle of the element at (0, 0): {"element": [lines], "head": where the tag's drawing goes,
-    "from", "to": where the offset is measured, or None, "leader": [points] or None}."""
+    "from", "to": where the offset is measured, or None, "leader": [points] or None}.
+
+    The leader of a room's tag has to end in the room, so Revit draws it to where the tag was made: the middle of the room, or its own point."""
     box, lines, inside = element(glyph, room)
     inches = 12.0 / scale
     ink = tag["box"] or (0, 0, 0, 0)
@@ -177,4 +179,8 @@ def scene(tag, glyph, position, offset, scale, leader, room="rectangle"):
     start = placement.target(box, position, 0, scale, inside)
     end = [goal[axis] if way else head[axis] for axis, way in enumerate(placement.POSITIONS[position])]
     return {"element": [[paper(point) for point in line] for line in lines], "head": paper(head), "from": paper(start) if offset else None, "to": paper(goal) if offset else None,
-            "leader": [paper(start), paper(end)] if leader else None}
+            "leader": leader and _leader(paper(placement.target(box, "C", 0, scale, inside) if glyph == "room" else start), paper(end)) or None}
+
+
+def _leader(start, end):
+    return [start, end] if start != end else None
