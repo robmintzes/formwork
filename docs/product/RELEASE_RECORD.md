@@ -603,9 +603,47 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   Python but the window on pyRevit's IronPython on both .NET runtimes. The source passed its own checks in Revit 2022 to
   2027. **The port has not been run in Revit.**
 
+## R17 - Segment Slicer (2026-12-28)
+
+- **Authorization:** Rob, 2026-12-27; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R17). SHA-256:
+  - `script.py`: `e28a0df371f60e9842014d04320a2211db7e6f910852088c292bff842156e782`
+  - `slice_selection.py`: `d0b5abd366028a7336e18d29d1fdaca531dcb7f464a051bfe00c44c6bac140cc`
+  - `slice_window.py`: `b3c6d11de061c08fa5cc3f1768629deec98a211d37b70304593b8d64cc96c062`
+  - `slice_geometry.py`: `e288dd43f244c2f8fcb45e7f0b305e4bfc341f0b9b9ce4b0430ad179452c01a2`
+  - `slice_operations.py`: `a24fb7fee70a1a7a263d84c1ac6a147df40a964c5b2cc0218394add93bf1408a`
+  - `slice_preview.py`: `d1364d80c0a7ff14aae907e21d576cb2023185422b367161ef278426967434b9`
+  - `slice_ui.html`: `cf6a97dbc481cf4efbc1b4c0b248375ae49b086fec12de3a793a0efe809414e2`
+  - `ss-motion.js`: `dee88f4aee0a8a8c088008c8970cd0a4f5516b3606c33fcbd24ad6c8f084a0ab`
+  - `ss-motion.css`: `056a00e53336d0ee0dee3b52fe19db44a3a060a30bf96ee6ada27301482ac42a`
+- **Kept:** both picks and starting from a selection, cutting at every crossing or not at all, keeping every segment or
+  deleting inside or outside one closed boundary, adding the curves that touch the picked ones end to end, picking again
+  from the window, the curve's view, plane, line style and family settings, and one Undo step.
+- **Changed, because it deleted or kept the wrong thing:**
+  - A point close to a corner of the boundary, or to the tip of a flat ellipse, could be put on the wrong side.
+  - Two cuts are one only when they are one place along the curve. The source merged any two within 0.001 foot, so a
+    curve that comes back to where it was lost a cut, and was kept or deleted whole.
+  - A boundary that crosses itself close to a corner is found.
+  - Model segments go on the curve's workset, where the source put them on the active one. Curves that design options keep
+    out of reach are left alone.
+  - The new lines are checked once more after Revit has saved them, and all of it is undone when one has changed.
+- **Changed, because it stopped the tool:**
+  - Revit 2027 no longer has the call that the source uses to find where curves meet. Every curve stayed whole there.
+  - A curve that something hangs on is left alone, and the window says so. The source undid the whole run.
+  - A curve that a family parameter drives is sliced, and the parameter drives the new lines too. The source left it alone.
+  - Ends that are too close together to tell apart stop only the chain that reaches them, not every chain in the view.
+- **Simpler:** the window closes before anything is written, as in Formwork's other tools, so there is nothing to refresh.
+- **Left out:** the sword-fighting characters of a Shift-click and their film quotes, and the button that traced the boundary.
+- **Shared kit:** `changes.py` and `line_elements.py`, with Spline to Arcs.
+- **Verification:** `tests/test_segment_slicer_geometry.py` for the rules, side by side with the source's on 20,000 cases for each
+  function; `tests/test_segment_slicer_run.py` on a stand-in for Revit, once as Revit 2026 and 2027 and once as earlier ones;
+  `tests/test_segment_slicer_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes.
+  **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R16, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R17, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

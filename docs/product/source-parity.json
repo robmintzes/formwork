@@ -834,6 +834,91 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R17",
+      "title": "Segment Slicer",
+      "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Segment Slicer.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Segment Slicer.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/segment_slicer/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Segment Slicer.pushbutton/slice_selection.py",
+          "targets": [
+            "formwork_engine/templates/segment_slicer/script.py.tmpl",
+            "formwork_engine/templates/segment_slicer/review.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Segment Slicer.pushbutton/slice_window.py",
+          "targets": [
+            "formwork_engine/templates/segment_slicer/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Segment Slicer.pushbutton/slice_geometry.py",
+          "targets": [
+            "formwork_engine/templates/segment_slicer/geometry.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Segment Slicer.pushbutton/slice_operations.py",
+          "targets": [
+            "formwork_engine/templates/segment_slicer/cuts.py.tmpl",
+            "formwork_engine/templates/segment_slicer/curves.py.tmpl",
+            "formwork_engine/templates/segment_slicer/run.py.tmpl",
+            "formwork_engine/templates/web_host/line_elements.py.tmpl"
+          ],
+          "note": "The sword-fighting characters and their messages are not ported."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Segment Slicer.pushbutton/slice_preview.py",
+          "targets": [
+            "formwork_engine/templates/segment_slicer/curves.py.tmpl",
+            "formwork_engine/templates/segment_slicer/review.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Segment Slicer.pushbutton/slice_ui.html",
+          "targets": [
+            "formwork_engine/templates/segment_slicer/tool.html.tmpl",
+            "formwork_engine/templates/segment_slicer/tool.css.tmpl",
+            "formwork_engine/templates/segment_slicer/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Segment Slicer.pushbutton/ss-motion.js",
+          "targets": [
+            "formwork_engine/templates/segment_slicer/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Segment Slicer.pushbutton/ss-motion.css",
+          "targets": [
+            "formwork_engine/templates/segment_slicer/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Segment Slicer.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/segment_slicer/spec.md.tmpl",
+            "formwork_engine/templates/segment_slicer/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Segment Slicer.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/segment_slicer/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }
