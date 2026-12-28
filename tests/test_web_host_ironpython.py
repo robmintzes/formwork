@@ -478,11 +478,15 @@ plan.annotation = [(-15, -15), (75, -15), (75, 75), (-15, 75)]
 upper = rt.ViewPlan(doc, "Upper", shows=[desk], scale=100)
 sheet = rt.ViewSheet(doc, "A-101", u"Pl\u00e4ne", [plan, upper])
 doc.ActiveView = plan
+ground = rt.revit_curves.Level(doc, "Ground", 0.0)
+plan.GenLevel = plan.underlay = ground
 doc.view_texts = [(u"Plangr\u00f6\u00dfe", True)]
 plan.texts = {u"Plangr\u00f6\u00dfe": u"gro\u00df"}
 found = rt.modules(doc)
 for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
     sys.modules[name] = found[name]
+planes = found["Autodesk.Revit.DB"].PlanViewRange
+plan.planes = {"ViewDepthPlane": (planes.Current, -1.0), "TopClipPlane": (planes.LevelAbove, 0.0)}
 import bimxbert_tags_control as control
 import bimxbert_tags_family as family
 import bimxbert_tags_reader as reader
@@ -495,7 +499,8 @@ class Outside(object):
     def project(self):
         view = doc.ActiveView
         return {"title": doc.Title, "metric": reader.is_metric(doc), "links": reader.can_read_links(), "active": {"id": eid_int(view.Id), "name": view.Name, "why": ""}, "sheet": None}
-    def views(self, scope): return [(eid_int(view.Id), view.Name) for view in reader.views_on(doc, reader.all_sheets(doc))], 0
+    def views(self, scope): return [{"id": eid_int(view.Id), "name": view.Name, "sheet": reader.sheets_of(doc)[eid_int(view.Id)]} for view in reader.views_on(doc, reader.all_sheets(doc))], []
+    def may_tag(self): pass
     def types(self): return reader.tag_types(doc)
     def renew(self, tags, views): [reader.renew(doc, doc.GetElement(eid(key)), tags) for key in views]
     def read(self, key, tags, with_links, links_read): return reader.read_view(doc, doc.GetElement(eid(key)), tags, with_links, links_read)
@@ -517,9 +522,15 @@ try:
     window.set_rule("OST_Rooms", {"position": "W", "offset": "0"})
     said["button"] = window.state()["primary"]["label"]
     window.save_preset(u"M\u00f6bel gro\u00df")
+    said["preset"] = window.use_preset(u"M\u00f6bel gro\u00df")["notices"]
     preview = window.preview("OST_Furniture", read=True)
     said["preview"] = [preview["state"], preview["tag"]["texts"][0]["text"], len(preview["tag"]["lines"]), [round(side, 3) for side in preview["tag"]["box"]], preview["scale"], len(dumps(preview)) > 1500]
-    said["steps"] += [each["name"] for each in window.start("tag")]
+    for each in window.start("tag"):
+        said["steps"].append(each["name"])
+        if each["name"]:
+            window.stop()
+    said["stopped"] = window.state()["result"]["summary"]
+    list(window.start("tag"))
     state = window.state()
     said["result"] = [state["result"]["status"], state["result"]["summary"], state["error"]]
     tags = [each for each in doc.all() if isinstance(each, rt.Tag)]
@@ -1711,6 +1722,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual((found["found"], found["button"]), ([["OST_Rooms", 1, 0, True], ["OST_Furniture", 4, 1, True], ["OST_Walls", 1, 0, True]], "Tag 6 elements in 2 views"), details)
         self.assertEqual(found["preview"], ["ready", "Tür", 5, [-0.3, -0.125, 0.3, 0.125], "1/4\" = 1'-0\"", True], details)
         self.assertEqual((found["result"], found["left"]), (["success", "6 tags in 2 views.", ""], [0, 0, 0]), details)
+        self.assertEqual((found["stopped"], found["preset"]), ("5 tags in 1 view. Stopped after 1 of 2 views.", ["Preset Möbel groß is in use: Rooms, Furniture and Walls are checked, linked models included."]), details)
         self.assertEqual((found["gap"], found["notes"]), ([0.1875, 0.1875, True, 0.125], [[], []]), details)
         self.assertEqual(found["took"], [["6 tags are taken back."], 0], details)
         self.assertEqual((found["pick"]["by"], found["pick"]["views"][0]["by"]["Plangröße"]), (["View type", "Plangröße"], "groß"), details)

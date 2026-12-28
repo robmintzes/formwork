@@ -162,6 +162,7 @@ class FindTests(ToolCase):
         self.go("find")
         self.assertEqual(self.state["found"]["links"], [{"name": "Structure.rvt", "to_tag": 5, "by_view": 1, "unread": 0}], "all in one view, two in the custom one, none by view")
         self.assertEqual(self.counts("to_tag", "tagged", "linked")[COLUMNS], (5, 1, 5), "of those that need one, all are in a link")
+        self.assertEqual(self.counts("linked")[FURNITURE], (0,))
         self.assertEqual((len(self.names()), self.state["found"]["others"]), (4, ["Section A"]))
         self.call("set_scope", "on_sheets", linked=False)
         self.assertFalse(self.state["found"]["current"])
@@ -407,6 +408,13 @@ class FindTests(ToolCase):
                 revit.doc = None
         self.go("find", between=leave)
         self.assertEqual((self.state["found"], "Another project is active" in self.state["error"]), (None, True))
+        revit.doc = doc
+
+        def close(step):
+            if step == 1:
+                doc.IsValidObject, doc.GetDefaultFamilyTypeId = False, lambda category: 1 / 0
+        self.go("find", between=close)
+        self.assertIn("The project this window was opened from is closed.", self.state["error"], "and not what Revit says of an object that is gone")
 
     def test_only_stop_gets_through_meanwhile(self):
         self.start(on=[ROOMS])
@@ -492,6 +500,13 @@ class PlacementTests(ToolCase):
         room = rt.Room(doc, "Turned", [(0, 0), (13.856, 8), (9.856, 14.928), (-4, 6.928)], (4, 6))
         self.assertEqual(self.turned(doc, room, doc.offices[0], type=["Room Tag", "Name only"])[1], [])
         self.assertAlmostEqual([self.gaps(tag, rt.plain(corners=lambda: [rt.XYZ(x, y) for x, y in room.outline]))[2] for tag in self.tags() if tag.element is room][0], 0)
+
+    def test_stop_before_the_first_view(self):
+        doc = support.project()
+        doc.ActiveView = rt.ViewPlan(doc, "Turned", shows=[doc.desks[1]], turned=30)
+        self.start(doc, on=[FURNITURE])
+        done = self.tag(between=lambda step: self.call("stop") if step == 1 else None)
+        self.assertEqual((done["status"], done["views"], doc.copies), ("stopped", [], []), "no family is opened anymore")
 
     def test_a_plan_that_is_turned_by_a_quarter(self):
         doc = support.project()
@@ -756,6 +771,8 @@ class RunTests(ToolCase):
         self.assertEqual(done["views"][0]["without"], 4)
         self.assertEqual(self.call("show_view", doc.level_1.Id.Value, "without")["selected"], 4)
         self.assertEqual(sorted(key.Value for key in self.script.uidoc.Selection.keys), sorted(doc.untaggable | doc.stuck))
+        doc.elements.pop(doc.chairs[0].Id.Value)
+        self.assertEqual(self.call("show_view", doc.level_1.Id.Value, "without")["selected"], 3)
         self.assertEqual(self.counts("to_tag")[FURNITURE], (3,))
 
     def test_a_tag_type_that_is_gone_by_then(self):
@@ -870,8 +887,12 @@ class RunTests(ToolCase):
         """Revit's boxes of them are too large there, so they would lie on everything."""
         doc = support.project()
         doc.ActiveView = plan = rt.ViewPlan(doc, "Turned", shows=[doc.desks[1], doc.desks[0]], turned=30)
-        rt.tagged(plan, doc.desks[0], doc.kinds.described, rt.XYZ(33, 30))
         self.start(doc, on=[FURNITURE])
+        self.tag()
+        [head] = [tag.head for tag in self.tags() if tag.element is doc.desks[1]]
+        self.call("take_back")
+        rt.tagged(plan, doc.desks[0], doc.kinds.furniture, head + plan.UpDirection * 1.2)
+        self.go("find")
         done = self.tag()["views"][0]
         self.assertEqual((done["made"], done["overlaps"], done["notes"]), (1, 0, ["In this turned view, nobody can tell whether new tags lie on older ones."]))
 
@@ -1147,9 +1168,9 @@ class TakeBackTests(ToolCase):
         self.assertEqual(self.call("show_view", doc.level_2.Id.Value, "tags")["selected"], 1)
         self.assertIs(self.script.uidoc.ActiveView, doc.level_2)
         self.assertEqual([key.Value for key in self.script.uidoc.Selection.keys], [tag.Id.Value for tag in self.tags() if tag.view is doc.level_2])
-        self.script.uidoc.Selection.keys = []
+        before = self.script.uidoc.Selection.keys
         self.assertEqual(self.call("show_view", doc.level_1.Id.Value)["selected"], 0)
-        self.assertEqual(self.script.uidoc.Selection.keys, [])
+        self.assertIs(self.script.uidoc.Selection.keys, before, "only opening a view selects nothing else")
         self.assertIn("no longer there", self.refused("show_view", 99))
 
 

@@ -987,6 +987,9 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - A plan that is turned. Revit's boxes run along the axes of the model, so in such a plan they are larger than what is in them. The source
     went by them for the elements. Here an element's own geometry says where it ends, and the box of a tag is worked out from its family
     and from Revit's box. When either can't be told, the tag goes further away, and the report says so.
+  - An element that the crop cuts off. Its tag goes beside what is left of it, where the source took the middle or the side of all of it, which can be
+    far outside of the view.
+  - What only shows as the underlay of a view. It gets no tag, and is counted.
 - **Changed, because it left things behind:** a tag that can't be put in its place is deleted again and counted, where the source left it on its element.
   No tags are made in views that don't show them, or where the annotation crop would hide them. A tag of a room, space or area that goes outside of it always gets a leader: without one,
   each is a warning in the project that stays.
@@ -994,6 +997,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   chosen. The source took the category's default type. When there are other views on the sheets than those that were looked at, or a tag type is
   gone, nothing is made until the user has looked again.
 - **Changed for the count:** elements that a view and its dependent views share are counted once, where the source said "up to".
+- **Changed, because it was easy to lose:** a run that goes on after Stop is one run with the part before it, for the report and for taking back.
+  The report can select what got no tag and the tags that lie on others.
 - **Changed, for other firms:** views can be sorted out by Revit's view type and by every text parameter that the project gives its views, where the
   source knew `RG View Category`. Metric projects start with 3 mm.
 - **Left out:** the launch log.

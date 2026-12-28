@@ -94,12 +94,8 @@ def all_sheets(doc):
 
 
 def sheets_of(doc):
-    """{view's id: the number of the sheet that it is on}"""
-    found = {}
-    for sheet in sorted(all_sheets(doc), key=lambda each: natural(each.SheetNumber)):
-        for key in sheet.GetAllPlacedViews():
-            found.setdefault(eid_int(key), sheet.SheetNumber)
-    return found
+    """{view's id: the number of the sheet that it is on}. A plan can only be on one."""
+    return dict([(eid_int(key), sheet.SheetNumber) for sheet in all_sheets(doc) for key in sheet.GetAllPlacedViews()])
 
 
 def _texts_of_views(doc):

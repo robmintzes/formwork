@@ -7,15 +7,17 @@ type and a place beside the element for each category, and see how that looks fi
 
 ## Use it
 
-1. Open a plan and click the button. The tool looks what is in the plan. For more than one view, choose under **Where**: the active sheet, views or
+1. Open a plan and click the button. The tool looks at what is in the plan. For more than one view, choose under **Where**: the active sheet, views or
    sheets that you choose, or all views on sheets. Then press **Find elements**.
 2. Under **What**, check the categories that get tags. The number is how many elements have none yet.
 3. Click a category to set its rule: the tag type, where the tag goes, how far from the element on paper, and whether it has a leader. The
    drawing shows it at the scale of the first view.
-4. Press the button at the bottom right. The tool works through the views one at a time. **Stop** ends it after the view that is being done.
-5. The report says what was made in each view, what Revit refused and why, and which tags lie on others. **Show the tags** selects them in Revit.
+4. Press the button at the bottom right. The tool works through the views one at a time. **Stop** ends it after the view that is being done, and the next
+   press goes on with the others.
+5. The report says what was made in each view, what got no tag and why, and how many tags lie on others. It can select each of them in Revit.
 
-**Presets** keep your rules under a name, for you on this computer. What you used last is there again the next time.
+**Presets** keep your rules under a name, which categories are checked, and whether linked models are included, for you on this computer. What you used
+last is there again the next time.
 
 ## What gets a tag
 
@@ -23,6 +25,8 @@ type and a place beside the element for each category, and see how that looks fi
 - **In a view and its dependent views** an element gets one tag, because they share their tags.
 - **What the crop leaves out** gets none, and neither does anything in a view that doesn't show the tags of its category. When the annotation
   crop would hide a tag, it isn't made, and the report counts it.
+- **The underlay** gets none. When a view has one, what lies outside of its view range is only counted.
+- **Rooms, spaces and areas** that aren't enclosed, or are there twice, get none.
 - **A category without a loaded tag** can't be checked. Load a tag family in Revit, then press **Find elements** again.
 - **Curtain walls are walls**, and parts of a family that are shared have a tag of their own. Check a small plan first if you aren't sure what
   your families do.
@@ -33,9 +37,9 @@ type and a place beside the element for each category, and see how that looks fi
   element to the near side of the tag.
 - **To the right or the left**, the middle of the tag is level with the middle of the element. The middle is where the family has its origin.
 - **The element** is the box around all of it, also of parts that don't show in the plan, such as a clearance. A tag beside something that
-  is turned can be further away than you expect.
+  is turned can be further away than you expect. When the crop cuts an element off, only what is left of it counts.
 - **A room, a space or an area** gets its tag in the middle. When the middle isn't in the room, as in an L, it goes where the room has its own
-  point, at the crossing of its two lines. Outside the room, a tag always has a leader, because Revit warns about every one without.
+  point, at the crossing of its two lines. Outside the room, a tag always has a leader, because Revit warns about every one without. The leader ends in the room, not at its edge.
 - **In a plan that is turned**, Revit only gives the box around a tag along the axes of the model. The tool works out the tag from its family, so
   the offset can be a little larger there. When it can't, the report says so.
 - **A tag family that turns with its element** isn't drawn turned in the preview. Check a few of its tags in Revit first.
@@ -43,7 +47,7 @@ type and a place beside the element for each category, and see how that looks fi
 
 ## Linked models
 
-With **Include linked models**, what you see of a link gets tags, too, but for its spaces and areas. How the view shows the link decides:
+With **Include linked models**, what you see of a link gets tags, too, except its spaces and areas. How the view shows the link decides:
 
 - **By host view:** its elements get tags in this project.
 - **By linked view:** none. The link's own view brings its tags along, and a second set would lie on them.
@@ -57,11 +61,13 @@ This needs Revit 2024 or newer. Older ones don't tell what a view shows of a lin
   weights and hatches can look a little different in Revit.
 - **The project can change while the window is open.** Each view is read again right before it is tagged, so tags go to where things are by then.
   When there are other views on the sheets by then, or a tag type is gone, nothing is made until you have looked at it.
-- **Take back** deletes the tags of the last run, also those that somebody has moved since, and nothing else. It is there until you close the window or start the next run.
+- **Take back** deletes the tags of the last run, also those that somebody has moved since, and nothing else. A run that you stopped and went on with
+  is one run. It is there until you close the window or start the next one.
   **Undo** in Revit takes back one view at a time.
 - **When Revit reports an error for a view**, all of that view is as it was, and the others go on. The report says what Revit said. Warnings don't
   stop anything, and are in the report, too.
 - **Workshared projects:** a view that somebody else is editing is left alone, and so are its dependent views.
+- **Design options:** while you are editing one, the tool makes no tags, because they would become a part of it.
 
 ## For developers
 
@@ -80,7 +86,8 @@ against the offset; a tag that reads from the bottom up; a plan that is turned, 
 that run along it; tags near the edge of an annotation crop; a family that turns with its element; rooms, also an L and one that isn't
 enclosed, in the middle and outside with a leader; tag types that were never used; the preview beside the same tags in Revit, with an annotation nested in the
 tag; a split crop and one that is no rectangle; a primary and its dependent views, tagged together and one after the other; a link shown by host view,
-by linked view and custom, moved and turned, and the same link twice; an underlay; elements in groups, in design options and in other phases; stacked and
+by linked view and custom, moved and turned, and the same link twice; an underlay, in a floor plan and a ceiling plan, with the view range as it comes and with another one; a view with a filter that hides tags; long walls and
+rooms across a crop; elements in groups, in design options (and tags in one that the view doesn't show) and in other phases; the leaders of room tags, with their elbows; stacked and
 curtain walls; a view whose tags are turned off, by category and by template; all views on sheets of a large project, stopped halfway; Take back after
 some tags were moved and deleted; Undo after each view; the project changed, closed, or another one made active during a run; a workshared
 project with a view that somebody else has; Revit 2023 without links; light and dark icons.

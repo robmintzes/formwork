@@ -19,7 +19,6 @@ __author__ = {{ author_literal }}
 VIEW, SHEET, VIEWS, SHEETS, ON_SHEETS = SCOPES = "view", "sheet", "views", "sheets", "on_sheets"
 NONE_ON = "Check the categories that get tags."
 BUSY = "Wait until this is done, or press Stop."
-OTHER_VIEWS = "These are not the views that you have seen anymore. Find the elements again."
 NO_LINKS = "This version of Revit can't tell which elements of a linked model a view shows. Revit 2024 and newer can."
 SCALES = {1: "12\"", 2: "6\"", 4: "3\"", 8: "1 1/2\"", 12: "1\"", 16: "3/4\"", 24: "1/2\"", 32: "3/8\"", 48: "1/4\"", 64: "3/16\"", 96: "1/8\"", 128: "3/32\"",
           192: "1/16\""}
@@ -114,7 +113,7 @@ class Control(object):
         if not views:
             raise Refusal("None of these views can be tagged here. Floor, ceiling and area plans can." if others else "There are no views to look at.")
         self.found = self.result = None
-        self.counts, self.results = {}, []
+        self.counts = {}
         yield {"what": "find", "done": 0, "total": len(views), "name": ""}
         if self.stopping:
             return
@@ -146,16 +145,16 @@ class Control(object):
         self.counts = tally.by_category(self.found["records"], self.tags) if self.found else {}
 
     def _still_so(self):
-        """Raise when a press would do something else than the page shows: other views, or another tag type."""
+        """Whether a press does what the page shows. A tag type that is gone is a reason to raise, and what was found is of no use when there are
+        other views by now."""
         self.outside.may_tag()
         on = [host for host in self.counts if self._is_on(host)]
-        self.project, self.types = self.outside.project(), self.outside.types()
+        self.types = self.outside.types()
         lost = [categories.BY_HOST[host]["label"] for host in on if not self._is_on(host)]
         if lost:
             raise Refusal(u"The tag type of {} is not in the project anymore. Choose another one.".format(", ".join(lost)))
         if self._primary()[1] and sorted([view["id"] for view in self.outside.views(self.found["scope"])[0]]) != sorted([view["id"] for view in self.found["views"]]):
             self.found["spent"] = True
-            raise Refusal(OTHER_VIEWS)
 
     def _shapes(self, chosen):
         """{host: what its tag type draws}, for views that are turned: there Revit's own box of a tag is too large."""
@@ -334,7 +333,7 @@ class Control(object):
             raise Refusal("There is nothing to take back.")
         number = self.outside.take_back(made)
         gone = len(made) - number
-        self.made, self.result, self.results = {}, None, []
+        self.made, self.result = {}, None
         self.notices.append("{} taken back.{}".format(counted(number, "tag is", "tags are"), " {} gone already.".format(counted(gone, "was", "were")) if gone else ""))
         if self.found:
             if self.found["after_run"]:             # they had their tags then, so nothing is known of them
