@@ -62,42 +62,41 @@ def _nodes(rows, tolerance):
     """Join the ends that meet into shared vertices.
 
     rows -- [{"ends": (point, point)}], points of any dimension. Returns the
-    vertex points, each row's (start vertex, end vertex), and the rows at each
-    vertex.
-
-    The ends at a vertex must all be within tolerance of one another and of no
-    other end. Anything else is refused, so the answer does not depend on the
-    order of the rows. Buckets keep a large set from comparing every pair.
+    vertex points, each row's (start vertex, end vertex), the rows at each
+    vertex, and the unclear vertices: those with two ends farther apart than
+    the tolerance, joined only by others in between. The answer does not depend
+    on the order of the rows. Buckets keep a large set from comparing every pair.
     """
-    buckets, points, sizes, edges, adjacency = {}, [], [], [], {}
+    points = [point for row in rows for point in row['ends']]
+    buckets, first = {}, list(range(len(points)))
 
-    def node(point):
-        key = [int(math.floor(value / tolerance)) for value in point]
-        near = []
-        for offset in itertools.product((-1, 0, 1), repeat=len(key)):
-            for other, index in buckets.get(tuple(k + d for k, d in zip(key, offset)), []):
-                if distance(point, other) <= tolerance:
-                    near.append(index)
-        if near:
-            index = near[0]
-            # Every near end belongs to this vertex, and every end of this vertex is near.
-            if near.count(index) != len(near) or len(near) != sizes[index]:
-                raise ValueError('Some curve ends are too close together to tell which of them connect.')
-        else:
-            index = len(points)
-            points.append(point)
-            sizes.append(0)
-            adjacency[index] = []
-        sizes[index] += 1
-        buckets.setdefault(tuple(key), []).append((point, index))
+    def root(index):
+        while first[index] != index:
+            first[index] = index = first[first[index]]
         return index
 
-    for index, row in enumerate(rows):
-        pair = tuple(node(point) for point in row['ends'])
-        edges.append(pair)
+    for index, point in enumerate(points):
+        key = [int(math.floor(value / tolerance)) for value in point]
+        for offset in itertools.product((-1, 0, 1), repeat=len(key)):
+            for other in buckets.get(tuple(k + d for k, d in zip(key, offset)), ()):
+                if distance(point, points[other]) <= tolerance:
+                    low, high = sorted((root(index), root(other)))
+                    first[high] = low
+        buckets.setdefault(tuple(key), []).append(index)
+
+    together = {}
+    for index in range(len(points)):
+        together.setdefault(root(index), []).append(points[index])
+    order = sorted(together)
+    number = dict((index, vertex) for vertex, index in enumerate(order))
+    unclear = set(number[index] for index, near in together.items()
+                  if any(distance(one, other) > tolerance for one, other in itertools.combinations(near, 2)))
+    edges = [(number[root(2 * row)], number[root(2 * row + 1)]) for row in range(len(rows))]
+    adjacency = dict((vertex, []) for vertex in range(len(order)))
+    for row, pair in enumerate(edges):
         for vertex in pair:
-            adjacency[vertex].append(index)
-    return points, edges, adjacency
+            adjacency[vertex].append(row)
+    return [points[index] for index in order], edges, adjacency, unclear
 
 
 def expand_chains(rows, seed_ids, tolerance=TOLERANCE):
@@ -105,8 +104,8 @@ def expand_chains(rows, seed_ids, tolerance=TOLERANCE):
 
     rows -- [{"id", "scope", "ends"}]. Only curves of one scope connect. A chain
     stops where more than two curves meet, since which one continues it is the
-    user's choice. A scope whose ends cannot be matched clearly adds nothing.
-    Returns (ids, the number of places a chain stopped).
+    user's choice, and where it is unclear which ends do. Returns (ids, the
+    number of places a chain stopped).
     """
     selected = set(seed_ids)
     branches = 0
@@ -117,11 +116,7 @@ def expand_chains(rows, seed_ids, tolerance=TOLERANCE):
     for scoped in scopes.values():
         if not any(row['id'] in selected for row in scoped):
             continue
-        try:
-            unused, edges, adjacency = _nodes(scoped, tolerance)
-        except ValueError:
-            branches += 1
-            continue
+        unused, edges, adjacency, unclear = _nodes(scoped, tolerance)
         pending = [i for i, row in enumerate(scoped) if row['id'] in selected]
         visited = set()
         stopped = set()
@@ -133,7 +128,7 @@ def expand_chains(rows, seed_ids, tolerance=TOLERANCE):
             selected.add(scoped[index]['id'])
             for vertex in edges[index]:
                 adjacent = adjacency[vertex]
-                if len(adjacent) > 2:
+                if len(adjacent) > 2 or vertex in unclear:
                     stopped.add(vertex)
                     continue
                 pending.extend(i for i in adjacent if i not in visited)
@@ -150,16 +145,18 @@ def order_boundary(curves, tolerance=TOLERANCE):
     """
     if not curves:
         raise ValueError('Select cutting curves that form one closed boundary.')
-    separate = 'Use one closed boundary. Separate boundaries and holes are not supported.'
+    separate = 'The cutting curves form more than one boundary. Only one works, without holes.'
     if any(c['type'] == 'conic' and abs(abs(c['end'] - c['start']) - _TAU) < 1e-8 for c in curves):
         if len(curves) != 1:
             raise ValueError(separate)
         return curves[:]
-    unused, edges, adjacency = _nodes([{'ends': ends(c)} for c in curves], tolerance)
+    unused, edges, adjacency, unclear = _nodes([{'ends': ends(c)} for c in curves], tolerance)
+    if unclear:
+        raise ValueError('Some ends of the cutting curves are too close together to tell which of them connect.')
     if any(a == b for a, b in edges):
         raise ValueError('A cutting curve is too short, or both of its ends are at one point.')
     if any(len(adjacent) != 2 for adjacent in adjacency.values()):
-        raise ValueError('Cutting curves must form one closed boundary with no gaps or branches.')
+        raise ValueError('The cutting curves do not form a closed boundary. There is a gap or a branch.')
     # Two curves at every vertex, so a walk can only stop back where it began.
     ordered, used, current = [], set(), edges[0][0]
     while len(used) < len(curves):
@@ -317,7 +314,7 @@ def location(point, boundary, tolerance=TOLERANCE):
     # Ends that meet are rarely the very same numbers, and a ray passing between them would count
     # one crossing too many or too few. A short link from each end to one point per vertex closes
     # the loop exactly. No link comes near the point, which is clear of every end.
-    vertices, edges, unused = _nodes([{'ends': ends(c)} for c in boundary], tolerance)
+    vertices, edges = _nodes([{'ends': ends(c)} for c in boundary], tolerance)[:2]
     crossings = 0
     for curve, (first, last) in zip(boundary, edges):
         a, b = ends(curve)
@@ -335,7 +332,7 @@ def classify_piece(curve, boundary, tolerance=TOLERANCE):
     on the boundary, or when the piece passes through a gap at a corner, where
     there was nothing to cut it.
     """
-    refusal = 'A piece of a curve to slice is on or too close to the boundary, or crosses it where it was not cut.'
+    refusal = 'A segment is too close to the boundary to tell which side it is on.'
     if curve['type'] == 'line':
         first, last = 0.0, 1.0
     else:

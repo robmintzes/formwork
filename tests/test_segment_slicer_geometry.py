@@ -27,13 +27,13 @@ TOL = sg.TOLERANCE
 TURN = 2.0 * math.pi
 HALF = math.pi
 
-AMBIGUOUS = "Some curve ends are too close together to tell which of them connect."
+AMBIGUOUS = "Some ends of the cutting curves are too close together to tell which of them connect."
 NOTHING = "Select cutting curves that form one closed boundary."
-SEPARATE = "Use one closed boundary. Separate boundaries and holes are not supported."
+SEPARATE = "The cutting curves form more than one boundary. Only one works, without holes."
 TOO_SHORT = "A cutting curve is too short, or both of its ends are at one point."
-NOT_CLOSED = "Cutting curves must form one closed boundary with no gaps or branches."
+NOT_CLOSED = "The cutting curves do not form a closed boundary. There is a gap or a branch."
 EDGE_ON = "A cutting curve is an arc or ellipse seen edge-on in this plane."
-UNSURE = "A piece of a curve to slice is on or too close to the boundary, or crosses it where it was not cut."
+UNSURE = "A segment is too close to the boundary to tell which side it is on."
 
 
 def line(a, b):
@@ -124,7 +124,11 @@ class ChainTests(unittest.TestCase):
             for seed in (0, 1, 2):
                 with self.subTest(order=[row["id"] for row in order], seed=seed):
                     self.assertEqual(sg.expand_chains(list(order), [seed]), ({seed}, 1))
-        # Another scope is still followed.
+        # A chain elsewhere is still followed, in this scope or another.
+        apart = members + rows(((5, 0), (6, 0)), ((6, 0), (7, 0)))
+        for index, row in enumerate(apart):
+            row.update(id=index)
+        self.assertEqual(sg.expand_chains(apart, [0, 3]), ({0, 3, 4}, 1))
         more = members + rows(((5, 0), (6, 0)), ((6, 0), (7, 0)))
         for index, row in enumerate(more[3:], 3):
             row.update(id=index, scope="detail")

@@ -69,7 +69,7 @@ class Curve(object):
             return self.Evaluate(min(high, max(low, raw)), False).DistanceTo(point)
         best = min((low + step * index for index in range(201)), key=away)
         while step > 1e-13 * max(1.0, abs(high)):
-            best, step = min((best - step, best, best + step), key=away), step * 0.6
+            best, step = min((best, best - step, best + step), key=away), step * 0.6
         best = min(high, max(low, best))
         return plain(Parameter=best, XYZPoint=self.Evaluate(best, False), Distance=away(best))
 
