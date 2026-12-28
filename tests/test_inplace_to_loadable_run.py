@@ -445,7 +445,7 @@ class RunTests(ToolCase):
         with mock.patch.object(revit.FamilyDocument, "SaveAs", without_the_small_one):
             result = self.convert(element, delete=True)     # an eight-thousandth of the volume, and in the middle
         self.assertEqual((result["status"], result["log"][:2]), ("partial", [
-            "Not every solid and line of the original was found again in the new family. Compare them.", "The original was kept for that reason."]))
+            "Not every solid and line of the original was found again in the new family. Compare them.", "Because of this, the original was kept."]))
         self.assertIn(element, self.doc.all())
 
         def loses_it_later(newest):
@@ -508,7 +508,7 @@ class RunTests(ToolCase):
         result = self.convert(element, delete=True)
         self.assertEqual(result["status"], "partial")
         self.assertRegex(result["log"][0], "^1 line could not be copied. ")
-        self.assertEqual(result["log"][1], "The original was kept for that reason.")
+        self.assertEqual(result["log"][1], "Because of this, the original was kept.")
         self.assertIn("Copied: 1 solid and 1 line", result["log"])
         self.assertEqual(len(self.family_document().planes), 1)                 # and no sketch plane for the one left out
         self.assertIn(element, self.doc.all())
@@ -520,7 +520,7 @@ class RunTests(ToolCase):
         self.doc.Application.refuses_lines = True               # NewModelCurve may answer with nothing
         result = self.convert(delete=True)
         self.assertEqual((result["status"], result["log"][:2]), ("partial", [
-            "2 lines could not be copied. A family takes lines that lie in one plane and aren't tiny.", "The original was kept for that reason."]))
+            "2 lines could not be copied. A family takes lines that lie in one plane and aren't tiny.", "Because of this, the original was kept."]))
         self.assertIn("Copied: 4 solids", result["log"])
         self.doc.Application.refuses_lines = False
         save = revit.FamilyDocument.SaveAs
@@ -530,14 +530,14 @@ class RunTests(ToolCase):
             save(made, path, options)
         with mock.patch.object(revit.FamilyDocument, "SaveAs", without_the_last):
             result = self.convert(delete=True, name="B")
-            self.assertRegex(" ".join(result["log"][:2]), "Not every solid and line .* The original was kept")
+            self.assertRegex(" ".join(result["log"][:2]), "Not every solid and line .* Because of this, the original was kept")
             self.assertFalse([line for line in result["log"] if line.startswith("Copied")], "no claim about what is in it")
             self.refused("without all of the original's lines", self.original("Soffit Lines"), delete=True, name="C")
 
     def test_a_solid_without_the_material_setting_is_reported(self):
         self.doc.Application.links_materials = False
         result = self.convert(delete=True)
-        self.assertEqual((result["status"], result["log"][0]), ("partial", "4 solids can't be recolored with the family's Material setting."))
+        self.assertEqual((result["status"], result["log"][0]), ("partial", "The family's Material setting has no effect on 4 solids."))
         self.assertTrue(result["summary"].endswith("was"))
 
     def test_a_file_is_replaced_only_after_the_run_has_worked(self):
@@ -621,21 +621,25 @@ class RunTests(ToolCase):
         self.assertEqual((result["status"], result["log"][0]), ("partial", "Revit did not put the new family on the original's workset."))
         # Not where the original was, so the original is still needed.
         result = self.convert(name="C", delete=True)
-        self.assertEqual((result["log"][1], element in doc.all()), ("The original was kept for that reason.", True))
+        self.assertEqual((result["log"][1], element in doc.all()), ("Because of this, the original was kept.", True))
         doc.closed_worksets = ()
         with mock.patch.object(revit.FamilyInstance, "DemolishedPhaseId", revit.NONE, create=True), \
                 mock.patch.object(revit.FamilyInstance, "__setattr__", lambda e, k, v: None if k == "DemolishedPhaseId" else object.__setattr__(e, k, v)):
             result = self.convert(name="D", delete=True)
         self.assertEqual((result["log"][:2], element in doc.all()), (
-            ["Revit did not give the new family the original's phases.", "The original was kept for that reason."], True))
+            ["Revit did not give the new family the original's phases.", "Because of this, the original was kept."], True))
 
     def test_what_the_window_did_not_list_is_not_deleted(self):
+        bench = self.original("Lobby Bench")
+        self.assertEqual(self.script.run.reason_to_keep(self.doc, bench.Id, [{"name": "Dimensions", "count": 1}]),
+                         "Deleting the original would no longer delete anything with it, which is not what the window listed.")
+        self.assertIsNone(self.script.run.reason_to_keep(self.doc, bench.Id, []))
         element = self.original()
         self.doc.hidden = [revit.Constraint(self.doc)]
         result = self.convert(element, delete=True)
         self.assertEqual((result["status"], result["log"][:2]), ("partial", [
             "Deleting the original would also delete Casework Tags (1), Constraints (1) and Dimensions (2), which is not what the window listed.",
-            "The original was kept for that reason."]))
+            "Because of this, the original was kept."]))
         self.assertIn(element, self.doc.all())
         self.assertIn(self.doc.hidden[0], self.doc.all())
         self.assertNotIn("delete Reception Desk", self.doc.events)

@@ -14,9 +14,10 @@ where the original is.
    The new family takes the template's category.
 4. Check the **name** and the **folder**. The name is the file's and the family's, and starts as the project
    number and the original's name.
-5. Say what happens to the **original**. It stays, under the new family, unless you choose to delete it.
-6. Press **Make the family**. The window closes, the family is made and placed, and a result says what was done.
-   **Edit family** in the result opens it in Revit's family editor.
+5. Say what happens to the **original**. It stays, in the same place as the new family, unless
+   you choose to delete it.
+6. Press **Make the family**, or **Make it and delete the original**. The window closes, the family is made and
+   placed, and a result says what was done. **Edit family** in the result opens it in Revit's family editor.
 
 ## What to know
 
@@ -26,10 +27,11 @@ where the original is.
   that cut other elements are left out too.
 - **Solids arrive as free-form shapes.** They have no sketches to edit.
 - **The place is checked.** The new family has to have the original's volume and center, or nothing is changed.
-  It gets the original's phases and workset, and goes on the closest level below it.
+  It gets the original's phases and workset, and goes on the original's level, or the closest level below it.
 - **Deleting the original** also deletes its tags and dimensions and anything it hosts. The window lists them. The
-  original is kept if a line could not be copied, or if the new family did not get its phases and workset. It can't be
-  deleted here while it is in a group, someone else is editing it, or it changed in the central model.
+  original is kept if a line could not be copied, if the new family did not get its phases and workset, or if
+  deleting it would take something the window did not list. It can't be deleted here while it is in a group,
+  someone else is editing it, or it changed in the central model.
 - **Files.** A file with the same name is replaced only if you agree, and only after the conversion has worked. A run
   that fails can leave its family in Windows' temporary folder.
 - **Undo** takes back the project's changes in one step. The family file stays in its folder.

@@ -254,7 +254,7 @@ assert.ok(!$("sub-block").hidden);
 // One name to a line: a comma in a name is part of the name.
 assert.deepEqual($("left").querySelector(".il-names").children.map(li => li.textContent), ["Oak, white", "Steel, blackened"]);
 assert.equal(items("left").length, F.init.source.left_behind.length + 1);
-assert.equal(items("left").pop(), "Never copied: parameter values, joins with other elements, and cuts its voids make in other elements.");
+assert.equal(items("left").pop(), "Never copied: parameter values, joins with other elements, and the cuts that its voids make in other elements.");
 assert.ok($("source-problem").hidden);
 assert.equal(name().value, F.init.name); assert.equal($("folder").value, F.init.folder);
 assert.deepEqual(last("check").kwargs, {name: F.init.name, folder: F.init.folder});
@@ -421,7 +421,7 @@ await open();
 tap($("btn-template")); await flush();
 const templates = F.init.templates.concat([{name: "Casework wall based", group: "Mine", suits: false, stands_alone: false}]);
 await reply("browse_template", {templates, template: templates.length - 1});
-assert.ok($("template-note").textContent.endsWith("This looks like a template for a family that can't stand on its own. If it is, nothing will be converted."));
+assert.ok($("template-note").textContent.endsWith("This looks like a template for a family that needs a host, a line, two levels or a view. If it is, nothing will be converted."));
 assert.ok(!locked(run()), "a guess from a name doesn't stop anyone");
 ''')
 
@@ -443,15 +443,25 @@ assert.equal(status(), "The window closes, then Revit makes the family, places i
 assert.equal($("original-note").textContent, "The new family takes the original's place.");
 assert.ok(!$("goes").hidden); assert.deepEqual($("goes").scrolled, {block: "nearest"}, "brought into view");
 assert.deepEqual(items("goes-list"), ["Casework Tags 1", "Dimensions 2"]);
-assert.equal($("original-delete").getAttribute("aria-describedby"), "goes");
+assert.equal($("original-delete").getAttribute("aria-describedby"), "original-note goes");
 assert.ok(spoken.includes("Also deletes: Casework Tags 1; Dimensions 2."));
 tap($("original-keep"));
 assert.equal(run().textContent, "Make the family"); assert.ok($("goes").hidden);
-assert.equal($("original-note").textContent, "The new family is placed on top of the original.");
+assert.equal($("original-note").textContent, "The new family goes in the same place, so both will be there.");
 await pick(F.bench, C.bench);
 tap($("original-delete"));
 assert.ok($("goes").hidden, "nothing goes with the bench");
 assert.ok(status().endsWith("and deletes the original."), status());
+''')
+
+    def test_delete_carried_over_to_a_new_original_says_what_it_takes_now(self):
+        self.run_page(r'''
+await open(); await pick(F.bench, C.bench);
+tap($("original-delete"));
+$("goes").scrolled = null; spoken.length = 0;
+await pick(F.init, C.first);
+assert.deepEqual(spoken, ["The original is now Reception Desk. Also deletes: Casework Tags 1; Dimensions 2."]);
+assert.deepEqual($("goes").scrolled, {block: "nearest"});
 ''')
 
     def test_what_follows_from_a_pick_is_said_in_one_go(self):
@@ -463,6 +473,9 @@ assert.deepEqual(spoken, ["The original is now Lobby Bench. A file with this nam
 spoken.length = 0;
 await pick(F.empty, C.first);
 assert.deepEqual(spoken, ["The original is now Empty. " + F.empty.source.problem]);
+spoken.length = 0;
+await pick(F.init, C.first);
+assert.deepEqual(spoken, ["The original is now Reception Desk."], "nothing more about the empty one");
 type(name(), "a/b"); await wait(250); await reply("check", Object.assign({}, C.first, {name_problem: "No."}));
 assert.equal(spoken[spoken.length - 1], "No.", "and each thing by itself again");
 ''')
@@ -636,6 +649,15 @@ assert.ok(locked(run()));
 assert.equal(status(), "This page stopped working, so nothing can be made. Close this window and run the tool again.");
 tap($("btn-close")); await flush();
 assert.equal(sent("close_window").length, 1);
+''')
+
+    def test_an_answer_after_a_script_error_does_not_bring_the_page_back(self):
+        self.run_page(r'''
+await open();
+tap($("btn-folder")); await flush();
+window.dispatchEvent(new CustomEvent("error")); await flush();
+await reply("browse_folder", {canceled: true});
+assert.ok($("wb").inert && locked(run()));
 ''')
 
     def test_a_model_that_cannot_be_read_says_so(self):
