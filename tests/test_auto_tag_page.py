@@ -1238,7 +1238,7 @@ await open();
 await act($("scope-on_sheets")); await findNow(); await checkAll();
 await control("another_view");
 await runAll();
-assert.equal(note(), "These are not the views that you have seen anymore. Find the elements again."); assert.ok(problem());
+assert.equal(note(), "What to look at has changed. Find the elements again."); assert.ok(problem());
 assert.ok(locked(run())); assert.equal(await control("tags_made"), 3);
 await findNow();
 assert.ok(!problem()); assert.ok(spoken.some(w => /^Found in 5 views/.test(w))); await runAll(); assert.ok(shown("report"));
