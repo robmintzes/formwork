@@ -87,7 +87,8 @@ class TypeMarkSyncWindow(WebToolWindow):
         """The types of the project, the view and the selection. The page asks again when the user wants to see them as they are now:
 
         title        of the project
-        types        [{"key", "category", "kind", "name", "type_name": without its family's, "mark", "blocked": its elements
+        types        [{"key", "category", "kind", "name", "type_name": without its family's, "mark", "owner": who else is
+                     editing it, or "", "blocked": its elements
                      differ, so it can't have a mark, "can_rename", "auto": the key of the part that governs unless the user picks
                      another, or None, "reason": why that one, or why none, "warnings": [sentence], "placed", "in_view", "in_selection": how many elements,
                      "parts": [{"key", "layer": whether it is one, "label", "face": "", or which side of the type shows it, "material",
@@ -131,19 +132,18 @@ class TypeMarkSyncWindow(WebToolWindow):
                      "mark_problem", "name_problem": why it can't have it, in a sentence, or "", "writes": {"mark", "name"}: what a run
                      would write if the type is checked}}
         will_change  [key] of the types that a run changes: those that are checked and have something to write
-        counts       {"types", "marks", "names"} of these
+        counts       {"types", "marks", "names", "replaced": how many of the marks replace another one} of these, but for those that someone
+                     else is editing
         primary      {"label", "enabled"}
         duplicates   [{"category", "mark", "keys", "changes": whether the run has a part in it}]: types of a category that share a mark
                      after the run
-        taken        [name] of the types to change that someone else is editing
         undo         whether Revit will be able to take the run back. In a workshared project it often isn't."""
         self._at_home()
         self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
         self.state = dict(state or {})
         plan = self._plan()
-        names = dict((change["type_id"], change["display"]) for change in plan.changes.values())
-        model = dict(plan.for_page(), revision=self.revision, types=None if self.sent else self._types(),
-                     taken=sorted([names[number] for number in reader.taken(self.doc, names)]), undo=not reader.to_borrow(self.doc, names))
+        free = [change["type_id"] for change in plan.changes.values() if change["type_id"] not in self.project["owners"]]
+        model = dict(plan.for_page(), revision=self.revision, types=None if self.sent else self._types(), undo=not reader.to_borrow(self.doc, free))
         self.plan, self.sent = plan, True
         return model
 

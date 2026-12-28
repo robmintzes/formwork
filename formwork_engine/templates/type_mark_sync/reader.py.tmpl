@@ -276,8 +276,8 @@ def names(doc, families=()):
 
 
 def project(doc, generic):
-    """{"rows": what rules.py makes of the records, "names", "generic": whether Generic Models are in it}. They are only read on
-    request, because every element's own parameters have to be looked at."""
+    """{"rows": what rules.py makes of the records, "names", "owners", "generic": whether Generic Models are in it}. They are only read
+    on request, because every element's own parameters have to be looked at."""
     materials, records, families = Materials(doc), [], {}
     for category in ALWAYS + (("generic",) if generic else ()):
         elements, unread = _by_type(doc, category)
@@ -287,7 +287,8 @@ def project(doc, generic):
             records.append(record(doc, category, element_type, elements.get(eid_int(element_type.Id), []), materials, unread))
             if category == "generic":
                 families[eid_int(element_type.Family.Id)] = element_type.Family
-    return {"rows": rules.analyze(records), "names": names(doc, families.values()), "generic": generic}
+    return {"rows": rules.analyze(records), "names": names(doc, families.values()), "generic": generic,
+            "owners": owners(doc, [made["type_id"] for made in records])}
 
 
 def in_view(doc, view):
@@ -336,9 +337,14 @@ def _status(doc, number):
     return DB.WorksharingUtils.GetCheckoutStatus(doc, eid(number))
 
 
-def taken(doc, numbers):
-    """Which of these types someone else has."""
-    return [number for number in numbers if _status(doc, number) == DB.CheckoutStatus.OwnedByOtherUser] if is_shared(doc) else []
+def owner(doc, number):
+    return DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, eid(number)).Owner or "Someone else"
+
+
+def owners(doc, numbers):
+    """{type's id: who has it} of the types that someone else has."""
+    taken = [number for number in numbers if _status(doc, number) == DB.CheckoutStatus.OwnedByOtherUser] if is_shared(doc) else []
+    return dict([(number, owner(doc, number)) for number in taken])
 
 
 def to_borrow(doc, numbers):

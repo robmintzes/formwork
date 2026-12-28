@@ -342,7 +342,7 @@ class StateTests(unittest.TestCase):
         self.assertEqual(states(bench, bench["candidates"][0]["key"]), ("WD-06", "missing"))
         self.assertEqual([s for s in rules.STATUSES if rules.is_checkable(s)], ["missing", "mismatch"])
         self.assertEqual([rules.STATUS_LABELS[s] for s in rules.STATUSES],
-                         ["Missing", "Mismatch", "Needs a decision", "No mark", "In sync"])
+                         ["No Type Mark yet", "Mismatch", "Needs a decision", "No Material Mark", "In sync"])
 
     def test_rows_come_by_category_then_as_people_count(self):
         made = [record("generic", type_name="A", family_name="Z"), record("roofs", type_name="A"),
@@ -477,7 +477,7 @@ class NameTests(unittest.TestCase):
 
 ROW = {"category": "Floors", "kind": "Compound floor", "name": "FL - Oak", "new_name": "", "placed": 3,
        "checked": True, "material": "_WD-01_Oak", "material_mark": "WD-01", "mark": "", "new_mark": "WD-01",
-       "status": "Missing", "notes": ""}
+       "status": "No Type Mark yet", "notes": ""}
 NOW = datetime.datetime(2030, 1, 2, 15, 4)
 
 
@@ -489,7 +489,7 @@ class WorkbookTests(unittest.TestCase):
     def test_both_tabs(self):
         rows = [table_row(), table_row(category="Ceilings", status="In sync", checked=False, placed=0,
                                        notes="A long note. " * 30),
-                table_row(category="Ceilings", status="Missing", name="=HYPERLINK(\"x\")", notes="<r>a</r>")]
+                table_row(category="Ceilings", status="No Type Mark yet", name="=HYPERLINK(\"x\")", notes="<r>a</r>")]
         data = export.workbook(rows, [("Model", "-Lobby"), ("Scope", "Whole model")], "Type Mark Sync", "A firm", NOW)
         self.assertEqual(data, b"closed")
         book = Book.made[-1]
@@ -501,7 +501,7 @@ class WorkbookTests(unittest.TestCase):
         self.assertEqual(first.row(0), ["Category", "Kind", "Type", "New type name", "Placed", "Checked", "Material",
                                         "Material Mark", "Type Mark", "New Type Mark", "Status", "Notes"])
         self.assertEqual(first.row(1), ["Floors", "Compound floor", "FL - Oak", "", 3, "Yes", "_WD-01_Oak", "WD-01",
-                                        "", "WD-01", "Missing", ""])
+                                        "", "WD-01", "No Type Mark yet", ""])
         self.assertEqual(first.row(2)[4:6], [0, ""])
         self.assertEqual((first.row(3)[2], first.row(3)[11]), ("'=HYPERLINK(\"x\")", "'<r>a</r>"))
         self.assertEqual({first.cells[1, at][1].get("font_name") for at in (7, 8, 9)}, {"Consolas"})
@@ -511,7 +511,7 @@ class WorkbookTests(unittest.TestCase):
                             for at, (_key, _header, low, high) in enumerate(export.COLUMNS)))
         lines = [summary.row(number) for number in range(16)]
         self.assertEqual(lines, [["Type Mark Sync"], [], ["Model", "'-Lobby"], ["Scope", "Whole model"],
-                                 ["Exported", "2030-01-02 15:04"], [], ["Status", "Types"], ["Missing", 2],
+                                 ["Exported", "2030-01-02 15:04"], [], ["Status", "Types"], ["No Type Mark yet", 2],
                                  ["In sync", 1], [], ["Category", "Types", "Checked"], ["Floors", 1, 1],
                                  ["Ceilings", 2, 1], [], [], []])
 

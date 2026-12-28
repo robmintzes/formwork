@@ -35,8 +35,8 @@ DECISION = "decision"
 NOMARK = "nomark"
 INSYNC = "insync"
 STATUSES = (MISSING, MISMATCH, DECISION, NOMARK, INSYNC)
-STATUS_LABELS = {MISSING: "Missing", MISMATCH: "Mismatch", DECISION: "Needs a decision", NOMARK: "No mark",
-                 INSYNC: "In sync"}
+STATUS_LABELS = {MISSING: "No Type Mark yet", MISMATCH: "Mismatch", DECISION: "Needs a decision",
+                 NOMARK: "No Material Mark", INSYNC: "In sync"}
 
 # What the analysis finds before anybody picks or types anything.
 BASE_AUTO = "auto"
@@ -323,7 +323,7 @@ def _analyze_one_sided(record, kind, from_top):
 
 
 def _analyze_roof(record):
-    """A roof shows two faces, its top and its soffit."""
+    """A roof shows on two sides, its top and its underside."""
     candidates = [layer_candidate(layer) for layer in record["layers"]]
     row = _row(record, KIND_ROOF, candidates)
     solid = [c for c in candidates if not c["membrane"]]
@@ -338,14 +338,14 @@ def _analyze_roof(record):
     top_mark = top["material_mark"]
     bottom_mark = bottom["material_mark"] if bottom is not top else ""
     if top_mark and bottom_mark and top_mark != bottom_mark:
-        return _decide(row, "The top face has %s and the soffit has %s. Pick the face that sets the Type Mark." % (
+        return _decide(row, "The top layer has %s and the underside has %s. Pick the layer that sets the Type Mark." % (
             top_mark, bottom_mark), [top, bottom])
     if top_mark:
         if bottom_mark:
-            return _auto(row, top, "The top face and the soffit have the same Material Mark.")
-        return _auto(row, top, "The top face's material has a Material Mark.")
+            return _auto(row, top, "The top layer and the underside have the same Material Mark.")
+        return _auto(row, top, "The top layer's material has a Material Mark.")
     if bottom_mark:
-        return _auto(row, bottom, "Only the soffit's material has a Material Mark.")
+        return _auto(row, bottom, "Only the underside's material has a Material Mark.")
     coded = [c for c in solid if c["material_mark"]]
     if not coded:
         return _nomark(row, "No layer with thickness on this roof type has a Material Mark.")
@@ -353,23 +353,24 @@ def _analyze_roof(record):
     if not assigned and len(distinct_marks(coded)) == 1:
         chosen = coded[0]
         if len(coded) == 1:
-            warning = ("The top face and the soffit are <By Category>, so the mark comes from the only layer that has "
+            warning = ("The top and the underside are <By Category>, so the mark comes from the only layer that has "
                        "one (%s, %s). Check that the mark matches what shows." % (
                            chosen["label"], chosen["material_name"]))
-            reason = ("The top face and the soffit are <By Category>, and %s is the only layer with a Material "
+            reason = ("The top and the underside are <By Category>, and %s is the only layer with a Material "
                       "Mark." % chosen["label"])
         else:
-            warning = ("The top face and the soffit are <By Category>, so %s is proposed (from %s). Every layer with "
+            warning = ("The top and the underside are <By Category>, so %s is proposed (from %s). Every layer with "
                        "a Material Mark has this one. Check that it matches what shows." % (
                            chosen["material_mark"], chosen["label"]))
-            reason = ("The top face and the soffit are <By Category>, and every layer with a Material Mark has "
+            reason = ("The top and the underside are <By Category>, and every layer with a Material Mark has "
                       "%s." % chosen["material_mark"])
         row["warnings"].append({"kind": "exposed", "text": warning})
         return _auto(row, chosen, reason)
     if assigned:
-        return _decide(row, "An outer face is %s, which has no Material Mark. Only layers inside the roof have one. "
-                            "Pick a layer, type a Type Mark, or skip this type." % _assigned_name(assigned[0]))
-    return _decide(row, "The top face and the soffit have no Material Mark, and the layers between them have "
+        return _decide(row, "The %s is %s, which has no Material Mark. Only layers inside the roof have one. Give that "
+                            "material a Mark in Revit, pick a layer, type a Type Mark, or skip this type." % (
+                                "top layer" if assigned[0] is top else "underside", _assigned_name(assigned[0])))
+    return _decide(row, "The top and the underside have no Material Mark, and the layers between them have "
                         "different ones. Pick the layer that sets the Type Mark, or skip this type.", coded)
 
 

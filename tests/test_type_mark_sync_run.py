@@ -299,7 +299,7 @@ class NameTests(ToolCase):
         model = self.preview(CARPET, rename=True)
         row = self.row(CARPET, model)
         self.assertEqual((row["suggested"], row["name"], row["writes"], model["counts"]), (
-            "CPT-01 Carpet tile", "CPT-01 Carpet tile", {"mark": True, "name": True}, {"types": 1, "marks": 1, "names": 1}))
+            "CPT-01 Carpet tile", "CPT-01 Carpet tile", {"mark": True, "name": True}, {"types": 1, "marks": 1, "names": 1, "replaced": 1}))
         self.assertEqual(self.row(CARPET, self.preview(CARPET))["name"], "", "only when the user wants it")
 
     def test_an_example_from_the_project(self):
@@ -494,7 +494,7 @@ class RunTests(ToolCase):
         """The page has got nothing, so it gets the new types the next time, and the plan before it can't run any more."""
         self.preview(CARPET)
         self.changed()
-        with mock.patch.object(self.script.reader, "taken", side_effect=RuntimeError("Out of memory.")), self.assertRaises(RuntimeError):
+        with mock.patch.object(self.script.reader, "to_borrow", side_effect=RuntimeError("Out of memory.")), self.assertRaises(RuntimeError):
             self.preview(OAK)
         with self.assertRaisesRegex(ValueError, "preview has changed"):
             self.window.apply(self.window.revision)
@@ -537,7 +537,14 @@ class WorksharedTests(ToolCase):
 
     def test_a_type_that_somebody_else_has(self):
         self.doc.others = dict.fromkeys(self.ids(CARPET), "ana.reyes")
-        self.assertEqual(self.preview(OAK, CARPET)["taken"], [CARPET])
+        self.changed()
+        model = self.preview(OAK, CARPET)
+        self.assertEqual((self.type(CARPET, model)["owner"], self.type(OAK, model)["owner"]), ("ana.reyes", ""))
+        self.assertEqual((model["counts"], len(model["will_change"])), ({"types": 1, "marks": 1, "names": 0, "replaced": 0}, 2), "only what is free counts")
+        self.assertEqual(self.preview(CARPET)["primary"], {"label": "Write Type Marks", "enabled": True}, "she may be done by then")
+        self.doc.mine = set(self.ids(OAK))
+        self.assertTrue(self.preview(OAK, CARPET)["undo"], "nothing has to be borrowed")
+        self.doc.mine = set()
         done = self.done(OAK, CARPET)
         self.assertEqual((done["status"], done["problems"]), ("partial", [{"name": CARPET, "what": "type", "reason": "ana.reyes is editing this type."}]))
         self.assertEqual((self.mark(named(self.doc, OAK)), self.mark(named(self.doc, CARPET))), ("WD-01", "CPT-03"))
@@ -614,7 +621,7 @@ class ListTests(ToolCase):
         [(rows, facts, title, author, _)] = asked
         self.assertEqual((facts, title, author), ([("Project", "Harbor Library"), ("Search", "oak")], "Type Mark Sync", self.script.__author__))
         self.assertEqual([(row["name"], row["mark"], row["new_mark"], row["new_name"], row["checked"], row["placed"], row["material_mark"], row["status"]) for row in rows], [
-            (OAK, "", "WD-01", "", False, 2, "WD-01", "Missing"), (CARPET, "CPT-03", "CPT-01", "CPT-01 Carpet tile", True, 2, "CPT-01", "Mismatch"),
+            (OAK, "", "WD-01", "", False, 2, "WD-01", "No Type Mark yet"), (CARPET, "CPT-03", "CPT-01", "CPT-01 Carpet tile", True, 2, "CPT-01", "Mismatch"),
             (STONE, "ST-01", "", "", False, 2, "ST-01", "In sync"), (POLISHED, "", "", "", False, 1, "", "Needs a decision")])
 
     def test_a_note_is_in_the_file_once(self):

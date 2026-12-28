@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """Type Mark Sync: what a run would do to the project, without Revit.
 
-``project`` is what reader.py makes of the project: {"rows": of rules.py, "names": {scope: names_by_key of rules.py}, "generic"}.
+``project`` is what reader.py makes of the project: {"rows": of rules.py, "names": {scope: names_by_key of rules.py}, "generic",
+"owners": {type's id: who else is editing it}}.
 
 ``state`` is what the user has set on the page. A type goes by ``key``, its id as text:
 
@@ -87,15 +88,17 @@ class Plan(object):
     # -- for the page --------------------------------------------------------------------------
 
     def counts(self):
-        changes = self.changes.values()
-        return {"types": len(self.changes), "marks": len([1 for change in changes if change["new"] is not None]),
-                "names": len([1 for change in changes if change["new_name"] is not None])}
+        """Without the types that someone else is editing. The run tries them all the same: they may be free again by then."""
+        changes = [change for change in self.changes.values() if change["type_id"] not in self.project["owners"]]
+        marks = [change for change in changes if change["new"] is not None]
+        return {"types": len(changes), "marks": len(marks), "names": len([1 for change in changes if change["new_name"] is not None]),
+                "replaced": len([1 for change in marks if change["old"]])}
 
     def for_page(self):
         """The model that the window's ``preview`` describes, but for what it adds itself."""
         counts, does = self.counts(), dict((change["type_id"], True) for change in self.changes.values())
         return {"rows": self.rows, "counts": counts, "will_change": [key for key in self.order if key in self.changes],
-                "primary": {"label": "Write " + in_words(counts["marks"], counts["names"]) if self.changes else "Write Type Marks", "enabled": bool(self.changes)},
+                "primary": {"label": "Write " + (in_words(counts["marks"], counts["names"]) or "Type Marks"), "enabled": bool(self.changes)},
                 "duplicates": [{"category": each["category_label"], "mark": each["mark"], "keys": [str(number) for number in each["type_ids"]],
                                 "changes": any([number in does for number in each["type_ids"]])} for each in self.duplicates]}
 
@@ -128,7 +131,7 @@ def types_for_page(project, view, selection, length):
     """[everything about a type that doesn't depend on what the user sets]: see ``init_data``. ``view`` and ``selection`` are ids of
     elements, and ``length(feet)`` says how thick a layer is."""
     return [{"key": row["key"], "category": row["category"], "kind": row["kind"], "name": row["display_name"], "type_name": row["type_name"],
-             "mark": row["current_mark"], "blocked": row["blocked"], "can_rename": row["rename_allowed"],
+             "mark": row["current_mark"], "owner": project["owners"].get(row["type_id"], ""), "blocked": row["blocked"], "can_rename": row["rename_allowed"],
              "auto": row["auto_source"], "reason": row["reason"], "warnings": [warning["text"] for warning in row["warnings"]],
              "placed": len(row["placed"]), "in_view": len(view.intersection(row["placed"])), "in_selection": len(selection.intersection(row["placed"])),
              "parts": [{"key": each["key"], "layer": each["role"] == "layer", "label": each["label"], "face": each["face"],
