@@ -282,6 +282,7 @@
      The workset
      ================================================================ */
   function isNew() { return !!S.workset && S.workset["new"] !== undefined; }
+  function isClosed(id) { return S.data.worksets.some(function (workset) { return workset.id === id && !workset.open; }); }
   function paintWorkset() {
     var data = S.data, on = !!data && data.workshared && !emptyState() && !!S.workset;
     show($("step-workset"), on);
@@ -438,7 +439,7 @@
     var said = !workset ? "Copies " + what + " into this project." :
       workset.id === null ? "Makes the workset " + workset.name + " and copies " + what + " to it." :
       "Copies " + what + " to the workset " + workset.name + ".";
-    if (workset && workset.note) said += " You won't see " + (number === 1 ? "it" : "them") + " until you open that workset.";
+    if (workset && isClosed(workset.id)) said += " You won't see " + (number === 1 ? "it" : "them") + " until you open that workset.";
     return lead + said + " One Undo takes it all back.";
   }
   // [what the foot says, whether it is a problem, whether there is something to go to], or null to leave it as it is
@@ -622,7 +623,7 @@
     if (!data.workshared) S.workset = null;
     else if (!S.workset) {
       S.workset = copy(data.workset);
-      if (isNew()) S.newName = S.workset["new"];
+      S.newName = data.last;
     } else if (S.made && isNew()) {
       // The run made it, so from now on it is one of the list.
       var name = S.workset["new"].trim().toLowerCase();

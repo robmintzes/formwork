@@ -105,6 +105,11 @@ def remember(host, name):
     sys.modules["boxes_script"].remembered.write("copy-scope-boxes", {"workset": name})
 
 
+def take_workset(host, key, owner):
+    [workset] = [workset for workset in host.doc.worksets if workset.Id.IntegerValue == key]
+    workset.Owner = owner
+
+
 def half_undone(host):
     """Revit neither keeps the step nor confirms that it took it back."""
     db = sys.modules["boxes_script"].writer.DB
@@ -129,7 +134,7 @@ def away(host, yes):
 
 
 CONTROLS = {function.__name__: function for function in
-            (rename, add_box, unload, none_loaded, no_boxes, unreadable, refuse, lock_worksets, remember, half_undone, away)}
+            (rename, add_box, unload, none_loaded, no_boxes, unreadable, refuse, lock_worksets, take_workset, remember, half_undone, away)}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -459,12 +464,14 @@ assert.equal(rows().length, 25); assert.equal(label(), "Copy 25 scope boxes");
 assert.equal(group("Building 02").querySelector(".cs-link__count").textContent, "25 · 25 chosen");
 ''', "campus")
 
-    def test_the_workset_used_last_that_is_gone_is_offered_as_a_new_one(self):
+    def test_the_workset_used_last_that_is_gone_is_only_a_first_idea_for_a_new_one(self):
         self.run_page(r'''
 await control("remember", "Grids");
 await open();
-assert.equal($("workset").value, "new"); assert.ok(shown("workset-new")); assert.equal($("workset-name").value, "Grids");
-assert.deepEqual(asked().workset, {new: "Grids"});
+assert.notEqual($("workset").value, "new"); assert.ok(!shown("workset-new"), "nobody asked this project for a new workset");
+choose($("workset"), "new");
+assert.ok(shown("workset-new")); assert.equal($("workset-name").value, "Grids");
+assert.deepEqual(asked().workset, {new: "Grids"}); await serve();
 await pick([ST, "Level 2"]);
 assert.equal(note(), "Makes the workset Grids and copies 1 scope box to it. One Undo takes it all back.");
 ''')
@@ -707,6 +714,16 @@ await pick([ST, "Level 2"]);
 choose($("workset"), "4"); assert.deepEqual(asked().workset, {id: 4}); await serve();
 assert.equal($("workset-note").textContent, "This workset is closed. You won't see the copies until you open it.");
 assert.equal(note(), "Copies 1 scope box to the workset Links. You won't see it until you open that workset. One Undo takes it all back.");
+''')
+
+    def test_a_workset_that_somebody_has_is_noted(self):
+        self.run_page(r'''
+await control("take_workset", 3, "Maria");
+await open();
+await pick([ST, "Level 2"]);
+choose($("workset"), "3"); await serve();
+assert.equal($("workset-note").textContent, "Maria has this workset, so Revit may refuse the copies.");
+assert.equal(note(), "Copies 1 scope box to the workset Interiors. One Undo takes it all back.", "it is open, so they can be seen");
 ''')
 
     def test_a_new_workset(self):
