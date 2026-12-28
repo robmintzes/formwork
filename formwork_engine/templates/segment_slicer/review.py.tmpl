@@ -60,13 +60,15 @@ class Target(object):
 
     def _cut(self, selection, element, curve, cutters):
         why = curves.why_unchanged(selection.doc, element)
-        if why is None and not selection.frame.shows(curve):
+        if why is None and not selection.frame.shows(selection.doc, element):
             why = "It stands upright on the plane of the cutting curves, so this window can't show its segments."
         if why is not None:
             raise Refused(why)
         at = cuts.places(curve, cutters)
         self.segments = cuts.segments(curve, at, selection.doc.Application.ShortCurveTolerance)
         self.cuts = [selection.frame.point(curve.Evaluate(parameter, False)) for parameter in at]
+        if not all(segment.get("points", True) for segment in [curves.flat(segment, selection.frame) for segment in self.segments]):
+            raise Refused("Revit gives nothing to draw it by.")
         self.replacement = Replacement(selection.doc, element, "curve {}".format(self.id))
 
 

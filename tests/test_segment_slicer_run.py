@@ -128,6 +128,20 @@ class SliceTests(ToolCase):
         self.assertRegex(self.why(ring, [almost, self.drawing.line(-6, 0, -4, 0)]), "cut in only one place")
         self.assertRegex(self.why(ring, [self.drawing.arc(0, 0, 5), self.drawing.line(-6, 0, -4, 0)]), "cut in only one place")
 
+    def test_where_revit_counts_from_does_not_matter(self):
+        arc, turn = revit.Arc(XYZ(), 5, 4.0, 7.0, XYZ(1), XYZ(0, 1)), 2 * math.pi
+        within = self.script.curves._within
+        self.assertEqual([round(within(arc, value), 9) for value in (4.0, 5.0, 7.0, 0.5, 5.0 - turn, 1.0)], [4.0, 5.0, 7.0, round(0.5 + turn, 9), 5.0, round(1 + turn, 9)])
+        if not self.OVERLAPS:
+            return
+        ring = revit.Arc(XYZ(), 5, 0.0, turn, XYZ(1), XYZ(0, 1))
+
+        def stretch(start, end):
+            ends = [types.SimpleNamespace(Type=kind, FirstParameter=at, SecondParameter=0.0) for kind, at in (("IntervalStart", start), ("IntervalEnd", end))]
+            return types.SimpleNamespace(Result="Overlap", GetOverlaps=lambda: ends)
+        for start, end, found in ((6.0, 0.5, ([], True)), (3.0, 3.0 - 1e-5, ([], True)), (3.0, 3.0, ([(3.0, 0.0)], False)), (3.0, 3.0 - 1e-12, ([(3.0 - 1e-12, 0.0)], False))):
+            self.assertEqual(self.script.curves._overlaps(ring, stretch(start, end)), found, (start, end))
+
     def test_a_cutting_curve_that_runs_along_an_arc_past_its_start_does_not_cut(self):
         ring, blade = self.drawing.arc(0, 0, 5), self.drawing.arc(0, 0, 5, 200, 560 - 0.001)
         self.assertRegex(self.why(ring, [blade, self.drawing.line(4, 0, 6, 0)]), "cut in only one place")
@@ -172,9 +186,11 @@ class SliceTests(ToolCase):
         with mock.patch.object(revit.Line, "MakeBound", strict):
             model = self.open([self.drawing.line(4.998, 0, 10, 0), self.drawing.line(0, 1, 10, 1)], [self.drawing.line(5, -5, 5, 5)]).preview()
         self.assertEqual((model["counts"]["new"], model["unchanged"][0]["reason"]), (2, "One of its segments would be too short for Revit."))
-        weird = self.drawing.line(0, 0, 10, 0)
-        with mock.patch.object(revit.Line, "Tessellate", side_effect=revit.InvalidOperationException("No.")):
-            self.assertEqual(self.why(weird), "Revit could not cut it (No.).")
+        spline = self.drawing.draw(NurbSpline(XYZ(0, 0), XYZ(3, 1), XYZ(6, -1), XYZ(10, 0)))
+        with mock.patch.object(NurbSpline, "Tessellate", side_effect=revit.InvalidOperationException("No.")):
+            model = self.open([spline, self.drawing.line(0, 1, 10, 1)], [self.drawing.line(5, -5, 5, 5)]).preview()
+        self.assertEqual((model["counts"]["new"], model["unchanged"][0]["reason"]), (2, "Revit gives nothing to draw it by."))
+        self.assertEqual(model["segments"][0]["points"], [])
 
     def test_a_place_that_is_no_number_is_no_place(self):
         with mock.patch.object(revit, "meeting", lambda first, second: ([(float("nan"), XYZ(5))], [])):
@@ -226,6 +242,8 @@ class ModelTests(ToolCase):
     def test_a_curve_that_stands_upright_is_not_sliced_unseen(self):
         upright = self.drawing.draw(revit.Line(XYZ(0, 0, -5), XYZ(0, 0, 5)))
         self.assertRegex(self.why(upright, [self.drawing.line(-5, 0, 5, 0)]), "^It stands upright on the plane")
+        standing = self.drawing.draw(revit.Arc(XYZ(0, 0), 3, 0, 2 * math.pi, XYZ(1), XYZ(0, 0, 1)), SketchPlane(self.doc, XYZ(), XYZ(1), XYZ(0, 0, 1)))
+        self.assertRegex(self.why(standing, [self.drawing.line(-5, 0, 5, 0)]), "^It stands upright on the plane")
         steep = self.drawing.draw(revit.Line(XYZ(0, 0, -5), XYZ(2, 0, 5)))
         self.assertTrue(self.open([steep], [self.drawing.line(1, -5, 1, 5)]).preview()["segments"])
 
@@ -240,8 +258,14 @@ class ModelTests(ToolCase):
         same = self.drawing.draw(revit.Line(XYZ(5, 0), XYZ(9, 0)), SketchPlane(self.doc, XYZ(40, 7), XYZ(0, 1), XYZ(1)))
         tilted = SketchPlane(self.doc, XYZ(9, 0), XYZ(1), XYZ(0, 0.8, 0.6))
         self.drawing.draw(revit.Line(XYZ(9, 0), XYZ(12, 0)), tilted)
-        found, stopped = self.connected(first)
-        self.assertEqual((found, stopped), ([first, same], 0))
+        self.assertEqual(self.connected(first), ([first, same], 0))
+        self.drawing.draw(revit.Line(XYZ(0, 0, 0.0005), XYZ(-5, 0, 0.0005)), SketchPlane(self.doc, XYZ(0, 0, 0.0005)))
+        self.assertEqual(self.connected(first), ([first, same], 0), "close to the plane is not on it")
+        weird = self.drawing.line(9, 0, 9, 5)
+        with mock.patch.object(type(weird), "GeometryCurve", property(lambda element: refuse() if element is weird else element.__dict__["curve"]), create=True):
+            for line in self.lines():
+                line.__dict__["curve"] = line.__dict__.get("GeometryCurve")
+            self.assertEqual(self.connected(first), ([first, same], 0))
 
 
 class FamilyTests(ToolCase):
@@ -339,6 +363,29 @@ class BoundaryTests(ToolCase):
         sides = [self.drawing.line(*ends) for ends in ((corner.X, corner.Y, corner.X, 5), (corner.X, 5, 0, 5), (0, 5, 0, 0.01))]
         model = self.open([self.drawing.line(500, -5, 500, 8)], [flat] + sides).preview({"mode": "outside"})
         self.assertRegex(model["boundary"]["reason"], "cross each other")
+
+    def test_a_curve_that_comes_back_through_a_gap_in_the_boundary(self):
+        flat = self.drawing.ellipse(0, 0, 1000, 0.01, -90, 90)
+        sides = [self.drawing.line(*ends) for ends in (
+            (999, -10, 1010, -10), (1010, -10, 1010, 10), (1010, 10, 999, 10), (999, 10, 999, 0.00055), (999, 0.00035, 999, -10))]
+        model = self.open([flat], sides).preview({"mode": "outside"})
+        self.assertRegex(model["boundary"]["reason"], "too close to the boundary")
+        self.assertEqual(model["counts"]["deleted"], 0)
+
+    def test_a_crossing_between_two_corners_is_a_crossing(self):
+        points = [(-10, 0), (0.0009, 0), (10, -10), (0, -10), (0, 0.0009), (-10, 10)]
+        sides = [self.drawing.line(*(a + b)) for a, b in zip(points, points[1:] + points[:1])]
+        model = self.open([self.drawing.line(-8, 2, -6, 2)], sides).preview({"mode": "inside"})
+        self.assertRegex(model["boundary"]["reason"], "cross each other")
+
+    def test_sides_that_run_along_each_other_by_either_account(self):
+        box = [self.drawing.arc(0, 0, 5, 0, 200), self.drawing.arc(0, 0, 5, 0, 200)]
+        target, curves = self.drawing.line(-5, 2, 15, 2), self.script.curves
+        with mock.patch.object(curves.geometry, "coincident_overlap", return_value=False):
+            self.assertRegex(self.open([target], box).preview()["boundary"]["reason"], "run along each other")
+        meet = curves.meet
+        with mock.patch.object(curves, "meet", lambda first, second: (meet(first, second)[0], False)):
+            self.assertRegex(self.open([target], box).preview()["boundary"]["reason"], "run along each other")
 
     def test_a_corner_that_is_slightly_open_or_overshot_is_a_corner(self):
         box = [self.drawing.line(*ends) for ends in ((0, 0, 10.0004, 0), (10, -0.0004, 10, 10), (10, 10, 0, 10), (0, 10.0004, 0, 0))]

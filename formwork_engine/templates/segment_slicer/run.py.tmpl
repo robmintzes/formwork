@@ -30,7 +30,7 @@ def run(doc, review):
             if target.replacement.unlinked:
                 raise Refused(u"{0} of curve {1} is driven by the family parameter {2}, and Revit would not let it drive the new lines.".format(
                     target.replacement.unlinked[0][0], target.id, target.replacement.unlinked[0][1]))
-            target.replacement.delete_source(strict=True)
+            target.replacement.delete_source()
 
     def and_look():
         in_transaction(doc, UNDO, slice_them, warnings)
