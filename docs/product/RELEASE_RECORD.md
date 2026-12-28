@@ -881,9 +881,55 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Interface review:** both rounds by Claude Fable 5.2 (14 findings, then eight, all accepted). The same goes for the fixes from its
   second round.
 
+## R23 - Materials Batch (2026-12-28)
+
+- **Authorization:** Rob, 2026-12-28; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R23). SHA-256:
+  - `script.py`: `c7776c139a90f613fc189450eb3092d02448beed0b28a956d289ef36abadf6b3`
+  - `controller.py`: `f5ac70904fb237f987b35e37ef1605b11f4a1a9f866f7724ba132f6e181b9d6b`
+  - `recent_libraries.py`: `14648ed47419844a5874aed1f1293c64677adc01cd24ec7feac56d6a0bc28584`
+  - `apply_run.py`: `199e446711736f19d5f3d8cd4312f1b7f5f93840740a429cd4d49e96f81226be`
+  - `material_source.py`: `6838890ed906c4a707a275ced4976a28144fa1ce2067eaf3ebc629ee66407305`
+  - `graphics_resolver.py`: `00950dd34dea51184448d102fb26419817b691790292013e58260dec5d19f3bc`
+  - `reconcile.py`: `3a9f674183c0cb0fa47542e9740d395e4c8793bf855bdcf54fa9d8262a1c737b`
+  - `library_workbook.py`: `9f74ee89ff9bf4c51ead5bd7c9f7cd2faace91d47996f5ffb47eca19c2244c83`
+  - `revit_materials.py`: `7dfe5ec0b88c15f371adbb63161333c43cd454e25f6c6fbf3597fa3d94769bdf`
+  - `RG_TYP_PATTERN_MAPPING.xlsm`: `d4a790cf8f7c7196bdaf19533c84d28145775ae78c6d36693ae84bb47c75d4d0`
+  - `materials_batch.html`: `491f48738ea19e206baeff9629623926d2d619a451a40c6bba44bb006b114310`
+  - `materials_batch_swatch.js`: `6213545ec15e124c9227d45594ea867d179fb8477b385f3223146f80a53c658f`
+- **Kept, but for the words:** every rule for which material a row is (by Mark; by name for a row without one; a Mark cleared in
+  Revit; two materials with one Mark; retired ones; earlier namings), what counts as different, leftovers and their scope, names,
+  the three choices for graphics, edits that wait until their material has them, the import, the hidden sheets and the format of the
+  library, and all that keeps the hidden Excel in check. A library works in both tools.
+- **Kept, and written anew:** the order of a run (new version of the library, Revit, swap), what the window has loaded, and the Revit side.
+- **Changed, because it could throw graphics away:** a run blanked the graphics that a library had for a finish code without a
+  standard, also in Custom. They stay now, in the library and in the project. When there is a standard for a code, it still replaces
+  custom graphics, after asking.
+- **Changed, because it could delete the only new version of a library:** an import over a name that has working files of an earlier run
+  beside it is refused. An import that fails takes its own working file away, and leaves an older one of that name.
+- **Changed, because it could do something else than the window showed:** the project is read again when the button is pressed, and nothing
+  is written when a material that the run touches has changed since. The source went by the project as it was when the
+  library was opened.
+- **Changed, because it could say something that isn't so:** every material is read back before it is kept and once more after the commit, and
+  one that isn't as the library says is reported, and its new Mark or Name isn't written into the library.
+- **Changed for Undo:** a run is one step, the leftovers included. The source left up to three. Undo doesn't reach the library, and the
+  window says so.
+- **Changed for workshared projects:** when someone is synchronizing, the tool waits 20 seconds for the central model, and then
+  says so. Revit by itself waits without an end.
+- **Changed, for other firms:** Rockwell's standard (`RG_TYP_PATTERN_MAPPING.xlsm`) is not included. A firm fills `standards.csv` by an
+  override; without it, that choice is unavailable, and a library opens in Custom, in which empty cells leave the project alone. The
+  finish codes of a firm's standards and of its library count beside the usual ones. "RG Standard" in a library is written
+  "Standard", and still read. The folder `Scripts and Plugins/Materials` is no longer looked for.
+- **Left out:** libraries as CSV with a JSON file beside them, which the source itself only read for old projects.
+- **Verification:** `tests/test_materials_batch_rules.py`, side by side with the source's on 30,000 libraries (121,265 rows) before the
+  changes above; `tests/test_materials_batch_library.py`; `tests/test_materials_batch_run.py` on a stand-in for Revit and one for
+  Excel; `tests/test_materials_batch_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes, with
+  the real, hidden Excel. The source has been run in Revit 2024 and 2026. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R22, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R23, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

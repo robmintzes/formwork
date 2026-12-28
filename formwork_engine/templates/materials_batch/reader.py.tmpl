@@ -63,7 +63,12 @@ def _patterns(doc):
     """({id: "Brick [Model]"}, {"brick": {"model": id}}, {"Brick [Model]": its shape})"""
     names, lookup, shapes = {}, {}, {}
     for element in DB.FilteredElementCollector(doc).OfClass(DB.FillPatternElement):
-        shape, number = _shape(element), eid_int(element.Id)
+        number = eid_int(element.Id)
+        try:
+            shape = _shape(element)
+        except Exception as error:              # one that is damaged counts as not there
+            log(u"Materials Batch: a pattern can't be read: {}", error)
+            continue
         if not shape["name"]:
             continue
         names[number] = u"{} [{}]".format(shape["name"], TARGETS[shape["target"]])

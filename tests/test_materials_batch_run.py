@@ -137,6 +137,14 @@ class FirstRunTests(ToolCase):
         hidden = {line[0]: line[1] for line in workbooks.sheets_of(self.module["source"], self.path)["_MaterialsBatch"] if len(line) > 1}
         self.assertEqual((hidden["previous_namings"], hidden["mode"]), ("[]", "custom"))
 
+    def test_a_damaged_pattern_does_not_stop_the_rest(self):
+        doc = revit.project()
+        revit.named(doc, "Concrete").breaks = True
+        self.open(TWO, doc=doc)
+        self.assertEqual((self.statuses()["WD-02"], self.statuses()["CP-01"]), ("update", "attention"))
+        self.assertIn("'Concrete' is not in this project", self.row("CP-01")["problems"][0]["text"])
+        self.assertEqual(self.apply()["status"], "success")
+
     def test_a_pattern_that_is_there_twice_goes_by_its_kind(self):
         for text, kind in (("Wood grain", "Model"), ("Wood grain [Drafting]", "Drafting"), ("wood grain [model]", "Model")):
             with self.subTest(text=text):
