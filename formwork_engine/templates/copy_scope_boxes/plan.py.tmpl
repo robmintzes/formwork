@@ -3,9 +3,11 @@
 
 ``project`` is what reader.py reads of the project and its links:
 
-    {"names": [name] of its own scope boxes, "workshared", "worksets": [{"id", "name", "open"}], "active": id of the active one,
+    {"names": [name] of its own scope boxes, "workshared", "worksets": [{"id", "name", "open", "owner": who else has it, or ""}],
+     "active": id of the active one,
      "used": [id] of the worksets its scope boxes are on, one for each box,
-     "links": [{"id", "name", "boxes": [{"id", "name", "workset", "size": text, "middle": [x, y, z] in the project}]}],
+     "links": [{"id", "name", "turned": the way it lies in the project, as six numbers, "boxes": [{"id", "name", "workset", "size": text,
+                "reach": [x, y, z] of its size, "middle": [x, y, z] in the project}]}],
      "unloaded": [name of a link that isn't loaded]}
 """
 from __future__ import absolute_import, division, print_function
@@ -25,7 +27,12 @@ except NameError:
 
 
 def text_of(value):
-    return value.strip() if isinstance(value, TEXT) and len(value) <= LONGEST else u""
+    return value.strip() if isinstance(value, TEXT) else u""
+
+
+def same_name(name):
+    """What a name is compared by. Revit takes names that differ in case or in a space at the end for others; people don't."""
+    return name.strip().lower()
 
 
 def key_of(link, box):
@@ -36,6 +43,8 @@ def wrong_with(name, is_valid):
     """Why Revit won't take a name, in a sentence, or ""."""
     if not name:
         return "Enter a name."
+    if len(name) > LONGEST:
+        return "Enter a shorter name."
     if any(letter in PROHIBITED for letter in name) or not is_valid(name):
         return u"Revit names can't have any of these: {}".format(u" ".join(PROHIBITED))
     return ""
@@ -49,9 +58,9 @@ def first_workset(project, last):
     one: that is only made when the user asks for it. None in a project without worksets."""
     if not project["workshared"]:
         return None
-    named = dict((workset["name"].lower(), workset["id"]) for workset in project["worksets"])
-    if last.lower() in named:
-        return {"id": named[last.lower()]}
+    named = dict((same_name(workset["name"]), workset["id"]) for workset in project["worksets"])
+    if same_name(last) in named:
+        return {"id": named[same_name(last)]}
     known = [key for key in project["used"] if key in named.values()]
     if known:
         return {"id": max(sorted(set(known)), key=known.count)}
@@ -68,14 +77,16 @@ def _workset(project, asked, is_valid, is_free):
     asked = asked if isinstance(asked, dict) else {}
     if "new" in asked:
         name = text_of(asked["new"])
-        same = [workset for workset in project["worksets"] if workset["name"].lower() == name.lower()]
+        same = [workset for workset in project["worksets"] if same_name(workset["name"]) == same_name(name)]
         problem = wrong_with(name, is_valid) or ("This workset is there already. Choose it from the list." if same else
                                                  "" if is_free(name) else "Revit has a workset of its own with this name.")
         return {"id": None, "name": name, "note": "", "problem": problem}
     for workset in project["worksets"]:
         if workset["id"] == asked.get("id"):
-            return {"id": workset["id"], "name": workset["name"], "problem": "", "note": "" if workset["open"] else
-                    "This workset is closed. You won't see the copies until you open it."}
+            note = "" if workset["open"] else "This workset is closed. You won't see the copies until you open it."
+            if workset["owner"]:
+                note = u"{} has this workset, so Revit may refuse the copies. {}".format(workset["owner"], note).strip()
+            return {"id": workset["id"], "name": workset["name"], "problem": "", "note": note}
     return {"id": None, "name": "", "note": "", "problem": "Choose a workset."}
 
 
@@ -100,11 +111,11 @@ class Plan(object):
             own = one.get("name")
             self.rows.append({"key": key, "link": link, "box": box, "own": own is not None,
                               "name": text_of(own) if own is not None else (self.prefix + box["name"] + self.suffix).strip()})
-        taken, times = set(name.lower() for name in project["names"]), {}
+        taken, times = set(same_name(name) for name in project["names"]), {}
         for row in self.rows:
-            times[row["name"].lower()] = times.get(row["name"].lower(), 0) + 1
+            times[same_name(row["name"])] = times.get(same_name(row["name"]), 0) + 1
         for row in self.rows:
-            name = row["name"].lower()
+            name = same_name(row["name"])
             row["problem"] = wrong_with(row["name"], is_valid) or (
                 "This project has a scope box with this name." if name in taken else "Another copy has this name." if times[name] > 1 else "")
 
@@ -128,7 +139,11 @@ class Plan(object):
 
 def text_of_affix(value):
     """A prefix or a suffix keeps its spaces: "Tower - "."""
-    return value if isinstance(value, TEXT) and len(value) <= LONGEST else u""
+    return value if isinstance(value, TEXT) else u""
+
+
+def _far(one, other):
+    return max(abs(a - b) for a, b in zip(one, other))
 
 
 def surprises(shown, now):
@@ -142,8 +157,9 @@ def surprises(shown, now):
             found.append({"box": name, "what": other["problem"]})
         elif other["name"] != row["name"]:
             found.append({"box": name, "what": u"It is called {} now.".format(other["box"]["name"])})
-        elif max(abs(a - b) for a, b in zip(other["box"]["middle"], row["box"]["middle"])) > SAME_PLACE or other["box"]["size"] != row["box"]["size"]:
-            found.append({"box": name, "what": "It has moved, or it has another size."})
+        elif (_far(other["box"]["middle"], row["box"]["middle"]) > SAME_PLACE or _far(other["box"]["reach"], row["box"]["reach"]) > SAME_PLACE
+              or _far(other["link"]["turned"], row["link"]["turned"]) > 1e-6):
+            found.append({"box": name, "what": "It has moved or turned, or it has another size."})
     before, after = shown.workset, now.workset
     if before is None and after is not None:
         found.append({"box": "", "what": "The project has worksets now. Choose one for the copies."})

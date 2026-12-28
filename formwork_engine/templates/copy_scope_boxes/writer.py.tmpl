@@ -19,6 +19,7 @@ __author__ = {{ author_literal }}
 
 UNDO = "Copy Scope Boxes"
 PLACE = 0.01            # feet: how far off a copy can be
+STRAIGHT = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]      # reader.turned of a link that isn't
 
 
 class KeepTheProjects(DB.IDuplicateTypeNamesHandler):
@@ -51,25 +52,35 @@ class Copying(object):
             raise Refused(u"Revit would not copy it ({}).".format(reason.rstrip(".")))
         return name
 
+    def _set(self, box, which, value, what):
+        parameter = box.get_Parameter(which)
+        if parameter is None or parameter.IsReadOnly or not parameter.Set(value):
+            raise Refused("Revit would not set the {} of the copy.".format(what))
+        self.doc.Regenerate()
+
     def _copy(self, row):
         link = self.doc.GetElement(eid(row["link"]["id"]))
-        source = link.GetLinkDocument()
+        source = None if link is None else link.GetLinkDocument()
+        if source is None:
+            raise Refused(u"{} is no longer loaded.".format(row["link"]["name"]))
         one, options = List[DB.ElementId]([eid(row["box"]["id"])]), DB.CopyPasteOptions()
         options.SetDuplicateTypeNamesHandler(KeepTheProjects())
         made = list(DB.ElementTransformUtils.CopyElements(source, one, self.doc, link.GetTotalTransform(), options))
         if len(made) != 1:
             raise Refused("Revit copied {} for it.".format("something else along" if made else "nothing"))
         box = self.doc.GetElement(made[0])
-        box.Name = row["name"]
-        self.doc.Regenerate()
+        # Revit doesn't let the Name of a scope box be set, only its parameter.
+        self._set(box, DB.BuiltInParameter.VOLUME_OF_INTEREST_NAME, row["name"], "name")
         if box.Name != row["name"]:
             raise Refused(u"Revit called the copy {}.".format(box.Name))
-        middle, _ = reader.middle_of(box)
+        middle, reach = reader.middle_of(box)
         if middle is None or max(abs(a - b) for a, b in zip(middle, row["box"]["middle"])) > PLACE:
             raise Refused("The copy was not in the same place as the original.")
+        straight = max(abs(a - b) for a, b in zip(row["link"]["turned"], STRAIGHT)) <= 1e-6
+        if max(abs(a - b) for a, b in list(zip(reach, row["box"]["reach"]))[0 if straight else 2:]) > PLACE:       # turned, only its height can be compared
+            raise Refused("The copy did not have the size of the original.")
         if self.workset is not None:            # last: Revit may say less about a copy once it is on a closed workset
-            box.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM).Set(self.workset)
-            self.doc.Regenerate()
+            self._set(box, DB.BuiltInParameter.ELEM_PARTITION_PARAM, self.workset, "workset")
             if box.WorksetId.IntegerValue != self.workset:
                 raise Refused(u"Revit did not put the copy on the workset {}.".format(self.plan.workset["name"]))
         return row["name"]

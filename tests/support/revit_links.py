@@ -29,7 +29,7 @@ class WorksetId(object):
 
 class Workset(object):
     def __init__(self, key, name, is_open=True):
-        self.Id, self.Name, self.IsOpen = WorksetId(key), name, is_open
+        self.Id, self.Name, self.IsOpen, self.Owner, self.IsEditable = WorksetId(key), name, is_open, "", False
 
     @staticmethod
     def Create(doc, name):
@@ -90,12 +90,17 @@ class ScopeBox(Element):
 
     @Name.setter
     def Name(self, value):
+        raise Refusal("This element does not support assignment of a user-specified name.")
+
+    def _call(self, value):
         self.Document.must_be_open()
         if any(letter in PROHIBITED for letter in value):
             raise BadArgument("name cannot include prohibited characters.")
         if self._free(value) != value:
             raise BadArgument("Name must be unique.")
-        self._name = value
+        if not self.Document.keeps_names:
+            self._name = value
+        return True
 
     def get_BoundingBox(self, view):
         cos, sin = abs(math.cos(self.turned)), abs(math.sin(self.turned))
@@ -104,7 +109,9 @@ class ScopeBox(Element):
         return plain(Min=self.middle - half, Max=self.middle + half)
 
     def get_Parameter(self, which):
-        return plain(Set=staticmethod(self._move_to))
+        if which in self.Document.without:
+            return None
+        return plain(Set=staticmethod(self._call if which == "VOLUME_OF_INTEREST_NAME" else self._move_to), IsReadOnly=which in self.Document.locked)
 
     def _move_to(self, workset):
         self.Document.must_be_open()
@@ -113,7 +120,7 @@ class ScopeBox(Element):
         return True
 
 
-Document.stuck = False
+Document.stuck, Document.keeps_names, Document.without, Document.locked, Document.stretches = False, False, (), (), None
 
 
 class Place(revit_curves.revit_families.Transform):
@@ -130,6 +137,7 @@ class RevitLinkInstance(Element):
         Element.__init__(self, doc, "{0} : {1}".format(title or source.Title, name))
         self.source, self.place, self.own = source, place or Place(), name
         self.kind = Element(doc, title or source.Title)
+        self.kind.IsNestedLink = False
 
     def GetLinkDocument(self):
         return self.source
@@ -156,7 +164,7 @@ def copy_elements(source, keys, doc, place, options):
         middle = place.OfPoint(box.middle)
         middle = middle + doc.shifts if doc.shifts is not None else middle
         for _ in range(doc.brings):
-            made.append(ScopeBox(doc, box.Name, (middle.X, middle.Y, middle.Z), box.size, doc.active_workset, box.turned + place.turned).Id)
+            made.append(ScopeBox(doc, box.Name, (middle.X, middle.Y, middle.Z), doc.stretches or box.size, doc.active_workset, box.turned + place.turned).Id)
     return made
 
 

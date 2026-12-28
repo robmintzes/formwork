@@ -73,20 +73,20 @@ class CopyScopeBoxesWindow(WebToolWindow):
         unloaded    [name] of the links that aren't
         own         how many scope boxes the project has
         workshared  whether it has worksets
-        worksets    [{"id", "name", "open"}]
+        worksets    [{"id", "name", "open", "owner": who else has it, or ""}]
         workset     {"id"}: where the copies go until the user says something else, or None
         last        the name of the workset that was used last, when this project doesn't have it, or "": a first idea for a new one"""
         self._at_home()
         self.project, self.plan = None, None
         project = self._project()
-        taken = set(name.lower() for name in project["names"])
+        taken = set(plans.same_name(name) for name in project["names"])
         last = plans.text_of(remembered.read(STORE).get("workset"))
         return {"links": [{"id": link["id"], "name": link["name"], "note": link["note"], "boxes": [
-                    {"key": plans.key_of(link, box), "name": box["name"], "workset": box["workset"], "size": box["size"], "here": box["name"].lower() in taken}
+                    {"key": plans.key_of(link, box), "name": box["name"], "workset": box["workset"], "size": box["size"], "here": plans.same_name(box["name"]) in taken}
                     for box in link["boxes"]]} for link in project["links"]],
                 "unloaded": project["unloaded"], "own": len(project["names"]), "workshared": project["workshared"], "worksets": project["worksets"],
                 "workset": plans.first_workset(project, last),
-                "last": last if project["workshared"] and last.lower() not in [workset["name"].lower() for workset in project["worksets"]] else ""}
+                "last": last if project["workshared"] and plans.same_name(last) not in [plans.same_name(workset["name"]) for workset in project["worksets"]] else ""}
 
     @expose
     def client_error(self, message="", stack=""):

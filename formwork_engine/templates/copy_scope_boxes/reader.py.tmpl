@@ -47,12 +47,17 @@ def _length(doc, feet):
     return DB.UnitFormatUtils.Format(doc.GetUnits(), DB.SpecTypeId.Length, feet, False)
 
 
+def turned(transform):
+    """The way a link lies in the project: where its x and its y go."""
+    return [value for way in (transform.BasisX, transform.BasisY) for value in (way.X, way.Y, way.Z)]
+
+
 def _boxes_in(doc, link, source):
     transform, found = link.GetTotalTransform(), []
     for box in boxes_of(source):
         middle, size = middle_of(box, transform)
         if middle is not None:
-            found.append({"id": eid_int(box.Id), "name": box.Name, "workset": _workset_of(source, box), "middle": middle,
+            found.append({"id": eid_int(box.Id), "name": box.Name, "workset": _workset_of(source, box), "middle": middle, "reach": size,
                           "size": " x ".join(_length(doc, side) for side in size) + " overall"})
     return plans.in_order(found)
 
@@ -64,21 +69,24 @@ def read(doc):
         source = link.GetLinkDocument()
         if source is None:
             kind = doc.GetElement(link.GetTypeId())
-            unloaded.append(link.Name if kind is None else DB.Element.Name.GetValue(kind))
+            if kind is None or not kind.IsNestedLink:           # a link in a link is loaded with the one it is in
+                unloaded.append(link.Name if kind is None else DB.Element.Name.GetValue(kind))
             continue
         own = link.get_Parameter(DB.BuiltInParameter.RVT_LINK_INSTANCE_NAME)
         links.append((link, source, source.Title, (own.AsString() or "") if own is not None else ""))
     links.sort(key=lambda each: (each[2].lower(), eid_int(each[0].Id)))
     names, own_boxes, found = plans.names_of_links([(title, own) for _, _, title, own in links]), boxes_of(doc), []
     for name, (link, source, _, _) in zip(names, links):
+        way = []
         try:
+            way = turned(link.GetTotalTransform())
             boxes, reason = refused(lambda: _boxes_in(doc, link, source))
         except Exception as error:          # one link that breaks costs the others nothing
             log(u"Copy Scope Boxes: {} can't be read: {}", name, error)
             boxes, reason = None, "it stopped with an error"
-        found.append({"id": eid_int(link.Id), "name": name, "boxes": boxes or [], "note": u"" if reason is None else u"Revit could not read it ({}).".format(reason.rstrip("."))})
+        found.append({"id": eid_int(link.Id), "name": name, "turned": way, "boxes": boxes or [], "note": u"" if reason is None else u"Revit could not read it ({}).".format(reason.rstrip("."))})
     worksets = [] if not doc.IsWorkshared else sorted(
-        ({"id": workset.Id.IntegerValue, "name": workset.Name, "open": bool(workset.IsOpen)} for workset in
+        ({"id": workset.Id.IntegerValue, "name": workset.Name, "open": bool(workset.IsOpen), "owner": "" if workset.IsEditable else workset.Owner or ""} for workset in
          DB.FilteredWorksetCollector(doc).OfKind(DB.WorksetKind.UserWorkset)), key=lambda workset: workset["name"].lower())
     return {"names": [box.Name for box in own_boxes], "workshared": bool(doc.IsWorkshared), "worksets": worksets,
             "active": doc.GetWorksetTable().GetActiveWorksetId().IntegerValue if doc.IsWorkshared else None,

@@ -59,7 +59,9 @@ class ReadTests(ToolCase):
             ("Level 10", False, "Shared Levels and Grids"), ("Möbellager", False, "Structure")])
         self.assertEqual((init["links"][2]["boxes"][0]["workset"], init["links"][2]["boxes"][0]["size"]), ("", "60'-0\" x 60'-0\" x 80'-0\" overall"))
         self.assertEqual((init["unloaded"], init["own"], init["workshared"]), (["Landscape.rvt"], 2, True))
-        self.assertEqual(init["worksets"][0], {"id": 1, "name": "Architecture", "open": True})
+        self.assertEqual(init["worksets"][0], {"id": 1, "name": "Architecture", "open": True, "owner": ""})
+        self.link("Landscape.rvt : 1").kind.IsNestedLink = True
+        self.assertEqual(self.window.init_data()["unloaded"], [], "it comes with the link it is in")
 
     def test_links_that_are_placed_twice_have_a_name_each(self):
         names = self.script.plans.names_of_links
@@ -106,9 +108,13 @@ class PlanTests(ToolCase):
         self.assertTrue(model["can_run"])
         self.assertEqual(self.preview("Level 2", own={"Level 2": "CORE"})["rows"][0]["problem"], "This project has a scope box with this name.", "Revit doesn't care about case")
         self.assertEqual(self.preview("Level 2", suffix=" (link)")["rows"][0]["name"], "Level 2 (link)")
+        self.assertEqual(self.preview("Level 2", prefix="x" * 200)["rows"][0]["problem"], "Enter a shorter name.")
+        ScopeBox(self.doc, "Level 3 ", (0, 0, 0))
+        self.window.project = None
+        self.assertEqual(self.preview("Level 3")["rows"][0]["problem"], "This project has a scope box with this name.", "a space at the end is not another name")
 
     def test_names_that_revit_does_not_take(self):
-        for name, problem in (("", "Enter a name."), ("  ", "Enter a name."), ("a:b", "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~")):
+        for name, problem in (("", "Enter a name."), ("  ", "Enter a name."), ("a:b", "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~"), ("x" * 201, "Enter a shorter name.")):
             self.assertEqual(self.preview("Level 2", own={"Level 2": name})["rows"][0]["problem"], problem)
         with mock.patch.object(self.script.reader.DB.NamingUtils, "IsValidName", staticmethod(lambda name: False)):
             self.assertRegex(self.preview("Level 2")["rows"][0]["problem"], "can't have any")
@@ -124,6 +130,14 @@ class PlanTests(ToolCase):
                              ({"new": "Project Info"}, {"id": None, "name": "Project Info", "note": "", "problem": "Revit has a workset of its own with this name."})):
             model = self.preview("Level 2", workset=asked)
             self.assertEqual((model["workset"], model["can_run"]), (found, not found["problem"]), asked)
+
+    def test_a_workset_that_someone_else_has(self):
+        self.doc.worksets[0].Owner = self.doc.worksets[3].Owner = self.doc.worksets[1].Owner = "J. Rivera"
+        self.doc.worksets[1].IsEditable = True          # that is me
+        self.window.project = None
+        self.assertEqual([self.preview("Level 2", workset={"id": key})["workset"]["note"] for key in (1, 2, 4)], [
+            "J. Rivera has this workset, so Revit may refuse the copies.", "",
+            "J. Rivera has this workset, so Revit may refuse the copies. This workset is closed. You won't see the copies until you open it."])
 
     def test_boxes_that_are_gone_or_named_twice(self):
         key = self.keys["Harbor Library - Structure", "Level 2"]
@@ -179,13 +193,29 @@ class RunTests(ToolCase):
     def test_a_copy_that_comes_out_differently_is_taken_back(self):
         for change, back, reason in ((dict(shifts=revit.XYZ(0, 0, 1)), dict(shifts=None), "The copy was not in the same place as the original."),
                                      (dict(brings=2), dict(brings=1), "Revit copied something else along for it."), (dict(brings=0), dict(brings=1), "Revit copied nothing for it."),
-                                     (dict(stuck=True), dict(stuck=False), "Revit did not put the copy on the workset Shared Levels and Grids.")):
+                                     (dict(stuck=True), dict(stuck=False), "Revit did not put the copy on the workset Shared Levels and Grids."),
+                                     (dict(stretches=(110, 91, 12)), dict(stretches=None), "The copy did not have the size of the original."),
+                                     (dict(without=("ELEM_PARTITION_PARAM",)), dict(without=()), "Revit would not set the workset of the copy."),
+                                     (dict(locked=("VOLUME_OF_INTEREST_NAME",)), dict(locked=()), "Revit would not set the name of the copy.")):
             self.doc.__dict__.update(change)
             self.assertEqual(self.apply("Level 2")["done"]["rows"][0]["reason"], reason)
             self.doc.__dict__.update(back)
             self.assertEqual(set(self.boxes()), {"Level 1", "Core"})
-        with mock.patch.object(ScopeBox, "Name", property(lambda box: box._name, lambda box, name: None)):
-            self.assertEqual(self.apply("Level 2", own={"Level 2": "Second"})["done"]["rows"][0]["reason"], "Revit called the copy Level 2.")
+        self.doc.keeps_names = True
+        self.assertEqual(self.apply("Level 2", own={"Level 2": "Second"})["done"]["rows"][0]["reason"], "Revit called the copy Level 2.")
+        self.doc.keeps_names, self.doc.stretches = False, (61, 60, 80)
+        self.assertEqual(self.apply(("Tower (North)", "Podium"))["done"]["status"], "success", "in a turned link only the height can be compared")
+        self.doc.stretches = (60, 60, 81)
+        self.assertEqual(self.apply(("Tower (North)", "Tower - Low"))["done"]["rows"][0]["reason"], "The copy did not have the size of the original.")
+
+    def test_a_link_that_goes_while_it_is_copied(self):
+        with mock.patch.object(self.script.plans, "surprises", return_value=[]):
+            model = self.preview("Level 2", "Level 3")
+            link, asked = self.link("Harbor Library - Structure : 1"), []
+            source = link.source
+            link.GetLinkDocument = lambda: asked.append(1) or (source if len(asked) < 3 else None)
+            done = self.window.apply(model["revision"])["done"]
+        self.assertEqual([row["reason"] for row in done["rows"]], ["", "Harbor Library - Structure is no longer loaded."])
 
     def test_what_revit_warns_about_and_what_breaks(self):
         self.doc.failures = [("Copy Scope Boxes", ("Warning", "Scope boxes overlap."))]
@@ -228,7 +258,10 @@ class WindowTests(ToolCase):
 
         def put(thing, **values):
             return lambda: thing.__dict__.update(values)
-        moved = [{"box": "Level 2", "what": "It has moved, or it has another size."}]
+        moved = [{"box": "Level 2", "what": "It has moved or turned, or it has another size."}]
+        self.assertEqual(meanwhile(put(structure, place=revit.Place(50 * (1 - math.cos(1)) + 40 * math.sin(1), 40 * (1 - math.cos(1)) - 50 * math.sin(1), 0, 1)), put(structure, place=revit.Place())),
+                         moved, "turned around its own middle")
+        self.assertEqual(meanwhile(put(box, size=(110, 90.004, 12)), put(box, size=(110, 90, 12))), moved, "less than the units show")
         self.assertEqual(meanwhile(put(structure, place=revit.Place(0, 1, 0)), put(structure, place=revit.Place())), moved)
         self.assertEqual(meanwhile(put(box, size=(10, 10, 10)), put(box, size=(110, 90, 12))), moved)
         self.assertEqual(meanwhile(put(box, _name="Second"), put(box, _name="Level 2")), [{"box": "Level 2", "what": "It is called Second now."}])

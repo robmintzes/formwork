@@ -739,8 +739,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   when it was missing.
 - **Changed, because it could do something else than it showed:**
   - Only the table that is on screen can run, and nothing is copied when the project or a link has changed since: a box that has
-    moved or has another name, a link that has moved, a name that is taken meanwhile.
-  - Each copy is checked for its name, its workset and its place, and taken back when one is wrong. The source reported a
+    moved or has another name, a link that has moved or turned, a name that is taken meanwhile.
+  - Each copy is checked for its name, its workset, its place and its size, and taken back when one is wrong. The source reported a
     workset that it couldn't set as a note, and didn't look at the place.
 - **Changed, because one could cost all:** each copy has a transaction of its own, in one step to undo. In the source, one scope
   box that Revit refused undid the others.
