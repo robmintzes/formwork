@@ -900,7 +900,7 @@ tap($("line-list").querySelector('[data-line="top"]')); await serve();
 tap(run()); await serve("apply");
 assert.equal($("result-title").textContent, "Done, but not all of it");
 assert.match($("result-list").textContent, /Grid 1: Revit would not change its bubble/);
-assert.match($("result-list").textContent, /Grid 3: Revit does not take the new line\./);
+assert.match($("result-list").textContent, /Grid 3: Revit would not move this head\./);
 assert.ok(document.body.getAttribute("data-state") === "partial");
 await serve();
 assert.match(note(), /^Done, with refusals\. The report says which\./);
