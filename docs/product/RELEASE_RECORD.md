@@ -950,9 +950,57 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   Excel; `tests/test_materials_batch_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes, with
   the real, hidden Excel. The source has been run in Revit 2024 and 2026. **The port has not been run in Revit.**
 
+## R24 - Auto Tag (2026-12-28)
+
+- **Authorization:** Rob, 2026-12-28; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R24). SHA-256:
+  - `script.py`: `279c6dd3397c45937bbcb483ce5b5e37b7cd75d7ad4d88ad18ff528e3a9db65a`
+  - `autotag_ui.py`: `d910835a6499e3d90e75fea578423ffcfe49bd2f10e71d0e08dc42219ca79c84`
+  - `autotag_state.py`: `481e58d0a10ec27df3d35b1c65d7280ed81c69f7c80a401636792235c35d28eb`
+  - `autotag_scope.py`: `d19057bfcd21f729766a9038e4da8f73a0a946379f387b5324a1207ff8975323`
+  - `autotag_discovery.py`: `016aa9601e635892fcbf86a2b8e18e4de1f7d7ec1ee65c3601a92232d263f81e`
+  - `autotag_index.py`: `90f4b39192452ce74a36ff6eae394d4199694fe4007140145b6ca2ea87871e35`
+  - `autotag_categories.py`: `36befd5e77575539dda3a78e6bb1b0bb1a6ac9d850da7f1cb4803afeb9ebd385`
+  - `autotag_planner.py`: `f1fc4f825a1aec5595207675f190b5deb9a8aa2f5c4f6e3ed63c15d6d4c7b090`
+  - `autotag_presets.py`: `1d8e9697e9e1535344e98976f1027edeb2ebebf535b930ee80ce9b4071302935`
+  - `autotag_linework.py`: `8df297227d0ff52fbe9aa013e26a93d566b6066516c96ade36db56412a0c8a3b`
+  - `autotag_commit.py`: `fb4b1ac93d98e6a2cd372567832f6763f569073908d402b08fe932f148ea7d57`
+  - `index.html`: `7c581672eb07d1cd7268ed4e276e68053abfde5bea3b793872eb889696091235`
+  - `auto-tag.css`: `38ab3af0da0d6f2e95b81db2c64cab9350afa6560b6140e59c894f37ba6a7d48`
+  - `at-app.js`: `271700ccb832a9626a6a8390624ae5c83f41471a4756c4c53176ec1f30617da7`
+  - `at-preview.js`: `f50a600b0f4429c7cbc406fcd14a8f9be890f20cf1e69163334cf136f545fa89`
+  - `at-glyphs.js`: `52fc42fa0499b5350f9a343c630b8ce1e9642e452db3d1b59b721e48cc379876`
+- **Kept, but for the words:** which tag category goes on which category, the nine positions, the offset on paper, a tag that is level with the
+  middle of its element, the room's own point for a room whose middle is outside, what counts as tagged (any tag of the category and
+  multi-category ones, shared by a view and its dependent views), the crop, linked models by how a view shows them, one transaction for each
+  view, taking back a run, overlaps that are only reported, presets, and the preview from the family's own lines, annotations in it included.
+- **Written anew:** which views are on a sheet, because the source had that from Tag Doctor, a tool of somebody else's; and the
+  window, which works in steps of its own instead of external events.
+- **Changed, because tags could land in the wrong place:**
+  - A tag with a leader. Autodesk's documentation says that the point it is made at is the end of the leader, and not the head. The source
+    took it for the head, and then moved the head by a distance. Here a tag is made without a leader, measured by its real box, and its head is
+    put in its place after the leader is on. The source measured such tags by their family's sample text.
+  - A project that changes while the window is open. Every view, and which elements have a tag, is read again right before the view is tagged. The
+    source went by what it had found before, so that a tag could go to where something was, or beside a tag that somebody had made meanwhile.
+  - An area with a hole. Its middle can be in the hole, which the source took for a part of it.
+- **Changed, because it left things behind:** a tag that can't be put in its place is deleted again and counted, where the source left it on its element.
+  No tags are made in views that don't show them. A tag of a room, space or area that goes outside of it always gets a leader: without one,
+  each is a warning in the project that stays.
+- **Changed, because it could do something else than the user chose:** a rule whose tag type isn't in the project waits until another is
+  chosen. The source took the category's default type.
+- **Changed for the count:** elements that a view and its dependent views share are counted once, where the source said "up to".
+- **Changed, for other firms:** views can be sorted out by Revit's view type and by every text parameter that the project gives its views, where the
+  source knew `RG View Category`. Metric projects start with 3 mm.
+- **Left out:** the launch log.
+- **Verification:** placement (40,000 cases), crops (20,000) and overlaps (3,000 views) side by side with the source's, without a difference;
+  `tests/test_auto_tag_rules.py`; `tests/test_auto_tag_run.py` on a stand-in for Revit; `tests/test_auto_tag_page.py`; the whole of its Python but the
+  window on pyRevit's IronPython on both .NET runtimes. The source's parts were measured in Revit 2022, before its last changes. **The port has
+  not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R23, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R24, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.
