@@ -13,6 +13,7 @@ from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 from System.Collections.Generic import List
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.bridge import expose
+from {{ package }}.compat import eid_int
 from {{ package }}.log import log
 from {{ ui_package }}.selection_guide import SelectionGuide
 import {{ ns }}_arcs_annotate as annotate
@@ -95,7 +96,7 @@ class SplineToArcsWindow(WebToolWindow):
                      along with the spline, in words, or "", "points": [[x, y]] in feet, "bends": {"inflections": [{"u", "point"}],
                      "peaks": [{"u", "point", "radius_ft", "tightest"}]}}
         unit         "ft", "mm", "cm" or "m". Settings travel in inches, degrees and feet whatever it is
-        remembered   what ``remember`` kept: {"fit", "layers", "walls"}, each only with what was kept and still makes sense
+        remembered   what ``remember`` kept of the fit settings, "layers" and "walls", as far as it still makes sense
         fit          the default fit settings, {"tolerance_in", "min_length_in", "enforce_tangency", "max_angle_deg"}
         dimensions   {"available", "reason", "radial_types", "arc_length_types": [{"id", "name"}], "defaults"}
         walls        {"available", "reason", "types": [{"id", "name", "width_ft", "location_ft"}], "levels": [{"id", "name",
@@ -105,7 +106,7 @@ class SplineToArcsWindow(WebToolWindow):
         defaults["arc_length_offset_in"] = profile.default_arc_length_offset_in(self.unit)
         return {
             "source": {"kind": lines.kind_of(self.source), "curve": "Hermite" if isinstance(self.curve, DB.HermiteSpline) else "NURBS",
-                       "id": fitter.eid_int(self.source.Id), "losses": lines.losses(self.doc, self.source),
+                       "id": eid_int(self.source.Id), "losses": lines.losses(self.doc, self.source),
                        "points": fitter.spline_for_page(self.curve, self.plane), "bends": fitter.bends_for_page(self.curve, self.plane)},
             "unit": self.unit, "remembered": preferences.read_preferences(), "fit": profile.default_settings(self.unit),
             "dimensions": dict(annotate.for_page(self.doc), defaults=defaults),
@@ -143,8 +144,9 @@ class SplineToArcsWindow(WebToolWindow):
         joints, ends    from profile.chain_layout, with "chain_length_ft"
         metrics         fitter.Fit.metrics
         dimension_plan  dimensions.plan_dimensions: which segments get which dimension, and how many are skipped for what reason
-        walls           None, or {"walls": [{"index", "kind", "a", "m", "b", "length_ft"}] on their centerlines, "width_ft",
-                        "side": 1 when the exterior is on the left as the page draws it, "shortest_ft", "problems": [sentence]}
+        walls           None, or {"walls": [{"index", "kind", "a", "m", "b", "length_ft"}] on their centerlines, "broken": the
+                        indexes of those that can't be built, "width_ft", "side": 1 when the exterior is on the left as the
+                        page draws it and -1 when it is on the right, "shortest_ft", "problems": [sentence]}
         can_run         whether ``execute`` can take it
         """
         self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
@@ -164,7 +166,7 @@ class SplineToArcsWindow(WebToolWindow):
             "revision": self.revision, "valid": made.valid, "message": made.message, "diagnosis": made.diagnosis, "settings": settings,
             "segments": fitter.segments_for_page(made, self.plane, layout), "joints": layout["joints"], "ends": layout["ends"],
             "chain_length_ft": layout["chain_length_ft"], "metrics": made.metrics(),
-            "dimension_plan": runner.dimension_plan(self.doc, made, choice) if plan is None else plan["dimensions"],
+            "dimension_plan": runner.dimension_plan(self.doc, made, choice)[0],
             "walls": build.drawing(self.doc, self.plane, made, walls, problems), "can_run": plan is not None}
 
     @expose

@@ -15,7 +15,6 @@ from {{ package }}.log import log
 import {{ ns }}_arcs_annotate as annotate
 import {{ ns }}_arcs_build as build
 import {{ ns }}_arcs_dimensions as dimensions
-import {{ ns }}_arcs_fitter as fitter
 import {{ ns }}_arcs_lines as lines
 import {{ ns }}_arcs_profile as profile
 import {{ ns }}_arcs_walls as walls
@@ -85,20 +84,27 @@ def in_one_step(doc, work):
 
 # -- the plan ----------------------------------------------------------------------------------
 
+def dimension_plan(doc, fit, choice):
+    """(which segments get which dimension, the settings as they were understood). Measured on the walls' faces when the
+    arcs go."""
+    settings = dimensions.normalize_settings(choice.get("dimensions"))
+    if annotate.why_not(doc):
+        settings["place_dimensions"] = False
+    try:
+        segments = build.faces(doc, fit, choice.get("walls"), settings["wall_face"])
+    except (ValueError, build.Problems):        # no wall type yet: build.check says so
+        segments = None
+    return dimensions.plan_dimensions(fit.for_dimensions() if segments is None else segments, settings), settings
+
+
 def plan(doc, source, plane, fit, choice, unit):
     """Everything a run needs, checked before anything changes. Raises lines.Refused. ``choice`` is the page's
     {"walls", "dimensions"}."""
     job = build.check(doc, source, plane, fit, choice.get("walls"), unit)
-    settings = dimensions.normalize_settings(choice.get("dimensions"))
-    if annotate.why_not(doc):
-        settings["place_dimensions"] = False
-    on_walls = job is not None and job["delete_arcs"]
-    segments = fit.for_dimensions()
-    if on_walls:
-        segments = walls.wall_face_segments(segments, job["plan"], job["width_ft"], job["side"], settings["wall_face"])
+    wanted, settings = dimension_plan(doc, fit, choice)
     detail = lines.kind_of(source) == "detail"
-    return {"source": source, "fit": fit, "walls": job, "on_walls": on_walls, "settings": settings,
-            "dimensions": dimensions.plan_dimensions(segments, settings),
+    return {"source": source, "fit": fit, "walls": job, "on_walls": job is not None and job["delete_arcs"], "settings": settings,
+            "dimensions": wanted,
             "view": doc.GetElement(source.OwnerViewId) if detail else doc.ActiveView, "unit": unit}
 
 

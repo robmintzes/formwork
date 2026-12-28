@@ -533,12 +533,17 @@ def _side(raw):
 
 
 def wall_dimensions_request(raw):
-    """What the preview needs to plan dimensions on the walls' faces, from the
-    page's walls payload: {"type_id", "location_line", "side"}. None when the
-    dimensions stay on the arcs (walls off, or the arcs kept). Raises
+    """placement_request, or None when the dimensions stay on the arcs (walls
+    off, or the arcs kept)."""
+    return placement_request(raw) if isinstance(raw, dict) and raw.get("delete_arcs") else None
+
+
+def placement_request(raw):
+    """What decides where the walls go in plan, from the page's walls payload:
+    {"type_id", "location_line", "side"}. None when walls are off. Raises
     ValueError naming the first bad field. The heights and levels are not
-    read: a half-typed height does not move a wall's face in plan."""
-    if not isinstance(raw, dict) or not raw.get("enabled") or not raw.get("delete_arcs"):
+    read: a half-typed height does not move a wall in plan."""
+    if not isinstance(raw, dict) or not raw.get("enabled"):
         return None
     return {"type_id": _request_int(raw, "type_id"),
             "location_line": _request_int(raw, "location_line", 0, 5),

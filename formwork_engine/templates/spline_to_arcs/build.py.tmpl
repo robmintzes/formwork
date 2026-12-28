@@ -149,6 +149,31 @@ def faces(doc, fit, sent, face):
     return walls.wall_face_segments(fit.for_dimensions(), plan, wall_type.Width, request["side"], face)
 
 
+def drawing(doc, plane, fit, sent, problems):
+    """The walls as the page draws them, with ``problems`` in words, or None when no walls are wanted."""
+    found = {"walls": [], "broken": [], "width_ft": 0.0, "side": walls.LEFT, "shortest_ft": None, "problems": list(problems)}
+    try:
+        request = walls.placement_request(sent)
+        if request is None:
+            return None
+        wall_type = _basic_type(doc, request["type_id"])
+        _, plan = _plan(doc, fit, wall_type, request["location_line"], request["side"])
+    except (ValueError, Problems) as error:         # a choice that is missing, which ``problems`` says when the fit is good
+        log(u"Spline to Arcs: the walls can't be drawn: {}", error)
+        return found
+
+    def on_page(point):
+        return plane.xy(DB.XYZ(point[0], point[1], plane.origin.Z))
+    for wall in plan["walls"]:
+        found["walls"].append({"index": wall["index"], "kind": wall["kind"], "length_ft": wall["length_ft"], "a": on_page(wall["a"]),
+                               "m": on_page(wall["m"]), "b": on_page(wall["b"])})
+    broken = set(problem["index"] for problem in plan["problems"])
+    broken.update(problem["index"] + 1 for problem in plan["problems"] if problem["code"] == "cannot_meet")
+    found.update(broken=sorted(broken), width_ft=wall_type.Width, shortest_ft=plan["shortest_ft"],
+                 side=-request["side"] if plane.mirrored else request["side"])
+    return found
+
+
 def check(doc, source, plane, fit, sent, unit):
     """The job for ``build``, or None when no walls are wanted. Raises Problems."""
     try:
