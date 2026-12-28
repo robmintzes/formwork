@@ -909,17 +909,20 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Changed, because it could lose something in a library:**
   - A run reserves the library, so that two people's runs can't mix their files, and writes from a copy of what was read. The source opened the
     library itself a second time to take out what Revit had skipped, and could write into other rows when somebody had sorted it meanwhile.
-  - What somebody saves in the last moment, between two attempts to replace the file, stays the library. The source replaced it.
-  - An import over a name that has working files of an earlier run beside it, or that somebody has just used, is refused. No working
-    file is written over or deleted that isn't of this run.
+  - What somebody saves in the last moment, between two attempts to replace the file, stays the library. The source replaced it. A
+    backup is only deleted once it is sure that it is the version that was read.
+  - Every new version is read back before Revit changes anything, because a Mark can be a formula that goes by what was written.
+  - An import is complete before it goes to its place, and one over a name that has working files of an earlier run beside it, or that
+    somebody has just used, is refused. No working file is written over or deleted that isn't of this run.
   - A list with a column of its own called Graphics or Transparency, or a sheet called `_MaterialsBatch`, is the user's. A formula that
     shows nothing still takes its column, and a Mark or a Name that is a formula can't be edited here.
   - When two columns could be the Mark or the Name, the same one is read and written. The source could read one and write the other.
 - **Changed, because it could delete or rename the wrong material:** a material that a row of the library belongs to is never offered as a
-  leftover, also when it has a placeholder's name. A choice to retire or delete is for one material, by its unique id, and only as it was.
+  leftover, also when it has a placeholder's name or when the row's Mark is edited. Which material a row is, is found before anything is
+  edited, and no material can be two rows'. A choice to retire or delete is for one material, by its unique id, and only as it was.
 - **Changed, because library and project could lose each other:** what Revit doesn't take isn't written into the library at all. The source held
-  back only some Marks and Names, so that a row could end up without both, or with the standard of a Mark it never got. Reload
-  takes over names that somebody changed in the library. The report says what an Undo needs.
+  back only some Marks and Names, so that a row could end up without both, or with the standard of a Mark it never got, and wrote them
+  after all when Excel failed twice. Reload takes over names that somebody changed in the library. The report says what an Undo needs.
 - **Changed, because it could change more than the window showed:** only what is different is written. The source swapped a drafting pattern
   for a model pattern of the same name.
 - **Changed, because it could do something else than the window showed:** the project is read again when the button is pressed, and nothing

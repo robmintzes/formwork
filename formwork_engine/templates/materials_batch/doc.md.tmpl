@@ -26,8 +26,8 @@ A row belongs to the material in the project that has its **Mark**. The name doe
 - **Somebody cleared the Mark in Revit:** the name still has it, so the tool finds the material, and puts the Mark back.
 - **Two materials have the Mark:** the one that is called as the library says is the row's. The other is a leftover. When neither is,
   the row can't be applied until you have retired one or changed its Mark in Revit.
-- **A Mark changed in this window** moves along to the same material. **A Mark changed in Excel** makes a new material, and the old one
-  becomes a leftover, because the tool can't tell it from a new row.
+- **A Mark or a Name changed in this window** never makes a row another material's. **A Mark changed in Excel** makes a new material, and the
+  old one becomes a leftover, because the tool can't tell it from a new row.
 
 ## Leftovers
 
@@ -68,7 +68,8 @@ The tool knows the usual finish codes, those in your standard, and those that a 
 - **If the project changed** in a way that would do something else than you saw, nothing is written, and the window says what is
   different.
 - **A file with `.pending` in its name** beside the library is the newer version, which could not take its place. One with `.conflict`
-  is what a run wrote while somebody else saved the library. The window says what to do with them, and writes nothing until they are gone.
+  is what a run wrote while somebody else saved the library. One with `.materialsbatch` is what a run left when it was cut off. The
+  window says what to do with them, and writes nothing until they are gone.
 - **Two people with the same library:** only one run at a time writes into it. When both have it open, the second one has to press
   Reload first. The tool can't put two people's changes together.
 
@@ -86,8 +87,9 @@ is a part of its own, and one for the leftovers.
 
 **The order of a run:** the library is reserved for this run and copied; Excel makes the new version from the copy, beside the library; Revit
 runs; if it skipped rows, Excel makes a second version without them, from the same copy; the new version takes the old one's place,
-and Windows keeps the old one until it is sure that nobody has saved another meanwhile. The library may be ahead of the project,
-because it wins the next time, but the project never ahead of the library.
+and the old one is kept until it is sure that nobody has saved another meanwhile. Every new version is read back before anything goes
+by it. The library may be ahead of the project, because it wins the next time. When it can't be written after Revit has changed the
+project, the window keeps the edits and which material each row is, and asks before it closes.
 
 **Live check before production:** a library from a CSV, from a plain workbook with formulas and a second sheet, and from a real export;
 new, changed, renamed and up to date materials, against Manage > Materials; each pattern and color, solid fill, a pattern that is
