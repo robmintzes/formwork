@@ -544,8 +544,9 @@ class RunTests(SheetCase):
         with mock.patch.object(self.window.review, "build", side_effect=RuntimeError("no attribute Id")), \
                 self.assertRaisesRegex(ValueError, "^The changes could not be worked out"):
             self.window.preview({})
-        with self.assertRaisesRegex(ValueError, "not the latest list"):
-            self.window.execute(shown["revision"])
+        for revision in (shown["revision"], self.window.revision):
+            with self.assertRaisesRegex(ValueError, "not the latest list"):
+                self.window.execute(revision)
         self.assertIsNone(self.window.pending)
 
 
@@ -827,12 +828,26 @@ class RoomDoorTests(PlanCase):
         self.start(self.curves, self.along[:1])
         chosen = {"Doors": {"parameter": "Hardware"}}
         self.assertEqual(self.show(pull_in_doors=True, categories=chosen)["categories"][1]["parameter"], "Hardware")
+        for mark in ("7", "3", "4"):                # with "12", all that open out of the corridor
+            self.doors[mark].Parameters.append(Parameter("Hardware", ""))
         self.start(self.curves, [self.corridor])
-        self.show(pull_in_doors=True, room_convention="to", categories=chosen)
+        self.assertTrue(self.show(pull_in_doors=True, room_convention="from", categories=chosen)["apply_enabled"])
         model = self.refused("^Not all of these Doors have Hardware to write to any more. Choose another parameter.$",
-                             pull_in_doors=True, room_convention="from", categories=chosen)
+                             pull_in_doors=True, room_convention="to", categories=chosen)
         self.assertIsNone(model["categories"][1]["parameter"])
-        self.assertEqual(self.run_it(pull_in_doors=True, room_convention="from")["status"], "success")
+        self.assertEqual(self.run_it(pull_in_doors=True, room_convention="to")["status"], "success")
+
+    def test_a_category_that_is_left_as_it_is_can_have_anything_in_its_other_fields(self):
+        self.start(self.curves, self.along)
+        self.assertTrue(self.show(pull_in_doors=True, categories={"Rooms": {"parameter": "", "start": "x"}})["apply_enabled"])
+
+    def test_the_numbers_that_the_run_itself_replaces_are_free(self):
+        for mark, held in (("4", "022A"), ("5", "022B")):
+            self.doors[mark].Parameters[0].value = held
+        self.start(self.curves, [self.doors["3"], self.doors["4"], self.doors["5"]])
+        model = self.show(**self.numbered_from_rooms())
+        self.assertEqual([row["proposed"] for row in model["rows"]], ["022A", "022B", "022C"])
+        self.assertIsNone(model["notice"], "and nobody else has them")
 
     def test_a_door_whose_mark_cannot_be_written_does_not_get_its_number_somewhere_else(self):
         door = self.doors["12"]
