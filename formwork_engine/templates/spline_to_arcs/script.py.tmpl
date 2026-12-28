@@ -13,7 +13,9 @@ from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 from System.Collections.Generic import List
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.bridge import expose
+from {{ package }}.changes import refused
 from {{ package }}.compat import eid_int
+from {{ package }}.line_elements import kind_of
 from {{ package }}.log import log
 from {{ ui_package }}.selection_guide import SelectionGuide
 import {{ ns }}_arcs_annotate as annotate
@@ -71,7 +73,7 @@ class SplineToArcsWindow(WebToolWindow):
 
     def __init__(self, doc, source):
         self.doc, self.source, self.curve = doc, source, source.GeometryCurve
-        view = doc.GetElement(source.OwnerViewId) if lines.kind_of(source) == "detail" else doc.ActiveView
+        view = doc.GetElement(source.OwnerViewId) if kind_of(source) == "detail" else doc.ActiveView
         self.plane, self.unit = fitter.Plane(source, view), unit_of(doc)
         self.shape = fitter.fingerprint(self.curve)
         self.fit = None             # the last one, for as long as its settings stay the same
@@ -105,7 +107,7 @@ class SplineToArcsWindow(WebToolWindow):
         defaults = dimensions.normalize_settings({})
         defaults["arc_length_offset_in"] = profile.default_arc_length_offset_in(self.unit)
         return {
-            "source": {"kind": lines.kind_of(self.source), "curve": "Hermite" if isinstance(self.curve, DB.HermiteSpline) else "NURBS",
+            "source": {"kind": kind_of(self.source), "curve": "Hermite" if isinstance(self.curve, DB.HermiteSpline) else "NURBS",
                        "id": eid_int(self.source.Id), "losses": lines.losses(self.doc, self.source),
                        "points": fitter.spline_for_page(self.curve, self.plane), "bends": fitter.bends_for_page(self.curve, self.plane)},
             "unit": self.unit, "remembered": preferences.read_preferences(), "fit": profile.default_settings(self.unit),
@@ -235,7 +237,7 @@ def main():
         return
     result = runner.run(doc, window.pending)
     if result["select"]:                # ready for the next tool, such as Array Along Path
-        _, reason = lines.refused(lambda: uidoc.Selection.SetElementIds(List[DB.ElementId](result["select"])))
+        _, reason = refused(lambda: uidoc.Selection.SetElementIds(List[DB.ElementId](result["select"])))
         if reason is not None:
             log("Spline to Arcs: the new elements are not selected: {}", reason)
     show_result(result)

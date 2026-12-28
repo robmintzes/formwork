@@ -10,10 +10,10 @@ import math
 from pyrevit import DB
 from System.Collections.Generic import List
 
+from {{ package }}.changes import refused
 from {{ package }}.compat import eid, eid_int
 from {{ package }}.log import log
 import {{ ns }}_arcs_build as build
-import {{ ns }}_arcs_lines as lines
 
 __author__ = {{ author_literal }}
 
@@ -82,7 +82,7 @@ def of_wall(index, wall, face, view):
 
 def _ends(curve):
     """References to both ends of a curve or an edge, or None. The curve that Edge.AsCurve returns has none."""
-    ends = [lines.refused(lambda: curve.GetEndPointReference(end))[0] for end in (0, 1)]
+    ends = [refused(lambda: curve.GetEndPointReference(end))[0] for end in (0, 1)]
     return None if None in ends else List[DB.Reference](ends)
 
 
@@ -116,10 +116,10 @@ def _solids(wall, view):
     options.ComputeReferences = True
     if view is not None:
         options.View = view
-    geometry, _ = lines.refused(lambda: wall.get_Geometry(options))
+    geometry, _ = refused(lambda: wall.get_Geometry(options))
     if geometry is None:
         return []
-    return [item for item in geometry if isinstance(item, DB.Solid) and (lines.refused(lambda: item.Volume)[0] or 0) > 1e-9]
+    return [item for item in geometry if isinstance(item, DB.Solid) and (refused(lambda: item.Volume)[0] or 0) > 1e-9]
 
 
 def _lowest_in(solids, reference, center, radius, other):
@@ -178,7 +178,7 @@ def _first_that_works(tries):
     """(what the first of these makes, None), or (None, why Revit turned down the last)."""
     reason = "Revit returned nothing"
     for make in tries:
-        made, why = lines.refused(make)
+        made, why = refused(make)
         if made is not None:
             return made, None
         reason = why or reason
@@ -199,7 +199,7 @@ class Placed(object):
         self.dimensions.append(made)
 
         def give(name, value):
-            return lines.refused(lambda: setattr(made, name, value))[1]
+            return refused(lambda: setattr(made, name, value))[1]
         reason = give("DimensionType", wanted) if wanted is not None else None
         if reason is not None:
             self.notes.append(u"{}: the {} dimension kept the project's default type ({}).".format(target.label, what, reason))
@@ -230,7 +230,7 @@ def place(doc, view, plan, settings, target_of):
 
 
 def _place_length(doc, view, placed, target, away, wanted):
-    found, reason = lines.refused(target.find)
+    found, reason = refused(target.find)
     if found is None:
         placed.notes.append(u"{}: Revit gives no single edge with two ends to measure the arc length on{}.".format(
             target.label, u" ({})".format(reason) if reason else ""))

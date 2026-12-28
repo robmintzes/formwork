@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Spline to Arcs: the run. The only place that opens transactions.
+"""Spline to Arcs: the run. The only place that changes the project.
 
 The arcs, the deleted spline and the walls go in together or not at all. Revit joins walls only when they are committed,
 so they are measured once more after that, and dimensions on them get a transaction of their own. A group makes it all
@@ -10,76 +10,19 @@ from __future__ import absolute_import, division, print_function
 from pyrevit import DB
 from System.Collections.Generic import List
 
+from {{ package }}.changes import Refused, in_one_step, in_transaction
 from {{ package }}.compat import eid_int
+from {{ package }}.line_elements import Replacement, in_words, kind_of
 from {{ package }}.log import log
 import {{ ns }}_arcs_annotate as annotate
 import {{ ns }}_arcs_build as build
 import {{ ns }}_arcs_dimensions as dimensions
-import {{ ns }}_arcs_lines as lines
 import {{ ns }}_arcs_profile as profile
 import {{ ns }}_arcs_walls as walls
 
 __author__ = {{ author_literal }}
 
 UNDO = "Spline to Arcs"
-STARTED, COMMITTED = DB.TransactionStatus.Started, DB.TransactionStatus.Committed
-
-
-class Verdict(DB.IFailuresPreprocessor):
-    """Takes a transaction back when Revit reports an error, where its dialog would offer to delete part of the work instead.
-    Warnings are kept for the result and taken off the dialog."""
-
-    def __init__(self):
-        self.warnings, self.errors = [], []
-
-    def PreprocessFailures(self, accessor):
-        for message in list(accessor.GetFailureMessages()):
-            text = message.GetDescriptionText()
-            if message.GetSeverity() == DB.FailureSeverity.Warning:
-                self.warnings.append(text)
-                accessor.DeleteWarning(message)
-            else:
-                self.errors.append(text)
-        return DB.FailureProcessingResult.ProceedWithRollBack if self.errors else DB.FailureProcessingResult.Continue
-
-
-def in_transaction(doc, name, work, warnings):
-    """What ``work`` returns, once Revit has committed it. Anything else raises, with nothing kept."""
-    transaction, verdict = DB.Transaction(doc, name), Verdict()
-    try:
-        if transaction.Start() != STARTED:
-            raise lines.Refused("Revit did not start the change.")
-        options = transaction.GetFailureHandlingOptions()
-        options.SetFailuresPreprocessor(verdict)
-        options.SetForcedModalHandling(True)            # so that Commit has the last word
-        options.SetClearAfterRollback(True)
-        transaction.SetFailureHandlingOptions(options)
-        made = work()
-        if transaction.Commit() != COMMITTED:
-            raise lines.Refused(u"Revit took the change back: {}".format(u" ".join(verdict.errors) or "it gave no reason."))
-        return made
-    finally:
-        warnings += verdict.warnings
-        if transaction.HasStarted() and not transaction.HasEnded():
-            transaction.RollBack()
-        transaction.Dispose()
-
-
-def in_one_step(doc, work):
-    """What ``work`` returns. The transactions in it become one step to undo, and are all taken back when it raises."""
-    group = DB.TransactionGroup(doc, UNDO)
-    try:
-        group.IsFailureHandlingForcedModal = True
-        if group.Start() != STARTED:
-            raise lines.Refused("Revit did not start the change.")
-        made = work()
-        if group.Assimilate() != COMMITTED:
-            raise lines.Refused("Revit did not finish the change.")
-        return made
-    finally:
-        if group.HasStarted() and not group.HasEnded():
-            group.RollBack()
-        group.Dispose()
 
 
 # -- the plan ----------------------------------------------------------------------------------
@@ -98,11 +41,11 @@ def dimension_plan(doc, fit, choice):
 
 
 def plan(doc, source, plane, fit, choice, unit):
-    """Everything a run needs, checked before anything changes. Raises lines.Refused. ``choice`` is the page's
+    """Everything a run needs, checked before anything changes. Raises Refused. ``choice`` is the page's
     {"walls", "dimensions"}."""
     job = build.check(doc, source, plane, fit, choice.get("walls"), unit)
     wanted, settings = dimension_plan(doc, fit, choice)
-    detail = lines.kind_of(source) == "detail"
+    detail = kind_of(source) == "detail"
     return {"source": source, "fit": fit, "walls": job, "on_walls": job is not None and job["delete_arcs"], "settings": settings,
             "dimensions": wanted,
             "view": doc.GetElement(source.OwnerViewId) if detail else doc.ActiveView, "unit": unit}
@@ -120,7 +63,7 @@ def run(doc, plan_):
         done = _convert(doc, plan_)
     except build.Problems as reason:
         return failed(reason.sentences)
-    except lines.Refused as reason:
+    except Refused as reason:
         log(u"Spline to Arcs: refused: {}", reason)
         return failed([u"{}".format(reason)])
     except Exception as error:
@@ -132,13 +75,13 @@ def run(doc, plan_):
 def _convert(doc, plan_):
     """{"lines", "walls", "placed", "warnings", "replacement"}, all of it in the project."""
     job, fit = plan_["walls"], plan_["fit"]
-    replacement = lines.Replacement(doc, plan_["source"])
+    replacement = Replacement(doc, plan_["source"], "the spline")
     done = {"replacement": replacement, "warnings": [], "walls": [], "placed": annotate.Placed()}
     wanted = plan_["dimensions"]["radial"] or plan_["dimensions"]["arc_length"]
 
     def draw():
         done["lines"] = [replacement.draw(segment.curve) for segment in fit.segments]
-        replacement.delete_source()
+        replacement.delete_source(strict=doc.IsFamilyDocument)      # geometry in a family can hang on a line
         if job is not None:
             done["walls"] = build.build(doc, job)
         if plan_["on_walls"]:
@@ -160,12 +103,12 @@ def _convert(doc, plan_):
             return
         try:
             in_transaction(doc, "Dimension the walls", dimension_the_walls, done["warnings"])
-        except lines.Refused as reason:
+        except Refused as reason:
             done["placed"] = annotate.Placed()
             done["placed"].notes.append(u"The walls have no dimensions. {}".format(reason))
 
     if job is not None:
-        in_one_step(doc, with_walls)
+        in_one_step(doc, UNDO, with_walls)
     else:
         in_transaction(doc, UNDO, draw, done["warnings"])
     return done
@@ -195,7 +138,7 @@ def report(plan_, done):
              "Shortest piece: {}.".format(profile.format_length(metrics["shortest_segment_ft"], unit))]
     layout = profile.chain_layout(fit.rows(lambda point: (point.X, point.Y)))
     said.append(profile.joint_stations_line([joint["station_ft"] for joint in layout["joints"]], unit))
-    gone = lines.in_words(done["replacement"].attached)
+    gone = in_words(done["replacement"].attached)
     if gone:
         said.append(u"Deleted with the spline: {}.".format(gone))
     if job is not None:

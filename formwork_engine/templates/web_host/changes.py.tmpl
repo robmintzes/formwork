@@ -1,0 +1,88 @@
+# -*- coding: utf-8 -*-
+"""Changing the project, all of it or nothing (generated, managed file).
+
+``in_transaction`` and ``in_one_step`` do their work completely or raise, with the project as it was. Raise ``Refused`` with
+a sentence for the user to call a change off. ``refused`` tries one call that Revit may turn down.
+"""
+from __future__ import absolute_import, print_function
+
+from pyrevit import DB
+from Autodesk.Revit import Exceptions
+
+STARTED, COMMITTED = DB.TransactionStatus.Started, DB.TransactionStatus.Committed
+
+# Revit turned one call down. Anything else, such as a document that can't take changes, has to undo the run.
+REFUSALS = Exceptions.ArgumentException, Exceptions.InvalidOperationException
+FATAL = (Exceptions.CorruptModelException, Exceptions.ModificationForbiddenException,       # some are InvalidOperationExceptions too
+         Exceptions.ModificationOutsideTransactionException, Exceptions.RegenerationFailedException)
+
+
+class Refused(Exception):
+    """A reason, in a sentence, why nothing was changed."""
+
+
+def refused(work):
+    """(what ``work`` returns, None), or (None, why Revit turned it down)."""
+    try:
+        return work(), None
+    except FATAL:
+        raise
+    except REFUSALS as error:
+        return None, u"{}".format(error).strip() or type(error).__name__
+
+
+class Verdict(DB.IFailuresPreprocessor):
+    """Takes a transaction back when Revit reports an error, where its dialog would offer to delete part of the work instead.
+    Warnings are kept for the result and taken off the dialog."""
+
+    def __init__(self):
+        self.warnings, self.errors = [], []
+
+    def PreprocessFailures(self, accessor):
+        for message in list(accessor.GetFailureMessages()):
+            text = message.GetDescriptionText()
+            if message.GetSeverity() == DB.FailureSeverity.Warning:
+                self.warnings.append(text)
+                accessor.DeleteWarning(message)
+            else:
+                self.errors.append(text)
+        return DB.FailureProcessingResult.ProceedWithRollBack if self.errors else DB.FailureProcessingResult.Continue
+
+
+def in_transaction(doc, name, work, warnings):
+    """What ``work`` returns, once Revit has committed it. Anything else raises, with nothing kept."""
+    transaction, verdict = DB.Transaction(doc, name), Verdict()
+    try:
+        if transaction.Start() != STARTED:
+            raise Refused("Revit did not start the change.")
+        options = transaction.GetFailureHandlingOptions()
+        options.SetFailuresPreprocessor(verdict)
+        options.SetForcedModalHandling(True)            # so that Commit has the last word
+        options.SetClearAfterRollback(True)
+        transaction.SetFailureHandlingOptions(options)
+        made = work()
+        if transaction.Commit() != COMMITTED:
+            raise Refused(u"Revit took the change back: {}".format(u" ".join(verdict.errors) or "it gave no reason."))
+        return made
+    finally:
+        warnings += verdict.warnings
+        if transaction.HasStarted() and not transaction.HasEnded():
+            transaction.RollBack()
+        transaction.Dispose()
+
+
+def in_one_step(doc, name, work):
+    """What ``work`` returns. The transactions in it become one step to undo, and are all taken back when it raises."""
+    group = DB.TransactionGroup(doc, name)
+    try:
+        group.IsFailureHandlingForcedModal = True
+        if group.Start() != STARTED:
+            raise Refused("Revit did not start the change.")
+        made = work()
+        if group.Assimilate() != COMMITTED:
+            raise Refused("Revit did not finish the change.")
+        return made
+    finally:
+        if group.HasStarted() and not group.HasEnded():
+            group.RollBack()
+        group.Dispose()

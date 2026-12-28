@@ -1,52 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Spline to Arcs: which splines can be converted, what goes with one, and drawing its replacement.
-
-The arcs are the spline's own kind of line, in its view or on its sketch plane, with its line style. In a family they
-also take over what decides how a line shows: subcategory, visibility settings, the Visible box, and the family
-parameters that drive any of its parameters. Only ``Replacement`` writes, inside a transaction that build.py has open.
-"""
+"""Spline to Arcs: which splines can be converted, and what goes with one."""
 from __future__ import absolute_import, print_function
 
 from pyrevit import DB
-from Autodesk.Revit import Exceptions
 
-from {{ package }}.compat import eid_int
-from {{ package }}.log import log
+from {{ package }}.line_elements import attached_to, in_words, kind_of
 
 __author__ = {{ author_literal }}
 
-# Revit turned one call down. Anything else, such as a document that can't take changes, has to undo the run.
-REFUSALS = Exceptions.ArgumentException, Exceptions.InvalidOperationException
-FATAL = (Exceptions.CorruptModelException, Exceptions.ModificationForbiddenException,       # some are InvalidOperationExceptions too
-         Exceptions.ModificationOutsideTransactionException, Exceptions.RegenerationFailedException)
-
-
-class Refused(Exception):
-    """A reason, in a sentence, why nothing was changed."""
-
-
-def refused(work):
-    """(what ``work`` returns, None), or (None, why Revit turned it down)."""
-    try:
-        return work(), None
-    except FATAL:
-        raise
-    except REFUSALS as error:
-        return None, u"{}".format(error).strip() or type(error).__name__
-
-
-# -- which splines -----------------------------------------------------------------------------
 
 def is_spline(element):
     return isinstance(element, DB.CurveElement) and isinstance(element.GeometryCurve, (DB.NurbSpline, DB.HermiteSpline))
-
-
-def kind_of(element):
-    """"detail", "symbolic" or "model", or None for a line the tool doesn't take."""
-    for kind, name in ((DB.DetailCurve, "detail"), (DB.SymbolicCurve, "symbolic"), (DB.ModelCurve, "model")):
-        if isinstance(element, kind):
-            return name
-    return None
 
 
 def problem_with(doc, element):
@@ -68,144 +32,6 @@ def problem_with(doc, element):
     return None
 
 
-def attached_to(doc, element):
-    """What Revit deletes along with the spline. ``ids`` is all of it. ``text`` has the dimensions, locks and alignments
-    that somebody put there and would miss, in words, and ``others`` everything else, by name. Revit's own hidden
-    dimensions, which it makes again by itself, are only in ``ids``."""
-    ids, counts, others = set(), {"dimension": 0, "lock or alignment": 0}, {}
-    for key in element.GetDependentElements(None):
-        ids.add(eid_int(key))
-        if key == element.Id:
-            continue
-        other = doc.GetElement(key)
-        category = None if other is None else other.Category
-        built_in = None if category is None else category.BuiltInCategory
-        if built_in == DB.BuiltInCategory.OST_WeakDims:
-            continue
-        if built_in == DB.BuiltInCategory.OST_Constraints:
-            counts["lock or alignment"] += 1
-        elif isinstance(other, DB.Dimension):
-            counts["dimension"] += 1
-        else:
-            name = "Unnamed" if other is None else type(other).__name__ if category is None else category.Name
-            others[name] = others.get(name, 0) + 1
-    plurals = {"dimension": "dimensions", "lock or alignment": "locks or alignments"}
-    said = ["{} {}".format(count, name if count == 1 else plurals[name]) for name, count in sorted(counts.items()) if count]
-    return {"ids": ids, "text": " and ".join(said), "others": u", ".join(u"{} ({})".format(name, others[name]) for name in sorted(others))}
-
-
 def losses(doc, element):
     """What goes with the spline, in words, or ""."""
     return in_words(attached_to(doc, element))
-
-
-def in_words(attached):
-    return u", ".join(part for part in (attached["text"], attached["others"]) if part)
-
-
-# -- drawing the replacement -------------------------------------------------------------------
-
-class Replacement(object):
-    """Reads the spline's kind and settings before anything changes. Raises Refused when one can't be read."""
-
-    def __init__(self, doc, source):
-        self.doc, self.source_id, self.kind = doc, source.Id, kind_of(source)
-        self.in_family = doc.IsFamilyDocument
-        self.attached = attached_to(doc, source)
-        self.style = source.LineStyle
-        self.view = doc.GetElement(source.OwnerViewId) if self.kind == "detail" else None
-        self.plane = None if self.kind == "detail" else source.SketchPlane
-        if self.view is None and self.plane is None:
-            raise Refused("Revit no longer has the {} this spline is drawn {}.".format(
-                *(("view", "in") if self.kind == "detail" else ("sketch plane", "on"))))
-        self.drawn = []         # the ids of the new lines
-        self.notes = []         # what could not be carried over
-        self.links = []         # [(parameter's definition, the family parameter that drives it)]
-        if self.in_family:
-            self._read_family_settings(source)
-
-    def _read_family_settings(self, source):
-        manager = self.doc.FamilyManager
-        if self.kind == "detail":
-            levels = source.get_Parameter(DB.BuiltInParameter.GEOM_VISIBILITY_PARAM)
-            self.levels = None if levels is None else levels.AsInteger()
-        else:
-            self.visibility, self.subcategory = source.GetVisibility(), source.Subcategory
-        if self.kind == "symbolic":
-            self.foreground, self.reference_type = source.IsDrawnInForeground, source.ReferenceType
-        for parameter in source.Parameters:
-            driver = manager.GetAssociatedFamilyParameter(parameter)
-            if driver is not None:
-                self.links.append((parameter.Definition, driver))
-        visible = source.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
-        self.hidden = visible is not None and visible.AsInteger() == 0 and manager.GetAssociatedFamilyParameter(visible) is None
-
-    def draw(self, curve):
-        """One line in the spline's place. A setting that Revit refuses raises, because arcs that show where the spline was
-        hidden are worse than no arcs. A family parameter that can't be linked again is a note."""
-        factory = self.doc.FamilyCreate if self.in_family else self.doc.Create
-        if self.kind == "detail":
-            line = factory.NewDetailCurve(self.view, curve)
-        elif self.kind == "symbolic":
-            line = factory.NewSymbolicCurve(curve, self.plane)
-        else:
-            line = factory.NewModelCurve(curve, self.plane)
-        if line is None:
-            raise Refused("Revit did not draw one of the new lines.")
-        self.drawn.append(eid_int(line.Id))
-        if self.kind == "symbolic":         # before its style, which goes by the kind of reference
-            if line.IsDrawnInForeground != self.foreground:         # Revit refuses to set some of these, even to what they are
-                line.IsDrawnInForeground = self.foreground
-            if line.ReferenceType != self.reference_type:
-                line.ReferenceType = self.reference_type
-        if self.style is not None:
-            line.LineStyle = self.style
-        if self.in_family:
-            self._give_family_settings(line)
-        return line
-
-    def _give_family_settings(self, line):
-        if self.kind == "detail":
-            if self.levels is not None:
-                _set(line, DB.BuiltInParameter.GEOM_VISIBILITY_PARAM, self.levels, "visibility settings")
-        else:
-            if self.subcategory is not None:
-                line.Subcategory = self.subcategory
-            line.SetVisibility(self.visibility)
-        if self.hidden:
-            _set(line, DB.BuiltInParameter.IS_VISIBLE_PARAM, 0, "Visible setting")
-        for definition, driver in self.links:
-            parameter = line.get_Parameter(definition)
-            reason = "it has none"
-            if parameter is not None:
-                _, reason = refused(lambda: self.doc.FamilyManager.AssociateElementParameterToFamilyParameter(parameter, driver))
-            if reason is not None:
-                log(u"Spline to Arcs: {} is not linked to {}: {}", definition.Name, driver.Definition.Name, reason)
-                note = u"{} is no longer driven by the family parameter {}. Link it again on the new lines.".format(
-                    definition.Name, driver.Definition.Name)
-                if note not in self.notes:
-                    self.notes.append(note)
-
-    def delete_source(self):
-        """Delete the spline. In a family, where geometry can hang on a line, refuse to take along what the window didn't
-        name. In a project, say so afterward: Revit has said before what goes, and one Undo brings it back."""
-        gone = set(eid_int(key) for key in self.doc.Delete(self.source_id))
-        if eid_int(self.source_id) not in gone:
-            raise Refused("Revit did not delete the spline.")
-        if gone.intersection(self.drawn):
-            raise Refused("Revit would delete the new lines along with the spline.")
-        extra = gone - self.attached["ids"] - set([eid_int(self.source_id)])
-        if extra:
-            log("Spline to Arcs: {} other elements go with the spline: {}", len(extra), sorted(extra)[:20])
-            more = "another element" if len(extra) == 1 else "{} other elements".format(len(extra))
-            if self.in_family:
-                raise Refused("Revit would delete {} along with the spline.".format(more))
-            self.notes.append("Revit deleted {} along with the spline that the window didn't name.".format(more))
-
-
-def _set(line, built_in, value, what):
-    parameter = line.get_Parameter(built_in)
-    if parameter is not None and parameter.AsInteger() == value:
-        return
-    if parameter is None or parameter.IsReadOnly or not parameter.Set(value):
-        raise Refused("Revit would not give a new line the spline's {}.".format(what))
