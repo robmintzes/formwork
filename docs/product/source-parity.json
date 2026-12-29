@@ -148,7 +148,8 @@
           "targets": [
             "formwork_engine/templates/web_host/tool-ui.js.tmpl"
           ],
-          "note": "Selected lifecycle and reporting components only."
+          "note": "A subset. Later: the pane resizer is ported. Table columns, menus, hover cards, command search and the row motion wait for a tool that needs them.",
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651"
         },
         {
           "source": "DT Tools/DT Tools.extension/lib/rgdt-design-system/rgdt-components.css",
@@ -156,7 +157,8 @@
             "formwork_engine/templates/web_host/tool.css.tmpl",
             "formwork_engine/adapters/web_host.py"
           ],
-          "note": "Structure and class roles only; values are generated from firm tokens."
+          "note": "Structure only, re-derived from the firm's tokens. The preview workspace is Formwork's own (workspace.css).",
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651"
         },
         {
           "source": "DT Tools/DT Tools.extension/lib/rgdt-design-system/specimens/m5-report.html",
@@ -179,13 +181,20 @@
             "formwork_engine/templates/web_host/web_tool_demo_script.py.tmpl"
           ],
           "note": "Only the init_data and window-subclass pattern was reused."
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt-design-system/rgdt-canvas-navigation.js",
+          "targets": [
+            "formwork_engine/templates/web_host/canvas-nav.js.tmpl"
+          ],
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651"
         }
       ]
     },
     {
       "id": "R07",
-      "title": "Array Along Path and native motion pilot",
-      "commit": "538006ac3747d65ffdcd773cb7466ec229c36f61",
+      "title": "Array Along Path",
+      "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
       "folders": [
         "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton"
       ],
@@ -193,16 +202,76 @@
         {
           "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/script.py",
           "targets": [
-            "formwork_engine/templates/array_along_path/script.py.tmpl"
+            "formwork_engine/templates/array_along_path/script.py.tmpl",
+            "formwork_engine/templates/array_along_path/revit.py.tmpl",
+            "formwork_engine/templates/array_along_path/plan.py.tmpl"
+          ],
+          "note": "The readers are lifted into revit.py. Placement is rewritten: it runs after the window closes, on a checked plan, and refuses a changed model."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/aap_core.py",
+          "targets": [
+            "formwork_engine/templates/array_along_path/core.py.tmpl"
           ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/preview_frame.py",
+          "targets": [
+            "formwork_engine/templates/web_host/preview_frame.py.tmpl"
+          ],
+          "note": "Shared here; the source keeps one copy per tool."
         },
         {
           "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/array_along_path_ui.html",
           "targets": [
             "formwork_engine/templates/array_along_path/tool.html.tmpl",
+            "formwork_engine/templates/array_along_path/placement.js.tmpl",
             "formwork_engine/templates/array_along_path/tool.js.tmpl",
             "formwork_engine/templates/array_along_path/tool.css.tmpl"
-          ]
+          ],
+          "note": "The math is lifted into placement.js. A count is of new copies here, by Rob's markup of 2026-10-02; the source counts the original."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/aap-motion.js",
+          "targets": [
+            "formwork_engine/templates/web_host/motion.js.tmpl"
+          ],
+          "note": "Not ported: Formwork's motion is its own and shared by every tool."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/aap-motion.css",
+          "targets": [
+            "formwork_engine/templates/web_host/workspace.css.tmpl"
+          ],
+          "note": "Not ported, for the same reason."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/array_along_path/doc.md.tmpl"
+          ],
+          "note": "Rewritten."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/array_along_path.py"
+          ],
+          "note": "Title and tooltip only."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/array_along_path.py"
+          ],
+          "note": "Not ported: the icon is drawn from the firm's tokens."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/array_along_path.py"
+          ],
+          "note": "Not ported, as above."
         }
       ]
     },

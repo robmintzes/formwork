@@ -6,13 +6,13 @@
 // this file only sets attributes and text. It never writes markup from data.
 //
 // Lifecycle state is the data-state attribute on <body>:
-//   idle | waiting | partial | failure | canceled | done
+//   idle | waiting | partial | failure | canceled | done | ready | submitting
 // tool.css reads it, so a tool changes behavior by calling setState and not by
 // adding rules of its own.
 (function () {
   "use strict";
 
-  var STATES = ["idle", "waiting", "partial", "failure", "canceled", "done"];
+  var STATES = ["idle", "waiting", "partial", "failure", "canceled", "done", "ready", "submitting"];
   var live = null;
 
   function liveRegion() {
@@ -177,6 +177,138 @@
     };
   }
 
+  // A pane whose width the user drags. The width persists per user, keyboard users get
+  // the arrows (Shift for larger steps), Home, End, and Enter or a double-click to reset.
+  //   ui.wireResizablePane(handle, {layout, pane, property: "--ws-rail", storageKey,
+  //                                 initial: 340, min: 280, max: 520, mainMin: 370});
+  function wireResizablePane(handle, options) {
+    var layout = options.layout, pane = options.pane;
+    var initial = options.initial || 320, minimum = options.min || 260, maximum = options.max || 560;
+    var preferred = initial, drag = null;
+    var sign = options.edge === "end" ? -1 : 1;
+    try {
+      var saved = Number(localStorage.getItem(options.storageKey));
+      if (saved >= minimum && saved <= maximum) preferred = saved;
+    } catch (e) { /* no storage: the default width */ }
+    function limit() {
+      return Math.max(minimum, Math.min(maximum, layout.clientWidth - (options.mainMin || 320) - handle.offsetWidth));
+    }
+    function apply() {
+      var width = Math.max(minimum, Math.min(limit(), preferred));
+      layout.style.setProperty(options.property, width + "px");
+      handle.setAttribute("aria-valuemin", String(minimum));
+      handle.setAttribute("aria-valuemax", String(Math.round(limit())));
+      handle.setAttribute("aria-valuenow", String(Math.round(width)));
+      return width;
+    }
+    function save() {
+      try { localStorage.setItem(options.storageKey, String(Math.round(preferred))); } catch (e) { /* per-visit only */ }
+    }
+    function set(width) { preferred = Math.max(minimum, Math.min(limit(), width)); apply(); save(); }
+    function end() {
+      if (!drag) return;
+      drag = null;
+      handle.classList.remove("dragging");
+      save();
+    }
+    handle.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      handle.focus();
+      drag = { x: event.clientX, width: pane.getBoundingClientRect().width };
+      handle.classList.add("dragging");
+      handle.setPointerCapture(event.pointerId);
+    });
+    handle.addEventListener("pointermove", function (event) {
+      if (!drag) return;
+      preferred = Math.max(minimum, Math.min(limit(), drag.width + sign * (event.clientX - drag.x)));
+      apply();
+    });
+    ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (name) { handle.addEventListener(name, end); });
+    handle.addEventListener("dblclick", function () { set(initial); });
+    handle.addEventListener("keydown", function (event) {
+      var step = event.shiftKey ? 48 : 16;
+      var to = { ArrowLeft: apply() - sign * step, ArrowRight: apply() + sign * step,
+        Home: minimum, End: limit(), Enter: initial }[event.key];
+      if (to === undefined) return;
+      event.preventDefault();
+      set(to);
+    });
+    window.addEventListener("resize", apply);
+    apply();
+    return { set: set, reset: function () { set(initial); } };
+  }
+
+  // A slider and a number box that hold one value. Typed values are never changed.
+  function pairSlider(slider, number, onInput) {
+    slider.addEventListener("input", function () { number.value = slider.value; onInput(); });
+    number.addEventListener("input", function () { slider.value = number.value; onInput(); });
+  }
+
+  // Checks a number box against its own min and max, and says what it accepts in words
+  // under the field, tied to the box for screen readers. A hidden field is always fine.
+  function checkNumber(input, unit) {
+    var value = input.value === "" ? NaN : Number(input.value);
+    var good = input.closest("[hidden]") !== null ||
+      (isFinite(value) && value >= Number(input.min) && value <= Number(input.max));
+    var id = input.id + "-problem", message = document.getElementById(id);
+    if (good) {
+      input.removeAttribute("aria-invalid");
+      if (message) message.hidden = true;
+      return true;
+    }
+    if (!message) {
+      message = document.createElement("p");
+      message.id = id;
+      message.className = "ws-problem";
+      var field = input.closest(".ws-field");
+      field.insertBefore(message, input.closest(".ws-slider").nextSibling);
+      input.setAttribute("aria-describedby", ((input.getAttribute("aria-describedby") || "") + " " + id).trim());
+    }
+    var text = "Enter " + input.min + " to " + input.max + (unit ? " " + unit : "") + ".";
+    if (message.hidden || message.textContent !== text) message.textContent = text;
+    message.hidden = false;
+    input.setAttribute("aria-invalid", "true");
+    return false;
+  }
+
+  // Puts a floating note near a point, clear of the point and inside the surface.
+  function placeBeside(note, surface, x, y) {
+    var width = note.offsetWidth, height = note.offsetHeight;
+    var left = x + 22, top = y - height - 16;
+    if (left + width > surface.clientWidth - 8) left = x - width - 22;
+    if (top < 8) top = y + 22;
+    note.style.left = Math.max(8, left) + "px";
+    note.style.top = Math.min(Math.max(8, top), surface.clientHeight - height - 8) + "px";
+  }
+
+  // In a narrow window the preview sits above the controls. Moving it in the page, not
+  // with CSS order, keeps the Tab key going the way the eye does.
+  function keepWorkspaceOrder(body) {
+    var preview = body.querySelector(".ws-preview"), rail = body.querySelector(".ws-rail");
+    var narrow = window.matchMedia("(max-width: 760px)");
+    function arrange() {
+      if (narrow.matches) body.insertBefore(preview, rail);
+      else body.appendChild(preview);
+    }
+    narrow.addEventListener("change", arrange);
+    arrange();
+  }
+
+  // <div class="ws-segment" role="radiogroup"> with radio inputs: sizes and moves the indicator.
+  function wireSegments(root) {
+    (root || document).querySelectorAll(".ws-segment").forEach(function (segment) {
+      var inputs = Array.prototype.slice.call(segment.querySelectorAll("input[type=radio]"));
+      segment.style.setProperty("--n", String(inputs.length));
+      function reflect() {
+        var index = inputs.findIndex(function (input) { return input.checked; });
+        segment.style.setProperty("--i", String(Math.max(0, index)));
+      }
+      inputs.forEach(function (input) { input.addEventListener("change", reflect); });
+      reflect();
+    });
+  }
+
   window.{{ ns }}ui = {
     STATES: STATES,
     setState: setState,
@@ -187,7 +319,13 @@
     wireCopyButtons: wireCopyButtons,
     startCountdown: startCountdown,
     initUsageBadges: initUsageBadges,
-    primaryAction: primaryAction
+    primaryAction: primaryAction,
+    wireResizablePane: wireResizablePane,
+    wireSegments: wireSegments,
+    pairSlider: pairSlider,
+    checkNumber: checkNumber,
+    placeBeside: placeBeside,
+    keepWorkspaceOrder: keepWorkspaceOrder
   };
 
   if (document.readyState === "loading") {

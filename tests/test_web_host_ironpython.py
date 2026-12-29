@@ -224,6 +224,35 @@ import bimxbert_ui.bootstrap
 result = {"compiled": compiled}
 """
 
+# Array Along Path's Revit-free modules, with the numbers that catch IronPython 2:
+# whole feet (integer division), unicode reasons, and a view turned against the model.
+ARRAY_SCRIPT = """import sys
+
+sys.path[:0] = [case["lib"], case["tool"]]
+import bimxbert_array_core as core
+import bimxbert_array_plan as plan
+from bimxbert_web.preview_frame import PreviewFrame, view_axes
+
+sent = json.loads(case["payload"])
+rows = plan.validate_plan(sent["placements"], {"center": [[0, 0, 0], [3, 0, 0], [3, 0, 0], [9, 0, 0]], "wall": [0, 0, 1, 1], "can_host": [True, True]})
+settings = plan.validate_settings(sent["settings"], hosted=True)
+frame = PreviewFrame(view_axes((0, 1, 0), (-1, 0, 0), (0, 0, 1)))
+rows, settings = core.placements_to_model(frame, rows, settings)
+from bimxbert_web.bridge import dumps
+
+length = lambda feet: core.format_length(feet, "mm")
+tally = core.tally_copies([(7, 4.0)], [7], True, length, 10, skipped=[(5, rows[1]["skip"])], nudges={7: -0.5})
+# Through the bridge's own encoder, which is how text like this leaves the tool: Python 2's
+# json module mistakes IronPython's unicode strings for bytes.
+result = json.loads(dumps({
+    "at": [rows[0][key] for key in "xyz"], "tangent": rows[0]["tan"],
+    "station": core.station_on_polyline([(0, 0, 0), (3, 0, 0), (3, 4, 0)], (3, 1, 0)),
+    "tally": tally,
+    "lines": plan.run_lines("Door", settings, {"path_length": 10, "walls": 2, "hosted": True}, length),
+}))
+result["skipped"] = result["tally"]["items"].pop()["label"].encode("unicode_escape")
+"""
+
 
 def _revit_dir(year: int) -> Path | None:
     import winreg
@@ -479,7 +508,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host"):
+        for adapter in ("ui-kit", "web-host", "array-along-path"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -489,6 +518,33 @@ class IronPythonWebHostTests(unittest.TestCase):
         case = {"lib": str(self.lib), "stub": str(self.stub), "paths": paths}
         result, details = self._run(runtime, COMPILE_SCRIPT, case)
         self.assertEqual(result.get("compiled"), paths, details)
+
+    def _array_modules(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Elements.panel/ArrayAlongPath.pushbutton"))
+        row = {"x": 4, "y": 0, "z": 0, "station": 4, "rot_delta": 0, "host": 1, "tan": [1, 0, 0], "skip": None}
+        payload = {
+            "placements": [row, dict(row, skip="crosses a wall joint – café")],
+            "settings": {"mode": "distance", "value": 5, "eff_spacing": 5, "offset": 0, "align": True, "preserve": False,
+                         "rot_jit": 0, "pos_jit": 0, "seed": 3000000000, "anchor": "start", "measure": "center", "source_spots": 0,
+                         "src_tan": [1, 0, 0], "joints": {"policy": "nudge", "max_nudge_ft": 1, "slide": False, "slide_offset_ft": 0, "conflicts": 0}},
+        }
+        case = {"lib": str(self.lib), "tool": str(tool), "payload": json.dumps(payload)}
+        result, details = self._run(runtime, ARRAY_SCRIPT, case)
+        self.assertEqual([round(value, 9) for value in result["at"]], [0, 4, 0], details)
+        self.assertEqual([round(value, 9) for value in result["tangent"]], [0, 1, 0], details)
+        self.assertEqual(result["station"], 4.0, details)
+        self.assertEqual(result["tally"]["status"], "partial", details)
+        self.assertIn("nudged 152 mm toward the path start", result["tally"]["items"][0]["label"], details)
+        self.assertEqual(result["skipped"].encode("ascii").decode("unicode_escape")[-17:], "wall joint \u2013 caf\u00e9", details)
+        self.assertIn("At wall joints: nudge, up to 305 mm", result["lines"], details)
+
+    def test_array_along_path_on_netfx(self) -> None:
+        self._array_modules(ironpython.NETFX)
+
+    def test_array_along_path_on_netcore(self) -> None:
+        self._array_modules(ironpython.NETCORE)
 
     def test_compile_on_netfx(self) -> None:
         self._compile_generated_modules(ironpython.NETFX)

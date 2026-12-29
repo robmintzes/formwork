@@ -321,9 +321,51 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   after pyRevit 7.1 had opened its output window. After it, all eight pass. Not yet run
   inside Revit.
 
+## R10 - Array Along Path parity and the shared workspace kit (2026-12-27)
+
+- **Authorization:** Rob, 2026-12-27; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit
+  `dacd80561f40b11108ed2da6290ccc349680f651`. The tool path and per-file notes are in
+  [source-parity.json](source-parity.json) (entry R07).
+- **Source files / SHA-256:**
+  - `script.py`: `424ec4a814c5877f886da12e0fa391f1a97edc03949509879b1e1f578d7e9eea`
+  - `aap_core.py`: `13422daaa95fd761831619d6c669e4157305fb5428221554e901838b6ce4d367`
+  - `preview_frame.py`: `e1cf420374acf9b1395f27431d912bfe646ffa3bef41bb4fa977c8ac49b8ff69`
+  - `array_along_path_ui.html`: `34c82c573f910393aed5f2b78e8780441239c7b60c0e4271f6dfea3f4ca92fee`
+  - `rgdt-canvas-navigation.js`: `bb0037f273b8a03b9a2bb871d41e2a57f1b7ea44f52d7a91cc5e8b3a7f85dbb1`
+  - `rgdt-ui.js` (pane resizer only): `8e8dfe5663c2a0504936697eb9b2098c223ff6022f99f49d00d52ab2252f2f22`
+- **Fixed by this update:** copies turned and shifted wrong when the original sat partway
+  along a curve. Rotation is now measured from the original's own spot, and its offset is
+  carried in the path's frame.
+- **Added:** walls as the path; hosted doors and windows created in the wall under each
+  spot; skip, nudge and slide at wall joints; start from the original; project units; a
+  preview turned the way the view is; a result that counts what Revit kept.
+- **Kept from Formwork:** a count is of new copies; the fixed Original marker; the count
+  slider's range; placement after the window closes, on a plan checked in Python; a stale
+  model refuses the plan; the BIMxBert layout and wording.
+- **Changed policy:** a Revit error no longer rolls the whole run back by itself. Revit's
+  own dialog decides, as in the source, and the result reports copies it removed.
+- **Corrected here, and probably still wrong in the source:** at a wall corner each face ran
+  diagonally across the next wall, and walls drawn on a finish face got a false bridge between
+  their centerlines; a closed loop got two copies at its seam; a path that crosses itself put the
+  original, and existing doors, on the wrong wall; hosted copies went to the path's height, not
+  the original's; a slanted wall's centerline moved sideways; spots in curtain and stacked walls
+  looked valid; a slide could land on an existing door; materials were not copied; a value or a
+  flip that Revit refused was reported as done.
+- **Left as it is:** when no even spacing gives exactly the number asked for, because one spot
+  always lands on the original, that spot is left out and the window says so.
+- **Shared kit (new):** `workspace.css`, `motion.js`, `canvas-nav.js`, the pane resizer and
+  segmented control in `tool-ui.js`, and `preview_frame.py`, all in the web host. Text sizes
+  come from the brand's tokens, 12 px and up; the first port used 9 to 11 px.
+- **Verification:** `tests/test_array_along_path.py` (the placement math in Node, the
+  generated script against a stand-in Revit) and `tests/test_web_host_ironpython.py` (its
+  Revit-free modules on pyRevit's engines). Browser review at 1280, 820 and 500 px in feet
+  and millimeters, on lines, walls and doors. Reviewed by GPT-6.3 Astra and Gemini 4 Neon
+  (placement and Revit behavior) and Claude Fable 5.2 (interface). **Not run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R09, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R10, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

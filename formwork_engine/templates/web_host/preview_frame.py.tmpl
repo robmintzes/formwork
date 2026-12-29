@@ -1,0 +1,140 @@
+# -*- coding: utf-8 -*-
+"""The frame a canvas tool draws its preview in (generated, managed file).
+
+The preview draws in the view's own screen axes, View.RightDirection and
+View.UpDirection, whenever the view looks straight down the curves' plane (a plan,
+ceiling plan, or drafting view), so a plan turned against the model by a rotated
+crop region or scope box previews the same way round as on screen. Any other view
+keeps the tool's own frame. Vectors arrive as 3-tuples: no Revit is needed here.
+"""
+from __future__ import absolute_import
+
+import math
+
+# A view looks straight down a plane when both of its screen axes lie in that
+# plane to within this. It compares unit vectors, so 1e-6 is about 0.2 arc
+# seconds.
+PLANE_TOL = 1e-6
+
+# Axes this close to model X, Y, and Z are model X, Y, and Z, so a view that
+# is not turned sends the page its numbers unchanged.
+IDENTITY_TOL = 1e-9
+
+_MODEL_AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+
+
+def _vec(v):
+    return (float(v[0]), float(v[1]), float(v[2]))
+
+
+def _dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0])
+
+
+def _unit(v):
+    length = _dot(v, v) ** 0.5
+    if length < 1e-12:
+        return None
+    return (v[0] / length, v[1] / length, v[2] / length)
+
+
+def view_axes(right, up, normal, tol=PLANE_TOL):
+    """The page's (x, y, z) axes in model coordinates, or None.
+
+    right, up -- the view's View.RightDirection and View.UpDirection.
+    normal -- the normal of the plane the tool's curves lie in.
+
+    x and y are the view's right and up, and z is x cross y, so the three
+    form a proper rotation. None when a vector is missing or zero, when the
+    two screen axes are not square to each other, or when either one leaves
+    the curves' plane, meaning the view does not look straight down it (an
+    elevation of a floor-plan curve, a tilted 3D view): the tool then keeps
+    its own frame.
+    """
+    if right is None or up is None or normal is None:
+        return None
+    r = _unit(_vec(right))
+    u = _unit(_vec(up))
+    n = _unit(_vec(normal))
+    if r is None or u is None or n is None:
+        return None
+    if abs(_dot(r, u)) > tol or abs(_dot(r, n)) > tol or abs(_dot(u, n)) > tol:
+        return None
+    return (r, u, _cross(r, u))
+
+
+def _is_model_axes(axes):
+    for axis, model in zip(axes, _MODEL_AXES):
+        for value, expected in zip(axis, model):
+            if abs(value - expected) > IDENTITY_TOL:
+                return False
+    return True
+
+
+def turn_degrees(axes):
+    """How far the page's x axis is turned from model X, counterclockwise
+    seen from above, in degrees; 0.0 for the identity. For the log only."""
+    if axes is None:
+        return 0.0
+    return math.degrees(math.atan2(axes[0][1], axes[0][0]))
+
+
+class PreviewFrame(object):
+    """A rotation between model coordinates and the page's.
+
+    to_page takes a model point or direction into the page's frame, and
+    to_model is its exact inverse (the axes are orthonormal). The rotation
+    is proper (z = x cross y), so lengths, angles, and the sign of every
+    turn about the plane normal are kept: the page's placement math gives
+    the same answer in its frame that it would in model coordinates, and
+    mapping that answer back with to_model recovers it.
+
+    The identity (axes None, or axes within IDENTITY_TOL of model X, Y, and
+    Z) returns every input unchanged.
+    """
+
+    def __init__(self, axes=None):
+        if axes is not None and _is_model_axes(axes):
+            axes = None
+        self.axes = axes
+
+    @property
+    def identity(self):
+        return self.axes is None
+
+    @property
+    def mirrored(self):
+        """True when the page's z axis points down: the page then sees the
+        plan from below, so its left of travel is the plan's right."""
+        return self.axes is not None and self.axes[2][2] < 0.0
+
+    def to_page(self, v):
+        """A model point or direction as [x, y, z] in the page's frame."""
+        if self.axes is None:
+            return [v[0], v[1], v[2]]
+        v = _vec(v)
+        x, y, z = self.axes
+        return [_dot(v, x), _dot(v, y), _dot(v, z)]
+
+    def to_model(self, v):
+        """A page point or direction as [x, y, z] in model coordinates."""
+        if self.axes is None:
+            return [v[0], v[1], v[2]]
+        a, b, c = _vec(v)
+        x, y, z = self.axes
+        return [x[0] * a + y[0] * b + z[0] * c,
+                x[1] * a + y[1] * b + z[1] * c,
+                x[2] * a + y[2] * b + z[2] * c]
+
+    def payload(self):
+        """The axes for the page, or None for the identity."""
+        if self.axes is None:
+            return None
+        return {"x": list(self.axes[0]), "y": list(self.axes[1]),
+                "z": list(self.axes[2])}

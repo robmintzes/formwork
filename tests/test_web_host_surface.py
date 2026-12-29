@@ -196,7 +196,7 @@ class PythonModuleTests(WebHostCase):
                 check_outputs(rendered.files, checked)
                 self.assertEqual([d for d in checked.items if d.severity == "error"], [])
                 python = [f for f in rendered.files if f.adapter == "web-host" and f.path.endswith(".py")]
-                self.assertEqual(len(python), 8)
+                self.assertEqual(len(python), 9)
                 for item in python:
                     text = item.content.decode("utf-8")
                     self.assertTrue(text.isascii(), item.path)
@@ -1014,7 +1014,7 @@ class PageTests(WebHostCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         out = json.loads(completed.stdout)
         self.assertEqual(out[:7], ["waiting", "waiting", "Reusable", "Run audit", "Run audit", "Update audit", True])
-        self.assertEqual(out[7], ["idle", "waiting", "partial", "failure", "canceled", "done"])
+        self.assertEqual(out[7], ["idle", "waiting", "partial", "failure", "canceled", "done", "ready", "submitting"])
 
     def test_the_offline_check_exempts_only_the_virtual_hosts(self) -> None:
         def errors(path: str, text: str) -> list[str]:

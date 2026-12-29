@@ -10,8 +10,9 @@ See Autodesk's [ribbon API guide](https://help.autodesk.com/cloudhelp/2025/ENU/R
 
 Use CSS transitions for control states and native Web Animations for short,
 interruptible geometry transitions. This keeps the generated extension offline
-without adding a build step. A small `ToolMotion` adapter owns timing, cancellation
-and reduced motion. If we outgrow it, the rest of the tool need not change.
+without adding a build step. A small `ToolMotion` adapter, shared by every tool as the web
+host's `motion.js`, owns timing, cancellation and reduced motion. If we outgrow it, the
+tools need not change.
 The [Web Animations API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Animations_API)
 supports timed DOM animation; CSS and the motion toggle both respect the user's
 reduced-motion preference.

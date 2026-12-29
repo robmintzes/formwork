@@ -78,15 +78,10 @@ proves identity is data.
 The adapter interface (section 6) is shared, so each later surface is an addition, not a special case.
 Further surfaces are tracked in the [backlog](BACKLOG.md).
 
-The opt-in `array-along-path` surface adds a sandbox geometry tool to the firm's
-Elements panel. It requires `pyrevit-sample`, `web-host` and `ui-kit`; BIMxBert enables it
-by default. The tool previews connected-curve distribution with seeded jitter,
-then submits a validated plan and closes the web window before Python performs
-one transaction in the original command context. It generates a separate spec
-fragment, tool guide, 32px light/dark icons, and bundle-local offline HTML assets.
-Both profiles are render-tested. Placement, rollback and Undo still require live
-Revit verification. Motion choices and platform limits are documented in
-[motion.md](../design/motion.md).
+Ported toolbar tools are opt-in surfaces of their own (section 8.6). The first is
+`array-along-path`, in the firm's Elements panel. It requires `pyrevit-sample`, `web-host`
+and `ui-kit`; BIMxBert enables it by default. Placement, rollback and Undo still require
+live Revit verification.
 
 ---
 
@@ -123,6 +118,7 @@ otherwise silently fall back to defaults.
 | `short_name` | 1-24 chars | compact labels |
 | `author` | 1-80 chars | `__author__`, `bundle.yaml author`, `extension.json author` |
 | `logo_alt` | 1-80 chars | accessible name for logo images (`alt`, `AutomationProperties.Name`) |
+| `tagline` | optional, 1-60 chars | the line above a tool's name in its window; nothing shows without it |
 | `links.support` | `https://` URL | `bundle.yaml help_url`, guide footer |
 | `links.documentation` | optional `https://` URL | guide footer |
 
@@ -870,6 +866,29 @@ matrix). **Not verified**: the `Deny` access kind's effect and the CSP against a
 hostile page; Revit versions other than 2026; behavior next to other add-ins' Core
 versions. Every render still reports `web-host.not-live-verified` (info), which tells
 an adopter to run the demo on each Revit version they support.
+
+### 8.6 Ported toolbar tools and the preview workspace
+
+A ported tool is a folder of templates and one `ToolPort` entry
+(`formwork_engine/adapters/tool_port.py`). It generates a pushbutton, a toolbar spec
+fragment, a guide and light and dark icons, and nothing it shares with another tool:
+
+| Shared asset, in the web host | What it holds |
+| --- | --- |
+| `workspace.css` | The two-pane shell: header, numbered control groups, sliders, segmented choices, checkboxes, preview pane, canvas chrome, metrics, action row, and the narrow layouts |
+| `tool-ui.js` | Adds a resizable pane, segmented choices, slider and number pairs, number checks that name the accepted range, the floating note, and a page order that matches the narrow layout |
+| `motion.js` | Bounded, interruptible motion that follows the system's reduced-motion setting, and its switch ([motion.md](../design/motion.md)) |
+| `canvas-nav.js` | One contract: middle-drag pans, the wheel zooms toward the pointer, a double middle-click fits, and the keyboard does the same. Left gestures belong to the tool |
+| `preview_frame.py` | Turns a preview to match a view that looks straight down the curves' plane |
+
+A tool that changes the model follows one pattern. The page computes and draws; it submits
+plain rows; Python checks every value (`plan`), closes the window, checks that the model has
+not changed, and writes in one short transaction in the original command context. It then
+reports what the model holds, not what was asked for. Math that decides positions lives in a
+file with no page and no Revit in it, so tests can run it directly.
+
+`python tools/preview_tool.py <tool>` serves a tool's page on `127.0.0.1` with demo data for
+design review.
 
 ## 9. Notices, attribution, and provenance
 

@@ -1,75 +1,189 @@
 # -*- coding: utf-8 -*-
-"""Bounded placement payload validation, independent of Revit (Python 2/3)."""
+"""Array Along Path: checks on what the page submits, and the run in words.
+
+Generated, managed file. The page is trusted to draw, not to write: every value it
+sends is checked here before a transaction opens. No Revit; Python 2 and 3.
+"""
 from __future__ import absolute_import
 import math
 
 __author__ = {{ author_literal }}
 MAX_COPIES = 2000
+MAX_COORDINATE = 1000000.0  # feet
+MAX_TEXT = 300
+
+try:  # IronPython 2
+    TEXT_TYPES, NUMBER_TYPES = (basestring,), (int, long, float)  # noqa: F821
+except NameError:
+    TEXT_TYPES, NUMBER_TYPES = (str,), (int, float)
 
 
-def validate_plan(placements):
-    if not isinstance(placements, list) or not 1 <= len(placements) <= MAX_COPIES:
-        raise ValueError("Provide between 1 and 2000 preview placements.")
+def number(value, name, low=None, high=None):
+    """A finite float within bounds; anything else is an error naming the field."""
+    if isinstance(value, bool) or not isinstance(value, NUMBER_TYPES):
+        raise ValueError("{} must be a number.".format(name))
+    value = float(value)
+    if math.isnan(value) or math.isinf(value):
+        raise ValueError("{} must be finite.".format(name))
+    if (low is not None and value < low) or (high is not None and value > high):
+        raise ValueError("{} is out of range.".format(name))
+    return value
+
+
+def flag(value, name):
+    if not isinstance(value, bool):
+        raise ValueError("{} must be true or false.".format(name))
+    return value
+
+
+def choice(value, name, options):
+    if value not in options:
+        raise ValueError("{} is not a known choice.".format(name))
+    return value
+
+
+def direction(value, name):
+    """A plan direction [x, y, z] of about unit length."""
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError("{} must be a direction.".format(name))
+    vector = [number(part, name, -1.001, 1.001) for part in value]
+    if abs(math.sqrt(sum(part * part for part in vector)) - 1.0) > 0.01:
+        raise ValueError("{} must be a direction.".format(name))
+    return vector
+
+
+ON_WALL_TOL = 0.01  # feet
+
+
+def runs_on_wall(point, tangent, center, owners, wall):
+    """Whether `point` is on wall number `wall` of the chain's centerline, where the wall
+    runs the way of `tangent`. At a bend either neighboring piece will do."""
+    for i in range(1, len(center)):
+        if owners[i] != wall or owners[i - 1] != wall:
+            continue
+        a, b = center[i - 1], center[i]
+        dx, dy = float(b[0] - a[0]), float(b[1] - a[1])
+        length = math.hypot(dx, dy)
+        if length < 1e-9:
+            continue
+        t = max(0.0, min(1.0, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / (length * length)))
+        away = math.hypot(point[0] - a[0] - t * dx, point[1] - a[1] - t * dy)
+        if away <= ON_WALL_TOL and (tangent[0] * dx + tangent[1] * dy) / length > 0.999:
+            return True
+    return False
+
+
+def validate_plan(placements, walls=None):
+    """A clean copy of the previewed rows. When copies are created in walls, `walls` is
+    the chain the page was given: {"center": points, "wall": wall number per point,
+    "can_host": whether each wall can hold a copy}."""
+    wall_count = max(walls["wall"]) + 1 if walls else 0
+    if not isinstance(placements, (list, tuple)) or not 1 <= len(placements) <= MAX_COPIES:
+        raise ValueError("Provide between 1 and {} preview placements.".format(MAX_COPIES))
     clean = []
     for row in placements:
         if not isinstance(row, dict):
             raise ValueError("Each placement must be an object.")
         item = {}
-        for key in ("x", "y", "z", "rot_delta", "station"):
-            value = row.get(key)
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ValueError("Placement {} must be numeric.".format(key))
-            value = float(value)
-            if math.isnan(value) or math.isinf(value):
-                raise ValueError("Placement {} must be finite.".format(key))
-            if key in ("x", "y", "z") and abs(value) > 1000000:
-                raise ValueError("Placement exceeds the supported coordinate range.")
-            if key == "station" and value < 0:
-                raise ValueError("Station cannot be negative.")
-            if key == "rot_delta" and abs(value) > 360:
-                raise ValueError("Rotation exceeds the supported range.")
-            item[key] = value
+        for key in ("x", "y", "z"):
+            item[key] = number(row.get(key), "Placement " + key, -MAX_COORDINATE, MAX_COORDINATE)
+        item["rot_delta"] = number(row.get("rot_delta"), "Placement rotation", -540.0, 540.0)
+        # Rounding can leave a station a hair before the start.
+        item["station"] = max(0.0, number(row.get("station"), "Placement station", -1e-6, MAX_COORDINATE))
+        if wall_count:
+            host = number(row.get("host"), "Placement wall", 0, wall_count - 1)
+            if host != int(host):
+                raise ValueError("Placement wall must be a whole number.")
+            item["host"] = int(host)
+            item["tan"] = direction(row.get("tan"), "Placement direction")
+            if not runs_on_wall((item["x"], item["y"]), item["tan"], walls["center"], walls["wall"], item["host"]):
+                raise ValueError("A placement is not on the wall it names, or does not run along it.")
+            skip = row.get("skip")
+            if skip is not None and (not isinstance(skip, TEXT_TYPES) or not 0 < len(skip) <= MAX_TEXT):
+                raise ValueError("A skipped placement needs a short reason.")
+            item["skip"] = skip
+            if skip is None and not walls["can_host"][item["host"]]:
+                raise ValueError("A placement is in a wall that cannot hold it.")
+            if row.get("nudge_ft") is not None:
+                item["nudge_ft"] = number(row["nudge_ft"], "Placement nudge", -1000.0, 1000.0)
         clean.append(item)
     return clean
 
 
-def _number(value, default=0.0):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return default
-    value = float(value)
-    return default if math.isnan(value) or math.isinf(value) else value
+def validate_settings(settings, hosted=False):
+    """The run's settings, for the result only; positions come from the placements."""
+    if not isinstance(settings, dict):
+        raise ValueError("Placement settings must be an object.")
+    limit = MAX_COORDINATE
+    clean = {
+        "mode": choice(settings.get("mode"), "Distribution", ("distance", "count")),
+        "value": number(settings.get("value"), "Spacing or count",
+                        1 if settings.get("mode") == "count" else 0.0, limit),
+        "offset": number(settings.get("offset"), "Side offset", -limit, limit),
+        "align": flag(settings.get("align"), "Turn copies with the path"),
+        "preserve": flag(settings.get("preserve"), "Original placement offset"),
+        "rot_jit": number(settings.get("rot_jit"), "Random rotation", 0.0, 360.0),
+        "pos_jit": number(settings.get("pos_jit"), "Random shift", 0.0, limit),
+        "seed": int(number(settings.get("seed"), "Seed", 0, 4294967295)),
+        "anchor": choice(settings.get("anchor"), "Start from", ("start", "source")),
+        "measure": choice(settings.get("measure"), "Measure along", (None, "center", "exterior", "interior")),
+        "source_spots": int(number(settings.get("source_spots"), "Spots on the original", 0, MAX_COPIES + 1)),
+        "eff_spacing": None,
+    }
+    if settings.get("eff_spacing") is not None:
+        clean["eff_spacing"] = number(settings["eff_spacing"], "Effective spacing", 0.0, limit)
+    if hosted:
+        joints = settings.get("joints")
+        if not isinstance(joints, dict):
+            raise ValueError("Wall joint settings must be an object.")
+        clean["joints"] = {
+            "policy": choice(joints.get("policy"), "At wall joints", ("skip", "nudge")),
+            "max_nudge_ft": number(joints.get("max_nudge_ft"), "Max nudge", 0.0, 1000.0),
+            "slide": flag(joints.get("slide"), "Slide the run"),
+            "slide_offset_ft": number(joints.get("slide_offset_ft"), "Slide offset", 0.0, limit),
+            "conflicts": int(number(joints.get("conflicts"), "Overlapping openings", 0, MAX_COPIES)),
+        }
+    return clean
 
 
-def result_description(source_label, placed, skipped, settings, path_length=0):
-    """Human-readable execution evidence; never serialize internal settings."""
-    settings = settings if isinstance(settings, dict) else {}
-    length = _number(path_length)
-    summary = "{} copies placed".format(placed)
-    lines = ["Source: " + source_label]
-    if length > 0:
-        summary += " along {:.2f} ft".format(length)
-        lines.append("Path length: {:.2f} ft".format(length))
-    if settings.get("mode") == "count":
-        lines.append("Distribution: {} copies, evenly spaced".format(int(_number(settings.get("value")))))
-    elif settings.get("mode") == "distance":
-        lines.append("Distribution: {:.2f} ft spacing".format(_number(settings.get("value"))))
+def run_lines(source_label, settings, facts, length):
+    """The run in plain words, for the result dialog. `length` formats feet in the
+    project's unit; `facts` holds path_length, skipped_curves, walls and hosted."""
+    lines = ["Source: " + source_label, "Path length: " + length(facts["path_length"])]
+    if facts.get("skipped_curves"):
+        lines.append("Disconnected pieces left out: {}".format(facts["skipped_curves"]))
+    if facts.get("walls"):
+        lines.append("Walls: {}, measured along the {}".format(facts["walls"], {
+            "exterior": "exterior face", "interior": "interior face"}.get(settings["measure"], "centerline")))
+    if settings["mode"] == "count":
+        lines.append("Distribution: {} copies, evenly spaced".format(int(round(settings["value"]))))
+        if settings["eff_spacing"]:
+            lines.append("Effective spacing: " + length(settings["eff_spacing"]))
     else:
-        lines.append("Distribution: as previewed")
+        lines.append("Distribution: {} spacing".format(length(settings["value"])))
+    if settings["anchor"] == "source":
+        lines.append("Start from: the original")
+    if facts.get("hosted"):
+        joints = settings["joints"]
+        lines.append("Hosted: each copy is created in the wall under it")
+        lines.append("At wall joints: " + ("nudge, up to " + length(joints["max_nudge_ft"])
+                                          if joints["policy"] == "nudge" else "skip"))
+        if joints["slide"]:
+            lines.append("Slide the run: starts {} along the path".format(length(joints["slide_offset_ft"]))
+                         if joints["slide_offset_ft"] > 0
+                         else "Slide the run: on (the path start already fits the most spots)")
+        if joints["conflicts"]:
+            lines.append("Overlapping another opening in plan: {} (dashed in the preview)".format(joints["conflicts"]))
+        return lines
     lines.extend([
-        "Side offset: {:.2f} ft".format(_number(settings.get("offset"))),
-        "Follow path tangent: " + ("On" if settings.get("align") else "Off"),
-        "Include original placement offset: " + ("On" if settings.get("preserve") else "Off"),
+        "Side offset: " + length(settings["offset"]),
+        "Turn copies with the path: " + ("On" if settings["align"] else "Off"),
+        "Include original placement offset: " + ("On" if settings["preserve"] else "Off"),
     ])
-    rotation = _number(settings.get("rot_jit"))
-    position = _number(settings.get("pos_jit")) / 2.0
-    if rotation > 0:
-        lines.append("Rotation variation: up to {:.2f} degrees".format(rotation))
-    if position > 0:
-        lines.append("Position variation: up to {:.2f} ft in each direction".format(position))
-    if rotation > 0 or position > 0:
-        lines.append("Random pattern: {}".format(int(_number(settings.get("seed")))))
-    lines.append("Copies placed: {}".format(placed))
-    if skipped:
-        lines.append("Skipped on top of the source: {}".format(skipped))
-    lines.extend(["Original source unchanged.", "Undo removes this array in one step."])
-    return summary, lines
+    if settings["rot_jit"] > 0:
+        lines.append("Random rotation: up to {:.2f} degrees".format(settings["rot_jit"]))
+    if settings["pos_jit"] > 0:
+        lines.append("Random shift: up to {} each way".format(length(settings["pos_jit"] / 2.0)))
+    if settings["rot_jit"] > 0 or settings["pos_jit"] > 0:
+        lines.append("Seed: {}".format(settings["seed"]))
+    return lines

@@ -1,0 +1,661 @@
+"use strict";
+/* Array Along Path: placement math, with no DOM and no Revit (generated, managed file).
+   tool.js reads the fields and draws; this file decides where every copy goes. The
+   preview is the contract: Python places exactly the rows computed here. */
+
+/* ================================================================
+   State
+   ================================================================ */
+var S = {
+  path: [],            // [[x,y,z], ...] world feet
+  cumdist: [],         // cumulative length per vertex
+  totalLen: 0,
+  normal: [0, 0, 1],
+  frame: null,         // the view's axes the page draws in, or null for model X/Y
+  outline: [],         // [[[x,y],...], ...] source polylines, feet rel. anchor
+  source: null,        // {label, anchor, offset_vector, offset_distance, host}
+  srcStation: null,    // the source's own station (its closest point)
+  srcTan: null,        // path tangent there: rotation is measured from it
+  srcOffsetLocal: null, // source offset in that path frame [along, side, normal]
+  walls: null,         // walls as the path: {lines, wall, labels, hosted, closed, can_host, opening_width,
+                       //                     source_wall, source_tan, inserts}
+  srcInChain: true,    // hosted: the source's own wall is one of the chain's
+  measure: "center",   // walls: the line spacing is measured along
+  anchor: "start",     // stations from the path start, or from the source
+  hostedMode: false,   // copies are created in the wall under each spot
+  centerCum: [],       // walls: cumulative length along the centerline
+  wallSpans: [],       // walls: [start, end] of each wall on the centerline
+  halfWidth: 0,        // hosted: half the opening, along the wall
+  effSpacing: 0,       // spacing between neighboring stations
+  seed: 1,
+  placements: [],      // computed preview rows
+  copyNodes: [],       // SVG group per placement (same index)
+  hoveredIdx: null,
+  selectedIdx: null,   // click-pinned copy; survives re-renders by index
+  cam: { scale: 1, tx: 0, ty: 0 },  // screen transform
+  sourceSpots: 0,      // spots that fall on the original and are not copied
+  closed: false,       // the path ends where it starts, so both ends are one spot
+  executed: false
+};
+
+var MAX_COPIES = 2000;
+// At wall joints: a nudged opening lands this far clear of a joint or a
+// chain end (feet; 1 in). Skip's own test (openingProblem) keeps zero.
+var JOINT_CLEARANCE = 1 / 12;
+
+/* ================================================================
+   Length units. Python sends the project's length unit key ("ft",
+   "mm", "cm", "m"); lengths read and type in that unit. The math, the
+   execute payload, and Python all stay in feet (Revit's internal
+   unit): convert only at the page edge. UNIT_FORMAT in the core module
+   holds the same perFt/places, so the result reads lengths as the preview did.
+   ================================================================ */
+var UNITS = {
+  ft: { label: "ft", perFt: 1, places: 2, coordPlaces: 1,
+        spacing: { min: 0.5, max: 50, step: 0.1, value: 5 },
+        offset: { min: -20, max: 20, step: 0.5 },
+        posjit: { min: 0, max: 2.5, step: 0.05 },
+        nudge: { min: 0, max: 5, step: 0.05, value: 1 } },
+  mm: { label: "mm", perFt: 304.8, places: 0, coordPlaces: 0,
+        spacing: { min: 150, max: 15000, step: 10, value: 1500 },
+        offset: { min: -6000, max: 6000, step: 50 },
+        posjit: { min: 0, max: 750, step: 5 },
+        nudge: { min: 0, max: 1500, step: 10, value: 300 } },
+  cm: { label: "cm", perFt: 30.48, places: 1, coordPlaces: 0,
+        spacing: { min: 15, max: 1500, step: 1, value: 150 },
+        offset: { min: -600, max: 600, step: 5 },
+        posjit: { min: 0, max: 75, step: 0.5 },
+        nudge: { min: 0, max: 150, step: 1, value: 30 } },
+  m: { label: "m", perFt: 0.3048, places: 3, coordPlaces: 2,
+        spacing: { min: 0.15, max: 15, step: 0.01, value: 1.5 },
+        offset: { min: -6, max: 6, step: 0.05 },
+        posjit: { min: 0, max: 0.75, step: 0.01 },
+        nudge: { min: 0, max: 1.5, step: 0.01, value: 0.3 } }
+};
+var U = UNITS.ft;
+
+function toFeet(v) { return v / U.perFt; }
+function lengthText(feet) { return (feet * U.perFt).toFixed(U.places) + " " + U.label; }
+
+function useUnits(key) { U = UNITS[key] || UNITS.ft; return U; }
+
+/* ================================================================
+   Deterministic RNG (mulberry32). The preview IS the contract:
+   the same seed + inputs produce the placements Python executes.
+   ================================================================ */
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    var t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/* ================================================================
+   Vector helpers (arrays of 3)
+   ================================================================ */
+function vsub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+function vadd(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+function vscale(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
+function vdot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+function vcross(a, b) {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+function vlen(a) { return Math.sqrt(vdot(a, a)); }
+function vnorm(a) {
+  var l = vlen(a);
+  return l > 1e-9 ? vscale(a, 1 / l) : [0, 0, 0];
+}
+function projectToPlane(v, n) {
+  var p = vsub(v, vscale(n, vdot(v, n)));
+  var l = vlen(p);
+  return l > 1e-9 ? vscale(p, 1 / l) : vnorm(v);
+}
+function signedAngleDeg(a, b, n) {
+  var pa = projectToPlane(a, n);
+  var pb = projectToPlane(b, n);
+  var sin = vdot(n, vcross(pa, pb));
+  var cos = Math.max(-1, Math.min(1, vdot(pa, pb)));
+  return Math.atan2(sin, cos) * 180 / Math.PI;
+}
+/* The page draws in the view's frame when the view looks straight down the
+   path's plane (init_data.view_frame, preview_frame): its x and y are the
+   view's right and up. Python turns everything it sends into that frame and
+   turns the execute payload back, so the placement math runs unchanged.
+   Only readouts that name model coordinates map back here. */
+function toModel(v) {
+  var f = S.frame;
+  if (!f) return v;
+  return [f.x[0] * v[0] + f.y[0] * v[1] + f.z[0] * v[2],
+          f.x[1] * v[0] + f.y[1] * v[1] + f.z[1] * v[2],
+          f.x[2] * v[0] + f.y[2] * v[1] + f.z[2] * v[2]];
+}
+/* A tangent's angle from model X, in degrees. */
+function modelAngleDeg(t) {
+  var m = toModel(t);
+  return Math.atan2(m[1], m[0]) * 180 / Math.PI;
+}
+/* How far a copy turns on the page, counterclockwise. rot_delta turns about the path's
+   normal, which points away from the viewer when the plan is seen from below. */
+function pageTurn(row) { return S.normal[2] < 0 ? -row.rot_delta : row.rot_delta; }
+
+function perpToTangent(t, n) {
+  var p = vcross(n, t);
+  var l = vlen(p);
+  if (l > 1e-9) return vscale(p, 1 / l);
+  return vnorm([-t[1], t[0], 0]);
+}
+
+/* ================================================================
+   Path evaluation over the tessellated polyline
+   ================================================================ */
+function cumulative(points) {
+  var out = [0];
+  for (var i = 1; i < points.length; i++) {
+    // From one wall to the next is a step, not a length: walls that do not meet leave a gap.
+    var step = S.walls && S.walls.wall[i] !== S.walls.wall[i - 1];
+    out.push(out[i - 1] + (step ? 0 : vlen(vsub(points[i], points[i - 1]))));
+  }
+  return out;
+}
+function buildCumdist() {
+  S.cumdist = cumulative(S.path);
+  var last = S.path.length - 1;
+  S.totalLen = S.cumdist[last];
+  S.closed = S.walls ? !!S.walls.closed : last > 1 && vlen(vsub(S.path[last], S.path[0])) < 0.001;
+}
+
+/* The segment (vertex i-1 to i) that holds station s. Steps between walls, and a line that
+   waits at a corner while the others run on, have no length and hold no station. */
+function segmentAt(cum, s) {
+  var last = cum.length - 1, lo = 1, hi = last;
+  while (lo < hi) {
+    var mid = (lo + hi) >> 1;
+    if (cum[mid] < s) lo = mid + 1; else hi = mid;
+  }
+  while (lo < last && cum[lo] - cum[lo - 1] < 1e-9) lo++;
+  while (lo > 1 && cum[lo] - cum[lo - 1] < 1e-9) lo--;
+  return lo;
+}
+function along(a, b, r) { return r >= 1 ? b : vadd(a, vscale(vsub(b, a), r)); }
+
+/* Point and tangent at station s, plus the segment (i: vertex i-1 to i)
+   and fraction r it falls in, so a wall path can map the station onto its
+   centerline. */
+function evaluatePath(s) {
+  var i = segmentAt(S.cumdist, s), d0 = S.cumdist[i - 1], d1 = S.cumdist[i];
+  var r = d1 > d0 ? Math.max(0, Math.min(1, (s - d0) / (d1 - d0))) : 0;
+  return { pt: along(S.path[i - 1], S.path[i], r), tan: vnorm(vsub(S.path[i], S.path[i - 1])), i: i, r: r };
+}
+
+/* ---- Walls as the path ---------------------------------------------- */
+
+/* Three parallel polylines (centerline, exterior face, interior face) and
+   the wall each segment belongs to. Point i of each is square across the wall
+   from point i of the others, so spacing runs along the chosen line and a
+   door's insertion point is on the centerline at the same segment and
+   fraction. */
+function setWallPath() {
+  S.path = S.walls.lines[S.measure] || S.walls.lines.center;
+  buildCumdist();
+}
+
+function buildWallSpans() {
+  var c = S.walls.lines.center, w = S.walls.wall;
+  S.centerCum = cumulative(c);
+  S.wallSpans = [];
+  for (var k = 1; k < c.length; k++) {
+    var host = w[k];
+    if (!S.wallSpans[host]) S.wallSpans[host] = [S.centerCum[k - 1], S.centerCum[k]];
+    else S.wallSpans[host][1] = S.centerCum[k];
+  }
+}
+
+/* Where a measured station lands on the centerline: point, tangent,
+   centerline station, and the wall (chain position) under it. */
+function centerAt(ev) {
+  var c = S.walls.lines.center;
+  var a = c[ev.i - 1], b = c[ev.i];
+  var seg = vsub(b, a);
+  return {
+    pt: along(a, b, ev.r),
+    // Around an outside corner the centerline has already arrived: the wall still runs the way its face does.
+    tan: vlen(seg) > 1e-9 ? vnorm(seg) : ev.tan,
+    station: S.centerCum[ev.i - 1] + ev.r * vlen(seg),
+    host: S.walls.wall[ev.i]
+  };
+}
+
+/* Why a hosted opening centered at centerline station cs, in wall k,
+   cannot be placed: the wall cannot hold it, or it would cross a joint with
+   the next wall or run past the end of the chain. Null when it fits. */
+function canHost(k) { return !S.walls.can_host || S.walls.can_host[k] !== false; }
+function openingProblem(cs, k) {
+  if (!canHost(k)) return "lands on a curtain or stacked wall, which this tool does not fill";
+  var span = S.wallSpans[k];
+  if (!span || !(S.halfWidth > 0)) return null;
+  var tol = 1e-6;
+  if (cs - S.halfWidth < span[0] - tol) {
+    return k > 0 || S.closed ? "crosses a wall joint" : "runs past the end of the walls";
+  }
+  if (cs + S.halfWidth > span[1] + tol) {
+    return k < S.wallSpans.length - 1 || S.closed ? "crosses a wall joint" : "runs past the end of the walls";
+  }
+  return null;
+}
+
+/* An opening centered at centerline station cs would overlap the source's
+   own opening (but is not on the source's spot itself). */
+function overlapsSource(cs) {
+  if (S.srcCenterStation === null || S.srcCenterStation === undefined) return false;
+  var gap = Math.abs(cs - S.srcCenterStation);
+  return gap >= 1e-6 && gap < 2 * S.halfWidth - 1e-6;
+}
+
+/* The centerline at centerline station cs: point, tangent, the wall under
+   it, and the segment (i) and fraction (r), which the measured line shares. */
+function evaluateCenter(cs) {
+  var c = S.walls.lines.center, i = segmentAt(S.centerCum, cs);
+  var d0 = S.centerCum[i - 1], d1 = S.centerCum[i];
+  var r = d1 > d0 ? Math.max(0, Math.min(1, (cs - d0) / (d1 - d0))) : 0;
+  return { pt: along(c[i - 1], c[i], r), tan: vnorm(vsub(c[i], c[i - 1])), host: S.walls.wall[i],
+    station: cs, i: i, r: r };
+}
+
+/* The station on the measured line at the same segment and fraction as
+   centerline station cs. */
+function centerToMeasured(cs) {
+  var e = evaluateCenter(cs);
+  return S.cumdist[e.i - 1] + e.r * (S.cumdist[e.i] - S.cumdist[e.i - 1]);
+}
+
+/* Signed feet from one centerline station to another: the short way around a closed path. */
+function centerGap(from, to) {
+  var gap = to - from, around = S.centerCum[S.centerCum.length - 1];
+  return S.closed && Math.abs(gap) > around / 2 ? gap - (gap > 0 ? around : -around) : gap;
+}
+
+/* Nearest centerline station to cs where an opening of half-width h sits
+   inside one wall with JOINT_CLEARANCE to spare and outside every keep-out
+   in `occupied` ([[station, radius], ...], open intervals). Null if none. */
+function nearestFit(cs, h, occupied) {
+  var g = JOINT_CLEARANCE, best = null;
+  S.wallSpans.forEach(function (span, k) {
+    if (!span || !canHost(k)) return;
+    var pieces = [[span[0] + h + g, span[1] - h - g]];
+    if (pieces[0][1] < pieces[0][0]) return;
+    occupied.forEach(function (o) {
+      var a = o[0] - o[1], b = o[0] + o[1], next = [];
+      pieces.forEach(function (p) {
+        if (b <= p[0] || a >= p[1]) { next.push(p); return; }
+        if (a > p[0]) next.push([p[0], a]);
+        if (b < p[1]) next.push([b, p[1]]);
+      });
+      pieces = next;
+    });
+    pieces.forEach(function (p) {
+      var inside = cs >= p[0] && cs <= p[1];
+      (inside ? [cs] : p).forEach(function (c) {
+        var d = Math.abs(centerGap(cs, c)), bd = best === null ? Infinity : Math.abs(centerGap(cs, best));
+        if (d < bd - 1e-9 || (Math.abs(d - bd) <= 1e-9 && c < best)) best = c;
+      });
+    });
+  });
+  return best;
+}
+
+/* At wall joints: Nudge. Openings that would cross a joint or run past an
+   end of the chain slide along the walls to the nearest spot they fit, up
+   to the max, clear of every placed copy, the source, and the walls'
+   existing inserts. Processed in station order; each nudged copy then
+   keeps the next one clear of it. One that cannot move keeps its skip and
+   says how far the nearest fit was. Overlapping the source is never
+   nudged. */
+var NUDGEABLE = { "crosses a wall joint": true, "runs past the end of the walls": true };
+
+function applyNudges(rows, inp, refTan) {
+  if (!S.hostedMode || inp.joints !== "nudge") return;
+  var h = S.halfWidth, R = 2 * h + JOINT_CLEARANCE, occupied = [];
+  rows.forEach(function (r) { if (!r.skip) occupied.push([r.cs, R]); });
+  if (S.srcCenterStation !== null && S.srcCenterStation !== undefined) {
+    occupied.push([S.srcCenterStation, R]);
+  }
+  ((S.walls && S.walls.inserts) || []).forEach(function (ins) {
+    occupied.push([ins.station, h + (ins.half_width || 0) + JOINT_CLEARANCE]);
+  });
+  // The source's own row never moves, even when its own opening is flagged.
+  rows.filter(function (r) { return NUDGEABLE[r.skip] === true && !r.source; })
+    .sort(function (a, b) { return a.cs - b.cs; })
+    .forEach(function (r) {
+      var fit = nearestFit(r.cs, h, occupied);
+      if (fit !== null && Math.abs(centerGap(r.cs, fit)) <= inp.maxNudge + 1e-9) {
+        var c = evaluateCenter(fit);
+        r.nudge_ft = centerGap(r.cs, fit);
+        r.nudge_reason = r.skip;
+        r.regular_cs = r.cs;
+        r.cs = fit;
+        r.x = c.pt[0]; r.y = c.pt[1]; r.z = c.pt[2];
+        r.host = c.host;
+        r.tan = c.tan;
+        r.station = centerToMeasured(fit);
+        r.rot = modelAngleDeg(c.tan);
+        r.rot_delta = signedAngleDeg(refTan, c.tan, S.normal);
+        r.skip = null;
+        occupied.push([fit, R]);
+      } else {
+        r.skip += fit === null
+          ? "; no free spot along the walls fits it"
+          : "; the nearest fit is " + lengthText(Math.abs(centerGap(r.cs, fit))) +
+            " away (max " + lengthText(inp.maxNudge) + ")";
+      }
+    });
+}
+
+/* Centerline station of a point on wall k. Only that wall's segments count: a chain can
+   cross itself, or turn back beside another of its walls, and the nearest point overall
+   may then belong to a wall that does not host the element. */
+function centerStationOnWall(p, k) {
+  var c = S.walls.lines.center, best = null, bestDist = Infinity;
+  for (var i = 1; i < c.length; i++) {
+    if (S.walls.wall[i] !== k || S.walls.wall[i - 1] !== k) continue;
+    var seg = vsub(c[i], c[i - 1]), len2 = vdot(seg, seg);
+    if (len2 < 1e-18) continue;
+    var t = Math.max(0, Math.min(1, vdot(vsub(p, c[i - 1]), seg) / len2));
+    var d = vlen(vsub(p, vadd(c[i - 1], vscale(seg, t))));
+    if (d < bestDist) { bestDist = d; best = S.centerCum[i - 1] + t * Math.sqrt(len2); }
+  }
+  return best;
+}
+
+/* Station of a point on the polyline: the same closest-segment scan as
+   Python's TessellatedPath.closest_point_data (first minimum wins). */
+function closestOnPath(p) {
+  var best = { station: 0, pt: S.path[0], dist: Infinity };
+  for (var i = 1; i < S.path.length; i++) {
+    var a = S.path[i - 1], seg = vsub(S.path[i], a);
+    var len2 = vdot(seg, seg);
+    if (len2 < 1e-18 || S.cumdist[i] === S.cumdist[i - 1]) continue;
+    var t = Math.max(0, Math.min(1, vdot(vsub(p, a), seg) / len2));
+    var q = vadd(a, vscale(seg, t));
+    var d = vlen(vsub(p, q));
+    if (d < best.dist) best = { station: S.cumdist[i - 1] + t * Math.sqrt(len2), pt: q, dist: d };
+  }
+  return best;
+}
+
+function stationOf(p) { return closestOnPath(p).station; }
+
+/* Path frame at a tangent: along the path, to its side (normal x
+   tangent, the side offset's direction), and the plane normal. */
+function pathFrame(tan) {
+  var t = projectToPlane(tan, S.normal);
+  return [t, perpToTangent(t, S.normal), S.normal];
+}
+
+/* Where the source sits relative to the path: its own station (the
+   closest point Python measured, anchor - offset_vector), the tangent
+   there, and its offset expressed in that frame. Copies reproduce this
+   relationship at every station, so a source mid-way along a curve
+   arrays the way it sits, not the way the path starts. */
+function analyzeSource() {
+  S.srcStation = null;
+  S.srcTan = null;
+  S.srcOffsetLocal = null;
+  if (!S.source || !S.source.anchor || S.path.length < 2) return;
+  var off;
+  if (S.walls) {
+    // Walls measure along a line Python did not: take the offset to it.
+    var foot = closestOnPath(S.source.anchor);
+    off = vsub(S.source.anchor, foot.pt);
+    S.srcStation = foot.station;
+  } else {
+    off = S.source.offset_vector || [0, 0, 0];
+    S.srcStation = stationOf(vsub(S.source.anchor, off));
+  }
+  S.srcOffsetDistance = vlen(off);
+  // Hosted: where the source's own opening sits along the centerline, but
+  // only when its wall is one of the chain's (Python matched the host by
+  // id). A source in some other wall has no spot here: its nearest station
+  // is an empty one, never "the source" to skip or to keep clear of.
+  S.srcInChain = !S.hostedMode || typeof S.walls.source_wall === "number";
+  S.srcCenterStation = null;
+  if (S.hostedMode && S.srcInChain) {
+    S.srcCenterStation = centerStationOnWall(S.source.anchor, S.walls.source_wall);
+    S.srcStation = centerToMeasured(S.srcCenterStation);
+  }
+  S.srcTan = evaluatePath(S.srcStation).tan;
+  // Hosted: the way its own wall runs, which Python measured. Beside a corner the measured
+  // face can still be on the wall before, and a wall outside the path has a way of its own.
+  if (S.hostedMode && S.walls.source_tan) S.srcTan = vnorm(S.walls.source_tan);
+  else if (S.hostedMode && S.srcInChain) S.srcTan = evaluateCenter(S.srcCenterStation).tan;
+  var f = pathFrame(S.srcTan);
+  S.srcOffsetLocal = [vdot(off, f[0]), vdot(off, f[1]), vdot(off, f[2])];
+}
+
+/* ================================================================
+   Placement computation: stations along the chain; perpendicular
+   side offset; the source's preserved offset, carried in the path
+   frame; XY position jitter; rotation = tangent alignment + jitter.
+   rot_delta is the relative rotation applied on top of the copy's
+   preserved source rotation, measured from the tangent at the
+   SOURCE's station: measured from the path start, every copy turned
+   wrong when the source sat partway along a curve.
+
+   computePlacements(inp) takes lengths in feet:
+     {mode: "distance"|"count", value, offset, align, preserve, rotJit,
+      posJit, joints: "skip"|"nudge", maxNudge, slide}
+   posJit is the whole width of the random shift, half of it each way.
+   In hosted mode the wall decides placement, so the caller passes no
+   offset, preserve or jitter, and align on.
+   ================================================================ */
+/* A spot at measured station st fits with no fix: inside one wall with
+   JOINT_CLEARANCE to spare at both ends, and clear of the source's opening.
+   A slide is a fix, so like a nudge it never lands an opening's edge on a
+   joint: scored with zero clearance, the best offset is always the one
+   that just touches a joint. The source's own spot is never a new copy, so
+   it never counts: counted, it let a start with fewer real copies win a tie. */
+function fitsWithoutFix(st) {
+  var c = centerAt(evaluatePath(st)), span = S.wallSpans[c.host];
+  if (S.srcCenterStation !== null && S.srcCenterStation !== undefined &&
+      Math.abs(c.station - S.srcCenterStation) < 1e-6) return false;
+  var reach = S.halfWidth + JOINT_CLEARANCE;
+  return !!span && canHost(c.host) && c.station - reach >= span[0] - 1e-6 &&
+    c.station + reach <= span[1] + 1e-6 && !overlapsSource(c.station) && !overlapsInsert(c.station);
+}
+
+/* An opening centered at centerline station cs would overlap, in plan, a door or window
+   already in the walls. */
+function overlapsInsert(cs) {
+  return ((S.walls && S.walls.inserts) || []).some(function (ins) {
+    return Math.abs(cs - ins.station) < S.halfWidth + (ins.half_width || 0) - 1e-6;
+  });
+}
+
+/* Openings that would share wall with a neighbor. They are flagged, not skipped: a window
+   can sit above a door, and only the person placing them knows. */
+function flagConflicts(rows) {
+  if (!S.hostedMode) return;
+  var placed = rows.filter(function (r) { return !r.skip && !r.source; })
+    .sort(function (a, b) { return a.cs - b.cs; });
+  placed.forEach(function (r, i) {
+    var near = [placed[i - 1], placed[i + 1]].some(function (other) {
+      return other && Math.abs(other.cs - r.cs) < 2 * S.halfWidth - 1e-6;
+    });
+    if (overlapsInsert(r.cs)) r.conflict = "a door or window already in the wall";
+    else if (near) r.conflict = "the copy beside it";
+  });
+}
+
+function scoreOffset(phi, step) {
+  var fit = 0, n = 0;
+  for (var s = phi; s <= S.totalLen + 1e-9; s += step) {
+    n++;
+    if (fitsWithoutFix(Math.min(s, S.totalLen))) fit++;
+  }
+  return [fit, n];
+}
+
+/* The start offset in [0, step) that fits the most spots with no fix; ties
+   go to more spots in all, then to the smaller offset. Sampled no coarser
+   than 1/2 in or 1/400 of the spacing, with the work capped for very long
+   runs. `gained` is how many more spots fit than from the path start. */
+function bestSlideOffset(step) {
+  var stations = Math.floor(S.totalLen / step) + 1;
+  var samples = Math.min(Math.ceil(step / Math.min(1 / 24, step / 400)),
+                         Math.max(50, Math.floor(200000 / stations)));
+  var base = scoreOffset(0, step), best = { phi: 0, fit: base[0], n: base[1] };
+  for (var i = 1; i < samples; i++) {
+    var phi = i * step / samples, sc = scoreOffset(phi, step);
+    if (sc[0] > best.fit || (sc[0] === best.fit && sc[1] > best.n)) {
+      best = { phi: phi, fit: sc[0], n: sc[1] };
+    }
+  }
+  return { phi: best.phi, gained: best.fit - base[0] };
+}
+
+/* Stations along the measured line. From the path start (the default):
+   0, step, 2 step ... up to the length, or count spread start to end.
+   From the source: the source's own station plus and minus whole steps,
+   both ways; or count new copies, spread from it to the far end of the path.
+   A count is always of new copies: `extra` adds the spot the original takes.
+   Returns {stations, capped, sourceIndex, spacing}. */
+function planStations(inp, extra) {
+  var L = S.totalLen, stations = [], capped = false, sourceIndex = -1, spacing = inp.value;
+  var fromSource = S.anchor === "source" && S.srcStation !== null;
+  if (inp.mode === "distance") {
+    var step = Math.max(inp.value, 0.01);
+    if (fromSource) {
+      var s0 = S.srcStation;
+      var kmin = -Math.floor(s0 / step + 1e-9), kmax = Math.floor((L - s0) / step + 1e-9);
+      for (var k = kmin; k <= kmax; k++) {
+        if (k === 0) sourceIndex = stations.length;
+        stations.push(Math.min(Math.max(s0 + k * step, 0), L));
+      }
+      if (stations.length > MAX_COPIES) {
+        // Keep the run centered on the source.
+        capped = true;
+        var lo = Math.max(0, Math.min(sourceIndex - Math.floor(MAX_COPIES / 2),
+          stations.length - MAX_COPIES));
+        stations = stations.slice(lo, lo + MAX_COPIES);
+        sourceIndex -= lo;
+      }
+    } else {
+      for (var s = inp.startOffset || 0; s <= L + 1e-9; s += step) {
+        if (stations.length >= MAX_COPIES) { capped = true; break; }
+        stations.push(Math.min(s, L));
+      }
+    }
+    // A closed path's two ends are one spot, so it gets one copy.
+    if (S.closed && stations.length > 1 && stations[0] < 1e-6 && L - stations[stations.length - 1] < 1e-6) {
+      if (sourceIndex === stations.length - 1) { stations.shift(); sourceIndex -= 1; } else stations.pop();
+    }
+  } else {
+    var count = Math.max(1, Math.min(Math.round(inp.value), MAX_COPIES)) + (extra || 0);
+    if (fromSource) {
+      if (!S.hostedMode || S.srcInChain) count += 1;   // the original is #1 of the run
+      var src = S.srcStation, far = (L - src >= src) ? L : 0;
+      if (S.closed) {   // once around the loop, back to the original
+        for (var a = 0; a < count; a++) stations.push((src + a * L / count) % L);
+        sourceIndex = 0;
+      } else {
+        var stepc = count > 1 ? (far - src) / (count - 1) : 0;
+        for (var c = 0; c < count; c++) stations.push(Math.max(0, Math.min(L, src + c * stepc)));
+        if (stepc < 0) stations.reverse();
+        sourceIndex = stepc < 0 ? count - 1 : 0;
+      }
+    } else {
+      var stepe = S.closed ? L / count : count > 1 ? L / (count - 1) : 0;
+      for (var i = 0; i < count; i++) stations.push(i * stepe);
+    }
+    spacing = count > 1 ? Math.abs(S.closed ? L / count : stations[1] - stations[0]) : null;
+  }
+  return { stations: stations, capped: capped, sourceIndex: sourceIndex, spacing: spacing };
+}
+
+/* A copy here would sit exactly on the original (Python skips the same distance). */
+function onOriginal(row) {
+  return !!S.source && vlen(vsub([row.x, row.y, row.z], S.source.anchor)) < 0.01;
+}
+
+function computePlacements(inp) {
+  var result = layOut(inp, 0);
+  // A count is of new copies. When one spot falls on the original, one more
+  // spot makes up for it, if that gives exactly the number asked for.
+  if (inp.mode === "count" && S.anchor === "start" && S.sourceSpots) {
+    var wanted = Math.max(1, Math.min(Math.round(inp.value), MAX_COPIES));
+    result = layOut(inp, 1);
+    if (S.placements.length !== wanted) result = layOut(inp, 0);
+  }
+  return result;
+}
+
+function layOut(inp, extra) {
+  var rng = mulberry32(S.seed);
+  if (inp.slide && inp.mode === "distance") {
+    S.slide = bestSlideOffset(Math.max(inp.value, 0.01));
+    inp.startOffset = S.slide.phi;
+  } else {
+    S.slide = null;
+  }
+  var plan = planStations(inp, extra);
+  // A hosted source outside the chain is not #1 of the run: the run starts
+  // across from it, and that spot gets a copy like any other.
+  if (S.hostedMode && !S.srcInChain) plan.sourceIndex = -1;
+  var stations = plan.stations;
+  S.effSpacing = plan.spacing;
+
+  var refTan = S.srcTan || evaluatePath(0).tan;
+  var out = [];
+  for (var k = 0; k < stations.length; k++) {
+    var st = stations[k];
+    var ev = evaluatePath(st);
+    var pt = ev.pt, tan = ev.tan;
+    // A station on the source's own (within float noise) uses its exact
+    // frame, so that copy lands on the anchor and Python skips it rather
+    // than stacking a near-duplicate a tessellation angle away.
+    if (!S.hostedMode && S.srcStation !== null && Math.abs(st - S.srcStation) < 1e-6) tan = S.srcTan;
+
+    var host = null, skip = null, centerTan = null, cs = null;
+    if (S.hostedMode) {
+      // The copy is created in the wall under this spot, at the centerline.
+      var c = centerAt(ev);
+      pt = c.pt; host = c.host; centerTan = c.tan; cs = c.station;
+      skip = openingProblem(c.station, c.host);
+      // On the source's own spot it is the source; an opening that would
+      // overlap the source's is skipped rather than stacked on it.
+      if (S.srcCenterStation !== null && k !== plan.sourceIndex) {
+        if (Math.abs(c.station - S.srcCenterStation) < 1e-6) plan.sourceIndex = k;
+        else if (overlapsSource(c.station)) skip = skip || "overlaps the source";
+      }
+    }
+
+    if (inp.offset !== 0) {
+      pt = vadd(pt, vscale(perpToTangent(tan, S.normal), inp.offset));
+    }
+    if (inp.preserve && S.srcOffsetLocal) {
+      var f = pathFrame(tan), o = S.srcOffsetLocal;
+      pt = vadd(pt, vadd(vadd(vscale(f[0], o[0]), vscale(f[1], o[1])), vscale(f[2], o[2])));
+    }
+    var jx = (rng() - 0.5) * inp.posJit;
+    var jy = (rng() - 0.5) * inp.posJit;
+    pt = vadd(pt, [jx, jy, 0]);
+
+    var jr = (rng() - 0.5) * 2 * inp.rotJit;
+    var rotAbs = (inp.align ? modelAngleDeg(tan) : 0) + (toModel(S.normal)[2] < 0 ? -jr : jr);
+    var rotDelta = (inp.align ? signedAngleDeg(refTan, tan, S.normal) : 0) + jr;
+
+    var row = { x: pt[0], y: pt[1], z: pt[2], rot: rotAbs, rot_delta: rotDelta, station: st, index: k };
+    if (k === plan.sourceIndex) row.source = true;
+    if (S.hostedMode) { row.host = host; row.tan = centerTan; row.skip = skip; row.cs = cs; }
+    out.push(row);
+  }
+  applyNudges(out, inp, refTan);
+  flagConflicts(out);
+  // The original's own spot is never copied, and it is drawn as itself.
+  S.placements = out.filter(function (row) {
+    return !row.source && (S.hostedMode || !onOriginal(row));
+  });
+  S.sourceSpots = out.length - S.placements.length;
+  return { inputs: inp, capped: plan.capped };
+}

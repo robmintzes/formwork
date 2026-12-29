@@ -39,6 +39,7 @@
         "short_name": {"type": "string", "maxLength": 24},
         "author": {"type": "string", "maxLength": 80, "description": "Used for __author__ and bundle.yaml author."},
         "logo_alt": {"type": "string", "maxLength": 80, "description": "Accessible name for logo images."},
+        "tagline": {"type": "string", "maxLength": 60, "description": "Optional line above a tool's name."},
         "links": {
           "type": "object",
           "required": ["support"],
