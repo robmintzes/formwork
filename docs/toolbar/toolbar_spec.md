@@ -122,6 +122,16 @@ the generated firm's **Views** panel. It requires `web-host`, `ui-kit` and `pyre
 the project, in a single undoable step. Low risk, because it only adds elements; live Revit verification is required before
 production use.
 
+## Generated tool registration: 3D by Workset and 3D by Scope Box
+
+The opt-in `3d-by-workset` and `3d-by-scope-box` surfaces register `3d-by-workset` (3D by Workset) and `3d-by-scope-box` (3D by Scope Box),
+both PushButton, views, Low risk, sandbox, in the generated firm's **Views** panel. They require `web-host`, `ui-kit` and
+`pyrevit-sample`. They are one tool and share its source templates, `formwork_engine/templates/views_3d/`; the generated bundles are
+`extensions/<extension>.extension/<tab>.tab/Views.panel/ThreeDByWorkset.pushbutton` and `ThreeDByScopeBox.pushbutton` beside it. They
+make a 3D view for each checked workset or scope box, with one undoable step for each view, and change nothing that is there. They follow
+EF-Tools and are under GPL-3.0-only ([ADR 0011](../decisions/0011-tools-under-gpl.md)); live Revit verification is required before
+production use.
+
 ## Generated tool registration: Material Legend
 
 The opt-in `material-legend` surface registers `material-legend` (Material Legend, PushButton, materials, Medium risk, sandbox)
