@@ -159,6 +159,30 @@ class ReadTests(ToolCase):
         self.note("Type Mark: D2")._text = "Type Mark: D2A\rFire Rating: 60 min"
         self.changed()
         self.assertEqual([(row["goes"], row["own"]) for row in self.preview(with_names=False)["rows"]][1], ([], ["D2A"]))
+        # A line that somebody has written once more is theirs, and a value that begins like a name is a value.
+        self.write("Type Mark", with_names=False)
+        self.note("D2")._text = "D2\rD2"
+        self.part(DOUBLE).kind.say("Type Mark", "Type Mark: D3")
+        self.changed()
+        self.assertEqual([(row["goes"], row["own"]) for row in self.preview()["rows"]][1:3], [([], ["D2"]), (["D3"], [])])
+        self.write()
+        self.part(DOUBLE).kind.say("Type Mark", "D3")
+        self.changed()
+        self.assertEqual(self.preview()["rows"][2]["goes"], ["Type Mark: D3"])
+
+    def test_a_run_that_only_keeps_that_a_label_was_moved(self):
+        self.write("Type Mark")
+        self.note("D2").drag(1, -0.5)
+        self.changed()
+        self.assertEqual([(row["status"], row["moved"], row["settled"]) for row in self.preview()["rows"][:2]], [("same", False, False), ("update", True, True)])
+        self.assertFalse(self.preview(style=self.style("1/16\" Arial"))["rows"][1]["settled"], "it gets another text style")
+        twin = revit.copy_of(self.note("D2"), self.view)
+        for stored in twin.stored.values():
+            stored = dict(stored, uid=twin.UniqueId)
+            twin.stored = {key: stored for key in twin.stored}
+        self.changed()
+        row = self.preview(style=self.style("3/32\" Arial"))["rows"][1]
+        self.assertEqual((row["moved"], row["fewer"], row["settled"]), (True, 1, False), "a second note goes")
 
     def test_a_legend_without_any_value(self):
         for kind in [each for each in self.doc.all() if isinstance(each, revit.FamilyType)]:
