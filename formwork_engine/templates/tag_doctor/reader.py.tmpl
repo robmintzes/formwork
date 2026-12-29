@@ -1,0 +1,432 @@
+# -*- coding: utf-8 -*-
+"""Tag Doctor: what Revit says of the tags, of what they are on and of the text notes around them. rules.py describes what comes out of it. Nothing here changes the project.
+
+Two things that Autodesk doesn't tell, seen in Revit 2024 and 2025: a material tag has no text, or an old one, until Revit has drawn its view, and a tag that lost what it was on in a link gives no
+reference to it any more.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+
+from {{ package }}.changes import refused
+from {{ package }}.compat import eid_int
+import {{ ns }}_doctor_rules as rules
+
+__author__ = {{ author_literal }}
+
+NONE = DB.ElementId.InvalidElementId
+# Tags to the API, but they print nothing, or a number that nobody fills in.
+NO_TAGS = ("OST_SpanDirectionSymbol", "OST_AreaReinSpanSymbol", "OST_PathReinSpanSymbol", "OST_FabricReinSpanSymbol", "OST_RevisionCloudTags")
+MODEL_VIEWS = ("FloorPlan", "CeilingPlan", "Elevation", "Section", "Detail", "AreaPlan", "EngineeringPlan", "ThreeD")
+# What a tag of a category is on, for those that have just one.
+PARTNERS = dict(("OST_" + tag, "OST_" + of) for tag, of in (
+    ("DoorTags", "Doors"), ("WindowTags", "Windows"), ("CaseworkTags", "Casework"), ("FurnitureTags", "Furniture"), ("FurnitureSystemTags", "FurnitureSystems"), ("GenericModelTags", "GenericModel"),
+    ("WallTags", "Walls"), ("FloorTags", "Floors"), ("CeilingTags", "Ceilings"), ("RoofTags", "Roofs"), ("PlumbingFixtureTags", "PlumbingFixtures"), ("LightingFixtureTags", "LightingFixtures"),
+    ("ElectricalFixtureTags", "ElectricalFixtures"), ("ElectricalEquipmentTags", "ElectricalEquipment"), ("MechanicalEquipmentTags", "MechanicalEquipment"),
+    ("SpecialityEquipmentTags", "SpecialityEquipment"), ("FoodServiceEquipmentTags", "FoodServiceEquipment"), ("SignageTags", "Signage"), ("CurtainWallPanelTags", "CurtainWallPanels"),
+    ("StairsTags", "Stairs"), ("PlantingTags", "Planting"), ("ColumnTags", "Columns"), ("StructuralColumnTags", "StructuralColumns")))
+BESIDE = 1.0 / 12           # feet on paper: how far from its tag an element can be
+HIDDEN = "Tags that are hidden in their view, with Hide in View."
+CROPPED = "Tags that lie outside the annotation crop of their view."
+NOT_DRAWN = "Tags that Revit doesn't draw in their view: turned off in Visibility/Graphics, by a filter or by a phase."
+CLOSED = "Tags whose elements are gone, or on a workset that is closed. Open all worksets to find out."
+LOST_WITH_LINKS = "Tags that are on nothing now, while a link isn't loaded: they could belong in there."
+
+
+def plain(point):
+    return point.X, point.Y, point.Z
+
+
+def dot(one, other):
+    return sum(a * b for a, b in zip(one, other))
+
+
+def name_of(element):
+    """A type's Name can't be read from the element itself in IronPython."""
+    return DB.Element.Name.GetValue(element) or ""
+
+
+def number_of(name):
+    """The number of a built-in category, or None when this Revit doesn't have it."""
+    there = getattr(DB.BuiltInCategory, name, None)
+    return None if there is None else eid_int(DB.ElementId(there))
+
+
+def is_one_of(category, names):
+    return category is not None and eid_int(category.Id) in [number_of(name) for name in names]
+
+
+def text_in(element, which):
+    """(whether an element has this parameter, what it says)"""
+    parameter = element.get_Parameter(which) if element is not None else None
+    return parameter is not None, ((parameter.AsString() or "").strip() if parameter is not None else "")
+
+
+# -- views -------------------------------------------------------------------------------------
+
+def sheets_of(doc):
+    """{number of a view: the sheet that it is on}, the first by number. A view that is only there in parts, as its dependent views, is on the sheet of the first of them."""
+    found, sheets = {}, [sheet for sheet in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheet) if not sheet.IsPlaceholder]
+    for sheet in sorted(sheets, key=lambda each: rules.natural(each.SheetNumber)):
+        placed = [doc.GetElement(key) for key in sheet.GetAllPlacedViews()]
+        for view in [view for view in placed if view is not None]:
+            found.setdefault(eid_int(view.Id), sheet)
+        for whole in [view.GetPrimaryViewId() for view in placed if view is not None]:
+            if whole != NONE:
+                found.setdefault(eid_int(whole), sheet)
+    return found
+
+
+def views_in(doc, scope, active, sheets):
+    """The views to look at: those on sheets, the active one or those on the active sheet, or all of them."""
+    if scope == "active":
+        views = [doc.GetElement(key) for key in active.GetAllPlacedViews()] if isinstance(active, DB.ViewSheet) else [active]
+    else:
+        views = [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View) if scope == "all" or eid_int(view.Id) in sheets]
+    found = {}
+    for view in [view for view in views if view is not None]:
+        whole = view.GetPrimaryViewId()             # the tags in a dependent view belong to the view that it depends on
+        view = doc.GetElement(whole) if whole != NONE else view
+        if not view.IsTemplate and not isinstance(view, DB.ViewSheet):
+            found[view.UniqueId] = view
+    return found
+
+
+def drawn_now(doc, uidoc):
+    """The numbers of the views that Revit has drawn: those that are open, and those on open sheets."""
+    found = set()
+    for open_view in uidoc.GetOpenUIViews():
+        view = doc.GetElement(open_view.ViewId)
+        if view is not None:
+            found.update([eid_int(view.Id)] + ([eid_int(key) for key in view.GetAllPlacedViews()] if isinstance(view, DB.ViewSheet) else []))
+    return found
+
+
+class Plane(object):
+    """A view's plane: (across, up) of points, in feet of the model."""
+
+    def __init__(self, view):
+        self.origin, self.right, self.up = [plain(each) for each in (view.Origin, view.RightDirection, view.UpDirection)]
+        self.scale = view.Scale or 1
+
+    def on(self, point):
+        away = [a - b for a, b in zip(plain(point), self.origin)]
+        return dot(away, self.right), dot(away, self.up)
+
+    def way(self, direction):
+        return dot(plain(direction), self.right), dot(plain(direction), self.up)
+
+    def box(self, element, place=None):
+        """(left, right, bottom, top) of an element's box, or None. ``place`` is the transform of the link that it is in."""
+        box = element.get_BoundingBox(None)
+        if box is None:
+            return None
+        corners = [box.Transform.OfPoint(DB.XYZ(x, y, z)) for x in (box.Min.X, box.Max.X) for y in (box.Min.Y, box.Max.Y) for z in (box.Min.Z, box.Max.Z)]
+        across, up = zip(*[self.on(place.OfPoint(corner) if place is not None else corner) for corner in corners])
+        return min(across), max(across), min(up), max(up)
+
+
+def frame_of(view, plane):
+    """(left, right, bottom, top) of a view's annotation crop, or None without one."""
+    active = view.get_Parameter(DB.BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)
+    if not view.CropBoxActive or active is None or active.AsInteger() != 1:
+        return None
+    shape, _ = refused(lambda: [curve.GetEndPoint(0) for curve in view.GetCropRegionShapeManager().GetAnnotationCropShape()])
+    if not shape:
+        return None
+    across, up = zip(*[plane.on(point) for point in shape])
+    return min(across), max(across), min(up), max(up)
+
+
+def is_outside(point, frame, margin):
+    return point[0] < frame[0] - margin or point[0] > frame[1] + margin or point[1] < frame[2] - margin or point[1] > frame[3] + margin
+
+
+# -- what is looked up once --------------------------------------------------------------------
+
+def has_closed_worksets(doc):
+    return doc.IsWorkshared and any(not workset.IsOpen for workset in DB.FilteredWorksetCollector(doc).OfKind(DB.WorksetKind.UserWorkset))
+
+
+class Project(object):
+    """A project while its tags are looked at: its links, views and materials, each looked up once."""
+
+    def __init__(self, doc, uidoc):
+        self.doc, self.drawn, self.closed = doc, drawn_now(doc, uidoc), has_closed_worksets(doc)
+        self._links, self._views, self._shown, self._beside, self._twice, self._marks = {}, {}, {}, {}, None, None
+        links = list(DB.FilteredElementCollector(doc).OfClass(DB.RevitLinkInstance))
+        self.all_loaded = all(self.link(each.Id)["doc"] is not None for each in links)
+
+    def link(self, key):
+        """{"doc": the linked project, or None while it isn't loaded, "name", "closed", "place"} of a link, or None when there is none with this id."""
+        number = eid_int(key)
+        if number not in self._links:
+            link = self.doc.GetElement(key)
+            if link is None:
+                return None
+            there, kind = link.GetLinkDocument(), self.doc.GetElement(link.GetTypeId())
+            name = name_of(kind) if kind is not None else name_of(link)
+            self._links[number] = {"doc": there, "name": name[:-4] if name.lower().endswith(".rvt") else name, "closed": there is not None and has_closed_worksets(there),
+                                   "place": link.GetTotalTransform(), "link": link}
+        return self._links[number]
+
+    def view(self, view):
+        """{"view", "plane": Plane, "frame": its annotation crop}"""
+        number = eid_int(view.Id)
+        if number not in self._views:
+            plane = Plane(view)
+            self._views[number] = {"view": view, "plane": plane, "frame": frame_of(view, plane)}
+        return self._views[number]
+
+    def shows(self, view, key):
+        """Whether Revit draws a tag in a view. Only known of a view that is drawn, that nobody has isolated anything in, and that has no dependent views, which show other parts."""
+        number = eid_int(view.Id)
+        if number not in self.drawn or view.IsTemporaryHideIsolateActive() or list(view.GetDependentViewIds()):
+            return True
+        if number not in self._shown:
+            self._shown[number] = set(eid_int(each) for each in DB.FilteredElementCollector(self.doc, view.Id).ToElementIds())
+        return eid_int(key) in self._shown[number]
+
+    def is_twice(self, room):
+        """Whether Revit warns that a room or area shares its walls with another."""
+        if self._twice is None:
+            rooms = DB.BuiltInFailures.RoomFailures
+            kinds = [kind.Guid for kind in (rooms.RoomsInSameRegion, rooms.RoomsInSameRegionRooms, rooms.RoomsInSameRegionAreas)]
+            self._twice = set(eid_int(key) for warning in self.doc.GetWarnings() if warning.GetFailureDefinitionId().Guid in kinds for key in warning.GetFailingElements())
+        return eid_int(room.Id) in self._twice
+
+    def marks(self):
+        """{mark in capitals: name} of the materials of the project."""
+        if self._marks is None:
+            pairs = [(text_in(material, DB.BuiltInParameter.ALL_MODEL_MARK)[1].upper(), material.Name) for material in DB.FilteredElementCollector(self.doc).OfClass(DB.Material)]
+            self._marks = dict((mark, name) for mark, name in sorted(pairs, reverse=True) if mark)
+        return self._marks
+
+
+# -- what a tag is on --------------------------------------------------------------------------
+
+def said(doc, element):
+    """An element in words: its family and type, and its mark."""
+    if isinstance(element, DB.SpatialElement):
+        number, name = [text_in(element, which)[1] for which in (DB.BuiltInParameter.ROOM_NUMBER, DB.BuiltInParameter.ROOM_NAME)]
+        kind = element.Category.Name if element.Category is not None else ""
+        return u" ".join([part for part in (kind[:-1] if kind.endswith("s") else kind, number, name) if part])
+    kind = doc.GetElement(element.GetTypeId()) if element.GetTypeId() != NONE else None
+    name = u"{} : {}".format(kind.FamilyName, name_of(kind)) if isinstance(kind, DB.FamilySymbol) else name_of(element)
+    mark = text_in(element, DB.BuiltInParameter.ALL_MODEL_MARK)[1]
+    return u"{}, Mark {}".format(name, mark) if mark else name
+
+
+def _thing(doc, element, link=""):
+    return {"name": said(doc, element) if element is not None else "", "category": element.Category.Name if element is not None and element.Category is not None else "", "link": link,
+            "there": element is not None}
+
+
+def _look_up(project, key, linked=None):
+    """(the element, its project, the name of its link, why nobody can say whether it is there), for an id in the project, or ``linked`` in the link with that id."""
+    if linked is None:
+        element = project.doc.GetElement(key)
+        return element, project.doc, "", CLOSED if element is None and project.closed else ""
+    link = project.link(key)
+    if link is None:
+        return None, None, "", ""
+    if link["doc"] is None:
+        return None, None, link["name"], u"Tags on something in {}, a link that isn't loaded.".format(link["name"])
+    element = link["doc"].GetElement(linked)
+    return element, link["doc"], link["name"], CLOSED if element is None and link["closed"] else ""
+
+
+def materials_at(doc, element, reference, is_linked):
+    """The materials that a material tag can be on: that of the face it points at, or else all of the element."""
+    if isinstance(element, DB.Material):
+        return [element]
+    face, _ = refused(lambda: element.GetGeometryObjectFromReference(reference.CreateReferenceInLink() if is_linked else reference))
+    key = getattr(face, "MaterialElementId", NONE) if face is not None else NONE
+    keys = [key] if key != NONE else [each for paint in (False, True) for each in refused(lambda: list(element.GetMaterialIds(paint)))[0] or []]
+    found = dict((eid_int(each), doc.GetElement(each)) for each in keys if each != NONE)
+    return [material for _, material in sorted(found.items()) if material is not None]
+
+
+def _empty_of(doc, element):
+    """The usual values that an element has room for and that are empty."""
+    kind = doc.GetElement(element.GetTypeId()) if element.GetTypeId() != NONE else None
+    asked = (("Mark", element, DB.BuiltInParameter.ALL_MODEL_MARK), ("Type Mark", kind, DB.BuiltInParameter.ALL_MODEL_TYPE_MARK))
+    there = [(name,) + text_in(of, which) for name, of, which in asked]
+    return [{"value": name, "of": said(doc, element)} for name, has, text in there if has and not text]
+
+
+def _empty_of_materials(materials, text):
+    """The same of materials. When the text has the mark of one of them, it is that one."""
+    read = [(material.Name, [(value, text_in(material, which)[1]) for value, which in (("Mark", DB.BuiltInParameter.ALL_MODEL_MARK), ("Description", DB.BuiltInParameter.ALL_MODEL_DESCRIPTION))])
+            for material in materials]
+    printed = rules.tokens(text)
+    known = [each for each in read if each[1][0][1] and each[1][0][1].upper() in printed]
+    empty = [{"value": value, "of": u"The material {}".format(name)} for name, values in known or read for value, said_there in values if not said_there]
+    marks = [each for each in empty if each["value"] == "Mark"]
+    return marks or empty           # without its mark nobody can tell a material, so that comes first
+
+
+# -- one tag -----------------------------------------------------------------------------------
+
+def tags_in(doc, views):
+    """The tags in these views, {unique id: view}."""
+    keys, found = set(eid_int(view.Id) for view in views.values()), []
+    found += [tag for tag in DB.FilteredElementCollector(doc).OfClass(DB.IndependentTag) if not is_one_of(tag.Category, NO_TAGS)]
+    for category in (DB.BuiltInCategory.OST_RoomTags, DB.BuiltInCategory.OST_AreaTags):
+        # Not by their class: Revit doesn't look for these by it. One that is placed as a symbol, as in a legend, is no tag.
+        found += [tag for tag in DB.FilteredElementCollector(doc).OfCategory(category).WhereElementIsNotElementType() if isinstance(tag, DB.SpatialElementTag)]
+    return [tag for tag in found if eid_int(tag.OwnerViewId) in keys]
+
+
+def head_of(tag):
+    """Where the head of a tag is, or None."""
+    return refused(lambda: tag.TagHeadPosition)[0]
+
+
+def _hidden(project, tag, view, at):
+    if tag.IsHidden(view):
+        return HIDDEN
+    seen = project.view(view)
+    if at is not None and seen["frame"] is not None and is_outside(at, seen["frame"], rules.MARGIN * seen["plane"].scale):
+        return CROPPED
+    return "" if project.shows(view, tag.Id) else NOT_DRAWN
+
+
+def look(project, tag):
+    """A tag as rules.py has it."""
+    doc, view = project.doc, project.doc.GetElement(tag.OwnerViewId)
+    kind, head, plane = doc.GetElement(tag.GetTypeId()), head_of(tag), project.view(view)["plane"]
+    at = plane.on(head) if head is not None else None
+    found = {"id": tag.UniqueId, "kind": "element", "category": tag.Category.Name if tag.Category is not None else "",
+             "type": u"{} : {}".format(kind.FamilyName, name_of(kind)) if isinstance(kind, DB.FamilySymbol) else name_of(tag), "view": view.UniqueId, "at": at,
+             "leader": bool(refused(lambda: tag.HasLeader)[0]), "text": refused(lambda: tag.TagText)[0], "drawn": eid_int(view.Id) in project.drawn, "hidden": _hidden(project, tag, view, at), "why": "", "on": [],
+             "empty": [], "place": "", "near": None}
+    more = _of_room(project, tag) if isinstance(tag, DB.SpatialElementTag) else _of_element(project, tag, found["text"])
+    found.update(more)
+    if not found["why"] and found["kind"] == "element" and not any(each["there"] for each in found["on"]) and not found["leader"] and at is not None:
+        found["near"] = beside(project, tag, view, at)
+    return found
+
+
+def _of_element(project, tag, text):
+    references, why = refused(lambda: list(tag.GetTaggedReferences()))
+    if references is None:
+        return {"why": u"Tags that Revit doesn't tell anything about ({}).".format((why or "it gave no reason").rstrip("."))}
+    kind = "material" if tag.IsMaterialTag else "element"
+    things, empty = [], []
+    for reference in references:
+        is_linked = reference.LinkedElementId != NONE
+        element, doc, link, why = _look_up(project, reference.ElementId, reference.LinkedElementId if is_linked else None)
+        if why:
+            return {"kind": kind, "why": why}
+        things.append(_thing(doc, element, link))
+        if element is not None:
+            empty += _empty_of_materials(materials_at(doc, element, reference, is_linked), text) if kind == "material" else _empty_of(doc, element)
+    if not things or tag.IsOrphaned:
+        # What it was on in a link may be there again once that is loaded.
+        if not project.all_loaded:
+            return {"kind": kind, "why": LOST_WITH_LINKS}
+        if things and all(each["there"] for each in things):
+            things = things + [{"name": "", "category": "", "link": "", "there": False}] if len(things) > 1 else []
+    return {"kind": kind, "on": things, "empty": empty}
+
+
+def _of_room(project, tag):
+    kind = "area" if isinstance(tag, DB.AreaTag) else "room"
+    if kind == "area":
+        if tag.IsTaggingLink:
+            return {"kind": kind, "why": "Tags of areas in a link. Revit doesn't say which area each is on."}
+        room, doc, link, why = tag.Area, project.doc, "", ""
+        why = CLOSED if room is None and project.closed else ""
+    elif tag.IsTaggingLink:
+        there = tag.TaggedRoomId
+        room, doc, link, why = _look_up(project, there.LinkInstanceId, there.LinkedElementId)
+    else:
+        # Not tag.Room: in Revit 2026 that gave IronPython something else for some tags.
+        room, doc, link, why = _look_up(project, tag.TaggedLocalRoomId)
+    if not why and room is None and not project.all_loaded:
+        why = LOST_WITH_LINKS
+    if why or room is None:
+        return {"kind": kind, "why": why}
+    empty = [{"value": name, "of": said(doc, room)} for name, which in (("Name", DB.BuiltInParameter.ROOM_NAME), ("Number", DB.BuiltInParameter.ROOM_NUMBER)) if not text_in(room, which)[1]]
+    place = ""
+    if room.Location is None:
+        place = "unplaced"
+    elif not room.Area > 0:
+        place = "twice" if not link and project.is_twice(room) else "open"
+    elif kind == "room" and not link and not tag.HasLeader and not tag.IsInRoom:
+        place = "outside"
+    return {"kind": kind, "on": [_thing(doc, room, link)], "empty": empty, "place": place}
+
+
+# -- what a tag could be on again --------------------------------------------------------------
+
+def tagged_ids(project, view, category):
+    """{(number of the link or 0, number of the element)} that have a tag of this category in a view."""
+    found = set()
+    for tag in DB.FilteredElementCollector(project.doc).OfClass(DB.IndependentTag):
+        if tag.OwnerViewId == view.Id and tag.Category is not None and tag.Category.Id == category.Id:
+            for reference in refused(lambda: list(tag.GetTaggedReferences()))[0] or []:
+                is_linked = reference.LinkedElementId != NONE
+                found.add((eid_int(reference.ElementId), eid_int(reference.LinkedElementId)) if is_linked else (0, eid_int(reference.ElementId)))
+    return found
+
+
+def _candidates(project, view, category):
+    """[(link or None, element, its box in the view's plane)] of a category in a view, those in links where this Revit can say what a view shows of them, that have no tag of theirs there."""
+    key = eid_int(view.Id), eid_int(category.Id)
+    if key not in project._beside:
+        partner = [of for name, of in PARTNERS.items() if number_of(name) == key[1] and number_of(of) is not None]
+        plane, found, tagged = project.view(view)["plane"], [], tagged_ids(project, view, category) if partner else set()
+        places = [(None, lambda: DB.FilteredElementCollector(project.doc, view.Id))]
+        for link in DB.FilteredElementCollector(project.doc).OfClass(DB.RevitLinkInstance):
+            if project.link(link.Id)["doc"] is not None:
+                places.append((link, lambda link=link: DB.FilteredElementCollector(project.doc, view.Id, link.Id)))      # since Revit 2024
+        for link, collect in places if partner else []:
+            try:
+                there = list(collect().OfCategory(getattr(DB.BuiltInCategory, partner[0])).WhereElementIsNotElementType())
+            except TypeError:
+                continue            # Revit 2022 and 2023 have no such collector
+            for element in there:
+                box = plane.box(element, project.link(link.Id)["place"] if link is not None else None)
+                if box is not None and ((eid_int(link.Id) if link is not None else 0), eid_int(element.Id)) not in tagged:
+                    found.append((link, element, box))
+        project._beside[key] = found
+    return project._beside[key]
+
+
+def beside(project, tag, view, at):
+    """The one element that a tag that lost its own could be on: {"id": its unique id, "link": that of its link, or "", "name"}, or None when there is none or more than one. It has to be of
+    the category that such tags are for, within an inch on paper, and without a tag of its own there."""
+    reach = BESIDE * project.view(view)["plane"].scale
+    near = [(link, element) for link, element, box in _candidates(project, view, tag.Category) if not is_outside(at, box, reach)]
+    if len(near) != 1:
+        return None
+    link, element = near[0]
+    doc, name = (project.link(link.Id)["doc"], project.link(link.Id)["name"]) if link is not None else (project.doc, "")
+    return {"id": element.UniqueId, "link": link.UniqueId if link is not None else "", "name": said(doc, element) + (u", in {}".format(name) if name else "")}
+
+
+# -- text notes --------------------------------------------------------------------------------
+
+def notes_in(project, views):
+    """The text notes in these views as rules.py has them."""
+    by_number, found = dict((eid_int(view.Id), view) for view in views.values()), []
+    for note in DB.FilteredElementCollector(project.doc).OfClass(DB.TextNote):
+        view = by_number.get(eid_int(note.OwnerViewId))
+        if view is None:
+            continue
+        plane = project.view(view)["plane"]
+        box = rules.note_box(note.Width * plane.scale, note.Height * plane.scale, "{}".format(note.HorizontalAlignment), "{}".format(note.VerticalAlignment))
+        found.append({"id": note.UniqueId, "view": view.UniqueId, "text": note.Text, "at": plane.on(note.Coord), "along": plane.way(note.BaseDirection), "box": box})
+    return found
+
+
+def view_facts(project, views, sheets):
+    """{unique id: a view as rules.py has it}"""
+    found = {}
+    for key, view in views.items():
+        sheet = sheets.get(eid_int(view.Id))
+        found[key] = {"name": view.Name, "sheet": sheet.SheetNumber if sheet is not None else "", "sheet_name": sheet.Name if sheet is not None else "", "sheet_id": sheet.UniqueId if sheet is not None else "",
+                      "model": "{}".format(view.ViewType) in MODEL_VIEWS, "drawn": eid_int(view.Id) in project.drawn, "scale": view.Scale or 1}
+    return found

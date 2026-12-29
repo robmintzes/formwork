@@ -1,0 +1,111 @@
+# -*- coding: utf-8 -*-
+"""Tag Doctor: opening views in Revit, to have it draw what material tags print, and to show a tag. What the tool opened to read is closed again, and what was open stays."""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from System.Collections.Generic import List
+
+from {{ package }}.changes import refused
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+
+__author__ = {{ author_literal }}
+
+AROUND = 1.0 / 3        # feet on paper around a tag that is shown
+
+
+def open_ids(uidoc):
+    return set(eid_int(each.ViewId) for each in uidoc.GetOpenUIViews())
+
+
+def show(uidoc, view):
+    """Make a view the active one, and have it drawn. Raises a sentence when Revit doesn't."""
+    _, why = refused(lambda: setattr(uidoc, "ActiveView", view))
+    if why:
+        raise ValueError(u"Revit can't open {} ({}).".format(view.Name, why.rstrip(".")))
+    uidoc.RefreshActiveView()           # Revit doesn't repaint by itself while this window is open
+
+
+def close(uidoc, number):
+    """Close an open view, but never the active one: Revit can't close the last."""
+    active = eid_int(uidoc.ActiveView.Id)
+    for each in list(uidoc.GetOpenUIViews()):
+        if eid_int(each.ViewId) == number != active:
+            _, why = refused(each.Close)
+            if why:
+                log(u"Tag Doctor: a view stays open: {}", why)
+
+
+class Tour(object):
+    """Goes from sheet to sheet, so that Revit draws them. ``stops`` are [{"id", "name", ...}] as rules.reading has them."""
+
+    def __init__(self, uidoc, stops):
+        self.uidoc, self.doc, self.stops, self.at = uidoc, uidoc.Document, stops, -1
+        self.before, self.start, self.opened = open_ids(uidoc), uidoc.ActiveView.Id, None
+
+    def go_on(self):
+        """Open the next one that is still there, and close the one before. Returns it, or None after the last."""
+        while self.at + 1 < len(self.stops):
+            self.at += 1
+            view = self.doc.GetElement(self.stops[self.at]["id"])
+            if view is None:
+                continue
+            last, number = self.opened, eid_int(view.Id)
+            try:
+                show(self.uidoc, view)
+            except ValueError as error:
+                log(u"Tag Doctor: {}", error)
+                continue
+            self.opened = number if number not in self.before else None
+            if last is not None and last != number:
+                close(self.uidoc, last)
+            return self.stops[self.at]
+        return None
+
+    def end(self):
+        """Back to where the user was, with nothing left open that wasn't."""
+        view = self.doc.GetElement(self.start)
+        if view is not None and self.uidoc.ActiveView.Id != self.start:
+            try:
+                show(self.uidoc, view)
+            except ValueError as error:
+                log(u"Tag Doctor: {}", error)
+        if self.opened is not None:
+            close(self.uidoc, self.opened)
+        self.opened = None
+
+
+def select(uidoc, elements):
+    uidoc.Selection.SetElementIds(List[DB.ElementId]([element.Id for element in elements]))
+    uidoc.RefreshActiveView()
+
+
+def _zoom(uidoc, view, point, around):
+    for each in uidoc.GetOpenUIViews():
+        if each.ViewId == view.Id:
+            corner = (view.RightDirection + view.UpDirection) * around
+            refused(lambda: each.ZoomAndCenterRectangle(point - corner, point + corner))
+
+
+def go_to(uidoc, element, point):
+    """Show a tag or a note: its view is opened, it is selected, and the view goes to it. Not with ShowElements: that asks in a box of Revit's when it finds no view."""
+    view = uidoc.Document.GetElement(element.OwnerViewId)
+    show(uidoc, view)
+    select(uidoc, [element])
+    if point is not None:
+        _zoom(uidoc, view, point, AROUND * (view.Scale or 1))
+
+
+def go_to_sheet(uidoc, element, sheet):
+    """Show the view of a tag on its sheet."""
+    show(uidoc, sheet)
+    ports = [uidoc.Document.GetElement(key) for key in sheet.GetAllViewports()]
+    for port in [port for port in ports if port is not None]:
+        view = uidoc.Document.GetElement(port.ViewId)
+        if view is not None and element.OwnerViewId in (view.Id, view.GetPrimaryViewId()):
+            select(uidoc, [port])
+            outline = port.GetBoxOutline()
+            for each in uidoc.GetOpenUIViews():
+                if each.ViewId == sheet.Id:
+                    refused(lambda: each.ZoomAndCenterRectangle(outline.MinimumPoint, outline.MaximumPoint))
+            return

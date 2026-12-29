@@ -1,0 +1,184 @@
+# -*- coding: utf-8 -*-
+"""Tag Doctor: refreshing tags, putting them on an element again, and deleting them. This is the only place that changes the project, always in one step to undo.
+
+Each tag is looked at again first. It is left alone, with the reason, unless it still has the finding that the window showed.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from System.Collections.Generic import List
+
+from {{ package }}.changes import Refused, Unsure, edited_by_another, in_one_step, in_part, in_transaction, one_by_one, refused
+from {{ package }}.log import log
+import {{ ns }}_doctor_reader as reader
+import {{ ns }}_doctor_rules as rules
+import {{ ns }}_doctor_views as views
+
+__author__ = {{ author_literal }}
+
+UNDO = {rules.REFRESH: "Tag Doctor: refresh tags", rules.REATTACH: "Tag Doctor: reattach tags", rules.DELETE: "Tag Doctor: delete tags"}
+NONE = DB.ElementId.InvalidElementId
+STEP = 0.05             # feet: how far a tag is moved, and back, for Revit to work out its text again
+NEAR = 1e-6
+CHANGED = "It isn't as the window showed it any more. Look at the new list."
+
+
+def why_not(doc, tag):
+    """Why nobody can change a tag now, in a sentence, or ""."""
+    if edited_by_another(doc, tag):
+        return "Someone else is editing it."
+    if doc.IsWorkshared and not doc.IsDetached:
+        status, _ = refused(lambda: DB.WorksharingUtils.GetModelUpdatesStatus(doc, tag.Id))
+        if status in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+            return "It was changed in the central model. Reload Latest, then come back."
+    return ""
+
+
+# -- refreshing --------------------------------------------------------------------------------
+
+def _move(doc, tag, way):
+    """Move a tag, also a pinned one."""
+    pinned = tag.Pinned
+    if pinned:
+        tag.Pinned = False
+    DB.ElementTransformUtils.MoveElement(doc, tag.Id, way)
+    if pinned:
+        tag.Pinned = True
+
+
+def _each(doc, tags, ways, reasons):
+    """Move those that Revit moves. The others keep their reason."""
+    for tag in [tag for tag in tags if not reasons.get(tag.UniqueId)]:
+        _, why = refused(lambda: in_part(doc, lambda: _move(doc, tag, ways[tag.UniqueId])))
+        if why:
+            reasons[tag.UniqueId] = u"Revit doesn't move it ({}).".format(why.rstrip("."))
+
+
+def _refresh(doc, uidoc, tags, warnings):
+    """{unique id: why a tag was not refreshed}. A tag is moved a little, its view is drawn, and it is moved back: then Revit works out its text again. That is what the original tool did."""
+    reasons, places = {}, dict((tag.UniqueId, reader.head_of(tag)) for tag in tags)
+    ways = dict((tag.UniqueId, doc.GetElement(tag.OwnerViewId).RightDirection * STEP) for tag in tags)
+    back = dict((key, way * -1) for key, way in ways.items())
+
+    def all_of_it():
+        in_transaction(doc, UNDO[rules.REFRESH], lambda: _each(doc, tags, ways, reasons), warnings)
+        # Revit draws a view that is opened. When it doesn't open one in the middle of a change, its tags are worked out again all the same.
+        for view in dict((tag.OwnerViewId, doc.GetElement(tag.OwnerViewId)) for tag in tags).values():
+            try:
+                views.show(uidoc, view)
+            except ValueError as error:
+                log(u"Tag Doctor: {}", error)
+        moved = [tag for tag in tags if not reasons.get(tag.UniqueId)]
+        failed = {}
+        in_transaction(doc, UNDO[rules.REFRESH], lambda: _each(doc, moved, back, failed), warnings)
+        for tag in moved:
+            head = reader.head_of(tag)
+            if failed.get(tag.UniqueId) or head is None or not head.IsAlmostEqualTo(places[tag.UniqueId], NEAR):
+                raise Refused("Revit did not put a tag back in its place.")
+    tour = views.Tour(uidoc, [])
+    opened = views.open_ids(uidoc)
+    try:
+        in_one_step(doc, UNDO[rules.REFRESH], all_of_it)
+    finally:
+        tour.end()
+        for number in views.open_ids(uidoc) - opened:
+            views.close(uidoc, number)
+    return reasons
+
+
+# -- on an element again -----------------------------------------------------------------------
+
+def _again(doc, tag, reference):
+    """Another tag that looks like one that Revit doesn't put on anything any more, which is deleted. Only for tags without a leader."""
+    made = DB.IndependentTag.Create(doc, tag.GetTypeId(), tag.OwnerViewId, reference, False, tag.TagOrientation, tag.TagHeadPosition)
+    made.TagHeadPosition = tag.TagHeadPosition
+    angle, _ = refused(lambda: tag.RotationAngle)
+    if angle:
+        refused(lambda: setattr(made, "RotationAngle", angle))
+    if tag.Pinned:
+        tag.Pinned = False
+        made.Pinned = True
+    doc.Delete(tag.Id)
+    return made
+
+
+def _reattach(doc, tag, near):
+    """Put a tag on the element that the window named. Returns {"id", "note"}."""
+    element, link = doc.GetElement(near["id"]), None
+    if near["link"]:
+        link = doc.GetElement(near["link"])
+        element = link.GetLinkDocument().GetElement(near["id"])
+    reference = DB.Reference(element)
+    if link is not None:
+        reference = reference.CreateLinkReference(link)
+    head, note = tag.TagHeadPosition, ""
+
+    def on_it():
+        tag.AddReferences(List[DB.Reference]([reference]))
+        tag.TagHeadPosition = head
+    _, why = refused(lambda: in_part(doc, on_it))
+    if why:
+        log(u"Tag Doctor: a tag is made again: {}", why)
+        tag, why = refused(lambda: in_part(doc, lambda: _again(doc, tag, reference)))
+        if why:
+            raise Refused(u"Revit refused: {}.".format(why.rstrip(".")))
+        note = "Another tag like it is in its place."
+    doc.Regenerate()
+    keys = [(each.LinkedElementId if link is not None else each.ElementId) for each in tag.GetTaggedReferences()]
+    if keys != [element.Id]:
+        raise Refused("Revit did not put it on that element.")
+    return {"id": tag.UniqueId, "note": note}
+
+
+# -- the run -----------------------------------------------------------------------------------
+
+def _delete(doc, tag):
+    """Delete a tag, and nothing else."""
+    gone = [doc.GetElement(key) for key in tag.GetDependentElements(None)]
+    others = [each for each in gone if each is not None and each.Id != tag.Id and each.Category is not None]
+    if others:
+        raise Refused(u"Something else would go with it ({}).".format(others[0].Category.Name))
+    doc.Delete(tag.Id)
+    return {"id": "", "note": ""}
+
+
+def run(doc, uidoc, action, shown, judge, warnings):
+    """Do one thing with the tags in ``shown``, [{"id", "name", "near"}]. ``judge(tag)`` gives (the action that fits a tag now, what it could be on again). Returns rules.report's rows."""
+    rows, able = [], []
+    for each in shown:
+        tag = doc.GetElement(each["id"])
+        fits, near = judge(tag) if tag is not None else ("", None)
+        reason = "It is no longer there." if tag is None else why_not(doc, tag) or (CHANGED if fits != action or near != each["near"] else "")
+        row = {"id": each["id"], "name": each["name"], "reason": reason, "note": ""}
+        rows.append(row)
+        if not reason:
+            able.append((row, tag, near))
+    if not able:
+        return rows
+    if action == rules.REFRESH:
+        reasons = _refresh(doc, uidoc, [tag for _, tag, _ in able], warnings)
+        for row, tag, _ in able:
+            row["reason"] = reasons.get(tag.UniqueId, "")
+        return rows
+
+    def work(tag, near):
+        return lambda: _reattach(doc, tag, near) if action == rules.REATTACH else _delete(doc, tag)
+    done = one_by_one(doc, UNDO[action], [work(tag, near) for _, tag, near in able], warnings)
+    for (row, _, _), (made, reason) in zip(able, done):
+        row.update(made or {}, reason=reason or "")
+    return rows
+
+
+def act(doc, uidoc, action, shown, judge):
+    """The same with its report: rules.report."""
+    warnings = []
+    try:
+        rows = run(doc, uidoc, action, shown, judge, warnings)
+    except Unsure as reason:
+        return {"status": "failed", "summary": "The change may be partly there", "rows": [], "warnings": [u"{}".format(reason)]}
+    except Refused as reason:
+        return {"status": "failed", "summary": "Nothing was {}".format(rules.DONE[action][1]), "rows": [], "warnings": [u"{}".format(reason)]}
+    except Exception as error:
+        log(u"Tag Doctor: failed: {}", error)
+        return {"status": "failed", "summary": "Nothing was {}".format(rules.DONE[action][1]), "rows": [], "warnings": [u"Revit stopped the change: {}".format(error)]}
+    return rules.report(action, rows, [u"Revit warns: {}".format(text) for text in warnings])
