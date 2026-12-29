@@ -22,7 +22,7 @@ class Legend:
     def __init__(self, script, seed, tell=None):
         self.script, self.dice, self.tell = script, random.Random(seed), tell or (lambda words: None)
         self.doc = revit.project()
-        self.view, self.words = self.doc.legend, {}         # what somebody wrote, by the note that it is in
+        self.view, self.words, self.in_place = self.doc.legend, {}, {}          # what somebody wrote, by the note that it is in, and the same in the very place of a label
         self.state = {"names": ["Type Mark", "Width"], "position": "Bottom Left"}
         self.apart, self.seen = 0, {}
 
@@ -42,7 +42,8 @@ class Legend:
 
     def edit(self):
         what = self.dice.choice([self.move_component, self.move_label, self.move_both, self.copy_both, self.copy_and_write, self.swap, self.say, self.delete_label, self.delete_component,
-                                 self.duplicate, self.another_setting, self.another_setting, self.pin, self.larger_text])
+                                 self.duplicate, self.another_setting, self.another_setting, self.pin, self.larger_text, self.copy_beside, self.write_and_copy_both, self.copy_component,
+                                 self.move_line, self.write_in_label, self.leaders, self.scale])
         what()
 
     def pick(self, found):
@@ -92,11 +93,63 @@ class Legend:
             self.words[copy.Id.Value] = copy._text
             self.tell(f"copy {note.lines()} and write {copy._text}")
 
+    def copy_beside(self):
+        """One line, which stays where it is as it is."""
+        note = self.pick(self.notes(own=True))
+        if note:
+            way = self.dice.uniform(-6, 6), self.dice.uniform(-6, 6)
+            self.tell(f"copy {note.lines()} by {way}")
+            revit.copy_of(note, self.view, *way)
+
+    def write_and_copy_both(self):
+        """Then nobody can tell whether the words in the copy are meant for the component beside it. Sometimes that becomes another type of the same size."""
+        component = self.pick([each for each in self.components() if self.label_of(each)])
+        if component:
+            way, label = self.far(), self.label_of(component)
+            note = self.dice.choice(label)
+            note._text = f"See B-{len(self.in_place) + 1}"
+            self.tell(f"write {note._text} in a label of {component.Id.Value}, and copy both")
+            copies = [revit.copy_of(each, self.view, *way) for each in [component] + label]
+            self.in_place.update((copy.Id.Value, copy._text) for copy in copies[1:] if copy._text == note._text)
+            if self.dice.random() < 0.5:
+                copies[0].kind = self.dice.choice(self.kinds())
+
+    def copy_component(self):
+        component = self.pick(self.components())
+        if component:
+            self.tell(f"copy component {component.Id.Value} alone")
+            revit.copy_of(component, self.view, *self.far())
+
+    def move_line(self):
+        note = self.pick(self.notes(own=True))
+        if note:
+            way = self.dice.uniform(-2, 2), self.dice.uniform(-2, 2)
+            self.tell(f"move {note.lines()} by {way}")
+            note.drag(*way)
+
+    def write_in_label(self):
+        note = self.pick(self.notes(own=True))
+        if note:
+            note._text += " (verify)"
+            self.tell(f"write {note.lines()}")
+
+    def leaders(self):
+        note = self.pick(self.notes(own=True))
+        if note:
+            note.LeaderCount = self.dice.randint(0, 2)
+            self.tell(f"{note.LeaderCount} leaders on {note.lines()}")
+
+    def scale(self):
+        self.view._scale = self.dice.choice([24, 48, 96])
+        self.tell(f"1:{self.view.Scale}")
+
+    def kinds(self):
+        return sorted([each for each in self.doc.all() if isinstance(each, revit.FamilyType)], key=lambda kind: kind.Id.Value)
+
     def swap(self, component=None):
         component = component or self.pick(self.components())
         if component:
-            kinds = sorted([each for each in self.doc.all() if isinstance(each, revit.FamilyType)], key=lambda kind: kind.Id.Value)
-            component.kind = self.dice.choice(kinds)
+            component.kind = self.dice.choice(self.kinds())
             wide, high = self.dice.uniform(1, 9), self.dice.uniform(1, 9)
             left, bottom = component.box[:2]
             component.box = left, bottom, left + wide, bottom + high
@@ -127,6 +180,7 @@ class Legend:
         for note, copy in zip(old, self.notes()):
             if note.Id.Value in self.words:
                 self.words[copy.Id.Value] = self.words[note.Id.Value]
+        self.in_place = {}          # there it is the label of its component, and what the tool replaces it says
         self.tell("duplicate the legend and go on in the copy")
 
     def pin(self):
@@ -167,7 +221,7 @@ class Legend:
         states = [row["status"] for row in plan["rows"]]
         assert not {"new", "update"} & set(states), ("a second run would have something to do", states)
         there = {note.Id.Value: note._text for note in self.notes()}
-        for number, words in self.words.items():
+        for number, words in list(self.words.items()) + list(self.in_place.items()):
             assert number in self.doc.elements and self.doc.elements[number]._text == words, ("somebody's text is gone or changed", words)
         for row, component in zip(plan["rows"], snapshot["components"]):
             element = self.doc.GetElement(component["uid"])

@@ -118,9 +118,14 @@ def _are_in_place(parts, taken, component, chosen, scale, is_kept=True):
                for part, note, up in zip(parts, notes, ups))
 
 
+def _held(notes):
+    """Why any of these notes can't be changed, nor deleted."""
+    return [note["held"] for note in notes if note["held"]] + [DOUBTFUL.format(rules.one_line(note["text"])) for note in notes if note.get("doubtful")]
+
+
 def _why_held(notes, parts, taken, left):
     """Why a label can't be changed now, or ""."""
-    held = [note["held"] for note in notes if note["held"]] + [DOUBTFUL.format(rules.one_line(note["text"])) for note in notes if note.get("doubtful")]
+    held = _held(notes)
     held += [IN_THE_WAY for note in left if note["pinned"]] + [ONE_IS_PINNED for note in taken.values() if note["pinned"] and len(parts) > 1]
     return held[0] if held else ""
 
@@ -176,7 +181,8 @@ def _row(component, notes, chosen, scale):
         # How far it was from one corner of the component says nothing about another corner. It could lie on the component.
         row["back"] = any(not rules.near(places[note["id"]], owners.NOWHERE) and not note["pinned"] for note in notes)
         places = dict((key, owners.NOWHERE) for key in places)
-    beside = places[notes[0]["id"]] if notes else owners.NOWHERE            # a new line goes where the others are
+    others = [note for note in notes if note not in left] or notes
+    beside = places[others[0]["id"]] if others else owners.NOWHERE          # a new line goes where the others are
     for part in parts:
         note = taken.get(part["line"])
         row["parts"].append(dict(part, note=note and note["id"], by_hand=list(places[note["id"]] if note else beside)))
@@ -197,7 +203,7 @@ def _old(notes, why, removes):
     """A label of this tool's that nobody needs any more, with all of its notes. It goes only when the user wants that, Revit lets
     all of it go, and nobody has pinned it."""
     notes = sorted(notes, key=lambda note: (-note["place"][1], note["line"]))
-    held = [HIDDEN for note in notes if note["hidden"]] + [note["held"] for note in notes if note["held"]] + [PINNED for note in notes if note["pinned"]]
+    held = [HIDDEN for note in notes if note["hidden"]] + _held(notes) + [PINNED for note in notes if note["pinned"]]
     return {"ids": [note["id"] for note in notes], "text": u" ".join(rules.one_line(note["text"]) for note in notes), "why": why, "goes": removes and not held,
             "held": held[0] if held else "", "notes": signature(notes)}
 
