@@ -1,0 +1,124 @@
+"use strict";
+/* Material Legend: one swatch, drawn from a material's fill patterns (generated, managed file).
+   A pattern comes as plan.py's snapshot has it: {name, target "drafting" or "model", solid, grids, truncated}, with the
+   grid values in inches. Drafting patterns are drawn at printed size, model patterns at their real size divided by the
+   view's scale. Dashes follow Revit's segments (positive dash, negative space, zero dot), and each parallel line moves on
+   by the grid's shift along the line, as Revit draws it. The pattern starts at the swatch's bottom left corner, which is
+   close to how Revit aligns it.
+   Everything is built as elements. A color is taken only as three checked numbers, and no element has an id, so swatches
+   can't get in each other's way: each svg clips what runs past its own edges. */
+(function () {
+  var MIN_SPACING = 1.5, MAX_GRIDS = 8, MAX_LINES = 400, DOT = 0.5, LINE = 0.8, TINT = 0.4;
+  var SVG = document.querySelector("svg").namespaceURI;
+
+  var NOT_SHOWN = "Pattern not shown. It is drawn as its color.";
+  var NO_COLOR = "Revit gives no color for it here.";
+  var FIRST_LINES = "Only the first 8 sets of lines are shown.";
+  var TOO_CLOSE = "Its lines are too close to draw. It is shown as a tint.";
+
+  // "rgb(r,g,b)" from "r,g,b" with numbers up to 255, else null.
+  function rgb(text) {
+    var found = /^\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*$/.exec(typeof text === "string" ? text : "");
+    if (!found) return null;
+    var parts = [Number(found[1]), Number(found[2]), Number(found[3])];
+    if (parts.some(function (part) { return part > 255; })) return null;
+    return "rgb(" + parts.join(",") + ")";
+  }
+  function finite(value) { var number = Number(value); return isFinite(number) ? number : 0; }
+  function round(number) { return Math.round(number * 100) / 100; }
+  function make(tag, attributes, parent) {
+    var node = document.createElementNS(SVG, tag);
+    Object.keys(attributes).forEach(function (name) { node.setAttribute(name, String(attributes[name])); });
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+
+  // Pixels for an inch of the pattern. ``ppi`` is the pixels for a printed inch.
+  function pxPerInch(target, scale, ppi) { return target === "model" ? ppi / Math.max(1, finite(scale) || 48) : ppi; }
+  function spacingPx(grid, target, scale, ppi) { return Math.abs(finite(grid.offset)) * pxPerInch(target, scale, ppi || 96); }
+  function dashArray(segments, px) {
+    if (!segments || !segments.length) return null;
+    var out = [], wantDash = true;
+    segments.forEach(function (segment) {
+      var value = finite(segment), dash = value >= 0;
+      if (dash !== wantDash) out.push(0);
+      out.push(round(value === 0 ? DOT : Math.abs(value) * px));
+      wantDash = !dash;
+    });
+    if (out.length % 2) out.push(0);
+    return out.join(" ");
+  }
+  function dashOffset(start, period) { return round(((start % period) + period) % period); }
+
+  function fill(svg, color, width, height, opacity) {
+    var rect = make("rect", { width: width, height: height, fill: color }, svg);
+    if (opacity) rect.setAttribute("opacity", String(opacity));
+    return rect;
+  }
+  // False when the lines are too close, or too many, to draw.
+  function lines(svg, grid, target, scale, ppi, width, height, color) {
+    var px = pxPerInch(target, scale, ppi), spacing = Math.abs(finite(grid.offset)) * px;
+    if (!(spacing >= MIN_SPACING)) return false;
+    var angle = finite(grid.angle), dx = Math.cos(angle), dy = Math.sin(angle), nx = -dy, ny = dx;
+    var shift = finite(grid.shift) * px;
+    var origin = grid.origin || [0, 0], ox = finite(origin[0]) * px, oy = finite(origin[1]) * px;
+    var corners = [[0, 0], [width, 0], [0, height], [width, height]];
+    var normals = corners.map(function (at) { return (at[0] - ox) * nx + (at[1] - oy) * ny; });
+    var first = Math.floor(Math.min.apply(null, normals) / spacing) - 1;
+    var last = Math.ceil(Math.max.apply(null, normals) / spacing) + 1;
+    if (!(last - first <= MAX_LINES)) return false;
+    var dash = dashArray(grid.segments, px);
+    var period = dash ? dash.split(" ").reduce(function (sum, value) { return sum + Number(value); }, 0) : 0;
+    var group = make("g", { "class": "ml-grid", stroke: color, "stroke-width": LINE }, svg);
+    if (dash) group.setAttribute("stroke-dasharray", dash);
+    var along = function (at, x, y) { return (at[0] - x) * dx + (at[1] - y) * dy; };
+    for (var k = first; k <= last; k++) {
+      var x = ox + k * (spacing * nx + shift * dx), y = oy + k * (spacing * ny + shift * dy);
+      var reach = [along(corners[0], x, y), along(corners[1], x, y), along(corners[2], x, y), along(corners[3], x, y)];
+      var from = Math.min.apply(null, reach), to = Math.max.apply(null, reach);
+      // Revit's v runs up; SVG's y runs down.
+      var line = make("line", { x1: round(x + from * dx), y1: round(height - (y + from * dy)),
+        x2: round(x + to * dx), y2: round(height - (y + to * dy)) }, group);
+      if (dash && period > 0) line.setAttribute("stroke-dashoffset", String(dashOffset(from, period)));
+    }
+    return true;
+  }
+
+  // ``entry`` is {pattern: "none" or a key of ``patterns``, color: "r,g,b"}. True when something was drawn.
+  function layer(svg, entry, patterns, options, say) {
+    if (!entry || entry.pattern === undefined || entry.pattern === "none") return false;
+    var width = options.width, height = options.height, color = rgb(entry.color);
+    var shape = patterns && Object.prototype.hasOwnProperty.call(patterns, entry.pattern) ? patterns[entry.pattern] : null;
+    if (!shape || shape.error || shape.solid) {
+      var known = !!shape && !shape.error;
+      if (color) fill(svg, color, width, height);
+      if (!known) say(NOT_SHOWN);
+      if (!color) say(NO_COLOR);
+      return !!color;
+    }
+    var grids = shape.grids || [];
+    if (shape.truncated || grids.length > MAX_GRIDS) say(FIRST_LINES);
+    grids.slice(0, MAX_GRIDS).forEach(function (grid) {
+      if (lines(svg, grid, shape.target, options.scale, options.ppi || 96, width, height, color || "rgb(0,0,0)")) return;
+      fill(svg, color || "rgb(0,0,0)", width, height, TINT);
+      say(TOO_CLOSE);
+    });
+    return true;
+  }
+
+  // swatch is a plan row's {bg, fg}; options: {width, height, scale, ppi}. {element, notes: [sentences]}
+  function draw(swatch, patterns, options) {
+    var width = options.width, height = options.height, notes = [];
+    var say = function (words) { if (notes.indexOf(words) < 0) notes.push(words); };
+    var svg = make("svg", { "class": "ml-swatch", width: width, height: height, viewBox: "0 0 " + width + " " + height,
+      overflow: "hidden", "aria-hidden": "true", focusable: "false" });
+    // Without a pattern, only the solid frame is left, which is what prints.
+    layer(svg, swatch && swatch.bg, patterns, options, say);
+    layer(svg, swatch && swatch.fg, patterns, options, say);
+    make("rect", { "class": "ml-frame", x: 0.5, y: 0.5, width: Math.max(0, width - 1), height: Math.max(0, height - 1),
+      fill: "none" }, svg);
+    return { element: svg, notes: notes };
+  }
+
+  window.FillPattern = Object.freeze({ draw: draw, rgb: rgb, spacingPx: spacingPx, dashArray: dashArray, dashOffset: dashOffset });
+})();

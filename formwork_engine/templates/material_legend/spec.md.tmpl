@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-material-legend] {{ tab_display }} material legend tools
+
+## [TB-{{ tab_id }}-material-legend-materials] Materials Panel
+
+```yaml
+tools:
+  - id: material-legend
+    display_name: Material Legend
+    type: PushButton
+    category: materials
+    risk: Medium
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Draw a legend with a swatch and a label for each material in a drafting or legend view, or bring one up to date in place. Its filled-region types are shared by every legend that shows the same material. One undoable step.
+    source_path: {{ button_path }}
+```

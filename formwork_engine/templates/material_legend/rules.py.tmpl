@@ -1,0 +1,788 @@
+# -*- coding: utf-8 -*-
+"""Material Legend: the rules, without Revit.
+
+Sizes and labels, the names of the filled-region types, what happens to every row of a legend that is drawn again, the
+record that a view keeps of its legend, and the sentences about all of it.
+
+A size is a printed size, in inches. A point in the view is (u, v) from the legend's anchor, its top left corner, in
+model feet: u runs along the view's right direction and v along its up direction. The Revit side turns them into XYZ.
+"""
+from __future__ import absolute_import, division, print_function
+
+import json
+import math
+import re
+
+from {{ package }}.words import counted, natural
+
+__author__ = {{ author_literal }}
+
+SCHEMA_VERSION = 1
+DEFAULT_PREFIX = "Legend_"
+# The weight of the hatch (fill pattern) lines of every legend type: a Revit pen from 1 to 16.
+DEFAULT_LINE_WEIGHT = 1
+# What a new legend starts with, in printed inches: in a project in feet and inches, and in a metric one.
+DEFAULT_SIZES = {"box_w": 0.75, "box_h": 0.375, "pitch": 0.5, "gap": 0.125}
+METRIC_SIZES = {"box_w": 20 / 25.4, "box_h": 10 / 25.4, "pitch": 13 / 25.4, "gap": 3 / 25.4}
+TEMP_NAME_PREFIX = "Legend-renaming-"
+
+# Revit refuses these in element names (NamingUtils.IsValidName).
+PROHIBITED_NAME_CHARS = "\\:{}[]|;<>?`~"
+_SEPARATORS = " _-.:|/"
+
+# The digits are spelled out: \d and isdigit() also take characters that int() refuses.
+_DECIMAL = re.compile(r"^([0-9]+([.,][0-9]*)?|[.,][0-9]+)$")
+_FRACTION = re.compile(r"^([0-9]+)/([0-9]+)$")
+_WHOLE = re.compile(r"^[0-9]+$")
+_UNIT = re.compile(r'^(.*?)\s*(mm|cm|in|")?$', re.IGNORECASE)
+_BREAKS = re.compile(u"\r\n|[\r\n\x0b\x0c\x85\u2028\u2029]")
+_ESCAPED = re.compile(r"\\u\{([0-9A-F]+)\}")
+
+_NOTHING = 1e-9
+_INFINITE = float("inf")
+
+try:
+    _unichr = unichr  # noqa: F821 - IronPython 2.7
+except NameError:
+    _unichr = chr
+
+try:
+    _TEXT_TYPE = basestring  # noqa: F821 - IronPython 2.7
+except NameError:
+    _TEXT_TYPE = str
+
+try:
+    _INT_TYPES = (int, long)  # noqa: F821 - IronPython 2.7 may hand back long
+except NameError:
+    _INT_TYPES = (int,)
+
+
+# -- sizes -------------------------------------------------------------------------------------
+
+def _wrong_size(metric):
+    if metric:
+        return ValueError("Enter a size in millimeters, like 20 or 12.5.")
+    return ValueError("Enter a size in inches, like 0.75 or 3/4.")
+
+
+def _number(token, metric):
+    if _DECIMAL.match(token):
+        return float(token.replace(",", "."))
+    match = _FRACTION.match(token)
+    if not match:
+        raise _wrong_size(metric)
+    if not int(match.group(2)):
+        raise ValueError("A fraction can't have zero on the bottom.")
+    try:
+        return int(match.group(1)) / int(match.group(2))
+    except OverflowError:
+        raise _wrong_size(metric)
+
+
+def parse_size(text, metric, allow_zero=False):
+    """Printed inches from '0.75', '3/4', '1 1/2', '3/8"', '20 mm' or '1,5 cm'. Raises ValueError with a sentence.
+
+    A number without a unit is millimeters in a metric project and inches otherwise. Zero is refused unless
+    allow_zero: the space between rows may be zero, and then the rows touch.
+    """
+    number, unit = _UNIT.match((text or "").strip()).groups()
+    parts = number.split()
+    if len(parts) == 2 and _WHOLE.match(parts[0]) and _FRACTION.match(parts[1]):
+        value = _number(parts[0], metric) + _number(parts[1], metric)
+    elif len(parts) == 1:
+        value = _number(parts[0], metric)
+    else:
+        raise _wrong_size(metric)
+    if value == _INFINITE:
+        raise _wrong_size(metric)
+    unit = (unit or ("mm" if metric else "in")).lower()
+    if unit == "mm":
+        value = value / 25.4
+    elif unit == "cm":
+        value = value / 2.54
+    if value < _NOTHING:
+        if not allow_zero:
+            raise ValueError("Sizes must be larger than zero.")
+        value = 0.0
+    return value
+
+
+def _decimals(value, places):
+    # Half is rounded up here, because Python's formatting and IronPython's don't agree on what a half is.
+    units = 10 ** places
+    text = ("%.*f" % (places, math.floor(value * units + 0.5 + 1e-6) / units)).rstrip("0").rstrip(".")
+    # A size that is not zero is never written as zero.
+    if text in ("0", "-0") and abs(value) >= _NOTHING:
+        return _decimals(value, places + 4)
+    return "0" if text == "-0" else text
+
+
+def size_text(inches, metric):
+    """A size as a person would type it, which parse_size reads back: millimeters, or 3/4, 1 1/2 or 0.3333 inches."""
+    inches = float(inches)
+    if metric:
+        return _decimals(inches * 25.4, 2)
+    parts = int(round(inches * 32))
+    if parts <= 0 or abs(inches - parts / 32.0) >= _NOTHING:
+        return _decimals(inches, 4)
+    whole, over = divmod(parts, 32)
+    size = 32
+    while over and over % 2 == 0:
+        over, size = over // 2, size // 2
+    fraction = "%d/%d" % (over, size) if over else ""
+    return " ".join(part for part in (str(whole) if whole else "", fraction) if part)
+
+
+def paper_to_model(inches, scale):
+    """Model feet for a printed size at a view scale (48 means 1/4" = 1'-0")."""
+    if scale < 1:
+        raise ValueError("The view scale must be 1 or more.")
+    return inches / 12.0 * scale
+
+
+def row_layout(count, sizes, scale):
+    """One dict per row: 'box' (left_u, top_v, right_u, bottom_v), 'label_left_u', 'center_v'."""
+    box_w = paper_to_model(sizes["box_w"], scale)
+    box_h = paper_to_model(sizes["box_h"], scale)
+    pitch = paper_to_model(sizes["pitch"], scale)
+    gap = paper_to_model(sizes["gap"], scale)
+    rows = []
+    for index in range(count):
+        top = -index * pitch
+        rows.append({"box": (0.0, top, box_w, top - box_h), "label_left_u": box_w + gap,
+                     "center_v": top - box_h / 2.0})
+    return rows
+
+
+def label_top_v(center_v, text_height_sheet_ft, scale):
+    """Top edge for a left-aligned label so that its measured height centers on the row."""
+    return center_v + text_height_sheet_ft * scale / 2.0
+
+
+# -- labels and names --------------------------------------------------------------------------
+
+def clean_label(text):
+    """A label as stored and compared: trimmed; white space alone means blank."""
+    return (text or "").strip()
+
+
+def one_line(text):
+    """A label from a text that may run over several lines: line breaks become spaces, and the ends are trimmed."""
+    return clean_label(_BREAKS.sub(u" ", text or u""))
+
+
+def _mark_index(name, mark):
+    """Where mark first stands in name as a whole token, or -1.
+
+    A token ends at either end of the name or at one of _SEPARATORS, so 'PT-1' is not found in '_PT-10_'.
+    """
+    start = 0
+    while True:
+        index = name.find(mark, start)
+        if index < 0:
+            return -1
+        end = index + len(mark)
+        before_ok = index == 0 or name[index - 1] in _SEPARATORS
+        after_ok = end == len(name) or name[end] in _SEPARATORS
+        if before_ok and after_ok:
+            return index
+        start = index + 1
+
+
+def default_label(mark, description, name):
+    """The first label of a material.
+
+    Mark and Description; else the Mark and what follows it in the material's name; else the Mark alone; else, with no
+    Mark, the material's name. A name that doesn't hold the Mark is used whole after it.
+    """
+    mark = clean_label(mark)
+    description = clean_label(description)
+    name = clean_label(name)
+    if not mark:
+        return name
+    if description:
+        return mark + " " + description
+    index = _mark_index(name, mark)
+    if index >= 0:
+        rest = name[index + len(mark):].lstrip(_SEPARATORS).strip()
+    else:
+        rest = name
+    return mark + " " + rest if rest else mark
+
+
+def _refused(char):
+    return char in PROHIBITED_NAME_CHARS or ord(char) < 32
+
+
+def type_name(prefix, label, material_name):
+    """A filled-region type's name: the prefix and the label (the material's name without one), as Revit takes it."""
+    base = clean_label(label) or clean_label(material_name)
+    return "".join("-" if _refused(char) else char for char in (prefix or "") + base)
+
+
+def validate_prefix(prefix):
+    """The prefix unchanged, or ValueError with a sentence. Call before any write."""
+    text = prefix or ""
+    if not text.strip():
+        raise ValueError("Enter a beginning for the names, like %s." % DEFAULT_PREFIX)
+    if any(_refused(char) for char in text):
+        raise ValueError("The beginning of a name can't contain \\ : { } [ ] | ; < > ? ` ~ or line breaks.")
+    return prefix
+
+
+def validate_view_name(name, taken_lower):
+    """The name stripped, or ValueError with a sentence. taken_lower: the names of all views, in lower case."""
+    text = (name or "").strip()
+    if not text:
+        raise ValueError("Enter a name for the new view.")
+    if any(_refused(char) for char in text):
+        raise ValueError("A view name can't contain \\ : { } [ ] | ; < > ? ` ~ or line breaks.")
+    if text.lower() in taken_lower:
+        raise ValueError(u"A view named %s already exists. Choose another name." % text)
+    return text
+
+
+def free_name(wanted, taken_lower):
+    """wanted, else wanted (2), (3) and so on: the first that is not taken, whatever its case."""
+    name, number = wanted, 1
+    while name.lower() in taken_lower:
+        number += 1
+        name = u"%s (%d)" % (wanted, number)
+    return name
+
+
+def duplicate_names(planned, prefix):
+    """The groups of material ids whose type names collide, ignoring case, in the order they first appear.
+
+    'PT-1: A' and 'PT-1; A' collide, and a blank label collides with a row that is labeled by its material's name.
+    """
+    seen, order = {}, []
+    for item in planned:
+        key = type_name(prefix, item.get("label"), item.get("material_name")).lower()
+        if key not in seen:
+            seen[key] = []
+            order.append(key)
+        seen[key].append(item["material_id"])
+    return [seen[key] for key in order if len(seen[key]) > 1]
+
+
+# -- what happens to the rows ------------------------------------------------------------------
+
+_LEGEND_KEYS = ("scale", "line_style_id", "line_weight", "text_type_id", "prefix")
+_MOVE_REASONS = frozenset(["slot", "position", "pitch", "gap"])
+# Revit can't give a filled region another outline, so for these a swatch is drawn again, and the old one goes.
+REDRAWN = frozenset(["sizes", "scale", "missing_box", "reshaped"])
+
+
+def _id_or_none(value):
+    """An element or material id as a plain int, or None when it is not one."""
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _ids(values):
+    return set(number for number in (_id_or_none(value) for value in values or ()) if number is not None)
+
+
+def size_changes(stored, current):
+    """What is different between two sizes: "sizes" for the swatches themselves, "pitch" and "gap" for the space between
+    rows and before a label, which only move what is there."""
+    if not (isinstance(stored, dict) and isinstance(current, dict)) or set(stored) != set(current):
+        return [] if stored == current else ["sizes"]
+    changed = [key for key in ("box_w", "box_h", "pitch", "gap") if key in stored and abs(stored[key] - current[key]) > _NOTHING]
+    return ["sizes"] if set(changed) & set(["box_w", "box_h"]) else changed
+
+
+def _legend_differs(key, stored, current):
+    if key == "scale":
+        stored_scale, current_scale = _id_or_none(stored), _id_or_none(current)
+        if stored_scale is not None and current_scale is not None:
+            return stored_scale != current_scale
+    return stored != current
+
+
+def as_drawn(record, notes):
+    """The record with each row's label as its text note in the view says it now.
+
+    notes is {element id of a label: its text}. A row whose note is gone keeps the record's label. This is what keeps a
+    label that was edited in Revit from being written over.
+    """
+    if not record or not notes:
+        return record
+    texts = dict((_id_or_none(key), text) for key, text in notes.items())
+    rows = []
+    for row in record.get("rows") or []:
+        label_id = _id_or_none(row.get("label_id"))
+        if label_id is not None and label_id in texts:
+            row = dict(row, label=one_line(texts[label_id]))
+        rows.append(row)
+    return dict(record, rows=rows)
+
+
+def _row_action(reasons):
+    """keep with no reasons; move when only the row's place changes; otherwise update."""
+    if not reasons:
+        return "keep"
+    return "move" if _MOVE_REASONS.issuperset(reasons) else "update"
+
+
+def _moved_by_spacing(spacing, index, label):
+    """The first row stays where it is when the space between rows changes, and a swatch without a label doesn't move for
+    the space before it."""
+    return [key for key in spacing if key == "sizes" or (index > 0 if key == "pitch" else bool(label))]
+
+
+def reconcile(planned, settings, record, alive_ids, remove_orphans, moved=False, displaced_ids=(), retyped_ids=(),
+              stale_ids=(), typed_ids=None, reshaped_ids=()):
+    """What happens to each material's row: add, keep, update, move, remove, or orphan (kept, though not selected).
+
+    A row is found again by its material's id in the record, and its swatch and label count only while their ids are in
+    alive_ids. With remove_orphans off, an orphan keeps a place after the planned rows. displaced_ids are elements that
+    stand away from where the record puts them, so that their row goes back into line; retyped_ids are swatches whose
+    type is no longer their material's filled-region type; reshaped_ids are swatches with another outline than the
+    record's; stale_ids are materials whose filled-region type no longer looks like them. An orphan is not brought up to date with its material. typed_ids are the materials that have a
+    filled-region type, when that is known: an orphan with neither a swatch nor a type can't be drawn, so it goes.
+    Returns a list of dicts and changes nothing.
+    """
+    alive, displaced, retyped, stale = _ids(alive_ids), _ids(displaced_ids), _ids(retyped_ids), _ids(stale_ids)
+    reshaped = _ids(reshaped_ids)
+
+    def living(value):
+        number = _id_or_none(value)
+        return number if number in alive else None
+
+    recorded = (record.get("rows") or []) if record else []
+    old = dict((_id_or_none(row["material_id"]), (index, row)) for index, row in enumerate(recorded))
+    planned_ids = [_id_or_none(item["material_id"]) for item in planned]
+    wanted = set(planned_ids)
+    # Where each row that stays stands among those rows, before and now.
+    old_rank = dict((mid, rank) for rank, mid in enumerate(
+        mid for mid in sorted(old, key=lambda mid: old[mid][0]) if mid in wanted))
+    new_rank = dict((mid, rank) for rank, mid in enumerate(mid for mid in planned_ids if mid in old))
+    legend_reasons, spacing = [], []
+    if record:
+        spacing = size_changes(record.get("sizes"), settings.get("sizes"))
+        legend_reasons = [key for key in _LEGEND_KEYS if _legend_differs(key, record.get(key), settings.get(key))]
+        if moved:
+            legend_reasons.append("anchor")
+
+    actions = []
+    for index, item in enumerate(planned):
+        material_id = planned_ids[index]
+        label = clean_label(item.get("label"))
+        if material_id not in old:
+            actions.append({"action": "add", "material_id": material_id, "row": index, "label": label,
+                            "box_id": None, "label_id": None, "reasons": []})
+            continue
+        old_index, row = old[material_id]
+        box_id, label_id = living(row.get("box_id")), living(row.get("label_id"))
+        reasons = _moved_by_spacing(spacing, index, label) + legend_reasons
+        if clean_label(row.get("label")) != label:
+            reasons.append("label")
+        if old_index != index:
+            # A row that keeps its place among the rows that stay only shifted because rows were added or removed
+            # above it: a move, not a change.
+            reasons.append("order" if old_rank[material_id] != new_rank[material_id] else "slot")
+        if box_id is None:
+            reasons.append("missing_box")
+        if label and label_id is None and "label" not in reasons:
+            reasons.append("missing_label")
+        if box_id is not None and (box_id in retyped or (typed_ids is not None and material_id not in typed_ids)):
+            reasons.append("type")
+        if box_id is not None and box_id in reshaped:
+            reasons.append("reshaped")
+        if material_id in stale:
+            reasons.append("swatch")
+        if (box_id is not None and box_id in displaced) or (label_id is not None and label_id in displaced):
+            reasons.append("position")
+        actions.append({"action": _row_action(reasons), "material_id": material_id, "row": index,
+                        "label": label, "box_id": box_id, "label_id": label_id, "reasons": reasons})
+
+    slot = len(planned)
+    for old_index, row in enumerate(recorded):
+        material_id = _id_or_none(row["material_id"])
+        if material_id in wanted:
+            continue
+        action = {"material_id": material_id, "label": clean_label(row.get("label")),
+                  "box_id": living(row.get("box_id")), "label_id": living(row.get("label_id"))}
+        if remove_orphans or (action["box_id"] is None and typed_ids is not None and material_id not in typed_ids):
+            action.update({"action": "remove", "row": None, "reasons": []})
+        else:
+            reasons = _moved_by_spacing(spacing, slot, action["label"]) + legend_reasons
+            if slot != old_index:
+                reasons.append("slot")
+            if action["box_id"] is None:
+                reasons.append("missing_box")
+            else:
+                reasons += [reason for reason, ids in (("type", retyped), ("reshaped", reshaped)) if action["box_id"] in ids]
+            if action["label"] and action["label_id"] is None:
+                reasons.append("missing_label")
+            if action["box_id"] in displaced or action["label_id"] in displaced:
+                reasons.append("position")
+            action.update({"action": "orphan", "row": slot, "reasons": reasons})
+            slot += 1
+        actions.append(action)
+    return actions
+
+
+def whole_legend_offset(box_offsets, label_offsets, tolerance):
+    """(du, dv) when somebody moved the whole legend, else None.
+
+    box_offsets and label_offsets: [(du, dv)] of each swatch and each label from where it would be drawn, in view feet.
+    The legend moved as a whole when every one of them is off by the same offset, beyond tolerance. Anything else (one
+    row dragged, swatches moved without their labels) is not a move to follow: those rows go back into line.
+    """
+    if not box_offsets:
+        return None
+    du, dv = box_offsets[0]
+    if abs(du) <= tolerance and abs(dv) <= tolerance:
+        return None
+    if any(abs(u - du) > tolerance or abs(v - dv) > tolerance for u, v in list(box_offsets) + list(label_offsets)):
+        return None
+    return (du, dv)
+
+
+def counts(actions):
+    out = {"add": 0, "keep": 0, "update": 0, "remove": 0, "orphan": 0, "move": 0}
+    for action in actions:
+        out[action["action"]] += 1
+    return out
+
+
+# -- the record a view keeps -------------------------------------------------------------------
+
+def to_ascii(text):
+    """Every character outside printable ASCII, and the backslash, as \\u{HEX}.
+
+    IronPython 2.7's json.dumps fails on any other character, so json only ever sees plain ASCII.
+    """
+    return "".join("\\u{%X}" % ord(char) if char == "\\" or ord(char) < 32 or ord(char) > 126 else char
+                   for char in text)
+
+
+def from_ascii(text):
+    return _ESCAPED.sub(lambda match: _unichr(int(match.group(1), 16)), text)
+
+
+def _map_strings(value, change):
+    if isinstance(value, dict):
+        return dict((key, _map_strings(item, change)) for key, item in value.items())
+    if isinstance(value, list):
+        return [_map_strings(item, change) for item in value]
+    return change(value) if isinstance(value, _TEXT_TYPE) else value
+
+
+def _int_ids(record):
+    """A copy of the record with every element and type id as a plain int (never 101.0)."""
+    out = dict(record)
+    for key in ("base_type_id", "text_type_id", "line_style_id", "line_weight"):
+        if out.get(key) is not None:
+            out[key] = int(out[key])
+    if "rows" in out:
+        rows = []
+        for row in out["rows"] or []:
+            row = dict(row)
+            for key in ("material_id", "box_id", "label_id"):
+                if row.get(key) is not None:
+                    row[key] = int(row[key])
+            rows.append(row)
+        out["rows"] = rows
+    return out
+
+
+def dump_record(record):
+    """The view's legend record as plain ASCII JSON, for a text field of Extensible Storage."""
+    return json.dumps(_map_strings(_int_ids(record), to_ascii), sort_keys=True, separators=(",", ":"))
+
+
+def _valid_rows(rows):
+    """True when rows is a list of dicts, each with an integer material_id of its own."""
+    if not isinstance(rows, list):
+        return False
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        material_id = row.get("material_id")
+        if isinstance(material_id, bool) or not isinstance(material_id, _INT_TYPES) or material_id in seen:
+            return False
+        seen.add(material_id)
+    return True
+
+
+def _is_number(value):
+    if isinstance(value, bool) or not isinstance(value, _INT_TYPES + (float,)):
+        return False
+    return value == value and value not in (_INFINITE, -_INFINITE)
+
+
+def _numbers_or_none(values):
+    return all(value is None or _is_number(value) for value in values)
+
+
+def _texts_or_none(values):
+    return all(value is None or isinstance(value, _TEXT_TYPE) for value in values)
+
+
+def _valid_values(record):
+    """Whether everything else that is read from a record is what it should be, where it is there at all."""
+    rows = record["rows"]
+    sizes, anchor = record.get("sizes"), record.get("anchor")
+    if sizes and not (isinstance(sizes, dict) and all(_is_number(sizes.get(key)) for key in DEFAULT_SIZES)):
+        return False
+    if anchor and not (isinstance(anchor, list) and len(anchor) == 3 and all(_is_number(value) for value in anchor)):
+        return False
+    return (_texts_or_none([record.get("prefix")] + [row.get(key) for row in rows for key in ("label", "material_uid")])
+            and _numbers_or_none([record.get(key) for key in ("scale", "line_style_id", "line_weight", "text_type_id",
+                                                             "base_type_id")])
+            and _numbers_or_none([row.get(key) for row in rows for key in ("box_id", "label_id")]))
+
+
+def _parse_record(text):
+    """(status, record): status is none, unreadable, newer or ok, and the record is there only when ok."""
+    if not text:
+        return "none", None
+    try:
+        record = json.loads(text)
+    except ValueError:
+        return "unreadable", None
+    if not isinstance(record, dict):
+        return "unreadable", None
+    version = record.get("version")
+    if isinstance(version, bool) or not isinstance(version, _INT_TYPES) or not _valid_rows(record.get("rows")):
+        return "unreadable", None
+    if version > SCHEMA_VERSION:
+        return "newer", None
+    if version != SCHEMA_VERSION or not _valid_values(record):
+        return "unreadable", None
+    try:
+        return "ok", _map_strings(record, from_ascii)
+    except (ValueError, OverflowError):     # an escape that is no character
+        return "unreadable", None
+
+
+def record_status(text):
+    """none (no record), unreadable (junk), newer (written by a newer version) or ok.
+
+    A newer or unreadable record must never be written over.
+    """
+    return _parse_record(text)[0]
+
+
+def load_record(text):
+    """The record when record_status is ok, else None."""
+    return _parse_record(text)[1]
+
+
+# -- what a run says ---------------------------------------------------------------------------
+
+def _join(items):
+    if len(items) < 3:
+        return " and ".join(items)
+    return ", ".join(items[:-1]) + ", and " + items[-1]
+
+
+def plan_status(counts_by_action):
+    """The footer before a run: the changes lead, and what stays follows.
+
+    {'lead': '2 rows to add, 1 to change.', 'rest': '3 unchanged.'}
+    """
+    parts = []
+    for key, verb in (("add", "add"), ("update", "change"), ("remove", "remove")):
+        number = counts_by_action.get(key)
+        if number:
+            parts.append("%s to %s" % (number if parts else counted(number, "row"), verb))
+    moves = counts_by_action.get("move", 0)
+    kept = counts_by_action.get("keep", 0) + counts_by_action.get("orphan", 0)
+    moving = "%s %s into place." % (counted(moves, "row"), "moves" if moves == 1 else "move") if moves else ""
+    if parts:
+        rest = " ".join(text for text in ("%d unchanged." % kept if kept else "", moving) if text)
+        return {"lead": ", ".join(parts) + ".", "rest": rest}
+    if moves:
+        return {"lead": moving, "rest": ""}
+    return {"lead": "Up to date.", "rest": "Nothing to change."}
+
+
+def disclosure(plan):
+    """The sentences under the preview, from plan_summary and the names of the view and the two styles."""
+    rows = []
+    for verb, number in (("adds", plan["adds"]), ("changes", plan["updates"]), ("moves", plan["moves"]),
+                         ("removes", plan["removes"])):
+        if number:
+            # The first of them says what is counted.
+            rows.append("%s %s" % (verb, number if rows else counted(number, "row")))
+    if rows:
+        first = _join(rows)
+        sentences = [u"%s%s in %s." % (first[0].upper(), first[1:], plan["view"])]
+    else:
+        sentences = [u"No changes in %s." % plan["view"]]
+    made = []
+    if plan["new_types"]:
+        made.append(counted(plan["new_types"], "filled-region type"))
+    if plan["new_notes"]:
+        made.append(counted(plan["new_notes"], "label"))
+    renamed = "renames " + counted(plan["renamed_types"], "filled-region type") if plan["renamed_types"] else ""
+    if made:
+        sentences.append("Makes " + " and ".join(made) + (", " + renamed if renamed else "") + ".")
+    elif renamed:
+        sentences.append(renamed[0].upper() + renamed[1:] + ".")
+    sentences.append(u"Border %s, hatch line weight %s; labels in %s." % (
+        plan["border"], plan["line_weight"], plan["text_style"]))
+    return u" ".join(sentences)
+
+
+def types_only_disclosure(new_types, updated_types):
+    if new_types and updated_types:
+        head = "Makes %s and updates %d." % (counted(new_types, "filled-region type"), updated_types)
+    elif new_types:
+        head = "Makes %s." % counted(new_types, "filled-region type")
+    elif updated_types:
+        head = "Updates %s." % counted(updated_types, "filled-region type")
+    else:
+        head = "No filled-region type changes."
+    return head + " Draws nothing."
+
+
+def next_step(kind, shown):
+    """What comes after a new view, said after what the run made. kind: "new" (a drafting view) or "new_legend"; shown:
+    whether Revit shows the view."""
+    seen = "Revit shows the view now. " if shown else ""
+    sheets = "as many sheets as you like" if kind == "new_legend" else "a sheet"
+    return u"%sNext: drag it from the Project Browser onto %s." % (seen, sheets)
+
+
+def shared_material_warnings(planned, others):
+    """{material id: sentences} about other legends that share a material's filled-region type and call it something else."""
+    out = {}
+    for item in planned:
+        key = int(item["material_id"])
+        label = clean_label(item.get("label"))
+        for other in others:
+            for row in other.get("rows") or []:
+                if int(row["material_id"]) != key:
+                    continue
+                other_label = clean_label(row.get("label"))
+                if other_label != label:
+                    said = u"as '%s'" % other_label if other_label else "with no label"
+                    out.setdefault(key, []).append(u"Also in %s %s. The two legends share one filled-region type."
+                                                   % (other["view_name"], said))
+    return out
+
+
+def also_changes(views):
+    """A sentence about the filled regions outside the legend that change along with a type. views: the name of the view of
+    each, one for one."""
+    names = sorted(set(views), key=natural)
+    if len(names) > 3:
+        names = names[:2] + [counted(len(names) - 2, "more view")]
+    one = len(views) == 1
+    return u"%s in %s %s this type, too, and %s along." % (
+        counted(len(views), "other filled region"), _join(names), "has" if one else "have", "changes" if one else "change")
+
+
+def resolve_types(rows, stamped, by_name, prefix):
+    """The filled-region type of every row, and the renames and new types that get there.
+
+    rows: [{"material_id", "label", "material_name"}] for the materials of this run.
+    stamped: {material_id: (type_id, current name)} for the types that carry this tool's stamp.
+    by_name: {name: (type_id, the material id it is stamped for, or None)} for every filled-region type.
+
+    Names are compared ignoring case, which is never looser than Revit. A type without this tool's stamp is somebody's
+    own, so it is never taken over. Types outside this run hold their names, and a row whose wanted name is held there
+    keeps its current one, with a note. Swaps, chains and changes of case go through temporary names, so that no rename
+    collides on the way. Returns {"materials": {material_id: {...}}, "renames": [(type_id, name)], "creates":
+    [(material_id, name)]}: the renames in the order to run them, and the new types to make after them.
+    """
+    stamped = dict((int(mid), (int(tid), name)) for mid, (tid, name) in stamped.items())
+    in_run = [int(row["material_id"]) for row in rows]
+    wanted = dict((int(row["material_id"]), type_name(prefix, row.get("label"), row.get("material_name")))
+                  for row in rows)
+    if len(set(name.lower() for name in wanted.values())) != len(wanted):
+        raise ValueError("Two rows would share one type name; check duplicate_names first.")
+    run_type_ids = set(stamped[mid][0] for mid in in_run if mid in stamped)
+    fixed = set(name.lower() for name, (type_id, _) in by_name.items() if int(type_id) not in run_type_ids)
+
+    # Which rows must keep their current name: when the wanted one is held outside the run, held by a row that keeps
+    # its own name, or claimed by an earlier row. Every kept name is held before anything is claimed again, so a kept
+    # row can never land on a name that another row was given. The kept rows only grow, so the loop ends.
+    stamped_rows = [mid for mid in in_run if mid in stamped]
+    keeps = {}
+    for mid in stamped_rows:
+        if wanted[mid].lower() in fixed:
+            keeps[mid] = u"Kept the name %s: %s is already used by another filled-region type." % (stamped[mid][1],
+                                                                                              wanted[mid])
+    while True:
+        claims = dict((stamped[mid][1].lower(), mid) for mid in keeps)
+        blocked = None
+        for mid in stamped_rows:
+            if mid in keeps:
+                continue
+            if claims.setdefault(wanted[mid].lower(), mid) != mid:
+                blocked = mid
+                break
+        if blocked is None:
+            break
+        keeps[blocked] = u"Kept the name %s: %s is taken by another row." % (stamped[blocked][1], wanted[blocked])
+
+    materials, finals = {}, set()
+    for mid in stamped_rows:
+        type_id, current = stamped[mid]
+        name = current if mid in keeps else wanted[mid]
+        materials[mid] = {"type_id": type_id, "name": name, "create": False, "adopt": False,
+                          "rename": name != current, "note": keeps.get(mid)}
+        finals.add(name.lower())
+    creates = []
+    for mid in in_run:
+        if mid in materials:
+            continue
+        name = free_name(wanted[mid], fixed | finals)
+        note = None if name == wanted[mid] else u"%s is taken, so this one is named %s." % (wanted[mid], name)
+        materials[mid] = {"type_id": None, "name": name, "create": True, "adopt": False, "rename": False,
+                          "note": note}
+        finals.add(name.lower())
+        creates.append((mid, name))
+
+    changing = [(materials[mid]["type_id"], stamped[mid][1], materials[mid]["name"])
+                for mid in in_run if materials[mid]["rename"]]
+    currents = set(current.lower() for _, current, _ in changing)
+    renames = []
+    if any(final.lower() in currents for _, _, final in changing):
+        taken = set(name.lower() for name in by_name) | finals
+        for type_id, _, _ in changing:
+            temporary = free_name(TEMP_NAME_PREFIX + str(type_id), taken)
+            taken.add(temporary.lower())
+            renames.append((type_id, temporary))
+    renames.extend((type_id, final) for type_id, _, final in changing)
+    return {"materials": materials, "renames": renames, "creates": creates}
+
+
+def plan_summary(actions, types):
+    """Counts for disclosure(): the rows by action, and the types and labels that the run makes."""
+    entries = list((types.get("materials") or {}).values())
+    tally = counts(actions)
+    new_notes = sum(1 for action in actions
+                    if action["action"] in ("add", "update", "move", "orphan") and clean_label(action.get("label"))
+                    and action.get("label_id") is None)
+    return {"adds": tally["add"], "updates": tally["update"], "moves": tally["move"], "removes": tally["remove"],
+            "new_types": sum(1 for entry in entries if entry.get("create")),
+            "new_notes": new_notes,
+            "renamed_types": sum(1 for entry in entries if entry.get("rename"))}
+
+
+def primary_label(mode, has_legend, types_missing):
+    """The main button's words, from what the target holds now."""
+    if mode == "types":
+        return "Create types" if types_missing else "Update types"
+    return "Update legend" if has_legend else "Create legend"
+
+
+def placement_status(view_name):
+    return {"lead": "Place the legend", "rest": u"to create it in %s." % view_name}
+
+
+def failure_status(reason):
+    return {"lead": "Nothing was changed.", "rest": u"%s Details are in the log." % reason}

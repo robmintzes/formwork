@@ -1073,6 +1073,64 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R21",
+      "title": "Material Legend",
+      "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/MaterialLegend.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/MaterialLegend.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/material_legend/script.py.tmpl",
+            "formwork_engine/templates/material_legend/reader.py.tmpl",
+            "formwork_engine/templates/material_legend/writer.py.tmpl",
+            "formwork_engine/templates/material_legend/stamps.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/MaterialLegend.pushbutton/material_legend_core.py",
+          "targets": [
+            "formwork_engine/templates/material_legend/rules.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/MaterialLegend.pushbutton/material_legend_planner.py",
+          "targets": [
+            "formwork_engine/templates/material_legend/plan.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/MaterialLegend.pushbutton/MaterialLegend_UI.html",
+          "targets": [
+            "formwork_engine/templates/material_legend/tool.html.tmpl",
+            "formwork_engine/templates/material_legend/tool.css.tmpl",
+            "formwork_engine/templates/material_legend/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/MaterialLegend.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/material_legend/spec.md.tmpl",
+            "formwork_engine/templates/material_legend/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_fill_patterns.py",
+          "targets": [
+            "formwork_engine/templates/material_legend/reader.py.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt-design-system/rgdt-fill-pattern.js",
+          "targets": [
+            "formwork_engine/templates/material_legend/fill-pattern.js.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

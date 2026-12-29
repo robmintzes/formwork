@@ -8,7 +8,7 @@ Branches, each stacked on the one before: `robmintzes/source-parity` (foundation
 `robmintzes/renumber-along-path` (Renumber Along Path, PR #18),
 `robmintzes/spline-to-arcs` (Spline to Arcs, PR #19), `robmintzes/segment-slicer` (Segment Slicer, PR #20),
 `robmintzes/grid-bubbles` (Grid Bubbles, PR #21), `robmintzes/crop-adjust` (Bulk Crop Adjust, PR #22),
-`robmintzes/copy-scope-boxes` (Copy Scope Boxes, PR #23).
+`robmintzes/copy-scope-boxes` (Copy Scope Boxes, PR #23), `robmintzes/material-legend` (Material Legend, PR #24).
 
 ## Goal
 
@@ -42,11 +42,11 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 
 ## Open
 
-1. **Live runs, ready to do.** `D:/Live Check/BIMxBert` holds the PR #23 version, and Rob's pyRevit
+1. **Live runs, ready to do.** `D:/Live Check/BIMxBert` holds the PR #24 version, and Rob's pyRevit
    loads that folder (settings backed up beside the original as
    `pyRevit_config.ini.bak-2026-12-27-before-bimxbert-live-check`). In Revit 2024 to 2027: Web Tool
    Demo first, then Array Along Path, Copy Filters, InPlace to Loadable, Renumber Along Path,
-   Spline to Arcs, Segment Slicer, Grid Bubbles, Bulk Crop Adjust, Copy Scope Boxes, Pattern Studio and Reload. Each tool's list is at the end of its guide (`docs/toolbar/tools/` there). Nothing generated here has run in Revit yet.
+   Spline to Arcs, Segment Slicer, Grid Bubbles, Bulk Crop Adjust, Copy Scope Boxes, Material Legend, Pattern Studio and Reload. Each tool's list is at the end of its guide (`docs/toolbar/tools/` there). Nothing generated here has run in Revit yet.
 2. Bugs the source tools share are reported there: Array Along Path in issue #874, Copy Filters in #875. InPlace to
    Loadable's and Renumber Along Path's (RELEASE_RECORD R14 and R15, "Changed") are not reported yet; ask Rob. The one to fix
    there first: Renumber Along Path refuses every arc, and doors take whatever is written to their room as its number.
@@ -55,10 +55,13 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    Segment Slicer's (R17) neither: in Revit 2027 it slices nothing, because Autodesk removed the call it finds crossings
    with, and close to a corner it can delete the wrong side. Grid Bubbles' (R18) neither: a head whose grid Revit won't read can go
    to 2D without a word, and grids drawn at exactly 15 degrees belong to an edge or not by chance. Bulk Crop Adjust's (R19) neither: it doesn't look at how
-   its transaction ended, and reports a crop as done when its view has turned with its scope box.
+   its transaction ended, and reports a crop as done when its view has turned with its scope box. Copy Scope Boxes' (R20) neither: one scope box that Revit
+   refuses undoes all. Material Legend's (R21) neither: it says that a legend is up to date and changes its types all the same, writes
+   over labels that were edited in Revit, and goes by element ids that can change when a workshared project is synchronized.
 3. The licensed tools: Reload, Pattern Studio, Copy Filters, InPlace to Loadable and Renumber Along Path are built. Left are
    Legend Labels and 3D by Workset, once they are cleared.
-4. Then the other review-table tools: Type Mark Sync, Material Legend, Materials Batch, Auto Tag, Tag Legend.
+4. Then the other review-table tools: Type Mark Sync, Materials Batch and Auto Tag. Tag Legend is Legend Labels under its old name,
+   so it waits with the tools that credit Junho Lee.
 
 5. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
    decided; whether to make it MIT is Rob's to say. Its template inventory, planner and runner would suit other
@@ -97,4 +100,7 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
   cases; the page by Claude Sonnet 5.6. Code reviewed by Gemini 4 Neon (both rounds) and Claude Fable 5.2, in GPT-6.3 Astra's place
   (Codex limit); interface by Fable (both rounds).
 - 2026-12-28: Copy Scope Boxes. Everything in Python and the stand-in Revit by Opus; the page by Claude Sonnet 5.6. Code reviewed by
+  Gemini 4 Neon (both rounds) and Claude Fable 5.2, in GPT-6.3 Astra's place (Codex limit); interface by Fable (both rounds).
+- 2026-12-28: Material Legend. The rules and the plan without Revit ported by Claude Sonnet 5.6, side by side with the source on 20,000
+  cases for each function, and the page by a second Sonnet; the Revit side, the stand-in Revit and the fixes by Opus. Code reviewed by
   Gemini 4 Neon (both rounds) and Claude Fable 5.2, in GPT-6.3 Astra's place (Codex limit); interface by Fable (both rounds).

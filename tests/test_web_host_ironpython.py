@@ -525,6 +525,42 @@ result = {"text": dumps({"taken": taken, "unique": project["worksets"][0]["uniqu
                          "events": last}).encode("unicode_escape")}
 """
 
+# Material Legend's whole Python but the window, on the stand-in Revit: a real Guid and String, .NET lists, a record that is kept as
+# text, and names that aren't ASCII. The second run reads what the first one marked.
+LEGEND_SCRIPT = r"""import sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_legends
+doc = revit_legends.project()
+found = revit_legends.modules(doc)
+found["Autodesk.Revit.DB"].ElementId = revit_legends.ElementId
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.DB.ExtensibleStorage", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_legend_plan as plans
+import bimxbert_legend_reader as reader
+import bimxbert_legend_writer as writer
+from bimxbert_web.bridge import dumps
+
+def planned(state):
+    snapshot = reader.project(doc, doc.ActiveView)
+    if state["target"] not in plans.NEW_TARGETS:
+        reader.look_at(doc, snapshot, state["target"])
+    return snapshot, plans.build_plan(snapshot, state)
+snapshot = reader.project(doc, doc.ActiveView)
+start = plans.init_payload(snapshot, doc.Title, reader.scope(doc, doc.ActiveView))
+rows = [{"material_id": each["id"], "label": each["first_label"]} for each in start["materials"] if each["in_use"]][:5]
+state = dict(start["state"], rows=rows, new_name=u"M\u00f6belplatten")
+snapshot, plan = planned(state)
+first = writer.run(doc, snapshot, plan)
+state = dict(state, target=first["view"], rows=rows[1:] + [dict(rows[0], label=u"\u00c4-1 Filz")])
+snapshot, again = planned(state)
+second = writer.run(doc, snapshot, again)
+snapshot, last = planned(state)
+result = {"text": dumps({"labels": [row["label"] for row in last["rows"]], "pills": [row["pill"]["text"] for row in last["rows"]], "first": first, "second": second,
+                         "types": sorted(name for name in snapshot["type_names"] if name.startswith("Legend_")), "used": len(reader.in_views(doc, [doc.ActiveView])[0]),
+                         "surprises": len(plans.surprises(again, again)), "page": len(dumps(again)) > 1000, "status": last["status"], "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
 # The shared transactions, with real .NET errors in the place of Revit's: what a user reads is one sentence.
 CHANGES_SCRIPT = r"""import sys, types, System
 
@@ -982,7 +1018,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "material-legend"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -1095,6 +1131,26 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_copy_scope_boxes_on_netcore(self) -> None:
         self._boxes_run(ironpython.NETCORE)
+
+    def _legend_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Materials.panel/MaterialLegend.pushbutton"))
+        result, details = self._run(runtime, LEGEND_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual((found["first"]["status"], found["first"]["summary"]), ("success", "Möbelplatten: 5 rows added"), details)
+        self.assertEqual((found["second"]["status"], found["second"]["warnings"]), ("success", []), details)
+        self.assertEqual(found["labels"][-1], "Ä-1 Filz", details)
+        self.assertIn("Möbelplatte", found["labels"], details)
+        self.assertIn("Legend_Ä-1 Filz", found["types"], details)
+        self.assertEqual((len(found["types"]), set(found["pills"]), found["status"]["lead"]), (5, {"Unchanged"}, "Up to date."), details)
+        self.assertEqual((found["used"], found["surprises"], found["page"], found["events"]), (3, 0, True, "one step: Material Legend"), details)
+
+    def test_material_legend_on_netfx(self) -> None:
+        self._legend_run(ironpython.NETFX)
+
+    def test_material_legend_on_netcore(self) -> None:
+        self._legend_run(ironpython.NETCORE)
 
     def _crops_run(self, runtime: str) -> None:
         self._engine(runtime)
