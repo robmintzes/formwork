@@ -1106,9 +1106,42 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Not taken:** the source's stock dialog for when its shared dialog is missing. Here both come from the same generator.
 - **Verification:** `tests/test_bim_help.py`, and on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 
+## R28 - Replace Element (2026-12-29)
+
+- **Authorization:** Rob, 2026-12-29, for the six tools that credit Junho Lee. MIT: it is built on nobody else's work. Junho Lee is named in the tooltip and in the guide.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R28). SHA-256:
+  - `script.py`: `f960c662abf2cb98e8d465362a11813f4f15b305e4eed9d185d04e4b69c89f95`
+  - `replace_element_ui.html`: `1a4bacd48ba307d8a1841cefb7ec84d814ca035dfcc7243934e67686499d5d41`
+  - `rules.py`: `fde863ec6e263835b3f24fa3b5ca2543b1c9ae3a833ff30eb515cb0ff84a2842`
+- **Kept, but for the words:** any model category for any other, picking or what is selected, nothing before a preview, the Type Mark before and after, values by parameter with a
+  reason for each that is lost, another tag type for a tag that can't come along, what else goes, pinned elements only when the user says so, a look at the new type by making
+  one and taking it back, and the new elements selected in the end.
+- **Written anew:** all of it.
+- **Changed, because it lost what it needn't:**
+  - Where Revit can change the type of the element, it does. The source deleted it there, too, with its dimensions.
+  - A tag moves to the new element (`IndependentTag.AddReferences`, since 2022) and stays itself. The source made another one, and lost those that were on several elements. When
+    Revit refuses that, another one is made as in the source. Material tags and keynotes are lost, with the reason: the source made others, which would have shown something else.
+- **Changed, because the new element could be wrong without a word:**
+  - Its place is measured and put right, by its offset, because what stands on a level can't be moved up or down. Where Revit counts the height from depends on the family, and the
+    source didn't look at what came of it.
+  - A mirrored or flipped element is mirrored again. The source knew nothing of that, nor of what hangs upside down.
+  - An element in another design option than the active one, in a group or an assembly, or in another family is left out with the reason. The source put the new one into
+    the active option.
+  - Revit's own parameters are found by their number and shared ones by their GUID, and a name that is there twice counts for nothing. The source took the first of that name. A
+    length is not given to an angle of the same name.
+  - Before the old element is deleted, that is tried and taken back, to see what else would go. What the window didn't list stops it. The source relied on what Revit calls the
+    dependents of an element.
+  - Shared families in the old one, dimensions that only lose a segment, and connected pipes, ducts and circuits are listed.
+- **Changed in the run:** each element has a transaction of its own in one step to undo, so that one that Revit refuses costs the others nothing. The source did all or nothing.
+  A pinned element is left out and doesn't stop the others, and the new one is pinned again.
+- **Changed in the list:** elements of one type that go the same way are one entry. The source had a row for each. It also works in a view that can't have tags.
+- **Verification:** `tests/test_replace_element_rules.py`; `tests/test_replace_element_run.py` on a stand-in for Revit; `tests/test_replace_element_page.py`; its Python but the
+  window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R27, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R28, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

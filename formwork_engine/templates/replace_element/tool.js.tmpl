@@ -1,0 +1,1386 @@
+"use strict";
+/* Replace Element: the window (generated, managed file).
+   Python reads the picked elements, tries out the new type and says what would happen. This file keeps what is chosen,
+   sends it, shows the plan that comes back and asks for the one change. The list of types draws only what is near the
+   view, and asks for a picture only of a type that can be seen. */
+(function () {
+  var bridge = window.{{ ns }}, ui = window.{{ ns }}ui;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var SLOW_MS = 400, SAY_MS = 500;
+  var HEAD_PX = 30, ROW_PX = 60, SPARE = 6;       // the heights in tool.css, and how many rows are drawn beyond the view
+  var LIST_PX = 360;                              // what the list is taken to measure before it has been drawn
+  var PICTURES_AT_ONCE = 2;                       // a press or a preview never waits for more than these
+  var FOLD = 5;
+  var ONE_COLUMN = "(max-width: 760px)";
+  // Sentences that rules.py says, and that the page knows.
+  var NO_FIT = "This tag can't be on the new category.", BOUND = "It belongs to another annotation.";
+  var PINNED = "It is pinned.", UNSURE = "The change may be partly there";
+  // Why a value doesn't come along, but for the plain case, that the new type doesn't have it.
+  var VALUE_WHY = {
+    "The new type doesn't have it.": "",
+    "The new type sets it itself.": "the new type sets it itself",
+    "The old type set it itself.": "the old type set it itself",
+    "It is another kind of value there.": "another kind of value there",
+    "There are several with this name.": "there are several with this name"
+  };
+  // The same reasons over more than one element.
+  var OVER_MANY = {
+    "It is pinned.": "They are pinned.",
+    "It is of this type already.": "They are of this type already.",
+    "It is an in-place family.": "They are in-place families.",
+    "It is a part of another family.": "They are parts of other families.",
+    "It is in a group. Edit the group, or ungroup it first.": "They are in groups. Edit the groups, or ungroup them first.",
+    "It is in an assembly. Take it out first.": "They are in assemblies. Take them out first.",
+    "It is in another design option than the one that is active, or in the main model.": "They are in another design option than the one that is active, or in the main model.",
+    "Someone else is editing it.": "Someone else is editing them.",
+    "It was changed in the central model. Reload Latest, then come back.": "They were changed in the central model. Reload Latest, then come back.",
+    "It isn't placed at one point, so nothing else can take its place.": "They aren't placed at one point, so nothing else can take their place.",
+    "It is tilted, and a new one would stand upright.": "They are tilted, and new ones would stand upright."
+  };
+  var HOSTS = { Walls: "a wall", Ceilings: "a ceiling", Floors: "a floor", Roofs: "a roof" };
+  var UNDO = "One Undo takes it all back.";
+  var REPORT = "report ";                         // how the keys of the report's folded lists start
+  var BROKEN = "The page stopped working, so nothing can be replaced. Close this window and run the tool again.";
+  var BROKEN_RUNNING = "The page stopped working while Revit was replacing. Check the project; one Undo takes it all back. " +
+    "Then close this window and run the tool again.";
+
+  var S = {
+    data: null, type: "", pinned: false, tags: {}, tagNames: {}, hasPinned: false,
+    model: null, modelFor: "", seq: 0, sent: -1, answered: -1, previews: 0, rereads: 0,
+    slow: false, slowTimer: null, sayTimer: null, foundTimer: null, said: null, quiet: false,
+    reading: false, applying: false, failure: "", failed: "", broken: "", after: "", again: false, gone: "",
+    early: false, onScreen: null, back: null, away: false, slide: false,
+    query: "", category: "", active: "", list: null, rows: {}, numbers: {}, types: {},
+    pictures: {}, asking: {}, noPicture: {}, inflight: 0, seen: [],
+    unfolded: {}, shown: {}, menus: {}, report: "", outcome: null, lead: "", ran: false
+  };
+
+  function has(object, key) { return Object.prototype.hasOwnProperty.call(object, key); }
+  function copy(value) { return JSON.parse(JSON.stringify(value)); }
+  function reasonOf(error) { return (error && error.message) || String(error); }
+  function sentence(words) { return /[.!?…]$/.test(words) ? words : words + "."; }
+  function count(number, one, many) { return number + " " + (number === 1 ? one : many || one + "s"); }
+  function join(parts) {
+    return parts.length < 2 ? parts.join("") : parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1];
+  }
+  function sum(list, of) { return list.reduce(function (total, each) { return total + of(each); }, 0); }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function text(node, words) { if (node.textContent !== words) node.textContent = words; }
+  function show(node, on) { if (node.hidden === on) node.hidden = !on; }
+  function lock(element, on) { if (on) element.setAttribute("aria-disabled", "true"); else element.removeAttribute("aria-disabled"); }
+  function isLocked(element) { return element.getAttribute("aria-disabled") === "true"; }
+  function mark(element, name, on) { element.classList[on ? "add" : "remove"](name); }
+  function make(tag, className, words, parent) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (words) node.textContent = words;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function button(className, words, parent) {
+    var node = make("button", "ws-tool re-link" + (className ? " " + className : ""), words, parent);
+    node.type = "button";
+    return node;
+  }
+  // Puts exactly these nodes in a list, moving none that is in place.
+  function arrange(list, nodes) {
+    Array.prototype.slice.call(list.children).forEach(function (child) { if (nodes.indexOf(child) < 0) list.removeChild(child); });
+    nodes.forEach(function (node, index) { if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null); });
+  }
+  function oneColumn() { return window.matchMedia(ONE_COLUMN).matches; }
+
+  /* ================================================================
+     Errors
+     ================================================================ */
+  function report(message, stack) {
+    if (!bridge || !bridge.hosted) { console.error("client_error:", message, stack); return; }
+    bridge.call("client_error", { message: String(message), stack: String(stack || "") }).catch(function () {});
+  }
+  // Nothing on the page can be trusted now, so only Close is left.
+  function stop(message) {
+    if (S.broken) return;
+    if (S.applying && message === BROKEN) message = BROKEN_RUNNING;
+    S.broken = message;
+    S.applying = false;               // the window can be closed now
+    S.seq += 1;                       // whatever is still on its way is out of date
+    clearTimeout(S.sayTimer);
+    clearTimeout(S.foundTimer);
+    stopWaiting();
+    $("main-body").inert = true;
+    text($("action-note"), message);
+    text($("short-note"), message);
+    mark($("foot"), "problem", true);
+    show($("btn-goto"), false);
+    text($("tool-state"), "Stopped");
+    lock($("btn-apply"), true);
+    lock($("btn-close"), false);
+    ui.announce(message);
+    $("btn-close").focus();
+  }
+  function breakDown(error) {
+    report(reasonOf(error), error && error.stack);
+    stop(BROKEN);
+  }
+  window.addEventListener("error", function (event) {
+    report(event.message, event.error && event.error.stack);
+    stop(BROKEN);
+  });
+  window.addEventListener("unhandledrejection", function (event) { breakDown(event.reason); });
+
+  /* ================================================================
+     Pictures. They never hold up anything else.
+     ================================================================ */
+  function picture(id, className, parent) {
+    var node = make("span", "re-pic" + (className ? " " + className : ""), "", parent);
+    node.setAttribute("aria-hidden", "true");
+    node.setAttribute("data-pic", id);
+    fill(node);
+    return node;
+  }
+  function fill(node) {
+    var url = S.pictures[node.getAttribute("data-pic")];
+    mark(node, "re-pic--empty", !url);
+    if (!url) { clear(node); return; }
+    if (node.firstChild) return;
+    var image = make("img", "", "", node);
+    image.setAttribute("alt", "");
+    image.setAttribute("src", url);
+  }
+  // Those that can be seen: the picked types, the new one, and what the list has in view.
+  function wanted() {
+    var found = [];
+    S.seen.concat(S.type ? [S.type] : [], S.list ? S.list.inView : []).forEach(function (id) {
+      if (found.indexOf(id) < 0 && !has(S.pictures, id) && !S.asking[id] && !S.noPicture[id]) found.push(id);
+    });
+    return found;
+  }
+  function pump() {
+    if (S.broken || S.reading || S.applying || S.previews || !S.data) return;
+    var queue = wanted();
+    while (S.inflight < PICTURES_AT_ONCE && queue.length) ask(queue.shift());
+  }
+  function ask(id) {
+    S.asking[id] = true;
+    S.inflight += 1;
+    function done() {
+      delete S.asking[id];
+      S.inflight -= 1;
+      Array.prototype.forEach.call(document.querySelectorAll(".re-pic"), function (node) {
+        if (node.getAttribute("data-pic") === id) fill(node);
+      });
+      pump();
+    }
+    bridge.call("thumbnail", { type: id }).then(function (url) {
+      S.pictures[id] = url || "";
+      done();
+    }, function () {
+      S.noPicture[id] = true;     // asked again after the project is read again
+      done();
+    }).catch(breakDown);
+  }
+
+  /* ================================================================
+     The list of types. It is one tab stop, and only the rows near the view are drawn.
+     ================================================================ */
+  function words() { return S.query.trim().toLowerCase().split(/\s+/).filter(Boolean); }
+  function found() {
+    var looked = words();
+    return S.data.types.filter(function (type) {
+      if (S.category && type.category !== S.category) return false;
+      var within = (type.family + " " + type.name + " " + type.type_mark).toLowerCase();
+      return looked.every(function (word) { return within.indexOf(word) >= 0; });
+    });
+  }
+  function layList() {
+    var entries = [], at = {}, ids = [], height = 0, category = null;
+    found().forEach(function (type) {
+      if (type.category !== category) {
+        category = type.category;
+        entries.push({ key: "head " + category, head: category, top: height });
+        height += HEAD_PX;
+      }
+      at[type.id] = entries.length;
+      ids.push(type.id);
+      entries.push({ key: type.id, type: type, top: height, place: ids.length });
+      height += ROW_PX;
+    });
+    S.list = { entries: entries, at: at, ids: ids, height: height, inView: [] };
+  }
+  function heightOf(entry) { return entry.head ? HEAD_PX : ROW_PX; }
+  function viewHeight() { return $("type-list").clientHeight || LIST_PX; }
+  function rowId(id) { return "type-" + S.numbers[id]; }
+  function fullName(type) { return type.family + " : " + type.name; }
+  function drawRow(entry) {
+    if (entry.head) {
+      var head = make("div", "re-head-row", entry.head);
+      head.setAttribute("aria-hidden", "true");
+      return head;
+    }
+    var type = entry.type, row = make("div", "re-type");
+    row.id = rowId(type.id);
+    row.setAttribute("role", "option");
+    row.setAttribute("data-type", type.id);
+    row.setAttribute("title", fullName(type) + (type.type_mark ? " · Type Mark " + type.type_mark : ""));
+    row.setAttribute("aria-label", fullName(type) + ", " + type.category + (type.type_mark ? ", Type Mark " + type.type_mark : ""));
+    picture(type.id, "re-type__pic", row);
+    var names = make("span", "re-type__names", "", row);
+    make("span", "re-type__family", type.family, names);
+    make("span", "re-type__name", type.name, names);
+    if (type.type_mark) make("span", "re-type__mark", type.type_mark, row);
+    return row;
+  }
+  function paintList() {
+    if (!S.list) return;
+    var box = $("type-list"), space = $("type-space"), list = S.list, entries = list.entries;
+    space.style.height = list.height + "px";
+    var top = box.scrollTop || 0, bottom = top + viewHeight(), first = -1, last = -1;
+    entries.forEach(function (entry, index) {
+      if (entry.top + heightOf(entry) <= top || entry.top >= bottom) return;
+      if (first < 0) first = index;
+      last = index;
+    });
+    var draw = [];
+    for (var index = Math.max(0, first - SPARE); first >= 0 && index <= Math.min(entries.length - 1, last + SPARE); index += 1) draw.push(index);
+    var held = has(list.at, S.active) ? list.at[S.active] : -1;
+    var rows = {}, nodes = draw.map(function (at) {
+      var entry = entries[at], node = S.rows[entry.key] || drawRow(entry);
+      rows[entry.key] = node;
+      node.style.top = entry.top + "px";
+      if (entry.type) {
+        node.setAttribute("aria-selected", String(entry.type.id === S.type));
+        node.setAttribute("aria-posinset", String(entry.place));
+        node.setAttribute("aria-setsize", String(list.ids.length));
+        mark(node, "re-type--active", entry.type.id === S.active);
+      }
+      return node;
+    });
+    S.rows = rows;
+    arrange(space, nodes);
+    list.inView = entries.slice(Math.max(0, first), last + 1).filter(function (entry) { return entry.type; })
+      .map(function (entry) { return entry.type.id; });
+    if (draw.indexOf(held) >= 0) box.setAttribute("aria-activedescendant", rowId(S.active));
+    else box.removeAttribute("aria-activedescendant");
+    pump();
+  }
+  function reveal(id) {
+    var box = $("type-list"), at = S.list.at[id], entry = S.list.entries[at];
+    if (!entry) return;
+    var above = S.list.entries[at - 1], top = above && above.head ? above.top : entry.top, height = viewHeight();
+    if (top < (box.scrollTop || 0)) box.scrollTop = top;
+    else if (entry.top + ROW_PX > (box.scrollTop || 0) + height) box.scrollTop = entry.top + ROW_PX - height;
+  }
+  function moveInList(event) {
+    if (!S.list || event.ctrlKey || event.altKey || event.metaKey) return;
+    var ids = S.list.ids, key = event.key;
+    // Scrolled away from by the mouse: the keyboard goes on from what is in view.
+    if (!has(S.list.at, S.active) && /^(Arrow|Page)/.test(key) && S.list.inView.length) {
+      event.preventDefault();
+      S.active = S.list.inView[0];
+      reveal(S.active);
+      paintList();
+      return;
+    }
+    var at = ids.indexOf(S.active);
+    if (key === "Enter" || key === " ") {
+      event.preventDefault();
+      if (!event.repeat && at >= 0) choose(S.active);
+      return;
+    }
+    var page = Math.max(1, Math.floor(viewHeight() / ROW_PX) - 1);
+    var to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: ids.length - 1, PageDown: at + page, PageUp: at - page }[key];
+    if (to === undefined) return;
+    event.preventDefault();
+    if (!ids.length) return;
+    S.active = ids[Math.max(0, Math.min(ids.length - 1, to))];
+    reveal(S.active);
+    paintList();
+  }
+  // Enter never chooses a type that is out of view.
+  function scrolled() {
+    paintList();
+    if (!S.list || !S.active || S.list.inView.indexOf(S.active) >= 0) return;
+    S.active = "";
+    paintList();
+  }
+  // Where the keyboard starts: on the chosen type, or on the first one in view.
+  function enterList() {
+    if (!S.list || has(S.list.at, S.active)) return;
+    S.active = has(S.list.at, S.type) ? S.type : S.list.inView[0] || S.list.ids[0] || "";
+    if (S.active) reveal(S.active);
+    paintList();
+  }
+  function typeCount() {
+    var number = S.list.ids.length, all = S.data.types.length;
+    return words().length || S.category ? number + " of " + count(all, "type") : count(all, "type");
+  }
+  function paintTypes() {
+    var categories = [], counts = {}, select = $("category");
+    S.data.types.forEach(function (type) {
+      if (!has(counts, type.category)) { categories.push(type.category); counts[type.category] = 0; }
+      counts[type.category] += 1;
+    });
+    var key = categories.map(function (name) { return name + " " + counts[name]; }).join("|");
+    if (select.getAttribute("data-key") !== key) {
+      clear(select);
+      make("option", "", "All categories", select).value = "";
+      categories.forEach(function (name) { make("option", "", name + " (" + counts[name] + ")", select).value = name; });
+      select.setAttribute("data-key", key);
+    }
+    if (select.value !== S.category) select.value = S.category;
+    text($("type-count"), typeCount());
+    var none = !S.list.ids.length;
+    text($("no-types"), !S.data.types.length ? "This project has no type to choose from." :
+      "No type matches. Try fewer letters" + (S.category ? ", or choose All categories." : "."));
+    show($("no-types"), none);
+    show($("type-list"), !none);
+    show($("type-keys"), !none);
+  }
+  function narrowed() {
+    if (!S.data) return;
+    layList();
+    $("type-list").scrollTop = 0;
+    S.active = "";
+    paintTypes();
+    paintList();
+    clearTimeout(S.foundTimer);
+    S.foundTimer = setTimeout(function () {
+      ui.announce(S.list.ids.length ? S.list.ids.length + " found" : $("no-types").textContent);
+    }, SAY_MS);
+  }
+
+  /* ================================================================
+     What is chosen
+     ================================================================ */
+  function choose(id) {
+    if (S.broken || S.applying || !S.data || !has(S.types, id)) return;
+    S.active = id;
+    if (id === S.type && !S.failure) { paintList(); return; }
+    S.slide = id !== S.type;
+    S.type = id;
+    change();
+  }
+  function current() { return !!S.model && S.answered === S.seq && S.modelFor === S.type; }
+  // A plan for the chosen type, which may be a moment old when only a setting was changed.
+  function plan() { return S.type && S.model && S.modelFor === S.type && S.model.target ? S.model : null; }
+  function left() { return S.data ? S.data.picked - S.data.gone : 0; }
+  function chosenName() {
+    var type = S.types[S.type];
+    return type ? fullName(type) : "";
+  }
+  function goneWords() {
+    var gone = S.data ? S.data.gone : 0;
+    if (!gone) return "";
+    if (!left()) return "The picked elements are no longer there. Close this window and pick again.";
+    return gone + " of the " + S.data.picked + " picked elements " + (gone === 1 ? "is" : "are") + " no longer there.";
+  }
+
+  /* ================================================================
+     The old and the new, side by side
+     ================================================================ */
+  // The control that was built for this place. Type names have quotes in them, so no selector is made of one.
+  function controlAt(holder, at) {
+    return Array.prototype.filter.call(holder.querySelectorAll("[data-at]"), function (node) { return node.getAttribute("data-at") === at; })[0];
+  }
+  // Puts focus back on the control that stands where it was, after a part of the page is built again.
+  function rebuild(holder, build) {
+    var active = document.activeElement, held = active && holder.contains(active) ? active.getAttribute("data-at") : null;
+    clear(holder);
+    build();
+    var again = held && controlAt(holder, held);
+    if (again) again.focus({ preventScroll: true });
+    else if (held) $("list").focus({ preventScroll: true });
+  }
+  // A list that shows its first five until it is asked for the rest. ``draw`` fills one item.
+  function folded(parent, className, things, key, draw) {
+    var list = make("ul", className, "", parent), open = !!S.unfolded[key];
+    things.forEach(function (thing, index) {
+      var item = make("li", "", "", list);
+      draw(item, thing, index);
+      item.hidden = !open && index >= FOLD;
+    });
+    if (things.length <= FOLD) return list;
+    var more = button("re-more", open ? "Show fewer" : "Show " + (things.length - FOLD) + " more", parent);
+    more.setAttribute("aria-expanded", String(open));
+    more.setAttribute("data-at", "more " + key);
+    more.addEventListener("click", function () {
+      S.unfolded[key] = !open;
+      if (key.indexOf(REPORT) === 0) paintReport();
+      else {
+        S.shown = {};
+        paint();
+      }
+    });
+    return list;
+  }
+  function markWords(model) {
+    var old = [], none = false, to = model.target.type_mark;
+    model.groups.forEach(function (group) {
+      if (group.way === "left") return;
+      if (!group.type_mark) none = true;
+      else if (old.indexOf(group.type_mark) < 0) old.push(group.type_mark);
+    });
+    if (!model.counts.changed && !model.counts.replaced) return "";
+    if (!old.length) return to ? "Type Mark: " + to + ", where there was none." : "";
+    var from = old.length > 3 ? old.length + " Type Marks" : (old.length === 1 ? "Type Mark " : "Type Marks ") + join(old);
+    var one = old.length === 1;
+    if (!to) return from + (one ? " goes." : " go.") + " The new type has none.";
+    if (one && old[0] === to && !none) return "Type Mark " + to + " stays.";
+    return from + (one ? " becomes " : " become ") + to + ".";
+  }
+  function paintOld() {
+    var holder = $("old-side"), elements = S.data.elements, number = sum(elements, function (each) { return each.count; });
+    var marks = !plan();                    // once there is a new type, one line says what becomes of them
+    var closed = !!S.type && elements.length > 3 && !S.unfolded["all old"];         // the cards name them all
+    var key = JSON.stringify([elements, marks, closed, S.unfolded.old]);
+    S.seen = closed ? [] : (S.unfolded.old ? elements : elements.slice(0, FOLD)).map(function (each) { return each.type; });
+    if (S.shown.old === key) return;
+    S.shown.old = key;
+    rebuild(holder, function () {
+      make("p", "re-side__label", "Picked", holder);
+      make("p", "re-side__count", !number ? "No elements" :
+        count(number, "element") + (elements.length > 1 ? " of " + elements.length + " types" : ""), holder);
+      function one(parent, each, words) {
+        picture(each.type, elements.length > 1 ? "re-pic--small" : "", parent);
+        var names = make("div", "re-side__names", "", parent);
+        make("span", "re-side__name", words, names);
+        make("span", "re-side__detail", each.category, names);
+        if (marks && each.type_mark) make("span", "re-side__detail", "Type Mark " + each.type_mark, names);
+      }
+      if (closed) {
+        var open = button("re-more", "Show them", holder);
+        open.setAttribute("aria-expanded", "false");
+        open.setAttribute("data-at", "more old");           // where the button of the open list is
+        open.addEventListener("click", function () {
+          S.unfolded["all old"] = true;
+          paint();
+        });
+      } else if (elements.length === 1) one(make("div", "re-side__one", "", holder), elements[0], elements[0].name);
+      else if (elements.length) {
+        folded(holder, "re-side__list", elements, "old", function (item, each) { one(item, each, each.count + " x " + each.name); });
+      }
+    });
+  }
+  function paintNew() {
+    var holder = $("new-side"), model = plan(), type = S.types[S.type];
+    var target = model ? model.target : type ? { name: fullName(type), category: type.category, type_mark: type.type_mark } : null;
+    var key = JSON.stringify([S.type, target && target.name, target && target.category]);
+    if (S.shown["new"] === key) return;
+    S.shown["new"] = key;
+    clear(holder);
+    make("p", "re-side__label", "New type", holder);
+    if (!target) {
+      make("p", "re-side__none", "Not chosen yet", holder);
+      return;
+    }
+    var row = make("div", "re-side__one", "", holder), art = picture(S.type, "", row);
+    var names = make("div", "re-side__names", "", row);
+    make("span", "re-side__name", target.name, names);
+    make("span", "re-side__detail", target.category, names);
+    if (S.slide && window.ToolMotion) {
+      window.ToolMotion.animate(art, [{ opacity: 0, transform: "translateX(-28px)" }, { opacity: 1, transform: "none" }]);
+    }
+    S.slide = false;
+  }
+
+  /* ================================================================
+     The cards
+     ================================================================ */
+  var GOES = { "Dimensions": ["dimension"], "Dimension segments": ["dimension segment"], "Nested families": ["nested family", "nested families"], "Tags": ["tag"] };
+  function goesWords(goes) {
+    return goes.map(function (each) {
+      return has(GOES, each.name) ? count(each.count, GOES[each.name][0], GOES[each.name][1]) : each.name + " (" + each.count + ")";
+    });
+  }
+  function wayWords(way, number) {
+    if (way === "changed") return "Revit changes the type. The " + (number === 1 ? "element stays." : "elements stay.");
+    return number === 1 ? "A new one takes its place. The old one is deleted." :
+      "A new one takes the place of each. The old ones are deleted.";
+  }
+  // What is as one would hope.
+  function keepsWords(group) {
+    if (group.way === "changed") return "Place, tags and dimensions stay.";
+    var tags = sum(group.tags, function (tag) { return tag.how === "moves" ? tag.count : 0; });
+    return tags ? "Place, rotation and " + count(tags, "tag") + " come along." : "Place and rotation come along.";
+  }
+  function valueWords(value, group) {
+    var shown = value.shown.filter(Boolean), said = shown.slice(0, FOLD).join(", ");
+    if (shown.length > FOLD) said += " and " + (shown.length - FOLD) + " more";
+    if (value.count < group.count) said += (said ? ", " : "") + "on " + value.count + " of the " + group.count;
+    var why = has(VALUE_WHY, value.why) ? VALUE_WHY[value.why] : value.why.replace(/\.$/, "");
+    return value.name + (said ? ": " + said : "") + (why ? " (" + why + ")" : "");
+  }
+  // Each reason once, with its values after it, in the order that they first come.
+  function byReason(list) {
+    var reasons = [], values = {};
+    list.forEach(function (each) {
+      if (!has(values, each.why)) { values[each.why] = []; reasons.push(each.why); }
+      values[each.why].push(each);
+    });
+    return reasons.map(function (why) { return { why: why, things: values[why] }; });
+  }
+  function tagNames(tags) {
+    return join(tags.map(function (tag) { return tag.type_name + (tag.count > 1 && tags.length > 1 ? " (" + tag.count + ")" : ""); }));
+  }
+  // What is lost on a card, the weightiest first: [{tone, words, items, key, type}]
+  function losses(group, model) {
+    var lines = [], it = group.count === 1 ? "it" : "them";
+    if (group.goes.length) lines.push({ tone: "delete", words: "Deletes " + join(goesWords(group.goes)) + " with " + it + "." });
+    byReason(group.tags.filter(function (tag) { return tag.how === "lost"; })).forEach(function (reason) {
+      var number = sum(reason.things, function (tag) { return tag.count; });
+      var why = reason.why === NO_FIT && number > 1 ? "These can't be on the new category." :
+        reason.why === BOUND && number > 1 ? "They belong to another annotation." : reason.why;
+      var line = { tone: "delete", words: count(number, "tag") + (number === 1 ? " is" : " are") + " lost: " + tagNames(reason.things) + ". " + why };
+      if (reason.why === NO_FIT && model.tag_types.length) line.type = reason.things[0].type;
+      lines.push(line);
+    });
+    if (group.lost.length) {
+      lines.push({ tone: "value", words: group.lost.length === 1 ? "A value that doesn't come along:" : "Values that don't come along:",
+        items: group.lost.map(function (value) { return valueWords(value, group); }), key: "values" });
+    }
+    if (group.mirrored) {
+      lines.push({ tone: "note", words: (group.count === 1 ? "It" : group.mirrored + " of " + group.count) +
+        " won't be mirrored. The new family can't be." });
+    }
+    if (group.upside_down) {
+      lines.push({ tone: "note", words: (group.count === 1 ? "It hangs" : group.upside_down + " of " + group.count + (group.upside_down === 1 ? " hangs" : " hang")) +
+        " upside down now. " + (group.upside_down === 1 ? "The new one stands upright." : "The new ones stand upright.") });
+    }
+    if (group.connected) {
+      lines.push({ tone: "note", words: (group.count === 1 ? "It is" : group.connected + " of " + group.count + (group.connected === 1 ? " is" : " are")) +
+        " connected to pipes, ducts or circuits. " + (group.connected === 1 ? "The new one isn't." : "The new ones aren't.") });
+    }
+    group.hosts.forEach(function (host) {
+      var one = host.count === 1, cut = has(HOSTS, host.name) && host.name !== "Floors";
+      lines.push({ tone: "note", words: (group.count === 1 ? "It is" : host.count + " of " + group.count + (one ? " is" : " are")) +
+        (host.name === "Floors" ? " on " : " in or on ") + (HOSTS[host.name] || "something else (" + host.name + ")") + " now. " +
+        (one ? "The new one stands free" + (cut ? ", and an opening that it made closes." : ".") :
+          "The new ones stand free" + (cut ? ", and openings that they made close." : ".")) });
+    });
+    return lines;
+  }
+  function otherTags(group, model) {
+    var names = {};
+    model.tag_types.forEach(function (type) { names[type.id] = type.name; });
+    return group.tags.filter(function (tag) { return tag.how === "other" || tag.how === "leaves"; }).map(function (tag) {
+      if (tag.how === "leaves") {
+        return count(tag.count, "tag") + (tag.count === 1 ? " stays on its other elements" : " stay on their other elements") +
+          ", not on the new one: " + tag.type_name + ".";
+      }
+      return count(tag.count, "tag") + (tag.count === 1 ? " gets" : " get") + " another type: " + tag.type_name + " becomes " +
+        (names[tag.to] || "the type that you chose") + ".";
+    });
+  }
+  function drawLoss(list, line, key) {
+    var item = make("li", "re-loss", "", list);
+    item.setAttribute("data-tone", line.tone);
+    make("span", "", line.words, item);
+    if (line.items) folded(item, "re-values", line.items, key + " " + line.key, function (each, words) { each.textContent = words; });
+    if (line.type) {
+      var other = button("re-other", "Choose another tag type", item);
+      other.setAttribute("data-at", "other " + key + " " + line.type);
+      other.addEventListener("click", function () {
+        var menu = S.menus[line.type];
+        if (menu) ui.revealSetting(menu.select);
+      });
+    }
+  }
+  function lineKey(line) { return JSON.stringify([line.tone, line.words, line.items || []]); }
+  function paintCards() {
+    var model = plan(), cards = $("cards"), keep = $("left"), about = $("about-all");
+    var groups = model ? model.groups : [], done = groups.filter(function (group) { return group.way !== "left"; });
+    var key = model ? JSON.stringify([model.groups, model.tag_types, S.unfolded]) : "";
+    if (S.shown.cards === key) return;
+    S.shown.cards = key;
+    var lines = done.map(function (group) { return losses(group, model); });
+    // Values that every card loses alike are said once, above the cards.
+    var everywhere = done.length > 1 ? lines[0].filter(function (line) {
+      var alike = lineKey(line);
+      return line.tone === "value" && lines.every(function (other) { return other.map(lineKey).indexOf(alike) >= 0; });
+    }) : [];
+    var common = everywhere.map(lineKey);
+    var ways = [];
+    done.forEach(function (group) { if (ways.indexOf(group.way) < 0) ways.push(group.way); });
+    var keeps = done.map(keepsWords), once = done.length > 1 && ways.length === 1 && keeps.every(function (words) {
+      return words === keeps[0] && !/\d/.test(words);
+    });
+    var own = lines.map(function (of) { return of.filter(function (line) { return common.indexOf(lineKey(line)) < 0; }); });
+    // Two or more cards that would only say that nothing is lost are one.
+    var fine = done.filter(function (group, index) { return !own[index].length && !otherTags(group, model).length; });
+    if (fine.length < 2 || done.length < 3) fine = [];
+    rebuild(about, function () {
+      if (ways.length === 1) {
+        make("span", "re-about__line", wayWords(ways[0], sum(done, function (group) { return group.count; })), about);
+      }
+      if (once) make("span", "re-about__line", keeps[0], about);
+      if (everywhere.length) {
+        make("span", "re-about__line", "On each card below:", about);
+        var list = make("ul", "re-losses", "", about);
+        everywhere.forEach(function (line) { drawLoss(list, line, "all"); });
+      }
+      var replaced = model ? model.counts.replaced : 0;
+      if (replaced) {
+        make("span", "re-about__line re-about__quiet", "What a view hides or colors on the old " + (replaced === 1 ? "one alone doesn't come along, and what was placed on it loses" :
+          "ones alone doesn't come along, and what was placed on them loses") + " its host.", about);
+      }
+    });
+    show(about, !!about.firstChild);
+    rebuild(cards, function () {
+      done.forEach(function (group, index) {
+        if (fine.indexOf(group) >= 0) return;
+        var id = group.way + " " + group.name + " " + group.why, card = make("li", "re-card", "", cards);
+        var head = make("div", "re-card__head", "", card);
+        make("h3", "re-card__name", group.count + " x " + group.name, head);
+        if (ways.length > 1) {
+          make("span", "re-badge", group.way === "changed" ? "Changed" : "Replaced", head).setAttribute("data-way", group.way);
+          make("p", "re-card__way", wayWords(group.way, group.count), card);
+        }
+        if (own[index].length) {
+          var list = make("ul", "re-losses", "", card);
+          own[index].forEach(function (line) { drawLoss(list, line, id); });
+        }
+        if (!once) make("p", "re-card__keeps", keeps[index], card);
+        var others = otherTags(group, model);
+        if (others.length) {
+          var tags = make("ul", "re-tags", "", card);
+          others.forEach(function (words) { make("li", "", words, tags); });
+        }
+      });
+      if (fine.length) {
+        var rest = make("li", "re-card", "", cards);
+        make("h3", "re-card__name", fine.length + (fine.length < done.length ? " other types lose nothing" : " types lose nothing") + (everywhere.length ? " else" : ""), rest);
+        folded(rest, "re-stay__names", fine, "fine", function (item, group) { item.textContent = group.count + " x " + group.name; });
+        var tags = sum(fine, function (group) { return sum(group.tags, function (tag) { return tag.count; }); });
+        if (!once) make("p", "re-card__keeps", tags ? "Place, rotation and " + count(tags, "tag") + " come along." : "Place and rotation come along.", rest);
+      }
+    });
+    show(cards, done.length > 0);
+    var stay = byReason(groups.filter(function (group) { return group.way === "left"; }));
+    rebuild($("left-groups"), function () {
+      stay.forEach(function (reason) {
+        var block = make("div", "re-stay", "", $("left-groups"));
+        var many = sum(reason.things, function (group) { return group.count; }) > 1;
+        make("p", "re-stay__why", many && has(OVER_MANY, reason.why) ? OVER_MANY[reason.why] : reason.why, block);
+        folded(block, "re-stay__names", reason.things, "left " + reason.why, function (item, group) {
+          item.textContent = group.count + " x " + group.name;
+        });
+        if (reason.why === PINNED) {
+          var go = button("", "Go to “Replace pinned ones, too”", block);
+          go.setAttribute("data-at", "pinned");
+          go.addEventListener("click", function () { ui.revealSetting($("pinned")); });
+        }
+      });
+    });
+    show(keep, stay.length > 0);
+  }
+  function paintPreview() {
+    var model = plan(), gone = goneWords();
+    paintOld();
+    paintNew();
+    var words = model ? markWords(model) : "";
+    text($("mark-line"), words);
+    show($("mark-line"), !!words);
+    text($("gone"), gone || S.gone);
+    show($("gone"), !!(gone || S.gone));
+    var looking = !!S.type && !model && !S.failure && S.slow;
+    text($("looking"), looking ? "Looking at " + chosenName() + " in Revit…" : "");
+    show($("looking"), looking);
+    text($("about-first"), S.ran ? "These are the picked elements as they are now. Choose another type for them, or close this window and pick others." :
+      "Choose the new type. Then you see here what comes along and what is lost.");
+    show($("about-first"), !S.type && !!left());
+    show($("btn-to-list"), !S.type && !!left());
+    paintCards();
+    var problem = "";
+    if (S.failure) {
+      problem = S.failed === "read" ? "The project can't be read. " + sentence(S.failure) :
+        "Revit could not show what happens. " + sentence(S.failure) + (model ? " What is shown here may be old." : "");
+    }
+    text($("preview-problem"), problem);
+    show($("preview-problem"), !!problem);
+  }
+
+  /* ================================================================
+     Settings
+     ================================================================ */
+  function pinnedNumber(model) {
+    return model.counts.pinned || sum(model.groups, function (group) { return group.way === "left" ? 0 : group.pinned; });
+  }
+  function fits(model, id) { return model.tag_types.some(function (type) { return type.id === id; }); }
+  function tagChoices(model) {
+    var found = [], at = {};
+    function add(type, number) {
+      if (!has(at, type)) { at[type] = { type: type, number: 0 }; found.push(at[type]); }
+      at[type].number += number;
+    }
+    model.groups.forEach(function (group) {
+      group.tags.forEach(function (tag) {
+        if (tag.how !== "other" && !(tag.how === "lost" && tag.why === NO_FIT)) return;
+        S.tagNames[tag.type] = tag.type_name;
+        add(tag.type, tag.count);
+      });
+    });
+    // A choice that nothing needs now stays in view, so that it can be taken back. One that the new type can't have is kept for the next type.
+    Object.keys(S.tags).forEach(function (type) { if (fits(model, S.tags[type])) add(type, 0); });
+    return model.tag_types.length ? found : [];
+  }
+  function menuFor(type) {
+    if (has(S.menus, type)) return S.menus[type];
+    var row = make("div", "ws-field re-tag"), id = "tag-" + Object.keys(S.menus).length;
+    var label = make("label", "re-tag__name", "", row);
+    label.setAttribute("for", id);
+    var about = make("p", "re-tag__about", "", row);
+    about.id = id + "-about";
+    var select = make("select", "re-wide", "", row);
+    select.id = id;
+    select.setAttribute("aria-describedby", about.id);
+    select.addEventListener("change", function () {
+      if (select.value) S.tags[type] = select.value;
+      else delete S.tags[type];
+      change();
+    });
+    S.menus[type] = { row: row, label: label, about: about, select: select, key: null };
+    return S.menus[type];
+  }
+  function paintSettings() {
+    var model = plan(), pinned = S.pinned || S.hasPinned, choices = model ? tagChoices(model) : [];
+    show($("pinned-row"), pinned);
+    $("pinned").checked = S.pinned;
+    if (model) {
+      var number = pinnedNumber(model), one = number === 1;
+      text($("pinned-note"), !number ? "" : number + " of the picked elements " + (one ? "is" : "are") + " pinned. " +
+        (!S.pinned ? (one ? "It stays as it is." : "They stay as they are.") : (one ? "It is pinned again afterwards." : "They are pinned again afterwards.")));
+    }
+    var rows = choices.map(function (choice) {
+      var menu = menuFor(choice.type), name = S.tagNames[choice.type];
+      text(menu.label, name);
+      text(menu.about, choice.number ? count(choice.number, "tag") + " can't be on the new category. Use:" :
+        "Use in its place:");
+      var key = JSON.stringify([model.tag_types, choice.number === 1]);
+      if (menu.key !== key) {
+        menu.key = key;
+        clear(menu.select);
+        make("option", "", choice.number === 1 ? "No tag (it is deleted)" : "No tag (they are deleted)", menu.select).value = "";
+        model.tag_types.forEach(function (type) { make("option", "", type.name, menu.select).value = type.id; });
+      }
+      var chosen = fits(model, S.tags[choice.type]) ? S.tags[choice.type] : "";
+      if (menu.select.value !== chosen) menu.select.value = chosen;
+      return menu.row;
+    });
+    arrange($("tag-choices"), rows);
+    show($("step-settings"), pinned || rows.length > 0);
+
+    var said = [];
+    if (model && S.pinned && pinnedNumber(model)) said.push("Pinned ones are replaced, too.");
+    if (model) {
+      Object.keys(S.tags).forEach(function (type) {
+        var to = model.tag_types.filter(function (each) { return each.id === S.tags[type]; })[0];
+        if (to) said.push("Tag type " + S.tagNames[type] + " becomes " + to.name + ".");
+      });
+    }
+    text($("settled-words"), said.join(" "));
+    show($("settled"), said.length > 0);
+  }
+
+  /* ================================================================
+     The header and the foot
+     ================================================================ */
+  // What is deleted and what is lost, in all.
+  function totals(model) {
+    var values = {}, on = 0;
+    model.groups.forEach(function (group) { group.lost.forEach(function (value) { values[value.name] = true; on += value.count; }); });
+    var names = Object.keys(values);
+    // Two cards can share a dimension or a tag, so these are counted where each is one.
+    var known = model.deletes.filter(function (each) { return has(GOES, each.name); }), deleted = goesWords(known);
+    var others = sum(model.deletes, function (each) { return has(GOES, each.name) ? 0 : each.count; });
+    if (others) deleted.push(count(others, "other thing that hangs on " + (others === 1 ? "one" : "them"), "other things that hang on them"));
+    var said = [];
+    if (deleted.length) said.push("Deletes " + join(deleted) + ".");
+    if (names.length === 1) said.push(names[0] + " is lost" + (on > 1 ? " on " + on + " elements." : "."));
+    else if (names.length) said.push(names.length + " values are lost.");
+    return said.join(" ");
+  }
+  function willDo(model) {
+    var changed = model.counts.changed, replaced = model.counts.replaced, stay = model.counts.left, name = model.target.name;
+    var said = changed && replaced ? "Changes " + count(changed, "element") + " and replaces " + replaced + " with " + name + "." :
+      replaced ? "Replaces " + count(replaced, "element") + " with " + name + "." :
+        "Changes " + count(changed, "element") + " to " + name + ".";
+    if (stay) said += " " + stay + (stay === 1 ? " stays as it is." : " stay as they are.");
+    var lost = totals(model);
+    return said + (lost ? " " + lost : "") + " " + UNDO;
+  }
+  // What the foot says: {words, problem}, or null to leave it as it is while an answer is on its way.
+  function footNote() {
+    if (S.applying) return { words: "Revit is replacing…" };
+    if (S.reading) return { words: S.data ? "Reading the project again…" : "Reading the project…" };
+    if (S.failure) return { words: sentence(S.failure) + " Press Try again.", problem: true };
+    if (!S.data) return { words: "Reading the project…" };
+    if (!left()) return { words: goneWords(), problem: true };
+    if (!current()) {
+      if (!S.type || S.onScreen && !S.early) return null;
+      if (S.onScreen) return { words: "Checking the project, then replacing…" };
+      return { words: S.early ? "Revit is still looking at " + chosenName() + ". Press the button when it has." :
+        "Looking at " + chosenName() + " in Revit…" };
+    }
+    var model = S.model, lead = S.lead ? S.lead + " " : "";
+    if (!model.primary.enabled) return { words: lead + model.primary.why };
+    if (S.early) lead += "Check what happens, then press the button again. ";
+    else if (S.again) lead += "Pressing again tries the same change. ";
+    return { words: lead + willDo(model) };
+  }
+  // The line in the slim foot of a low window: what the button does beyond its number.
+  function shortNote(note) {
+    var model = current() && !S.failure && !S.applying && !S.reading ? S.model : null;
+    if (!model || !model.primary.enabled) return note.words;
+    return totals(model) || (model.counts.replaced ? "Deletes nothing but the old elements." : "Only the type changes.");
+  }
+  function stateWords() {
+    if (S.applying) return "Replacing in Revit…";
+    if (S.reading || (!S.data && !S.failure)) return "Reading the project…";
+    if (S.failure) return S.failed === "read" ? "Project not read" : "Preview failed";
+    if (S.slow) return S.type && !plan() ? "Looking at the type…" : "Checking the project…";
+    if (S.after) return S.after;
+    if (!current()) return null;
+    if (!left()) return "Nothing to replace";
+    if (!S.type) return "Choose a type";
+    return S.model.primary.enabled ? "Nothing replaced yet" : "Nothing to replace";
+  }
+  function paintFoot() {
+    var note = footNote(), run = $("btn-apply");
+    if (note) {
+      text($("action-note"), note.words);
+      mark($("foot"), "problem", !!note.problem);
+      text($("short-note"), shortNote(note));
+    }
+    show($("btn-goto"), !$("result").hidden && !!S.lead);
+    text($("apply-label"), S.failure ? "Try again" : current() || S.onScreen ? S.model.primary.label : "Replace");
+    if (S.applying || S.reading) lock(run, true);
+    else if (S.failure) lock(run, false);                  // pressing asks again, and changes nothing
+    else lock(run, !(current() && left() && S.model.primary.enabled));
+    lock($("btn-close"), S.applying);
+  }
+  function paint() {
+    if (S.broken) return;
+    var held = oneColumn() && $("control-rail").contains(document.activeElement) ? document.activeElement : null;
+    var before = held ? held.getBoundingClientRect().top : 0;
+    paintAll();
+    var moved = held && held.isConnected !== false ? held.getBoundingClientRect().top - before : 0;
+    if (moved) window.scrollBy(0, moved);
+  }
+  function paintAll() {
+    if (S.data) {
+      paintSettings();
+      paintPreview();
+      show($("btn-see"), !!S.type);
+      paintList();
+    } else if (S.failure) {
+      text($("preview-problem"), "The project can't be read. " + sentence(S.failure));
+      show($("preview-problem"), true);
+    }
+    // Beside a new plan, the report is about something else.
+    if (S.outcome && !$("result").hidden) text($("result-title"), S.outcome.ran && S.type ? "Last run" : S.outcome.title);
+    paintFoot();
+    var state = stateWords();
+    if (state) text($("tool-state"), state);
+  }
+  function sayNote() {
+    S.said = $("action-note").textContent;
+    ui.announce(S.said);
+  }
+  // What the foot says, announced: the first at once, later ones when they rest, and nothing twice.
+  function say() {
+    clearTimeout(S.sayTimer);
+    var said = $("action-note").textContent;
+    if (S.said === null) {
+      S.said = said;
+      ui.announce("Ready. " + said);
+      return;
+    }
+    if (S.quiet) { S.quiet = false; S.said = said; return; }
+    S.sayTimer = setTimeout(function () {
+      var words = $("action-note").textContent;
+      // The sentence about Undo, once said, is not said after every change.
+      if (words !== S.said) ui.announce(S.said.indexOf(UNDO) >= 0 ? words.replace(UNDO, "").trim() : words);
+      S.said = words;
+    }, SAY_MS);
+  }
+
+  /* ================================================================
+     How settings travel
+     ================================================================ */
+  function stopWaiting() {
+    clearTimeout(S.slowTimer);
+    S.slowTimer = null;
+    S.slow = false;
+  }
+  function moveOn() {
+    S.seq += 1;
+    S.failure = S.failed = "";
+    S.early = false;
+    S.onScreen = S.back = null;
+  }
+  function asText(model) {
+    var all = copy(model);
+    delete all.revision;
+    return JSON.stringify(all);
+  }
+  // Only the answer to the newest question is shown.
+  function send() {
+    if (S.broken || S.reading || S.applying || !S.data) return;
+    var seq = S.seq, type = S.type;
+    S.sent = seq;
+    S.previews += 1;
+    if (!S.slowTimer && !S.slow) S.slowTimer = setTimeout(function () {
+      S.slow = true;
+      paint();
+      if ($("looking").textContent) ui.announce($("looking").textContent);
+    }, SLOW_MS);
+    bridge.call("preview", { state: { type: type, pinned: S.pinned, tags: copy(S.tags) } }).then(function (model) {
+      S.previews -= 1;
+      if (seq !== S.seq) { pump(); return; }
+      stopWaiting();
+      take(model, type);
+    }, function (error) {
+      S.previews -= 1;
+      if (seq !== S.seq) { pump(); return; }
+      stopWaiting();
+      report("preview failed: " + reasonOf(error), error.stack);
+      S.failure = reasonOf(error);
+      S.failed = "preview";
+      S.back = null;
+      paint();
+      sayNote();
+    }).catch(breakDown);
+  }
+  function take(model, type) {
+    var back = S.back;
+    S.back = null;
+    if (type && !model.target) {
+      S.type = "";
+      S.tags = {};
+      S.gone = "The type that you chose is no longer in the project.";
+      ui.announce(S.gone);
+      read();
+      return;
+    }
+    // Picked ones have gone, or something is different since the user was in Revit: read the project again.
+    if ((model.old || (back !== null && asText(model) !== back)) && S.rereads < 2) {
+      var pressed = S.early;
+      S.rereads += 1;
+      read();
+      S.early = pressed;
+      return;
+    }
+    S.rereads = 0;
+    S.model = model;
+    S.modelFor = type;
+    S.answered = S.seq;
+    if (type) S.hasPinned = pinnedNumber(model) > 0;
+    var carryOut = S.early && S.onScreen === asText(model);         // pressed for just this, so it needs no second press
+    if (carryOut) S.early = false;
+    paint();
+    if (carryOut) press();
+    else say();
+  }
+  // A change the user made.
+  function change() {
+    if (S.broken || S.applying || !S.data) return;
+    S.after = S.gone = "";
+    S.again = false;
+    S.lead = "";
+    moveOn();
+    send();
+    paint();
+  }
+
+  /* ================================================================
+     Reading the project
+     ================================================================ */
+  function takeData(data) {
+    var first = !S.data, before = S.data ? S.data.gone : 0;
+    S.data = data;
+    S.types = {};
+    S.numbers = {};
+    data.types.forEach(function (type, index) {
+      S.types[type.id] = type;
+      S.numbers[type.id] = index;
+    });
+    if (first) {
+      S.type = data.state.type;
+      S.pinned = data.state.pinned;
+      S.tags = copy(data.state.tags);
+    }
+    if (S.type && !has(S.types, S.type)) {
+      S.type = "";
+      S.tags = {};
+      S.gone = "The type that you chose is no longer in the project.";
+      ui.announce(S.gone);
+    }
+    if (S.category && !data.types.some(function (type) { return type.category === S.category; })) S.category = "";
+    S.noPicture = {};
+    S.rows = {};
+    S.shown = {};
+    clear($("type-space"));
+    layList();
+    paintTypes();
+    if (data.gone && data.gone !== before) ui.announce(goneWords());
+  }
+  function read() {
+    if (S.broken) return;
+    moveOn();
+    stopWaiting();
+    S.reading = true;
+    paint();
+    bridge.call("init_data").then(function (data) {
+      S.reading = false;
+      if (S.broken) return;
+      takeData(data);
+      $("main-body").inert = false;
+      send();
+      paint();
+    }, function (error) {
+      report("init_data failed: " + reasonOf(error), error.stack);
+      S.reading = S.quiet = S.early = false;
+      if (S.broken) return;
+      S.failure = reasonOf(error);
+      S.failed = "read";
+      paint();
+      sayNote();
+    }).catch(breakDown);
+  }
+  // Revit may have changed while the user was in it.
+  function refresh() {
+    if (S.broken || S.applying || S.reading || !S.data || S.failed === "read") return;
+    // Without a new type a plan says nothing about the elements, so they are read.
+    if (!S.type) {
+      S.quiet = true;
+      read();
+      return;
+    }
+    // The same is asked again. A press meanwhile is meant for what is on screen: see take().
+    var shown = current() && !S.failure ? asText(S.model) : null;
+    moveOn();
+    S.onScreen = S.back = shown;
+    send();
+    paint();
+  }
+
+  /* ================================================================
+     The run
+     ================================================================ */
+  function retry() {
+    if (S.failed === "read") read();
+    else {
+      moveOn();
+      send();
+      paint();
+    }
+  }
+  // A press that runs nothing: the reason is said, and in a low window brought into view, too.
+  function sayWhyNot() {
+    sayNote();
+    $("foot").scrollIntoView({ block: "nearest" });
+  }
+  function press() {
+    if (S.broken || S.applying || S.reading) return;
+    if (S.failure) { retry(); return; }
+    if (!S.data) { sayWhyNot(); return; }
+    // What runs is what the user has seen: a change not yet shown is waited for, and not run.
+    if (!current()) {
+      var unsent = S.sent !== S.seq;
+      S.early = true;
+      if (unsent) send();
+      paint();
+      sayNote();
+      return;
+    }
+    if (!left() || !S.model.primary.enabled) { sayWhyNot(); return; }
+    apply();
+  }
+  function apply() {
+    var retried = S.again;
+    S.applying = true;
+    S.early = S.again = false;
+    S.after = S.gone = S.report = S.lead = "";
+    Object.keys(S.unfolded).forEach(function (key) { if (key.indexOf(REPORT) === 0) delete S.unfolded[key]; });
+    show($("result"), false);               // it is about the run before
+    clearTimeout(S.sayTimer);
+    $("main-body").inert = true;
+    ui.setState("submitting");
+    ui.announce("Revit is replacing.");
+    paint();
+    var answer = null;
+    bridge.call("apply", { revision: S.model.revision }).then(function (result) {
+      answer = result;
+      if (S.broken) answeredBroken(result);
+      else if (result && result.changed) finish(showChanged(result.changed));
+      else if (result && result.done) finish(showDone(result.done, retried));
+      else throw new Error("Revit did not say what happened.");
+    }, function (error) {
+      report("apply failed: " + reasonOf(error), error.stack);
+      if (S.broken) answeredBroken(null);
+      else finish(showFailed(reasonOf(error)));
+    }).catch(function (error) {
+      breakDown(error);
+      answeredBroken(answer);
+    });
+  }
+  // The page broke during the run, and stays as it stopped. All that is left to say is what Revit answered.
+  function answeredBroken(result) {
+    var done = result && result.done, words;
+    if (done && done.status !== "failed") words = sentence(done.summary) + " One Undo takes it all back.";
+    else if (done && done.summary === UNSURE) words = sentence(UNSURE) + " Check the project. One Undo takes it all back.";
+    else if (result && !done && !result.changed) words = "Revit did not say what happened. Check the project.";
+    else words = "Nothing was replaced.";
+    S.applying = false;
+    S.broken = "The page stopped working. " + words + " Close this window and run the tool again.";
+    text($("action-note"), S.broken);
+    text($("short-note"), S.broken);
+    ui.setState(done && done.status === "success" ? "done" : "failure");
+    ui.announce(S.broken);
+  }
+  // Whatever Revit said, the project is read again. After a run the picked elements are the new ones, and no type is chosen.
+  function finish(outcome) {
+    S.applying = false;
+    $("main-body").inert = false;
+    S.quiet = true;
+    if (outcome.ran) {
+      S.type = S.active = "";
+      S.tags = {};
+      S.pinned = S.hasPinned = false;
+      S.model = null;
+    }
+    read();
+    // When not all of it went well the report takes the focus, so that the same press isn't the next thing to hand. When it
+    // did, the preview takes it, which runs nothing. In one column that is out of view under the report, which then has it.
+    if (outcome.clean && !oneColumn()) $("list").focus({ preventScroll: true });
+    else $("result").focus();
+  }
+
+  /* ================================================================
+     The report
+     ================================================================ */
+  // Equal things once, with how many there were, in the order that they first come.
+  function tally(things) {
+    var found = [], at = {};
+    things.forEach(function (thing) {
+      var key = JSON.stringify(thing);
+      if (!has(at, key)) { at[key] = { thing: thing, number: 0 }; found.push(at[key]); }
+      at[key].number += 1;
+    });
+    return found;
+  }
+  function named(each) { return [(each.number > 1 ? each.number + " x " : "") + each.thing[0], each.thing[1]]; }
+  function showResult(title, summary, where, sections, ran) {
+    S.outcome = { title: title, summary: summary, where: where, sections: sections, ran: !!ran };
+    paintReport();
+    $("result").scrollTop = 0;
+    $("result").scrollIntoView({ block: "nearest" });
+  }
+  // Built again when one of its lists is opened or folded.
+  function paintReport() {
+    var said = S.outcome, title = said.title, summary = said.summary, where = said.where, sections = said.sections;
+    var held = $("result").contains(document.activeElement) ? document.activeElement.getAttribute("data-at") : null;
+    show($("result"), true);
+    text($("result-title"), title);
+    text($("result-summary"), summary);
+    text($("result-where"), where);
+    show($("result-where"), !!where);
+    var list = $("result-list"), lines = [title, summary].concat(where || []);
+    clear(list);
+    sections.forEach(function (section, number) {
+      if (!section.lines.length) return;
+      make("h3", "", section.title, list);
+      // A line is words, or [what it is about, what is said of it].
+      folded(list, "", section.lines, REPORT + number, function (item, line) {
+        if (typeof line === "string") { item.textContent = line; return; }
+        make("strong", "", line[0], item);
+        make("span", "", line[1], item);
+      });
+      if (section.ids && section.ids.length) {
+        var one = section.ids.length === 1, find = button("", one ? "Select it in Revit" : "Select them in Revit", list);
+        find.setAttribute("data-at", "select " + number);
+        find.addEventListener("click", function () { selectThese(section.ids, find); });
+      }
+      lines.push(section.title);
+      section.lines.forEach(function (line) { lines.push("- " + (typeof line === "string" ? line : line[0] + ". " + line[1])); });
+    });
+    S.report = "Replace Element\n" + lines.join("\n");
+    text($("btn-copy"), "Copy report");
+    var again = held && controlAt($("result"), held);
+    if (again) again.focus({ preventScroll: true });
+  }
+  function selectThese(ids, find) {
+    if (S.applying || S.broken) return;
+    bridge.call("select", { ids: ids }).then(function (result) {
+      ui.announce(result.selected ? count(result.selected, "element") + " selected in Revit." : "They are no longer there.");
+      ui.flashLabel(find, result.selected ? "Selected" : "No longer there");
+    }, function (error) {
+      report("select failed: " + reasonOf(error), error.stack);
+      ui.announce(sentence(reasonOf(error)));
+      ui.flashLabel(find, "Not selected");
+    }).catch(breakDown);
+  }
+  function showDone(done, retried) {
+    var rows = done.rows || [], warnings = done.warnings || [], failed = done.status === "failed", unsure = done.summary === UNSURE;
+    var stayed = rows.filter(function (row) { return row.reason; });
+    var less = rows.some(function (row) { return row.lost.length || row.tags; });
+    var title = done.status === "success" ? "Done" : done.status === "partial" ? (stayed.length ? "Done, but not all of it" :
+      less ? "Done, but something didn't come along" : "Done, but something is different now") :
+      unsure ? "Check the project" : "Nothing was replaced";
+    var summary = failed && !unsure ? (stayed.length ? (retried ? "Revit refused again." : "Revit refused to replace " +
+      (stayed.length === 1 ? "it." : "them.")) : "Revit would not make the change.") : sentence(done.summary);
+    var where = unsure ? "Look at the project in Revit. One Undo takes the change back." :
+      failed ? "The picked elements are as they were." : "They are selected in Revit.";
+    var values = [], notes = [];
+    rows.forEach(function (row) {
+      row.lost.forEach(function (name) { values.push(name); });
+      row.notes.forEach(function (words) { notes.push(words); });
+    });
+    var tags = {}, order = [];
+    rows.forEach(function (row) {
+      if (!row.tags) return;
+      if (!has(tags, row.name)) { tags[row.name] = 0; order.push(row.name); }
+      tags[row.name] += row.tags;
+    });
+    showResult(title, summary, where, [
+      { title: "Stayed as they were", ids: stayed.map(function (row) { return row.id; }), lines: tally(stayed.map(function (row) { return [row.name, row.reason]; })).map(named) },
+      { title: "Values that didn't come along", lines: tally(values).map(function (each) {
+        return each.thing + ", on " + count(each.number, "element");
+      }) },
+      { title: "Tags that are gone", lines: order.map(function (name) { return count(tags[name], "tag") + " of " + name; }) },
+      { title: "What else is different", lines: tally(notes).map(function (each) {
+        return each.number > 1 ? each.number + " x " + each.thing : each.thing;
+      }) },
+      { title: "Revit also says", lines: warnings }
+    ], true);
+    var gone = sum(rows, function (row) { return row.tags; });
+    var state = done.status === "success" ? "done" : done.status === "partial" ? "partial" : "failure";
+    S.after = done.status === "success" ? "Replaced" : done.status === "partial" ? "Partly replaced" : "Not replaced";
+    S.lead = state === "done" ? "" : stayed.length ? count(stayed.length, "element") + " stayed as " +
+      (stayed.length === 1 ? "it was" : "they were") + ". The report says why." : "Not all of it came along. The report says what.";
+    ui.setState(state);
+    ui.announce(title + ". " + summary + " " + where +
+      (stayed.length ? " " + count(stayed.length, "element") + " stayed as " + (stayed.length === 1 ? "it was." : "they were.") : "") +
+      (values.length ? " " + count(values.length, "value") + " didn't come along." : "") + (gone ? " " + count(gone, "tag") + (gone === 1 ? " is" : " are") + " gone." : ""));
+    S.ran = S.ran || !failed;
+    return { ran: true, clean: done.status === "success" && !rows.length && !warnings.length };
+  }
+  function showChanged(changes) {
+    var words = "The project changed since the preview. Check what happens now, then press the button again.";
+    showResult("Nothing was replaced", words, "", [{ title: "What is different", lines:
+      tally(changes.map(function (change) { return [change.name || "The new type", sentence(change.what)]; })).map(named) }]);
+    S.after = "Project changed";
+    ui.setState("ready");
+    ui.announce("Nothing was replaced. The project changed since the preview. " + count(changes.length, "difference") + " listed in the report.");
+    return { ran: false, clean: false };
+  }
+  function showFailed(reason) {
+    showResult("Nothing was replaced", sentence(reason), "", []);
+    S.again = true;
+    S.after = "Not replaced";
+    ui.setState("failure");
+    ui.announce("Nothing was replaced. " + sentence(reason));
+    return { ran: false, clean: false };
+  }
+  /* ================================================================
+     Buttons and keys
+     ================================================================ */
+  function close() {
+    if (isLocked($("btn-close"))) return;
+    bridge.close().catch(function (error) { report("close failed: " + reasonOf(error), error.stack); });
+  }
+  function closeReport() {
+    show($("result"), false);
+    S.report = "";
+    S.outcome = null;
+    S.lead = "";
+    paint();
+    $("search").focus();
+  }
+  function copyReport() {
+    ui.copyText(S.report).then(function (ok) {
+      ui.flashLabel($("btn-copy"), ok ? "Copied" : "Copy failed");
+      ui.announce(ok ? "Report copied." : "The report could not be copied.");
+    });
+  }
+  function escape(event) {
+    if (event.defaultPrevented || S.broken) return;
+    event.preventDefault();
+    if (S.applying) return;
+    var active = document.activeElement;
+    if (active === $("search") && active.value) {
+      active.value = "";
+      S.query = "";
+      narrowed();
+    } else if (!$("result").hidden && $("result").contains(active)) closeReport();
+    else close();
+  }
+
+  function on(id, name, handler) { $(id).addEventListener(name, handler); }
+  function wire() {
+    on("search", "input", function () {
+      S.query = $("search").value;
+      narrowed();
+    });
+    on("category", "change", function () {
+      S.category = $("category").value;
+      narrowed();
+    });
+    on("type-list", "keydown", moveInList);
+    on("type-list", "focusin", enterList);
+    on("type-list", "scroll", scrolled);
+    on("type-list", "click", function (event) {
+      var row = event.target.closest(".re-type");
+      if (row) choose(row.getAttribute("data-type"));
+    });
+    on("pinned", "change", function () {
+      S.pinned = $("pinned").checked;
+      change();
+    });
+    on("btn-see", "click", function () {
+      $("list").focus({ preventScroll: true });
+      $("title-preview").scrollIntoView({ block: "start" });
+    });
+    on("btn-to-list", "click", function () {
+      $("type-list").focus({ preventScroll: true });
+      $("step-types").scrollIntoView({ block: "start" });
+    });
+    on("btn-settings", "click", function () {
+      var first = Object.keys(S.tags)[0];
+      ui.revealSetting(first && has(S.menus, first) ? S.menus[first].select : $("pinned"));
+    });
+    on("btn-goto", "click", function () {
+      $("result").scrollIntoView({ block: "nearest" });
+      $("result").focus();
+    });
+    on("btn-apply", "click", press);
+    on("btn-close", "click", close);
+    on("btn-copy", "click", copyReport);
+    on("btn-dismiss", "click", closeReport);
+    // A page that broke always closes: what it was waiting for no longer matters to it.
+    bridge.onCloseRequest(function () { if (S.broken || !S.applying) close(); });
+    // In Revit, Escape reaches the page as this event and not as a key.
+    window.addEventListener("{{ ns }}:escape", escape);
+    window.addEventListener("keydown", function (event) { if (event.key === "Escape") escape(event); });
+    window.addEventListener("resize", paintList);
+    window.addEventListener("blur", function () { S.away = true; });
+    window.addEventListener("focus", function () {
+      if (!S.away) return;
+      S.away = false;
+      refresh();
+    });
+  }
+
+  ui.keepWorkspaceOrder($("main-body"));
+  ui.wireResizablePane($("pane-divider"), { layout: $("main-body"), pane: $("control-rail"), property: "--ws-rail",
+    storageKey: "{{ ns }}.replaceElement.rail", initial: 370, min: 300, max: 540, mainMin: 420 });
+  wire();
+  if (window.ResizeObserver) new window.ResizeObserver(paintList).observe($("type-list"));
+  $("main-body").inert = true;
+  if (!bridge.hosted) {
+    stop("This window needs Revit. Run Replace Element from its button.");
+    return;
+  }
+  ui.announce("Reading the project.");       // also makes the announcer before the first result
+  read();
+}());

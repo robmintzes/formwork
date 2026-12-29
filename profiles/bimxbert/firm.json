@@ -131,6 +131,7 @@
     "spline-to-arcs",
     "segment-slicer",
     "inplace-to-loadable",
+    "replace-element",
     "copy-filters",
     "renumber-along-path",
     "grid-bubbles",

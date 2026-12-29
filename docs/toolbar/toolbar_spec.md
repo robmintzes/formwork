@@ -182,6 +182,15 @@ legend component as text notes, or brings them up to date, in a single undoable 
 is adapted from pyChilizer and is under GPL-3.0-only ([ADR 0011](../decisions/0011-tools-under-gpl.md)); live Revit verification is
 required before production use.
 
+## Generated tool registration: Replace Element
+
+The opt-in `replace-element` surface registers `replace-element` (Replace Element, PushButton, elements, High risk, sandbox) in the
+generated firm's **Elements** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/replace_element/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Elements.panel/ReplaceElement.pushbutton`. It puts another family type in the place of
+the picked elements, also one of another category, after a preview, in a single undoable step. High risk, because across categories
+it deletes the old elements, with their dimensions; live Revit verification is required before production use.
+
 ## Generated tool registration: BIM Help
 
 The opt-in `bim-help` surface registers `bim-help` (BIM Help, PushButton, support, Low risk, sandbox) in the generated firm's

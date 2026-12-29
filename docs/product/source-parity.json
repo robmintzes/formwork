@@ -1540,6 +1540,70 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R28",
+      "title": "Replace Element",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/substitute.stack/ReplaceElement.pushbutton",
+        "RG Tools_TEST/RG Tools_TEST.extension/lib/replace_rules"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/substitute.stack/ReplaceElement.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/replace_element/script.py.tmpl",
+            "formwork_engine/templates/replace_element/reader.py.tmpl",
+            "formwork_engine/templates/replace_element/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/replace_rules/rules.py",
+          "targets": [
+            "formwork_engine/templates/replace_element/rules.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/replace_rules/__init__.py",
+          "targets": [
+            "formwork_engine/templates/replace_element/rules.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/replace_rules/tests/conftest.py",
+          "targets": [
+            "tests/test_replace_element_rules.py"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/replace_rules/tests/test_rules.py",
+          "targets": [
+            "tests/test_replace_element_rules.py"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/substitute.stack/ReplaceElement.pushbutton/replace_element_ui.html",
+          "targets": [
+            "formwork_engine/templates/replace_element/tool.html.tmpl",
+            "formwork_engine/templates/replace_element/tool.css.tmpl",
+            "formwork_engine/templates/replace_element/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/substitute.stack/ReplaceElement.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/replace_element/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/substitute.stack/ReplaceElement.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/replace_element/spec.md.tmpl",
+            "formwork_engine/templates/replace_element/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

@@ -1,0 +1,513 @@
+# -*- coding: utf-8 -*-
+"""Replace Element: trying a type out, and the run. This is the only place that changes the project.
+
+Every element gets a transaction of its own, so that one that Revit refuses costs the others nothing, and the run is one step to undo. A new element stays only
+when it is of its type and stands where the old one stood, turned the same way. Nothing is deleted that the window didn't list.
+
+``probe`` makes an element of the new type and takes it back, because nothing in Revit's API says which parameters and tags one can have.
+"""
+from __future__ import absolute_import, division, print_function
+import math
+
+from pyrevit import DB
+from System.Collections.Generic import List
+
+from {{ package }}.changes import Refused, Unsure, edited_by_another, in_part, in_transaction, one_by_one, refused
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+import {{ ns }}_replace_reader as reader
+import {{ ns }}_replace_rules as rules
+
+__author__ = {{ author_literal }}
+
+UNDO, LOOK = "Replace Element", "Replace Element: a look at the new type"
+NONE = DB.ElementId.InvalidElementId
+UP = DB.XYZ(0, 0, 1)
+EXACT = 1e-6            # feet: what is nearer than this needn't be moved
+PHASES = "PHASE_CREATED", "PHASE_DEMOLISHED"        # in this order, or the second can be before the first
+WORKSET = "ELEM_PARTITION_PARAM"                    # last, because once it is on another workset, somebody else may have it
+VIEWS, TRIES = 3, 3     # in how many views a tag is tried, and how many elements
+
+
+class _Back(Exception):
+    """Carries what was seen out of a change that isn't kept."""
+
+    def __init__(self, seen):
+        Exception.__init__(self)
+        self.seen = seen
+
+
+def _try(doc, work):
+    """(what a part of the change returned, None), or (None, why nothing of it is there)."""
+    try:
+        return refused(lambda: in_part(doc, work))
+    except Unsure:
+        raise
+    except Refused as reason:
+        return None, u"{}".format(reason)
+
+
+def _keys(names):
+    return ["revit {}".format(reader.number_of(name)) for name in names]
+
+
+# -- making one, and where it stands -----------------------------------------------------------
+
+def _ready(doc, kind):
+    """Revit makes nothing of a type that isn't used anywhere yet."""
+    if not kind.IsActive:
+        kind.Activate()
+        doc.Regenerate()
+
+
+def _make(doc, kind, point, level, floor):
+    use = DB.Structure.StructuralType
+    use = use.Footing if reader.is_one_of(kind.Category, ("OST_StructuralFoundation",)) else use.NonStructural
+    if floor is not None and level is not None:
+        made = doc.Create.NewFamilyInstance(point, kind, floor, level, use)
+    else:
+        made = doc.Create.NewFamilyInstance(point, kind, level, use) if level is not None else doc.Create.NewFamilyInstance(point, kind, use)
+    if made is None:
+        raise Refused("Revit did not make a new one.")
+    doc.Regenerate()
+    return made
+
+
+def place(doc, kind, element):
+    """A new element of a type where an element is: on its level, and on its floor when Revit does that."""
+    _ready(doc, kind)
+    point, level, floor = element.Location.Point, reader.level_of(doc, element), reader.floor_of(element)
+    if floor is not None:
+        made, why = _try(doc, lambda: _make(doc, kind, point, level, floor))
+        if made is not None:
+            return made
+        log(u"Replace Element: the new one doesn't stand on the floor: {}", why)
+    return _make(doc, kind, point, level, None)
+
+
+def _lift(doc, made, height):
+    """Bring a new element to this height. What stands on a level goes up and down only by its offset, says Autodesk's guide, and which parameter that is depends on the family."""
+    for name in ("INSTANCE_ELEVATION_PARAM", "INSTANCE_FREE_HOST_OFFSET_PARAM"):
+        away = height - made.Location.Point.Z
+        if abs(away) < EXACT:
+            return
+        parameter = made.get_Parameter(getattr(DB.BuiltInParameter, name))
+        if parameter is None or parameter.IsReadOnly:
+            continue
+        before = parameter.AsDouble()
+        refused(lambda: parameter.Set(before + away))
+        doc.Regenerate()
+        if abs(height - made.Location.Point.Z) >= rules.NEAR:
+            refused(lambda: parameter.Set(before))
+            doc.Regenerate()
+    away = height - made.Location.Point.Z
+    if abs(away) >= EXACT:
+        refused(lambda: DB.ElementTransformUtils.MoveElement(doc, made.Id, DB.XYZ(0, 0, away)))
+        doc.Regenerate()
+
+
+def _put(doc, made, point):
+    """Bring a new element to this point. ``_check_place`` has the last word on it."""
+    _lift(doc, made, point.Z)
+    away = point - made.Location.Point
+    if abs(away.X) >= EXACT or abs(away.Y) >= EXACT:
+        refused(lambda: DB.ElementTransformUtils.MoveElement(doc, made.Id, DB.XYZ(away.X, away.Y, 0)))
+        doc.Regenerate()
+
+
+def _is_mirrored(made):
+    return rules.is_mirrored(*reader.ways_of(made))
+
+
+def _mirror(doc, made):
+    """Mirror a new element, by its own controls or else as Revit's Mirror does. Returns whether it is."""
+    before = _is_mirrored(made)
+    for can, flip in ((made.CanFlipHand, made.flipHand), (made.CanFlipFacing, made.flipFacing)):
+        if can and flip():
+            doc.Regenerate()
+            if _is_mirrored(made) != before:
+                return True
+
+    def by_plane():
+        plane = DB.Plane.CreateByNormalAndOrigin(made.HandOrientation, made.Location.Point)
+        DB.ElementTransformUtils.MirrorElements(doc, List[DB.ElementId]([made.Id]), plane, False)
+        doc.Regenerate()
+        if _is_mirrored(made) == before:
+            raise Refused("It isn't mirrored.")
+        return True
+    done, why = _try(doc, by_plane)
+    if why:
+        log(u"Replace Element: the new one can't be mirrored: {}", why)
+    return bool(done)
+
+
+def _stand(doc, made, point, facing, mirrored):
+    """Put a new element where an old one stands, turned and mirrored the same way. Returns whether it is mirrored as that one was."""
+    same = _is_mirrored(made) == mirrored or _mirror(doc, made)
+    now = reader.ways_of(made)[1]
+    angle = math.atan2(rules.cross(now, facing), now[0] * facing[0] + now[1] * facing[1])
+    if abs(angle) > 1e-9:
+        DB.ElementTransformUtils.RotateElement(doc, made.Id, DB.Line.CreateUnbound(made.Location.Point, UP), angle)
+        doc.Regenerate()
+    _put(doc, made, point)          # a control or a mirror that isn't at its insertion point moves it
+    return same
+
+
+def _check_place(made, point, hand, facing, both):
+    """``both`` is whether its width has to lie the same way, too: not when it couldn't be mirrored, or stands upright where the old one hung head down."""
+    ways = reader.ways_of(made)
+    if not rules.is_near(reader.plain(made.Location.Point), reader.plain(point)):
+        raise Refused("The new one was not in the same place.")
+    if not rules.is_near(ways[1], facing) or both and not rules.is_near(ways[0], hand):
+        raise Refused("The new one was not turned the same way.")
+
+
+# -- what it says ------------------------------------------------------------------------------
+
+def _set(parameter, value):
+    if parameter.IsReadOnly or rules.is_same(reader.value_of(parameter), value):
+        return
+    kind = parameter.StorageType
+    typed = eid(value) if kind == DB.StorageType.ElementId else float(value) if kind == DB.StorageType.Double else int(value) if kind == DB.StorageType.Integer else value
+    refused(lambda: parameter.Set(typed))
+
+
+def _carry(doc, element, values):
+    """Give an element these values. Returns the names of those that it doesn't have in the end: one can change another, as a height that follows a width."""
+    order = _keys(PHASES + (WORKSET,))
+    there = reader.by_key(element)
+    for each in sorted(values, key=lambda each: (each["key"] == order[2], order.index(each["key"]) if each["key"] in order else 2)):
+        if each["key"] in there:
+            _set(there[each["key"]], each["value"])
+    doc.Regenerate()
+    there = reader.by_key(element)
+    return [each["name"] for each in values if each["key"] not in there or not rules.is_same(reader.value_of(there[each["key"]]), each["value"])]
+
+
+# -- tags --------------------------------------------------------------------------------------
+
+def _end_of(tag):
+    """Whether the leader of a tag ends where somebody has put it, or None without a leader that says so."""
+    end, _ = refused(lambda: tag.LeaderEndCondition)
+    return None if end is None else end == DB.LeaderEndCondition.Free
+
+
+def _look_of(tag, element):
+    """What makes a tag look as it does, to make another one that does. Read before the element is deleted."""
+    references, free = [reference for reference in tag.GetTaggedReferences() if reference.LinkedElementId == NONE and reference.ElementId == element.Id], _end_of(tag)
+    look = {"references": references, "others": reader.others_on(tag, element), "head": tag.TagHeadPosition, "view": tag.OwnerViewId, "has_leader": bool(tag.HasLeader), "free": free,
+            "orientation": tag.TagOrientation, "angle": refused(lambda: tag.RotationAngle)[0], "end": None, "elbow": None}
+    if references and look["has_leader"]:
+        look["end"] = refused(lambda: tag.GetLeaderEnd(references[0]))[0] if free else None
+        look["elbow"] = refused(lambda: tag.GetLeaderElbow(references[0]) if tag.HasLeaderElbow(references[0]) else None)[0]
+    return look
+
+
+def _give_leader(tag, look, made):
+    """Lay the leader to a new element as it was. Returns whether it is."""
+    references = [reference for reference in tag.GetTaggedReferences() if reference.ElementId == made.Id]
+    as_it_was = True
+    for name, work in (("end", lambda: tag.SetLeaderEnd(references[0], look["end"])), ("elbow", lambda: tag.SetLeaderElbow(references[0], look["elbow"]))):
+        if look[name] is not None:
+            _, why = refused(work) if references else (None, "it has none")
+            if why:
+                log(u"Replace Element: the {} of a leader is not as it was: {}", name, why)
+                as_it_was = False
+    return as_it_was
+
+
+def _move(doc, tag, look, made):
+    """Put a tag on the new element. It stays the tag that it was, with its text, its place, its leader and its other elements. Returns whether its leader is as it was."""
+    tag.AddReferences(List[DB.Reference]([DB.Reference(made)]))
+    tag.RemoveReferences(List[DB.Reference](look["references"]))
+    doc.Regenerate()
+    tag.TagHeadPosition = look["head"]
+    return _give_leader(tag, look, made)
+
+
+def _again(doc, look, made, kind):
+    """(another tag that looks like one that is gone, whether its leader is as it was)"""
+    _ready(doc, kind)
+    tag = DB.IndependentTag.Create(doc, kind.Id, look["view"], DB.Reference(made), look["has_leader"], look["orientation"], look["end"] or look["head"])
+    if look["free"] and tag.CanLeaderEndConditionBeAssigned(DB.LeaderEndCondition.Free):
+        tag.LeaderEndCondition = DB.LeaderEndCondition.Free
+    tag.TagHeadPosition = look["head"]
+    doc.Regenerate()
+    as_it_was = _give_leader(tag, look, made)
+    if look["angle"]:
+        refused(lambda: setattr(tag, "RotationAngle", look["angle"]))
+    return tag, as_it_was
+
+
+def _is_on(tag, element):
+    return tag is not None and tag.IsValidObject and element.Id in list(tag.GetTaggedLocalElementIds())
+
+
+class _Tags(object):
+    """The tags of one element on their way to the new one. ``remade`` is {id of a tag: id of the one that took its place on another element of this run}."""
+
+    def __init__(self, doc, row, element, made, remade):
+        self.doc, self.made, self.remade, self.plans, self.looks = doc, made, remade, row["tags"], {}
+        self.kept, self.missing, self.expected, self.notes, self.new = set(), 0, [], [], {}
+        for plan in self.plans:
+            tag = doc.GetElement(plan["id"])
+            if tag is None:
+                self.missing += plan["how"] in ("moves", "other")
+                continue
+            look = self.looks[plan["id"]] = dict(_look_of(tag, element), kind=tag.GetTypeId())
+            if plan["how"] == "moves":
+                leader, why = _try(doc, lambda: _move(doc, tag, look, made))
+                if not why:
+                    self.kept.add(plan["id"])
+                    self._is_there(plan["id"], leader)
+                    continue
+                log(u"Replace Element: a tag is made again: {}", why)
+            if look["others"]:                  # it is on something else, too, and stays there
+                refused(lambda: tag.RemoveReferences(List[DB.Reference](look["references"])))
+                self.kept.add(plan["id"])
+
+    def _is_there(self, key, leader):
+        self.expected.append(key)
+        if not leader:
+            self.notes.append("The leader of a tag runs another way now.")
+
+    def go_on(self):
+        """After the old element is gone: make those that could not move, and delete those that are on nothing now."""
+        for plan in [plan for plan in self.plans if plan["id"] in self.looks]:
+            left = self.doc.GetElement(plan["id"]) if plan["id"] not in self.kept else None
+            if left is not None and not list(left.GetTaggedReferences()):
+                self.doc.Delete(left.Id)
+            if plan["how"] == "other" or plan["how"] == "moves" and plan["id"] not in self.expected:
+                self._make_again(plan, self.looks[plan["id"]])
+
+    def _make_again(self, plan, look):
+        doc, other = self.doc, self.doc.GetElement(self.remade[plan["id"]]) if plan["id"] in self.remade else None
+        if isinstance(other, DB.IndependentTag) and not _is_on(other, self.made):       # one tag was on two that are both replaced, so one is on both again
+            _, why = _try(doc, lambda: (other.AddReferences(List[DB.Reference]([DB.Reference(self.made)])), doc.Regenerate()))
+            if not why:
+                self._is_there(other.UniqueId, _give_leader(other, look, self.made))
+                return
+        kind = doc.GetElement(plan["to"] or look["kind"])
+        done, why = _try(doc, lambda: _again(doc, look, self.made, kind)) if kind is not None else (None, "its type is gone")
+        if why:
+            log(u"Replace Element: a tag can't be made again: {}", why)
+            self.missing += 1
+            return
+        self.new[plan["id"]] = done[0].UniqueId
+        self._is_there(done[0].UniqueId, done[1])
+        if look["others"] and plan["how"] == "moves":
+            self.notes.append("A tag that is on other elements, too, is a tag of its own here now.")
+
+    def gone(self):
+        """How many tags are not there though the plan said that they come along."""
+        return self.missing + len([key for key in self.expected if not _is_on(self.doc.GetElement(key), self.made)])
+
+
+# -- one element -------------------------------------------------------------------------------
+
+def _goes_with(doc, key):
+    """The elements that Revit deletes when it deletes this one: deleted and taken back, because what it calls the dependents of an element needn't be all."""
+    def work():
+        raise _Back(list(doc.Delete(key)))
+    try:
+        in_part(doc, work)
+    except _Back as back:
+        return [there for there in [doc.GetElement(each) for each in back.seen] if there is not None]
+
+
+def _delete(doc, key, listed, kept):
+    """Delete an old element. Raises when something goes along that isn't ``listed``. ``kept`` are the tags that have to stay."""
+    if doc.GetElement(key).Pinned:
+        doc.GetElement(key).Pinned = False
+    for each in _goes_with(doc, key):
+        name = each.Category.Name if each.Category is not None else ""
+        if each.UniqueId in kept:
+            raise Refused("Revit would delete a tag that has to stay.")
+        if each.Id != key and each.UniqueId not in listed:
+            if name:
+                raise Refused(u"Revit would delete something else along with it ({}).".format(name))
+            log(u"Replace Element: {} goes along, which has no category", type(each).__name__)
+    doc.Delete(key)
+
+
+def _point_of(element):
+    return reader.plain(element.Location.Point) if isinstance(element.Location, DB.LocationPoint) else None
+
+
+def _change(doc, element, kind):
+    """Give an element another type. It stays the element that it is, though Revit may give some a new id. Returns it."""
+    point = _point_of(element)
+    _ready(doc, kind)
+    key = element.ChangeTypeId(kind.Id)
+    doc.Regenerate()
+    if key is not None and key != NONE:
+        element = doc.GetElement(key)
+    if element.GetTypeId() != kind.Id:
+        raise Refused("Revit did not give it the new type.")
+    if point is not None and not rules.is_near(_point_of(element), point):
+        raise Refused("It did not stay in its place.")
+    return element
+
+
+def _replace(doc, element, kind, row, values, remade):
+    """Put a new element in the place of an old one, and delete that. Returns what ``_one`` does."""
+    point, (hand, facing), over, pinned = element.Location.Point, reader.ways_of(element), reader.is_upside_down(element), element.Pinned
+    on_floor = reader.floor_of(element) is not None
+    made = place(doc, kind, element)
+    same = _stand(doc, made, point, facing, rules.is_mirrored(hand, facing, over))
+    if not same and not row["mirrored"]:
+        raise Refused("The new one can't be mirrored.")
+    # Its phase first: a tag can only be on what its view shows.
+    phases = [each for each in values if each["key"] in _keys(PHASES)]
+    lost = _carry(doc, made, phases)
+    tags = _Tags(doc, row, element, made, remade)
+    _delete(doc, element.Id, set([each["id"] for each in row["goes"]] + [plan["id"] for plan in row["tags"]]), tags.kept)
+    lost += _carry(doc, made, [each for each in values if each not in phases])      # its mark after the old one is gone, or there are two
+    tags.go_on()
+    if pinned:
+        made.Pinned = True
+    doc.Regenerate()
+    if made.GetTypeId() != kind.Id:
+        raise Refused("Revit gave the new one another type.")
+    _check_place(made, point, hand, facing, same and not over)
+    if on_floor and not row["host"] and reader.floor_of(made) is None:
+        tags.notes.append("It no longer follows the floor that it stood on.")
+    return {"new": made.UniqueId, "lost": lost, "tags": tags.gone(), "notes": tags.notes, "remade": tags.new, "point": _point_of(made)}
+
+
+def _one(doc, kind, row, values, remade):
+    """Carry out one row. Returns {"new": the unique id of what stands there now, "lost", "tags", "notes", "remade", "point"}. Raises Refused."""
+    element = doc.GetElement(row["id"])
+    if element is None:
+        raise Refused("It is no longer there.")
+    if row["way"] == "replaced":
+        return _replace(doc, element, kind, row, values, remade)
+    element = _change(doc, element, kind)
+    return {"new": element.UniqueId, "lost": _carry(doc, element, values), "tags": 0, "notes": [], "remade": {}, "point": _point_of(element)}
+
+
+def _all_there(doc, kind, done):
+    """Raises when something in Revit, such as another add-in, did something to a new element right after it was made. All of it can still be taken back."""
+    for made in [made for made, _ in done if made is not None]:
+        element = doc.GetElement(made["new"])
+        if element is None or element.GetTypeId() != kind.Id or made["point"] is not None and not rules.is_near(_point_of(element), made["point"]):
+            raise Refused("Something in Revit, perhaps another add-in, changed or deleted a new element right after it was made.")
+
+
+def run(doc, plan, elements):
+    """Carry out a plan that was made just now, from ``elements`` as reader.read gave them. Returns (rules.report, [the unique ids of what stands there now])."""
+    kind, rows, warnings = doc.GetElement(plan["target"]), [row for row in plan["rows"] if row["way"] != "left"], []
+    said, remade = dict((each["id"], each["values"]) for each in elements), {}
+
+    def work(row):
+        values = [each for each in said[row["id"]] if each["key"] in row["keeps"]]
+
+        def carry_out():
+            made, why = refused(lambda: _one(doc, kind, row, values, remade))
+            if made is None:
+                raise Refused(u"Revit refused: {}.".format((why or "it gave no reason").rstrip(".")))
+            remade.update(made["remade"])           # when Revit takes this one back, its tags are gone, and nobody finds them by these ids
+            return made
+        return carry_out
+    try:
+        done = one_by_one(doc, UNDO, [work(row) for row in rows], warnings, lambda done: _all_there(doc, kind, done))
+    except Unsure as reason:
+        return _failed("The change may be partly there", reason), []
+    except Refused as reason:
+        return _failed("Nothing was replaced", reason), []
+    except Exception as error:
+        log(u"Replace Element: failed: {}", error)
+        return _failed("Nothing was replaced", u"Revit stopped the change: {}".format(error)), []
+    nothing = {"new": "", "lost": [], "tags": 0, "notes": []}
+    found = [dict(dict((key, (made or nothing)[key]) for key in nothing), id=row["id"], name=row["name"], way=row["way"], reason=reason or "") for row, (made, reason) in zip(rows, done)]
+    return rules.report(found, len(rows), [u"Revit warns: {}".format(text) for text in warnings]), [each["new"] for each in found if each["new"]]
+
+
+def _failed(summary, reason):
+    return {"status": "failed", "summary": summary, "rows": [], "warnings": [u"{}".format(reason)]}
+
+
+# -- trying a type out -------------------------------------------------------------------------
+
+def _fitting(doc, made, point, views):
+    """[the ids of the tag types that can be on a new element], tried in these views."""
+    def one(kind, view):
+        _ready(doc, kind)
+        return DB.IndependentTag.Create(doc, kind.Id, view, DB.Reference(made), False, DB.TagOrientation.Horizontal, point)
+    found = []
+    for kinds in reader.tag_types(doc) if views else []:
+        if any(_try(doc, lambda: one(kinds[0], view))[0] is not None for view in views):
+            found += [kind.UniqueId for kind in kinds]
+    return found
+
+
+def _views(doc, tagged, elements):
+    """The views in which a tag on these elements can be tried: where the first of them is tagged, and then the others. A 3D view takes tags only while it is locked."""
+    found = []
+    for key in [tag.OwnerViewId for element in elements for tag in tagged.get(eid_int(element.Id), [])]:
+        view = doc.GetElement(key)
+        if key not in found and view is not None and not (isinstance(view, DB.View3D) and not view.IsLocked):
+            found.append(key)
+    return found[:VIEWS]
+
+
+def _look_at(doc, kind, read, tagged):
+    """What a new element of a type is like, made where the first of these elements is. ``read`` is what reader.read says of them."""
+    elements = [doc.GetElement(each["id"]) for each in read]
+    first = elements[0]
+    made = place(doc, kind, first)
+    _put(doc, made, first.Location.Point)
+    seen = {"keys": reader.keys_of(made), "tag_types": [], "flips": True, "floor": False}
+    _carry(doc, made, [each for each in read[0]["values"] if each["key"] in _keys(PHASES)])         # or the views of its tags may not show it
+    seen["tag_types"] = _fitting(doc, made, first.Location.Point, _views(doc, tagged, elements))
+    on_floor = [element for element in elements if reader.floor_of(element) is not None]
+    if on_floor:
+        seen["floor"] = reader.floor_of(made if on_floor[0] is first else place(doc, kind, on_floor[0])) is not None
+    if any(each["mirrored"] for each in read):
+        seen["flips"] = _mirror(doc, made)
+    return seen
+
+
+def _seen(doc, work):
+    """(what ``work`` saw, None), or (None, why it saw nothing). Nothing that it does is kept."""
+    def look():
+        raise _Back(work())
+    try:
+        return None, refused(lambda: in_transaction(doc, LOOK, look, []))[1] or "it gave no reason"
+    except _Back as back:
+        return back.seen, None
+    except Unsure:
+        raise
+    except Refused as reason:
+        return None, u"{}".format(reason)
+
+
+def probe(doc, kind, read):
+    """The type as ``target`` in rules.py. ``read`` is what reader.read says of the elements that it is for."""
+    found = {"id": kind.UniqueId, "name": reader.type_name(kind), "category": kind.Category.Name, "type_mark": reader.type_mark(kind), "why": "", "keys": {}, "tag_types": [], "flips": True, "floor": False,
+             "takes": [each["id"] for each in read if doc.GetElement(each["id"]).IsValidType(kind.Id)]}
+    able = [each for each in read if not each["why"]]
+    takers, others = [each for each in able if each["id"] in found["takes"]], [each for each in able if each["id"] not in found["takes"] and not each["why_new"]]
+    if not kind.IsActive and edited_by_another(doc, kind):       # to give it to one would borrow it, too
+        return dict(found, takes=[], why="Someone else is editing this type, which isn't used anywhere yet.")
+    if not reader.is_free(kind):
+        found["why"] = "This type needs a host or a work plane. Only an element that is placed the same way, of the same category, can get it."
+    elif others:
+        tagged = reader.tags_by_element(doc)
+        others.sort(key=lambda each: not _views(doc, tagged, [doc.GetElement(each["id"])]))     # tags are tried where the first one is, in its phase
+        seen, why = _seen(doc, lambda: _look_at(doc, kind, others, tagged))
+        found.update(seen if seen is not None else {"why": u"Revit can't make one of this type ({}).".format(why.rstrip("."))})
+    if takers and not found["keys"]:
+        found.update(_by_change(doc, kind, takers))
+    return found
+
+
+def _by_change(doc, kind, takers):
+    """The parameters of a type that is only ever given to elements, seen on one of them."""
+    why = ""
+    for each in takers[:TRIES]:
+        seen, why = _seen(doc, lambda: reader.keys_of(_change(doc, doc.GetElement(each["id"]), kind)))
+        if seen is not None:
+            return {"keys": seen}
+        log(u"Replace Element: {} can't be given to one: {}", reader.type_name(kind), why)
+    return {"takes": [], "why": u"Revit can't give them this type ({}).".format(why.rstrip("."))}
