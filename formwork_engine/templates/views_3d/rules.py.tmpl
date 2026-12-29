@@ -53,9 +53,9 @@ def box_of(edges):
     the ways of the model. Raises ValueError with a sentence when the edges are no box."""
     ways = []
     for start, end in edges:
-        across, along, up = [end[axis] - start[axis] for axis in range(3)]
+        across, along = end[0] - start[0], end[1] - start[1]
         length = math.sqrt(across * across + along * along)
-        if length > SAME and abs(up) < SAME:
+        if length > SAME:                   # the others go straight up
             ways.append((across / length, along / length))
     if not ways:
         raise ValueError("Revit does not say where it is.")

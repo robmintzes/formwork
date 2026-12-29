@@ -21,11 +21,12 @@ VIEW_TYPE = ElementId(-1007400)         # one of Revit's own parameters, that vi
 
 class Document(revit_links.Document):
     """``refuses`` maps the name of a view to what Revit says when it gets it. ``forgets`` are the names of texts that a view doesn't keep, and ``shows_all``
-    makes worksets stay visible. ``sorted_by`` are the parameters that the Project Browser is sorted by: texts, or VIEW_TYPE. ``leaves_out(view)`` is
+    makes worksets stay visible. ``read_only`` are names of texts that can't be set. ``sorted_by`` are the parameters that the Project Browser is sorted by: texts, or VIEW_TYPE. ``leaves_out(view)`` is
     its filter. ``browser_fails`` is what Revit says instead of an answer about it."""
 
     def __init__(self, title="Harbor Library", worksets=(), unit="feetFractionalInches"):
         revit_links.Document.__init__(self, title, worksets, unit)
+        self.read_only = ()
         self.refuses, self.forgets, self.shows_all, self.browser_fails, self.usual_3d = {}, (), False, "", None
         self.sorted_by, self.leaves_out, self.browser_name = [], lambda view: False, "Coordination"
 
@@ -110,14 +111,19 @@ class View(Element):
         if self.Document.GetElement(element.Id) is None or element._name in self.Document.without:
             return None
         name = element._name
+        is_held = self._held(name) or name in self.Document.read_only
 
         def write(value):
             self.Document.must_be_open()
+            if is_held:
+                raise Refusal("The parameter is read-only.")
+            if self.texts.get(name) == value:
+                return False                    # Revit may say no to what is so already
             if name not in self.Document.forgets:
                 self.texts = dict(self.texts)       # another one, so that a rollback has the one before
                 self.texts[name] = value
             return name not in self.Document.locked
-        return plain(StorageType="String" if element.is_text else "Integer", IsReadOnly=self._held(name), AsString=staticmethod(lambda: self.texts.get(name)),
+        return plain(StorageType="String" if element.is_text else "Integer", IsReadOnly=is_held, AsString=staticmethod(lambda: self.texts.get(name)),
                      Set=staticmethod(write))
 
 

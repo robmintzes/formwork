@@ -219,7 +219,9 @@ class WorksetTests(ToolCase):
         self.doc.forgets = ()
         self.doc.locked = ("View SubCategory",)
         one("Revit would not set View SubCategory of the view.")
-        self.doc.locked = ()
+        self.doc.locked, self.doc.read_only = (), ("View Category",)
+        one("Revit would not set View Category of the view.")
+        self.doc.read_only = ()
         with mock.patch.object(revit.View3D, "Name", property(lambda view: view._name, lambda view, value: None)):
             report = self.run_("Links")
             self.assertRegex(report["rows"][0]["reason"], r"^Revit called the view 3D View \d+\.$")
@@ -280,6 +282,10 @@ class WorksetTests(ToolCase):
         self.doc.leaves_out = lambda view: view.Name.startswith("3D WORKSET")
         self.assertEqual(self.run_("Links")["rows"][0]["note"], "The Project Browser leaves this view out now, because of its filter.")
 
+    def test_a_text_that_the_view_template_has_set_already(self):
+        self.doc.template.texts = {"View Category": "03-Coordination", "View SubCategory": "03-Coordination 3D"}
+        self.assertEqual((self.run_("Links")["status"], self.new()["3D WORKSET - Links"].texts), ("success", FOLDER))
+
     def test_another_folder_type_and_name(self):
         report = self.run_("Möbel", folder="03-Coordination\x1f", type=self.kind("02 - 3D View Coordination"), prefix="WS ")
         view = self.new()["WS Möbel"]
@@ -305,6 +311,8 @@ class ChangeTests(ToolCase):
     def test_only_the_last_plan_can_be_carried_out(self):
         first = self.window.preview(self.state("Links"))["revision"]
         self.window.preview(self.state("Möbel"))
+        with self.assertRaisesRegex(ValueError, "The list has changed"):
+            self.window.apply(first)
         nothing = self.window.preview(self.state())["revision"]
         for revision in (first, nothing, None):
             with self.assertRaisesRegex(ValueError, "The list has changed"):
@@ -390,6 +398,12 @@ class ScopeBoxTests(ToolCase):
             rows = self.rows()
             self.assertEqual([(rows[name]["status"], rows[name]["why"]) for name in ("Core", "Lobby", "Level 1")],
                              [("wrong", "Revit does not say where it is."), ("wrong", "Revit does not say where it is."), ("new", "")])
+
+    def test_one_without_a_size(self):
+        real = revit.ScopeBox.get_Geometry
+        with mock.patch.object(revit.ScopeBox, "get_Geometry", lambda box, options: [line for line in real(box, options) if line.GetEndPoint(0).Z == line.GetEndPoint(1).Z == 0]):
+            self.window.init_data()
+            self.assertEqual((self.rows()["Core"]["status"], self.rows()["Core"]["why"]), ("wrong", "It has no size."))
 
     def test_a_section_box_that_does_not_go_on(self):
         with mock.patch.object(revit.View3D, "IsSectionBoxActive", property(lambda view: False, lambda view, value: None)):
