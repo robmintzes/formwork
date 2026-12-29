@@ -78,7 +78,8 @@ class TextNote(revit_legends.TextNote):
 
     @property
     def Height(self):
-        return LINE * self.Document.GetElement(self.kind).size * len(self._text.replace("\n", "\r").split("\r")) if self.measured else 0.0
+        kind = self.Document.GetElement(self.kind)
+        return LINE * kind.size * len(self._text.replace("\n", "\r").split("\r")) if self.measured and kind is not None else 0.0
 
     @property
     def Text(self):

@@ -72,10 +72,10 @@ class RecordTests(RuleCase):
         kept = self.rules.dump(record)
         self.assertIn("Größe", kept)
         self.assertEqual(self.rules.load(kept), dict(record, version=1))
-        for change in ({"anchor": [1]}, {"at": "x"}, {"by_hand": ["1", 2]}, {"position": "Middle"}, {"scale": 0}, {"scale": None}, {"text": 5}, {"settings": []}, {"view": None}, {"box": [1, 2, 3]},
+        for change in ({"anchor": [1]}, {"at": "x"}, {"by_hand": ["1", 2]}, {"position": "Middle"}, {"scale": 0}, {"scale": None}, {"text": 5}, {"settings": []}, {"view": None}, {"box": [1, 2, 3]}, {"scale": "48"},
                        {"height": None}):
             self.assertIsNone(self.rules.load(self.rules.dump(dict(record, **change))), change)
-        for text in ("", "{", "[]", "3", "null", "{}", kept.replace('"version": 1', '"version": 2')):
+        for text in ("", "{", "[]", "3", "null", "{}", kept.replace('"version": 1', '"version": 2'), kept.replace('"version": 1', '"version": null')):
             self.assertIsNone(self.rules.load(text), text)
 
 

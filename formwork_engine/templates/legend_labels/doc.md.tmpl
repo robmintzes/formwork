@@ -23,23 +23,25 @@ in that legend and says which labels would change. Labels that are right aren't 
 
 - **It only changes text that it wrote itself.** Everything else in the legend stays as it is.
 - **A label goes along with its component** when you move the component and run the tool again. A label that you moved
-  by hand keeps its new place beside the component. To have it back where the tool would put it, delete it and run
-  the tool again. A pinned label stays where it is, and is never removed.
+  by hand keeps its new place beside the component, until you choose another position for the labels. To have it back
+  right away, delete it and run the tool again. A pinned label stays where it is, and is never removed.
 - **Text that you edited by hand** is replaced by the values of the type. The window points it out first. To keep it,
-  copy the text and delete the original.
+  copy the label to another place in the legend and delete the original: what you wrote in a copy is yours.
 - **A dash** stands for a parameter that the type has without a value. A parameter that the type doesn't have at all
   gets no line. When there is no value in any line, no label is written.
 - **Old labels** are those of components that are gone, or that have nothing to say with these parameters. They are
-  removed unless you turn that off.
-- **A legend that you duplicate with detailing** brings its labels along. Run the tool there, too: it takes over each label
-  that is beside its component. Any other copy of a label counts as your own text and stays.
-- **A line for each parameter is one note** with one text style. With a style for each line, every line is a note, and
-  the tool stacks them by their real height.
+  removed unless you turn that off. The label of a component that is only hidden stays.
+- **A legend that you duplicate with detailing** brings its labels along. Run the tool there, too: it takes over the label of
+  each component, also when you swapped the component for another type. The same goes for a component that you copy together
+  with its label. Any other copy of a label counts as your own text and stays.
+- **All lines are one text note** with one text style. With a style for each line, every line is a note, and the tool stacks
+  them by their real height. When you change the size of a text style, run the tool again.
 - **The distance** to the component is 0.24" on the sheet at any scale. When you change the scale of the legend, run
   the tool again.
-- **Values** look as they do in the type's properties, with the units of the project.
+- **Values** look as they do in the type's properties, with the units of the project. When a type has two parameters with the same
+  name and different values, the tool doesn't choose: it leaves that label alone and says so.
 - **A label in a group, one that someone else is editing,** or one that was changed in the central model is left alone,
-  and the window says which.
+  and the window says which. So is the label of a type that was changed in the central model: reload first.
 - **Undo** takes back a whole run in one step.
 
 ## For developers
@@ -57,7 +59,8 @@ Lee brought into the toolbar that this one comes from. See `LICENSE.txt` and `NO
 **Live check before production:** all six places, with one line and with four, and the distance to the component on a
 sheet; a second run right after the first, which has to say that everything is up to date; a style for each line, with
 a value that has two lines; a component moved alone, moved with its label, and a label moved alone, each followed by a
-run; a label above its component whose text grows; a label with a leader; a pinned one; one in a group; the scale of
-the legend changed; the legend duplicated with detailing, and a component in the copy swapped for another type; a type
-with a value emptied; old labels removed; a workshared project with one label borrowed by someone else; Revit in
-another language; one Undo; light and dark icons.
+run; the size of a text style changed; a label with a leader, from one style to a style for each line and back; a pinned one, and then
+another position; one in a group; the scale of the legend changed; the legend duplicated with detailing, and a component in the
+copy swapped for another type; a component copied together with its label; a copied label with other text in it; a component
+hidden in the legend; a type with a value emptied; old labels removed; a workshared project with one label borrowed by someone else; a legend
+whose view workset somebody else has made editable; Revit in another language; one Undo; light and dark icons.

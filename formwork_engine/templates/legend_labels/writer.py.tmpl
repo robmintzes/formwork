@@ -110,15 +110,16 @@ class Labels(object):
         if note.GetTypeId() != kind.Id:
             note.ChangeTypeId(kind.Id)
         for name, value in (("HorizontalAlignment", side), ("VerticalAlignment", DB.VerticalTextAlignment.Top)):
-            if getattr(note, name) != value:
+            if not note.Pinned and getattr(note, name) != value:
                 setattr(note, name, value)
         return note
 
     def _put(self, part, note, place):
-        """Move a note to its place. One that is pinned stays, and the difference counts as somebody's own doing."""
+        """Move a note to its place. One that is pinned stays, and the difference counts as somebody's own doing, unless it is
+        aligned to another side: then nobody can tell how large it is."""
         if note.Pinned:
-            there = reader.place_of(note)
-            part["by_hand"] = [there[0] - place[0], there[1] - place[1]]
+            there, aligned = reader.place_of(note), reader.side_of(note) == rules.alignment(self.chosen["position"])
+            part["by_hand"] = [there[0] - place[0], there[1] - place[1]] if aligned else [0.0, 0.0]
             return
         wanted = place[0] + part["by_hand"][0], place[1] + part["by_hand"][1]
         if not rules.near(reader.place_of(note), wanted):
@@ -130,7 +131,8 @@ class Labels(object):
             raise Refused("Revit made something else of its label.")
 
     def _differs(self, part, note):
-        return rules.tidy(note.Text) != part["text"] or self.doc.GetElement(note.GetTypeId()).UniqueId != part["style"]
+        kind = self.doc.GetElement(note.GetTypeId())
+        return rules.tidy(note.Text) != part["text"] or kind is None or kind.UniqueId != part["style"]
 
     def changed_since(self):
         """[row] of the labels that aren't as they were written. Another add-in can change what Revit is about to commit."""

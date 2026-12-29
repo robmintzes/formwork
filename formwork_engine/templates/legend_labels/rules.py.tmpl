@@ -148,8 +148,9 @@ def load(text):
     """What ``dump`` kept, or None for something else, or from a newer version."""
     try:
         record = json.loads(text)
-        fine = record["version"] <= RECORD and all(_are_numbers(record[name], 2) for name in ("anchor", "at", "by_hand")) and _are_numbers(record["box"], 4) and (
-            _are_numbers([record["scale"], record["height"]], 2) and record["scale"] > 0 and record["position"] in POSITIONS
+        # In IronPython a text is more than any number, so what a number is comes first.
+        fine = _are_numbers([record["version"], record["scale"], record["height"]], 3) and record["version"] <= RECORD and all(_are_numbers(record[name], 2) for name in ("anchor", "at", "by_hand")) and _are_numbers(record["box"], 4) and (
+            record["scale"] > 0 and record["position"] in POSITIONS
             and all(isinstance(record[name], type(u"")) for name in ("text", "view")) and isinstance(record["settings"], dict))
     except (ValueError, KeyError, TypeError, AttributeError):
         return None

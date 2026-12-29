@@ -68,7 +68,7 @@ class LegendLabelsWindow(WebToolWindow):
         found = self._look()
         return {"title": self.doc.Title, "view": found["view"], "scale": found["scale"], "components": len(found["components"]),
                 "parameters": rules.coverage([component["values"] or {} for component in found["components"]]),
-                "styles": found["styles"], "positions": list(rules.POSITIONS), "state": plans.first_state(found), "again": bool(found["notes"])}
+                "styles": found["styles"], "positions": list(rules.POSITIONS), "state": plans.first_state(found), "again": any(plans.owners(found)[0].values())}
 
     @expose
     def client_error(self, message="", stack=""):

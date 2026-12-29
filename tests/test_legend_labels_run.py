@@ -376,6 +376,35 @@ class AgainTests(ToolCase):
         self.write(position="Bottom Right")
         self.assertEqual(self.top(self.note("D2A")), (16, round(20 - GAP, 6)))
 
+    def test_another_position_for_a_label_that_somebody_moved(self):
+        self.write("Type Mark")
+        self.note("D2").drag(0, -1.5)
+        self.changed()
+        self.preview(position="Top Left")
+        self.assertEqual([(row["moved"], row["back"]) for row in self.model["rows"][:3]], [(False, False), (False, True), (False, False)])
+        self.write()
+        self.assertEqual(self.top(self.note("D2")), (10, round(28 + GAP + 1.5 * 0.09375 / 12 * 48, 6)), "and not 1.5 feet lower, on the door")
+
+    def test_another_position_for_a_pinned_label(self):
+        self.write("Type Mark")
+        note = self.note("D2")
+        note.Pinned = True
+        before = note.HorizontalAlignment, self.top(note)
+        self.write(position="Top Right")
+        self.assertEqual((note.HorizontalAlignment, self.top(note)), before, "all of it stays as it is")
+        self.assertEqual(self.row("Single Glass", model=self.preview())["status"], "same")
+        note.Pinned = False
+        self.write()
+        self.assertEqual((note.HorizontalAlignment, self.top(note)[0]), ("Right", 13))
+
+    def test_a_value_that_starts_with_an_empty_line(self):
+        self.part(GLASS).kind.say("Type Comments", "\r\nCloser by others  \r\nCard reader")
+        self.changed()
+        styles = {"Type Comments": self.style("3/32\" Arial")}
+        self.assertEqual(self.write("Type Comments", with_names=True, styles=styles), "1 label added")
+        self.assertEqual(self.notes()[0].lines(), ["Type Comments :", "Closer by others", "Card reader"])
+        self.assertEqual(self.row("Single Glass", model=self.preview())["status"], "same")
+
     def test_a_note_that_is_aligned_otherwise_by_hand(self):
         self.write("Type Mark")
         note = self.note("D2")
@@ -660,6 +689,9 @@ class CopyTests(ToolCase):
         self.window_on(self.doc.legend)
         self.assertEqual((self.state["names"], self.state["position"], self.preview()["strays"]), (["Type Mark"], "Bottom Left", 1))
         self.assertTrue(stray)
+        revit.copy_of(self.note("D2"), self.doc.empty)
+        self.window_on(self.doc.empty)
+        self.assertEqual((self.init["again"], self.state["names"]), (False, []))
 
     def test_a_copy_that_is_somebodys_own_text(self):
         self.write("Type Mark")
@@ -794,7 +826,9 @@ class RefusalTests(ToolCase):
 
         def without_a_mark(name):
             self.note("D2").stored = {}
-        for change in (elsewhere, without_a_mark):
+        def without_a_style(name):
+            self.note("D2").kind = revit.NONE
+        for change in (elsewhere, without_a_mark, without_a_style):
             for note in self.notes():
                 self.doc.elements.pop(note.Id.Value)
             self.doc.at_commit = change
@@ -841,6 +875,18 @@ class RefusalTests(ToolCase):
         twin = revit.copy_of(first, self.view)
         twin.stored = {key: dict(stored, uid=twin.UniqueId) for key, stored in first.stored.items()}
         self.assertEqual(self.call("apply", revision=self.model["revision"])["changed"], [what])
+
+    def test_what_else_can_change_before_the_press(self):
+        self.write("Type Mark")
+        self.preview(position="Top Left")
+        self.doc.legend._scale = 96
+        self.assertEqual(self.call("apply", revision=self.model["revision"])["changed"], [{"name": "", "what": "The legend has another scale."}])
+        self.write()
+        self.doc.elements.pop(self.part(GLASS).Id.Value)
+        self.changed()
+        self.assertEqual(self.preview()["primary"]["label"], "Remove 1 old label")
+        self.note("D2").Pinned = True
+        self.assertEqual(self.call("apply", revision=self.model["revision"])["changed"], [{"name": "D2", "what": "This old label would not go, or not as it was."}])
 
     def test_only_the_last_preview_can_run(self):
         first = self.preview("Type Mark")["revision"]

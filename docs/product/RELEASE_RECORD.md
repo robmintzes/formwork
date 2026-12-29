@@ -1030,11 +1030,17 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - A label that changes stays the same text note, with its leaders. The source deleted it and made another one, and when that failed the label was gone.
   - Going from one note to a note for each line, or back, always takes the first ones away. The source left them under the new ones when old notes weren't
     to be removed.
-  - A label that somebody moved keeps its place beside the component, and a pinned one stays.
+  - A label that somebody moved keeps its place beside the component until another position is chosen, and a pinned one stays.
+  - A text style whose size has changed moves the lines under it. The source took such a label for unchanged.
 - **Changed, because it deleted what it shouldn't:** a copy of a label that somebody made and edited is their own text now. The source took it for a duplicate of its
-  own. In a duplicated legend, and beside a copied component, a copy is taken over instead of being written again. When a type can't be read, its label stays.
+  own. In a duplicated legend, and beside a copied component, a copy is taken over instead of being written again, also after the component was swapped for another
+  type. When a type or one of its parameters can't be read, or a component is only hidden, its label stays. An old label goes with all of its notes or not at all.
+- **Changed, because it could say something wrong:** of two parameters with the same name the source took the last. Here one without a value doesn't count, and two that
+  disagree are left alone with a sentence.
 - **Changed for the lines:** a value with two lines is one line of the label with one text style. The source counted it as two, so that the styles below went to the
-  wrong lines.
+  wrong lines. Each note is the line of its parameter, whatever the order is, and not the line with a number.
+- **Changed for the place:** a label above a component is aligned to its top, too, and its bottom is measured. The source aligned it to its bottom, and Autodesk's
+  documentation doesn't say what the place of such a note means.
 - **Changed for workshared projects:** a component is known by its unique id, because the number of a new one can change when it is synchronized. A label that
   somebody else is editing, or that is newer in the central model, is left alone, and the window says so.
 - **Added:** the window starts with the settings of the last run in that legend, which it reads from the labels, so that an update is one press.
