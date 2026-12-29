@@ -11,7 +11,9 @@
   var SLOW_MS = 400, SAY_MS = 500, TYPING_MS = 300;
   var HOLD_MS = 1000;                     // how long the button waits after Stop has turned into something else by itself
   var ONE_COLUMN = "(max-width: 760px)";          // as in the styles
+  var PAGE_ROWS = 10;                     // how far Page Up and Page Down go in the list
   var UNDO = "Undo in Revit takes back one view at a time.";
+  var CHANGE_TEXT = "Change the text before each name.";
   var BROKEN = "The page stopped working, so nothing can be made. Close this window and run the tool again.";
   var BROKEN_MIDWAY = "The page stopped working while Revit was making views, so Revit was asked to stop after the view it is making. " +
     "Look at the Project Browser. " + UNDO + " Then close this window and run the tool again.";
@@ -27,6 +29,8 @@
     busy: false, stopping: false, closeAfter: false, progress: null, quarter: 0, holding: false, holdTimer: null,
     filter: "all", query: "", stay: Object.create(null), current: null, anchor: null, shift: false,
     after: "", state: "ready", refused: Object.create(null), left: Object.create(null), fade: [],
+    ran: false,                           // whether this window has made a run, after which the report says how to undo
+    place: null, reportPlace: "",         // where the list was before a run, and the one folder that the report on screen names
     notice: "", focused: false, away: false, asking: false, broken: "", report: ""
   };
   var rowsById = Object.create(null);
@@ -121,6 +125,11 @@
   function makeable(id) { var status = statusOf(id); return status !== "there" && status !== "wrong"; }
   function checkedIds() { return sources().map(function (each) { return each.id; }).filter(function (id) { return S.checked[id]; }); }
   function makes() { return sources().filter(function (each) { return S.checked[each.id] && makeable(each.id); }); }
+  // Locked only because of the text before each name, so that a check is still to be seen.
+  function lockedByText(id) { var fault = prefixWhy(); return !!fault && statusOf(id) === "wrong" && S.rows[id].why === fault; }
+  // Whether the row shows as checked.
+  function ticked(id) { return !!S.checked[id] && (makeable(id) || lockedByText(id)); }
+  function tickedCount() { return sources().filter(function (each) { return ticked(each.id); }).length; }
   // What preview takes.
   function settings() { return { checked: checkedIds(), prefix: S.prefix, type: S.type, folder: S.folder }; }
 
@@ -132,7 +141,9 @@
       var row = S.rows[each.id];
       return row && row.status === status && !(fault && row.why === fault);
     }).map(function (each) { return S.rows[each.id][part]; });
-    return found.length > 1 && found[0] && found.every(function (words) { return words === found[0]; }) ? { words: found[0], number: found.length } : null;
+    // Views that the Project Browser leaves out have no place, and that is one thing to say, too.
+    var same = found.length > 1 && (found[0] || part === "where") && found.every(function (words) { return words === found[0]; });
+    return same ? { words: found[0], number: found.length } : null;
   }
 
   /* ================================================================
@@ -146,7 +157,7 @@
   function fits(source) {
     var id = source.id;
     if (S.filter === "new") return makeable(id);
-    if (S.filter === "checked") return S.checked[id] && makeable(id) || !!S.stay[id];
+    if (S.filter === "checked") return ticked(id) || !!S.stay[id];
     if (S.filter === "open") return source.detail === "Open";
     if (S.filter === "closed") return source.detail === "Closed";
     return true;
@@ -185,21 +196,56 @@
     });
     if (held && rowsById[held]) rowsById[held].box.focus({ preventScroll: true });
   }
+  // The first row in view and those after it, with how far down it is: a list that a run changes stays where it was.
+  function placeOf() {
+    var list = $("list");
+    if (!list.scrollTop) return null;                  // at the top it stays at the top
+    var top = list.getBoundingClientRect().top;
+    var rows = Array.prototype.filter.call(list.children, function (item) { return !item.hidden; });
+    for (var at = 0; at < rows.length; at++) {
+      var rect = rows[at].getBoundingClientRect();
+      if (rect.bottom > top + 1) return { ids: rows.slice(at).map(function (item) { return item.getAttribute("data-id"); }), offset: rect.top - top };
+    }
+    return null;
+  }
+  function keepPlace() {
+    var id = S.place.ids.filter(function (each) { return rowsById[each] && !rowsById[each].item.hidden; })[0];
+    if (!id) return;
+    var list = $("list");
+    list.scrollTop += rowsById[id].item.getBoundingClientRect().top - list.getBoundingClientRect().top - S.place.offset;
+  }
+  // Rows that stay are only painted again, so that the list doesn't move.
+  function sameRows() {
+    var built = Array.prototype.map.call($("list").children, function (item) { return item.getAttribute("data-id"); });
+    return built.length === sources().length && sources().every(function (each, at) { return built[at] === each.id; });
+  }
   // What a row says when it can't be checked: a sentence of its own, or a word or two when the sentence is above the list.
   function reasonFor(row, fault, shared) {
     var said = { why: "", tag: "" };
     if (!row) return said;
     if (row.status === "there") {
-      if (shared.there) said.tag = "has a view";
-      else said.why = "Has a view with this name" + (row.where ? ", in " + row.where : "") + ".";
+      if (shared.there || !row.where || row.where === S.reportPlace) said.tag = "has a view";
+      else said.why = "Already has its view, in " + row.where + ".";
     } else if (row.status === "wrong" && row.why !== fault) {
       if (shared.wrong && row.why === shared.wrong.words) said.tag = "can't get one";
       else said.why = row.why;
     }
     return said;
   }
+  // What a screen reader says of a row's box: the reason it can't be checked is part of the name, in a few words.
+  function rowLabel(source, name) {
+    var detail = isBox() ? source.detail ? ", " + source.detail : "" : ", " + source.detail.toLowerCase();
+    var lead = source.name + detail + ". ";
+    if (lockedByText(source.id)) return lead + "No view until the text before the name is changed.";
+    if (statusOf(source.id) === "there") return lead + "Has a view: " + name + ".";
+    if (!makeable(source.id)) return lead + "Can't get a view.";
+    return lead + "View name " + name;
+  }
   function paintList() {
-    var fault = prefixWhy(), shared = { there: sharedOf("there", "where", fault), wrong: sharedOf("wrong", "why", fault) };
+    var fault = prefixWhy();
+    // With dashes for more than one reason, a row that can't get one says why itself.
+    var there = sources().some(function (each) { return statusOf(each.id) === "there"; });
+    var shared = { there: sharedOf("there", "where", fault), wrong: there ? null : sharedOf("wrong", "why", fault) };
     var shown = shownSources(), ids = shown.map(function (each) { return each.id; });
     if (ids.indexOf(S.current) < 0) S.current = ids.length ? ids[0] : null;
     sources().forEach(function (source) {
@@ -207,23 +253,27 @@
       var said = reasonFor(model, fault, shared), why = said.why;
       show(row.item, ids.indexOf(source.id) >= 0);
       attribute(row.item, "data-status", model ? model.status : "");
-      attribute(row.item, "data-can", can ? "" : "no");
-      var on = can && !!S.checked[source.id];
+      attribute(row.item, "data-can", can ? "" : lockedByText(source.id) ? "later" : "no");
+      var on = ticked(source.id);
       if (row.box.checked !== on) row.box.checked = on;
       lock(row.box, !can);
       row.box.tabIndex = source.id === S.current ? 0 : -1;
-      var detail = isBox() ? source.detail ? ", " + source.detail : "" : ", " + source.detail.toLowerCase();
-      attribute(row.box, "aria-label", source.name + detail + ". View name " + name);
+      attribute(row.box, "aria-label", rowLabel(source, name));
+      text(row.name, source.name);
+      text(row.detail, source.detail);
       text(row.view, name);
       text(row.tag, said.tag);
       show(row.tag, !!said.tag);
       text(row.why, why);
       show(row.why, !!why);
-      attribute(row.box, "aria-describedby", why ? row.why.id : said.tag ? "shared" : fault && model && model.why === fault ? "prefix-problem" : "");
+      attribute(row.box, "aria-describedby", why ? row.why.id : "");
     });
     show($("list"), shown.length > 0);
     var lines = [];
-    if (shared.there) lines.push(shared.there.number + " have a view with their name already, in " + shared.there.words + ".");
+    if (shared.there) {
+      var path = shared.there.words;
+      lines.push(shared.there.number + " already have their view" + (path && path !== S.reportPlace ? ", in " + path : "") + ".");
+    }
     if (shared.wrong) lines.push(shared.wrong.number + " can't get a view. " + sentence(shared.wrong.words));
     text($("shared"), lines.join(" "));
     show($("shared"), lines.length > 0);
@@ -233,6 +283,7 @@
     lock($("btn-uncheck"), S.busy || !checked);
     paintCount(shown);
     paintEmpty(shown);
+    if (S.place) keepPlace();
   }
   function paintCount(shown) {
     var all = sources(), checked = makes(), fault = prefixWhy();
@@ -240,17 +291,18 @@
     var wrong = all.filter(function (each) { return statusOf(each.id) === "wrong"; }).length;
     var parts = [];
     if (!all.length) parts = [];
+    else if (fault) parts.push(tickedCount() + " of " + all.length + " checked");        // what is checked: none can be made now
     else if (!there && !wrong) parts.push(checked.length + " of " + all.length + " checked");
     else {
       parts.push(checked.length + " checked");
-      if (all.length - there - wrong) parts.push((all.length - there - wrong) + " new");
+      if (all.length - there - wrong) parts.push((all.length - there - wrong) + " without a view");
       if (there) parts.push(there + (there === 1 ? " has a view" : " have a view"));
-      if (wrong && !fault) parts.push(wrong + " can't get one");
+      if (wrong) parts.push(wrong + " can't get one");
     }
     if (words().length) parts.push(shown.length + " found");
     else if (S.filter !== "all") parts.push(shown.length + " shown");
     var ids = shown.map(function (each) { return each.id; });
-    var hidden = checked.filter(function (each) { return ids.indexOf(each.id) < 0; }).length;
+    var hidden = all.filter(function (each) { return ticked(each.id) && ids.indexOf(each.id) < 0; }).length;
     if (hidden) parts.push(hidden + " checked not shown");
     text($("count"), parts.join(" · "));
   }
@@ -259,10 +311,11 @@
     if (S.data && !sources().length) said = "This project has no " + many() + ".";
     else if (S.data && !shown.length) {
       var all = sources().filter(fits);
-      var none = S.model && !S.model.counts["new"] ? S.model.counts.wrong ? "No " + one() + " can get a view now." : "Every " + one() + " has its view already." : "";
+      var none = S.model && !S.model.counts["new"] ? S.model.counts.wrong ? "No " + one() + " can get a view now." :
+        "Every " + one() + " already has its view. To make new ones, change the text before each name." : "";      // as primary.why
       if (words().length && all.length) said = "No " + one() + " matches. Try fewer letters.";
       else if (S.filter === "checked") said = "Nothing is checked.";
-      else if (S.filter === "new") said = none || "No " + one() + " is new.";
+      else if (S.filter === "new") said = none || "No " + one() + " is without a view.";
       else if (S.filter === "open" || S.filter === "closed") said = "No " + one() + " is " + S.filter + ".";
       else said = "No " + one() + " matches. Try fewer letters.";
     }
@@ -271,6 +324,7 @@
   }
   function setFilter(value) {
     S.filter = value;
+    S.place = null;
     S.stay = Object.create(null);
     paint();
     sayShown(false);
@@ -297,6 +351,7 @@
   }
   function search() {
     S.query = $("search").value;
+    S.place = null;
     S.stay = Object.create(null);
     if (!S.data) return;
     paintList();
@@ -368,7 +423,7 @@
       return;
     }
     var shown = shownSources().map(function (each) { return each.id; }), at = shown.indexOf(id);
-    var to = { ArrowUp: at - 1, ArrowDown: at + 1, Home: 0, End: shown.length - 1 }[event.key];
+    var to = { ArrowUp: at - 1, ArrowDown: at + 1, PageUp: at - PAGE_ROWS, PageDown: at + PAGE_ROWS, Home: 0, End: shown.length - 1 }[event.key];
     if (to === undefined) return;
     event.preventDefault();
     S.current = shown[Math.max(0, Math.min(shown.length - 1, to))];
@@ -435,7 +490,7 @@
     var type = $("type");
     if (type.value !== S.type) type.value = S.type;
     var kind = typeOf();
-    var note = kind && kind.template ? "The views start with the settings of the view template " + kind.template + ". It doesn't stay on them." : "";
+    var note = kind && kind.template ? "The views start with the settings of the view template " + kind.template + ". The template is not assigned to them." : "";
     text($("type-note"), note);
     show($("type-note"), !!note);
     var none = !S.data.types.length ? "This project has no 3D view type. Make one in Revit first." : "";
@@ -445,29 +500,45 @@
     var folder = $("folder");
     if (folder.value !== S.folder) folder.value = S.folder;
     var levels = S.data.levels, about = "";
-    if (!levels.length) about = "The Project Browser isn't sorted by a text of the views, so Revit decides where they go.";
-    else if (S.folder) about = "Sets " + listOf(levels) + ".";
+    if (!levels.length) about = "This Project Browser has no folders to choose here, so Revit decides where the views go.";
+    else if (S.folder) about = "Gives the views the " + listOf(levels) + " of this folder.";
     else about = "Sets no " + levels.join(" or ") + ", so the views may be listed under ???.";
     text($("folder-note"), about);
     show($("folder-note"), !!about);
+    paintChosen(kind);
+  }
+  // In one column the settings are under the list: one line above it says them.
+  function paintChosen(kind) {
+    var words_ = "Type: " + (kind ? sentence(kind.name) : S.data.types.length ? "none chosen." : "none in this project.");
+    if (S.data.folders.length) {
+      var folder = S.data.folders.filter(function (each) { return each.id === S.folder; })[0];
+      words_ += " Folder: " + (folder ? sentence(folder.name) : "left to Revit.");
+    }
+    text($("chosen-words"), words_);
+    show($("chosen"), true);
   }
 
   /* ================================================================
      The header and the foot
      ================================================================ */
   function refusedCount(made) { return made.filter(function (each) { return S.refused[each.id]; }).length; }
-  // What the button will do, in sentences.
+  // What the button does, in one sentence.
   function willDo() {
     var made = makes(), number = made.length, names = made.map(function (each) { return each.name; });
-    var what = number === 1 ? "Creates a 3D view for " + names[0] + "." :
-      "Creates 3D views for " + (number <= 3 ? listOf(names) : number + " " + many()) + ".";
-    var again = refusedCount(made), lead = "";
-    if (again && again === number) lead = "Tries the refused " + (number === 1 ? "view" : "views") + " again. ";
-    else if (again) lead = "Tries " + count(again, "refused view") + " again. ";
-    else if (number && made.every(function (each) { return S.left[each.id]; })) lead = "Goes on with the views that are left. ";
-    var closed = !isBox() && made.some(function (each) { return each.detail === "Closed"; });
-    var empty = !closed ? "" : number === 1 ? " The view stays empty until you open the workset." : " The view of a closed workset stays empty until you open it.";
-    return lead + what + empty;
+    var whom = number <= 3 ? listOf(names) : number + " " + many(), views = number === 1 ? "a 3D view" : "3D views";
+    var again = refusedCount(made);
+    if (again && again === number) return "Tries again to create " + views + " for " + whom + ".";
+    if (again) return "Creates " + views + " for " + whom + ", " + again + " of them again.";
+    if (number && made.every(function (each) { return S.left[each.id]; }))
+      return "Creates the 3D " + (number === 1 ? "view that is" : "views that are") + " left, for " + whom + ".";
+    return "Creates " + views + " for " + whom + ".";
+  }
+  // The one more sentence that matters now, or "".
+  function alsoSaid() {
+    var made = makes();
+    if (!isBox() && made.some(function (each) { return each.detail === "Closed"; }))
+      return made.length === 1 ? "The view stays empty until you open the workset." : "A closed workset's view stays empty until you open the workset.";
+    return S.ran ? "" : UNDO;
   }
   // {words, problem, goto}, or null to leave the note as it is while an answer is on its way.
   function footNote() {
@@ -488,10 +559,10 @@
     var model = S.model;
     if (!model.primary.enabled) {
       var fault = prefixWhy();
-      if (fault) return { words: model.primary.why + " Change the text before each name.", problem: true, goto: true };
+      if (fault) return { words: model.primary.why + " " + CHANGE_TEXT, problem: true, goto: true };
       return { words: model.primary.why, problem: !S.data.types.length };
     }
-    return { words: (S.early ? "Look at the list, then press again. " : "") + willDo() + " " + UNDO };
+    return { words: S.early ? "Look at the list, then press again. " + willDo() : (willDo() + " " + alsoSaid()).trim() };
   }
   function stateWords() {
     if (S.busy) return S.stopping ? "Stopping…" : "Creating in Revit…";
@@ -500,8 +571,9 @@
     if (S.failure) return S.failed === "read" ? "Project not read" : "List not current";
     if (S.after) return S.after;
     if (S.answered !== S.seq || !S.model) return null;
+    if (prefixWhy()) return "Can't create yet";
     if (!makes().length) return "Nothing checked";
-    return S.model.primary.enabled ? "Nothing made yet" : "Can't create yet";
+    return S.model.primary.enabled ? "Ready" : "Can't create yet";
   }
   function paintFoot() {
     var note = footNote(), button = $("btn-apply");
@@ -544,14 +616,19 @@
   }
 
   /* -- what is announced -- */
+  // The foot, but with a text that Revit won't take the reason itself comes first.
+  function spoken() {
+    var fault = S.data && S.data.types.length && S.answered === S.seq && !S.busy && !S.reading && !S.failure ? prefixWhy() : "";
+    return fault ? sentence(fault) + " " + CHANGE_TEXT : $("action-note").textContent;
+  }
   function sayNote() {
-    S.said = $("action-note").textContent;
+    S.said = spoken();
     ui.announce(S.said);
   }
   // What the foot says, announced: the first at once, later ones when they rest, and nothing twice.
   function say() {
     clearTimeout(S.sayTimer);
-    var said = $("action-note").textContent;
+    var said = spoken();
     if (S.said === null) {
       S.said = said;
       ui.announce("Ready. " + said);
@@ -559,7 +636,7 @@
     }
     if (S.quiet) { S.quiet = false; S.said = said; return; }
     S.sayTimer = setTimeout(function () {
-      var now = $("action-note").textContent;
+      var now = spoken();
       // Only what changed: the sentence about Undo, once said, is not said after every change.
       if (now !== S.said) ui.announce(S.said.indexOf(UNDO) >= 0 ? now.replace(UNDO, "").trim() : now);
       S.said = now;
@@ -622,6 +699,7 @@
     var carryOut = S.early && S.onScreen === asText(model);         // pressed for just this, so it needs no second press
     if (carryOut) S.early = false;
     paint();
+    S.place = null;                                // the list is where it was, and may be scrolled again
     // The rows of the views that were just made fade to what they are now.
     S.fade.forEach(function (id) { if (rowsById[id]) motion.animate(rowsById[id].item, [{ opacity: 0.2 }, { opacity: 1 }], { duration: 500 }); });
     S.fade = [];
@@ -636,6 +714,7 @@
   function change() {
     if (S.broken || S.busy || !S.data) return;
     S.after = S.notice = "";
+    S.place = null;
     S.state = "ready";
     moveOn();
     send();
@@ -645,6 +724,7 @@
   function typed() {
     if (S.broken || S.busy || !S.data) return;
     S.after = S.notice = "";
+    S.place = null;
     S.state = "ready";
     S.refused = Object.create(null);        // another name is another try
     moveOn();
@@ -692,7 +772,10 @@
     }
     buildTypes();
     buildFolders();
-    buildList();
+    if (!sameRows()) {
+      S.place = S.place || placeOf();
+      buildList();
+    }
   }
   function read() {
     if (S.broken) return;
@@ -740,9 +823,10 @@
     }
   }
   function press() {
-    if (S.broken || S.reading) return;
+    if (S.broken) return;
     if (S.busy) { pressStop(); return; }
-    if (S.holding) { sayNote(); return; }
+    if (S.holding) { ui.announce("One moment."); return; }
+    if (S.reading) return;
     if (S.failure) { retry(); return; }
     if (!S.data) { sayWhyNot(); return; }
     // What runs is what the user has seen: a change not yet shown is waited for, and not run.
@@ -767,7 +851,7 @@
     S.stopping = S.closeAfter = S.early = false;
     S.progress = null;
     S.quarter = 0;
-    S.after = S.notice = S.report = "";
+    S.after = S.notice = S.report = S.reportPlace = "";
     show($("report"), false);                   // it is about the run before
     clearTimeout(S.sayTimer);
     clearTimeout(S.typeTimer);
@@ -827,6 +911,8 @@
       ui.announce(said);
       return;
     }
+    S.place = placeOf();
+    S.ran = true;
     endRun();
     var made = done.rows.filter(function (row) { return !row.reason; }).map(function (row) { return row.id; });
     made.forEach(function (id) { delete S.checked[id]; });
@@ -852,9 +938,10 @@
     }
   }
   function finishChanged(changes) {
+    S.place = placeOf();
     endRun();
     if (S.closeAfter) { shut(); return; }
-    var lead = "The project changed since you looked at the list. Check it, then press the button again.";
+    var lead = "The project changed since you looked at the list. Look at the list, then press the button again.";
     showReport("Nothing was made", "", [{ words: lead }, { heading: "What is different", lines: changes.map(function (each) {
       return each.name + ": " + each.what;
     }) }]);
@@ -891,6 +978,7 @@
   }
   // ``blocks`` are {words, tone} or {heading, lines, tone}. ``more`` is what only the copied report has.
   function showReport(title, tone, blocks, more) {
+    S.reportPlace = "";
     show($("report"), true);
     attribute($("report"), "data-tone", tone);
     text($("report-title"), title);
@@ -906,7 +994,7 @@
       attribute(box, "data-tone", block.tone || "");
       make("strong", "v3-report__heading", block.heading, box);
       var list = make("ul", "v3-report__list", "", box);
-      lines.push(block.heading + ":");
+      lines.push(block.bare ? block.heading : block.heading + ":");
       block.lines.forEach(function (line) {
         make("li", "", line, list);
         lines.push(line);
@@ -917,11 +1005,15 @@
     $("report-body").scrollTop = 0;
     $("report").scrollIntoView({ block: "nearest" });
   }
-  // Where the views are, once when it is one folder of the Project Browser.
+  // Where the views are, once when it is one folder of the Project Browser. One that the Project Browser leaves out has no place.
   function placesOf(made) {
     var found = grouped(made.filter(function (row) { return row.where; }), "where");
     if (!found.length) return [];
-    if (found.length === 1) return [{ words: (found[0].names.length === 1 ? "It is in " : "They are in ") + found[0].words + "." }];
+    if (found.length === 1) {
+      var number = found[0].names.length;
+      var lead = number < made.length ? count(number, "view") + (number === 1 ? " is" : " are") : number === 1 ? "It is" : "They are";
+      return [{ words: lead + " in " + found[0].words + "." }];
+    }
     return [{ heading: "Where they are", lines: found.map(function (group) { return group.words + ": " + group.names.join(", "); }) }];
   }
   function showDone(done) {
@@ -932,19 +1024,22 @@
     var after = { success: "Done", partial: "Partly done", failed: "Not made", stopped: "Stopped", unsure: "Look at the project" };
     var title = titles[status], blocks = [];
     if (status !== "failed") blocks.push({ words: sentence(done.summary) });
+    blocks = blocks.concat(placesOf(made));
     if (done.why) blocks.push({ words: sentence(done.why), tone: status === "unsure" ? "danger" : "warn" });
     grouped(failed, "reason").forEach(function (group) {
-      blocks.push({ heading: group.names.length === 1 ? "Not made: " + group.names[0] : "Not made: " + group.names.length + " views",
-        lines: group.names.length === 1 ? [group.words] : [group.words].concat(group.names.join(", ")), tone: status === "unsure" ? "danger" : "warn" });
+      blocks.push({ heading: "Not made (" + group.names.length + ")", bare: true,
+        lines: [group.words, group.names.join(", ")], tone: status === "unsure" ? "danger" : "warn" });
     });
     grouped(notes, "note").forEach(function (group) {
       blocks.push({ heading: group.names.length === 1 ? group.names[0] : count(group.names.length, "view"),
         lines: group.names.length === 1 ? [group.words] : [group.words].concat(group.names.join(", ")) });
     });
     if (done.left.length) blocks.push({ heading: "Not tried yet", lines: [done.left.map(function (each) { return each.name; }).join(", ")] });
-    blocks = blocks.concat(placesOf(made));
+    if (made.length || status === "unsure") blocks.push({ words: UNDO });
     var more = made.length ? ["Made:"].concat(made.map(function (row) { return row.name + (row.where ? " (" + row.where + ")" : ""); })) : [];
     showReport(title, status === "unsure" ? "danger" : "", blocks, more);
+    var places = grouped(made.filter(function (row) { return row.where; }), "where");
+    S.reportPlace = places.length === 1 ? places[0].words : "";
     S.after = after[status];
     S.state = states[status];
     var said = title + ". " + (status !== "failed" ? sentence(done.summary) : "");
@@ -979,7 +1074,7 @@
   function askToClose() {
     if (S.asking) return;
     S.asking = true;
-    ui.ask({ title: "Close without creating?", body: "You checked " + count(makes().length, one(), many()) + ". The checks aren't kept.",
+    ui.ask({ title: "Close without creating?", body: "You checked " + count(tickedCount(), one(), many()) + ". The checks aren't kept.",
       confirm: "Close", cancel: "Keep working" }).then(function (yes) {
       S.asking = false;
       if (yes) shut();
@@ -992,7 +1087,8 @@
   }
   function closeReport() {
     show($("report"), false);
-    S.report = "";
+    S.report = S.reportPlace = "";
+    if (S.data && S.model) paintList();            // the list says where the views are again
     $("search").focus();
   }
   function copyReport() {
@@ -1012,12 +1108,16 @@
       active.value = "";
       search();
     } else if (!$("report").hidden && $("report").contains(active)) closeReport();
-    else if (S.data && makes().length) askToClose();
+    else if (S.data && tickedCount()) askToClose();
     else shut();
   }
   function goToName() {
     $("prefix").scrollIntoView({ block: "nearest" });
     $("prefix").focus();
+  }
+  function goToSettings() {
+    $("step-name").scrollIntoView({ block: "start" });
+    $("prefix").focus({ preventScroll: true });
   }
 
   function on(id, name, handler) { $(id).addEventListener(name, handler); }
@@ -1052,7 +1152,12 @@
       }
     });
     on("type", "change", function () { S.type = $("type").value; change(); });
-    on("folder", "change", function () { S.folder = $("folder").value; change(); });
+    on("folder", "change", function () {
+      S.folder = $("folder").value;
+      change();
+      ui.announce($("folder-note").textContent);
+    });
+    on("btn-settings", "click", goToSettings);
     on("btn-goto", "click", goToName);
     on("btn-apply", "click", press);
     // A held Enter, the tail of the one that brought the focus here, presses nothing.
