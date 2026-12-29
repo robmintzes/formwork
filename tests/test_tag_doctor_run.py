@@ -17,6 +17,7 @@ from tests.test_tool_ports import profile
 PROFILE = profile("bimxbert")
 STALE = "The values that such a tag usually shows are filled in, so these may only be out of date."
 OR_OLD = " If they show something else, they may only be out of date."
+SEVERAL = "What they point at has several materials, and no Mark here: "
 CLOSED = "What they were on is gone, or on a workset that is closed. Open all worksets to find out."
 NEAR = "What they were on is gone, and just one element without a tag stands beside each."
 
@@ -155,6 +156,26 @@ class LookTests(ToolCase):
         everything = {row["id"]: row["view"] for row in (self.look("all"), self.window.model)[1]["rows"]}
         self.assertEqual([everything.get(tag.UniqueId) for tag in tags], ["Level 3 - North", "Level 3 - South", "Level 3", "Level 3"])
 
+    def test_parts_of_a_plan_that_overlap(self):
+        """A tag prints where it is shown, and that part has to be drawn for it."""
+        doc = self.doc
+        whole = doc.views["whole"] = View(doc, "Level 3")
+        parts = [View(doc, "Level 3 - " + name, primary=whole) for name in ("North", "South")]
+        for part, frame in zip(parts, ((0, 100, 0, 100), (50, 200, 0, 100))):
+            part.frame = frame
+        for number, part in zip(("A-103", "A-104"), parts):
+            revit.ViewSheet(doc, number, "Level 3", [part])
+        tag = self.tag("MaterialTags", "whole", [Reference(doc.wall, None, 1)], (75, 50, 0), (MARK,))
+        self.look()
+        self.assertEqual(next(row for row in self.window.model["rows"] if row["id"] == tag.UniqueId)["sheet"], "A-103")
+        parts[0].hides = [tag.Id.Value]
+        self.ui.ActiveView = whole
+        model = self.look()
+        row = next(row for row in self.window.model["rows"] if row["id"] == tag.UniqueId)
+        self.assertEqual((row["sheet"], row["finding"], model["reading"]["sheets"]), ("A-104", "unread", 2), "the whole plan is open, and prints nowhere")
+        parts[1].hides = [tag.Id.Value]
+        self.assertEqual(self.cause_of(self.look(), tag)[0], "hidden")
+
     def test_it_goes_in_steps(self):
         with mock.patch.object(self.script.time, "time", side_effect=range(1000)):
             self.assertEqual(self.window.start("sheets"), {"of": 21})
@@ -242,9 +263,21 @@ class FactTests(ToolCase):
         kind.loaded = True
         inner = revit.RevitLinkInstance(doc.architect, "INTERIORS", revit.Document("INTERIORS"))
         why = ("unknown", "They are on something in a link inside ARCH. Revit doesn't tell a tool more about those.")
+        self.assertEqual(self.one(doc.lost[0])[0], "lost", "an overlay is not part of this project")
+        doc.architect.GetElement(inner.kind).AttachmentType = "Attachment"
+        self.assertEqual(self.one(doc.lost[0])[:2], why, "it could have been in there")
         self.assertEqual(self.one(self.tag(on=[Reference(inner, doc.link)], keeps="?"))[:2], why)
         with mock.patch.object(IndependentTag, "GetTaggedReferences", lambda tag: list(tag.on)):
             self.assertEqual(self.one(doc.lost[0])[:2], why, "Revit names something that ARCH doesn't have itself")
+
+    def test_nothing_is_lost_without_revit_saying_so(self):
+        doc = self.doc
+        why = ("unknown", "Revit gives no reference to what they are on, and doesn't say that it is gone either.", "")
+        for orphaned, on in ((False, doc.fine[0]), (True, doc.fine[0]), (False, doc.lost[0])):
+            with mock.patch.object(IndependentTag, "GetTaggedReferences", lambda tag: []), mock.patch.object(IndependentTag, "IsOrphaned", orphaned), mock.patch.object(IndependentTag, "TagText", "101"):
+                self.assertEqual(self.one(on)[:3], why, "what it is on by its number is still there" if orphaned else "it isn't called orphaned")
+        with mock.patch.object(IndependentTag, "GetTaggedElementIds", side_effect=revit.Refusal("No.")):
+            self.assertEqual(self.one(doc.lost[0])[0], "lost")
 
     def test_a_workset_that_is_closed_somewhere(self):
         """Revit may give no reference at all for what is on it."""
@@ -285,8 +318,8 @@ class FactTests(ToolCase):
         doc, wall = self.doc, self.doc.wall
         values = (MARK, DESCRIPTION)
         for faces, materials, on, title in (
-                ({0: 1}, (0, 1, 2), 0, "The material Default Wall has no Mark."), ({}, (1,), 9, "The material Default Wall has no Mark."), ({}, (0, 2, 3), 9, "The material Drink Rail Face has no Description."),
-                ({}, (1, 2), 9, "The material Default Wall has no Mark."), ({}, (0,), 9, STALE), ({}, (), 9, "What they point at has no material of its own."),
+                ({0: 1}, (0, 1, 2), 0, "The material Default Wall has no Mark."), ({}, (1,), 9, "The material Default Wall has no Mark."), ({}, (0, 2, 3), 9, "What they point at has several materials, and no Description here: The material Drink Rail Face."),
+                ({}, (1, 2), 9, SEVERAL + "The material Default Wall."), ({}, (0,), 9, STALE), ({}, (), 9, "What they point at has no material of its own."),
                 ({0: None}, (1,), 0, "What they point at has no material of its own.")):
             wall.faces, wall.materials = {key: doc.materials[place] if place is not None else None for key, place in faces.items()}, [doc.materials[place].Id for place in materials]
             tag = self.tag("MaterialTags", on=[Reference(wall, None, on)], shows=values)
@@ -299,10 +332,10 @@ class FactTests(ToolCase):
         other = revit.Material(doc, "Tile", "T-1", "")
         wall.materials.append(other.Id)
         tag.drawn_text = "MT-73003?"
-        self.assertEqual(self.one(tag)[:2], ("part", "The material Drink Rail Face has no Description."), "the one whose mark it prints")
+        self.assertEqual(self.one(tag)[:2], ("part", "What they point at has several materials, and no Description here: The material Drink Rail Face."), "the one whose mark it prints")
         tag.drawn_text = "?"
         doc.materials[0].said = {MARK: "", DESCRIPTION: ""}
-        self.assertEqual(self.one(tag)[1], "One of these materials has no Mark: The material Default Wall, The material Paint - White.")
+        self.assertEqual(self.one(tag)[1:3], (SEVERAL + "The material Default Wall, The material Paint - White.", "refresh"))
         direct = self.tag("MaterialTags", on=[doc.materials[1]], shows=values)
         direct.drawn_text = "?"
         self.assertEqual(self.one(direct)[1], "The material Default Wall has no Mark.")
@@ -458,7 +491,7 @@ class ReadTests(ToolCase):
             model = self.window.results()
             self.window.act("refresh", [self.doc.material_tags[3].UniqueId], model["revision"])
         self.assertEqual(self.window.results()["reading"]["tags"], 1)
-        self.assertEqual(self.look()["reading"]["tags"], 5, "the others on that sheet, too: Revit has drawn it with that tag out of its place")
+        self.assertEqual(self.look()["reading"]["tags"], 1, "only that one was out of its place")
 
     def test_views_that_are_on_no_sheet(self):
         model = self.look("all")
@@ -489,11 +522,21 @@ class ReadTests(ToolCase):
             self.ui.log = []
             for tag in doc.material_tags:
                 tag.drawn_text = None
-            self.ui.open, self.ui.active = [doc.views["first"].Id], doc.views["first"]
+            self.ui.open, self.ui.active, self.window.changed = [doc.views["first"].Id], doc.views["first"], True
             self.look("sheets")
             self.ui.enter(sheet, view)
             self.assertEqual(self.read(), ["A-601 Lobby Elevations"])
             self.assertEqual((self.ui.log, self.ui.active, self.ui.open), (log, sheet, [sheet.Id]), "back on the sheet, which stays open")
+
+    def test_what_the_user_opens_meanwhile_stays_open(self):
+        doc = self.doc
+        self.look("all")
+        self.window.read_start(True)
+        self.window.open_next()
+        self.ui.open.append(doc.views["working"].Id)
+        while not self.window.open_next()["finished"]:
+            self.window.read_open()
+        self.assertEqual(self.ui.open, [doc.views["first"].Id, doc.views["working"].Id])
 
     def test_when_revit_is_slow_to_draw(self):
         self.doc.late = True
@@ -605,6 +648,55 @@ class ActTests(ToolCase):
         self.assertEqual(self.act("refresh", old)["warnings"], ["Revit did not put a tag back in its place."])
         self.assertEqual((self.everything(), self.script.reader.plain(old.end)), (before, (41, 0, 0)))
 
+    def test_refreshing_in_the_view_on_a_sheet_that_the_user_is_in(self):
+        doc = self.doc
+        self.look()
+        self.ui.enter(doc.sheets[0], doc.views["first"])
+        self.assertEqual(self.act("refresh", doc.old)["status"], "success")
+        self.assertEqual((self.ui.active, self.ui.open), (doc.sheets[0], [doc.sheets[0].Id]), "the view had a window of its own for that")
+
+    def test_a_material_tag_in_a_view_that_is_open(self):
+        """Revit can have drawn it last while it was out of its place."""
+        doc = self.doc
+        tag = self.tag("MaterialTags", on=[Reference(doc.wall, None, 0)], shows=(MARK,))
+        tag.drawn_text = "?"
+        self.assertEqual(self.act("refresh", tag)["status"], "success")
+        tag.drawn_text = "PT-1"
+        model = self.window.results()
+        self.assertEqual((self.cause_of(model, tag), model["reading"]["tags"]), (None, 6), "it isn't believed yet")
+        self.assertEqual(self.look()["reading"]["tags"], 6)
+        self.read()
+        self.assertIsNone(self.window.results()["reading"])
+
+    def test_the_leader_of_a_room_tag(self):
+        doc, tag = self.doc, self.doc.room_tags[0]
+        tag.keeps, tag.HasLeader, tag.end, tag.elbow = "?", True, XYZ(5, 40, 0), XYZ(5, 42, 0)
+        self.assertEqual(self.act("refresh", tag)["status"], "success")
+        tag.keeps, tag.drifts = "?", True
+        self.assertEqual(self.act("refresh", tag)["warnings"], ["Revit did not put a tag back in its place."])
+        self.assertEqual(self.script.reader.plain(tag.end), (5, 40, 0))
+
+    def test_a_leader_that_revit_says_nothing_about(self):
+        doc, old = self.doc, self.doc.old
+        old.HasLeader, old.unsaid = True, True
+        done = self.act("refresh", old)
+        self.assertEqual([row["reason"] for row in done["rows"]],
+                         ["It isn't refreshed, because Revit doesn't tell enough about its leader (There is no leader end because the tag does not use a free end leader)."])
+        self.assertEqual([event for event in doc.events if event.startswith("one step")], [])
+
+    def test_going_back_that_fails_is_no_failure(self):
+        old, real = self.doc.old, self.script.views.show
+
+        def show(uidoc, view):
+            if self.doc.events[-1].startswith("one step"):
+                raise RuntimeError("Not now.")
+            real(uidoc, view)
+        self.look()
+        self.ui.ActiveView = self.doc.views["second"]
+        with mock.patch.object(self.script.views, "show", show):
+            done = self.act("refresh", old)
+        self.assertEqual((done["summary"], done["warnings"], old.TagText), ("Refreshed 1 tag", ["Revit warns: Revit did not go back to the view that was open before."], "105"))
+
     def test_a_tag_that_does_not_move(self):
         doc = self.doc
         group = self.tag("FurnitureTags", on=[doc.doors[0]], keeps="?")
@@ -659,13 +751,29 @@ class ActTests(ToolCase):
         self.assertEqual(self.act("reattach", tag)["status"], "success")
         self.assertEqual((tag.on[0].ElementId, tag.on[0].LinkedElementId, tag.TagText), (doc.link.Id, linked.Id, "S2"))
 
+    def test_a_tag_that_stays_orphaned_is_made_again(self):
+        doc, tag = self.doc, self.doc.beside
+        doc.keeps_lost = True
+        self.assertEqual([row["note"] for row in self.act("reattach", tag)["rows"]], ["Another tag like it is in its place."])
+        self.assertNotIn(tag, doc.all())
+
+    def test_a_pinned_or_hidden_tag_is_not_made_again(self):
+        doc, tag = self.doc, self.doc.beside
+        doc.never_again, tag.Pinned = True, True
+        self.assertEqual([row["reason"] for row in self.act("reattach", tag)["rows"]], ["Revit doesn't put it on another element, and it is pinned, so it isn't replaced by another tag."])
+        self.assertEqual((tag in doc.all(), tag.Pinned), (True, True))
+        tag.Pinned, doc.views["first"].hides = False, [tag.Id.Value]
+        self.assertEqual([row["reason"] for row in self.act("reattach", tag)["rows"]], ["Revit doesn't put it on another element, and it is hidden, so it isn't replaced by another tag."])
+        self.assertIn(tag, doc.all())
+
     def test_a_tag_that_revit_does_not_put_on_anything_again(self):
         doc, tag = self.doc, self.doc.beside
-        doc.never_again, tag.angle, tag.Pinned = True, 0.5, True
+        doc.never_again, tag.angle, doc.views["first"].overrides = True, 0.5, {tag.Id.Value: "red"}
         done = self.act("reattach", tag)
         self.assertEqual((done["status"], done["summary"], [(row["reason"], row["note"]) for row in done["rows"]]), ("partial", "Reattached 1 tag", [("", "Another tag like it is in its place.")]))
         [made] = [each for each in doc.all() if isinstance(each, IndependentTag) and each.on and each.on[0].ElementId == doc.free.Id]
-        self.assertEqual((tag in doc.all(), made.kind, made.OwnerViewId, self.script.reader.plain(made.head), made.angle, made.Pinned), (False, tag.kind, tag.OwnerViewId, (60, 1, 0), 0.5, True))
+        self.assertEqual((tag in doc.all(), made.kind, made.OwnerViewId, self.script.reader.plain(made.head), made.angle, doc.views["first"].overrides[made.Id.Value]),
+                         (False, tag.kind, tag.OwnerViewId, (60, 1, 0), 0.5, "red"))
         model = self.window.results()
         self.assertEqual((self.cause_of(model, made), model["checked"]), (None, 21), "the new one is looked at, too")
 
@@ -678,8 +786,8 @@ class ActTests(ToolCase):
         self.assertEqual(self.everything(), before)
         done = self.act("delete", *doc.lost)
         self.assertEqual((done["summary"], [row["reason"] for row in done["rows"]], doc.lost[1] in doc.all()), ("Deleted 1 of 2 tags", ["Revit refused: ElementId cannot be deleted."], False))
-        with mock.patch.object(IndependentTag, "AddReferences", lambda tag, references: None), mock.patch.object(IndependentTag, "Create", lambda *args: self.fail("It said that it worked.")):
-            self.assertEqual([row["reason"] for row in self.act("reattach", doc.beside)["rows"]], ["Revit did not put it on that element."])
+        with mock.patch.object(IndependentTag, "AddReferences", lambda tag, references: None), mock.patch.object(IndependentTag, "Create", lambda *args: revit.IndependentTag(doc, doc.kinds["DoorTags"], doc.views["first"], [], (60, 1, 0), (MARK,))):
+            self.assertEqual([row["reason"] for row in self.act("reattach", doc.beside)["rows"]], ["Revit did not put it on that element, and on nothing else."])
 
     def test_delete(self):
         doc = self.doc
@@ -690,7 +798,12 @@ class ActTests(ToolCase):
         doc = self.doc
         doc.lost[0].dependents = [doc.doors[0].Id]
         self.assertEqual([row["reason"] for row in self.act("delete", *doc.lost[:1])["rows"]], ["Something else would go with it (Doors)."])
-        self.assertIn(doc.lost[0], doc.all())
+        self.assertTrue(doc.lost[0] in doc.all() and doc.doors[0] in doc.all())
+        nameless = revit.Element(doc, "Something")
+        nameless.Category, real = None, revit.Document.Delete
+        with mock.patch.object(revit.Document, "Delete", lambda source, key: real(source, key) + real(source, nameless.Id)):
+            self.assertEqual([row["reason"] for row in self.act("delete", doc.lost[1])["rows"]], ["Something else would go with it (something without a name)."])
+        self.assertIn(nameless, doc.all())
 
     def test_when_revit_takes_it_back(self):
         """The original tool said that they were deleted."""
@@ -718,6 +831,14 @@ class ActTests(ToolCase):
             done = self.window.act(action, [tag.UniqueId], model["revision"])
             self.assertEqual((done["status"], [row["reason"] for row in done["rows"]]), ("failed", [reason]))
         self.assertEqual(doc.events, [], "nothing was begun")
+
+    def test_a_tag_that_was_moved_meanwhile(self):
+        doc = self.doc
+        for change in (lambda tag: setattr(tag, "head", XYZ(201, 50, 0)), lambda tag: setattr(tag, "HasLeader", True), lambda tag: setattr(tag, "kind", doc.kinds["FurnitureTags"].Id)):
+            model = self.look()
+            change(doc.lost[0])
+            self.assertEqual([row["reason"] for row in self.act("delete", doc.lost[0], model=model)["rows"]], ["It isn't as the window showed it any more. Look at the new list."])
+            self.assertIn(doc.lost[0], doc.all())
 
     def test_another_element_beside_it(self):
         doc, model = self.doc, self.look()
@@ -801,6 +922,14 @@ class WindowTests(ToolCase):
         doc = self.doc
         doc.views["first"].hides = doc.views["first"].hides + [doc.typed.Id.Value]
         self.assertIsNone(self.cause_of(self.look(), doc.typed))
+        self.read()
+        self.assertEqual(self.cause_of(self.window.results(), doc.material_tags[4])[0], "covered")
+        for change in (lambda view: setattr(view, "turned_off", ("TextNotes",)), lambda view: (setattr(view, "turned_off", ()), setattr(view, "frame", (0, 48, 0, 100)))):
+            change(doc.views["lobby"])
+            self.look()
+            self.read()
+            self.assertEqual(self.cause_of(self.window.results(), doc.material_tags[1])[0], "nothing")
+            self.assertNotIn("covered", [cause["finding"] for cause in self.window.results()["causes"]], "turned off, or outside the crop")
 
     def test_a_project_that_can_only_be_read(self):
         self.doc.IsReadOnly = True

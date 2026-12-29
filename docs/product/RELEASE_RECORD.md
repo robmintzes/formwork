@@ -1162,7 +1162,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - Delete believes Revit's answer to the commit. The source reported "Deleted" also when Revit had taken it back. A tag that is on several elements and lost one can't be deleted any more.
   - A tag that lost its element is only put on another when just one can be meant and the line has named it. It stays the same tag where Revit allows it. The source deleted it and made another one by the nearest element,
     or by the first thing that a ray hit, without asking.
-  - Each tag is looked at again right before anything is done with it. Those that somebody else is editing are left alone.
+  - Each tag is looked at again right before anything is done with it, and has to be where it was, on what it was on. Those that somebody else is editing are left alone.
+  - Nothing is called lost without Revit saying that it is orphaned, while a workset is closed or a link isn't loaded, or when it could have been in a link inside a link.
 - **Changed in what is found:** a room tag that prints "101?" counts; the source passed it. A partial "?" counts as wrong. A mark is compared as a whole word. A tag whose element could be on a closed workset, also in a
   link, or in a link inside a link, is never called lost. Keynotes and painted faces are told apart. A tag in a plan that is on several sheets in parts belongs to the sheet that shows it.
 - **Changed in the run:** the scan goes in short steps, so that it can be stopped and shows how far it is. The source did it in one call.

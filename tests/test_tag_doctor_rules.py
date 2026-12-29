@@ -23,14 +23,14 @@ class RulesCase(unittest.TestCase):
         cls.addClassCleanup(context.__exit__, None, None, None)
 
     def tag(self, key="t", **more):
-        return dict({"owner": more.get("view", "plan"), "filled": False, "id": key, "kind": "element", "category": "Door Tags", "type": "Door Tag : Mark", "view": "plan", "at": (0.0, 0.0), "leader": False, "text": "101", "drawn": True, "hidden": "", "why": "",
+        return dict({"owner": more.get("view", "plan"), "filled": False, "sure": True, "id": key, "kind": "element", "category": "Door Tags", "type": "Door Tag : Mark", "view": "plan", "at": (0.0, 0.0), "leader": False, "text": "101", "drawn": True, "hidden": "", "why": "",
                      "on": [dict(DOOR)], "empty": [], "place": "", "near": None}, **more)
 
     def empty(self, value="Mark", of="a door"):
         return {"value": value, "of": of}
 
     def note(self, key="n", text="MT-29", **more):
-        return dict({"owner": more.get("view", "plan"), "id": key, "view": "plan", "text": text, "at": (0.0, 0.5), "along": (1.0, 0.0), "box": (0.0, 4.0, -1.0, 0.0)}, **more)
+        return dict({"views": [more.get("view", "plan")], "id": key, "view": "plan", "text": text, "at": (0.0, 0.5), "along": (1.0, 0.0), "box": (0.0, 4.0, -1.0, 0.0)}, **more)
 
     def view(self, name="Level 1", sheet="A-101", **more):
         return dict({"name": name, "sheet": sheet, "sheet_name": "Plans" if sheet else "", "sheet_id": "sheet " + sheet if sheet else "", "model": True, "drawn": True, "scale": 48}, **more)
@@ -122,7 +122,8 @@ class JudgeTests(RulesCase):
                 (dict(kind="material", empty=[self.empty("material", "")]), "What they point at has no material of its own.", ""),
                 (dict(kind="room", empty=[self.empty("Name", "Room 104")]), "Room 104 has no Name.", ""),
                 (dict(kind="material", empty=[self.empty("Mark", "The material Paint")]), "The material Paint has no Mark.", ""),
-                (dict(kind="material", empty=[self.empty("Mark", "The material B"), self.empty("Mark", "The material A")]), "One of these materials has no Mark: The material A, The material B.", "")):
+                (dict(kind="material", empty=[self.empty("Mark", "The material B"), self.empty("Mark", "The material A")]), "What they point at has several materials, and no Mark here: The material A, The material B.", "refresh"),
+                (dict(kind="material", sure=False, empty=[self.empty("Mark", "The material A")]), "What they point at has several materials, and no Mark here: The material A.", "refresh")):
             for text, finding in (("?", "nothing"), ("", "nothing"), ("PT-1?", "part")):
                 self.assertEqual(self.said(text=text, **more), (finding, title, action))
 
@@ -187,6 +188,13 @@ class ListTests(RulesCase):
             {"id": "sheet A-9", "name": "A-9 Plans", "tags": ["3"], "prints": True}, {"id": "sheet A-601", "name": "A-601 Plans", "tags": ["1", "2", "5"], "prints": True},
             {"id": "d", "name": "Working", "tags": ["4"], "prints": False}])
         self.assertEqual([self.rules.how_long(number) for number in (0, 1, 2, 4, 14, 54)], ["less than a minute"] * 2 + ["less than a minute", "about 1 minute", "about 4 minutes", "about 14 minutes"])
+
+    def test_what_has_to_be_as_it_was(self):
+        before = self.tag(near={"id": "d", "link": "", "name": "Door 106"})
+        for more, kept in ((dict(), True), (dict(text="102", empty=[self.empty()], hidden="x"), True), (dict(at=(0.0, 0.1)), False), (dict(view="other", owner="plan"), False), (dict(type="Door Tag : Boxed"), False),
+                           (dict(leader=True), False), (dict(on=[]), False), (dict(owner="other"), False)):
+            self.assertEqual(self.rules.is_as_it_was(dict(before, **more), before, "delete"), kept, more)
+        self.assertEqual([self.rules.is_as_it_was(dict(before, near=None), before, action) for action in ("delete", "reattach")], [True, False])
 
     def test_the_report(self):
         good = {"id": "a", "name": "Door Tag", "reason": "", "note": ""}

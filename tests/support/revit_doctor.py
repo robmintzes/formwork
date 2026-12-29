@@ -149,12 +149,12 @@ class Reference(object):
 
 
 class LinkElementId(object):
-    def __init__(self, link, element):
-        self.LinkInstanceId, self.LinkedElementId = link, element
+    def __init__(self, link, element, host=NONE):
+        self.LinkInstanceId, self.LinkedElementId, self.HostElementId = link, element, host
 
 
 class RevitLinkType(Element):
-    loaded = True
+    loaded, AttachmentType = True, "Overlay"
 
     @staticmethod
     def IsLoaded(doc, key):
@@ -209,6 +209,9 @@ class Tag(Element):
 
     def GetDependentElements(self, wanted):
         return [self.Id] + self.dependents
+
+    LeaderEndCondition = property(lambda self: "Free" if self.end is not None or self.unsaid else "Attached")
+    unsaid = False              # whether Revit doesn't say where its leader ends
 
     @property
     def TagHeadPosition(self):
@@ -276,11 +279,15 @@ class IndependentTag(Tag):
         """What is gone from a link isn't among them."""
         return [reference for reference, (_, element) in zip(self.on, self._there()) if reference.LinkedElementId == NONE or element is not None or self.Document.GetElement(reference.ElementId).source is None]
 
+    def GetTaggedElementIds(self):
+        """Also of what is gone."""
+        return [LinkElementId(each.ElementId, each.LinkedElementId) if each.LinkedElementId != NONE else LinkElementId(NONE, NONE, each.ElementId) for each in self.on]
+
     def AddReferences(self, references):
         self.Document.must_be_open()
         if self.Document.never_again and not self.GetTaggedReferences():
             raise Refusal("The tag does not have a valid reference.")
-        self.on = self.GetTaggedReferences() + list(references)
+        self.on = (self.on if self.Document.keeps_lost else self.GetTaggedReferences()) + list(references)
 
     @property
     def RotationAngle(self):
@@ -303,6 +310,7 @@ class IndependentTag(Tag):
 class SpatialElementTag(Tag):
     TagText = property(lambda self: Tag.TagText.fget(self))
     IsTaggingLink = property(lambda self: bool(self.on) and self.on[0].LinkedElementId != NONE)
+    LeaderEnd, HasElbow, LeaderElbow = property(lambda self: self.end), property(lambda self: self.elbow is not None), property(lambda self: self.elbow)
 
 
 class RoomTag(SpatialElementTag):
@@ -348,11 +356,18 @@ class View(Element):
     def __init__(self, doc, name, kind="FloorPlan", scale=48, primary=None, template=False, up=None, right=None):
         Element.__init__(self, doc, name)
         self.ViewType, self.Scale, self.IsTemplate, self.primary, self.frame, self.hides, self.off, self.isolates = kind, scale, template, primary, None, [], [], False
-        self.annotation, self.turned_off = True, ()
+        self.annotation, self.turned_off, self.overrides = True, (), {}
         self.Origin, self.RightDirection, self.UpDirection = XYZ(), right or XYZ(1, 0, 0), up or XYZ(0, 1, 0)
         self.Category = Category("Views")
 
     CropBoxActive = property(lambda self: self.frame is not None)
+
+    def GetElementOverrides(self, key):
+        return self.overrides.get(key.Value, "none")
+
+    def SetElementOverrides(self, key, looks):
+        self.Document.must_be_open()
+        self.overrides = dict(list(self.overrides.items()) + [(key.Value, looks)])
 
     def GetPrimaryViewId(self):
         return self.primary.Id if self.primary is not None else NONE
@@ -484,7 +499,7 @@ class Document(revit_curves.Document):
 
     def __init__(self, title="Harbor Library"):
         revit_curves.Document.__init__(self, title)
-        self.year, self.late, self.never_again, self.refuses_tags, self.stays, self.IsDetached, self.newer, self.worksets, self.warnings = 2026, False, False, False, (), False, {}, [], []
+        self.keeps_lost, self.year, self.late, self.never_again, self.refuses_tags, self.stays, self.IsDetached, self.newer, self.worksets, self.warnings = False, 2026, False, False, False, (), False, {}, [], []
 
     def add(self, element):
         key = revit_curves.Document.add(self, element)
@@ -527,9 +542,10 @@ class Document(revit_curves.Document):
         self.must_be_open()
         if key.Value in [each.Value for each in self.refuses.get("delete", ())] if isinstance(self.refuses, dict) else False:
             raise Refusal("ElementId cannot be deleted.")
-        gone = self.elements.pop(key.Value)
-        gone.IsValidObject = False
-        return [key]
+        gone = [key] + [each for each in getattr(self.elements[key.Value], "dependents", []) if each.Value in self.elements]
+        for each in gone:
+            self.elements.pop(each.Value).IsValidObject = False
+        return gone
 
 
 def move_element(doc, key, way):
@@ -588,7 +604,7 @@ def modules(doc, alerts=None):
     db.ElementId, db.FilteredElementCollector, db.SubTransaction = Id, Collector, revit_grids.SubTransaction
     db.Element = plain(Name=plain(GetValue=staticmethod(lambda element: element._name)))
     db.BuiltInCategory = plain(**dict((name, name) for name in CATEGORIES))
-    db.WorksetKind = plain(UserWorkset="UserWorkset")
+    db.WorksetKind, db.AttachmentType, db.LeaderEndCondition = plain(UserWorkset="UserWorkset"), plain(Attachment="Attachment", Overlay="Overlay"), plain(Free="Free", Attached="Attached")
     db.FilteredWorksetCollector = lambda source: plain(OfKind=staticmethod(lambda kind: list(source.worksets)))
     db.BuiltInFailures = plain(RoomFailures=plain(**dict((name, plain(Guid=name)) for name in ("RoomsInSameRegion", "RoomsInSameRegionRooms", "RoomsInSameRegionAreas"))))
     db.ElementTransformUtils = plain(MoveElement=staticmethod(move_element))

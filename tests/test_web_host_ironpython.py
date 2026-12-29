@@ -814,15 +814,15 @@ while True:
     stops.append(stop["name"])
     second = model()[4]
 tour.end()
-near = dict((tag["id"], tag["near"]) for tag in tags)
+seen_before = dict((tag["id"], tag) for tag in tags)
 def judge(tag):
     facts = look(project, tag)
     seen = rules.judge(facts, rules.over(facts, notes, places[facts["view"]]))
-    return seen["action"] if seen else "", facts["near"]
+    return seen["action"] if seen else "", facts
 done = []
 for action in ("refresh", "reattach", "delete"):
     rows = [row for cause in first["causes"] if cause["action"] == action for row in cause["rows"]]
-    done.append(writer.act(doc, doc.uidoc, action, [{"id": row["id"], "name": row["tag"], "near": near[row["id"]]} for row in rows], judge))
+    done.append(writer.act(doc, doc.uidoc, action, [{"id": row["id"], "name": row["tag"], "facts": seen_before[row["id"]]} for row in rows], judge))
 third = model()[4]
 result = {"text": dumps({"first": first["counts"], "second": second["counts"], "third": third["counts"], "titles": [cause["title"] for cause in second["causes"]], "stops": stops, "done": done,
                          "prints": [row["prints"] for row in second["rows"]], "log": doc.uidoc.log[:3], "events": doc.events[-1]}).encode("unicode_escape")}

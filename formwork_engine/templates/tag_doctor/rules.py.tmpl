@@ -6,11 +6,12 @@
     {"id", "kind": "element", "material", "keynote", "room" or "area", "category", "type": "Family : Type", "view": id of the view that shows it, which can be a dependent one, "owner": id of
      the view that it belongs to, "at": (across, up) of its head in the plane of that, or None, "leader",
      "text": what it prints, or None when Revit doesn't say, "drawn": whether Revit has drawn its view in this session, "hidden": "" or why it isn't shown, "why": why nothing can be said, or "",
-     "on": [{"name", "category", "link": name of the link that it is in, or "", "there": whether it still is}] for what it is on,
+     "on": [{"id", "name", "category", "link": name of the link that it is in, or "", "there": whether it still is}] for what it is on, with a name only where somebody may ask for it,
      "empty": [{"value": "Mark", "of": what lacks it}] of the values that such a tag usually shows and that are empty, "filled": whether another of those is filled in, as far as anybody has to know,
+     "sure": whether what is empty is of what the tag points at, and not only of something there,
      "place": "" or what is wrong with its room or area, "near": the one thing that it could be put on again {"id", "link", "name"}, or None}
 
-``notes`` are the text notes in those views: {"id", "view", "owner", "text", "at", "along": the direction of its lines, both as (across, up), "box": (left, right, bottom, top) from ``at``, in feet}.
+``notes`` are the text notes in those views: {"id", "view", "views": the ids of all that show it, "text", "at", "along": the direction of its lines, both as (across, up), "box": (left, right, bottom, top) from ``at``, in feet}.
 
 ``views`` is {id: {"name", "sheet": number of the sheet that it is on, or "", "sheet_name", "sheet_id", "model": whether it shows the model, so that tags belong in it, "drawn", "scale"}}.
 
@@ -107,7 +108,7 @@ def _lost(tag):
         return _finding(LOST, ("some",), "They were on several elements, and some are gone.", "In Revit, select the tag and choose Add/Remove Host.")
     if tag["near"]:
         return _finding(LOST, ("near",), "What they were on is gone, and just one element without a tag stands beside each.",
-                        "Reattach puts each on the element that its line names. Look at them first.", REATTACH, u"Beside it: {}".format(tag["near"]["name"]))
+                        "Reattach puts each on the element that its line names. Look at them first: it may have been on another.", REATTACH, u"Beside it: {}".format(tag["near"]["name"]))
     return _finding(LOST, ("all",), "What they were on is gone.", "If the element is still there, tag it again. A link that was reloaded can have it under a new number. Delete the ones that nobody needs.",
                     DELETE)
 
@@ -129,10 +130,13 @@ def _prints(tag, state):
         if tag["filled"]:           # nobody can tell which of the two such a tag shows
             return _finding(finding, ("empty or stale", where) + tuple(values), title + " If they show something else, they may only be out of date.",
                             u"{} of each. If the tag doesn't show that, refresh it.".format(fill), REFRESH)
-        return _finding(finding, ("empty", where) + tuple(values), title, fill + " of each.")
+        return _finding(finding, ("empty", where) + tuple(values), title,
+                        fill + (" of its type. A keynote of a material, or one that somebody chose, has its own." if tag["kind"] == "keynote" else " of each."))
     of = sorted(set(each["of"] for each in empty), key=natural)
-    if tag["kind"] == "material" and len(of) > 1:
-        return _finding(finding, ("materials",) + tuple(of), u"One of these materials has no {}: {}.".format(" or ".join(values), _names(of)), fill + " of the material that the tag points at.")
+    if tag["kind"] == "material" and (len(of) > 1 or not tag["sure"]):
+        # Revit doesn't say which of the materials there a tag points at.
+        return _finding(finding, ("materials",) + tuple(of), u"What they point at has several materials, and no {} here: {}.".format(" or ".join(values), _names(of)),
+                        "If that is the one that the tag points at, fill it in. If not, refresh the tag.", REFRESH)
     return _finding(finding, ("empty", of[0]) + tuple(values), u"{} has no {}.".format(of[0], " and no ".join(values)), fill + ".")
 
 
@@ -193,7 +197,7 @@ def _row(tag, found, views):
 
 def over(tag, notes, view):
     """The notes that lie over the head of a tag."""
-    return [note for note in notes if note["owner"] == tag["owner"] and tag["at"] is not None and covers(note, tag["at"], MARGIN * view["scale"])]
+    return [note for note in notes if tag["view"] in note["views"] and tag["at"] is not None and covers(note, tag["at"], MARGIN * view["scale"])]
 
 
 def build(tags, notes, views, marks):
@@ -201,9 +205,10 @@ def build(tags, notes, views, marks):
     "fine", "checked": how many tags there are}. ``marks`` are {mark in capitals: name} of the project's materials."""
     by_view, rows, fine, taken = {}, [], 0, set()
     for note in notes:
-        by_view.setdefault(note["owner"], []).append(note)
+        for view in note["views"]:
+            by_view.setdefault(view, []).append(note)
     for tag in tags:
-        lying = over(tag, by_view.get(tag["owner"], []), views[tag["view"]])
+        lying = over(tag, by_view.get(tag["view"], []), views[tag["view"]])
         found = judge(tag, lying)
         if found is None:
             fine += 1
@@ -253,6 +258,15 @@ def how_long(number):
     """About how long so many sheets take, in words."""
     minutes = int(round(number * SECONDS / 60.0))
     return "less than a minute" if minutes < 1 else "about {}".format(counted(minutes, "minute"))
+
+
+# What has to be as it was when somebody looked at the list, for anything to be done with a tag.
+KEPT = "view", "owner", "at", "type", "leader", "on"
+
+
+def is_as_it_was(facts, before, action):
+    """Whether a tag is still where it was, on what it was on, and beside what it was beside."""
+    return all(facts[key] == before[key] for key in KEPT + (("near",) if action == REATTACH else ()))
 
 
 # -- the report --------------------------------------------------------------------------------

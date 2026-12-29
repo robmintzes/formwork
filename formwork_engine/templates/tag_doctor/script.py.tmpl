@@ -38,7 +38,8 @@ class TagDoctorWindow(WebToolWindow):
         self.project, self.sheets, self.shown, self.places = None, {}, {}, {}
         self.queue, self.lost, self.papers, self.of = [], [], [], 0         # the tags still to look at, those that could be beside something, the notes, and how many tags there were
         self.tags, self.notes, self.model = {}, [], None                    # what was seen of them, and rules.build's answer, or None while that is out of date
-        self.finished, self.read = False, set()                             # whether all was looked at, and the numbers of the views whose tags were read
+        # Whether all was looked at, the numbers of the views whose tags were read, and the ids of tags that were refreshed since: those have to be drawn in their place first.
+        self.finished, self.read, self.undrawn = False, set(), set()
         self.tour, self.revision, self.changed = None, 0, False
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1180, 780
@@ -99,7 +100,7 @@ class TagDoctorWindow(WebToolWindow):
         self.read_stop()
         self.read = set() if self.changed else self.read
         self.model, self.finished, self.changed, self.sheets = None, False, False, reader.sheets_of(self.doc)
-        self.project, there = reader.Project(self.doc, self.uidoc, self.read), reader.views_in(self.doc, scope, self.uidoc.ActiveView, self.sheets)
+        self.project, there = reader.Project(self.doc, self.uidoc, self.read, self.undrawn), reader.views_in(self.doc, scope, self.uidoc.ActiveView, self.sheets)
         self.shown, self.places = reader.shown_in(there, self.sheets), reader.view_facts(self.project, there, self.sheets)
         self.queue, self.lost, self.papers, self.tags, self.notes = reader.tags_in(self.doc, self.shown), [], None, {}, []
         self.of = len(self.queue)
@@ -212,6 +213,7 @@ class TagDoctorWindow(WebToolWindow):
         for key in self.tour.stops[self.tour.at]["tags"]:
             tag = self.doc.GetElement(key)
             if tag is not None:
+                self.undrawn.discard(key)
                 self._look(tag)
                 blank += key in self.tags and rules.state_of(self.tags[key]["text"]) == "nothing"
         self.read |= self.project.now
@@ -267,12 +269,12 @@ class TagDoctorWindow(WebToolWindow):
         if not ids or any(key not in rows or rows[key]["action"] != action for key in ids):
             raise ValueError("The list has changed. Look at it again, then press the button.")
         self.read_stop()
-        self.project, before = reader.Project(self.doc, self.uidoc, self.read), self.changed
+        self.project, before = reader.Project(self.doc, self.uidoc, self.read, self.undrawn), self.changed
         log("Tag Doctor: {} {}", action, len(ids))
-        done = writer.act(self.doc, self.uidoc, action, [{"id": key, "name": rows[key]["tag"], "near": self.tags[key]["near"]} for key in ids], self._again)
-        if action == rules.REFRESH:             # what was read before says nothing about these any more
-            self.read -= set(eid_int(self.doc.GetElement(key).Id) for key in [self.tags[each]["view"] for each in ids]) | set(int(self.tags[each]["owner"]) for each in ids)
-        self.project = reader.Project(self.doc, self.uidoc, self.read)
+        done = writer.act(self.doc, self.uidoc, action, [{"id": key, "name": rows[key]["tag"], "facts": self.tags[key]} for key in ids], self._again)
+        if action == rules.REFRESH:             # Revit may have drawn them last while they were out of their place
+            self.undrawn.update(ids)
+        self.project = reader.Project(self.doc, self.uidoc, self.read, self.undrawn)
         for key in list(ids) + [row["id"] for row in done["rows"]]:         # what they say now
             tag = self.doc.GetElement(key) if key else None
             self.model = None
@@ -286,14 +288,14 @@ class TagDoctorWindow(WebToolWindow):
         return done
 
     def _again(self, tag):
-        """What fits a tag now: its action, and what it could be on again."""
+        """What fits a tag now, and what there is to say of it: (its action, reader.look's facts, or None when no view shows it)."""
         shown = self.shown[eid_int(tag.OwnerViewId)]
         facts = reader.look(self.project, tag, shown)
         if facts is None:
             return "", None
         facts["near"] = reader.beside(self.project, tag, facts)
         found = rules.judge(facts, rules.over(facts, self.notes, self.places[facts["view"]]))
-        return (found["action"] if found is not None else ""), facts["near"]
+        return (found["action"] if found is not None else ""), facts
 
 
 def main():

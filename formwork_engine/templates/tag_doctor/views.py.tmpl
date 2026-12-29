@@ -41,19 +41,22 @@ class Tour(object):
 
     def __init__(self, uidoc, stops=()):
         self.uidoc, self.doc, self.stops, self.at = uidoc, uidoc.Document, list(stops), -1
-        self.before, self.home, self.opened = open_ids(uidoc), uidoc.ActiveView.Id, None
+        self.home, self.opened = uidoc.ActiveView.Id, None
 
     def open(self, view):
-        """Open a view, and close the one that this has opened before. Raises a sentence when Revit doesn't open it."""
-        number, last = eid_int(view.Id), self.opened
+        """Open a view, and close the one that this has opened before. Raises a sentence when Revit doesn't open it. Only what is open right before and right after says whose a view is: the user
+        can open and close some meanwhile."""
+        number, home, last, before = eid_int(view.Id), eid_int(self.home), self.opened, open_ids(self.uidoc)
         show(self.uidoc, view)
         there = dict((eid_int(each.ViewId), each.ViewId) for each in self.uidoc.GetOpenUIViews())
-        if eid_int(self.home) not in there:
-            # The user was in a view on a sheet, and Revit named that instead of the sheet. Now it names the sheet, which was open all the time: that is where to go back to.
-            sheets = [key for key in there if key not in self.before and key != number] or [number]
-            self.before.update(sheets)
-            self.home = there[sheets[0]]
-        self.opened = number if number not in self.before else None
+        others = [key for key in there if key not in before and key != number]
+        is_ours = number not in before
+        # Of a user who is in a view on a sheet, Revit names that view instead of the sheet. Once another view is opened it names the sheet, which was open all the time: that is where to go back to.
+        if home in before and home not in there:
+            self.home, is_ours = there[others[0] if others else number], is_ours and bool(others)
+        elif number == home and others:         # that same view, now in a window of its own
+            self.home, is_ours = there[others[0]], True
+        self.opened = number if is_ours or number == last else None
         if last is not None and last != number:
             close(self.uidoc, last)
 

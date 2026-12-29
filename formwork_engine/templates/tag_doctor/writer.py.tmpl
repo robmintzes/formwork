@@ -65,11 +65,35 @@ def _each(doc, tags, ways, reasons):
 
 
 def _points_of(tag):
-    """The points that a tag is drawn by: its head, and where each leader ends and bends. Moving a tag moves a leader that ends free, too."""
-    found = [reader.head_of(tag)]
-    if isinstance(tag, DB.IndependentTag) and tag.HasLeader:
-        for reference in refused(lambda: list(tag.GetTaggedReferences()))[0] or []:
-            found += [refused(lambda: tag.GetLeaderEnd(reference))[0], refused(lambda: tag.GetLeaderElbow(reference) if tag.HasLeaderElbow(reference) else None)[0]]
+    """The points that a tag is drawn by: its head, and where each leader ends and bends. Moving a tag moves a leader that ends free, too. Raises when Revit doesn't tell one that there has to be:
+    then nobody could say whether it is back."""
+    head = reader.head_of(tag)
+    found = [head]
+    if head is None:
+        raise Refused("Revit doesn't say where it is.")
+    if not refused(lambda: tag.HasLeader)[0]:
+        return found
+    if isinstance(tag, DB.SpatialElementTag):
+        found += [tag.LeaderEnd, tag.LeaderElbow if tag.HasElbow else None]
+    else:
+        is_free = tag.LeaderEndCondition == DB.LeaderEndCondition.Free
+        for reference in tag.GetTaggedReferences():
+            found += [tag.GetLeaderEnd(reference) if is_free else None, refused(lambda: tag.GetLeaderElbow(reference) if tag.HasLeaderElbow(reference) else None)[0]]
+    return found
+
+
+def _all_points(tags, reasons):
+    """{unique id: ``_points_of``}. One without them keeps the reason."""
+    found = {}
+    for tag in tags:
+        try:
+            points, why = refused(lambda: _points_of(tag))
+        except Refused as reason:
+            points, why = None, u"{}".format(reason)
+        if points is None:
+            reasons[tag.UniqueId] = u"It isn't refreshed, because Revit doesn't tell enough about its leader ({}).".format(why.rstrip("."))
+        else:
+            found[tag.UniqueId] = points
     return found
 
 
@@ -83,7 +107,9 @@ class _Nothing(Exception):
 
 def _refresh(doc, uidoc, tags, warnings):
     """{unique id: why a tag was not refreshed}. A tag is moved a little, its view is drawn, and it is moved back: then Revit works out its text again. That is what the original tool did."""
-    reasons, places, tour = {}, dict((tag.UniqueId, _points_of(tag)) for tag in tags), views.Tour(uidoc)
+    reasons, tour = {}, views.Tour(uidoc)
+    places = _all_points(tags, reasons)
+    tags = [tag for tag in tags if tag.UniqueId in places]
     ways = dict((tag.UniqueId, doc.GetElement(tag.OwnerViewId).RightDirection * STEP) for tag in tags)
     back = dict((key, way * -1.0) for key, way in ways.items())
 
@@ -99,38 +125,48 @@ def _refresh(doc, uidoc, tags, warnings):
                 log(u"Tag Doctor: {}", error)
         failed = {}
         in_transaction(doc, UNDO[rules.REFRESH], lambda: _each(doc, moved, back, failed), warnings)
-        if failed or not all(_are_same(_points_of(tag), places[tag.UniqueId]) for tag in moved):
+        now = _all_points(moved, failed)
+        if failed or not all(_are_same(now[tag.UniqueId], places[tag.UniqueId]) for tag in moved):
             raise Refused("Revit did not put a tag back in its place.")
     try:
         in_one_step(doc, UNDO[rules.REFRESH], all_of_it)
     except _Nothing:
         pass
     finally:
-        tour.end()
+        try:
+            tour.end()
+        except Exception as error:              # the tags are refreshed all the same
+            log(u"Tag Doctor: going back failed: {}", error)
+            warnings.append("Revit did not go back to the view that was open before.")
     return reasons
 
 
 # -- on an element again -----------------------------------------------------------------------
 
-def _alone(doc, tag):
-    """Raises when something else would be deleted with a tag."""
-    others = [each for each in [doc.GetElement(key) for key in tag.GetDependentElements(None)] if each is not None and each.Id != tag.Id and each.Category is not None]
-    if others:
-        raise Refused(u"Something else would go with it ({}).".format(others[0].Category.Name))
+def _delete_alone(doc, tag):
+    """Delete a tag. Raises, so that it is taken back, when Revit deletes anything else along with it."""
+    names = dict((eid_int(key), doc.GetElement(key)) for key in tag.GetDependentElements(None))
+    own = eid_int(tag.Id)
+    for number in [number for number in [eid_int(key) for key in doc.Delete(tag.Id)] if number != own]:
+        other = names.get(number)
+        name = other.Category.Name if other is not None and other.Category is not None else "something without a name"
+        raise Refused(u"Something else would go with it ({}).".format(name))
 
 
 def _again(doc, tag, reference):
-    """Another tag that looks like one that Revit doesn't put on anything any more, which is deleted. Only for tags without a leader."""
-    _alone(doc, tag)
+    """Another tag that looks like one that Revit doesn't put on anything any more, which is deleted. Only for tags without a leader, and not for one that somebody has pinned or hidden."""
+    view = doc.GetElement(tag.OwnerViewId)
+    if tag.Pinned:
+        raise Refused("Revit doesn't put it on another element, and it is pinned, so it isn't replaced by another tag.")
+    if tag.IsHidden(view):
+        raise Refused("Revit doesn't put it on another element, and it is hidden, so it isn't replaced by another tag.")
+    looks, angle = view.GetElementOverrides(tag.Id), refused(lambda: tag.RotationAngle)[0]
     made = DB.IndependentTag.Create(doc, tag.GetTypeId(), tag.OwnerViewId, reference, False, tag.TagOrientation, tag.TagHeadPosition)
     made.TagHeadPosition = tag.TagHeadPosition
-    angle, _ = refused(lambda: tag.RotationAngle)
     if angle:
-        refused(lambda: setattr(made, "RotationAngle", angle))
-    if tag.Pinned:
-        tag.Pinned = False
-        made.Pinned = True
-    doc.Delete(tag.Id)
+        made.RotationAngle = angle
+    view.SetElementOverrides(made.Id, looks)
+    _delete_alone(doc, tag)
     return made
 
 
@@ -145,18 +181,29 @@ def _reattach(doc, tag, near):
         reference = reference.CreateLinkReference(link)
     head, note = tag.TagHeadPosition, ""
 
+    wanted = [(link.Id, element.Id) if link is not None else (element.Id, NONE)]
+
+    def check(made):
+        """Raises unless a tag is on that element and on nothing else, and in its place."""
+        doc.Regenerate()
+        if [(each.ElementId, each.LinkedElementId) for each in made.GetTaggedReferences()] != wanted or made.IsOrphaned or not _are_same([made.TagHeadPosition], [head]):
+            raise Refused("Revit did not put it on that element, and on nothing else.")
+
     def on_it():
         tag.AddReferences(List[DB.Reference]([reference]))
         tag.TagHeadPosition = head
-    _, why = refused(lambda: in_part(doc, lambda: _unpinned(tag, on_it)))
+        check(tag)
+    try:
+        _, why = refused(lambda: in_part(doc, lambda: _unpinned(tag, on_it)))
+    except Unsure:
+        raise
+    except Refused as reason:
+        why = u"{}".format(reason)
     if why:
         log(u"Tag Doctor: a tag is made again: {}", why)
         tag = _again(doc, tag, reference)
+        check(tag)
         note = "Another tag like it is in its place."
-    doc.Regenerate()
-    keys = [(each.LinkedElementId if link is not None else each.ElementId) for each in tag.GetTaggedReferences()]
-    if keys != [element.Id] or not _are_same([tag.TagHeadPosition], [head]):
-        raise Refused("Revit did not put it on that element.")
     return {"id": tag.UniqueId, "note": note}
 
 
@@ -164,19 +211,20 @@ def _reattach(doc, tag, near):
 
 def _delete(doc, tag):
     """Delete a tag, and nothing else."""
-    _alone(doc, tag)
-    doc.Delete(tag.Id)
+    _delete_alone(doc, tag)
     return {"id": "", "note": ""}
 
 
 def run(doc, uidoc, action, shown, judge, warnings):
-    """Do one thing with the tags in ``shown``, [{"id", "name", "near"}]. ``judge(tag)`` gives (the action that fits a tag now, what it could be on again). Returns rules.report's rows."""
+    """Do one thing with the tags in ``shown``, [{"id", "name", "facts": what the list was made from}]. ``judge(tag)`` gives (the action that fits a tag now, the same facts of now). Returns
+    rules.report's rows."""
     rows, able, taken = [], [], set()
     for each in shown:
         tag, reason, near = doc.GetElement(each["id"]), "It is no longer there.", None
         if tag is not None:
-            fits, near = judge(tag)
-            reason = why_not(doc, tag, action) or (CHANGED if fits != action or action == rules.REATTACH and near != each["near"] else "")
+            fits, facts = judge(tag)
+            near = facts["near"] if facts is not None else None
+            reason = why_not(doc, tag, action) or ("" if fits == action and rules.is_as_it_was(facts, each["facts"], action) else CHANGED)
         if not reason and action == rules.REATTACH:
             place = near["link"], near["id"], eid_int(tag.OwnerViewId)
             reason = "Another tag is put on that element already." if place in taken else ""
