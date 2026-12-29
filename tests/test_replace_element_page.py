@@ -727,6 +727,8 @@ assert.ok(about().includes("On each card below:"), about());
 assert.ok($("about-all").querySelector(".re-loss"), "the value that every one loses is above");
 assert.ok(cards().every(c => !losses(c).some(l => /doesn't come along/.test(l))), "and not on each card");
 assert.match(note(), /Finish is lost on \d+ elements\./);
+const several = cards().map(losses).flat().filter(l => /^\d+ tags are lost/.test(l));
+assert.ok(several.length); assert.ok(several.every(l => !/\(\d+\)/.test(l)), "the number is said once");
 const fine = cards()[cards().length - 1];
 assert.match(fine.querySelector(".re-card__name").textContent, /^\d other types lose nothing else$/, "the cards that would say nothing are one");
 assert.ok(fine.querySelectorAll("li").every(li => /^\d x /.test(li.textContent)));
@@ -862,9 +864,11 @@ await open();
 await pick(CABINET);
 const casework = menu("Door Tag : Door").querySelector("select").children[2].value;
 choose(menu("Door Tag : Door").querySelector("select"), casework); await serve();
+choose(menu("Furniture Tag : Mark").querySelector("select"), casework); await serve();
 const before = sent("preview").length;
 await pick(RED);
 assert.equal(sent("preview").length, before + 1);
+assert.deepEqual(menus().map(m => m.querySelector("label").textContent), ["Door Tag : Door"], "the chairs keep their tags, so there is nothing to choose for those");
 assert.match($("cards").textContent, /1 tag is lost: Door Tag : Door/);
 assert.equal(menuValue("Door Tag : Door"), "");
 assert.doesNotMatch($("cards").textContent, /becomes/);
@@ -964,9 +968,11 @@ $("type-list").getBoundingClientRect = () => ({top: 100 + 40 * cards().length, w
 find(CABINET); moveFocus(list()); key(list(), "Enter"); await serve();
 assert.deepEqual(moves, [80], "two cards above the list");
 moves.length = 0;
-tap($("btn-see")); tap($("btn-close"));
+tap($("btn-see"));
+let grown = 0;
+$("list").getBoundingClientRect = () => ({top: 10 * grown++, width: 300, height: 300});
 comeBack(); await serve();
-assert.deepEqual(moves, []);
+assert.deepEqual(moves, [], "somebody who reads the preview isn't moved");
 ''', before='window.matchMedia = query => ({matches: query === "(max-width: 760px)", addEventListener() {}});')
 
     def test_a_first_read_that_fails(self):
