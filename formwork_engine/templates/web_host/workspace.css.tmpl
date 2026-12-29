@@ -83,6 +83,8 @@ body.ws { display: flex; flex-direction: column; height: 100%; margin: 0; overfl
 .ws-segment__indicator { position: absolute; z-index: -1; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / var(--n)); border-radius: {{ field_radius }}; background: var(--ink); transform: translateX(calc(100% * var(--i))); transition: transform 360ms var(--ease); }
 .ws-segment label { position: relative; flex: 1; min-width: 0; text-align: center; cursor: pointer; }
 .ws-segment input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.ws .ws-segment input:disabled { opacity: 0; }
+.ws-segment label:has(input:disabled) { opacity: .5; }
 .ws-segment label span { position: relative; display: block; padding: 8px 4px; font-size: var(--fs-mono); line-height: 1.3; pointer-events: none; transition: color 180ms; }
 .ws-segment input:checked + span { color: var(--card); }
 .ws-segment input:focus-visible + span { outline: {{ stroke_focus }} solid {{ color_focus_ring }}; outline-offset: 3px; }
@@ -222,6 +224,8 @@ input.ws-search__input { flex: 1; min-width: 0; width: 100%; padding: 0; border:
 }
 @media (max-width: 980px) and (min-width: 761px), (max-height: 680px) { .ws-caption span:last-child { display: none; } }
 @media (max-width: 760px) {
+  /* The action row stays at the bottom, over the page: a field that gets the keyboard has to clear it. */
+  html:has(body.ws) { scroll-padding-bottom: 220px; }
   body.ws { height: auto; min-height: 100%; overflow: auto; }
   .ws-header { grid-template-columns: minmax(0, 1fr) 116px; row-gap: 6px; padding: 14px 18px 8px; }
   .ws-header__tools { grid-column: 1 / -1; grid-row: 2; justify-content: space-between; }

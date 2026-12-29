@@ -36,6 +36,7 @@ function matches(el, selector) {
       return false;
     }
     if (part === ":focus-visible") return el === document.activeElement && keyboard;
+    if (part === ":open") return !!el.listOpen;
     const m = part.match(/^([a-z]*)((?:\.[\w-]+)*)((?:\[[^\]]+\])*)$/);
     if (!m) throw new Error("stand-in selector: " + part);
     if (m[1] && el.tagName !== m[1]) return false;
@@ -458,6 +459,20 @@ assert.equal(left.style.visibility, "", "there is room again"); assert.equal(lef
 assert.equal(wide("--a"), 260, "and its pane has not moved by itself");
 ''')
 
+    def test_dividers_are_measured_again_once_the_panes_are_back_in_order(self):
+        self.run_node(kit() + r'''
+const body = add(make("div")), rail = body.appendChild(make("div", "ws-rail")), preview = body.appendChild(make("div", "ws-preview"));
+const narrow = {matches: true, addEventListener(name, fn) { this.change = fn; }};
+window.matchMedia = () => narrow;
+const order = [];
+window.dispatchEvent = event => order.push(event.type + ": " + body.children.map(c => c.className).join(", "));
+body.insertBefore = (c, before) => { body.removeChild(c); body.children.splice(body.children.indexOf(before), 0, c); c.parentNode = body; };
+ui.keepWorkspaceOrder(body);
+assert.deepEqual(body.children, [preview, rail]); assert.deepEqual(order, []);
+narrow.matches = false; narrow.change();
+assert.deepEqual(order, ["resize: ws-rail, ws-preview"]);
+''')
+
     def test_a_found_setting_is_shown_focused_and_marked_for_a_while(self):
         self.run_node(kit() + r'''
 const field = add(make("input"));
@@ -617,6 +632,20 @@ const key = press("Escape");
 assert.ok(key.defaultPrevented); assert.equal(asked, 1); assert.deepEqual(pageKeys, []);
 const host = hostEscape();
 assert.ok(host.defaultPrevented && host.halted); assert.equal(asked, 2);
+''')
+
+    def test_the_hosts_escape_closes_an_open_list_before_anything_else(self):
+        self.run_node(kit() + DIALOG + r'''
+const list = modal.appendChild(make("select"));
+let closed = 0;
+const dialog = ui.openDialog(modal, {onEscape: () => { closed++; }});
+list.focus(); list.listOpen = true;
+const blur = list.blur; list.blur = function () { this.listOpen = false; blur.call(this); };
+assert.ok(hostEscape().defaultPrevented); assert.equal(list.listOpen, false);
+assert.equal(document.activeElement, list, "the keyboard stays on it"); assert.equal(closed, 0);
+hostEscape(); assert.equal(closed, 1, "and the next one is the dialog's");
+dialog.close(); list.focus(); list.matches = () => { throw new Error("not a selector"); };
+assert.ok(!hostEscape().defaultPrevented, "an older browser: as before");
 ''')
 
     def test_escape_passes_through_a_dialog_that_leaves_it_to_the_page(self):

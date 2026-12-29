@@ -1,0 +1,202 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""InPlace to Loadable: the choices, with no Revit in them.
+
+Which family templates to offer and which one to start with, what a family may be called, and
+where its file may go. The template names by language follow pyChilizer's; NOTICE.txt beside
+this file has the credits.
+"""
+from __future__ import absolute_import, print_function
+import os
+import re
+
+__author__ = {{ author_literal }}
+
+TEMPLATE, FAMILY = ".rft", ".rfa"
+NO_NUMBER = "000"      # stands in for a missing project number
+LONGEST_PATH = 259     # Windows' limit for a path in most programs, Revit among them
+
+# Words that say "metric" and nothing about the category, in the languages Revit's templates come in.
+_METRIC = re.compile(
+    u"\\bmetric\\b|\\bmétri(?:que|co|ca)s?\\b|\\bmetric[oai]\\b|\\(metryczn[ya]\\)"
+    u"|^Метрическая система,"
+    u"|\\(メートル単位\\)|^미터법|^公制", re.I | re.U)
+# The Generic Model template, which suits any shape.
+GENERIC = (
+    u"generic model", u"modèle générique", u"allgemeines modell", u"modelo genérico", u"modello generico",
+    u"model ogólny", u"obecný model", u"типовая модель",
+    u"一般モデル", u"일반 모델", u"常规模型", u"通用模型",
+)
+# English templates for families that can't stand on their own at a point: they need a host, a line or two
+# levels, or belong in a view. Browse takes any file, and the conversion checks the family itself.
+_NOT_ALONE = re.compile(
+    r"\b(based|hosted|adaptive|curtain|profile|baluster|railing|rebar|door|window|column|framing|trusses|stiffener"
+    r"|detail item|duct|tag|rpc)\b", re.I)
+
+_FORBIDDEN = u"\\/:*?\"<>|{}[];`~"      # Revit's prohibited characters and Windows' together: one name, two uses
+_RESERVED = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d)$", re.I)
+_ROOTED = re.compile(r"^(?P<drive>[a-z]:|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)(?P<rest>.*)$", re.I)
+
+
+# -- templates ---------------------------------------------------------------------------------
+
+def template_key(name):
+    """What a template or a category is about, for comparing: no metric mark, case or plural."""
+    words = re.findall(r"\w+", _METRIC.sub(u" ", name).lower(), re.U)
+    return u" ".join(word[:-1] if len(word) > 3 and word.endswith(u"s") and not word.endswith(u"ss") else word
+                     for word in words)
+
+
+def template_folders(configured, program_data, version):
+    """The folders to look in: the one set in Revit's options, then the English ones, then every language."""
+    folders = []
+    if configured:
+        folders.append(os.path.dirname(configured) if configured.lower().endswith(TEMPLATE) else configured.rstrip("\\/"))
+    base = os.path.join(program_data, "Autodesk", "RVT {}".format(version), "Family Templates") if program_data else None
+    if base and os.path.isdir(base):
+        inside = [os.path.join(base, name) for name in sorted(os.listdir(base))]
+        english = [path for path in inside if is_english(path)]
+        folders += english + [base] + [path for path in inside if path not in english]
+    seen, found = set(), []
+    for folder in folders:
+        key = os.path.normcase(os.path.normpath(folder))
+        if key not in seen and os.path.isdir(folder):
+            seen.add(key)
+            found.append(folder)
+    return found
+
+
+def is_english(folder):
+    return "english" in os.path.basename(folder).lower()
+
+
+def list_templates(configured, program_data, version):
+    """[{"path", "name", "group"}] for the page's list, best folder first. Another language than the
+    configured one and English is read only while there is nothing to offer."""
+    found, names = [], set()
+    for index, folder in enumerate(template_folders(configured, program_data, version)):
+        if found and index and not is_english(folder):
+            continue
+        for file_name in sorted(os.listdir(folder), key=lambda item: item.lower()):
+            stem, extension = os.path.splitext(file_name)
+            if extension.lower() != TEMPLATE or not stands_alone(stem) or stem.lower() in names:
+                continue
+            names.add(stem.lower())
+            found.append(template_at(os.path.join(folder, file_name)))
+    return found
+
+
+def stands_alone(template_name):
+    """False when an English name says that the family needs a host, a line, two levels or a view."""
+    return _NOT_ALONE.search(template_name) is None
+
+
+def template_at(path):
+    return {"path": path, "name": os.path.splitext(os.path.basename(path))[0], "group": os.path.basename(os.path.dirname(path))}
+
+
+def suits(template_name, categories):
+    """True when the template is named after the source's category, given that category's names."""
+    return template_key(template_name) in set(template_key(name) for name in categories if name)
+
+
+def suggest_template(templates, categories):
+    """The index of the template to start with: the source's category, else a generic model, else None."""
+    for wanted in (categories, GENERIC):
+        for index, template in enumerate(templates):
+            if suits(template["name"], wanted):
+                return index
+    return None
+
+
+# -- names -------------------------------------------------------------------------------------
+
+def free_name(name, taken):
+    """The name, or the first copy of it that no family in the project has."""
+    lowered = set(other.lower() for other in taken)
+    candidate, count = name, 1
+    while candidate.lower() in lowered:
+        candidate = name + ("_Copy" if count == 1 else "_Copy{}".format(count))
+        count += 1
+    return candidate
+
+
+def suggest_name(project_number, family_name, taken):
+    """<project number>_<family>, without the characters a name can't have, and free in the project."""
+    name = (project_number or "").strip() or NO_NUMBER
+    name = "".join("-" if char in _FORBIDDEN or ord(char) < 32 else char for char in name + "_" + family_name)
+    return free_name(name.strip().rstrip(". "), taken)
+
+
+def name_problem(name, taken):
+    """Why the family can't have this name, in a sentence, or None. It is also the file's name."""
+    if not name.strip():
+        return "Give the family a name."
+    bad = [char for char in _FORBIDDEN if char in name]
+    if bad:
+        return "A name can't have these characters: {}".format(" ".join(bad))
+    if any(ord(char) < 32 for char in name):
+        return "The name has a character that doesn't show. Type it again."
+    if name != name.strip() or name.endswith("."):
+        return "A name can't start or end with a space, or end with a period."
+    if name.lower().endswith(FAMILY):
+        return "Leave out {}. The file gets it anyway.".format(FAMILY)
+    if _RESERVED.match(name.split(".")[0]):
+        return "Windows doesn't allow a file called {}.".format(name)
+    if name.lower() in set(other.lower() for other in taken):
+        return "This project already has a family with this name."
+    return None
+
+
+# -- the file ----------------------------------------------------------------------------------
+
+def file_path(folder, name):
+    return os.path.join(folder, name + FAMILY)
+
+
+def folder_problem(folder, name=""):
+    """Why the file can't go in this folder, in a sentence, or None. A folder that isn't there yet is
+    fine when its drive or share is."""
+    if not folder.strip():
+        return "Choose a folder for the family file."
+    parts = _ROOTED.match(folder)
+    if parts is None or parts.group("rest")[:1] not in ("", "\\", "/") or (parts.group("drive")[1:] == ":" and not parts.group("rest")):
+        return "Type the whole path, starting with a drive or a server."
+    if any(char in "*?\"<>|:" or ord(char) < 32 for char in parts.group("rest")):
+        return "A folder can't have * ? \" < > | or : in it."
+    if nearest_folder(folder) is None:
+        if nearest_folder(parts.group("drive") + "\\") is None:
+            return "{} can't be reached.".format(parts.group("drive"))
+        return "Part of this path is a file. Choose a folder."
+    if len(file_path(folder, name)) > LONGEST_PATH:
+        return "The path is too long for Windows. Choose a shorter folder or name."
+    return None
+
+
+def nearest_folder(folder):
+    """The folder, or the closest one above it that exists. None when there is none, or a file is in the way."""
+    while folder and not os.path.isdir(folder):
+        if os.path.exists(folder):
+            return None
+        above = os.path.dirname(folder.rstrip("\\/"))
+        folder = above if above.rstrip("\\/") != folder.rstrip("\\/") else None
+    return folder or None
+
+
+def default_folder(project_path, documents):
+    """Beside the project, or the user's documents for a project that isn't in a folder: new, or in the cloud."""
+    folder = os.path.dirname(project_path) if project_path else ""
+    return folder if folder and os.path.isdir(folder) else documents
+
+
+# -- words -------------------------------------------------------------------------------------
+
+def counted(count, one, many=None):
+    return "{} {}".format(count, one if count == 1 else many or one + "s")
+
+
+def join_words(parts):
+    parts = list(parts)
+    if len(parts) < 2:
+        return "".join(parts)
+    return ", ".join(parts[:-1]) + " and " + parts[-1]

@@ -45,6 +45,16 @@ paths, so generated workspace validators check the actual ribbon mapping.
 It creates copies along lines or walls in a single undoable transaction after a live HTML preview;
 live Revit verification is required before production use.
 
+## Generated tool registration: InPlace to Loadable
+
+The opt-in `inplace-to-loadable` surface registers `inplace-to-loadable` (InPlace to Loadable, PushButton,
+families, High risk, sandbox) in the generated firm's **Elements** panel. It requires `web-host`, `ui-kit` and
+`pyrevit-sample`. Its source templates are `formwork_engine/templates/inplace_to_loadable/`; its generated
+bundle is `extensions/<extension>.extension/<tab>.tab/Elements.panel/InPlaceToLoadable.pushbutton`. After its
+window closes it builds a family, places it where the in-place original is, and deletes the original only when
+the user chose that, in a single undoable transaction. It is adapted from pyChilizer and is under GPL-3.0-only
+([ADR 0011](../decisions/0011-tools-under-gpl.md)); live Revit verification is required before production use.
+
 ## Generated tool registration: Copy Filters
 
 The opt-in `copy-filters` surface registers `copy-filters` (Copy Filters, PushButton, graphics, High

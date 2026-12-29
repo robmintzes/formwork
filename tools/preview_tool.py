@@ -36,7 +36,7 @@ from formwork_engine.profile import Profile, load_profile  # noqa: E402
 TOOLS: dict[str, ToolPort] = {tool.surface: tool for tool in ported_tools.TOOLS if "tool.html" in dict(tool.files)}
 ASSETS_PREFIX = "_assets/"
 # Tools whose preview runs their Python: module.PreviewHost(profile) with message(text) and step().
-HOSTS: dict[str, str] = {"copy-filters": "tests.support.copy_filters"}
+HOSTS: dict[str, str] = {"copy-filters": "tests.support.copy_filters", "inplace-to-loadable": "tests.support.inplace_to_loadable"}
 # Stands where WebView2 stands, so the page and its bridge can't tell the difference. The steps are
 # the window's idle moments: slow enough to watch a run, and to stop it.
 HOST_SCRIPT = """(function () {
