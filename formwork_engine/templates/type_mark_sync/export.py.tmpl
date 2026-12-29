@@ -1,0 +1,211 @@
+# -*- coding: utf-8 -*-
+"""Type Mark Sync: the Excel file.
+
+The "Types" tab lists the rows of the table, and "Summary" says where they came from and how many there are of each
+status and category. It is black and white: the status is said in words.
+
+Text from a project is never a formula. Every text is written as a string, and one that a spreadsheet would read as a
+formula gets a leading apostrophe, so that editing the cell in Excel can't turn it into one either. So does a text
+shaped like "<r>...</r>", which xlsxwriter would copy into the file as markup, and break it.
+
+The workbook is built in memory: the script writes the file. xlsxwriter ships with pyRevit.
+"""
+from __future__ import absolute_import, division, print_function
+
+import io
+
+import xlsxwriter
+
+import {{ ns }}_typemark_rules as rules
+
+__author__ = {{ author_literal }}
+
+TYPES_SHEET = "Types"
+SUMMARY_SHEET = "Summary"
+
+# (key of a row, header, least and most width in Excel's character units)
+COLUMNS = (
+    ("category", "Category", 10, 18),
+    ("kind", "Kind", 12, 24),
+    ("name", "Type", 18, 48),
+    ("new_name", "New type name", 16, 44),
+    ("placed", "Placed", 8, 10),
+    ("checked", "Checked", 9, 10),
+    ("material", "Material", 18, 44),
+    ("material_mark", "Material Mark", 15, 20),
+    ("mark", "Type Mark", 12, 22),
+    ("new_mark", "New Type Mark", 15, 22),
+    ("status", "Status", 14, 18),
+    ("notes", "Notes", 30, 70),
+)
+MARK_KEYS = ("material_mark", "mark", "new_mark")
+
+HEADER_FILL = "#D9D9D9"
+GRID = "#BFBFBF"
+MONO_FONT = "Consolas"
+MAX_CELL = 32767        # Excel's limit on the characters in one cell
+LINE_HEIGHT = 15        # points, for Excel's default font
+MAX_LINES = 8
+FORMULA_LEADS = ("=", "+", "-", "@")
+
+
+def csv_safe_text(value):
+    """value with a leading apostrophe when a spreadsheet would read it as a formula.
+
+    Anybody can name a type "=HYPERLINK(...)". A formula sign counts after spaces and control characters too.
+    """
+    if not value:
+        return value
+    if value[:1] in ("\t", "\r"):
+        return "'" + value
+    start = 0
+    while start < len(value) and (value[start].isspace() or ord(value[start]) <= 0x1F):
+        start += 1
+    if value[start:start + 1] in FORMULA_LEADS:
+        return "'" + value
+    return value
+
+
+def _rich_text_shaped(value):
+    return value.startswith("<r>") and value.endswith("</r>")
+
+
+def _truncate(value):
+    """value cut to Excel's cell limit, never between the two halves of a UTF-16 pair."""
+    if len(value) <= MAX_CELL:
+        return value
+    cut = value[:MAX_CELL]
+    if u"\ud800" <= cut[-1] <= u"\udbff":
+        cut = cut[:-1]
+    return cut
+
+
+def cell_text(value):
+    """One cell's text, guarded and then cut. A long text can end in </r> only once it is cut, so look again."""
+    value = "" if value is None else "{}".format(value)
+    guarded = csv_safe_text(value)
+    if guarded == value and _rich_text_shaped(value):
+        guarded = "'" + value
+    cut = _truncate(guarded)
+    if _rich_text_shaped(cut):
+        cut = _truncate("'" + cut)
+    return cut
+
+
+def line_count(value, width):
+    """The lines a wrapped value takes in a column this wide, from 1 to MAX_LINES."""
+    per_line = max(1, int(width) - 1)
+    lines = sum([max(1, -(-len(part) // per_line)) for part in value.splitlines()])
+    return max(1, min(MAX_LINES, lines))
+
+
+def _width(header, values, low, high):
+    longest = max([len(header)] + [len(line) for value in values for line in value.splitlines()])
+    return max(low, min(high, longest + 2))
+
+
+def _write_types(sheet, formats, rows):
+    texts = []
+    for row in rows:
+        texts.append(dict([(key, cell_text(("Yes" if row[key] else "") if key == "checked" else row[key]))
+                           for key, _header, _low, _high in COLUMNS]))
+    widths = []
+    for at, (key, header, low, high) in enumerate(COLUMNS):
+        sheet.write_string(0, at, header, formats["head"])
+        widths.append(_width(header, [t[key] for t in texts], low, high))
+        sheet.set_column(at, at, widths[at])
+    sheet.freeze_panes(1, 0)
+    for line, (row, shown) in enumerate(zip(rows, texts), 1):
+        for at, column in enumerate(COLUMNS):
+            key = column[0]
+            if key == "placed":
+                sheet.write_number(line, at, row[key], formats["number"])
+                continue
+            style = "mono" if key in MARK_KEYS else "center" if key == "checked" else "text"
+            if key == "notes":
+                style = "wrap"
+                lines = line_count(shown[key], widths[at])
+                if lines > 1:
+                    sheet.set_row(line, LINE_HEIGHT * lines)
+            sheet.write_string(line, at, shown[key], formats[style])
+    sheet.autofilter(0, 0, max(1, len(rows)), len(COLUMNS) - 1)
+    sheet.activate()
+
+
+def _counts(values, order):
+    """[(value, how many)], those in order first, then any other."""
+    known = [v for v in order if v in values]
+    others = sorted(set([v for v in values if v not in order]))
+    return [(v, values.count(v)) for v in known + others]
+
+
+def _write_summary(sheet, formats, rows, facts, title, now):
+    sheet.set_column(0, 0, 22)
+    sheet.set_column(1, 1, 44)
+    sheet.set_column(2, 2, 12)
+    sheet.write_string(0, 0, cell_text(title), formats["title"])
+    at = 2
+    for label, value in list(facts) + [("Exported", now.strftime("%Y-%m-%d %H:%M"))]:
+        sheet.write_string(at, 0, cell_text(label), formats["label"])
+        sheet.write_string(at, 1, cell_text(value), formats["fact"])
+        at += 1
+
+    at += 1
+    sheet.write_string(at, 0, "Status", formats["head"])
+    sheet.write_string(at, 1, "Types", formats["head"])
+    at += 1
+    statuses = [row["status"] for row in rows]
+    for status, count in _counts(statuses, [rules.STATUS_LABELS[s] for s in rules.STATUSES]):
+        sheet.write_string(at, 0, cell_text(status), formats["text"])
+        sheet.write_number(at, 1, count, formats["number"])
+        at += 1
+
+    at += 1
+    for column, header in enumerate(("Category", "Types", "Checked")):
+        sheet.write_string(at, column, header, formats["head"])
+    at += 1
+    categories = [row["category"] for row in rows]
+    checked = [row["category"] for row in rows if row["checked"]]
+    for category, count in _counts(categories, [rules.CATEGORY_LABELS[c] for c in rules.CATEGORIES]):
+        sheet.write_string(at, 0, cell_text(category), formats["text"])
+        sheet.write_number(at, 1, count, formats["number"])
+        sheet.write_number(at, 2, checked.count(category), formats["number"])
+        at += 1
+
+
+def _formats(book):
+    cell = {"valign": "top", "border": 1, "border_color": GRID}
+    styles = {
+        "head": {"bold": True, "bg_color": HEADER_FILL, "valign": "bottom"},
+        "text": {},
+        "mono": {"font_name": MONO_FONT},
+        "center": {"align": "center"},
+        "wrap": {"text_wrap": True},
+        "number": {"num_format": "0", "align": "center"},
+    }
+    out = {}
+    for name, style in styles.items():
+        props = dict(cell)
+        props.update(style)
+        out[name] = book.add_format(props)
+    out["title"] = book.add_format({"bold": True, "font_size": 16})
+    out["label"] = book.add_format({"bold": True, "valign": "top"})
+    out["fact"] = book.add_format({"valign": "top", "text_wrap": True})
+    return out
+
+
+def workbook(rows, facts, title, author, now):
+    """The bytes of an .xlsx file.
+
+    rows: the table's rows in its order, with the keys in COLUMNS: text, but placed (a number) and checked (a bool).
+    facts: [(label, value)] about where the rows came from. now: the time of the export.
+    """
+    stream = io.BytesIO()
+    book = xlsxwriter.Workbook(stream, {"in_memory": True, "strings_to_formulas": False,
+                                        "strings_to_numbers": False, "strings_to_urls": False})
+    book.set_properties({"title": title, "author": author})
+    formats = _formats(book)
+    _write_types(book.add_worksheet(TYPES_SHEET), formats, rows)
+    _write_summary(book.add_worksheet(SUMMARY_SHEET), formats, rows, facts, title, now)
+    book.close()
+    return stream.getvalue()

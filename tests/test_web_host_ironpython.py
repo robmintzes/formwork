@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import zipfile
 
 from formwork_engine.workspace import init_workspace, render_workspace
 from tests.support import ironpython
@@ -561,6 +562,47 @@ result = {"text": dumps({"labels": [row["label"] for row in last["rows"]], "pill
                          "surprises": len(plans.surprises(again, again)), "page": len(dumps(again)) > 1000, "status": last["status"], "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
+# Type Mark Sync's whole Python but the window, on the stand-in Revit: a real HashSet, names that aren't ASCII, and a workbook by
+# the xlsxwriter that pyRevit brings along.
+MARKS_SCRIPT = r"""import datetime, sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+sys.path.append(case["packages"])
+import revit_marks
+doc = revit_marks.project(workshared=True)
+moebel = revit_marks.Material(doc, u"M\u00f6belplatte", u"M\u00d6-01")
+kind = revit_marks.FloorType(doc, u"M\u00d6-07 F\u00fc\u00dfe", [("Finish1", 0.5, moebel)], u"M\u00d6-07")
+code = revit_marks.FloorType(doc, u"WD-07 \u00c4hnlich", [("Finish1", 0.5, revit_marks.named(doc, "Oak, white"))], "WD-07")
+doc.unheard = {revit_marks.named(doc, "Raised floor").Id.Value: u"Ren\u00e9"}
+found = revit_marks.modules(doc)
+found["Autodesk.Revit.DB"].ElementId = revit_marks.ElementId
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_typemark_plan as plans
+import bimxbert_typemark_reader as reader
+import bimxbert_typemark_writer as writer
+import bimxbert_typemark_export as export
+from bimxbert_web.bridge import dumps
+
+letters = reader.refused_letters()
+def planned(state):
+    return plans.Plan(reader.project(doc, True), state, letters, reader.is_valid_name)
+state = {"generic": True, "rename": True, "checked": [row["key"] for row in reader.project(doc, True)["rows"]], "marks": {kind.UniqueId: u"M\u00d6-02"},
+         "names": {kind.UniqueId: u"F\u00fc\u00dfe neu"}}
+plan = planned(state)
+page = plans.types_for_page(plan.project, reader.in_view(doc, doc.ActiveView)[0], reader.selected(doc, revit_marks.plain(Selection=revit_marks.Selection(doc.first)))[0],
+                            lambda feet: reader.in_words(doc, feet))
+made = export.workbook(plan.sheet(plan.order), [(u"Project", u"M\u00f6bel")], "Type Mark Sync", "BIMxBert", datetime.datetime(2026, 12, 28, 9, 30))
+with open(case["file"], "wb") as stream:
+    stream.write(made)
+borrowed = len(reader.to_borrow(doc, [each["type_id"] for each in plan.changes.values()]))
+done = writer.run(doc, plan)
+after = planned(state)
+result = {"text": dumps({"letters": "".join(letters), "page": page, "model": plan.for_page(), "done": done, "left": sorted(after.types[key]["type_name"] for key in after.changes),
+                         "surprises": len(plans.surprises(plan, plan)), "borrowed": borrowed,
+                         "name": kind._name, "code": code._name, "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
 # The shared transactions, with real .NET errors in the place of Revit's: what a user reads is one sentence.
 CHANGES_SCRIPT = r"""import sys, types, System
 
@@ -1018,7 +1060,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "material-legend"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "material-legend", "type-mark-sync"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -1151,6 +1193,30 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_material_legend_on_netcore(self) -> None:
         self._legend_run(ironpython.NETCORE)
+
+    def _marks_run(self, runtime: str) -> None:
+        packages = self._engine(runtime).parents[3] / "site-packages"
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Materials.panel/TypeMarkSync.pushbutton"))
+        with tempfile.TemporaryDirectory(prefix="formwork-marks-") as folder:
+            file = Path(folder, "marks.xlsx")
+            result, details = self._run(runtime, MARKS_SCRIPT, {
+                "lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool), "packages": str(packages), "file": str(file)})
+            with zipfile.ZipFile(file) as workbook:
+                words = workbook.read("xl/sharedStrings.xml").decode("utf-8")
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual((found["letters"], found["surprises"], found["events"]), (":;<>?[\\]`{|}~", 0, "commit Type Mark Sync"), details)
+        self.assertEqual((found["name"], found["code"], "MÖ-07 Füße" in words, "Möbel<" in words), ("Füße neu", "WD-01 Ähnlich", True, True), details)
+        done, page = found["done"], {each["name"]: each for each in found["page"]}
+        self.assertEqual((done["status"], [each["reason"] for each in done["problems"]], done["undo"]), ("partial", ["René is editing it."], False), details)
+        self.assertEqual((len(done["written"]), found["borrowed"]), (found["model"]["counts"]["types"] - 1, len(found["model"]["will_change"])), details)
+        self.assertEqual((found["left"], page["Limestone 3/4\""]["parts"][0]["thick"], page["WD-01 Oak on sleepers"]["in_view"]), (["Raised floor"], "0.75\"", 2), details)
+
+    def test_type_mark_sync_on_netfx(self) -> None:
+        self._marks_run(ironpython.NETFX)
+
+    def test_type_mark_sync_on_netcore(self) -> None:
+        self._marks_run(ironpython.NETCORE)
 
     def _crops_run(self, runtime: str) -> None:
         self._engine(runtime)

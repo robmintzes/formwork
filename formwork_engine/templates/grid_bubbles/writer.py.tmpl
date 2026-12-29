@@ -9,7 +9,7 @@ from __future__ import absolute_import, division, print_function
 
 from pyrevit import DB
 
-from {{ package }}.changes import COMMITTED, STARTED, Refused, Unsure, one_by_one, refused
+from {{ package }}.changes import Refused, Unsure, in_part, one_by_one, refused
 from {{ package }}.compat import eid
 from {{ package }}.log import log
 from {{ package }}.words import counted, natural
@@ -20,24 +20,6 @@ __author__ = {{ author_literal }}
 
 UNDO = "Grid Bubbles"
 COUNTS = "on", "off", "moved", "to_2d"
-
-
-def in_part(doc, work):
-    """What ``work`` returns, inside a transaction. When it raises, nothing it did is kept."""
-    part = DB.SubTransaction(doc)
-    try:
-        if part.Start() != STARTED:
-            raise Refused("Revit did not start the change.")
-        made = work()
-        if part.Commit() != COMMITTED:
-            raise Refused("Revit did not keep the change.")
-        return made
-    finally:
-        try:
-            if part.HasStarted() and not part.HasEnded() and part.RollBack() != DB.TransactionStatus.RolledBack:
-                raise Unsure("Revit did not confirm that it took a grid back. Look at the project, and undo what should not be there.")
-        finally:
-            part.Dispose()
 
 
 # -- one view ----------------------------------------------------------------------------------

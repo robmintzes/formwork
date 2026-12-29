@@ -137,6 +137,7 @@
     "crop-adjust",
     "copy-scope-boxes",
     "material-legend",
+    "type-mark-sync",
     "pattern-studio",
     "reload-pyrevit",
     "revit-addin",

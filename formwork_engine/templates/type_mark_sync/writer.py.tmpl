@@ -1,0 +1,218 @@
+# -*- coding: utf-8 -*-
+"""Type Mark Sync: the run. The only place that changes the project.
+
+One transaction, in which every mark and every name is a part of its own: one that Revit refuses costs the others nothing. Each is
+read back before it is kept, and once more after Revit has committed. In a workshared project the types are borrowed first, all
+at once, because a type that somebody else has would otherwise take the whole transaction down with it.
+"""
+from __future__ import absolute_import, division, print_function
+import time
+
+import clr
+clr.AddReference("System.Core")
+from System.Collections.Generic import HashSet
+from pyrevit import DB
+
+from {{ package }}.changes import Refused, Unsure, in_part, in_transaction, refused
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+from {{ package }}.words import counted
+import {{ ns }}_typemark_plan as plans
+import {{ ns }}_typemark_reader as reader
+
+__author__ = {{ author_literal }}
+
+UNDO = "Type Mark Sync"
+PATIENCE = 20.0         # seconds. By itself Revit waits for the central model without an end, and can't be used meanwhile.
+
+
+class _Patience(DB.ICentralLockedCallback):
+    """Someone is synchronizing just now. That is usually a matter of seconds."""
+
+    def __init__(self):
+        self.since = time.time()
+
+    def ShouldWaitForLockAvailability(self):
+        return time.time() - self.since < PATIENCE
+
+
+def _check_out(doc, changes):
+    """({type's id: why it can't be changed now}, whether anything was borrowed)"""
+    if not reader.is_shared(doc):
+        return {}, False
+    numbers = [change["type_id"] for change in changes]
+    options, wanted = DB.TransactWithCentralOptions(), HashSet[DB.ElementId]()
+    try:
+        options.SetLockCallback(_Patience())
+        for number in numbers:
+            wanted.Add(eid(number))
+        missing = reader.to_borrow(doc, numbers)            # asked first, because the check-out changes the answer
+        got = set([eid_int(key) for key in DB.WorksharingUtils.CheckoutElements(doc, wanted, options)])
+        reasons = [(change["type_id"], _in_the_way(doc, change, got)) for change in changes]
+        return dict([(number, reason) for number, reason in reasons if reason]), bool(got.intersection(missing))
+    except Exception as error:
+        log(u"Type Mark Sync: the types could not be borrowed: {}", error)
+        return dict((number, "The central model did not answer, or someone is synchronizing. Try again in a minute.") for number in numbers), True
+    finally:
+        options.Dispose()
+
+
+def _is_old(doc, number):
+    """Whether this copy of the project has heard of a newer one in the central model."""
+    return DB.WorksharingUtils.GetModelUpdatesStatus(doc, eid(number)) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral)
+
+
+def _in_the_way(doc, change, got):
+    """Why a type can't be changed after the check-out, or ""."""
+    if change["type_id"] not in got:
+        return u"{} is editing it.".format(reader.owner(doc, change["type_id"]))
+    if _is_old(doc, change["type_id"]):
+        return "Someone has changed it in the central model. Reload the latest, then try again."
+    for number, what in change["relied"]:
+        if _is_old(doc, number):
+            return u"Someone has changed {} in the central model. Reload the latest, then try again.".format(what)
+    return ""
+
+
+class TypeRun(object):
+    """``marks`` and ``names`` are {type's id: what it has now}, of what was kept, and ``problems`` [(change, "mark", "name" or
+    "type", why not)]. ``shared`` is [ids of the types that share a mark after the run]."""
+
+    def __init__(self, doc, changes, shared):
+        self.doc, self.changes, self.marks, self.names, self.problems = doc, changes, {}, {}, []
+        self.shared = [set(numbers) for numbers in shared]
+
+    def work(self):
+        for change in self.changes:
+            wrote = change["new"] is not None and self._try("mark", change, self.marks, self._mark)
+            if change["new_name"] is None:
+                continue
+            if change["with_mark"] and not wrote:
+                self.problems.append((change, "name", "Its name stays, because it has the new Type Mark in it."))
+            else:
+                self._try("name", change, self.names, self._name)
+        if not self.marks and not self.names:
+            raise Refused("")               # each has its reason in ``problems``
+
+    def _try(self, what, change, kept, write):
+        try:
+            in_part(self.doc, lambda: write(change))
+        except Unsure:
+            raise
+        except Refused as reason:
+            self.problems.append((change, what, u"{}".format(reason)))
+            return False
+        kept[change["type_id"]] = self._there(what, change)
+        return True
+
+    def _mark(self, change):
+        parameter = self._type(change).get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_MARK)
+        done, reason = refused(lambda: parameter.Set(change["new"]))
+        if not done:
+            # Without the mark, so that the report can say one reason of many types once.
+            raise Refused(u"Revit would not take the new Type Mark{}.".format(u" ({})".format(reason.rstrip(".")) if reason else ""))
+        self._check("mark", change)
+
+    def _name(self, change):
+        element = self._type(change)
+
+        def write():
+            element.Name = change["new_name"]
+        _, reason = refused(write)
+        if reason is not None:
+            raise Refused(u"Revit would not take the new name ({}).".format(reason.rstrip(".")))
+        self._check("name", change)
+
+    def _type(self, change):
+        return self.doc.GetElement(eid(change["type_id"]))
+
+    def _there(self, what, change):
+        element = self._type(change)
+        return reader.text_of(element, DB.BuiltInParameter.ALL_MODEL_TYPE_MARK) if what == "mark" else reader.name_of(element)
+
+    def _check(self, what, change):
+        there = self._there(what, change)
+        if there != change["new" if what == "mark" else "new_name"]:
+            raise Refused(u"Revit made it {}.".format(there or "empty"))
+
+    def is_expected(self, message):
+        """Whether a warning is Revit's that types share a Type Mark, and the report says it of all of them. It has the same one for
+        other parameters, for types that aren't in the list, and for marks that this run has no part in. When it isn't clear, the
+        user gets to read it."""
+        if message.GetFailureDefinitionId().Guid != DB.BuiltInFailures.GeneralFailures.DuplicateValue.Guid:
+            return False
+        if DB.LabelUtils.GetLabelFor(DB.BuiltInParameter.ALL_MODEL_TYPE_MARK).lower() not in message.GetDescriptionText().lower():
+            return False
+        failing = set([eid_int(key) for keys in (message.GetFailingElementIds(), message.GetAdditionalElementIds()) for key in keys])
+        return bool(failing) and any([failing.issubset(numbers) and bool(numbers.intersection(self.marks)) for numbers in self.shared])
+
+    def look_again(self):
+        """Revit has committed. Another add-in that hears of changes can have had its own idea of a mark or a name by then."""
+        for what, kept, old in (("mark", self.marks, "old"), ("name", self.names, "old_name")):
+            for change in [change for change in self.changes if change["type_id"] in kept]:
+                if self._type(change) is None:
+                    self.problems.append((change, what, "The type is no longer in the project. Something else in Revit deleted it at the same time."))
+                    del kept[change["type_id"]]
+                    continue
+                there = self._there(what, change)
+                if there != kept[change["type_id"]]:
+                    self.problems.append((change, what, u"It is {} now. Something else in Revit changed it at the same time.".format(there or "empty")))
+                    kept[change["type_id"]] = there
+                if there == change[old]:
+                    del kept[change["type_id"]]
+        for change in self.changes:
+            if self.names.get(change["type_id"]) == change["new_name"] and change["new_name"] is not None and change["says"] is not None:
+                there = self._there("mark", change)
+                if there != change["says"]:
+                    self.problems.append((change, "name", u"It has {} in it, and the Type Mark is {}.".format(change["says"], there or "empty")))
+
+
+def run(doc, plan):
+    """Carry out a plan.Plan of the project as it is now. Returns
+
+    status      "success", "partial", "failed", or "unsure" when Revit doesn't say whether everything is as it was
+    summary     what is in the project now, in a few words
+    written     [{"key", "name", "old", "new" or None, "old_name", "new_name" or None}] of the types that have another mark or name now
+    problems    [{"name", "what": "mark", "name" or "type", "reason"}]
+    warnings    [sentence]
+    undo        whether Revit can take it back. After borrowing a type from the central model it often can't."""
+    changes = [plan.changes[key] for key in plan.order if key in plan.changes]
+    warnings, (blocked, borrowed) = [], _check_out(doc, changes)
+    work = TypeRun(doc, [change for change in changes if change["type_id"] not in blocked], [each["type_ids"] for each in plan.duplicates])
+    work.problems += [(change, "type", blocked[change["type_id"]]) for change in changes if change["type_id"] in blocked]
+    try:
+        if not work.changes:
+            raise Refused("")
+        in_transaction(doc, UNDO, work.work, warnings, work.is_expected)
+    except Unsure as reason:
+        return dict(_failed(work, "The change may be partly there", u"{}".format(reason)), status="unsure", undo=not borrowed)
+    except Refused as reason:
+        return _failed(work, "Nothing was changed", u"{}".format(reason))
+    except Exception as error:
+        log(u"Type Mark Sync: failed: {}", error)
+        return _failed(work, "Nothing was changed", u"Revit stopped the change: {}".format(error))
+    said = [u"Revit warns: {}{}".format(text, " ({} times)".format(warnings.count(text)) if warnings.count(text) > 1 else "") for text in sorted(set(warnings))]
+    try:
+        work.look_again()
+    except Exception as error:              # it is written all the same, and the report has to say so
+        log(u"Type Mark Sync: the types could not be read again: {}", error)
+        said.append("The types could not be read again after the change. Look at them in Revit.")
+    return _report(work, said, not borrowed)
+
+
+def _problems(work):
+    return [{"name": change["display"], "what": what, "reason": reason} for change, what, reason in work.problems]
+
+
+def _failed(work, summary, reason):
+    return {"status": "failed", "summary": summary, "written": [], "problems": _problems(work), "warnings": [reason] if reason else [], "undo": True}
+
+
+def _report(work, warnings, undo):
+    marks, names = work.marks, work.names
+    written = [{"key": change["key"], "name": change["display"], "old": change["old"], "new": marks.get(change["type_id"]),
+                "old_name": change["old_name"], "new_name": names.get(change["type_id"])}
+               for change in work.changes if change["type_id"] in marks or change["type_id"] in names]
+    return {"status": "failed" if not written else "partial" if work.problems else "success",
+            "summary": "{} written".format(plans.in_words(len(marks), len(names))) if written else "Nothing was changed",
+            "written": written, "problems": _problems(work), "undo": undo, "warnings": warnings}

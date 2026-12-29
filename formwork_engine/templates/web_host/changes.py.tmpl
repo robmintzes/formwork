@@ -2,8 +2,8 @@
 """Changing the project, all of it or nothing (generated, managed file).
 
 ``in_transaction`` and ``in_one_step`` do their work completely or raise, with the project as it was. ``one_by_one`` does
-what it can of several works. Raise ``Refused`` with a sentence for the user to call a change off. ``Unsure`` means that
-something of it may be left. ``refused`` tries one call that Revit may turn down.
+what it can of several works, and ``in_part`` is for what a transaction can do without. Raise ``Refused`` with a sentence for the
+user to call a change off. ``Unsure`` means that something of it may be left. ``refused`` tries one call that Revit may turn down.
 """
 from __future__ import absolute_import, print_function
 
@@ -46,7 +46,7 @@ def edited_by_another(doc, element):
 
 
 def _take_back(change):
-    """Roll back a transaction or a group, or raise Unsure."""
+    """Roll back a transaction, a part of one or a group, or raise Unsure."""
     try:
         gone = change.RollBack() == DB.TransactionStatus.RolledBack
     except Exception as error:
@@ -56,31 +56,41 @@ def _take_back(change):
         raise Unsure("Revit did not confirm that it took everything back. Look at the project, and undo what should not be there.")
 
 
+def _let_go(change):
+    """Dispose of a change. When that fails, what was committed is still there, so it is no reason to report a failure."""
+    try:
+        change.Dispose()
+    except Exception as error:
+        log(u"changes: disposing failed: {}", error)
+
+
 class _Nothing(Refused):
     """No work kept a change."""
 
 
 class Verdict(DB.IFailuresPreprocessor):
     """Takes a transaction back when Revit reports an error, where its dialog would offer to delete part of the work instead.
-    Warnings are kept for the result and taken off the dialog."""
+    Warnings are kept for the result and taken off the dialog, but for those that are ``expected``: they are only taken off."""
 
-    def __init__(self):
-        self.warnings, self.errors = [], []
+    def __init__(self, expected=None):
+        self.warnings, self.errors, self.expected = [], [], expected
 
     def PreprocessFailures(self, accessor):
         for message in list(accessor.GetFailureMessages()):
             text = message.GetDescriptionText()
             if message.GetSeverity() == DB.FailureSeverity.Warning:
-                self.warnings.append(text)
+                if self.expected is None or not self.expected(message):
+                    self.warnings.append(text)
                 accessor.DeleteWarning(message)
             else:
                 self.errors.append(text)
         return DB.FailureProcessingResult.ProceedWithRollBack if self.errors else DB.FailureProcessingResult.Continue
 
 
-def in_transaction(doc, name, work, warnings):
-    """What ``work`` returns, once Revit has committed it. Anything else raises, with nothing kept."""
-    transaction, verdict = DB.Transaction(doc, name), Verdict()
+def in_transaction(doc, name, work, warnings, expected=None):
+    """What ``work`` returns, once Revit has committed it. Anything else raises, with nothing kept. ``expected(message)`` says of a
+    warning whether the tool tells the user about it itself."""
+    transaction, verdict = DB.Transaction(doc, name), Verdict(expected)
     try:
         if transaction.Start() != STARTED:
             raise Refused("Revit did not start the change.")
@@ -99,7 +109,25 @@ def in_transaction(doc, name, work, warnings):
             if transaction.HasStarted() and not transaction.HasEnded():
                 _take_back(transaction)
         finally:
-            transaction.Dispose()
+            _let_go(transaction)
+
+
+def in_part(doc, work):
+    """What ``work`` returns, inside a transaction. When it raises, nothing it did is kept, and the transaction can go on."""
+    part = DB.SubTransaction(doc)
+    try:
+        if part.Start() != STARTED:
+            raise Refused("Revit did not start the change.")
+        made = work()
+        if part.Commit() != COMMITTED:
+            raise Refused("Revit did not keep the change.")
+        return made
+    finally:
+        try:
+            if part.HasStarted() and not part.HasEnded():
+                _take_back(part)
+        finally:
+            _let_go(part)
 
 
 def in_one_step(doc, name, work):
@@ -118,7 +146,7 @@ def in_one_step(doc, name, work):
             if group.HasStarted() and not group.HasEnded():
                 _take_back(group)
         finally:
-            group.Dispose()
+            _let_go(group)
 
 
 def one_by_one(doc, name, works, warnings, check=None):

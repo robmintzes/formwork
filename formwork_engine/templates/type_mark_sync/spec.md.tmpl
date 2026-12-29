@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-type-mark-sync] {{ tab_display }} Type Mark tools
+
+## [TB-{{ tab_id }}-type-mark-sync-materials] Materials Panel
+
+```yaml
+tools:
+  - id: type-mark-sync
+    display_name: Type Mark Sync
+    type: PushButton
+    category: materials
+    risk: Medium
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Write the Material Mark of the finish layer into the Type Mark of floor, ceiling, roof and Generic Model types, and optionally change the code in their names. A type is shared by everything that is made of it.
+    source_path: {{ button_path }}
+```
