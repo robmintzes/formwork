@@ -777,7 +777,7 @@ await control("move_part", 2, 3, 0);
 tap($("btn-read")); await serve("init_data"); await serve();
 assert.deepEqual(remarks(cardOf("Single Glass")), ["Edited in Revit. This goes: “D2 (existing)”."]);
 assert.equal(cardOf("Single Glass").querySelector(".ll-remarks li").getAttribute("data-tone"), "warn");
-assert.deepEqual(remarks(cardOf("Double Flush")), ["Moved by hand. It keeps its place."]);
+assert.deepEqual(remarks(cardOf("Double Flush")), ["Moved by hand. It stays there, and nothing else changes."]);
 assert.deepEqual(remarks(cardOf("Fixed")), ["Pinned. It stays where it is."]);
 assert.match(note(), /Replaces 1 label that was edited in Revit\./);
 ''')
@@ -858,8 +858,12 @@ class WhatGoesTests(NodeCase):
     def test_a_card_says_what_goes_and_the_head_leads_to_it(self):
         self.run_page(r'''
 await open();
-assert.deepEqual(remarks(cardOf("Single Glass")), ["Edited in Revit. This goes: “45 min / See A-601”."]);
-assert.deepEqual(tones(cardOf("Single Glass")), ["warn"]);
+assert.deepEqual(remarks(cardOf("Single Glass")), ["Edited in Revit. This goes: “See A-601”.", "Before: “45 min”."]);
+assert.deepEqual(tones(cardOf("Single Glass")), ["warn", "quiet"]);
+await act($("with-names"));
+assert.deepEqual(remarks(cardOf("Single Glass")), ["Edited in Revit. This goes: “See A-601”.", "Before: “45 min”."], "a name before a value is no loss");
+assert.deepEqual(remarks(cardOf("Single Flush")), []);
+await act($("with-names"));
 assert.equal($("btn-edited").textContent, "1 edited label will be replaced: see"); assert.ok(shown("btn-edited"));
 tap($("btn-edited"));
 assert.equal(document.activeElement, cardOf("Single Glass")); assert.ok(cardOf("Single Glass").scrolled);
@@ -892,8 +896,12 @@ await control("say", 3, "Fire Rating", "60 min");
 await reread();
 assert.deepEqual(remarks(cardOf("Single Glass")), ["Before: “45 min”."]); assert.deepEqual(tones(cardOf("Single Glass")), ["quiet"]);
 await act(spot("Above, left"));
+assert.deepEqual(remarks(cardOf("Double Flush")), [], "it is said once"); assert.deepEqual(remarks(cardOf("Single Glass")), ["Before: “45 min”."]);
+await act(spot("Below, left"));
+await control("move_part", 0, 3, 0);
+await reread();
 assert.deepEqual(remarks(cardOf("Double Flush")), [WORDS_STAY]); assert.deepEqual(tones(cardOf("Double Flush")), ["quiet"]);
-assert.deepEqual(remarks(cardOf("Single Glass")), ["Before: “45 min”."]);
+assert.ok(!/keeps its words|The words stay/.test($("about").textContent), "not for one of them");
 ''')
 
     def test_the_words_are_not_said_to_stay_when_a_line_comes_or_moves(self):
@@ -919,8 +927,8 @@ assert.match($("about").textContent, /^The words stay\. The place or the text st
 for (const door of DOORS) assert.deepEqual(remarks(cardOf(door.split(" : ")[0])), []);
 await control("say", 3, "Type Mark", "D2A");
 await reread();
-assert.ok(!/The words stay/.test($("about").textContent), "not for one of them");
-assert.deepEqual(remarks(cardOf("Double Flush")), [WORDS_STAY]);
+assert.equal($("about").textContent, "A label marked “Update” with nothing under it keeps its words. Only its place or text style changes.");
+assert.deepEqual(remarks(cardOf("Double Flush")), []); assert.deepEqual(remarks(cardOf("Single Glass")), ["Before: “D2”."]);
 ''')
 
     def test_a_second_note_for_one_label(self):
@@ -931,7 +939,10 @@ await check("Type Mark");
 await runNow();
 await control("twin", "D2");
 await reread();
-assert.deepEqual(remarks(cardOf("Single Glass")), ["It has more text notes than it needs. 1 note will go."]);
+assert.deepEqual(remarks(cardOf("Single Glass")), ["A second text note repeats a line. It goes."]);
+await control("twin", "D2");
+await reread();
+assert.deepEqual(remarks(cardOf("Single Glass")), ["2 text notes repeat a line. They go."]);
 ''')
 
     def test_back_to_the_new_position_and_one_remark_where_two_would_say_the_same(self):
@@ -942,7 +953,10 @@ await runNow();
 await control("drag", "D3", 1, -0.5);
 await control("drag", "D2", 1, -0.5); await control("pin", "D2");
 await reread();
+assert.deepEqual(remarks(cardOf("Double Flush")), ["Moved by hand. It stays there, and nothing else changes."]);
+await check("Width");
 assert.deepEqual(remarks(cardOf("Double Flush")), ["Moved by hand. It keeps its place."]);
+await check("Width");
 assert.deepEqual(remarks(cardOf("Single Glass")), ["Pinned. It stays where it is."]);
 await act(spot("Above, left"));
 assert.deepEqual(remarks(cardOf("Double Flush")), ["Moved by hand. It goes to the new position now."]);
@@ -960,11 +974,47 @@ await reread();
 await check("Fire Rating");
 assert.deepEqual(remarks(cardOf("Single Glass")), ["A text note with a leader goes. The leader goes with it.", "Before: “45 min”."]);
 assert.deepEqual(tones(cardOf("Single Glass")), ["warn", "quiet"]);
+assert.equal($("btn-leaders").textContent, "1 label loses a leader: see"); assert.ok(shown("btn-leaders"));
+assert.equal(note(), "Updates 4 labels. 1 label loses a leader." + UNDO);
+assert.equal($("also").textContent, "Also removes a leader."); assert.ok(shown("also"));
+tap($("btn-leaders"));
+assert.equal(document.activeElement, cardOf("Single Glass"));
 await control("drag", "D2", 1, -0.5); await control("edit", "D2", "D2 x");
 await reread();
-assert.deepEqual(remarks(cardOf("Single Glass")), ["Edited in Revit. This goes: “D2 x / 45 min”.",
-  "A text note with a leader goes. The leader goes with it.", "Moved by hand. It keeps its place."]);
+assert.deepEqual(remarks(cardOf("Single Glass")), ["Edited in Revit. This goes: “D2 x”.",
+  "A text note with a leader goes. The leader goes with it.", "Moved by hand. It keeps its place.", "Before: “45 min”."]);
+assert.equal($("also").textContent, "Also removes a leader and replaces 1 edited label.");
+await check("Fire Rating");
+assert.ok(!shown("btn-leaders"));
 ''')
+
+
+    def test_back_to_one_note_for_all_lines_says_nothing_on_each_card(self):
+        self.run_page(r'''
+await open();
+await check("Type Mark", "Fire Rating");
+await act($("per-line"));
+await runNow();
+await act($("per-line"));
+for (const door of DOORS) assert.deepEqual(remarks(cardOf(door.split(" : ")[0])), []);
+assert.equal($("about").textContent, "The words stay. The place or the text style of the labels changes. " + MISSING + " " + DASHED);
+''')
+
+    def test_what_the_button_does_beyond_its_number_and_what_was_replaced(self):
+        self.run_page(r'''
+await open();
+assert.equal($("also").textContent, "Also removes 1 old label and replaces 1 edited label."); assert.ok(shown("also"));
+assert.equal($("also").getAttribute("aria-hidden"), "true");
+assert.equal(state(), "Nothing written yet");
+await act($("remove-old"));
+assert.equal($("also").textContent, "Also replaces 1 edited label.");
+await runNow();
+assert.ok(!shown("also"));
+const said = $("result-list").children.map(each => each.textContent);
+assert.deepEqual(said, ['Single Glass : 36" x 96" (Front)' + "Replaced text that was edited in Revit: “See A-601”."]);
+await check("Width");
+assert.equal(state(), "New changes not written yet");
+''', "again")
 
 
 @unittest.skipUnless(NODE, "Node required")
@@ -1032,7 +1082,7 @@ class LowWindowTests(NodeCase):
         files = rendered()
         page, css = files["tool.html"], files["tool.css"]
         buttons = re.search(r'<div class="ll-buttons">(.*?)</div>', page, flags=re.S).group(1)
-        self.assertEqual(re.findall(r'\sid="([\w-]+)"', buttons), ["btn-close", "btn-apply", "apply-label"])
+        self.assertEqual(re.findall(r'\sid="([\w-]+)"', buttons), ["also", "btn-close", "btn-apply", "apply-label"])
         self.assertIn('aria-describedby="action-note"', buttons)
         self.assertRegex(css, r"(?m)^\.ll-buttons \{ display: contents; \}")
         low = re.search(r"@media \(max-width: 760px\) and \(max-height: 560px\) \{(.*?)\n\}", css, flags=re.S).group(1)

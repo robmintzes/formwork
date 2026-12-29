@@ -1055,6 +1055,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Changed for workshared projects:** a component is known by its unique id, because the number of a new one can change when it is synchronized. A label that
   somebody else is editing, or that is newer in the central model, is left alone, and the window says so.
 - **Added:** the window starts with the settings of the last run in that legend, which it reads from the labels, so that an update is one press.
+- **Added:** the window tells what somebody wrote in a label in Revit apart from what the tool wrote, before it is replaced, and the report has those words.
 - **Verification:** `tests/test_legend_labels_rules.py`; `tests/test_legend_labels_run.py` on a stand-in for Revit; `tests/test_legend_labels_random.py`, 250 random legends
   that are edited and run fifteen times each (12,000 were tried once, without a wrong label); `tests/test_legend_labels_page.py`; the whole
   of its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
