@@ -118,4 +118,5 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - 2026-12-29: PRs #11 to #27 merged. Third reviews of Materials Batch and Auto Tag by GPT-6.3 Astra; the fixes by two Claude Opus 5.6 builders, read and merged
   by the coordinating Opus.
 - 2026-12-29: Legend Labels. The Python side, the stand-in Revit and the fixes by Opus; the page and its fixes after the review by two Claude Sonnet 5.6 builders. Code
-  reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2.
+  reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2 (both rounds, yes to staff
+  on a copy of a project).
