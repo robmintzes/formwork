@@ -1,8 +1,8 @@
 # Source parity and tool ports
 
 Merged to `main` on 2026-12-29, on Rob's word: PRs #11, #12 and #14 to #27, with merge commits, so the commit ids in the records stay
-valid. Open since then: `robmintzes/third-reviews` (what the third reviews of Materials Batch and Auto Tag found) and
-`robmintzes/legend-labels` (Legend Labels), each from `main`.
+valid. Open since then, one on top of the other: `robmintzes/third-reviews` (what the third reviews of Materials Batch and Auto Tag found, PR #28)
+and `robmintzes/legend-labels` (Legend Labels).
 
 ## Goal
 
@@ -51,11 +51,13 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    Auto Tag #888, Legend Labels #889. Rob gives #877 to an agent there: Revit 2027 has
    no `Curve.Intersect` that the source calls, and in any year it can delete on the wrong side of a boundary.
 4. **Third reviews** (GPT-6.3 Astra, Rob's word, 2026-12-29) of Materials Batch and Auto Tag, 14 findings each: yes to a throwaway model, no to a real
-   project. The worst: after an attempt that made nothing, Take back of Auto Tag would also delete the tags of the run before; and a refresh of the project
-   could move an edit in Materials Batch to another material. Two Opus builders fix them on `robmintzes/auto-tag-third` and
-   `robmintzes/materials-batch-third`, to be merged into `robmintzes/third-reviews`. Whether either gets a fourth look before a real project is Rob's to say.
-5. **Next tools:** Legend Labels (Python side built, page being built by Sonnet on `robmintzes/labels-page`; then Astra and Neon for the code, Fable for the
-   interface), then 3D by Workset and 3D by Scope Box, Replace Element, BIM Help, and Tag Doctor last, because it is by far the largest.
+   project. 27 are fixed in PR #28, and no other model has seen those fixes. The worst: after an attempt that made nothing, Take back of Auto Tag would also
+   delete the tags of the run before; and a refresh of the project could move an edit in Materials Batch to another material. Whether either gets a fourth
+   look before a real project is Rob's to say.
+5. **Legend Labels** is built and has had its two rounds: Astra said no to a real project both times, before its findings were fixed. The second round found
+   what hand-written tests had missed twice, so random legends are a test now. A third look before a real project is worth it; a throwaway model doesn't need one.
+   In Revit, look first at a duplicated legend with a swapped component, and at labels above their components.
+   **Next:** 3D by Workset and 3D by Scope Box, Replace Element, BIM Help, and Tag Doctor last, because it is by far the largest.
 
 6. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
    decided; whether to make it MIT is Rob's to say. Its template inventory, planner and runner would suit other
@@ -113,3 +115,7 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - 2026-12-28: Auto Tag. The Python side, the stand-in Revit and the fixes by Opus, with the rules side by side with the source on 40,000 cases;
   the page by Claude Sonnet 5.6, and its fixes after the first review by a second Sonnet. Code reviewed by GPT-6.3 Astra (both rounds) and
   Gemini 4 Neon; interface by Claude Fable 5.2 (both rounds).
+- 2026-12-29: PRs #11 to #27 merged. Third reviews of Materials Batch and Auto Tag by GPT-6.3 Astra; the fixes by two Claude Opus 5.6 builders, read and merged
+  by the coordinating Opus.
+- 2026-12-29: Legend Labels. The Python side, the stand-in Revit and the fixes by Opus; the page and its fixes after the review by two Claude Sonnet 5.6 builders. Code
+  reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2.

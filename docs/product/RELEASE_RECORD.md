@@ -1045,7 +1045,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   own. In a duplicated legend, and beside a copied component, a copy is taken over instead of being written again, also after the component was swapped for another
   type. When a type or one of its parameters can't be read, or a component is only hidden, its label stays. An old label goes with all of its notes or not at all.
 - **Changed, because it could say something wrong:** of two parameters with the same name the source took the last. Here one without a value doesn't count, and two that
-  disagree are left alone with a sentence.
+  disagree are left alone with a sentence. A label that came along with a copied component goes when that component has no such value: it could be a
+  wrong fire rating.
 - **Changed for the lines:** a value with two lines is one line of the label with one text style. The source counted it as two, so that the styles below went to the
   wrong lines. Each note is the line of its parameter, whatever the order is, and not the line with a number.
 - **Changed for the place:** a label above a component is aligned to its top, too, and its bottom is measured. The source aligned it to its bottom, and Autodesk's
@@ -1054,7 +1055,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Changed for workshared projects:** a component is known by its unique id, because the number of a new one can change when it is synchronized. A label that
   somebody else is editing, or that is newer in the central model, is left alone, and the window says so.
 - **Added:** the window starts with the settings of the last run in that legend, which it reads from the labels, so that an update is one press.
-- **Verification:** `tests/test_legend_labels_rules.py`; `tests/test_legend_labels_run.py` on a stand-in for Revit; `tests/test_legend_labels_page.py`; the whole
+- **Verification:** `tests/test_legend_labels_rules.py`; `tests/test_legend_labels_run.py` on a stand-in for Revit; `tests/test_legend_labels_random.py`, 250 random legends
+  that are edited and run fifteen times each (12,000 were tried once, without a wrong label); `tests/test_legend_labels_page.py`; the whole
   of its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 
 ## Not imported (remaining material)
