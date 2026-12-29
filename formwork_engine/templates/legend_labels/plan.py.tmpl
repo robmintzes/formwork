@@ -32,8 +32,8 @@ __author__ = {{ author_literal }}
 GONE, SILENT, HIDDEN = "Its component is gone.", "Its component has no value for these parameters now.", "Its component is hidden in this legend."
 PINNED = "It is pinned. Unpin it first."
 IN_THE_WAY = "Its label is pinned, and a part of it would go. Unpin it first."
-ONE_IS_PINNED = "One line of its label is pinned, and the others need its place. Unpin it first."
-DOUBTFUL = "A copy of another label, with other words in it, is where its label goes. Move that away or delete it first."
+ONE_IS_PINNED = "Its label, or a line of it, is pinned, so its lines can't be put in place. Unpin it first."
+DOUBTFUL = u"A text that says \u201c{}\u201d is where its label goes. It began as a copy of another label. Move it away or delete it first."
 KEPT = "names", "with_names", "position", "style", "styles"         # the settings that a note keeps for the next time
 
 
@@ -75,9 +75,11 @@ def _why_not(component, names, missing):
         return component["why"]
     broken = [name for name in names if name in component["broken"]]
     if broken or missing and None in component["broken"]:
-        return u"Revit did not give the value of {}.".format(broken[0]) if broken else "Revit did not give all of its parameters."
+        return (u"Revit did not give the value of {0}. Uncheck {0}, or tell whoever looks after your toolbar.".format(broken[0]) if broken
+                else "Revit did not give all of its parameters. Tell whoever looks after your toolbar.")
     clashes = [name for name in names if name in component["clashes"]]
-    return u"Its type has several parameters called {}, and they say {}.".format(clashes[0], u" and ".join(component["clashes"][clashes[0]])) if clashes else ""
+    return u"Its type has several parameters called {0}, and they say {1}. Make them say the same on the type, or uncheck {0}.".format(
+        clashes[0], u" and ".join(component["clashes"][clashes[0]])) if clashes else ""
 
 
 def _parts(lines, chosen):
@@ -101,15 +103,16 @@ def _match(notes, parts):
     return taken, left
 
 
-def _are_in_place(parts, taken, component, chosen, scale):
+def _are_in_place(parts, taken, component, chosen, scale, is_kept=True):
     """Whether every note is there, says what it should, and is where a run would put it by the heights that Revit measures now. One
-    that somebody has moved isn't before a run has kept that: else nobody could tell it from a component that is moved later."""
+    that somebody has moved isn't before a run has kept that: else nobody could tell it from a component that is moved later. With
+    ``is_kept`` off, that doesn't count."""
     notes, anchor = [taken.get(part["line"]) for part in parts], rules.anchor(component["box"], chosen["position"], scale)
     if None in notes:
         return False
     ups = rules.tops([rules.high(note["height"]) * scale for note in notes], chosen["position"])
     return all(note["own"] and rules.tidy(note["text"]) == part["text"] and note["style"] == part["style"]
-               and rules.shared(note["record"]["box"], component["box"])[0] > rules.THE_SAME and rules.near(owners.way_of(note), owners.NOWHERE)
+               and rules.shared(note["record"]["box"], component["box"])[0] > rules.THE_SAME and (not is_kept or rules.near(owners.way_of(note), owners.NOWHERE))
                and (note["pinned"] or note["align"] == rules.alignment(chosen["position"])
                     and rules.near(note["place"], (anchor[0] + part["by_hand"][0], anchor[1] + up + part["by_hand"][1])))
                for part, note, up in zip(parts, notes, ups))
@@ -117,7 +120,7 @@ def _are_in_place(parts, taken, component, chosen, scale):
 
 def _why_held(notes, parts, taken, left):
     """Why a label can't be changed now, or ""."""
-    held = [note["held"] for note in notes if note["held"]] + [DOUBTFUL for note in notes if note.get("doubtful")]
+    held = [note["held"] for note in notes if note["held"]] + [DOUBTFUL.format(rules.one_line(note["text"])) for note in notes if note.get("doubtful")]
     held += [IN_THE_WAY for note in left if note["pinned"]] + [ONE_IS_PINNED for note in taken.values() if note["pinned"] and len(parts) > 1]
     return held[0] if held else ""
 
@@ -127,16 +130,35 @@ def signature(notes):
     return sorted([note["uid"], rules.tidy(note["text"]), note["pinned"], note["leaders"]] for note in notes)
 
 
+def _lost(notes, parts, chosen):
+    """([what the tool wrote], [what somebody wrote in Revit]) of the lines in these notes that the label won't have any more. A line is what
+    it says: whether the parameter's name is before it makes no difference."""
+    left, tools, theirs = [rules.value_in(each, chosen) for part in parts for each in rules.tidy(part["text"]).split(u"\n")], [], []
+    for note in notes:
+        written = rules.tidy(note["record"]["text"]).split(u"\n")
+        for each in rules.tidy(note["text"]).split(u"\n"):
+            value, found = rules.value_in(each, note["record"]["settings"]), theirs
+            if each in written:
+                written.remove(each)
+                found = tools
+            if value in left:
+                left.remove(value)
+            elif value.strip():
+                found.append(value)
+    return tools, theirs
+
+
 def _row(component, notes, chosen, scale):
     """What happens to one component's label. ``status`` is "new", "update", "same", "none" when there is nothing to write, or
     "held" when it can't be done, with the reason in ``why``. ``parts`` are the notes it takes, and ``drop`` the ids of notes that
-    it had and doesn't take any more, with their number in ``fewer``. ``leaders`` is whether one of those has a leader. ``moved`` is
-    whether somebody has put it where it is, and ``back`` whether it goes from there to another position now. ``goes`` are the lines
-    that it has now and won't have any more, and ``stays`` is whether it says the very same. ``notes`` is what there is of it now."""
+    it had and doesn't take any more, and ``fewer`` is how many of them repeat a line that it keeps. ``leaders`` is whether one of those that go has
+    a leader. ``moved`` is whether somebody has put it where it is, ``back`` whether it goes from there to another position now, and ``settled`` whether
+    a run would only keep that it was moved. ``goes`` are the lines that the tool wrote and that it won't have any more, ``own`` those that somebody
+    wrote in Revit, and ``stays`` is whether it says the very same. ``notes`` is what there is of it now."""
     lines, missing = rules.lines_of(chosen["names"], component["values"] or {}, chosen["with_names"])
     row = {"uid": component["uid"], "label": component["label"], "detail": component["detail"], "status": "held", "why": _why_not(component, chosen["names"], missing),
-           "lines": [], "missing": missing if component["values"] is not None else [], "parts": [], "drop": [], "fewer": 0, "silent": [], "goes": [], "stays": False, "edited": False,
-           "moved": False, "back": False, "pinned": False, "copied": False, "leaders": False, "notes": signature(notes)}
+           "lines": [], "missing": missing if component["values"] is not None else [], "parts": [], "drop": [], "fewer": 0, "silent": [], "goes": [], "own": [], "stays": False, "edited": False,
+           "moved": False, "back": False, "settled": False, "pinned": False, "copied": False, "leaders": False, "notes": signature(notes)}
     if row["why"]:
         return dict(row, missing=[])
     if all(line["blank"] for line in lines):
@@ -148,12 +170,7 @@ def _row(component, notes, chosen, scale):
     # A second note for the same line says nothing that the first one doesn't.
     said = [note for note in notes if not (note in left and note["line"] in taken and not owners.is_edited(note))]
     now, then = [[each for part in both for each in rules.tidy(part["text"]).split(u"\n")] for both in (said, parts)]
-    row["stays"] = now == then
-    for each in now:
-        if each in then:
-            then.remove(each)
-        elif each.strip():
-            row["goes"].append(each)
+    row["stays"], (row["goes"], row["own"]) = now == then, _lost(said, parts, chosen)
     places = dict((note["id"], owners.by_hand(note, component)) for note in notes)
     if any(note["record"]["position"] != chosen["position"] for note in notes):
         # How far it was from one corner of the component says nothing about another corner. It could lie on the component.
@@ -166,11 +183,12 @@ def _row(component, notes, chosen, scale):
     row["edited"] = any(owners.is_edited(note, part["text"]) for part in parts for note in [taken.get(part["line"])] if note) or any(owners.is_edited(note) for note in left)
     row["moved"] = any(not rules.near(part["by_hand"], owners.NOWHERE) for part in row["parts"])
     row["pinned"], row["copied"] = any(note["pinned"] for note in taken.values()), any(not note["own"] for note in notes)
-    row["drop"], row["fewer"], row["leaders"] = [note["id"] for note in left], len(left), any(note["leaders"] for note in left)
+    row["drop"], row["fewer"], row["leaders"] = [note["id"] for note in left], len(notes) - len(said), any(note["leaders"] for note in left)
     if not notes:
         return dict(row, status="new")
     if not left and _are_in_place(row["parts"], taken, component, chosen, scale):
         return dict(row, status="same")
+    row["settled"] = row["moved"] and not left and _are_in_place(row["parts"], taken, component, chosen, scale, is_kept=False)
     why = _why_held(notes, parts, taken, left)
     return dict(row, status="held" if why else "update", why=why)
 

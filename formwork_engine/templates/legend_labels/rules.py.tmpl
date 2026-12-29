@@ -64,6 +64,14 @@ def lines_of(names, values, with_names):
     return lines, missing
 
 
+def value_in(line, settings):
+    """What a line says without the name that the tool has put before it with these settings."""
+    for name in settings["names"] if settings["with_names"] else ():
+        if line.startswith(name + u": "):
+            return line[len(name) + 2:]
+    return line
+
+
 def coverage(components):
     """[{"name", "present", "filled"}]: on how many of the components' types a parameter is, and on how many it has a value."""
     found = {}

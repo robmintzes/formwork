@@ -65,7 +65,7 @@ class ToolCase(unittest.TestCase):
         return self.call("apply", revision=self.preview(*names, **state)["revision"])
 
     def write(self, *names, **state):
-        done = self.apply(*names, **state)["done"]
+        done = self.done = self.apply(*names, **state)["done"]
         self.assertEqual((done["status"], done["problems"], done["warnings"]), ("success", [], []))
         return done["summary"]
 
@@ -127,10 +127,12 @@ class ReadTests(ToolCase):
         self.part(GLASS).kind.say("Fire Rating", "60 min")
         self.note("D3")._text += "\r\rSee A-601"
         self.changed()
-        self.assertEqual([(row["goes"], row["edited"]) for row in self.preview()["rows"][1:3]], [(["45 min"], False), (["See A-601"], True)])
+        self.assertEqual([(row["goes"], row["own"], row["edited"]) for row in self.preview()["rows"][1:3]], [(["45 min"], [], False), ([], ["See A-601"], True)])
         styles = {"Type Mark": self.style("1/8\" Arial Bold"), "Fire Rating": self.style("3/32\" Arial")}
-        self.assertEqual([row["goes"] for row in self.preview("Fire Rating", styles=styles)["rows"]], [[], ["D2", "45 min"], ["D3", "See A-601"], [], []])
+        self.assertEqual([(row["goes"], row["own"]) for row in self.preview("Fire Rating", styles=styles)["rows"]],
+                         [([], []), (["D2", "45 min"], []), (["D3"], ["See A-601"]), ([], []), ([], [])])
         self.write()
+        self.assertEqual(self.done["replaced"], [{"name": "Double Flush : 72\" x 84\" (Front)", "text": "See A-601"}])
         self.assertEqual([row["goes"] for row in self.preview("Type Mark")["rows"]][1:3], [["60 min"], ["90 min"]])
         # Of two lines that say the same, one that goes is one that goes.
         self.part(GLASS).kind.say("Description", "60 min")
@@ -139,6 +141,24 @@ class ReadTests(ToolCase):
         self.assertEqual([(row["goes"], row["stays"]) for row in self.preview("Fire Rating")["rows"][1:3]], [(["60 min"], False), (["Tür, zweiflügelig"], False)])
         self.assertEqual([(row["goes"], row["stays"]) for row in self.preview("Fire Rating", "Description", position="Top Left")["rows"][1:3]], [([], True)] * 2)
         self.assertEqual([(row["goes"], row["stays"]) for row in self.preview("Description", "Fire Rating")["rows"][1:3]], [([], True), ([], False)], "another order says something else")
+
+    def test_the_name_before_a_value_is_no_loss_and_somebodys_words_are_told_apart(self):
+        self.write("Type Mark", "Fire Rating")
+        self.part(GLASS).kind.say("Fire Rating", "60 min")
+        self.note("D2")._text += "\rSee A-601"
+        self.note("D3")._text = "D3 (existing)\r90 min"
+        self.changed()
+        for with_names in (False, True):
+            rows = self.preview(with_names=with_names)["rows"]
+            self.assertEqual([(row["goes"], row["own"]) for row in rows], [([], []), (["45 min"], ["See A-601"]), ([], ["D3 (existing)"]), ([], []), ([], [])])
+        self.assertEqual([row["stays"] for row in rows], [False] * 5)
+        self.write(with_names=True)
+        self.assertEqual([each["text"] for each in self.done["replaced"]], ["See A-601", "D3 (existing)"])
+        self.assertEqual(set(row["status"] for row in self.preview(with_names=True)["rows"]), {"same"})
+        self.assertEqual([(row["goes"], row["own"]) for row in self.preview(with_names=False)["rows"]], [([], [])] * 5)
+        self.note("Type Mark: D2")._text = "Type Mark: D2A\rFire Rating: 60 min"
+        self.changed()
+        self.assertEqual([(row["goes"], row["own"]) for row in self.preview(with_names=False)["rows"]][1], ([], ["D2A"]))
 
     def test_a_legend_without_any_value(self):
         for kind in [each for each in self.doc.all() if isinstance(each, revit.FamilyType)]:
@@ -169,7 +189,7 @@ class ReadTests(ToolCase):
         self.write()
         kind.says = [("Finish", "Oak"), ("Finish", "Ash"), ("Type Mark", "W1")]
         self.changed()
-        self.assertEqual((self.preview()["rows"][4]["status"], self.model["rows"][4]["why"], self.model["old"]), ("held", "Its type has several parameters called Finish, and they say Oak and Ash.", []))
+        self.assertEqual((self.preview()["rows"][4]["status"], self.model["rows"][4]["why"], self.model["old"]), ("held", "Its type has several parameters called Finish, and they say Oak and Ash. Make them say the same on the type, or uncheck Finish.", []))
         self.assertEqual(self.preview("Type Mark")["rows"][4]["status"], "update", "it matters only when it is asked for")
 
     def test_a_parameter_that_cannot_be_read(self):
@@ -178,13 +198,13 @@ class ReadTests(ToolCase):
         self.window_on(self.view)
         self.assertEqual([(each["present"], each["filled"]) for each in self.init["parameters"] if each["name"] in ("Height", "Width")], [(5, 4), (5, 5)])
         for names in (["Height"], ["Type Mark", "Height"]):
-            self.assertEqual((self.preview(names=names)["rows"][4]["why"], self.model["old"]), ("Revit did not give the value of Height.", []), "its label stays as it is")
+            self.assertEqual((self.preview(names=names)["rows"][4]["why"], self.model["old"]), ("Revit did not give the value of Height. Uncheck Height, or tell whoever looks after your toolbar.", []), "its label stays as it is")
         self.assertEqual(self.preview(names=["Type Mark"])["rows"][4]["status"], "update")
         # One that doesn't even say its name could be any that the type doesn't seem to have.
         with mock.patch.object(revit.FamilyType, "Parameters", property(lambda kind: [revit.plain(), kind._parameter("Type Mark", "X")])):
             self.changed()
             self.assertEqual(self.preview(names=["Type Mark"])["rows"][4]["lines"][0]["text"], "X")
-            self.assertEqual(self.preview(names=["Type Mark", "Height"])["rows"][4]["why"], "Revit did not give all of its parameters.")
+            self.assertEqual(self.preview(names=["Type Mark", "Height"])["rows"][4]["why"], "Revit did not give all of its parameters. Tell whoever looks after your toolbar.")
 
     def test_parameters_that_nothing_here_has(self):
         """The project is open in another language, for example."""
@@ -201,7 +221,7 @@ class ReadTests(ToolCase):
         self.window_on(self.view)
         texts = [[line["text"] for line in self.preview("Type Mark", name)["rows"][4]["lines"]] for name in ("Head Detail", "Type Image")]
         self.assertEqual(texts, [["W1", "Level 1"], ["W1", "—"]])
-        self.assertEqual(self.preview("Type Mark", "Sill Detail")["rows"][4]["why"], "Revit did not give the value of Sill Detail.")
+        self.assertEqual(self.preview("Type Mark", "Sill Detail")["rows"][4]["why"], "Revit did not give the value of Sill Detail. Uncheck Sill Detail, or tell whoever looks after your toolbar.")
 
     def test_a_component_that_says_little(self):
         self.part(WINDOW).kind = None
@@ -493,7 +513,7 @@ class AgainTests(ToolCase):
         self.assertEqual(self.row("Single Glass", model=self.preview())["status"], "same")
         self.preview("Type Mark", "Height", "Width")
         self.assertEqual((self.row("Single Glass")["status"], self.row("Single Glass")["why"]),
-                         ("held", "One line of its label is pinned, and the others need its place. Unpin it first."), "or two lines would lie on each other")
+                         ("held", "Its label, or a line of it, is pinned, so its lines can't be put in place. Unpin it first."), "or two lines would lie on each other")
         width.Pinned = False
         self.write()
         self.assertEqual([note.lines() for note in self.notes() if 9 < note._coord.X < 14 and note._coord.Y > 15], [["D2"], ["8'-0\""], ["3'-0\""]])
@@ -550,7 +570,7 @@ class AgainTests(ToolCase):
         width.drag(3, 0)
         self.changed()
         row = self.row("Single Glass", model=self.preview("Type Mark", "Height"))
-        self.assertEqual((row["leaders"], row["fewer"], row["moved"]), (True, 1, False))
+        self.assertEqual((row["leaders"], row["fewer"], row["moved"]), (True, 0, False), "it doesn't repeat a line")
         self.write()
         [height] = [note for note in self.notes() if note.lines() == ["8'-0\""]]
         self.assertEqual((height.LeaderCount, self.top(height)[0], width.Id.Value in self.doc.elements), (0, 10, False))
@@ -568,7 +588,7 @@ class AgainTests(ToolCase):
         [height] = [note for note in self.notes() if note.lines() == ["8'-0\""]]
         height._text = "8'-0\" (verify)"
         self.changed()
-        self.assertEqual((self.row("Single Glass", model=self.preview("Width"))["edited"], self.row("Single Glass")["goes"]), (True, ["8'-0\" (verify)", "D2"]))
+        self.assertEqual((self.row("Single Glass", model=self.preview("Width"))["edited"], self.row("Single Glass")["goes"], self.row("Single Glass")["own"]), (True, ["D2"], ["8'-0\" (verify)"]))
         self.write("Width")
         self.assertEqual([(note.Id.Value, self.top(note)[0]) for note in self.notes() if note.lines() == ["3'-0\""] and 9 < note._coord.X < 14], [(width.Id.Value, 12)])
 
@@ -582,7 +602,7 @@ class AgainTests(ToolCase):
         self.preview(styles=styles)
         self.assertEqual([(row["status"], row["moved"], row["edited"], row["why"]) for row in self.model["rows"]], [
             ("update", False, False, ""), ("update", True, False, ""), ("update", False, True, ""), ("update", False, False, ""),
-            ("held", False, False, "One line of its label is pinned, and the others need its place. Unpin it first.")])
+            ("held", False, False, "Its label, or a line of it, is pinned, so its lines can't be put in place. Unpin it first.")])
         self.assertEqual(self.write(), "4 labels updated")
         self.note("W1").Pinned = False
         self.write()
@@ -676,7 +696,7 @@ class AgainTests(ToolCase):
         self.assertEqual((self.row("Single Glass", model=self.preview())["fewer"], self.row("Single Glass")["goes"]), (1, []), "though no word goes")
         twin._text = "D2 (north)"
         self.changed()
-        self.assertEqual(self.row("Single Glass", model=self.preview())["goes"], ["D2 (north)"])
+        self.assertEqual((self.row("Single Glass", model=self.preview())["own"], self.row("Single Glass")["fewer"]), (["D2 (north)"], 0))
         twin._text = "D2"
         self.changed()
         self.assertEqual(self.write(), "1 label updated")
@@ -819,7 +839,7 @@ class CopyTests(ToolCase):
         self.changed()
         self.preview()
         self.assertEqual([(row["status"], row["why"]) for row in self.model["rows"] if row["label"].startswith("Single Glass")],
-                         [("update", ""), ("held", "A copy of another label, with other words in it, is where its label goes. Move that away or delete it first.")])
+                         [("update", ""), ("held", "A text that says \u201cD2 (existing)\u201d is where its label goes. It began as a copy of another label. Move it away or delete it first.")])
         self.write()
         self.assertEqual(copy.lines(), ["D2 (existing)"], "nobody can tell whether it is more than a label")
         copy.drag(9, 0)
