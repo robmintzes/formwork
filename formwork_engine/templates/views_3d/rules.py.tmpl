@@ -174,6 +174,8 @@ def build(project, tool, state, is_valid):
     why = ""
     if not types:
         why = "Choose a 3D view type." if project["types"] else "This project has no 3D view type. Make one in Revit first."
+    elif state.get("folder") and not folders:
+        why = "This folder is no longer in the Project Browser. Choose another one."
     elif not make:
         why = "Check the {} that get a view.".format(words["many"]) if counts["new"] else "Each of them has a view with this name." if counts["there"] \
             and not counts["wrong"] else "None of them can get a view with this name."

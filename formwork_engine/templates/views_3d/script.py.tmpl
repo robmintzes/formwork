@@ -119,7 +119,6 @@ class Views3DWindow(WebToolWindow):
         if found:
             return {"changed": found}
         log("{}: {}", TITLE, len(now["make"]))
-        remembered.write(TOOL, rules.to_keep(now))
         self.stopping, self.report, self.steps = False, None, self._run(now)
         self._queue()
         return {"started": len(now["make"])}
@@ -134,27 +133,26 @@ class Views3DWindow(WebToolWindow):
 
     def _run(self, plan):
         """Make the views, one each time it is asked to go on. Yields the progress before each, and leaves the report."""
-        done = []
+        done, ending, why = [], "", ""
         for index, row in enumerate(plan["make"]):
             yield {"done": index, "total": len(plan["make"]), "name": row["name"]}
             if self.stopping:
-                self.report = rules.report(plan, done, "stopped")
-                return
+                ending = "stopped"
+                break
             try:
                 self._at_home()
                 done.append(writer.make(self.doc, TOOL, plan, row))
             except Unsure as reason:
-                self.report = rules.report(plan, done + [self._without(row, reason)], "unsure", u"{}".format(reason))
-                return
+                done.append(dict(writer.outcome(row), reason="Something of this view may be left."))
+                ending, why = "unsure", u"{}".format(reason)
+                break
             except Exception as error:      # the project is closed, or another one is active
                 log(u"{}: the run ended: {}", TITLE, error)
-                self.report = rules.report(plan, done, "broken", u"{}".format(error))
-                return
-        self.report = rules.report(plan, done)
-
-    @staticmethod
-    def _without(row, reason):
-        return {"id": row["id"], "source": row["source"], "name": row["name"], "reason": u"{}".format(reason), "where": "", "note": ""}
+                ending, why = "broken", u"{}".format(error)
+                break
+        self.report = rules.report(plan, done, ending, why)
+        if any(not row["reason"] for row in done):
+            remembered.write(TOOL, rules.to_keep(plan))
 
     def _queue(self):
         self.Dispatcher.BeginInvoke(DispatcherPriority.Background, System.Action(self._step))

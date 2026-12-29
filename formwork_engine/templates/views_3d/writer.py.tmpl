@@ -58,7 +58,7 @@ def _check(doc, view, plan, row):
     else:
         for workset in reader.user_worksets(doc):
             if (view.GetWorksetVisibility(workset.Id) == DB.WorksetVisibility.Visible) != (reader.workset_id(workset) == row["id"]):
-                raise Refused(u"Revit did not keep whether the workset {} is seen.".format(workset.Name))
+                raise Refused("Revit did not keep which worksets the view shows.")
 
 
 def _create(doc, plan, row):
@@ -80,15 +80,20 @@ def _create(doc, plan, row):
     return view
 
 
+def outcome(row):
+    """What the report says of a row: {"id", "source", "name", "reason": why there is no view, or "", "where": it is in the Project Browser, "note": what else
+    there is to say, or ""}."""
+    return {"id": row["id"], "source": row["source"], "name": row["name"], "reason": "", "where": "", "note": ""}
+
+
 def make(doc, tool, plan, row):
-    """Make the view of one row of a plan. Returns {"id", "source", "name", "reason": why there is no view, or "", "where": it is in the Project Browser,
-    "note": what else there is to say, or ""}. Raises changes.Unsure when something of a view that Revit refused may be left."""
+    """Make the view of one row of a plan. Returns its ``outcome``. Raises changes.Unsure when something of a view that Revit refused may be left."""
     def work():
         made, reason = refused(lambda: _create(doc, plan, row))
         if made is None:
             raise Refused(u"Revit would not make it ({}).".format((reason or "it gave no reason").rstrip(".")))
         return made
-    done, warnings = {"id": row["id"], "source": row["source"], "name": row["name"], "reason": "", "where": "", "note": ""}, []
+    done, warnings = outcome(row), []
     try:
         view = in_transaction(doc, u"{}: {}".format(rules.KINDS[tool]["title"], row["name"]), work, warnings)
     except Unsure:
