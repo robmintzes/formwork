@@ -237,7 +237,7 @@ class LookTests(ToolCase):
         self.window.open_next()
         del doc.elements[doc.cover.Id.Value]
         self.window.read_open()
-        self.assertEqual(self.cause_of(self.window.results(), doc.material_tags[4])[0], "nothing", "or it is gone meanwhile")
+        self.assertEqual((self.cause_of(self.window.results(), doc.material_tags[4])[0], self.script.logged), ("nothing", []), "or it is gone meanwhile")
 
     def test_it_goes_in_steps(self):
         with mock.patch.object(self.script.time, "time", side_effect=range(1000)):
@@ -348,8 +348,16 @@ class FactTests(ToolCase):
                 self.assertEqual(self.one(on)[:3], why, "what it is on by its number is still there" if orphaned else "it isn't called orphaned")
         with mock.patch.object(IndependentTag, "GetTaggedElementIds", side_effect=revit.Refusal("No.")):
             self.assertEqual(self.one(doc.lost[0])[:3], why, "nobody knows whether something is left")
+        self.assertEqual(self.one(doc.lost[0])[0], "lost")
+        self.assertEqual(next(row["on"] for row in self.window.model["rows"] if row["id"] == doc.lost[0].UniqueId), "", "its title says that it is gone")
         with mock.patch.object(IndependentTag, "GetTaggedReferences", lambda tag: list(tag.on)):
             self.assertEqual(self.one(doc.lost[0])[0], "lost", "Revit names what is gone, and says that it is")
+            site = revit.Document("SITE")
+            revit.RevitLinkInstance(doc, "SITE", site)
+            site.GetElement(revit.RevitLinkInstance(site, "SURVEY", revit.Document("SURVEY")).kind).AttachmentType = "Attachment"
+            self.assertEqual(self.one(doc.lost[0])[0], "lost", "it was in ARCH, so what another link brings along doesn't matter")
+            doc.link, doc.architect = doc.link, doc.architect
+            del doc.elements[max(key for key, each in doc.elements.items() if isinstance(each, revit.RevitLinkInstance))]
             with mock.patch.object(IndependentTag, "IsOrphaned", False):
                 self.assertEqual(self.one(doc.lost[0])[:3], why, "and here it doesn't say so")
         del doc.elements[doc.rooms[0].Id.Value]
@@ -840,6 +848,11 @@ class ActTests(ToolCase):
         self.assertEqual(self.act("refresh", tag)["warnings"], ["Revit did not put a tag back in its place."])
         self.assertEqual(self.script.reader.plain(tag.end), (5, 40, 0))
 
+    def test_a_leader_that_ends_at_its_element(self):
+        old = self.doc.old
+        old.HasLeader = True
+        self.assertEqual((self.act("refresh", old)["status"], old.TagText), ("success", "105"), "Revit doesn't say where such a leader ends, and nobody has to know")
+
     def test_a_leader_that_revit_says_nothing_about(self):
         doc, old = self.doc, self.doc.old
         old.HasLeader, old.unsaid = True, True
@@ -1004,6 +1017,10 @@ class ActTests(ToolCase):
         with mock.patch.object(revit.Document, "Delete", lambda source, key: real(source, key) + real(source, nameless.Id)):
             self.assertEqual([row["reason"] for row in self.act("delete", doc.lost[1])["rows"]], ["Something else would go with it (something without a name)."])
         self.assertIn(nameless, doc.all())
+        for dependents in ([nameless.Id], [revit.ElementId(987654)]):
+            doc.lost[1].dependents = dependents
+            with mock.patch.object(revit.Document, "Delete", lambda source, key: real(source, key) + dependents):
+                self.assertEqual([row["reason"] for row in self.act("delete", doc.lost[1])["rows"]], ["Something else would go with it (something without a name)."])
 
     def test_when_revit_takes_it_back(self):
         """The original tool said that they were deleted."""
@@ -1074,7 +1091,13 @@ class ActTests(ToolCase):
             self.assertEqual(self.cause_of(model, tag)[1:3], (STALE, "refresh"))
             tag.end = XYZ(2, 1, 0)
             self.assertEqual([row["reason"] for row in self.act("refresh", tag, model=model)["rows"]], [CHANGED])
+            model, tag.elbow = self.look(), XYZ(1, 0, 0)
+            self.assertEqual([row["reason"] for row in self.act("refresh", tag, model=model)["rows"]], [CHANGED])
+            tag.elbow = None
             self.assertEqual(self.act("refresh", tag)["status"], "success")
+        tag.keeps, model = "?", None
+        model, tag.on = self.look(), [Reference(rooms[1], revit.RevitLinkInstance(doc, "ARCH", doc.architect, XYZ(300, 0, 0)))]
+        self.assertEqual([row["reason"] for row in self.act("refresh", tag, model=model)["rows"]], [CHANGED], "the same room in another copy of the link")
         area = revit.SpatialElement(doc, "1", "Retail", (0, 0), category="Areas")
         tag = revit.AreaTag(doc, doc.kinds["AreaTags"], doc.views["first"], [Reference(area)], (0, 0, 0), (NAME,), keeps="?")
         self.assertEqual(self.act("refresh", tag)["status"], "success")

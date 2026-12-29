@@ -351,14 +351,12 @@ def points_of(tag):
 
 
 def _numbers_on(tag):
-    """[(number of the link, of the element in it, of the element here)] of what a tag is on, also of what is gone."""
-    if isinstance(tag, DB.AreaTag):
-        keys, here = [], [tag.Area.Id] if tag.Area is not None else []
-    elif isinstance(tag, DB.SpatialElementTag):
-        keys, here = ([tag.TaggedRoomId], []) if tag.IsTaggingLink else ([], [tag.TaggedLocalRoomId])
+    """[(number of the link, of the element in it, of the element here)] of what a tag is on, also of what is gone. A room or an area here is known by its unique id already."""
+    if isinstance(tag, DB.SpatialElementTag):
+        keys = [tag.TaggedRoomId] if tag.IsTaggingLink else []
     else:
-        keys, here = tag.GetTaggedElementIds(), []
-    return sorted([(eid_int(key.LinkInstanceId), eid_int(key.LinkedElementId), eid_int(key.HostElementId)) for key in keys] + [(0, 0, eid_int(key)) for key in here])
+        keys = tag.GetTaggedElementIds()
+    return sorted((eid_int(key.LinkInstanceId), eid_int(key.LinkedElementId), eid_int(key.HostElementId)) for key in keys)
 
 
 def trail_of(tag):
@@ -467,8 +465,8 @@ def _of_element(project, tag, seen):
             why = CONTRADICTION         # nothing is lost without Revit saying so
         if why:
             return {"kind": kind, "why": why}
-        if all(each["there"] for each in things) and things:
-            things.append(_thing(None, None))           # Revit only names what is left: the tag still belongs there
+        if not is_lost:
+            things.append(_thing(None, None))           # Revit may only name what is left: the tag still belongs there
     return {"kind": kind, "on": things, "empty": empty, "filled": filled, "sure": sure}
 
 

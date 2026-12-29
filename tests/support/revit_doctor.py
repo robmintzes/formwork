@@ -312,7 +312,19 @@ class IndependentTag(Tag):
 class SpatialElementTag(Tag):
     TagText = property(lambda self: Tag.TagText.fget(self))
     IsTaggingLink = property(lambda self: bool(self.on) and self.on[0].LinkedElementId != NONE)
-    LeaderEnd, HasElbow, LeaderElbow = property(lambda self: self.end), property(lambda self: self.elbow is not None), property(lambda self: self.elbow)
+    HasElbow = property(lambda self: self.elbow is not None)
+
+    @property
+    def LeaderEnd(self):
+        if not self.HasLeader:
+            raise Refusal("The tag has no leader.")
+        return self.end
+
+    @property
+    def LeaderElbow(self):
+        if self.elbow is None:
+            raise Refusal("The leader has no elbow.")
+        return self.elbow
     IsOrphaned = property(lambda self: self._there()[0][1] is None)
 
 
