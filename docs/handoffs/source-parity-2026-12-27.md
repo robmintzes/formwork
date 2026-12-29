@@ -124,3 +124,4 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - 2026-12-29: 3D by Workset and 3D by Scope Box. The Python side, the stand-in Revit and the fixes by Opus; the page and its fixes by two Claude Sonnet 5.6 builders. Code reviewed by
   Gemini 4 Neon and by Claude Fable 5.2, which stood in for GPT-6.3 Astra at its usage limit; interface by Claude Fable 5.2.
 - 2026-12-29: found on the way, and fixed in PR #28: Auto Tag and Copy Filters imported from WPF before pyrevit had loaded it, so they didn't open as the first button of a session.
+- 2026-12-29: BIM Help by Opus; reviewed by Gemini Helium. A firm sets its help address and its form in `identity.links`; the BIMxBert profile has neither, because the repository is public.

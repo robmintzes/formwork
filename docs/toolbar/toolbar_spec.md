@@ -182,6 +182,14 @@ legend component as text notes, or brings them up to date, in a single undoable 
 is adapted from pyChilizer and is under GPL-3.0-only ([ADR 0011](../decisions/0011-tools-under-gpl.md)); live Revit verification is
 required before production use.
 
+## Generated tool registration: BIM Help
+
+The opt-in `bim-help` surface registers `bim-help` (BIM Help, PushButton, support, Low risk, sandbox) in the generated firm's
+**Support** panel. It requires `ui-kit` and `pyrevit-sample`. Its source templates are `formwork_engine/templates/bim_help/`; its
+generated bundle is `extensions/<extension>.extension/<tab>.tab/Support.panel/BIMHelp.pushbutton`. It starts a mail to the firm's
+help address, opens its support page, or opens its form for suggestions, as far as `identity.links` has them. It never touches the
+model.
+
 ## Generated tool registration: Pattern Studio
 
 The opt-in `pattern-studio` surface registers `pattern-studio` (Pattern Studio, PushButton,

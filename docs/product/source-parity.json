@@ -1517,6 +1517,29 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R27",
+      "title": "BIM Help",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Support.panel/utilities1.stack/BIMhelp.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Support.panel/utilities1.stack/BIMhelp.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/bim_help/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Support.panel/utilities1.stack/BIMhelp.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/bim_help/spec.md.tmpl",
+            "formwork_engine/templates/bim_help/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

@@ -1,0 +1,74 @@
+# -*- coding: utf-8 -*-
+"""BIM Help: write to the people who look after Revit, open their support page, or suggest a tool.
+
+Generated, managed file. The address and the links are this firm's, from ``identity.links`` in firm/firm.json. Nothing is sent from here: the
+mail opens as a draft for the user to finish, and a page opens in the browser. After BIM Help by Junho Lee.
+"""
+from __future__ import absolute_import, print_function
+import webbrowser
+
+from pyrevit import forms, revit, script
+from {{ ui_package }}.chooser_dialog import ChooserDialog
+
+try:
+    from urllib.parse import quote
+except ImportError:             # IronPython 2.7
+    from urllib import quote
+
+__author__ = {{ author_literal }}
+__title__ = "BIM Help"
+TITLE = "BIM Help"
+LONGEST = 100           # letters of a name in the mail: Windows opens no address that is much longer than two of these
+EMAIL, SUPPORT, SUGGESTIONS = {{ help_email }}, {{ support_url }}, {{ suggestions_url }}
+
+
+def options():
+    """[(key, label, detail)] of what this firm has."""
+    found = [("email", u"Write to {}".format(EMAIL), "Ask a question or report a problem. The names of the project and the view are filled in."),
+             ("support", "Open the support page", "It opens in your browser."),
+             ("suggest", "Suggest a tool", "Tell us what would save you time. The form opens in your browser.")]
+    return [each for each in found if {"email": EMAIL, "support": SUPPORT, "suggest": SUGGESTIONS}[each[0]]]
+
+
+def where():
+    """(name of the project, name of the view), each "" without one."""
+    project, view = "", ""
+    try:
+        if revit.doc is not None:
+            project = revit.doc.Title
+            view = revit.doc.ActiveView.Name if revit.doc.ActiveView is not None else ""
+    except Exception as error:          # whoever needs help gets it without them, too
+        script.get_logger().debug("BIM Help: the names can't be read: {}".format(error))
+    return project or "", view or ""
+
+
+def mail(project, view):
+    """The address of a draft, with the names under an empty line to write in."""
+    lines = ["", ""] + [u"{}: {}".format(what, name if len(name) <= LONGEST else name[:LONGEST] + u"...") for what, name in (("Project", project), ("View", view)) if name]
+
+    def quoted(text):
+        return quote(text.encode("utf-8"), safe="")
+    return "mailto:{}?subject={}&body={}".format(EMAIL, quoted(u"BIM Help"), quoted(u"\r\n".join(lines)))
+
+
+def opened(address):
+    """Whether Windows took it."""
+    try:
+        return webbrowser.open(address)
+    except Exception as error:
+        script.get_logger().debug("BIM Help: Windows can't open it: {}".format(error))
+        return False
+
+
+def main():
+    choices = options()
+    choice = choices[0][0] if len(choices) == 1 else ChooserDialog.ask(choices, TITLE, "How can we help?", eyebrow="Support", action_label="Continue")
+    if choice is None:
+        return
+    address = mail(*where()) if choice == "email" else SUPPORT if choice == "support" else SUGGESTIONS
+    if not opened(address):
+        forms.alert(u"Windows could not open {}. Go to {}.".format(*(("a mail", EMAIL) if choice == "email" else ("your browser", address))), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

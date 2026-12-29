@@ -1093,9 +1093,22 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Verification:** `tests/test_views_3d_rules.py`; `tests/test_views_3d_run.py` on a stand-in for Revit; `tests/test_views_3d_page.py`; the whole of its Python but the
   window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 
+## R27 - BIM Help (2026-12-29)
+
+- **Authorization:** Rob, 2026-12-29, for the six tools that credit Junho Lee. MIT: it is built on nobody else's work. Junho Lee is named in the tooltip and in the guide.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`; `script.py` SHA-256
+  `c717c57b9a2b51cf343a4857a09bbef823b76541715227eedf600b8cdc31d3db`. Where it went is in [source-parity.json](source-parity.json) (entry R27).
+- **Kept, but for the words:** the choice in a small dialog, a mail with the names of the project and the view, percent-encoded, the form for suggestions, and that it works
+  without a project.
+- **Changed for other firms:** the address and the form are the firm's, `identity.links.help_email` and `identity.links.suggestions`, both optional. The firm's support page,
+  which every firm has, is a third choice. With only one there is no dialog.
+- **Changed in the run:** when Windows can't open the mail or the page, the tool says so, with the address. The source did nothing then.
+- **Not taken:** the source's stock dialog for when its shared dialog is missing. Here both come from the same generator.
+- **Verification:** `tests/test_bim_help.py`, and on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R26, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R27, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

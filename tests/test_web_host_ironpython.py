@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from urllib.parse import parse_qs, urlsplit
 import zipfile
 
 from formwork_engine.workspace import init_workspace, render_workspace
@@ -737,6 +738,35 @@ turned = [each for each in doc.all() if isinstance(each, revit_3d.ScopeBox) and 
 off = max(abs(a - b) for one, other in zip(views[u"3D SCOPE BOX - M\u00f6bellager"].corners(), revit_3d.corners_of(turned)) for a, b in zip(one, other))
 result = {"text": dumps({"worksets": worksets, "boxes": boxes, "off": off < 0.0001, "seen": sorted(views[u"3D WORKSET - M\u00f6bel"].worksets.items()), "texts": views["3D WORKSET - Links"].texts,
                          "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
+# BIM Help, with names that aren't ASCII in the mail. Nothing is opened: only whether Windows could be asked.
+HELP_SCRIPT = r"""import os, sys, types
+
+sys.path[:0] = [case["tool"]]
+def module(name, **values):
+    made = types.ModuleType(name)
+    made.__dict__.update(values)
+    sys.modules[name] = made
+    return made
+asked, opened = [], []
+class ChooserDialog(object):
+    @staticmethod
+    def ask(options, title, heading, **more):
+        asked.append([key for key, _, _ in options])
+        return "email"
+class Named(object):
+    Title, Name = u"M\u00f6bel & Co", u"Ebene 1 \u2013 \u00dcbersicht?"
+Named.ActiveView = Named()
+module("bimxbert_ui")
+module("bimxbert_ui.chooser_dialog", ChooserDialog=ChooserDialog)
+module("pyrevit", forms=module("pyrevit.forms"), revit=module("pyrevit.revit", doc=Named()), script=module("pyrevit.script"))
+import script
+ready = hasattr(os, "startfile")
+script.EMAIL = "bim.help@quillmoor.example"
+script.webbrowser = module("nobody", open=lambda address: opened.append(address) or True)
+script.main()
+result = {"asked": asked, "opened": opened, "ready": ready, "kind": type(opened[0]).__name__}
 """
 
 # Type Mark Sync's whole Python but the window, on the stand-in Revit: a real HashSet, names that aren't ASCII, and a workbook by
@@ -1517,7 +1547,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "3d-by-workset", "3d-by-scope-box", "material-legend", "type-mark-sync", "materials-batch", "auto-tag", "legend-labels"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "3d-by-workset", "3d-by-scope-box", "material-legend", "type-mark-sync", "materials-batch", "auto-tag", "legend-labels", "bim-help"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -1692,6 +1722,22 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_3d_views_on_netcore(self) -> None:
         self._views_run(ironpython.NETCORE)
+
+    def _help_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Support.panel/BIMHelp.pushbutton"))
+        result, details = self._run(runtime, HELP_SCRIPT, {"tool": str(tool)})
+        self.assertEqual((result["asked"], result["ready"]), ([["email", "support"]], True), details)
+        parts = urlsplit(result["opened"][0])
+        self.assertEqual((parts.scheme, parts.path), ("mailto", "bim.help@quillmoor.example"), details)
+        self.assertEqual(parse_qs(parts.query), {"subject": ["BIM Help"], "body": ["\r\n\r\nProject: Möbel & Co\r\nView: Ebene 1 – Übersicht?"]}, details)
+
+    def test_bim_help_on_netfx(self) -> None:
+        self._help_run(ironpython.NETFX)
+
+    def test_bim_help_on_netcore(self) -> None:
+        self._help_run(ironpython.NETCORE)
 
     def _marks_run(self, runtime: str) -> None:
         packages = self._engine(runtime).parents[3] / "site-packages"

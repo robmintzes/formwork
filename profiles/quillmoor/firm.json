@@ -45,6 +45,8 @@
     "author": "Quillmoor Studio Design Technology",
     "display_name": "Quillmoor Studio",
     "links": {
+      "help_email": "bim.help@quillmoor.example",
+      "suggestions": "https://support.quillmoor.example/ideas",
       "support": "https://support.quillmoor.example/design-technology"
     },
     "logo_alt": "Quillmoor Studio",
