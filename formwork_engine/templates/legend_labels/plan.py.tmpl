@@ -28,7 +28,7 @@ import {{ ns }}_labels_rules as rules
 
 __author__ = {{ author_literal }}
 
-GONE, SILENT, HIDDEN = "Its component is gone.", "Its component has nothing to say now.", "Its component is hidden in this legend."
+GONE, SILENT, HIDDEN = "Its component is gone.", "Its component has no value for these parameters now.", "Its component is hidden in this legend."
 PINNED = "It is pinned. Unpin it first."
 IN_THE_WAY = "Its label is pinned, and a part of it would go. Unpin it first."
 KEPT = "names", "with_names", "position", "style", "styles"         # the settings that a note keeps for the next time
@@ -187,10 +187,11 @@ def _row(component, notes, chosen, scale):
     """What happens to one component's label. ``status`` is "new", "update", "same", "none" when there is nothing to write, or
     "held" when it can't be done, with the reason in ``why``. ``parts`` are the notes it takes, and ``drop`` the ids of notes that
     it had and doesn't take any more. ``leaders`` is whether one of those has a leader. ``moved`` is whether somebody has put it
-    where it is, and ``back`` whether it goes from there to another position now. ``notes`` is what there is of it now."""
+    where it is, and ``back`` whether it goes from there to another position now. ``goes`` are the lines that it has now and won't
+    have any more. ``notes`` is what there is of it now."""
     lines, missing = rules.lines_of(chosen["names"], component["values"] or {}, chosen["with_names"])
     row = {"uid": component["uid"], "label": component["label"], "detail": component["detail"], "status": "held", "why": _why_not(component, chosen["names"], missing),
-           "lines": [], "missing": missing if component["values"] is not None else [], "parts": [], "drop": [], "silent": [], "edited": False, "moved": False,
+           "lines": [], "missing": missing if component["values"] is not None else [], "parts": [], "drop": [], "silent": [], "goes": [], "edited": False, "moved": False,
            "back": False, "pinned": False, "copied": False, "leaders": False,
            "notes": sorted([note["uid"], rules.tidy(note["text"]), note["style"], [round(each, 2) for each in note["place"]], note["pinned"], note["leaders"]] for note in notes)}
     if row["why"]:
@@ -200,7 +201,9 @@ def _row(component, notes, chosen, scale):
         return dict(row, status="none", why=why if chosen["names"] else "", silent=[note for note in notes if note["own"]])
     row["lines"] = [{"text": line["text"], "blank": line["blank"], "style": chosen["style"] if chosen["styles"] is None else chosen["styles"][line["name"]]} for line in lines]
     parts = _parts(lines, chosen)
+    stays = [each for part in parts for each in part["text"].split(u"\n")]
     left = sorted(notes, key=lambda note: (-note["place"][1], note["line"]))
+    row["goes"] = [each for note in left for each in rules.tidy(note["text"]).split(u"\n") if each.strip() and each not in stays]
     places = dict((note["id"], by_hand(note, component)) for note in notes)
     if any(note["record"]["position"] != chosen["position"] for note in notes):
         # How far it was from one corner of the component says nothing about another corner. It could lie on the component.
@@ -253,14 +256,15 @@ def build(snapshot, state):
         old += [_old(silent, SILENT, chosen["remove_old"])] if silent and known else []
     counts = dict((status, len([row for row in rows if row["status"] == status])) for status in ("new", "update", "same", "none", "held"))
     counts["old"] = len([each for each in old if each["goes"]])
-    return {"settings": chosen, "scale": snapshot["scale"], "rows": rows, "old": old, "strays": strays, "counts": counts, "primary": _primary(counts, chosen)}
+    return {"settings": chosen, "scale": snapshot["scale"], "rows": rows, "old": old, "strays": strays, "counts": counts,
+            "primary": _primary(counts, chosen, any(value for component in snapshot["components"] for value in (component["values"] or {}).values()))}
 
 
-def _primary(counts, chosen):
+def _primary(counts, chosen, has_values):
     if chosen["style"] is None:
         why = "This project has no text style."
     elif not chosen["names"]:
-        why = "Choose at least one parameter."
+        why = "Check at least one parameter." if has_values else "No parameter has a value yet."
     elif counts["new"] or counts["update"]:
         verb = "Write" if counts["new"] and counts["update"] else "Add" if counts["new"] else "Update"
         return {"label": "{} {}".format(verb, counted(counts["new"] + counts["update"], "label")), "enabled": True, "why": ""}
@@ -285,7 +289,7 @@ def surprises(shown, now):
         if then is None:
             found.append({"name": name_of(row), "what": "It is new in this legend."})
         elif says(row) != says(then):
-            found.append({"name": name_of(row), "what": "Its label has changed, or what goes in it."})
+            found.append({"name": name_of(row), "what": "Its label has changed, or what it will say."})
     found += [{"name": name_of(row), "what": "It is gone from this legend."} for row in shown["rows"] if row["uid"] in before]
     then, going = [set((each["text"], tuple(each["ids"])) for each in plan["old"] if each["goes"]) for plan in (shown, now)]
     found += [{"name": text, "what": "This old label would go, too."} for text, _ in sorted(going - then)]

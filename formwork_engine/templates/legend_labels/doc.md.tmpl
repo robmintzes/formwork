@@ -11,10 +11,11 @@ rating, as text next to each legend component, and brings that text up to date w
 1. Open the legend and click the button.
 2. **Choose what to write.** The list has the type parameters of what is in the legend. The number beside each says on
    how many of the components it has a value.
-3. **Set the order.** The first line is the top one. Give each line a text style of its own, if you like, and put the
-   parameter's name before the value.
+3. **Set the order.** The first line is the top one. If you like, give each line its own text style, or put the parameter's
+   name before each value.
 4. **Choose the place**: above or below each component, on the left, in the middle or on the right.
-5. Check the list, and press the button at the bottom right. The window stays open.
+5. Look over the labels on the right. The button at the bottom right says what it will do, such as **Add 5 labels**. Press it.
+   The window stays open.
 
 **Run it again** when types have changed, or a component was added. The window starts with the settings of the last run
 in that legend and says which labels would change. Labels that are right aren't touched.
@@ -30,7 +31,7 @@ in that legend and says which labels would change. Labels that are right aren't 
 - **A dash** stands for a parameter that the type has without a value. A parameter that the type doesn't have at all
   gets no line. When there is no value in any line, no label is written.
 - **Old labels** are those of components that are gone, or that have nothing to say with these parameters. They are
-  removed unless you turn that off. The label of a component that is only hidden stays.
+  removed unless you uncheck **Remove old labels**, which is checked again each time the window opens. The label of a component that is only hidden stays.
 - **A legend that you duplicate with detailing** brings its labels along. Run the tool there, too: it takes over the label of
   each component, also when you swapped the component for another type. The same goes for a component that you copy together
   with its label. Any other copy of a label counts as your own text and stays.
@@ -42,6 +43,9 @@ in that legend and says which labels would change. Labels that are right aren't 
   name and different values, the tool doesn't choose: it leaves that label alone and says so.
 - **A label in a group, one that someone else is editing,** or one that was changed in the central model is left alone,
   and the window says which. So is the label of a type that was changed in the central model: reload first.
+- **When Revit refuses a label,** that one stays as it was and the others are written. The report says which and why. When the
+  project has changed since the preview, nothing is written: look at the new preview and press again. **Copy report** puts
+  the report on the clipboard, for whoever has to look into it.
 - **Undo** takes back a whole run in one step.
 
 ## For developers

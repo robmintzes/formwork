@@ -106,7 +106,7 @@ class ReadTests(ToolCase):
                          [("Cost", 4, 0), ("Description", 5, 4), ("Fire Rating", 4, 2), ("Height", 5, 5), ("Manufacturer", 4, 0), ("Type Comments", 4, 1), ("Type Mark", 5, 5), ("Width", 5, 5)])
         self.assertEqual([(each["name"], each["inches"]) for each in self.init["styles"]], [("1/16\" Arial", 0.0625), ("1/8\" Arial Bold", 0.125), ("3/32\" Arial", 0.09375)])
         self.assertEqual(self.state, {"names": [], "with_names": False, "position": "Bottom Left", "style": self.style("3/32\" Arial"), "styles": None, "remove_old": True})
-        self.assertEqual(self.preview()["primary"], {"label": "Write labels", "enabled": False, "why": "Choose at least one parameter."})
+        self.assertEqual(self.preview()["primary"], {"label": "Write labels", "enabled": False, "why": "Check at least one parameter."})
 
     def test_it_reads_the_project_again_when_it_is_asked(self):
         self.part(GLASS).kind.say("Manufacturer", "Oldcastle")
@@ -121,6 +121,24 @@ class ReadTests(ToolCase):
         self.assertEqual(self.model["rows"][0]["size"], [0.75, 1.75], "3 by 7 feet at 1/4\", in inches on the sheet")
         self.assertEqual(self.model["primary"], {"label": "Add 5 labels", "enabled": True, "why": ""})
 
+    def test_what_a_label_will_not_say_anymore(self):
+        self.write("Type Mark", "Fire Rating")
+        self.assertEqual([row["goes"] for row in self.preview()["rows"]], [[]] * 5)
+        self.part(GLASS).kind.say("Fire Rating", "60 min")
+        self.note("D3")._text += "\r\rSee A-601"
+        self.changed()
+        self.assertEqual([(row["goes"], row["edited"]) for row in self.preview()["rows"][1:3]], [(["45 min"], False), (["See A-601"], True)])
+        styles = {"Type Mark": self.style("1/8\" Arial Bold"), "Fire Rating": self.style("3/32\" Arial")}
+        self.assertEqual([row["goes"] for row in self.preview("Fire Rating", styles=styles)["rows"]], [[], ["D2", "45 min"], ["D3", "See A-601"], [], []])
+        self.write()
+        self.assertEqual([row["goes"] for row in self.preview("Type Mark")["rows"]][1:3], [["60 min"], ["90 min"]])
+
+    def test_a_legend_without_any_value(self):
+        for kind in [each for each in self.doc.all() if isinstance(each, revit.FamilyType)]:
+            kind.says = [(name, "") for name, _ in kind.says]
+        self.changed()
+        self.assertEqual(self.preview()["primary"]["why"], "No parameter has a value yet.")
+
     def test_what_a_label_says(self):
         self.preview("Type Mark", "Fire Rating", "Manufacturer")
         self.assertEqual([[line["text"] for line in row["lines"]] for row in self.model["rows"]], [["D1", "—", "—"], ["D2", "45 min", "—"], ["D3", "90 min", "—"], ["D1", "—", "—"], ["W1"]])
@@ -132,7 +150,7 @@ class ReadTests(ToolCase):
         self.preview("Cost")
         self.assertEqual(self.model["primary"], {"label": "Write labels", "enabled": False, "why": "No component has a value for these parameters."})
         self.preview("Width", "Type Mark", "Width", with_names=True)
-        self.assertEqual([line["text"] for line in self.model["rows"][4]["lines"]], ["Width : 4'-0\"", "Type Mark : W1"], "each once, in this order")
+        self.assertEqual([line["text"] for line in self.model["rows"][4]["lines"]], ["Width: 4'-0\"", "Type Mark: W1"], "each once, in this order")
         self.assertEqual(self.model["settings"]["names"], ["Width", "Type Mark"])
 
     def test_two_parameters_with_one_name(self):
@@ -402,7 +420,7 @@ class AgainTests(ToolCase):
         self.changed()
         styles = {"Type Comments": self.style("3/32\" Arial")}
         self.assertEqual(self.write("Type Comments", with_names=True, styles=styles), "1 label added")
-        self.assertEqual(self.notes()[0].lines(), ["Type Comments :", "Closer by others", "Card reader"])
+        self.assertEqual(self.notes()[0].lines(), ["Type Comments:", "Closer by others", "Card reader"])
         self.assertEqual(self.row("Single Glass", model=self.preview())["status"], "same")
 
     def test_a_note_that_is_aligned_otherwise_by_hand(self):
@@ -520,7 +538,7 @@ class AgainTests(ToolCase):
         self.assertEqual(self.preview(names=[])["old"], [], "nothing is chosen, so nothing is old")
         self.preview("Description", remove_old=False)
         self.assertEqual([(each["text"], each["why"], each["goes"]) for each in self.model["old"]],
-                         [("D3 Tür, zweiflügelig", "Its component is gone.", False), ("W1 —", "Its component has nothing to say now.", False)])
+                         [("D3 Tür, zweiflügelig", "Its component is gone.", False), ("W1 —", "Its component has no value for these parameters now.", False)])
         self.assertEqual(self.write(), "3 labels updated")
         self.assertTrue(gone.Id.Value in self.doc.elements and window.Id.Value in self.doc.elements)
         self.assertEqual(self.preview(remove_old=True)["primary"], {"label": "Remove 2 old labels", "enabled": True, "why": ""})
@@ -850,7 +868,7 @@ class RefusalTests(ToolCase):
         self.part(PLAN).drag(1, 0)
         new = revit.LegendComponent(self.doc, self.view, self.part(WINDOW).kind, (50, 0, 54, 5))
         found = self.call("apply", revision=self.model["revision"])["changed"]
-        self.assertEqual(found, [{"name": "Single Glass : 36\" x 96\" (Front)", "what": "Its label has changed, or what goes in it."}, {"name": "Fixed : 48\" x 60\" (Front)", "what": "It is new in this legend."},
+        self.assertEqual(found, [{"name": "Single Glass : 36\" x 96\" (Front)", "what": "Its label has changed, or what it will say."}, {"name": "Fixed : 48\" x 60\" (Front)", "what": "It is new in this legend."},
                                  {"name": "Fixed : 48\" x 60\" (Front)", "what": "It is gone from this legend."}, {"name": "W1", "what": "This old label would go, too."}])
         self.assertEqual((self.note("D2").lines(), old.Id.Value in self.doc.elements), (["D2"], True), "nothing is written")
         self.assertIn("The preview has changed", self.refused("apply", revision=self.model["revision"]), "a plan is good for one press")
@@ -862,7 +880,7 @@ class RefusalTests(ToolCase):
 
     def test_somebody_edits_or_copies_a_label_that_was_going_to_change(self):
         self.write("Type Mark")
-        what = {"name": "Single Glass : 36\" x 96\" (Front)", "what": "Its label has changed, or what goes in it."}
+        what = {"name": "Single Glass : 36\" x 96\" (Front)", "what": "Its label has changed, or what it will say."}
         self.preview(position="Top Left")
         self.note("D2")._text = "D2 (existing)"
         self.assertEqual(self.call("apply", revision=self.model["revision"])["changed"], [what], "nobody has said that this would be lost")

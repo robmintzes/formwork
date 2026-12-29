@@ -31,7 +31,7 @@ class TextTests(RuleCase):
                                                 ("Note", "a\r\nb\r\n"), ("Note", "a\nb"), ("Note", "")])
         self.assertEqual((values, several), ({"Mark": "D1", "Rating": "45 min", "Note": "a\nb"}, {"Mark": ["D1", "D2", "D3"]}))
         lines, missing = self.rules.lines_of(["Rating", "Cost", "Note"], dict(values, Rating=""), True)
-        self.assertEqual((lines, missing), ([{"name": "Rating", "text": "Rating : —", "blank": True}, {"name": "Note", "text": "Note : a\nb", "blank": False}], ["Cost"]))
+        self.assertEqual((lines, missing), ([{"name": "Rating", "text": "Rating: —", "blank": True}, {"name": "Note", "text": "Note: a\nb", "blank": False}], ["Cost"]))
 
     def test_coverage(self):
         self.assertEqual(self.rules.coverage([{"b": "1", "A": ""}, {"b": ""}, {}]), [{"name": "A", "present": 1, "filled": 0}, {"name": "b", "present": 2, "filled": 1}])

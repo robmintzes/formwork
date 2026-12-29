@@ -59,7 +59,7 @@ def lines_of(names, values, with_names):
             missing.append(name)
             continue
         text = values[name] or BLANK
-        lines.append({"name": name, "text": u"{} : {}".format(name, text) if with_names else text, "blank": not values[name]})
+        lines.append({"name": name, "text": u"{}: {}".format(name, text) if with_names else text, "blank": not values[name]})
     return lines, missing
 
 

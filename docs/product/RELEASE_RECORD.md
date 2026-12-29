@@ -1041,6 +1041,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   wrong lines. Each note is the line of its parameter, whatever the order is, and not the line with a number.
 - **Changed for the place:** a label above a component is aligned to its top, too, and its bottom is measured. The source aligned it to its bottom, and Autodesk's
   documentation doesn't say what the place of such a note means.
+- **Changed in the text:** "Type Mark: D1", without a space before the colon.
 - **Changed for workshared projects:** a component is known by its unique id, because the number of a new one can change when it is synchronized. A label that
   somebody else is editing, or that is newer in the central model, is left alone, and the window says so.
 - **Added:** the window starts with the settings of the last run in that legend, which it reads from the labels, so that an update is one press.

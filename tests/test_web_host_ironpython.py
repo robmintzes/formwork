@@ -1616,7 +1616,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual([(each["status"], each["summary"], each["problems"]) for each in (found["added"], found["updated"])],
                          [("success", "5 labels added", []), ("success", "2 labels updated", [])], details)
         self.assertEqual((found["names"], found["same"], found["surprises"], set(found["when"])), (["Type Mark", "Größe", "Description"], ["same"], 0, {19}), details)
-        self.assertIn("Type Mark : D3\nGröße : Ä-2\nDescription : Tür, zweiflügelig", found["lines"], details)
+        self.assertIn("Type Mark: D3\nGröße: Ä-2\nDescription: Tür, zweiflügelig", found["lines"], details)
         self.assertIn("Größe", found["parameters"], details)
         self.assertEqual(found["events"], "commit Legend Labels", details)
 
