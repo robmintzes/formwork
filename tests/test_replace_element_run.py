@@ -196,6 +196,14 @@ class ChangeTests(ToolCase):
         self.assertEqual([(each["name"], each["why"], each["count"]) for each in self.group(model, "changed")["lost"]], [("Swivel", "The new type doesn't have it.", 1)])
         self.assertEqual(self.replace(DESK)["status"], "success")
 
+    def test_values_that_it_has_twice(self):
+        self.doc.kinds["Black"].Family.asks += [revit.Asked("Arm Rests", "Integer")]
+        self.doc.chairs[0].said = dict(self.doc.chairs[0].said, **{"Arm Rests": 1})
+        self.assertEqual(self.group(self.preview(RED), "changed")["lost"], [])
+        self.assertEqual(self.replace(RED)["status"], "success", "they stay where they are")
+        self.assertEqual([(each["name"], each["why"]) for each in self.group(self.preview(TALL))["lost"]][:1], [("Arm Rests", "There are several with this name.")])
+        self.assertEqual(self.replace(TALL)["status"], "success")
+
     def test_a_door_in_a_wall(self):
         self.open(self.doc.door)
         self.assertEqual(self.group(self.preview(DOOR), "changed")["hosts"], [])

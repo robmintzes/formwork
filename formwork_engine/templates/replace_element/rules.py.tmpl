@@ -63,7 +63,9 @@ def _lost_values(element, target, stays):
     found = []
     for each in element["values"]:
         there = target["keys"].get(each["key"])
-        if each["twice"] and not stays:
+        if each["twice"]:
+            if stays:                       # both stay where they are
+                continue
             why = TWICE
         elif there is None:
             why = NOT_THERE
@@ -73,9 +75,7 @@ def _lost_values(element, target, stays):
             why = OTHER_KIND
         else:
             continue
-        # Revit keeps what is there when it only changes the type. What the new type hasn't is gone all the same.
-        if not stays or why == NOT_THERE:
-            found.append({"key": each["key"], "name": each["name"], "shown": each["shown"], "why": why})
+        found.append({"key": each["key"], "name": each["name"], "shown": each["shown"], "why": why})
     return found
 
 

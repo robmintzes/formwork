@@ -63,7 +63,8 @@ class RowTests(RulesCase):
     def test_what_is_lost(self):
         element = self.element("a", values=[self.value("Same"), self.value("Gone", shown="Oak"), self.value("Follows"), self.value("Number", "Double", "3")])
         keys = {"named " + name: {"name": name, "kind": "String", "read_only": name == "Follows"} for name in ("Same", "Follows", "Number")}
-        for takes, lost in (([], [("Gone", "Oak", NOT_THERE), ("Follows", "x", SET_BY_TYPE), ("Number", "3", OTHER_KIND)]), (["a"], [("Gone", "Oak", NOT_THERE)])):
+        for takes in ([], ["a"]):
+            lost = [("Gone", "Oak", NOT_THERE), ("Follows", "x", SET_BY_TYPE), ("Number", "3", OTHER_KIND)]
             [row] = self.build([element], self.target(keys=keys, takes=takes))["rows"]
             self.assertEqual([(each["name"], each["shown"], each["why"]) for each in row["lost"]], lost)
         both = [dict(self.value("Same", shown=shown), twice=True) for shown in ("Oak", "Ash")]

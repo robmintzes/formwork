@@ -227,7 +227,7 @@ def run(doc, plan, elements):
 
     def work(row):
         gone = set(each["key"] for each in row["lost"])
-        values = [each for each in said[row["id"]] if each["key"] not in gone]
+        values = [each for each in said[row["id"]] if each["key"] not in gone and not each["twice"]]
 
         def carry_out():
             made, why = refused(lambda: _one(doc, kind, row, values))
