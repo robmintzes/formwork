@@ -18,6 +18,20 @@ matching set. That folder must hold the Core and Wpf assemblies, and the native
 ``WebView2Loader.dll`` either beside them or under ``runtimes\win-x64\native``
 (the managed Core probes that sub-folder relative to its own location).
 
+Which pair actually runs
+------------------------
+More than one WebView2 can be in the process. Revit 2026 and later load their own
+pair. pyRevit 7 brings another: on .NET Framework (Revit 2024 and earlier) it loads
+into the same space as Revit's; from pyRevit 7.1 on Revit 2025 and later it lives in
+a private load context, where it still shows up in the list of loaded assemblies but
+belongs to pyRevit alone. The host therefore considers only assemblies in Revit's own
+load context, picks the control itself (``pick_control``) instead of letting XAML
+resolve one by name, and reads every other WebView2 type off that control
+(``environment_api``). An environment made by a different Core would be a different
+.NET type, which the control refuses. A third-party add-in can also have loaded a Core
+alone; on .NET 8 and later that rules out any control that needs a newer one, and the
+host finds that out before it creates a control.
+
 What the window may show
 ------------------------
 ``is_allowed_uri`` is the navigation policy: only ``https`` addresses on the two
@@ -31,10 +45,18 @@ import re
 CORE_ASSEMBLY = "Microsoft.Web.WebView2.Core"
 WPF_ASSEMBLY = "Microsoft.Web.WebView2.Wpf"
 WEBVIEW2_ASSEMBLIES = (CORE_ASSEMBLY, WPF_ASSEMBLY)
+CONTROL_TYPE = "Microsoft.Web.WebView2.Wpf.WebView2"
 LOADER_FILE = "WebView2Loader.dll"
 LOADER_SUBFOLDER = os.path.join("runtimes", "win-x64", "native")
 
 OVERRIDE_ENV = "{{ override_env }}"
+
+# Revit 2024 and 2025 run their own Chromium inside the Revit process (CefSharp,
+# for example the Manage Links dialog). When its version differs from the WebView2
+# runtime's, both register the same window class names and Revit can crash
+# (MicrosoftEdge/WebView2Feedback#5540). This documented switch gives WebView2 its
+# own names; runtimes that predate it ignore it.
+BROWSER_ARGUMENTS = "--edge-webview-unique-window-class"
 
 # One virtual host per folder (WebView2 maps a single folder to a host name).
 # ".test" is reserved (RFC 6761); Microsoft advises against ".local" because it
@@ -87,6 +109,20 @@ def find_assembly(simple_name, directories):
     return None
 
 
+def find_pair(directories):
+    """(folder, missing file names): the first folder that holds the Wpf and the Core.
+
+    A pair from two folders would be a mixed pair, so both must sit together. When no
+    folder has both, ``folder`` is None and the names are those found nowhere, or both
+    when each exists only without the other.
+    """
+    for _label, folder in directories:
+        if all(find_assembly(name, [(_label, folder)]) for name in WEBVIEW2_ASSEMBLIES):
+            return folder, []
+    nowhere = [name + ".dll" for name in WEBVIEW2_ASSEMBLIES if find_assembly(name, directories) is None]
+    return None, nowhere or [name + ".dll" for name in WEBVIEW2_ASSEMBLIES]
+
+
 def find_native_loader(folder):
     """Where the managed Core will find ``WebView2Loader.dll`` for ``folder``, else None."""
     for candidate in (
@@ -96,6 +132,96 @@ def find_native_loader(folder):
         if os.path.isfile(candidate):
             return candidate
     return None
+
+
+def core_reference_of(wpf_assembly):
+    """The Core version a Wpf assembly was compiled against, or None."""
+    try:
+        for reference in wpf_assembly.GetReferencedAssemblies():
+            if reference.Name == CORE_ASSEMBLY:
+                return str(reference.Version)
+    except Exception:
+        pass
+    return None
+
+
+def pick_control(wanted_cores, loaded_cores):
+    """Index of the loaded control assembly to use, or None when none is loaded.
+
+    ``wanted_cores`` holds, per loaded Wpf assembly in load order, the Core version it
+    was compiled against. One whose own Core is loaded already is a proven pair.
+    """
+    if not wanted_cores:
+        return None
+    for index, wanted in enumerate(wanted_cores):
+        if wanted in loaded_cores:
+            return index
+    return 0
+
+
+def mixed_pair_warning(wanted_core, actual_core):
+    """A log line when the control got a Core it was not compiled against, else None."""
+    if not wanted_core or not actual_core or wanted_core == actual_core:
+        return None
+    return ("WV2 WARNING: the control expects Core {0} but uses Core {1}. A mixed pair "
+            "can fail with MissingMethodException.").format(wanted_core, actual_core)
+
+
+def profile_leaf(revit_version, core_version):
+    """Folder name for one browser profile: Revit year plus Core version.
+
+    Every process that shares a WebView2 data folder shares one browser process,
+    and environments that share it must be created with identical options or the
+    later one fails. Splitting by year and Core keeps sessions that differ apart.
+    """
+    year = str(revit_version or "").strip()
+    if not (len(year) == 4 and year.isdigit()):
+        year = "shared"
+    core = re.sub(r"[^0-9A-Za-z.]", "", str(core_version or "")) or "unknown"
+    return "{0}-{1}".format(year, core)
+
+
+def environment_type_of(control_type):
+    """The CoreWebView2Environment type the control accepts."""
+    for method in control_type.GetMethods():
+        if method.Name == "EnsureCoreWebView2Async":
+            parameters = method.GetParameters()
+            if parameters:
+                return parameters[0].ParameterType
+    raise TypeError("the WebView2 control has no EnsureCoreWebView2Async(environment)")
+
+
+def environment_api(webview):
+    """(CreateAsync method, options type) of the Core the live control binds."""
+    environment_type = environment_type_of(webview.GetType())
+    for method in environment_type.GetMethods():
+        if method.Name == "CreateAsync" and method.IsStatic:
+            parameters = method.GetParameters()
+            if len(parameters) == 3:
+                return method, parameters[2].ParameterType
+    raise TypeError("CreateAsync(folder, data folder, options) not found on {0}".format(environment_type))
+
+
+def new_environment_options(options_type, browser_arguments, object_array):
+    """CoreWebView2EnvironmentOptions with only the browser arguments set.
+
+    The constructor takes 4, 5 or 7 parameters depending on the Core version, all
+    optional, and there is no parameterless overload. So use the shortest one with
+    the defaults its own metadata declares. ``object_array`` turns a list into a
+    .NET ``object[]``.
+    """
+    constructor = min(options_type.GetConstructors(), key=lambda c: len(c.GetParameters()))
+    values = [p.DefaultValue if p.HasDefaultValue else None for p in constructor.GetParameters()]
+    options = constructor.Invoke(object_array(values))
+    options.AdditionalBrowserArguments = browser_arguments
+    return options
+
+
+def create_environment(webview, data_folder, browser_arguments, object_array):
+    """Start CoreWebView2Environment.CreateAsync; returns the pending task."""
+    create_async, options_type = environment_api(webview)
+    options = new_environment_options(options_type, browser_arguments, object_array)
+    return create_async.Invoke(None, object_array([None, data_folder, options]))
 
 
 def missing_message(tool_title, missing, directories):
@@ -115,6 +241,17 @@ def missing_message(tool_title, missing, directories):
         "WebView2Loader.dll) and point the {env} environment variable at the folder "
         "that holds it, then restart Revit."
     ).format(title=tool_title, names=", ".join(missing), where=where, env=OVERRIDE_ENV)
+
+
+def conflict_message(tool_title, core_versions):
+    """An actionable explanation for a pair that is present but cannot work together."""
+    return (
+        "{title} could not start because another add-in has loaded a WebView2 version "
+        "that this Revit's own browser view cannot use{versions}.\n\n"
+        "Restart Revit and open this tool before other add-ins that show web pages. If "
+        "that does not help, ask your firm's design technology team which add-in loads "
+        "it; the log lists the versions and where they came from."
+    ).format(title=tool_title, versions=" ({0})".format(", ".join(core_versions)) if core_versions else "")
 
 
 def runtime_hint():

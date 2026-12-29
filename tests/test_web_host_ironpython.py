@@ -1,0 +1,501 @@
+"""Run generated Formwork code on pyRevit's engine without opening Revit."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from formwork_engine.workspace import init_workspace, render_workspace
+from tests.support import ironpython
+
+REPO = Path(__file__).resolve().parents[1]
+WEBVIEW_ASSEMBLIES = ("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.Wpf.dll")
+CASE_TIMEOUT = 90
+
+# Mirror the references pyrevit/framework.py makes before tool imports. In
+# particular, .NET Framework's System.dll covers Process, but .NET 10 needs
+# System.Diagnostics.Process explicitly before the generated host imports it.
+PYREVIT_STUB = """\
+import clr
+for name in ("System.Runtime", "System.Diagnostics.Process", "System.ObjectModel", "System.Core",
+             "PresentationCore", "PresentationFramework", "WindowsBase"):
+    try:
+        clr.AddReference(name)
+    except Exception:
+        pass  # Not every framework has every assembly name.
+
+class _Host(object):
+    version = 0
+HOST_APP = _Host()
+
+class _Execution(object):
+    debug_mode = False
+EXEC_PARAMS = _Execution()
+"""
+
+FORMS_STUB = """\
+import clr
+clr.AddReference("PresentationFramework")
+clr.AddReference("PresentationCore")
+clr.AddReference("WindowsBase")
+from System.Windows import SystemParameters, Window, WindowStartupLocation
+import wpf
+
+ALERTS = []
+
+def alert(message, title=None, **kwargs):
+    ALERTS.append(message)
+
+class WPFWindow(Window):
+    def __init__(self, xaml, handle_esc=True):
+        wpf.LoadComponent(self, xaml)
+        self.WindowStartupLocation = WindowStartupLocation.Manual
+        self.Left = SystemParameters.VirtualScreenLeft - 6000
+        self.Top = SystemParameters.VirtualScreenTop - 6000
+        self.ShowInTaskbar = False
+        self.ShowActivated = False
+"""
+
+PAGE_HTML = """\
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src https://bimxbert-tool.test https://bimxbert-assets.test;
+               style-src https://bimxbert-assets.test; font-src https://bimxbert-assets.test">
+<link rel="stylesheet" href="https://bimxbert-assets.test/tool.css">
+</head><body><h1>Host test</h1>
+<script src="https://bimxbert-assets.test/bridge.js"></script>
+<script src="tool.js"></script>
+</body></html>
+"""
+
+PAGE_JS = """\
+var seen = [];
+window.addEventListener("bimxbert:escape", function (event) {
+    seen.push("escape");
+    if (seen.length === 1) event.preventDefault();
+});
+bimxbert.onCloseRequest(function () {
+    seen.push("close");
+    bimxbert.call("report", {seen: seen}).then(function () { bimxbert.close(); });
+});
+document.fonts.load("600 20px 'Barlow Condensed'").then(function (fonts) {
+    bimxbert.call("ready", {fonts: fonts.length});
+});
+"""
+
+# Loads, reports ready, then starts a download, which the host blocks. The page is still
+# there with its work, so it must still be asked.
+DOWNLOAD_JS = PAGE_JS.replace(
+    "bimxbert.call(\"ready\"", "location.href = \"draft.zip\"; bimxbert.call(\"ready\"")
+# The rest of the page's script never ran, so nobody listens for a close request.
+BROKEN_JS = "bimxbert.call(\"ready\", {fonts: 1}); undefinedFunction();"
+
+WEB_HOST_SCRIPT = """\
+import os
+import sys
+import traceback
+import clr
+import System
+from System.Threading import Thread, ThreadStart, ApartmentState
+
+sys.path[:0] = [case["lib"], case["stub"]]
+os.environ["LOCALAPPDATA"] = case["appdata"]
+os.environ["BIMXBERT_WEBVIEW2_DIR"] = case["revit"]
+clr.AddReferenceToFileAndPath(case["ipywpf"])
+result = {}
+
+def preload(kind, folder, names):
+    if kind == "from":
+        load = System.Reflection.Assembly.LoadFrom
+    elif kind == "file":  # what clr.AddReferenceToFileAndPath does
+        load = System.Reflection.Assembly.LoadFile
+    else:
+        clr.AddReference("System.Runtime.Loader")
+        from System.Runtime.Loader import AssemblyLoadContext
+        context = AssemblyLoadContext("pyRevit.WebView2", False) if kind == "isolated" else AssemblyLoadContext.Default
+        load = context.LoadFromAssemblyPath
+    for name in names:
+        load(os.path.join(folder, name))
+
+def body():
+    try:
+        for step in case["preload"]:
+            preload(*step)
+        import pyrevit
+        pyrevit.HOST_APP.version = case["year"]
+        from pyrevit import forms
+        from bimxbert_web.bridge import expose
+        from bimxbert_web import host
+
+        class Escape(object):
+            Key = host.Key.Escape
+            Handled = False
+
+        class Tool(host.WebToolWindow):
+            html_file = case["html"]
+            title = "Web host test"
+            guard_close = True
+
+            @expose
+            def ready(self, fonts=None):
+                result.update(ready=True, fonts=fonts)
+                self.finish_loading()
+                return True
+
+            def _on_navigation_completed(self, sender, args):
+                super(Tool, self)._on_navigation_completed(sender, args)
+                self.navigations = getattr(self, "navigations", 0) + 1
+                self.finish_loading()
+
+            def finish_loading(self):
+                # The font-ready message and NavigationCompleted can arrive in either
+                # order. A blocked download completes a second navigation.
+                if getattr(self, "navigations", 0) < case["navigations"] or not result.get("ready") or "note" in result:
+                    return
+                result["note"] = str(self.OpeningNote.Visibility)
+                if case["close_box"]:
+                    # Outside this handler, as a click on the close box would be.
+                    self.Dispatcher.BeginInvoke(System.Action(self.Close))
+                    return
+                first, second = Escape(), Escape()
+                self._on_preview_key_down(self, first)
+                self._on_preview_key_down(self, second)
+                result["handled"] = [first.Handled, second.Handled]
+
+            @expose
+            def report(self, seen=None):
+                result["seen"] = seen
+                return True
+
+        try:
+            window = Tool()
+        except host.WebView2HostError as error:
+            result["refused"] = str(error)
+            # A control that could not bind would end the process from its finalizer.
+            System.GC.Collect()
+            System.GC.WaitForPendingFinalizers()
+            # The refusal must not have left a control behind that blocks the next add-in.
+            from System.Reflection import Assembly
+            wpf = Assembly.LoadFrom(os.path.join(case["preload"][0][1], "Microsoft.Web.WebView2.Wpf.dll"))
+            result["next_addin"] = str(wpf.GetName().Version)
+            return
+        control = window.WebView.GetType().Assembly
+        result.update(control=str(control.GetName().Version),
+                      control_from=control.Location, core=window._core_version)
+        window.show()
+        result.update(alerts=forms.ALERTS, disposed=window._disposed)
+    except Exception:
+        result["error"] = traceback.format_exc()
+
+thread = Thread(ThreadStart(body))
+thread.SetApartmentState(ApartmentState.STA)
+thread.Start()
+thread.Join()
+"""
+
+COMPILE_SCRIPT = """\
+import sys
+
+sys.path.insert(0, case["lib"])
+compiled = []
+for path in case["paths"]:
+    with open(path, "rb") as source:
+        compile(source.read(), path, "exec")
+    compiled.append(path)
+
+# Import pure modules before loading any pyRevit stand-in. Modules that need
+# the Revit API, including the ribbon entry points, were only compiled.
+import bimxbert_ui.result_model
+import bimxbert_web.bridge
+import bimxbert_web.compat
+import bimxbert_web.log
+import bimxbert_web.session
+import bimxbert_web.webview2_support
+
+# Bootstrap needs WPF and pyRevit's framework references, but not the Revit API.
+sys.path.insert(0, case["stub"])
+import pyrevit
+import bimxbert_ui.bootstrap
+result = {"compiled": compiled}
+"""
+
+
+def _revit_dir(year: int) -> Path | None:
+    import winreg
+
+    for root in ironpython.program_files():
+        candidate = root / "Autodesk" / f"Revit {year}"
+        if (candidate / "Revit.exe").is_file():
+            return candidate
+    # Localized product keys also record installations outside Program Files.
+    key_name = rf"SOFTWARE\Autodesk\Revit\{year}"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_name, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            for index in range(winreg.QueryInfoKey(key)[0]):
+                try:
+                    with winreg.OpenKey(key, winreg.EnumKey(key, index)) as product:
+                        location, _ = winreg.QueryValueEx(product, "InstallationLocation")
+                    if location and (Path(location) / "Revit.exe").is_file():
+                        return Path(location)
+                except FileNotFoundError:
+                    pass
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def _webview2_installed() -> bool:
+    import winreg
+
+    fixed = os.environ.get("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER")
+    if fixed and (Path(fixed) / "msedgewebview2.exe").is_file():
+        return True
+    # Evergreen Runtime product ID, independent of the Edge browser's registration.
+    product = r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
+            try:
+                with winreg.OpenKey(hive, product, 0, winreg.KEY_READ | view) as key:
+                    version, _ = winreg.QueryValueEx(key, "pv")
+                if version and version != "0.0.0.0":
+                    return True
+            except FileNotFoundError:
+                pass
+    return False
+
+
+class IronPythonWebHostTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.workspace = None
+
+    @classmethod
+    def _prepare_workspace(cls) -> None:
+        if cls.workspace is not None:
+            return
+        temp = tempfile.TemporaryDirectory(prefix="formwork-web-host-")
+        cls.addClassCleanup(temp.cleanup)
+        cls.base = Path(temp.name)
+        workspace = cls.base / "workspace"
+        # Use the profile with packaged fonts and the regular two-surface render.
+        init = init_workspace(REPO / "profiles" / "bimxbert", workspace)
+        if init["summary"]["outcome"] != "pass":
+            raise AssertionError(init["diagnostics"])
+        report = render_workspace(workspace)
+        if report["summary"]["outcome"] != "pass":
+            raise AssertionError(report["diagnostics"])
+        cls.lib = workspace / "extensions" / "BIMxBert.extension" / "lib"
+        cls.stub = cls.base / "stub"
+        stub = cls.stub / "pyrevit"
+        stub.mkdir(parents=True)
+        (stub / "__init__.py").write_text(PYREVIT_STUB, encoding="ascii")
+        (stub / "forms.py").write_text(FORMS_STUB, encoding="ascii")
+        (stub / "script.py").write_text(
+            "def get_output():\n    raise RuntimeError('output console must not open')\n",
+            encoding="ascii",
+        )
+        cls.html = cls.base / "tool" / "tool.html"
+        cls.html.parent.mkdir()
+        cls.html.write_text(PAGE_HTML, encoding="ascii")
+        cls.html.with_name("draft.zip").write_bytes(b"PK\x05\x06" + b"\0" * 18)  # an empty archive
+        cls.workspace = workspace
+
+    def _engine(self, runtime: str) -> Path:
+        available, reason = ironpython.engine_available(runtime)
+        if not available:
+            self.skipTest(reason)
+        engine = ironpython.engine_dir(runtime)
+        self.assertIsNotNone(engine)
+        return engine
+
+    def _run(
+        self, runtime: str, script: str, case: dict, log: Path | None = None,
+    ) -> tuple[dict, str]:
+        def log_text() -> str:
+            if log is None:
+                return ""
+            try:
+                return "\nTool log:\n" + log.read_text(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                return "\nTool log: not created"
+            except OSError as exc:
+                return f"\nTool log: could not read {log}: {exc}"
+
+        marker = ironpython.RESULT_MARKER
+        source = f"import json\ncase = json.loads({json.dumps(case)!r})\n" + script
+        source += f"\nprint({marker!r} + json.dumps(result))\n"
+        try:
+            completed = ironpython.run_script(source, runtime, timeout=CASE_TIMEOUT)
+        except subprocess.TimeoutExpired as exc:
+            raise self.failureException(f"IronPython exceeded its {exc.timeout}s timeout.{log_text()}") from None
+        except Exception as exc:
+            self.fail(f"IronPython runner failed: {exc}{log_text()}")
+        details = (
+            f"IronPython exit {completed.returncode}\nstdout:\n{completed.stdout}"
+            f"\nstderr:\n{completed.stderr}{log_text()}"
+        )
+        self.assertEqual(completed.returncode, 0, details)
+        results = [line[len(marker):] for line in completed.stdout.splitlines() if line.startswith(marker)]
+        self.assertEqual(len(results), 1, details)
+        try:
+            data = json.loads(results[0])
+        except json.JSONDecodeError:
+            self.fail(details)
+        self.assertIsInstance(data, dict, details)
+        return data, details
+
+    def _web_host(self, runtime: str, year: int, *order: str) -> None:
+        result, details, pyrevit_bin = self._host_run(runtime, year, *order)
+        self.assertEqual(result.get("control"), result.get("core"), details)
+        if "isolated" in order:
+            self.assertTrue(result.get("control_from"), details)
+            control = Path(result["control_from"]).resolve()
+            self.assertFalse(control.is_relative_to(pyrevit_bin.parent), details)
+
+    def _host_run(
+        self, runtime: str, year: int, *order: str | tuple, refused: bool = False,
+        page: str = PAGE_JS, navigations: int = 1, close_box: bool = False,
+    ) -> tuple[dict, str, Path]:
+        """Open the tool after the given preloads. A step is "revit", "pyrevit" or "isolated"
+        for a whole pair, or (how, whose, file names) for part of one."""
+        engine = self._engine(runtime)
+        revit = _revit_dir(year)
+        if revit is None:
+            self.skipTest(f"Revit {year} not found in Program Files or the Autodesk installation registry")
+        if not _webview2_installed():
+            self.skipTest("Microsoft Edge WebView2 Runtime is not installed")
+        self._prepare_workspace()
+
+        pyrevit_bin = engine.parents[2]
+        pyrevit_webview = pyrevit_bin / runtime
+        if runtime == ironpython.NETCORE and (pyrevit_webview / "isolated").is_dir():
+            pyrevit_webview /= "isolated"
+        def step(item: str | tuple) -> tuple:
+            if isinstance(item, str):
+                item = ("isolated" if item == "isolated" else "from", "pyrevit" if item == "isolated" else item, WEBVIEW_ASSEMBLIES)
+            how, whose, names = item
+            folder = {"revit": revit, "pyrevit": pyrevit_webview}.get(whose) or _revit_dir(whose)
+            if folder is None:
+                self.skipTest(f"Revit {whose} not found")
+            return how, str(folder), names
+
+        appdata = self.base / "{}-{}".format(self._testMethodName, year)
+        appdata.mkdir()
+        log = appdata / "bimxbert" / "logs" / "web.log"
+        self.html.with_name("tool.js").write_text(page, encoding="ascii")
+        case = {
+            "year": year, "revit": str(revit), "navigations": navigations, "close_box": close_box,
+            "preload": [step(item) for item in order],
+            "lib": str(self.lib), "stub": str(self.stub), "html": str(self.html),
+            "appdata": str(appdata), "ipywpf": str(engine / "pyRevitLabs.IronPython.Wpf.dll"),
+        }
+        result, details = self._run(runtime, WEB_HOST_SCRIPT, case, log)
+        self.assertNotIn("error", result, details)
+        if refused:
+            self.assertIn("refused", result, details)
+            return result, details, pyrevit_bin
+        self.assertNotIn("refused", result, details)
+        self.assertIs(result.get("ready"), True, details)
+        self.assertGreater(result.get("fonts") or 0, 0, details)
+        self.assertEqual(result.get("note"), "Collapsed", details)
+        self.assertTrue(result.get("control"), details)
+        if not close_box:
+            self.assertEqual(result.get("handled"), [True, True], details)
+            self.assertEqual(result.get("seen"), ["escape", "escape", "close"], details)
+        self.assertEqual(result.get("alerts"), [], details)
+        self.assertIs(result.get("disposed"), True, details)
+        self.assertNotIn("Cannot access a disposed object", details)
+        return result, details, pyrevit_bin
+
+    def test_2024_no_preloads(self) -> None:
+        self._web_host(ironpython.NETFX, 2024)
+
+    def test_2024_revit_then_pyrevit(self) -> None:
+        self._web_host(ironpython.NETFX, 2024, "revit", "pyrevit")
+
+    def test_2024_pyrevit_then_revit(self) -> None:
+        self._web_host(ironpython.NETFX, 2024, "pyrevit", "revit")
+
+    def test_2025_no_preloads(self) -> None:
+        self._web_host(ironpython.NETCORE, 2025)
+
+    def test_2025_pyrevit_isolated(self) -> None:
+        self._web_host(ironpython.NETCORE, 2025, "isolated")
+
+    def test_2025_pyrevit_in_default_context(self) -> None:
+        self._web_host(ironpython.NETCORE, 2025, "pyrevit")
+
+    def test_2026_revit_then_pyrevit_isolated(self) -> None:
+        self._web_host(ironpython.NETCORE, 2026, "revit", "isolated")
+
+    def test_2027_revit_preloaded(self) -> None:
+        self._web_host(ironpython.NETCORE, 2027, "revit")
+
+    # Another add-in may have loaded only half of a pair before the tool opens.
+    CORE, WPF = WEBVIEW_ASSEMBLIES[:1], WEBVIEW_ASSEMBLIES[1:]
+
+    def test_2024_someone_elses_core_alone(self) -> None:
+        self._web_host(ironpython.NETFX, 2024, ("from", "pyrevit", self.CORE))
+
+    def test_2024_someone_elses_control_alone(self) -> None:
+        self._web_host(ironpython.NETFX, 2024, ("file", "pyrevit", self.WPF))
+
+    def test_2025_newer_core_alone(self) -> None:
+        # One version per load context: Revit's older control has to run on the newer Core.
+        result, details, _ = self._host_run(ironpython.NETCORE, 2025, ("from", "pyrevit", self.CORE))
+        self.assertLess(result["control"], result["core"], details)
+        self.assertIn("WV2 WARNING", details)
+
+    def test_2025_control_alone(self) -> None:
+        self._web_host(ironpython.NETCORE, 2025, ("default", "pyrevit", self.WPF))
+
+    def test_2026_older_core_alone_is_refused_without_ending_the_process(self) -> None:
+        result, details, _ = self._host_run(ironpython.NETCORE, 2026, ("from", 2025, self.CORE), refused=True)
+        self.assertIn("another add-in has loaded a WebView2 version", result["refused"], details)
+        self.assertIn("WV2 already loaded: Microsoft.Web.WebView2.Core", details)
+        self.assertTrue(result.get("next_addin"), details)
+
+    def test_a_blocked_download_leaves_the_page_in_charge(self) -> None:
+        for runtime, year in ((ironpython.NETFX, 2024), (ironpython.NETCORE, 2026)):
+            with self.subTest(year=year):
+                result, details, _ = self._host_run(runtime, year, page=DOWNLOAD_JS, navigations=2, close_box=True)
+                self.assertIn("Navigation did not finish: ConnectionAborted", details)
+                self.assertEqual(result.get("seen"), ["close"], details)
+
+    def test_a_page_with_a_broken_script_cannot_hold_the_window(self) -> None:
+        for runtime, year in ((ironpython.NETFX, 2024), (ironpython.NETCORE, 2026)):
+            with self.subTest(year=year):
+                result, details, _ = self._host_run(runtime, year, page=BROKEN_JS, close_box=True)
+                self.assertNotIn("seen", result, details)
+                self.assertIn("Nothing in the page took the close request", details)
+
+    def _compile_generated_modules(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
+        paths = []
+        for adapter in ("ui-kit", "web-host"):
+            files = [
+                str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
+                if rel.endswith(".py") and entry["adapter"] == adapter
+            ]
+            self.assertTrue(files, f"No Python modules generated by {adapter}")
+            paths.extend(files)
+        case = {"lib": str(self.lib), "stub": str(self.stub), "paths": paths}
+        result, details = self._run(runtime, COMPILE_SCRIPT, case)
+        self.assertEqual(result.get("compiled"), paths, details)
+
+    def test_compile_on_netfx(self) -> None:
+        self._compile_generated_modules(ironpython.NETFX)
+
+    def test_compile_on_netcore(self) -> None:
+        self._compile_generated_modules(ironpython.NETCORE)
+
+
+if __name__ == "__main__":
+    unittest.main()

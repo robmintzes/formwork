@@ -89,6 +89,14 @@
     hosted: hosted,
     call: call,
     close: function () { return call("close_window"); },
+    // For a tool with guard_close = True: fn() runs when the user asks to close, and the
+    // window stays open until the page calls close(). Without a handler it just closes.
+    onCloseRequest: function (fn) {
+      window.addEventListener("{{ ns }}:close-request", function (event) {
+        event.preventDefault();
+        fn();
+      });
+    },
     on: function (name, fn) {
       if (!listeners[name]) listeners[name] = [];
       listeners[name].push(fn);

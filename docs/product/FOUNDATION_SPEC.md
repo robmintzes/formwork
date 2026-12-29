@@ -711,8 +711,8 @@ outputs are `managed`. Ported from the Rockwell `rgdt_web` library under ADR 000
 
 | Output | Notes |
 | --- | --- |
-| `extensions/<Extension>.extension/lib/<namespace>_web/` | IronPython 2.7 package. Pure (importable under CPython): `bridge` (`expose`, `Bridge`, JSON dispatch with IronPython 2 text and byte hardening, an error envelope that carries a message and never a traceback), `session` (`ToolSession`: cancel flag, `run_chunked` with `progress` events), `log` (pyRevit output plus `%LOCALAPPDATA%\<namespace>\logs\web.log`), `compat` (`eid_int`, `eid`), `webview2_support` (assembly search, native-loader probe, navigation policy, plain-language messages). Needs WPF: `host` (`WebToolWindow`, `WebView2HostError`). Importing the package loads nothing. |
-| `.../<namespace>_web/ShellWindow.xaml` | A bare window around the `WebView2` control; standard OS chrome, the page carries the branding. |
+| `extensions/<Extension>.extension/lib/<namespace>_web/` | IronPython 2.7 package. Pure (importable under CPython): `bridge` (`expose`, `Bridge`, JSON dispatch with IronPython 2 text and byte hardening, an error envelope that carries a message and never a traceback), `session` (`ToolSession`: cancel flag, `run_chunked` with `progress` events), `log` (`%LOCALAPPDATA%\<namespace>\logs\web.log`; also the pyRevit output panel when the button is Ctrl+clicked or `<NAMESPACE>_WEB_CONSOLE=1`), `compat` (`eid_int`, `eid`), `webview2_support` (assembly search, native-loader probe, navigation policy, plain-language messages). Needs WPF: `host` (`WebToolWindow`, `WebView2HostError`). Importing the package loads nothing. |
+| `.../<namespace>_web/ShellWindow.xaml` | A window around the `WebView2` control with an "Opening" note beneath it; standard OS chrome, the page carries the branding. |
 | `.../<namespace>_web/assets/bridge.js`, `tool-ui.js`, `tool.css`, `symbol-light.svg`, `fonts/<family>/` | Served at `https://<namespace>-assets.test/`. `bridge.js` is `window.<namespace>` (`call`, `on`, `off`, `close`, `hosted`); `tool-ui.js` is `window.<namespace>ui` (`setState`, `setProgress`, `copyText`, `wireCopyButtons`, `startCountdown`, `primaryAction`, usage badge). `tool.css` is built from the firm's tokens by `web_theme` (tokens as `--<namespace>-*`, the shared button and badge rules) plus the shell: tool header with the firm symbol, numbered steps, metrics, filter field, fixed table, progress, log, notices, action row. Packaged fonts and their licenses are copied here. No file contains an absolute URL except the two virtual hosts. |
 | `.../<Panel>.panel/WebToolDemo.pushbutton/` (`bundle.yaml`, `script.py`, `tool.html`, `tool.js`, light and dark 96 px icons), `docs/toolbar/tools/web-tool-demo.md` | Read-only M5 report console. It validates the document first (no document: message and quiet exit; family document: alert), then `init_data` counts views and view templates by `View.ViewType` (one `FilteredElementCollector`, no transaction). The page shows four metrics, a fixed table with status pills, a client-side filter, an activity log and a **Copy summary** action that uses the browser clipboard API; there is no export and nothing writes. Its entry appears in `docs/toolbar/spec.d/foundation-sample.md` only when the surface is enabled; without it that fragment is byte-identical to before. |
 
@@ -753,19 +753,44 @@ Revit):
   `EnsureCoreWebView2Async`. The Wpf assemblies of Revit 2025 and later are .NET builds
   that a .NET Framework harness cannot sweep; they are same-version pairs that Revit
   loads itself.
-- **Design.** The host never sets `CreationProperties`. It creates the environment with
-  `CoreWebView2Environment.CreateAsync(None, <user data folder>, None)` (a Core method
-  present in every shipped version), marshals the result to the UI thread and passes it
-  to `EnsureCoreWebView2Async`. That avoids the one broken path on 2024 and uses the same
-  code on every release. No DLL is vendored, so there is no shadow copy, no version table
-  and no pin list to maintain, and a Revit update changes nothing in Formwork. The
-  user data folder is `%LOCALAPPDATA%\<namespace>\WebView2\<Core version>`: Revit
-  releases that run side by side use different SDK defaults, which WebView2 rejects when
-  they share one folder.
-- **Loading.** `ensure_webview2_assemblies` keeps any Core or Wpf assembly Revit already
-  loaded (the loaded one wins, as in the source), otherwise loads the file from the Revit
-  folder, otherwise from the override folder. It logs each assembly's version and path and
-  warns when the Core and Wpf versions differ. A failure raises `WebView2HostError` with a
+- **pyRevit 7 brings its own pair.** From 7.0 (2026-10-06) pyRevit draws its output
+  window with WebView2 1.0.4129.50. On .NET Framework (Revit 2024 and earlier) it loads into
+  the same space as Revit's 1343 pair. On Revit 2025 and later, 7.0 put it in Revit's own load
+  context, and 7.1 moved it to a private one (pyRevit #3820). A private copy still appears in
+  `AppDomain.GetAssemblies()`, and WPF's XAML reader resolves `assembly=` by name alone.
+- **Design.** The host picks the control assembly itself, from Revit's own load context, and
+  creates the control in code; `ShellWindow.xaml` names no WebView2 type. Every other type
+  (environment, options) is read from the live control's own method signature, never
+  imported by name, so it always belongs to the Core the control binds. The host never sets
+  `CreationProperties`: it creates the environment with the three-argument
+  `CoreWebView2Environment.CreateAsync` (a Core method present in every shipped version),
+  polls it on the UI thread and passes the result to `EnsureCoreWebView2Async`. That avoids
+  the one broken path on 2024 and uses the same code on every release. No DLL is vendored,
+  so there is no shadow copy, no version table and no pin list to maintain.
+- **Environment options.** One switch is passed: `--edge-webview-unique-window-class`.
+  Revit 2024 and 2025 run a second Chromium (CefSharp) in the Revit process; without the
+  switch both register the same window classes and Revit can crash
+  (MicrosoftEdge/WebView2Feedback#5540). The user data folder is
+  `%LOCALAPPDATA%\<namespace>\WebView2\<Revit year>-<Core version>`, because environments
+  that share a folder must be created with identical options.
+- **Loading.** `find_control_assembly` prefers a loaded control whose own Core is loaded too,
+  then any loaded control, then the pair in the Revit folder, then the pair in the override
+  folder. Files are only ever taken as a pair from one folder. Each candidate has to bind its
+  Core through reflection before a control is created: another add-in can have loaded an older
+  Core alone, .NET 8 and later keep one version per load context, and a control that cannot
+  bind throws from its finalizer, which ends the Revit process. The versions are compared
+  before the control is loaded, because a refused one would stay in Revit's load context and
+  break the next add-in. When nothing binds, the user
+  gets a message naming the loaded version. The log lists the version and path of both halves
+  and warns when they do not match.
+- **Closing.** Escape and the close box close the window. With `guard_close = True` the page
+  is asked first: Escape arrives as a cancelable `<namespace>:escape` event, and an unclaimed
+  Escape or the close box as a cancelable `<namespace>:close-request`. The page takes a request
+  with `preventDefault()`, or through `onCloseRequest(fn)` in `bridge.js`. When nothing takes
+  it, the window closes, so a page that failed to load, lost its renderer or has a broken
+  script cannot hold the window open. A page that leaves a request unanswered for two seconds
+  is taken as hung, and the user's next try closes the window.
+- **Failures.** A failure raises `WebView2HostError` with a
   message naming the missing files and the folders searched; the tool's `main` shows it
   and exits. An initialization failure or the 20-second watchdog shows a message that
   names the Edge WebView2 Runtime as the likely cause.
@@ -821,8 +846,7 @@ model keeps one short transaction per chunk, with rollback, and never holds one 
 input; the demo has none.
 
 **Not ported from the source.** Picking (`pick_point`, `pick_element`, `pick_elements`,
-hide-while-picking `go_modeless` and `go_modal`), the page close-guard
-(`swallow_escape`), `external_event.MarshaledCallable`, the vendored-DLL selection,
+hide-while-picking `go_modeless` and `go_modal`), `external_event.MarshaledCallable`, the vendored-DLL selection,
 shadow cache and broken-SDK pin table, the `rgUI` motion primitives, `gate`, the grouped
 check list, `countUp` and `reveal`, the Lucide usage icons (a text badge only, so no icon
 notice is needed), and the M2, M3, M4, M6 and M7 scaffolds. The host supports those

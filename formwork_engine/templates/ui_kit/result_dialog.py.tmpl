@@ -77,10 +77,11 @@ class ResultDialog(forms.WPFWindow):
         if brush is not None:
             self.StatusHeadingBlock.Foreground = brush
         self.SummaryBlock.Text = result.summary or u""
-        if result.log_text:
+        if result.log_text.strip():
             self.LogBox.Text = result.log_text
-        else:
+        else:  # no evidence: neither an empty panel nor a button that copies nothing
             self.LogBox.Visibility = Visibility.Collapsed
+            self.CopyLogBtn.Visibility = Visibility.Collapsed
 
         self.CloseXBtn.Click += self._on_close_clicked
         self.CopyLogBtn.Click += self._on_copy_log_clicked

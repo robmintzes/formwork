@@ -1,0 +1,229 @@
+{
+  "schema_version": 1,
+  "source_repository": "design-technology",
+  "entries": [
+    {
+      "id": "R05",
+      "title": "Rockwell tool UI kit",
+      "commit": "96fbafeada60d3c62b632b8d8014242cb9ef2fd9",
+      "files": [
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_ui/bootstrap.py",
+          "targets": [
+            "formwork_engine/templates/ui_kit/bootstrap.py.tmpl"
+          ],
+          "note": "Rewritten for packaged assets and firm branding. The later resize grip is not ported: the kit's dialogs are not resizable.",
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651"
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_ui/result_model.py",
+          "targets": [
+            "formwork_engine/templates/ui_kit/result_model.py.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_ui/result_dialog.py",
+          "targets": [
+            "formwork_engine/templates/ui_kit/result_dialog.py.tmpl"
+          ],
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+          "note": "The later success animation is firm artwork and is not ported; hiding Copy log with an empty log is."
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_ui/RgdtResultDialog.xaml",
+          "targets": [
+            "formwork_engine/templates/ui_kit/ResultDialog.xaml.tmpl"
+          ],
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+          "note": "The later rows hold the success animation, which is not ported."
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_ui/chooser_dialog.py",
+          "targets": [
+            "formwork_engine/templates/ui_kit/chooser_dialog.py.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_ui/RgdtChooserDialog.xaml",
+          "targets": [
+            "formwork_engine/templates/ui_kit/ChooserDialog.xaml.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/DT Tools.tab/Template.panel/Match Extents.pushbutton/selection_dialog.py",
+          "targets": [
+            "formwork_engine/templates/ui_kit/selection_dialog.py.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/DT Tools.tab/Template.panel/Match Extents.pushbutton/RgdtSelectionDialog.xaml",
+          "targets": [
+            "formwork_engine/templates/ui_kit/SelectionDialog.xaml.tmpl"
+          ],
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+          "note": "The later minimum height applies to a resizable window; the kit's selector has a fixed size."
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_ui/RGDT.Icons.xaml",
+          "targets": [
+            "formwork_engine/templates/ui_kit/Icons.xaml.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_ui/RGDT.Controls.xaml",
+          "targets": [
+            "formwork_engine/templates/ui_kit/Controls.extra.xaml.tmpl",
+            "formwork_engine/adapters/wpf_common.py"
+          ],
+          "note": "A subset, re-derived from tokens. The later chip and resize grip wait for a tool that needs them.",
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651"
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_ui/RGDT.Theme.Light.xaml",
+          "targets": [
+            "formwork_engine/templates/wpf/Theme.xaml.tmpl",
+            "formwork_engine/adapters/wpf_common.py"
+          ],
+          "note": "Structure only. The later sizes match the web tokens, which the generated theme already does.",
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651"
+        }
+      ]
+    },
+    {
+      "id": "R06",
+      "title": "Rockwell web tool host",
+      "commit": "96fbafeada60d3c62b632b8d8014242cb9ef2fd9",
+      "files": [
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_web/bridge.py",
+          "targets": [
+            "formwork_engine/templates/web_host/bridge.py.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_web/session.py",
+          "targets": [
+            "formwork_engine/templates/web_host/session.py.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_web/log.py",
+          "targets": [
+            "formwork_engine/templates/web_host/log.py.tmpl"
+          ],
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651"
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_web/RgdtWebView.py",
+          "targets": [
+            "formwork_engine/templates/web_host/host.py.tmpl"
+          ],
+          "note": "Rewritten. Assembly choice differs on purpose (FOUNDATION_SPEC 8.5); the firm feedback form is not ported.",
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651"
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_web/RgdtWebViewShell.xaml",
+          "targets": [
+            "formwork_engine/templates/web_host/ShellWindow.xaml.tmpl"
+          ],
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+          "note": "The host creates the control in code, so the shell holds only the opening note."
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_web/assets/rgdt-bridge.js",
+          "targets": [
+            "formwork_engine/templates/web_host/bridge.js.tmpl"
+          ],
+          "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+          "note": "The later openFeedback call belongs to the firm feedback form, which is not ported."
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rg_compat.py",
+          "targets": [
+            "formwork_engine/templates/web_host/compat.py.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt-design-system/rgdt-ui.js",
+          "targets": [
+            "formwork_engine/templates/web_host/tool-ui.js.tmpl"
+          ],
+          "note": "Selected lifecycle and reporting components only."
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt-design-system/rgdt-components.css",
+          "targets": [
+            "formwork_engine/templates/web_host/tool.css.tmpl",
+            "formwork_engine/adapters/web_host.py"
+          ],
+          "note": "Structure and class roles only; values are generated from firm tokens."
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt-design-system/specimens/m5-report.html",
+          "targets": [
+            "formwork_engine/templates/web_host/tool.html.tmpl",
+            "formwork_engine/templates/web_host/tool.js.tmpl"
+          ],
+          "note": "Report layout and behavior only."
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt-design-system/specimens/m5_report_host.py",
+          "targets": [
+            "formwork_engine/templates/web_host/web_tool_demo_script.py.tmpl"
+          ],
+          "note": "Report host behavior; specimen data was not ported."
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/DT Tools.tab/Template.panel/View Templates.pulldown/CopyViewTemplateSettings.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/web_host/web_tool_demo_script.py.tmpl"
+          ],
+          "note": "Only the init_data and window-subclass pattern was reused."
+        }
+      ]
+    },
+    {
+      "id": "R07",
+      "title": "Array Along Path and native motion pilot",
+      "commit": "538006ac3747d65ffdcd773cb7466ec229c36f61",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/array_along_path/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Array Along Path.pushbutton/array_along_path_ui.html",
+          "targets": [
+            "formwork_engine/templates/array_along_path/tool.html.tmpl",
+            "formwork_engine/templates/array_along_path/tool.js.tmpl",
+            "formwork_engine/templates/array_along_path/tool.css.tmpl"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R08",
+      "title": "Shared canvas selection guide",
+      "commit": "91fe7c7a3eaf4a5f5f6a02871dd166d91a4015df",
+      "files": [
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rg_select/banner.py",
+          "targets": [
+            "formwork_engine/templates/ui_kit/selection_guide.py.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rg_select/banner.xaml",
+          "targets": [
+            "formwork_engine/templates/ui_kit/SelectionGuide.xaml.tmpl"
+          ]
+        }
+      ]
+    }
+  ]
+}

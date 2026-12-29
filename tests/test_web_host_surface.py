@@ -361,14 +361,22 @@ class PythonModuleTests(WebHostCase):
         appdata.mkdir()
         try:
             with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(appdata)}), contextlib.redirect_stdout(io.StringIO()) as printed:
+                os.environ.pop("QUILLMOOR_WEB_CONSOLE", None)
                 (log,) = import_from(lib, "quillmoor_web", "log")
+                log.log("quiet line")
+                self.assertEqual(printed.getvalue(), "")  # no console beside the tool's window
+                os.environ["QUILLMOOR_WEB_CONSOLE"] = "1"
                 self.assertEqual(Path(log.LOG_FILE), appdata / "quillmoor" / "logs" / "web.log")
                 log.log("hello {0} \u00e9", "world")
                 log.log("plain")
                 log.log("bad {0", 1)  # malformed format string must not raise
+                log.log("long " + "x" * 2000 + " tail")
             self.assertIn("[quillmoor_web", printed.getvalue())
             text = (appdata / "quillmoor" / "logs" / "web.log").read_text(encoding="utf-8")
             self.assertIn("hello world \u00e9", text)
+            self.assertIn("quiet line", text)  # the file keeps everything
+            self.assertIn("x tail", text)
+            self.assertNotIn("x tail", printed.getvalue())
             self.assertIn("[quillmoor_web", text)
         finally:
             forget("quillmoor_web")
@@ -447,6 +455,138 @@ class PythonModuleTests(WebHostCase):
         finally:
             forget("bimxbert_web")
 
+    def test_support_module_picks_a_proven_pair(self) -> None:
+        # On Revit 2024 pyRevit 7 loads its pair (4129) beside Revit's (1343), in either order.
+        root = self.workspace(BIMXBERT, "pairing")
+        try:
+            (support,) = import_from(self.lib(root, "BIMxBert"), "bimxbert_web", "webview2_support")
+
+            class Named:
+                def __init__(self, name, version):
+                    self.Name, self.Version = name, version
+
+            class Wpf:
+                def __init__(self, *references):
+                    self._references = references
+
+                def GetReferencedAssemblies(self):
+                    return self._references
+
+            wpf = Wpf(Named("System.Xaml", "4.0.0.0"), Named(support.CORE_ASSEMBLY, "1.0.4129.50"))
+            self.assertEqual(support.core_reference_of(wpf), "1.0.4129.50")
+            self.assertIsNone(support.core_reference_of(Wpf()))
+            self.assertIsNone(support.core_reference_of(None))
+
+            self.assertEqual(support.pick_control(["1.0.1343.22", "1.0.4129.50"], ["1.0.4129.50"]), 1)
+            self.assertEqual(support.pick_control(["1.0.1343.22", "1.0.4129.50"], ["1.0.1343.22", "1.0.4129.50"]), 0)
+            self.assertEqual(support.pick_control(["1.0.2478.35"], []), 0)
+            self.assertEqual(support.pick_control([None], ["1.0.2478.35"]), 0)
+            self.assertIsNone(support.pick_control([], ["1.0.2478.35"]))
+
+            self.assertIsNone(support.mixed_pair_warning("1.0.4129.50", "1.0.4129.50"))
+            self.assertIsNone(support.mixed_pair_warning(None, "1.0.2478.35"))
+            self.assertIn("MissingMethodException", support.mixed_pair_warning("1.0.4129.50", "1.0.2045.28"))
+
+            # Files are taken as a pair from one folder, never one from each.
+            half, whole = self.base / "half", self.base / "whole"
+            for folder in (half, whole):
+                folder.mkdir()
+                (folder / "Microsoft.Web.WebView2.Core.dll").write_bytes(b"MZ")
+            only_half = [("the running Revit folder", str(half))]
+            self.assertEqual(support.find_pair(only_half), (None, ["Microsoft.Web.WebView2.Wpf.dll"]))
+            (whole / "Microsoft.Web.WebView2.Wpf.dll").write_bytes(b"MZ")
+            self.assertEqual(support.find_pair(only_half + [("override", str(whole))]), (str(whole), []))
+            self.assertEqual(support.find_pair([])[0], None)
+            self.assertEqual(len(support.find_pair([])[1]), 2)
+
+            # Sessions that could be created with different options never share a folder.
+            self.assertEqual(support.profile_leaf("2026", "1.0.2478.35"), "2026-1.0.2478.35")
+            self.assertEqual(support.profile_leaf(2024, "1.0.4129.50"), "2024-1.0.4129.50")
+            self.assertEqual(support.profile_leaf(None, "unknown"), "shared-unknown")
+            self.assertEqual(support.profile_leaf("20255", "..\\x/"), "shared-..x")
+        finally:
+            forget("bimxbert_web")
+
+    def test_environment_types_come_from_the_live_control(self) -> None:
+        root = self.workspace(BIMXBERT, "environment api")
+        try:
+            (support,) = import_from(self.lib(root, "BIMxBert"), "bimxbert_web", "webview2_support")
+
+            class Parameter:
+                def __init__(self, kind=None, default=None, has_default=True):
+                    self.ParameterType, self.DefaultValue, self.HasDefaultValue = kind, default, has_default
+
+            class Method:
+                def __init__(self, name, parameters, static=False, result=None):
+                    self.Name, self.IsStatic, self.calls = name, static, []
+                    self._parameters, self._result = parameters, result
+
+                def GetParameters(self):
+                    return self._parameters
+
+                def Invoke(self, *args):
+                    self.calls.append(args)
+                    return self._result
+
+            class Options:
+                AdditionalBrowserArguments = None
+
+            class Constructor(Method):
+                def __init__(self, parameters):
+                    Method.__init__(self, ".ctor", parameters)
+
+                def Invoke(self, values):
+                    self.calls.append(values)
+                    return Options()
+
+            class Type:
+                def __init__(self, methods=(), constructors=()):
+                    self._methods, self._constructors = methods, constructors
+
+                def GetMethods(self):
+                    return self._methods
+
+                def GetConstructors(self):
+                    return self._constructors
+
+            class Control:
+                def __init__(self, kind):
+                    self._kind = kind
+
+                def GetType(self):
+                    return self._kind
+
+            seven = Constructor([Parameter() for _ in range(5)] + [Parameter(default=31), Parameter(default=0)])
+            five = Constructor([Parameter(), Parameter(), Parameter(), Parameter(default=False), Parameter(has_default=False, default="DBNull")])
+            options_type = Type(constructors=[seven, five])
+            create = Method("CreateAsync", [Parameter(), Parameter(), Parameter(options_type)], static=True, result="pending task")
+            environment = Type([
+                Method("CreateAsync", [Parameter(), Parameter()], static=True),
+                Method("CreateAsync", [Parameter(), Parameter(), Parameter(options_type)]),
+                create,
+            ])
+            control = Control(Type([
+                Method("EnsureCoreWebView2Async", []),
+                Method("EnsureCoreWebView2Async", [Parameter(environment)]),
+            ]))
+
+            task = support.create_environment(control, "data folder", support.BROWSER_ARGUMENTS, list)
+            self.assertEqual(task, "pending task")
+            ((target, arguments),) = create.calls
+            self.assertIsNone(target)
+            self.assertEqual(arguments[:2], [None, "data folder"])
+            self.assertEqual(arguments[2].AdditionalBrowserArguments, "--edge-webview-unique-window-class")
+            self.assertEqual(seven.calls, [])  # the shortest constructor, with its declared defaults
+            self.assertEqual(five.calls, [[None, None, None, False, None]])
+
+            self.assertIs(support.environment_type_of(control.GetType()), environment)
+            with self.assertRaisesRegex(TypeError, "EnsureCoreWebView2Async"):
+                support.environment_api(Control(Type([Method("EnsureCoreWebView2Async", [])])))
+            with self.assertRaisesRegex(TypeError, "CreateAsync"):
+                support.environment_api(Control(Type([Method("EnsureCoreWebView2Async", [Parameter(Type())])])))
+        finally:
+            forget("bimxbert_web")
+
     def test_compat_imports_without_revit(self) -> None:
         root = self.workspace(QUILLMOOR, "compat")
         lib = self.lib(root, "Quillmoor")
@@ -500,22 +640,30 @@ class HostDesignTests(WebHostCase):
                 self.assertNotIn("DLL_DIR", host)
                 self.assertFalse(list(package.rglob("*.dll")))
 
-    def test_assemblies_revit_already_loaded_are_referenced_for_import(self) -> None:
-        # Live Revit 2026 (2026-10-01): Revit preloads both WebView2 assemblies, and
-        # skipping clr.AddReference made the Core import fail with "No module named Web".
-        root = self.workspace(BIMXBERT, "preloaded")
+    def test_the_control_comes_from_revits_own_load_context(self) -> None:
+        # pyRevit 7.1 keeps a second WebView2 in a private load context on Revit 2025 and
+        # later (pyRevit #3820). It is in AppDomain.GetAssemblies() all the same, and WPF's
+        # XAML reader resolves "assembly=" by name alone, so neither may choose the control.
+        root = self.workspace(BIMXBERT, "load context")
         host = self.host_source(root, "BIMxBert", "bimxbert")
-        tree = ast.parse(host)
-        ensure = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "ensure_webview2_assemblies")
-        calls = [
-            n for n in ast.walk(ensure)
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "AddReference"
-        ]
-        self.assertTrue(
-            any(len(c.args) == 1 and isinstance(c.args[0], ast.Name) and c.args[0].id == "loaded" for c in calls),
-            "an assembly Revit already loaded must be passed to clr.AddReference",
-        )
-        self.assertIn("except ImportError as exc:", host)  # an import failure is not reported as a missing runtime
+        shell = (self.package(root, "BIMxBert", "bimxbert") / "ShellWindow.xaml").read_text(encoding="utf-8")
+        self.assertNotIn("Microsoft.Web.WebView2", shell)
+        self.assertIn('x:Name="Surface"', shell)
+        functions = {n.name: ast.get_source_segment(host, n) for n in ast.walk(ast.parse(host)) if isinstance(n, ast.FunctionDef)}
+        self.assertIn("GetLoadContext(assembly) != contexts[1]", functions["_loaded_assemblies"])
+        self.assertIn("System.Activator.CreateInstance(control_type)", functions["_add_control"])
+        finder = functions["find_control_assembly"]
+        self.assertIn("Assembly.LoadFrom(path)", finder)
+        self.assertLess(finder.index("if first is not None:"), finder.index("support.find_pair("))
+        # The Core is bound through reflection before a control exists to fail in its finalizer.
+        self.assertIn("support.environment_type_of(control_type).Assembly", functions["_bound_core"])
+        self.assertLess(host.index("find_control_assembly(self.title)"), host.index("self._add_control(control_assembly, core_assembly)"))
+        code_only = "\n".join(line for line in host.splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotIn("clr.AddReferenceToFileAndPath(", code_only)
+        # No WebView2 type is imported by name: with two loaded, that could be the wrong one.
+        self.assertNotRegex(host, r"from Microsoft\.Web")
+        # A mismatched pair is not reported as a missing runtime.
+        self.assertIn("except TypeError as exc:", functions["_start_webview_init"])
 
     def test_host_avoids_ironpython_calls_that_failed_or_are_unproven_in_revit(self) -> None:
         # Live Revit 2026 (2026-10-01): ContinueWith(Action[Task]) on Task<T> was an
@@ -539,9 +687,126 @@ class HostDesignTests(WebHostCase):
         code_only = "\n".join(line for line in host.splitlines() if not line.lstrip().startswith("#"))
         executable = [node for node in ast.walk(ast.parse(host)) if isinstance(node, ast.Attribute) and node.attr == "CreationProperties"]
         self.assertEqual(executable, [])  # named only in the explanatory docstring
-        self.assertIn("CoreWebView2Environment.CreateAsync(None, folder, None)", code_only)
-        self.assertIn("EnsureCoreWebView2Async(environment, None)", code_only)
-        self.assertIn("self._core_version", code_only)  # user data folder is per Core version
+        self.assertIn("support.create_environment(", code_only)
+        self.assertIn("support.BROWSER_ARGUMENTS", code_only)
+        self.assertIn("EnsureCoreWebView2Async(task.Result)", code_only)
+        self.assertIn("support.profile_leaf(_revit_version(), self._core_version)", code_only)
+
+    def test_a_guarded_window_asks_the_page_but_never_traps_the_user(self) -> None:
+        root = self.workspace(BIMXBERT, "close guard")
+        host = self.host_source(root, "BIMxBert", "bimxbert")
+        tree = ast.parse(host)
+        functions = {n.name: ast.get_source_segment(host, n) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        self.assertIn("guard_close = False", host)  # opt-in: ordinary tools close on Escape
+        self.assertIn("bimxbert:escape", host)
+        self.assertIn("bimxbert:close-request", host)
+
+        class Core:
+            """Answers like ExecuteScriptAsync: at once, never (hung), or with an exception."""
+
+            def __init__(self, answer="true"):
+                self.scripts, self.answer = [], answer
+
+            def ExecuteScriptAsync(self, script):
+                if isinstance(self.answer, Exception):
+                    raise self.answer
+                self.scripts.append(script)
+                return type("Task", (), {"IsCompleted": self.answer is not None, "Result": self.answer,
+                                         "IsFaulted": False, "IsCanceled": False})()
+
+        class Timer:
+            def __init__(self):
+                self.running, self.Tick = False, self
+
+            def __iadd__(self, handler):
+                self.handler = handler
+                return self
+
+            __isub__ = __iadd__
+
+            def Start(self):
+                self.running = True
+
+            def Stop(self):
+                self.running = False
+
+        class Window:
+            guard_close, _init_done, _allow_close, _disposed, closed, _answer_poll = True, True, False, False, False, None
+
+            def __init__(self, answer="true"):
+                self._asked = []
+                self.WebView = type("Control", (), {"CoreWebView2": Core(answer)})()
+
+            def Close(self):
+                self.closed = True
+
+            def close_box(self):
+                """True when the window stays open for now."""
+                args = Args()
+                self._on_window_closing(None, args)
+                return args.Cancel
+
+            def tick(self):
+                self._on_answer_poll(None, None)
+
+        class Args:
+            Cancel = Handled = False
+            Key = "Escape"
+
+        clock = type("Clock", (), {"now": 100.0, "time": lambda self: self.now})()
+        scope = {"log": lambda *a: None, "Key": type("Key", (), {"Escape": "Escape"}), "time": clock,
+                 "TimeSpan": type("TimeSpan", (), {"FromMilliseconds": staticmethod(lambda ms: ms)}), "DispatcherTimer": Timer,
+                 "ANSWER_POLL_MILLISECONDS": 30, "HUNG_PAGE_SECONDS": 2.0, "PAGE_TOOK_IT": "true",
+                 "CLOSE_REQUEST_SCRIPT": "close", "ESCAPE_SCRIPT": "escape"}
+        import textwrap
+        for name in ("_ask_page", "_on_answer_poll", "_stop_answer_poll", "_on_window_closing", "_on_preview_key_down"):
+            exec(textwrap.dedent("    " + functions[name]), scope)
+            setattr(Window, name, scope[name])
+
+        # The page takes both requests: the window stays until the page finishes.
+        guarded = Window()
+        self.assertTrue(guarded.close_box())
+        guarded._on_preview_key_down(None, Args())
+        guarded.tick()
+        self.assertFalse(guarded.closed)
+        self.assertFalse(guarded._answer_poll.running)
+        self.assertEqual(guarded.WebView.CoreWebView2.scripts, ["close", "escape"])
+        guarded._allow_close = True
+        self.assertFalse(guarded.close_box())
+
+        # Nothing takes it: an error page, a page whose script failed to load.
+        for answer in ("false", "null"):
+            window = Window(answer)
+            self.assertTrue(window.close_box())
+            window.tick()
+            self.assertTrue(window.closed)
+            self.assertTrue(window._allow_close)
+
+        # No browser yet, or one that is gone: close at once.
+        early = Window()
+        early._init_done = False
+        self.assertFalse(early.close_box())
+        dead = Window(RuntimeError("renderer gone"))
+        self.assertFalse(dead.close_box())
+        dead._on_preview_key_down(None, Args())
+        self.assertTrue(dead.closed)
+
+        # A hung page keeps the window through a quick second try, not a later one.
+        hung = Window(None)
+        self.assertTrue(hung.close_box())
+        hung.tick()
+        self.assertTrue(hung.close_box())
+        clock.now += 3
+        self.assertFalse(hung.close_box())
+
+        ordinary = Window()
+        ordinary.guard_close = False
+        ordinary._on_preview_key_down(None, Args())
+        self.assertTrue(ordinary.closed)
+        self.assertLess(functions["_post_to_js"].index("if self._disposed:"), functions["_post_to_js"].index("PostWebMessageAsJson"))
+        self.assertIn("self._stop_answer_poll()", functions["_cleanup"])
+        self.assertIn("self._allow_close = True", functions["close_window"])
+        self.assertIn("self._allow_close = True", functions["_fail"])
 
     def test_security_posture_is_in_the_host_code(self) -> None:
         for extension, namespace, profile, _ in PROFILES:
@@ -552,8 +817,8 @@ class HostDesignTests(WebHostCase):
                     '_subscribe(core, "NavigationStarting"',
                     '_subscribe(core, "FrameNavigationStarting"',
                     '_subscribe(core, "NewWindowRequested"',
-                    '"DownloadStarting"',
-                    '"PermissionRequested"',
+                    '_subscribe(core, "DownloadStarting"',
+                    '_subscribe(core, "PermissionRequested"',
                     "SetVirtualHostNameToFolderMapping(support.TOOL_HOST",
                     "SetVirtualHostNameToFolderMapping(support.ASSETS_HOST",
                     "args.Cancel = True",
