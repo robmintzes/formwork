@@ -9,8 +9,8 @@ from __future__ import absolute_import, print_function
 import os
 
 import System
-from System.Windows.Threading import DispatcherPriority
 from pyrevit import forms, revit
+from System.Windows.Threading import DispatcherPriority        # after pyrevit, which loads WPF
 from {{ package }} import remembered
 from {{ package }}.changes import Unsure
 from {{ package }}.host import WebToolWindow, WebView2HostError
@@ -35,8 +35,9 @@ class Views3DWindow(WebToolWindow):
 
     def __init__(self, doc):
         self.doc, self.project, self.listed = doc, None, None       # listed: what the page has in its lists
+        self.places = {}                                            # where views are in the Project Browser, by their ids
         self.revision, self.plan, self.state = 0, None, None        # which plan the page got last, and for which settings
-        self.steps, self.stopping, self.report = None, False, None
+        self.steps, self.stopping, self.running, self.made = None, False, None, []         # running: the plan, and made: what writer.make said so far
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1120, 780
         self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
@@ -62,8 +63,14 @@ class Views3DWindow(WebToolWindow):
 
     def _read(self):
         if self.project is None:
-            self.project = reader.read(self.doc, TOOL)
+            self.project, self.places = reader.read(self.doc, TOOL), {}
         return self.project
+
+    def _where(self, view):
+        """Where a view is that is there already. Revit is asked only for those that the list names: a project can have thousands."""
+        if view not in self.places:
+            self.places[view] = reader.where_is(self.doc, self.doc.GetElement(view))[0]
+        return self.places[view]
 
     def _listed(self):
         project = self._read()
@@ -97,13 +104,14 @@ class Views3DWindow(WebToolWindow):
 
     @expose
     def preview(self, state=None):
-        """What the page's state would do: {"revision": the number to send to ``apply``, "rows", "counts", "primary"}, as rules.build describes them,
-        without each row's "box", and "old": whether what ``init_data`` said is no longer so. Ask for it again then."""
+        """What the page's state would do: {"revision": the number to send to ``apply``, "rows", "prefix_why", "counts", "primary"}, as rules.build describes them,
+        without each row's "box" and "view" but with "where" that view is in the Project Browser, or "", and "old": whether what ``init_data`` said is no longer so. Ask for it again then."""
         self._idle()
         self.plan, self.revision, self.state = None, self.revision + 1, dict(state or {})       # nothing can run until there is a new plan
         self.plan = plan = rules.build(self._read(), TOOL, self.state, reader.is_valid_name)
-        return {"revision": self.revision, "counts": plan["counts"], "primary": plan["primary"], "old": self._listed() != self.listed,
-                "rows": [dict((key, value) for key, value in row.items() if key != "box") for row in plan["rows"]]}
+        return {"revision": self.revision, "prefix_why": plan["prefix_why"], "counts": plan["counts"], "primary": plan["primary"], "old": self._listed() != self.listed,
+                "rows": [dict(((key, value) for key, value in row.items() if key not in ("box", "view")), where=self._where(row["view"]) if row["view"] else "")
+                         for row in plan["rows"]]}
 
     @expose
     def apply(self, revision=None):
@@ -119,8 +127,12 @@ class Views3DWindow(WebToolWindow):
         if found:
             return {"changed": found}
         log("{}: {}", TITLE, len(now["make"]))
-        self.stopping, self.report, self.steps = False, None, self._run(now)
-        self._queue()
+        self.stopping, self.running, self.made, self.steps = False, now, [], self._run(now)
+        try:
+            self._queue()
+        except Exception:
+            self.steps = None
+            raise
         return {"started": len(now["make"])}
 
     @expose
@@ -132,27 +144,27 @@ class Views3DWindow(WebToolWindow):
     # -- in steps: each runs when the window has nothing else to do, so that Stop and the progress get through
 
     def _run(self, plan):
-        """Make the views, one each time it is asked to go on. Yields the progress before each, and leaves the report."""
-        done, ending, why = [], "", ""
+        """Make the views, one each time it is asked to go on. Yields the progress before each."""
         for index, row in enumerate(plan["make"]):
             yield {"done": index, "total": len(plan["make"]), "name": row["name"]}
             if self.stopping:
-                ending = "stopped"
-                break
+                self._end("stopped")
+                return
             try:
                 self._at_home()
-                done.append(writer.make(self.doc, TOOL, plan, row))
+                self.made.append(writer.make(self.doc, TOOL, plan, row))
             except Unsure as reason:
-                done.append(dict(writer.outcome(row), reason="Something of this view may be left."))
-                ending, why = "unsure", u"{}".format(reason)
-                break
-            except Exception as error:      # the project is closed, or another one is active
-                log(u"{}: the run ended: {}", TITLE, error)
-                ending, why = "broken", u"{}".format(error)
-                break
-        self.report = rules.report(plan, done, ending, why)
-        if any(not row["reason"] for row in done):
-            remembered.write(TOOL, rules.to_keep(plan))
+                self.made.append(dict(writer.outcome(row), reason="Something of this view may be left."))
+                self._end("unsure", reason)
+                return
+        self._end()
+
+    def _end(self, ending="", why=""):
+        """Tell the page how the run went. Whatever went wrong, it hears that the run is over: it is locked until then."""
+        self.steps = self.project = None
+        if any(not row["reason"] for row in self.made):
+            remembered.write(TOOL, rules.to_keep(self.running))
+        self._tell(EVENT_FINISHED, rules.report(self.running, self.made, ending, u"{}".format(why)))
 
     def _queue(self):
         self.Dispatcher.BeginInvoke(DispatcherPriority.Background, System.Action(self._step))
@@ -163,18 +175,14 @@ class Views3DWindow(WebToolWindow):
             self.steps = None
             return
         try:
-            try:
-                progress = next(self.steps)
-            except StopIteration:
-                self.steps = self.project = None
-                self._tell(EVENT_FINISHED, self.report)
-            else:
+            progress = next(self.steps, None)
+            if progress is not None:
                 if not self._tell(EVENT_PROGRESS, progress):        # nobody can press Stop anymore
                     self.stopping = True
                 self._queue()
-        except Exception as error:
-            log(u"{}: a step failed: {}", TITLE, error)
-            self.steps = None
+        except Exception as error:          # the project is closed, another one is active, or the window can't go on
+            log(u"{}: the run ended: {}", TITLE, error)
+            self._end("broken", error)
 
     def _tell(self, event, data):
         """Whether the page got an event. What has been made in the project counts all the same."""

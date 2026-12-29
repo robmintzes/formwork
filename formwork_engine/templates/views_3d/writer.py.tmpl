@@ -17,6 +17,7 @@ import {{ ns }}_views3d_rules as rules
 __author__ = {{ author_literal }}
 
 NONE = DB.ElementId.InvalidElementId
+NEAR = 0.01             # feet: how far off a section box can be
 
 
 def _section_box(box):
@@ -27,19 +28,26 @@ def _section_box(box):
     return made
 
 
+def _texts(doc, view, plan):
+    """[(name, parameter or None, value that it gets)] of the texts that make the folder."""
+    names = reader.definitions(doc, plan["levels"]) if plan["folder"] else []
+    return [(level["name"], reader.text_of_view(view, name), value) for level, name, value in zip(plan["levels"], names, plan["folder"]["values"] if names else [])]
+
+
 def _put_in_folder(doc, view, plan):
-    for level, value in zip(plan["levels"], plan["folder"]["values"]):
-        text = reader.text_of_view(doc, view, level)
+    for name, text, value in _texts(doc, view, plan):
         if text is None or (text.AsString() or "") != value and (text.IsReadOnly or not text.Set(value)):
-            raise Refused(u"Revit would not set {} of the view.".format(level["name"]))
+            raise Refused(u"Revit would not set {} of the view.".format(name))
 
 
-def _show_one_workset(doc, view, key):
-    worksets = reader.user_worksets(doc)
-    if key not in [reader.workset_id(workset) for workset in worksets]:
-        raise Refused("This workset is no longer there.")
-    for workset in worksets:
-        view.SetWorksetVisibility(workset.Id, DB.WorksetVisibility.Visible if reader.workset_id(workset) == key else DB.WorksetVisibility.Hidden)
+def _worksets(doc, key):
+    """[(a workset's id, whether the view of the one with this key shows it)]"""
+    return [(workset.Id, DB.WorksetVisibility.Visible if reader.workset_id(workset) == key else DB.WorksetVisibility.Hidden) for workset in reader.user_worksets(doc)]
+
+
+def _corners(box):
+    return [(point.X, point.Y, point.Z) for point in [box.Transform.OfPoint(DB.XYZ(x, y, z))
+            for x in (box.Min.X, box.Max.X) for y in (box.Min.Y, box.Max.Y) for z in (box.Min.Z, box.Max.Z)]]
 
 
 def _check(doc, view, plan, row):
@@ -48,33 +56,36 @@ def _check(doc, view, plan, row):
         raise Refused(u"Revit called the view {}.".format(view.Name))
     if view.ViewTemplateId != NONE:
         raise Refused("Revit would not take the view template off the view.")
-    if plan["folder"]:
-        for level, value in zip(plan["levels"], plan["folder"]["values"]):
-            if (reader.text_of_view(doc, view, level).AsString() or "") != value:
-                raise Refused(u"Revit did not keep {} of the view.".format(level["name"]))
+    for name, text, value in _texts(doc, view, plan):
+        if (text.AsString() or "") != value:
+            raise Refused(u"Revit did not keep {} of the view.".format(name))
     if row["box"]:
         if not view.IsSectionBoxActive:
             raise Refused("Revit did not turn the section box on.")
-    else:
-        for workset in reader.user_worksets(doc):
-            if (view.GetWorksetVisibility(workset.Id) == DB.WorksetVisibility.Visible) != (reader.workset_id(workset) == row["id"]):
-                raise Refused("Revit did not keep which worksets the view shows.")
+        if not rules.are_same_corners(_corners(view.GetSectionBox()), rules.corners_of(row["box"]), NEAR):
+            raise Refused("Revit did not put the section box where the scope box is.")
+    elif any(view.GetWorksetVisibility(key) != value for key, value in _worksets(doc, row["id"])):
+        raise Refused("Revit did not keep which worksets the view shows.")
 
 
 def _create(doc, plan, row):
+    changed = reader.why_not_as_shown(doc, row)             # the project can change while the views before this one are made
+    if changed:
+        raise Refused(changed)
     kind = doc.GetElement(plan["type"]["id"])
     if kind is None:
         raise Refused("The 3D view type is no longer there.")
     view = DB.View3D.CreateIsometric(doc, kind.Id)
-    view.ViewTemplateId = NONE              # it keeps the template's settings. With the template on it, the template would say what it shows
+    doc.Regenerate()                        # so that it has the settings of its type's view template before that is taken off
+    view.ViewTemplateId = NONE              # with the template on it, the template would say what it shows
     view.Name = row["name"]
-    if plan["folder"]:
-        _put_in_folder(doc, view, plan)
+    _put_in_folder(doc, view, plan)
     if row["box"]:
+        view.IsSectionBoxActive = True      # first: Revit may give the view a box of its own with it
         view.SetSectionBox(_section_box(row["box"]))
-        view.IsSectionBoxActive = True
     else:
-        _show_one_workset(doc, view, row["id"])
+        for key, value in _worksets(doc, row["id"]):
+            view.SetWorksetVisibility(key, value)
     doc.Regenerate()
     _check(doc, view, plan, row)
     return view
@@ -91,7 +102,7 @@ def make(doc, tool, plan, row):
     def work():
         made, reason = refused(lambda: _create(doc, plan, row))
         if made is None:
-            raise Refused(u"Revit would not make it ({}).".format((reason or "it gave no reason").rstrip(".")))
+            raise Refused(u"Revit refused: {}.".format((reason or "it gave no reason").rstrip(".")))
         return made
     done, warnings = outcome(row), []
     try:

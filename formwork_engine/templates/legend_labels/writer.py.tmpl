@@ -36,6 +36,7 @@ class Labels(object):
         self.when = DateTime.UtcNow.ToString("s")
         self.added = self.updated = self.removed = 0
         self.written, self.problems = [], []            # [(row, part, note's UniqueId, what it keeps)], [{"name", "why"}]
+        self.done = []                                  # the rows that were written
 
     def run(self):
         for row in self.plan["rows"]:
@@ -43,6 +44,7 @@ class Labels(object):
                 notes = self._try(plans.name_of(row), lambda: self._label(row))
                 if notes is not None:
                     self.written += notes
+                    self.done.append(row)
                     self.added, self.updated = self.added + (row["status"] == "new"), self.updated + (row["status"] == "update")
         for old in self.plan["old"]:
             if old["goes"] and self._try(old["text"], lambda: self._delete(old["ids"])) is not None:
@@ -144,7 +146,7 @@ class Labels(object):
 
 def run(doc, view, snapshot, plan):
     """Carry out a plan that was made just now. Returns {"status": "success", "partial" or "failed", "summary", "problems": [{"name",
-    "why"}], "warnings": [sentence]}."""
+    "why"}], "warnings": [sentence], "replaced": [{"name", "text"}] of what somebody had written in a label in Revit, and that is gone now}."""
     labels, warnings = Labels(doc, view, snapshot, plan), []
     try:
         in_transaction(doc, UNDO, labels.run, warnings)
@@ -164,8 +166,9 @@ def run(doc, view, snapshot, plan):
         log(u"Legend Labels: the labels can't be read again: {}", error)
         labels.problems.append({"name": "", "why": "The labels are written, and Revit did not let them be read again. Look at the legend."})
     return {"status": "partial" if labels.problems else "success", "summary": plans.summary(labels.added, labels.updated, labels.removed),
-            "problems": labels.problems, "warnings": [u"Revit warns: {}".format(text) for text in warnings]}
+            "problems": labels.problems, "warnings": [u"Revit warns: {}".format(text) for text in warnings],
+            "replaced": [{"name": plans.name_of(row), "text": u" / ".join(row["own"])} for row in labels.done if row["own"]]}
 
 
 def _failed(summary, problems):
-    return {"status": "failed", "summary": summary, "problems": problems, "warnings": []}
+    return {"status": "failed", "summary": summary, "problems": problems, "warnings": [], "replaced": []}
