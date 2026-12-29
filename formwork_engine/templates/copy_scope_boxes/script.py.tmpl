@@ -1,0 +1,171 @@
+# -*- coding: utf-8 -*-
+"""Copy Scope Boxes: copy scope boxes from linked models into the project.
+
+Generated, managed file. The window stays open: the page asks for a plan, shows it as a table, and has it carried out, as
+often as the user likes. Each run is one step to undo.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+from pyrevit import forms, revit
+from {{ package }} import remembered
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.log import log
+import {{ ns }}_boxes_plan as plans
+import {{ ns }}_boxes_reader as reader
+import {{ ns }}_boxes_writer as writer
+
+__author__ = {{ author_literal }}
+__title__ = "Copy Scope Boxes"
+TITLE = "Copy Scope Boxes"
+STORE = "copy-scope-boxes"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class CopyScopeBoxesWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes an open list first
+
+    def __init__(self, doc):
+        self.doc, self.project = doc, None
+        self.revision = 0           # which model the page got last
+        self.plan = None            # what that model showed
+        self.before, self.number = None, 0      # the plan before, and a number that goes up when the next one would do something else
+        self.listed = None          # what the page has in its lists
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1240, 800
+        self.MinWidth, self.MinHeight = 390, 600        # any lower, and the page would open without its button
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
+        if self.doc.IsValidObject and args.GetDocument().Equals(self.doc):
+            self.project = None
+
+    def _away(self):
+        """Why the window can't work with its project now, or None."""
+        if not self.doc.IsValidObject:
+            return "The project this window was opened from is closed. Close this window, too."
+        if revit.doc is None or not revit.doc.Equals(self.doc):
+            return u"Another project is active in Revit. Go back to {} to go on.".format(self.doc.Title)
+        if self.doc.IsReadOnly or self.doc.IsModifiable:
+            return "Revit is busy with this project. Finish what you are doing there."
+        return None
+
+    def _at_home(self):
+        away = self._away()
+        if away:
+            raise ValueError(away)
+
+    def _project(self):
+        if self.project is None:
+            self.project = reader.read(self.doc)
+        return self.project
+
+    def _plan(self, chosen, prefix, suffix, workset):
+        return plans.Plan(self._project(), chosen, prefix, suffix, workset, reader.is_valid_name, lambda name: reader.is_free_workset(self.doc, name))
+
+    def _listed(self):
+        """What the page shows of the links and the worksets, as ``init_data`` describes it."""
+        project = self._project()
+        taken = set(plans.same_name(name) for name in project["names"])
+        return {"links": [{"id": link["id"], "name": link["name"], "note": link["note"], "boxes": [
+                    {"key": plans.key_of(link, box), "name": box["name"], "workset": box["workset"], "size": box["size"], "here": plans.same_name(box["name"]) in taken}
+                    for box in link["boxes"]]} for link in project["links"]],
+                "unloaded": project["unloaded"], "workshared": project["workshared"],
+                "worksets": [dict((name, workset[name]) for name in ("id", "name", "open", "owner")) for workset in project["worksets"]]}
+
+    @expose
+    def init_data(self):
+        """The project and its links. The page asks again when the user wants to see them as they are now:
+
+        links       [{"id", "name", "note": why it can't be read, or "", "boxes": [{"key", "name", "workset": in its own model or "",
+                    "size": how far it reaches, in words, "here": whether the project has a scope box with this name}]}] of the links that are loaded
+        unloaded    [name] of the links that aren't
+        own         how many scope boxes the project has
+        workshared  whether it has worksets
+        worksets    [{"id", "name", "open", "owner": who else has it, or ""}]
+        workset     {"id"}: where the copies go until the user says something else, or None
+        last        the name of the workset that was used last, when this project doesn't have it, or "": a first idea for a new one"""
+        self._at_home()
+        self.project, self.plan = None, None
+        project, self.listed = self._project(), self._listed()
+        last = plans.text_of(remembered.read(STORE).get("workset"))
+        return dict(self.listed, own=len(project["names"]), workset=plans.first_workset(project, last),
+                    last=last if project["workshared"] and plans.same_name(last) not in [plans.same_name(workset["name"]) for workset in project["worksets"]] else "")
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Copy Scope Boxes client error: {}", message or "(no message)")
+        if stack:
+            log("Copy Scope Boxes client stack: {}", stack)
+        return {"logged": True}
+
+    @expose
+    def preview(self, chosen=None, prefix="", suffix="", workset=None):
+        """What copying these scope boxes would do. ``chosen`` is [{"key", "name": what one copy is called, or None to go by the
+        prefix and the suffix}], in the order of the table, and ``workset`` {"id"} or {"new": name}. The model:
+
+        revision    the number to send to ``apply``
+        number      goes up when copying would do something else than the model before said, also where the page doesn't show it:
+                    a link that has moved, another file in its place
+        old         whether what ``init_data`` said of the links and the worksets is no longer so. Ask for it again
+        can_run     whether all of them can be copied
+        rows        [{"key", "link", "from": its name there, "name": of the copy, "own": whether that was typed, "problem": why it
+                    can't have this name, in a sentence, or ""}]
+        counts      {"chosen", "wrong": how many can't have their name}
+        workset     {"id" or None for a new one, "name", "note", "problem"}, or None in a project without worksets
+        affixes     {"prefix", "suffix"}: why Revit won't take a name with that in it, or ""
+        gone        [key] of the scope boxes that aren't there any more"""
+        self._at_home()
+        self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
+        self.plan = self._plan(chosen, prefix, suffix, workset)
+        if self.before is None or not plans.same(self.before, self.plan):
+            self.number += 1
+        self.before = self.plan
+        return dict(self.plan.for_page(), revision=self.revision, number=self.number, old=self._listed() != self.listed)
+
+    @expose
+    def apply(self, revision=None):
+        """Carry out what the model with this revision showed. {"done": what writer.run returns} or, when the project or a link has
+        changed so that something else would happen, {"changed": [{"box": name or "", "what"}]} with nothing written. Ask for
+        ``init_data`` and a new ``preview`` after either. Raises unless it was the last model."""
+        self._at_home()
+        if self.plan is None or revision != self.revision or not self.plan.can_run():
+            raise ValueError("The names were checked before the last change. Look at them again, then press the button.")
+        shown, self.plan, self.project = self.plan, None, None
+        workset = shown.workset and ({"new": shown.workset["name"]} if shown.workset["id"] is None else {"id": shown.workset["id"]})
+        now = self._plan([{"key": row["key"], "name": row["name"] if row["own"] else None} for row in shown.rows], shown.prefix, shown.suffix, workset)
+        found = plans.surprises(shown, now)
+        if found:
+            return {"changed": found}
+        log("Copy Scope Boxes: {}", len(now.rows))
+        try:
+            done = writer.run(self.doc, now)
+        finally:
+            self.project = None
+        if now.workset and done["status"] != "failed":
+            remembered.write(STORE, {"workset": now.workset["name"]})
+        return {"done": done}
+
+
+def main():
+    doc = revit.doc
+    if doc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. A family has no linked models.", title=TITLE)
+        return
+    try:
+        window = CopyScopeBoxesWindow(doc)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

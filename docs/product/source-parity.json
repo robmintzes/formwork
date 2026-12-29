@@ -1029,6 +1029,50 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R20",
+      "title": "Copy Scope Boxes",
+      "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/CopyScopeBoxes.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/CopyScopeBoxes.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/copy_scope_boxes/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/CopyScopeBoxes.pushbutton/copy_scope_boxes_core.py",
+          "targets": [
+            "formwork_engine/templates/copy_scope_boxes/plan.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/CopyScopeBoxes.pushbutton/copy_scope_boxes_revit.py",
+          "targets": [
+            "formwork_engine/templates/copy_scope_boxes/reader.py.tmpl",
+            "formwork_engine/templates/copy_scope_boxes/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/CopyScopeBoxes.pushbutton/CopyScopeBoxes_UI.html",
+          "targets": [
+            "formwork_engine/templates/copy_scope_boxes/tool.html.tmpl",
+            "formwork_engine/templates/copy_scope_boxes/tool.css.tmpl",
+            "formwork_engine/templates/copy_scope_boxes/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/CopyScopeBoxes.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/copy_scope_boxes/spec.md.tmpl",
+            "formwork_engine/templates/copy_scope_boxes/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

@@ -113,6 +113,15 @@ generated firm's **Views** panel. It requires `web-host`, `ui-kit` and `pyrevit-
 the views the user picks, and their annotation crops, in a single undoable step. Medium risk, because it changes many views at
 once; live Revit verification is required before production use.
 
+## Generated tool registration: Copy Scope Boxes
+
+The opt-in `copy-scope-boxes` surface registers `copy-scope-boxes` (Copy Scope Boxes, PushButton, views, Low risk, sandbox) in
+the generated firm's **Views** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/copy_scope_boxes/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Views.panel/CopyScopeBoxes.pushbutton`. It copies scope boxes from loaded links into
+the project, in a single undoable step. Low risk, because it only adds elements; live Revit verification is required before
+production use.
+
 ## Generated tool registration: Pattern Studio
 
 The opt-in `pattern-studio` surface registers `pattern-studio` (Pattern Studio, PushButton,

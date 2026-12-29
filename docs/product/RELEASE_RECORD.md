@@ -743,9 +743,46 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Interface review:** both rounds by Claude Fable 5.2 (12 findings, all accepted, then six and two suggestions, all accepted). The
   fixes from the second round have tests but no third review.
 
+## R20 - Copy Scope Boxes (2026-12-28)
+
+- **Authorization:** Rob, 2026-12-27; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R20). SHA-256:
+  - `script.py`: `b33308c58a2825a7cf4f566e0b6d91002dd726b213a16355a4e92ce2264db517`
+  - `copy_scope_boxes_core.py`: `67032301397c0ca3ea1d2cacd74778d9e4652ed48046d725587a8b2bc09907e8`
+  - `copy_scope_boxes_revit.py`: `56d4d58aac1ddca466642071ed056db561155ee109f89b08709cf3948197a6b1`
+  - `CopyScopeBoxes_UI.html`: `3c15c57ac173d813138eccf7a268c952e7b5395e64077716661020e3f75749a7`
+- **Kept:** the scope boxes of every loaded link in one list, a prefix and a suffix for all and a name of its own for each, names
+  checked against the project and against each other before anything is copied, the same place, one Undo with the workset, and
+  the window staying open.
+- **Changed, for other firms:** the copies go to a workset that the user picks, or a new one by name. It starts with the one used
+  last, when the project has it, or the one that most of the project's own scope boxes are on. The source always used one firm's workset, and made it
+  when it was missing.
+- **Changed, because it could do something else than it showed:**
+  - Only the table that is on screen can run, and nothing is copied when the project or a link has changed since: a box that has
+    moved, turned or has another name, a link that has moved or turned, another file, link, box or workset in the place of the one
+    that was shown, a name that is taken meanwhile. The window reads its list again when it is old, and asks for another press.
+  - Each copy is checked for its name, its workset and its corners, and taken back when one is wrong. The source reported a
+    workset that it couldn't set as a note, and didn't look at the place.
+  - All copies and the workset are looked at once more before the run is finished. When something else in Revit has changed one, the
+    whole run is taken back, and the report names it. The source didn't look again.
+  - No two links have the same name in the list.
+- **Changed, because one could cost all:** each copy has a transaction of its own, in one step to undo. In the source, one scope
+  box that Revit refused undid the others.
+- **Verification:** `tests/test_copy_scope_boxes_run.py` on a stand-in for Revit; `tests/test_copy_scope_boxes_page.py`; the whole of
+  its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+- **Code review:** round one by Claude Fable 5.2 and Gemini 4 Neon, separately (13 findings, 11 different ones; nine accepted, two in
+  part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit then, and reviewed it late, once
+  its limit was back (seven findings; six accepted, and the seventh is fixed in the web kit on a later branch). The fixes for those
+  have tests but no further review.
+- **Shared kit:** the bridge no longer takes a name such as "Tower 90Â°" for encoded text, in every web tool; `one_by_one` in
+  `changes.py` can look at the whole before it is finished.
+- **Interface review:** both rounds by Claude Fable 5.2 (12 findings, then nine, all accepted). The fixes from the second round have
+  tests but no third review.
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R19, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R20, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

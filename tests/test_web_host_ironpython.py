@@ -486,6 +486,45 @@ result = {"text": dumps({"rows": [[row["name"], row["state"], row["after"]] for 
                          "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
+# Copy Scope Boxes' whole Python but the window, on the stand-in Revit: a .NET list, closures, and names that aren't ASCII.
+BOXES_SCRIPT = r"""import sys, System
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_links
+doc = revit_links.project()
+found = revit_links.modules(doc)
+found["Autodesk.Revit.DB"].ElementId = revit_links.ElementId
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_boxes_plan as plans
+import bimxbert_boxes_reader as reader
+import bimxbert_boxes_writer as writer
+from bimxbert_web.bridge import dumps
+
+for workset in doc.worksets:
+    workset.UniqueId = System.Guid(workset.Id.IntegerValue, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+project = reader.read(doc)
+keys = [plans.key_of(link, box) for link in project["links"] for box in link["boxes"]]
+plan = plans.Plan(project, [{"key": key, "name": None} for key in keys[:6]], u"\u00dc ", "", {"new": u"M\u00f6bel"}, reader.is_valid_name, lambda name: reader.is_free_workset(doc, name))
+doc.refuses_copies = ("Level 2",)
+done = writer.run(doc, plan)
+last = doc.events[-1]
+def plan_again():
+    return plans.Plan(reader.read(doc), [{"key": keys[4], "name": u"M\u00f6bel 2"}], "", "", {"id": 1}, reader.is_valid_name, lambda name: True)
+def turn(name):                 # as an updater of an add-in would, when Revit commits
+    for box in doc.all():
+        if box._name == u"M\u00f6bel 2":
+            box.turned = -box.turned
+again = plan_again()
+doc.at_commit = turn
+taken = writer.run(doc, again)["warnings"]
+result = {"text": dumps({"taken": taken, "unique": project["worksets"][0]["unique"], "corners": [len(box["corners"]) for link in project["links"] for box in link["boxes"]],
+                         "same": plans.same(again, plan_again()), "labels": plans.names_of_links([(u"M\u00f6bel", ""), (u"m\u00f6BEL", "")]),
+                         "names": [row["name"] for row in plan.for_page()["rows"]], "summary": done["summary"], "reasons": [row["reason"] for row in done["rows"]],
+                         "first": plans.first_workset(project, u"M\u00f6bel"), "wrong": plans.wrong_with(u"a|\u00f6", reader.is_valid_name), "surprises": len(plans.surprises(plan, plan)),
+                         "events": last}).encode("unicode_escape")}
+"""
+
 # The shared transactions, with real .NET errors in the place of Revit's: what a user reads is one sentence.
 CHANGES_SCRIPT = r"""import sys, types, System
 
@@ -512,6 +551,34 @@ try:
 except Exception:
     said.append("raised")
 result = {"said": said}
+"""
+
+# What the bridge does with text. pyRevit's engine has one type for text and for a string of bytes, and its JSON encoder takes the
+# one for the other.
+BRIDGE_SCRIPT = r"""import sys
+
+sys.path.insert(0, case["lib"])
+from bimxbert_web.bridge import Bridge, dumps, expose
+
+class Tool(object):
+    @expose
+    def echo(self, value=None):
+        return value
+
+    @expose
+    def lengths(self, value=None):
+        return [len(each) for each in value]
+
+    @expose
+    def fail(self, value=None):
+        raise ValueError(value)
+
+names, bridge = case["names"], Bridge(Tool())
+result = {"echoed": bridge.dispatch_json(json.dumps({"id": 1, "method": "echo", "kwargs": {"value": case["ascii"]}})),
+          "sent": [bridge.dispatch_json(message) for message in case["messages"]],
+          "keys": dumps(dict((name, [name, (name,)]) for name in names)),
+          "bytes": dumps([bytes(bytearray(case["utf8"])), bytearray(case["utf8"]), bytes(bytearray([77, 0xf6, 98, 101, 108]))]),
+          "other": dumps([None, True, 7, 0.5, "", "plain", u"a" + case["half"], {"n": 1}])}
 """
 
 # Spline to Arcs' whole Python but the window, on the stand-in Revit: division, .NET lists, a class that Revit
@@ -915,7 +982,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -1006,6 +1073,29 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual(found["events"], ["commit Spline to Arcs", "start Dimension the walls", "commit Dimension the walls",
                                            "one step: Spline to Arcs"], details)
 
+    def _boxes_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Views.panel/CopyScopeBoxes.pushbutton"))
+        result, details = self._run(runtime, BOXES_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual(found["names"], ["\u00dc Level 1", "\u00dc Level 2", "\u00dc Level 3", "\u00dc Level 10", "\u00dc M\u00f6bellager", "\u00dc Podium"], details)
+        self.assertEqual(found["summary"], "Copied 5 of 6 scope boxes to the new workset M\u00f6bel", details)
+        self.assertEqual([reason for reason in found["reasons"] if reason], ["Revit would not copy it (Can't paste this element)."], details)
+        self.assertEqual((found["first"], found["wrong"], found["surprises"], found["events"]),
+                         ({"id": 2}, "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~", 0, "one step: Copy Scope Boxes"), details)
+
+        self.assertEqual(found["taken"], ["Something in Revit, such as an add-in, changed the copy M\u00f6bel 2 after it was made, so everything was taken back. "
+                                          "The copy did not have the size of the original, or it was turned."], details)
+        self.assertEqual((found["unique"], found["corners"], found["same"], found["labels"]),
+                         ("00000001-0000-0000-0000-000000000000", [8] * 11, True, ["M\u00f6bel (1)", "m\u00f6BEL (2)"]), details)
+
+    def test_copy_scope_boxes_on_netfx(self) -> None:
+        self._boxes_run(ironpython.NETFX)
+
+    def test_copy_scope_boxes_on_netcore(self) -> None:
+        self._boxes_run(ironpython.NETCORE)
+
     def _crops_run(self, runtime: str) -> None:
         self._engine(runtime)
         self._prepare_workspace()
@@ -1043,6 +1133,27 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_grid_bubbles_on_netcore(self) -> None:
         self._bubbles_run(ironpython.NETCORE)
+
+    def test_text_goes_through_the_bridge_as_it_is(self) -> None:
+        # The first two are genuine names whose letters are also the bytes of other text.
+        names = ["Tower 90Â°", "MÃ¶bel", "90°", "Möbel", "Ångström – №5 “x”", "柱 1", "Roof 😀 é", "Plain"]
+        messages = [json.dumps({"id": index, "method": method, "kwargs": {"value": names}}, ensure_ascii=ascii_only)
+                    for index, (method, ascii_only) in enumerate((("echo", True), ("echo", False), ("lengths", True)))]
+        messages += [json.dumps({"id": 9, "method": "fail", "args": [name]}) for name in names]
+        case = {"names": names, "ascii": ["a", 1], "messages": messages, "utf8": list("Möbel".encode()), "half": chr(0xD800)}
+        for runtime in (ironpython.NETFX, ironpython.NETCORE):
+            with self.subTest(runtime=runtime):
+                self._engine(runtime)
+                self._prepare_workspace()
+                result, details = self._run(runtime, BRIDGE_SCRIPT, dict(case, lib=str(self.lib)))
+                echoed, raw, lengths, *errors = [json.loads(reply) for reply in result["sent"]]
+                self.assertEqual((echoed["result"], raw["result"]), (names, names), details)
+                self.assertEqual(lengths["result"], [len(name.encode("utf-16-le")) // 2 for name in names], details)     # Python got them whole, too
+                self.assertEqual([reply["error"] for reply in errors], names, details)
+                self.assertEqual(json.loads(result["keys"]), {name: [name, [name]] for name in names}, details)
+                self.assertEqual(json.loads(result["bytes"]), ["Möbel"] * 3, details)
+                self.assertEqual(json.loads(result["other"]), [None, True, 7, 0.5, "", "plain", "a?", {"n": 1}], details)
+                self.assertEqual(json.loads(result["echoed"]), {"id": 1, "ok": True, "result": ["a", 1]}, details)
 
     def test_a_refusal_is_one_sentence(self) -> None:
         for runtime in (ironpython.NETFX, ironpython.NETCORE):
