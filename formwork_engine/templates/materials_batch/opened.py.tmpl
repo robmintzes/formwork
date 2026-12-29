@@ -18,6 +18,8 @@ LAYERS = {"surface_fg": ("SurfaceFgPattern", "SurfaceFgColor"), "surface_bg": ("
           "cut_fg": ("CutFgPattern", "CutFgColor"), "cut_bg": ("CutBgPattern", "CutBgColor")}
 CASES = ("source", "upper", "title")
 NOT_CUSTOM = "Choose Custom under Graphics to edit patterns and colors."
+RETIRED_NAMES = "With this Prefix, every material would be called like a retired one, and the tool would not find it again. Choose another one."
+TAKE_BACK, LIBRARY_DECIDES = "Take the edit back, or press Read again.", "If the library is right, press Read again."
 STATUS = {review.ACTION_CREATE: "New", review.ACTION_UPDATE: "Update", review.ACTION_UP_TO_DATE: "Up to date", review.ACTION_ATTENTION: "Can't apply",
           review.ACTION_KEEP: "Leftover", review.ACTION_RETIRE: "Retire", review.ACTION_DELETE: "Delete"}
 
@@ -49,9 +51,11 @@ class Open(object):
         self.there = dict([(each["id"], each["graphics"]) for each in project["materials"]])
         self.looks, self.reverts, self.names, self.marks, self.choices = {}, set(), {}, {}, {}
         self.of, self.notices = {}, []          # {leftover's key: (its name, its Mark)} when it was chosen, and sentences for the user
-        # Which material a row is, {row's key: uid}: as the library itself says, and where a run has changed the project but not the library.
-        self.pins, self.carried = {}, {}
-        self.naming = runs.naming_from_metadata(found["metadata"])
+        self.pins, self.blocked = {}, {}        # which material a row is, and the rows that nobody can say it of, as review.build_review wants them
+        self.kept = {}          # {edited row's key: the uid of the material that it was when it was edited, or None}
+        self.carried = {}       # where a run has changed the project but not the library: {row's key: (uid, the checksum of that library)}
+        self.owed = set()       # the keys of the rows that Revit has taken and the library doesn't have yet
+        self.rows, self.naming = [], runs.naming_from_metadata(found["metadata"])
         self.find()
         self.mode = graphics.initial_mode(found["metadata"], graphics.resolve_library(found, standards, self.codes()), bool(standards))
         self.lay_over()
@@ -71,20 +75,55 @@ class Open(object):
                      match_mark=row["mark"], match_name=row["name"]) for row in self.library["rows"]]
 
     def find(self):
-        """Find the material of every row before anything is edited, so that an edit can't make it another one's."""
-        def found(pinned):
-            rows = review.build_review(self.library["rows"], {}, self.project["materials"], graphics.MODE_NONE, self.said("naming"), None, self.codes(),
-                                       load_namings=runs.previous_namings(self.library["metadata"]), pinned=pinned)
-            return dict([(row["key"], row["material_uid"]) for row in rows if row["material_uid"] and not row["not_in_file"]])
-        keys, there = self.by_key(), set([each["uid"] for each in self.project["materials"]])
-        self.pins = found(None)
-        self.carried = dict([(key, uid) for key, uid in self.carried.items() if key in keys and uid in there and self.pins.get(key) != uid])
-        if self.carried:
-            self.pins = found(self.carried)
+        """Find the material of every row as the library says it, so that an edit can't make it another one's.
 
-    def lay_over(self):
+        An edited row stays the material that it was when it was edited. A row that a run has applied, but not written into the library, stays
+        the one that it was applied to: for sure as long as the library is the one that the run went by, and else unless the library says
+        something else. When a row finds another material by now, or another row finds the same one, these rows are blocked."""
+        rows, names = self.by_key(), dict([(each["uid"], each["name"]) for each in self.project["materials"]])
+        found = review.found_by(self.library["rows"], self.project["materials"], self.said("naming"), runs.previous_namings(self.library["metadata"]), self.codes())
+        alone = dict([(key, uids[0]) for key, uids in found.items() if len(uids) == 1])
+        self.carried = dict([(key, (uid, of)) for key, (uid, of) in self.carried.items() if key in rows and uid in names and alone.get(key) != uid])
+        self.kept, self.owed = dict([(key, uid or alone.get(key)) for key, uid in self.kept.items() if key in rows]), self.owed & set(rows)
+        sure = dict([(key, uid) for key, (uid, of) in self.carried.items() if of == self.library["fingerprint"]["sha1"]])
+        held = dict([(key, (uid, "applied to", LIBRARY_DECIDES)) for key, (uid, _) in self.carried.items() if key not in sure])
+        held.update([(key, (uid, "edited for", TAKE_BACK)) for key, uid in self.kept.items() if uid and key not in sure])
+        self.pins, self.blocked, claims = dict(alone), {}, {}
+        self.pins.update(sure)
+        for key, uid in [each for each in alone.items() if each[0] not in sure] + list(sure.items()) + [(key, each[0]) for key, each in held.items()]:
+            claims.setdefault(uid, set()).add(key)
+
+        for key, (uid, was, what_to_do) in sorted(held.items()):
+            others = sorted(claims[uid] - set([key]))
+            another = [each for each in found.get(key, []) if uid not in found[key]]
+            self.pins[key] = uid
+            if uid not in names:
+                reason = u"The material that this row was {} is no longer in the project. {}".format(was, what_to_do)
+            elif another:
+                reason = u"This row was {} the material {}, but by its Mark or Name in the library it is {} now. {}".format(
+                    was, names[uid], runs.in_a_row([names[each] for each in another]), what_to_do)
+            elif others:
+                reason = u"This row was {} the material {}, but row {} finds that by its Mark or Name now. {}".format(
+                    was, names[uid], rows[others[0]]["row_number"], what_to_do)
+            else:
+                continue
+            self.blocked[key] = reason, [uid] + another
+            for other in [each for each in others if each not in held]:
+                self._block(other, uid, u"By its Mark or Name this row is the material {}, but row {} was {} it. {}".format(
+                    names[uid], rows[key]["row_number"], was, what_to_do.replace("the edit", "that edit")))
+        for key, uid in sure.items():
+            for other in claims[uid] - set([key]):
+                self._block(other, uid, u"The material {} belongs to row {}.".format(names[uid], rows[key]["row_number"]))
+
+    def _block(self, key, uid, reason):
+        """This material is another row's."""
+        if self.pins.get(key) == uid:
+            del self.pins[key]
+        self.blocked[key] = reason, [uid] + self.blocked.get(key, ("", []))[1]
+
+    def lay_over(self, afresh=False):
         """Lay the edits over the library, and compare that with the project. An edit whose row is gone, or that the library has by now,
-        is no edit anymore."""
+        is no edit anymore. ``afresh`` finds the materials again, which it does by itself once an edit is taken back."""
         rows, codes = self.by_key(), self.codes()
         self.marks = dict([(key, text) for key, text in self.marks.items() if key in rows and text != rows[key]["mark"]])
         self.names = dict([(key, text) for key, text in self.names.items() if key in rows and text != rows[key]["name"]])
@@ -102,13 +141,17 @@ class Open(object):
         self.looks = looks
         self.reverts = set([key for key in self.reverts if key in self.plain and self.plain[key]["state"] in graphics.CUSTOM_STATES])
         self.resolutions = graphics.apply_edits(self.plain, self.looks, self.reverts)
+        was = dict([(row["key"], row["material_uid"]) for row in self.rows])
+        kept, self.kept = self.kept, dict([(key, self.kept.get(key, was.get(key))) for key in self.edited()])
+        if afresh or set(kept) - set(self.kept):
+            self.find()
         self.compare()
 
     def compare(self):
         namings = [runs.naming_from_metadata(self.library["metadata"])] + runs.previous_namings(self.library["metadata"])
         rows = review.build_review(self.rows_now(), self.resolutions, self.project["materials"], self.mode, self.naming,
                                    self.project["pattern_index"], self.codes(), load_namings=namings, has_standards=bool(self.standards),
-                                   pinned=self.pins)
+                                   pinned=self.pins, blocked=self.blocked)
         # A choice is for a material as it was then.
         now = dict([(row["key"], (row["model_name"], row["mark"])) for row in rows if row["not_in_file"]])
         for key in [key for key in self.choices if key in now and now[key] != self.of.get(key)]:
@@ -120,15 +163,15 @@ class Open(object):
         """Go on with what was edited and chosen in ``other``, the same library before it was read again. Names and graphics are chosen in this
         window until a run has written them, but when somebody has changed them in the library meanwhile, the library wins."""
         self.looks, self.reverts, self.names, self.marks = other.looks, other.reverts, other.names, other.marks
-        self.choices, self.of, self.carried, self.notices = other.choices, other.of, other.carried, other.notices
-        self.find()
+        self.choices, self.of, self.notices = other.choices, other.of, other.notices
+        self.kept, self.carried, self.owed = other.kept, other.carried, other.owed
         if self.said("naming") == other.said("naming"):
             self.naming = other.naming
         custom = self.mode == graphics.MODE_CUSTOM and graphics.custom_marks(list(self.resolutions.values()))
         # What was edited in Excel is never replaced by the standard without a word.
         if self.said("mode") == other.said("mode") and not (custom and other.mode == graphics.MODE_STANDARD):
             self.mode = other.mode
-        self.lay_over()
+        self.lay_over(afresh=True)
 
     def said(self, what):
         """What the library itself says of its naming, or its mode."""
@@ -160,13 +203,19 @@ class Open(object):
         return len(set(self.marks_to_write()) | set(self.names_to_write()) | (set(self.looks) | self.reverts) & self.covered()
                    | set(self._of_rows_that_can_be_applied(self.carried)))
 
+    def finds(self, materials, marks, names):
+        """{row's key: [uid]}: which of these materials the library would find, once a run has written these Marks and Names into it."""
+        rows = [dict(row, mark=marks.get(row["key"], row["mark"]), name=names.get(row["key"], row["name"])) for row in self.library["rows"]]
+        return review.found_by(rows, materials, self.naming, [self.said("naming")] + runs.previous_namings(self.library["metadata"]), self.codes())
+
     def after_run(self, done):
         """Take what a run has written out of the edits, and move the others along with their rows. ``done`` is run.result. When the library
         wasn't written, all of them stay, and the rows stay with their materials, which have what was applied."""
-        self.carried.update(done["written"])
+        self.carried.update([(key, (uid, self.library["fingerprint"]["sha1"])) for key, uid in done["written"].items()])
         if done["status"] != "ok":
+            self.owed = self.owed | set(done["written"])
             return
-        marks, names = done["marks"], done["names"]
+        self.owed, marks, names = set(), done["marks"], done["names"]
         moved = library.rekeyed_rows(self.library, names, marks)
         skipped = set([each["key"] for each in done["skipped"]])
         if self.mode == graphics.MODE_STANDARD:          # the standard has taken their place
@@ -178,6 +227,7 @@ class Open(object):
             return dict([(moved.get(key, key), value) for key, value in found.items() if key not in without])
         self.marks, self.names = along(self.marks, marks), along(self.names, names)
         self.looks, self.carried, self.reverts = along(self.looks), along(self.carried), set([moved.get(key, key) for key in self.reverts])
+        self.kept = along(self.kept)
         done["skipped"] = [dict(each, key=moved.get(each["key"], each["key"])) for each in done["skipped"]]
 
     # -- edits
@@ -192,6 +242,8 @@ class Open(object):
                 now[key] = bool(naming[key])
         if naming.get("item_name_case") in CASES:
             now["item_name_case"] = naming["item_name_case"]
+        if review.makes_retired_names(now):
+            raise Refusal(RETIRED_NAMES)
         self.naming = now
         self.compare()
 
@@ -313,7 +365,9 @@ class Open(object):
             raise Refusal(u"The {} in row {} is a formula. Change it in Excel, then press Read again.".format(what, row["row_number"]))
 
     def forget_edits(self):
+        """And let the library decide where it isn't sure anymore which material a run has applied a row to."""
         self.looks, self.reverts, self.names, self.marks = {}, set(), {}, {}
+        self.carried = dict([(key, each) for key, each in self.carried.items() if key not in self.blocked])
 
     # -- for the page
 

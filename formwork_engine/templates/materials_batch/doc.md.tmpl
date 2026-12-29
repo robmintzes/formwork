@@ -33,13 +33,17 @@ A row belongs to the material in the project that has its **Mark**. The name doe
   the row can't be applied until you have retired one or changed its Mark in Revit.
 - **A Mark or a Name changed in this window** never makes a row another material's. **A Mark changed in Excel** makes a new material, and the
   old one becomes a leftover, because the tool can't tell it from a new row.
+- **The project or the library changed since you edited a row**, and its Mark or Name belongs to another material now, or its material is gone:
+  the row can't be applied until you take the edit back or press **Read again**, and says so. The tool doesn't guess which one you meant, and
+  neither material is a leftover.
 
 ## Leftovers
 
 Materials in the project whose Mark isn't in the library. The tool only lists those that go with it: when all your Marks start with
 `L2-`, a `TL-05` from another part of the project is none. Nothing happens to a leftover unless you check it and choose:
 
-- **Retire** renames it to `ZZ_TL-05_Old tile_DEPRECATED`. Everything that uses it keeps it.
+- **Retire** renames it to `ZZ_TL-05_Old tile_DEPRECATED`. Everything that uses it keeps it. That is how the tool knows a retired material,
+  so no other one can get a name that starts with `ZZ_` or ends with `_DEPRECATED`.
 - **Delete** is only there for a material that nothing in the project uses. Revit 2023 and older can't say that.
 
 ## Graphics in the library
@@ -61,9 +65,10 @@ that a library uses itself.
 ## What to know
 
 - **The library is your file.** The tool adds its columns at the right of yours, and hidden sheets for what it needs to remember. Your
-  own columns, formulas and sheets stay, and so do columns of yours that happen to have the same names. It writes with Excel in the
-  background, into a copy that only takes the place of the library once it is complete. A Mark or a Name that is a formula
-  can only be changed in Excel.
+  own columns, formulas and sheets stay, and so do columns of yours to the left of the tool's that happen to have the same names. When a
+  column, a sheet or a name in the workbook could be yours or the tool's, the tool writes nothing and says which one it is. It writes with
+  Excel in the background, into a copy that only takes the place of the library once it is complete. A Mark or a Name that is a
+  formula can only be changed in Excel, and when a formula makes something else of a material than you saw, nothing is changed.
 - **Close the library in Excel** before you apply. Reading it works while it is open.
 - **Somebody changed it since you opened it:** nothing is written until you press **Read again**. Edits that you haven't applied are lost
   then, so write them down first.
@@ -72,13 +77,19 @@ that a library uses itself.
   workshared project, Revit may not be able to undo.
 - **What Revit doesn't take** isn't written into the library either. The row stays as it is there, and your edits stay in the window, with the
   reason.
+- **When only the project could be changed**, the report names each material whose Mark or Name the library doesn't have yet, with the old and
+  the new one. Press the button again before you close the window: that writes them, even when Revit takes nothing else then. After
+  closing it, write them into the library by hand, or the tool takes them for other materials.
 - **Workshared projects:** the tool borrows the materials from the central model first. One that somebody else is editing stays as it
-  is, and so does one that is newer in the central model, until you use Reload Latest in Revit.
+  is, and so does one that is newer in the central model, until you use Reload Latest in Revit. New materials are only made when your
+  copy has everything that is in the central model, because somebody can have made them already. What others haven't synchronized yet,
+  nobody can know, so a material can still be made twice. Synchronize soon after you apply, and let one person at a time do it.
 - **If the project changed** in a way that would do something else than you saw, nothing is written, and the window says what is
   different.
-- **A file with `.pending` in its name** beside the library is the newer version, which could not take its place. One with `.conflict`
-  is what you applied while somebody else saved the library. One with `.materialsbatch` is what was left when applying was cut off. The
-  window says what to do with them, and writes nothing until they are gone.
+- **A file with `.pending` in its name** beside the library is a version that could not take its place. One with `.conflict` is what you
+  applied while somebody else saved the library. One with `.materialsbatch` is what was left when applying was cut off, or with
+  `.materialsbatch-import` an import. Nobody can tell from the name which version is the right one, so keep them all, compare them in
+  Excel, and then choose one or put them together. The window says what to do, and writes nothing until they are gone.
 - **Two people with the same library:** only one at a time can apply. When both have it open, the second one has to press **Read
   again** first. The tool can't put two people's changes together.
 
@@ -104,9 +115,10 @@ is a part of its own, and one for the leftovers.
 
 **The order of a run:** the library is reserved for this run and copied; Excel makes the new version from the copy, beside the library; Revit
 runs; if it skipped rows, Excel makes a second version without them, from the same copy; the new version takes the old one's place,
-and the old one is kept until it is sure that nobody has saved another meanwhile. Every new version is read back before anything goes
-by it. The library may be ahead of the project, because it wins the next time. When it can't be written after Revit has changed the
-project, the window keeps the edits and which material each row is, and asks before it closes.
+and both are kept until it is sure that nobody has saved another meanwhile. Every new version is read back, and everything that the
+list goes by is compared with what was planned, before anything goes by it. The files of a run have names of their own, and it only
+deletes what it has made itself. The library may be ahead of the project, because it wins the next time. When it can't be written after
+Revit has changed the project, the window keeps the edits and which material each row is, and asks before it closes.
 
 **Live check before production:** a library from a CSV, from a plain workbook with formulas and a second sheet, and from a real export;
 new, changed, renamed and up to date materials, against Manage > Materials; each pattern and color, solid fill, a pattern that is
@@ -115,5 +127,5 @@ changed in the window and one changed in Excel; a Mark cleared in Revit; two mat
 leftovers; a material that something starts to use while the window is open; a painted face, a group and a design option that use one; Undo, and what the list says afterward; the library open in
 Excel, read-only, on a network drive, and changed during a run; a file that the user opens in Excel while the window is open;
 Excel gone from the task list after closing; a computer without Excel; a workshared project: a material that another user has, one
-that is newer in the central model, a run while somebody synchronizes, and whether Undo is still there after borrowing; Revit 2023
-or older without Delete; six hundred materials; light and dark icons.
+that is newer in the central model, a new one while the copy is behind the central model, a run while somebody synchronizes, and whether
+Undo is still there after borrowing; Revit 2023 or older without Delete; six hundred materials; light and dark icons.

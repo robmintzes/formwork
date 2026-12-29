@@ -26,11 +26,21 @@ MATERIALS = -2000700
 class Document(revit_marks.Document):
     """``unused_breaks`` is an error that Revit has instead of the unused materials. ``meddles`` is called with every material that a
     transaction has changed, once it is committed, as an add-in that listens would be. ``takes_along`` are elements that a deleted
-    material takes along."""
+    material takes along. ``behind`` when others have synchronized something that this copy of the project doesn't have, and ``asked`` counts
+    how often that was asked."""
 
     def __init__(self, title):
         revit_marks.Document.__init__(self, title)
         self.unused_breaks, self.meddles, self.takes_along = None, None, []
+        self.behind, self.asked = False, 0
+
+    def HasAllChangesFromCentral(self):
+        self.asked += 1
+        if not self.IsWorkshared:
+            raise Refusal("This Document is not a workshared document.")
+        if self.central is not None:
+            raise self.central
+        return not self.behind
 
     def GetWorksharingCentralModelPath(self):
         return plain(Empty=not self.central_path, path=self.central_path)

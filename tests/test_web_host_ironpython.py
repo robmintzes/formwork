@@ -832,11 +832,11 @@ def files(library, found):
     dest = at(u"Swap \u00e4.xlsx")
     write(dest, b"old")
     def swap(content, meanwhile=None):
-        write(library.temp_path_for(dest), content)
-        read_before = {"path": dest, "fingerprint": library.fingerprint(dest)}
+        temp, read_before = library.temp_path_for(dest), {"path": dest, "fingerprint": library.fingerprint(dest)}
+        write(temp, content)
         if meanwhile:
             write(dest, meanwhile)
-        return library.swap_in(library.temp_path_for(dest), read_before)
+        return library.swap_in(temp, read_before, library.checksum(temp))
     found["swap"] = [swap(b"new"), read(dest) == b"new"]
     stream = held(dest)
     try:
@@ -860,8 +860,8 @@ def files(library, found):
     found["read_only"] = library.is_writable(dest)[1]
     File.SetAttributes(dest, FileAttributes.Normal)
 
-def write_new(library, excel, session, lib, plan, metadata, temp=None):
-    origin, temp = library.origin_path_for(lib["path"]), temp or library.temp_path_for(lib["path"])
+def write_new(library, excel, session, lib, plan, metadata):
+    origin, temp = library.origin_path_for(lib["path"]), library.temp_path_for(lib["path"])
     assert library.take_copy(lib, origin)
     excel.write_version(lib, plan, metadata, origin, temp, session)
     library.put_away(origin)
@@ -869,7 +869,7 @@ def write_new(library, excel, session, lib, plan, metadata, temp=None):
 
 def saved(library, excel, session, lib, plan, metadata, found):
     temp = write_new(library, excel, session, lib, plan, metadata)
-    found["writes"].append([library.swap_in(temp, lib), session.dress_problems])
+    found["writes"].append([library.swap_in(temp, lib, library.checksum(temp)), session.dress_problems])
     return library.read_library(lib["path"])
 
 def shown(lib):
@@ -899,8 +899,9 @@ def hidden_excel(library, excel, found):
     session = excel.ExcelSession()
     try:
         path = at(u"Library \u00e4.xlsx")
-        excel.import_table(case["csv"], library.temp_path_for(path), session, lists, {"mode": "custom"})
-        library.publish(library.temp_path_for(path), path, None)
+        temp = library.temp_path_for(path, importing=True)
+        excel.import_table(library.import_grid(case["csv"]), temp, session, lists, {"mode": "custom"})
+        library.publish(temp, path, None, library.checksum(temp))
         found["pid"], found["new_problems"] = session.pid, session.dress_problems
         lib = library.read_library(path)
         found["new"] = shown(lib)
@@ -915,17 +916,17 @@ def hidden_excel(library, excel, found):
         lib = saved(library, excel, session, lib, dict(plan, lists=lists), {"mode": "custom"}, found)
         found["second"] = shown(lib)
 
-        # The second temp takes a Mark edit back out while the first one is still there.
+        # The second new version takes a Mark edit back out while the first one is still there.
         first = write_new(library, excel, session, lib, library.plan_writes(lib, {}, mark_edits={"XX-01": "XX-09"}), {})
-        again = write_new(library, excel, session, lib, library.plan_writes(lib, {}, {"XX-01": "Kept"}), {}, library.second_temp_path_for(path))
-        found["two_temps"] = [os.path.exists(first), os.path.exists(again), library.remove_quietly(first), library.swap_in(again, lib)[0]]
+        again = write_new(library, excel, session, lib, library.plan_writes(lib, {}, {"XX-01": "Kept"}), {})
+        found["two_temps"] = [os.path.exists(first), os.path.exists(again), library.remove_quietly(first), library.swap_in(again, lib, library.checksum(again))[0]]
         lib = library.read_library(path)
         found["taken_back"] = shown(lib)
 
         stream = held(path)
         try:
             temp = write_new(library, excel, session, lib, library.plan_writes(lib, {}, {"XX-01": "While open"}), {})
-            outcome, message = library.swap_in(temp, lib)
+            outcome, message = library.swap_in(temp, lib, library.checksum(temp))
             left = library.leftover_files(path)
             found["locked"] = [outcome, message, [os.path.basename(each) for each in left], library.is_writable(path)[1]]
         finally:

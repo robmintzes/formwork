@@ -22,6 +22,9 @@ __author__ = {{ author_literal }}
 
 METADATA_SHEET = "_MaterialsBatch"
 LISTS_SHEET = "_MaterialsBatchLists"
+# The lists on that sheet, one in each column, and what the workbook calls them.
+LIST_NAMES = (("graphics", "MB_Graphics"), ("surface", "MB_SurfacePatterns"),
+              ("drafting", "MB_DraftingPatterns"), ("yes_no", "MB_YesNo"))
 METADATA_TITLE = "Materials Batch keeps its data on this sheet. Don't edit it."
 _TITLES = (METADATA_TITLE, "Materials Batch library data. Managed by the tool; do not edit.")     # and that of the tool this one was made from
 MOST_COLUMNS = 8            # of the tool's twelve: with that many, they are the tool's
@@ -109,6 +112,19 @@ def _own_columns(header_values, metadata):
     return block if len(block) >= (len(graphics.GRAPHICS_FIELDS) + 1 if metadata is None else MOST_COLUMNS) else {}
 
 
+def _twice(header_values, block):
+    """The header of one of the tool's columns that is there more than once, so that nobody can say which one is the tool's, or "". Left of
+    a whole block, columns of that name are the user's."""
+    columns = [(column, _FIELD_BY_HEADER.get(source.normalize_header(header_values[column]))) for column in source.sorted_columns(header_values)]
+    if len(block) == len(graphics.GRAPHICS_FIELDS) + 1:
+        start = source.column_number(block[graphics.MARKER_HEADER])
+        columns = [each for each in columns if source.column_number(each[0]) >= start]
+    fields = [field for _, field in columns if field]
+    if len(set(fields)) < MOST_COLUMNS:
+        return ""
+    return ([source.text(header_values[column]) for column, field in columns if field and fields.count(field) > 1] or [""])[0]
+
+
 def _snapshot_columns(header_values):
     """Map the snapshot's headers to fields: first match in column order."""
     found = {}
@@ -141,18 +157,56 @@ def _snapshot_from_rows(rows):
     return metadata, snapshot
 
 
+def _are_lists(rows):
+    """Whether a sheet has nothing but what excel.py writes there: a list in each column. A run that Excel cut short can have left out some."""
+    columns = {}
+    for row in rows:
+        if row.get("formulas"):
+            return False
+        for column, value in row["values"].items():
+            if source.text(value):
+                columns.setdefault(column, []).append(source.text(value))
+    markers, yes_no = columns.pop("A", []), columns.pop("D", [])
+    patterns = [columns.pop(column, []) for column in ("B", "C")]
+    return (not columns and (not markers or len(markers) == 2 and _is_known_marker(markers[0]) and graphics.is_custom_marker(markers[1]))
+            and yes_no in ([], ["Yes", "No"]) and not [each for each in patterns if each and each[0] != graphics.NONE_TOKEN])
+
+
 def _read_metadata_xlsx(path):
-    """(metadata, snapshot) from the tool's hidden sheet, or (None, {}) without one. Raises when somebody else has a sheet of that name."""
+    """(metadata, snapshot) from the tool's hidden sheet, or (None, {}) without one. Raises when somebody else has a sheet with one of the
+    names that the tool uses."""
     with zipfile.ZipFile(path, "r") as archive:
-        sheets = dict([(name.lower(), target) for name, target in source.workbook_sheets(archive)])
-        target = sheets.get(METADATA_SHEET.lower())
-        rows = source.read_xlsx_sheet_rows(archive, target, source.read_shared_strings(archive)) if target else []
-    if rows and source.text(rows[0]["values"].get("A")) in _TITLES:
-        return _snapshot_from_rows(rows)
-    if target or LISTS_SHEET.lower() in sheets:
-        raise ValueError(u"{0} has a sheet called {1} that is not from this tool. Give it another name in Excel first.".format(
-            display_name(path), METADATA_SHEET if target else LISTS_SHEET))
-    return None, {}
+        sheets, strings = dict([(name.lower(), target) for name, target in source.workbook_sheets(archive)]), source.read_shared_strings(archive)
+        rows, lists = [source.read_xlsx_sheet_rows(archive, sheets[name.lower()], strings) if name.lower() in sheets else None
+                       for name in (METADATA_SHEET, LISTS_SHEET)]
+    own = bool(rows) and source.text(rows[0]["values"].get("A")) in _TITLES
+    for name, foreign in ((METADATA_SHEET, rows is not None and not own), (LISTS_SHEET, lists is not None and not _are_lists(lists))):
+        if foreign:
+            raise ValueError(u"{0} has a sheet called {1} that is not from this tool. Give it another name in Excel first.".format(display_name(path), name))
+    return _snapshot_from_rows(rows) if own else (None, {})
+
+
+_ON_LISTS_SHEET = re.compile(u"^=?'?{0}'?!".format(re.escape(LISTS_SHEET)), re.IGNORECASE)
+
+
+def _foreign_name(path):
+    """One of the names that the tool gives its lists, when the workbook uses it for something else, or ""."""
+    own = set([name.lower() for _, name in LIST_NAMES])
+    with zipfile.ZipFile(path, "r") as archive:
+        names = source.defined_names(archive)
+    return ([name for name, refers_to in names if name.lower() in own and not _ON_LISTS_SHEET.match(refers_to)] or [""])[0]
+
+
+def _in_the_way(path, kind, header_values, block):
+    """Why the tool can't write into this file without writing over something of the user's, in a sentence, or ""."""
+    twice, name = _twice(header_values, block), "" if kind == ".csv" else _foreign_name(path)
+    if twice:
+        return (u"{0} has more than one column called {1}, so the tool can't tell which one is its own. Give yours another name in Excel, "
+                u"then read the file again.").format(display_name(path), twice)
+    if name:
+        return (u"{0} uses the name {1} for something of its own, and the tool needs it for a list. Change it in Excel under Formulas > "
+                u"Name Manager, then read the file again.").format(display_name(path), name)
+    return ""
 
 
 def fingerprint(path):
@@ -345,6 +399,7 @@ def read_library(path):
         "metadata": metadata or {},
         "snapshot": snapshot,
         "warnings": warnings,
+        "in_the_way": _in_the_way(path, kind, header_row["values"], block),
         "fingerprint": before,
     }
 
@@ -353,7 +408,7 @@ def _import_info(**values):
     """The inspect_import result shape, with values over its zeros."""
     info = {"ok": True, "no_mark_column": False, "headers": [], "count": 0, "has_name_column": False,
             "has_comments_column": False, "no_mark_rows": [], "no_name_rows": [], "duplicates": [],
-            "has_tool_columns": False, "doubtful": [], "error": ""}
+            "has_tool_columns": False, "doubtful": [], "in_the_way": "", "error": ""}
     info.update(values)
     return info
 
@@ -409,11 +464,12 @@ def inspect_import(path):
         block = _own_columns(header_values, metadata)
         doubtful = [(canonical, [source.text(header_values[c]) for c in columns])
                     for canonical, columns in sorted(source.header_columns(header_values).items()) if len(columns) > 1]
+        in_the_way = _in_the_way(path, os.path.splitext(path)[1].lower(), header_values, block)
     except Exception as exc:
         return _unreadable_info(path, exc)
     return _import_info(headers=headers, count=len(entries), has_name_column="Name" in names,
                         has_comments_column="Comments" in names, no_mark_rows=no_mark, no_name_rows=no_name,
-                        duplicates=duplicates, has_tool_columns=bool(block), doubtful=doubtful)
+                        duplicates=duplicates, has_tool_columns=bool(block), doubtful=doubtful, in_the_way=in_the_way)
 
 
 def inspect_spec_export(path, finish_codes=None):
@@ -573,8 +629,10 @@ def plan_writes(library, writes, name_edits=None, mark_edits=None, complete=Fals
 # -- the tool's own files, beside the library --------------------------------------------------
 
 _NEW, _SECOND, _ORIGIN, _BACKUP = ".materialsbatch-new", ".materialsbatch-second", ".materialsbatch-origin", ".materialsbatch-old"
+_IMPORT = ".materialsbatch-import"          # both the copy and the new version, because the file that is imported has all of it
 _PENDING, _CONFLICT = ".pending", ".conflict"
-_OWN = (_NEW, _SECOND, _ORIGIN, _BACKUP)
+_OWN = (_BACKUP, _NEW, _SECOND, _ORIGIN, _IMPORT)
+_OF_ONE_RUN = u"(?:-[0-9a-f]{8})?"
 # The tool that this one was made from works with the same libraries, and calls its files so.
 _OF_ANOTHER = (".materialsbatch-tmp", ".rewrite.materialsbatch-tmp", ".materialsbatch-bak")
 
@@ -585,23 +643,26 @@ def _beside(path, what):
     return stem + what + extension
 
 
-def temp_path_for(path):
-    """A new version of the library, while it is written."""
-    return _beside(path, _NEW)
+def _of_this_run(path, what):
+    """A name that no file has, and that no other run comes to."""
+    while True:
+        target = _beside(path, u"{0}-{1}".format(what, hashlib.sha1(os.urandom(16)).hexdigest()[:8]))
+        if not os.path.exists(target):
+            return target
 
 
-def second_temp_path_for(path):
-    """The new version that a run writes when Revit has skipped some rows. The first one stays until this one is there."""
-    return _beside(path, _SECOND)
+def temp_path_for(path, importing=False):
+    """A new version of the library, while it is written. Another name each time, as for the two below."""
+    return _of_this_run(path, _IMPORT if importing else _NEW)
 
 
-def origin_path_for(path):
-    """The copy that both of them are made from."""
-    return _beside(path, _ORIGIN)
+def origin_path_for(path, importing=False):
+    """The copy that the new versions are made from."""
+    return _of_this_run(path, _IMPORT if importing else _ORIGIN)
 
 
 def backup_path_for(path):
-    return _beside(path, _BACKUP)
+    return _of_this_run(path, _BACKUP)
 
 
 def _free_path(path, what):
@@ -731,13 +792,13 @@ def replace_file(temp, dest, attempts=5, delay=0.25, sleep=time.sleep, backup=No
     return False, why(last)
 
 
-_OWN_MARKERS = tuple([what + "." for what in _OWN])
+def _is_called(path, what):
+    return bool(re.search(re.escape(what) + (_OF_ONE_RUN if what in _OWN else u"") + u"[.]", display_name(path).lower()))
 
 
 def put_away(path):
     """Delete one of the tool's own temp or backup files. Nothing else in this tool deletes, and this refuses every other name."""
-    name = display_name(path).lower()
-    if not [marker for marker in _OWN_MARKERS if marker in name]:
+    if not [what for what in _OWN if _is_called(path, what)]:
         raise ValueError(u"{0} is not one of the working files of Materials Batch, so it stays.".format(display_name(path)))
     File.Delete(path)
 
@@ -753,8 +814,19 @@ def remove_quietly(path):
         return [u"{0}: {1}".format(path, why(exc).rstrip("."))]
 
 
-def _checksum(path):
-    return fingerprint(path)["sha1"]
+def checksum(path):
+    """What is in a file, in short, or None when there is none."""
+    there = fingerprint(path)
+    return there and there["sha1"]
+
+
+def remove_own(path, made):
+    """Put a working file away, unless something else is in it than what the tool has made: ``made`` is the checksum of that."""
+    try:
+        if checksum(path) == made:
+            remove_quietly(path)
+    except Exception as exc:
+        log(u"Materials Batch: could not look at {}: {}", path, error_text(exc))
 
 
 class Lease(object):
@@ -784,15 +856,28 @@ class Lease(object):
         self.stream.Dispose()
 
 
+def _copy(path, target):
+    """Copy a file to where none is. When that fails, nothing is left of it."""
+    if os.path.exists(target):
+        raise ValueError(u"{0} is there already.".format(display_name(target)))
+    done = False
+    try:
+        shutil.copyfile(path, target)
+        done = True
+    finally:
+        if not done:
+            remove_quietly(target)
+
+
 def take_copy(library, origin):
     """Copy the library for Excel to open: everything that is written is made from what was read, whatever happens to the file itself
     meanwhile. False when that isn't what was read anymore."""
-    shutil.copyfile(library["path"], origin)
+    _copy(library["path"], origin)
     return is_as_read(library, origin)
 
 
 def is_as_read(library, path):
-    return _checksum(path) == library["fingerprint"]["sha1"]
+    return checksum(path) == library["fingerprint"]["sha1"]
 
 
 def put_aside(temp, path, conflict=False):
@@ -806,38 +891,60 @@ def put_aside(temp, path, conflict=False):
         return u"The new version is beside it: {0}.".format(display_name(temp))
 
 
-def swap_in(temp, library, sleep=time.sleep):
-    """Put a new version in the library's place. Returns ("done", ""), ("failed", why), when the library is as it was, or ("conflict", what
-    there is now), when somebody had saved another version in the last moment. That one is the library then.
+def swap_in(temp, library, made, sleep=time.sleep, keep=True):
+    """Put a new version in the library's place. ``made`` is its checksum from when it was looked at. Returns ("done", ""), ("failed", why),
+    when the library is as it was, or ("conflict", what there is now), when somebody had saved another version in the last moment. That one
+    is the library then. The new version waits beside it, unless it isn't to ``keep``, because it can be made again.
 
     Never raises: it runs after Revit has changed the project.
     """
     path = library["path"]
-    name, backup = display_name(path), backup_path_for(path)
+    name, backup, over, ours = display_name(path), backup_path_for(path), backup_path_for(path), temp_path_for(path, not keep)
+
+    def aside(conflict):
+        if keep:
+            return " " + put_aside(ours, path, conflict)
+        remove_own(ours, made)
+        return ""
     try:
+        _copy(temp, ours)               # whatever happens to the file that takes the library's place, this one stays until the end
+        if checksum(ours) != made or checksum(temp) != made:
+            remove_quietly(ours)
+            return "failed", u"{0} was not replaced, because {1} is not what the tool has written anymore.".format(name, display_name(temp))
         done, error = replace_file(temp, path, sleep=sleep, backup=backup)
-        if done:
-            if is_as_read(library, backup):
-                remove_quietly(backup)
+        if done and (not os.path.exists(backup) or is_as_read(library, backup)):
+            remove_quietly(backup)
+            if checksum(path) == made:
+                remove_own(ours, made)
                 return "done", ""
-            # Windows keeps what was there in the backup, so nothing is lost. It goes back, and ours waits beside it.
-            aside = _free_path(path, _CONFLICT)
-            back, error = replace_file(backup, path, sleep=sleep, backup=aside)
-            if back:
-                return "conflict", u"Somebody saved {0} at the same time, so that version stays. The new version is beside it: {1}.".format(
-                    name, display_name(aside))
-            return "conflict", u"Somebody saved {0} at the same time. That version is beside it now: {1}.".format(name, display_name(backup))
-        # Windows can stop after it has moved the library to the backup. What is there now can be somebody's newer version, and so can what
-        # is in the backup, so neither is thrown away before it was looked at.
-        if os.path.exists(backup) and not os.path.exists(path):
-            File.Move(backup, path)
-        theirs = not is_as_read(library, path)
-        if os.path.exists(backup):
-            if is_as_read(library, backup):
-                remove_quietly(backup)
-            else:
-                theirs = True
-        return "conflict" if theirs else "failed", u"{0} could not be replaced ({1}). {2}".format(name, error.rstrip("."), put_aside(temp, path, theirs))
+            return "conflict", u"Somebody saved {0} at the same time, so that version stays.{1}".format(name, aside(True))
+        if not done:
+            remove_own(temp, made)
+            # Windows can stop after it has moved the library to the backup. What is there now can be somebody's newer version, and so can
+            # what is in the backup, so neither is thrown away before it was looked at.
+            if os.path.exists(backup) and not os.path.exists(path):
+                File.Move(backup, path)
+            theirs = not is_as_read(library, path)
+            if os.path.exists(backup):
+                if is_as_read(library, backup):
+                    remove_quietly(backup)
+                else:
+                    theirs = True
+            return "conflict" if theirs else "failed", u"{0} could not be replaced ({1}).{2}".format(name, error.rstrip("."), aside(theirs))
+        # Windows keeps what was there in the backup, so nothing is lost. It goes back, unless somebody has saved once more.
+        if checksum(path) == made:
+            replace_file(backup, path, sleep=sleep, backup=over)
+            if os.path.exists(backup) and not os.path.exists(path):
+                File.Move(backup, path)
+            remove_own(over, made)
+        if checksum(path) == made:
+            remove_own(ours, made)
+            return "conflict", u"Somebody saved {0} at the same time. That version is beside it now: {1}. {0} is the new version.".format(name, display_name(backup))
+        others = [display_name(each) for each in (backup, over) if os.path.exists(each)]
+        if not others:
+            return "conflict", u"Somebody saved {0} at the same time, so that version stays.{1}".format(name, aside(True))
+        return "conflict", u"Somebody saved {0} more than once at the same time. {0} is one of these versions, and beside it is another one: {1}.{2}".format(
+            name, u", ".join(others), aside(True))
     except Exception as exc:  # last resort; every step above is already guarded
         log(u"Materials Batch: the swap of the library failed: {}", error_text(exc))
         return "failed", (u"{0} could not be replaced ({1}). Look in its folder for files with .pending or .materialsbatch in "
@@ -854,34 +961,35 @@ def check_target(path, there):
             raise ValueError(reason)
 
 
-def publish(temp, path, there):
-    """Put a new file where the user wants it, if what is there is still what the user knew of: see check_target."""
+def publish(temp, path, there, made):
+    """Put a new file where the user wants it, if what is there is still what the user knew of: see check_target. ``made`` is as in swap_in."""
     check_target(path, there)
     if there is None:
+        if checksum(temp) != made:
+            raise ValueError(u"{0} is not what the tool has written anymore.".format(display_name(temp)))
         place_new(temp, path)
         return
-    outcome, told = swap_in(temp, {"path": path, "fingerprint": there})
+    outcome, told = swap_in(temp, {"path": path, "fingerprint": there}, made, keep=False)
     if outcome != "done":
         raise ValueError(told)
 
 
-_WORKING_MARKERS = tuple([what + "." for what in (_PENDING, _CONFLICT) + _OWN + _OF_ANOTHER])
-_KINDS = (("backup", (_BACKUP, _OF_ANOTHER[2])), ("temp", _OWN[:3] + _OF_ANOTHER[:2]), ("conflict", (_CONFLICT,)), ("pending", (_PENDING,)))
+_KINDS = (("import", (_IMPORT,)), ("backup", (_BACKUP, _OF_ANOTHER[2])), ("temp", (_NEW, _SECOND, _ORIGIN) + _OF_ANOTHER[:2]),
+          ("conflict", (_CONFLICT,)), ("pending", (_PENDING,)))
 
 
 def is_working_file(path):
     """True for the tool's own files."""
-    name = display_name(path).lower()
-    return bool([marker for marker in _WORKING_MARKERS if marker in name])
+    return bool([what for what in (_PENDING, _CONFLICT) + _OWN + _OF_ANOTHER if _is_called(path, what)])
 
 
-def _numbered(path, what):
-    """X.pending.xlsx, X.pending.2.xlsx, and so on, as far as they are there, in that order."""
+def _there(path, what, more):
+    """The files beside the library that are called so, with ``more`` behind it, a pattern: X.pending.xlsx, X.pending.2.xlsx, and so on, in
+    that order."""
     folder = os.path.dirname(path)
     stem, extension = os.path.splitext(os.path.basename(path))
-    pattern = re.compile(u"^{0}(?:[.]([0-9]+))?{1}$".format(re.escape(stem + what), re.escape(extension)), re.IGNORECASE | re.UNICODE)
-    found = [(int(match.group(1) or 1), match.group(0)) for match in [pattern.match(name) for name in os.listdir(folder or u".")] if match]
-    return [os.path.join(folder, name) for _, name in sorted(found)]
+    pattern = re.compile(u"^{0}{1}{2}$".format(re.escape(stem + what), more, re.escape(extension)), re.IGNORECASE | re.UNICODE)
+    return [os.path.join(folder, name) for name in sorted([name for name in os.listdir(folder or u".") if pattern.match(name)], key=lambda name: (len(name), name))]
 
 
 def leftover_files(path):
@@ -890,14 +998,13 @@ def leftover_files(path):
     While there is one, the project may be ahead of the library, or two versions of it have to be put together, and nothing may be written.
     A temp counts, too: it can be the only new version, when it could not be moved. One that a crash has left may be unfinished.
     """
-    return _numbered(path, _PENDING) + _numbered(path, _CONFLICT) + [
-        each for each in [_beside(path, what) for what in (_BACKUP, _NEW, _SECOND, _ORIGIN) + _OF_ANOTHER] if os.path.exists(each)]
+    kinds = [(what, u"(?:[.][0-9]+)?") for what in (_PENDING, _CONFLICT)] + [(what, _OF_ONE_RUN) for what in _OWN] + [(what, u"") for what in _OF_ANOTHER]
+    return [each for what, more in kinds for each in _there(path, what, more)]
 
 
 def leftover_kind(path):
-    """"temp", "backup", "conflict" or "pending" for a path from leftover_files. Each needs its own advice."""
-    name = display_name(path).lower()
-    return [kind for kind, marks in _KINDS if [mark for mark in marks if mark + "." in name]][0]
+    """"temp", "backup", "import", "conflict" or "pending" for a path from leftover_files. Each needs its own advice."""
+    return [kind for kind, names in _KINDS if [what for what in names if _is_called(path, what)]][0]
 
 
 def working_name_message(path):
