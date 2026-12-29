@@ -299,6 +299,17 @@ const check = async (...list) => { for (const name of list) await act(box(name))
 // Press the button and let the run go to its end. After it, the button waits a second.
 const runAll = async () => { tap(run()); await settle(); await work(); await wait(1000); };
 const narrow = () => { window.matchMedia = query => ({matches: /max-width: 760px/.test(query), addEventListener() {}}); };
+const sentences = words => (words.match(/[.?!](?=\s|$)/g) || []).length;
+// Rows of 50 px in a list of 100 px, which scrolls: what keeping the place measures.
+const measured = () => {
+  El.prototype.getBoundingClientRect = function () {
+    const list = $("list");
+    if (this === list) return {top: 100, bottom: 200};
+    if (!this.classList.contains("v3-row")) return this.rect;
+    const top = 100 + list.children.filter(li => !li.hidden).indexOf(this) * 50 - (list.scrollTop || 0);
+    return {top, bottom: top + 50};
+  };
+};
 '''
 
 
@@ -438,6 +449,35 @@ class RenderTests(unittest.TestCase):
         self.assertRegex(css, r'\.v3 \.v3-row\[data-can="no"\] \.ws-check__box \{ border-color: transparent')
         self.assertRegex(css, r'\.v3-row\[data-can="no"\] \.v3-dash \{ display: block')
 
+    def test_what_is_set_is_said_in_one_column_only(self):
+        for name in PROFILES:
+            css = rendered(name)["tool.css"]
+            with self.subTest(profile=name):
+                self.assertRegex(css, r"\.v3-chosen \{ display: none;")
+                self.assertRegex(css, r"@media \(max-width: 760px\) \{[^@]*\.v3-chosen:not\(\[hidden\]\) \{ display: block; \}")
+                low = css[css.index("@media (max-width: 760px) and (max-height: 560px) {"):]
+                self.assertRegex(low, r"\.v3 \.v3-list \{ margin-right: \d\dpx; \}", "room beside the list to scroll the page")
+
+    def test_the_filter_fits_and_keeps_its_name(self):
+        self.assertIn('<span>No view<span class="v3-filter__more"> yet</span></span>', rendered()["tool.html"])
+        self.assertRegex(rendered()["tool.css"], r"@container v3-filter \(max-width: \d+px\) \{[^}]*\.v3-filter__more \{ position: absolute;")
+
+    def test_grayed_words_can_be_read(self):
+        """Unavailable buttons over the list, and the settings and the list while views are made."""
+        for name in PROFILES:
+            tokens = profile(name).tokens
+            css = rendered(name)["tool.css"]
+            primary, secondary = (tokens.color(path) for path in ("color.text.primary", "color.text.secondary"))
+            gray = type(primary)(*(round(secondary.rgba[i] * 0.75 + primary.rgba[i] * 0.25) for i in range(3)))
+            mix = "color-mix(in srgb, var(--{0}-color-text-secondary) 75%, var(--{0}-color-text-primary))".format(name)
+            with self.subTest(profile=name):
+                self.assertIn('.v3 .v3-bar .v3-link[aria-disabled="true"]:hover { color: ' + mix + "; }", css)
+                self.assertIn('.v3[data-state="submitting"] .ws-body { --ink: ' + mix + "; color: var(--ink); }", css)
+                self.assertIn('.v3 .v3-bar .v3-link[aria-disabled="true"] { color: GrayText; }', css)
+                self.assertRegex(css, r'\[data-state="submitting"\] \.ws-body :is\([^)]*\.v3-wide[^)]*\) \{[^}]*background: transparent')
+                for behind in ("color.surface.default", "color.surface.sunken"):
+                    self.assertGreaterEqual(contrast_ratio(gray, tokens.color(behind)), 4.5)
+
     def test_a_narrow_or_short_window_keeps_the_button_in_reach(self):
         for name in PROFILES:
             css = rendered(name)["tool.css"]
@@ -471,27 +511,29 @@ assert.deepEqual(names(), ["Architecture", "Interiors", "Links", "Möbel", "Shar
 assert.deepEqual([detail("Architecture"), detail("Links")], ["Open", "Closed"]);
 assert.equal(view("Architecture"), "3D WORKSET - Architecture");
 assert.equal(box("Architecture").getAttribute("aria-label"), "Architecture, open. View name 3D WORKSET - Architecture");
+assert.ok(shown("chosen"));
+assert.equal(words("chosen-words"), "Type: 02 - 3D View Coordination. Folder: 03-Coordination / 03-Coordination 3D.");
 assert.deepEqual(checkedNames(), []);
 assert.equal(counts(), "0 of 5 checked");
 assert.deepEqual(filters(), ["all", "new", "checked", "open", "closed"]);
 assert.ok(filter("all").checked);
-assert.deepEqual([label(), note(), state()], ["Create views", "Check the worksets that get a view.", "Nothing checked"]);
+assert.deepEqual([label(), note(), state()], ["Create views", "Check each workset you want a 3D view of.", "Nothing checked"]);
 assert.ok(locked(run())); assert.ok(!problem());
 assert.equal(active(), $("search"));
 assert.equal($("prefix").value, "3D WORKSET - ");
 assert.equal(words("example"), "Example: 3D WORKSET - Architecture");
 assert.deepEqual(options("type"), ["02 - 3D View Coordination", "3D View", "Presentation 3D"]);
 assert.equal($("type").value, value("type", "02 - 3D View Coordination"));
-assert.equal(words("type-note"), "The views start with the settings of the view template 3D Coordination. It doesn't stay on them.");
+assert.equal(words("type-note"), "The views start with the settings of the view template 3D Coordination. The template is not assigned to them.");
 assert.equal(options("folder")[0], "Leave it to Revit");
 assert.deepEqual(groups(), [
   ["Folders with 3D views", ["02-Presentation / 02-Presentation 3D", "03-Coordination / ???", "03-Coordination / 03-Coordination 3D"]],
   ["Other folders", ["01-Documentation / Floor Plans"]]]);
 assert.equal($("folder").value, value("folder", "03-Coordination / 03-Coordination 3D"));
-assert.equal(words("folder-note"), "Sets View Category and View SubCategory.");
+assert.equal(words("folder-note"), "Gives the views the View Category and View SubCategory of this folder.");
 assert.ok(!shown("prefix-problem")); assert.ok(!shown("report")); assert.ok(!shown("progress")); assert.ok(!shown("btn-goto"));
 assert.deepEqual(stops(), ["Architecture"]);
-assert.ok(spoken.includes("Ready. Check the worksets that get a view."));
+assert.ok(spoken.includes("Ready. Check each workset you want a 3D view of."));
 ''')
 
     def test_scope_boxes_at_first(self):
@@ -504,7 +546,7 @@ assert.equal(view("Level 10"), "3D SCOPE BOX - Level 10");
 assert.deepEqual(filters(), ["all", "new", "checked"]);
 assert.equal($("prefix").value, "3D SCOPE BOX - ");
 assert.equal(words("example"), "Example: 3D SCOPE BOX - Core");
-assert.equal(note(), "Check the scope boxes that get a view.");
+assert.equal(note(), "Check each scope box you want a 3D view of.");
 assert.ok(box("Core").getAttribute("aria-label").startsWith("Core, 20'-0"));
 assert.equal(document.body.getAttribute("data-kind"), "box");
 ''', tool="box")
@@ -513,7 +555,8 @@ assert.equal(document.body.getAttribute("data-kind"), "box");
         self.run_page(r'''
 await open();
 assert.ok(!shown("folder"));
-assert.equal(words("folder-note"), "The Project Browser isn't sorted by a text of the views, so Revit decides where they go.");
+assert.equal(words("folder-note"), "This Project Browser has no folders to choose here, so Revit decides where the views go.");
+assert.equal(words("chosen-words"), "Type: 3D View.", "no folder to choose, so none to say");
 assert.deepEqual(options("type"), ["3D View"]);
 assert.ok(!shown("type-note"), "a type without a view template says nothing");
 await checkShown();
@@ -528,14 +571,15 @@ assert.ok(!usable("Architecture"));
 assert.equal(row("Architecture").getAttribute("data-status"), "there");
 assert.equal(row("Architecture").getAttribute("data-can"), "no");
 const shared = words("shared");
-assert.ok(shared.startsWith("5 have a view with their name already, in Views (Coordination) > 03-Coordination > "), shared);
+assert.ok(shared.startsWith("5 already have their view, in Views (Coordination) > 03-Coordination > "), shared);
 assert.deepEqual([tag("Architecture"), why("Architecture")], ["has a view", ""]);
-assert.equal(box("Architecture").getAttribute("aria-describedby"), "shared");
+assert.equal(box("Architecture").getAttribute("aria-label"), "Architecture, open. Has a view: 3D WORKSET - Architecture.");
+assert.equal(box("Architecture").getAttribute("aria-describedby"), null, "no long description on each row");
 assert.equal(counts(), "0 checked · 5 have a view");
-assert.deepEqual([note(), label()], ["Each of them has a view with this name.", "Create views"]);
+assert.deepEqual([note(), label()], ["Every workset already has its view. To make new ones, change the text before each name.", "Create views"]);
 assert.ok(locked(run())); assert.ok(locked($("btn-check"))); assert.ok(!shown("example"));
 tap(filter("new")); await flush();
-assert.equal(words("empty"), "Every workset has its view already.");
+assert.equal(words("empty"), note(), "the same sentence as the foot");
 assert.deepEqual(names(), []);
 ''', query="done")
 
@@ -543,10 +587,11 @@ assert.deepEqual(names(), []);
         self.run_page(r'''
 await control("add_view", "3D WORKSET - Links");
 await open();
-assert.ok(why("Links").startsWith("Has a view with this name, in Views (Coordination) > "), why("Links"));
+assert.ok(why("Links").startsWith("Already has its view, in Views (Coordination) > "), why("Links"));
+assert.equal(box("Links").getAttribute("aria-label"), "Links, closed. Has a view: 3D WORKSET - Links.");
 assert.ok(!shown("shared"));
 assert.equal(box("Links").getAttribute("aria-describedby"), row("Links").querySelector(".v3-why").id);
-assert.equal(counts(), "0 checked · 4 new · 1 has a view");
+assert.equal(counts(), "0 checked · 4 without a view · 1 has a view");
 assert.ok(usable("Architecture")); assert.ok(!usable("Links"));
 tap(box("Links")); await flush();
 assert.ok(!box("Links").checked); nothingWaits("preview");
@@ -591,8 +636,8 @@ assert.equal(state_.type, value("type", "02 - 3D View Coordination"));
 assert.equal(state_.folder, value("folder", "03-Coordination / 03-Coordination 3D"));
 assert.equal(label(), "Create 2 views");
 assert.ok(!locked(run()));
-assert.equal(note(), "Creates 3D views for Architecture and Links. The view of a closed workset stays empty until you open it. Undo in Revit takes back one view at a time.");
-assert.equal(state(), "Nothing made yet");
+assert.equal(note(), "Creates 3D views for Architecture and Links. A closed workset's view stays empty until you open the workset.");
+assert.equal(state(), "Ready");
 assert.equal(counts(), "2 of 5 checked");
 assert.ok(spoken.includes("2 checked"));
 await check("Links");
@@ -600,7 +645,7 @@ assert.equal(label(), "Create 1 view");
 assert.equal(note(), "Creates a 3D view for Architecture. Undo in Revit takes back one view at a time.");
 await check("Links");
 await check("Architecture");
-assert.equal(note(), "Creates a 3D view for Links. The view stays empty until you open the workset. Undo in Revit takes back one view at a time.");
+assert.equal(note(), "Creates a 3D view for Links. The view stays empty until you open the workset.");
 await check("Interiors", "Möbel", "Shared Levels and Grids");
 assert.ok(note().startsWith("Creates 3D views for 4 worksets."), note());
 ''')
@@ -694,6 +739,18 @@ await act(box("Interiors"), {shiftKey: true});
 assert.deepEqual(checkedNames(), ["Architecture"].concat([]), "a range that unchecks, up to the anchor");
 ''')
 
+    def test_page_up_and_page_down_move_ten_rows(self):
+        self.run_page(r'''
+await open();
+const all = names();
+box(all[0]).focus();
+key(active(), "PageDown"); assert.equal(active(), box(all[10])); assert.deepEqual(stops(), [all[10]]);
+key(active(), "PageDown"); assert.equal(active(), box(all[20]));
+key(active(), "PageUp"); assert.equal(active(), box(all[10]));
+key(active(), "PageUp"); key(active(), "PageUp"); assert.equal(active(), box(all[0]));
+key(active(), "End"); key(active(), "PageDown"); assert.equal(active(), box(all[199]));
+''', query="many")
+
     def test_a_range_passes_over_what_can_not_be_checked(self):
         self.run_page(r'''
 await control("add_view", "3D WORKSET - Links");
@@ -743,16 +800,41 @@ assert.ok(words("prefix-problem").startsWith("Revit names can't have any of thes
 assert.equal($("prefix").getAttribute("aria-invalid"), "true");
 for (const name of names()) { assert.equal(why(name), ""); assert.equal(tag(name), ""); assert.ok(!usable(name)); }
 assert.ok(!shown("shared")); assert.ok(!shown("example"));
-assert.equal(box("Architecture").getAttribute("aria-describedby"), "prefix-problem");
-assert.equal(counts(), "0 checked");
-assert.equal(note(), "None of them can get a view with this name. Change the text before each name.");
+assert.equal(state(), "Can't create yet");
+assert.equal(counts(), "1 of 5 checked", "what is checked, not what can be made");
+assert.ok(box("Architecture").checked, "the check is still to be seen");
+assert.ok(!box("Interiors").checked);
+assert.equal(row("Architecture").getAttribute("data-can"), "later", "a locked box, not a dash");
+assert.equal(box("Architecture").getAttribute("aria-label"), "Architecture, open. No view until the text before the name is changed.");
+assert.equal(box("Architecture").getAttribute("aria-describedby"), null);
+tap(box("Architecture")); await flush(); assert.ok(box("Architecture").checked, "locked");
+assert.equal(note(), "Revit won't take these names. Change the text before each name.");
 assert.ok(problem()); assert.ok(locked(run())); assert.equal(label(), "Create views");
 assert.ok(shown("btn-goto"));
+tap(filter("checked")); await flush();
+assert.deepEqual(names(), ["Architecture"], "Checked shows what looks checked");
+tap(filter("all")); await flush();
 $("search").focus();
 tap($("btn-goto")); assert.equal(active(), $("prefix"));
+$("search").focus();
+await esc();
+assert.ok(asked().startsWith("Close without creating? You checked 1 workset."), "the check isn't lost without a word");
+await answerDialog("Keep working");
 type($("prefix"), "3D WORKSET - "); await rest();
 assert.ok(!shown("prefix-problem")); assert.deepEqual(checkedNames(), ["Architecture"], "the check was kept");
 assert.equal(label(), "Create 1 view");
+''')
+
+    def test_with_a_bad_text_the_reason_is_announced_first(self):
+        self.run_page(r'''
+await open(); await check("Architecture"); await rest();
+type($("prefix"), "A: "); await rest(); await wait(600);
+const heard = spoken[spoken.length - 1];
+assert.ok(heard.startsWith("Revit names can't have any of these:"), heard);
+assert.ok(heard.endsWith(" Change the text before each name."), heard);
+spoken.length = 0;
+tap(run()); await flush();
+assert.equal(spoken[spoken.length - 1], heard);
 ''')
 
     def test_names_that_are_the_same_are_not_the_prefix(self):
@@ -767,6 +849,19 @@ assert.equal(words("shared"), "3 can't get a view. Another scope box would give 
 assert.ok(usable("Core"));
 ''', tool="box")
 
+    def test_with_more_than_one_reason_for_a_dash_a_row_says_its_own(self):
+        self.run_page(r'''
+await control("rename", "Level 2", "level 1");
+await control("add_view", "3D SCOPE BOX - Core");
+await open();
+assert.equal(why("Level 1"), "Another scope box would give its view the same name.");
+assert.equal(tag("Level 1"), "");
+assert.ok(why("Core").startsWith("Already has its view, in "));
+assert.ok(!shown("shared"));
+assert.equal(box("Level 1").getAttribute("aria-describedby"), row("Level 1").querySelector(".v3-why").id, "not said above, so it is the description");
+assert.ok(box("Level 1").getAttribute("aria-label").endsWith(". Can't get a view."));
+''', tool="box")
+
     def test_a_scope_box_that_can_not_be_read_keeps_its_own_reason(self):
         self.run_page(r'''
 await control("flatten", "Lobby");
@@ -777,6 +872,8 @@ assert.equal(row("Lobby").getAttribute("data-status"), "wrong");
 type($("prefix"), "A: "); await rest();
 assert.ok(words("prefix-problem").startsWith("Revit names"));
 assert.equal(why("Lobby"), "Revit does not say where it is.", "its own reason stays");
+assert.equal(row("Lobby").getAttribute("data-can"), "no");
+assert.equal(box("Lobby").getAttribute("aria-label"), "Lobby. Can't get a view.");
 assert.equal(why("Core"), "");
 ''', tool="box")
 
@@ -785,7 +882,7 @@ assert.equal(why("Core"), "");
 await control("add_view", "X Architecture");
 await open(); await check("Architecture", "Interiors");
 type($("prefix"), "X "); await rest();
-assert.ok(!usable("Architecture")); assert.ok(why("Architecture").startsWith("Has a view"));
+assert.ok(!usable("Architecture")); assert.ok(why("Architecture").startsWith("Already has its view"));
 assert.deepEqual(checkedNames(), ["Interiors"]);
 assert.equal(label(), "Create 1 view");
 type($("prefix"), "Y "); await rest();
@@ -811,10 +908,23 @@ assert.ok(shown("type-note"));
 await open();
 await choose($("folder"), value("folder", "01-Documentation / Floor Plans"));
 assert.equal(last("preview").kwargs.state.folder, $("folder").value);
-assert.equal(words("folder-note"), "Sets View Category and View SubCategory.");
+assert.equal(words("folder-note"), "Gives the views the View Category and View SubCategory of this folder.");
+assert.ok(spoken.includes(words("folder-note")), "choosing a folder says the note under it");
+assert.ok(words("chosen-words").endsWith("Folder: 01-Documentation / Floor Plans."), words("chosen-words"));
+spoken.length = 0;
 await choose($("folder"), "");
+assert.equal(spoken[0], words("folder-note"));
+assert.ok(words("chosen-words").endsWith("Folder: left to Revit."), words("chosen-words"));
 assert.equal(last("preview").kwargs.state.folder, "");
 assert.equal(words("folder-note"), "Sets no View Category or View SubCategory, so the views may be listed under ???.");
+''')
+
+    def test_change_settings_brings_them_into_view(self):
+        self.run_page(r'''
+narrow(); await open();
+tap($("btn-settings"));
+assert.equal(active(), $("prefix"));
+assert.equal($("step-name").scrolled.block, "start");
 ''')
 
     def test_a_project_without_a_3d_view_type(self):
@@ -856,7 +966,7 @@ tap(run()); await flush();
 assert.equal(note(), "The list is updating. Look at it, then press the button again.");
 nothingWaits("apply");
 await serve("preview");
-assert.equal(note(), "Look at the list, then press again. Creates 3D views for Architecture and Interiors. Undo in Revit takes back one view at a time.");
+assert.equal(note(), "Look at the list, then press again. Creates 3D views for Architecture and Interiors.");
 nothingWaits("apply");
 ''')
 
@@ -1016,7 +1126,7 @@ tap(run()); await flush();
 assert.equal(sent("apply").length, 1);
 await wait(1000);
 assert.ok(!locked(run()));
-assert.ok(note().startsWith("Goes on with the views that are left. "), note());
+assert.equal(note(), "Creates the 3D views that are left, for 4 worksets. A closed workset's view stays empty until you open the workset.");
 ''')
 
     def test_some_are_refused(self):
@@ -1026,13 +1136,14 @@ await control("refuse", "3D WORKSET - Links", "3D WORKSET - Möbel");
 await runAll();
 assert.equal(reportTitle(), "Done, but not all of it");
 assert.ok(reportText().includes("Made 3 of 5 views."));
-assert.ok(reportText().includes("Not made: 2 views"));
-assert.equal(reportText().split("Revit would not make it").length, 2, "one sentence for both");
+assert.ok(reportText().includes("Not made (2)"), reportText());
+assert.equal(reportText().split("Revit refused: ").length, 2, "one sentence for both");
 assert.ok(reportText().includes("3D WORKSET - Links, 3D WORKSET - Möbel"));
 assert.equal(active(), $("report"));
 assert.deepEqual(checkedNames(), ["Links", "Möbel"]);
 assert.equal(body(), "partial"); assert.equal(state(), "Partly done");
-assert.ok(note().startsWith("Tries the refused views again. Creates 3D views for Links and Möbel."), note());
+assert.ok(note().startsWith("Tries again to create 3D views for Links and Möbel."), note());
+assert.ok(sentences(note()) <= 2, note());
 assert.ok(spoken.some(w => w.includes("2 views not made, listed in the report.")));
 ''')
 
@@ -1041,8 +1152,9 @@ assert.ok(spoken.some(w => w.includes("2 views not made, listed in the report.")
 await open(); await check("Links", "Architecture");
 await control("refuse", "3D WORKSET - Links");
 await runAll();
-assert.ok(reportText().includes("Not made: 3D WORKSET - Links"));
-assert.ok(note().startsWith("Tries the refused view again. "), note());
+assert.ok(reportText().includes("Not made (1)"), reportText());
+assert.ok(reportText().includes("3D WORKSET - Links"));
+assert.ok(note().startsWith("Tries again to create a 3D view for Links."), note());
 ''')
 
     def test_all_are_refused(self):
@@ -1054,7 +1166,7 @@ assert.ok(!reportText().includes("No view was made"), "the title says it");
 assert.equal(state(), "Not made"); assert.equal(body(), "failure");
 assert.equal(active(), $("report"));
 assert.equal(label(), "Create 5 views");
-assert.ok(note().startsWith("Tries the refused views again. "));
+assert.ok(note().startsWith("Tries again to create 3D views for 5 worksets."), note());
 ''', query="fails")
 
     def test_unsure_is_serious(self):
@@ -1108,6 +1220,115 @@ assert.ok(reportText().includes("Views > 1 > 3D View: View A"));
 assert.ok(reportText().includes("Views > 2 > 3D View: View B"));
 ''')
 
+    def test_the_report_says_where_straight_after_the_summary(self):
+        self.run_page(r'''
+await open(); await checkShown();
+await control("refuse", "3D WORKSET - Links", "3D WORKSET - Möbel");
+await runAll();
+const lines = reportLines();
+assert.equal(lines[0], "Made 3 of 5 views.");
+assert.ok(lines[1].startsWith("They are in Views (Coordination) > "), lines[1]);
+assert.ok(lines[2].startsWith("Not made (2)"), lines[2]);
+assert.equal(lines[lines.length - 1], "Undo in Revit takes back one view at a time.");
+tap($("btn-copy")); await flush();
+assert.ok(copied.includes("\nNot made (2)\n"), copied);
+''')
+
+    def test_a_report_of_something_that_may_be_left(self):
+        self.run_page(r'''
+await open(); await checkShown();
+tap(run()); await serve("apply");
+await happen({event: "views_finished", data: {status: "unsure", summary: "Made 1 of 5 views", why: "Revit did not confirm that the view is gone.",
+  rows: [{id: "workset-1", name: "View A", reason: "", note: "", where: "Views > 3D"}, {id: "workset-2", name: "View B", reason: "Something of this view may be left.", note: "", where: ""}],
+  left: [{id: "workset-3", name: "View C"}]}});
+await settle();
+assert.equal(reportTitle(), "Check the project");
+assert.equal($("report").getAttribute("data-tone"), "danger");
+const lines = reportLines();
+assert.deepEqual(lines.slice(0, 3), ["Made 1 of 5 views.", "It is in Views > 3D.", "Revit did not confirm that the view is gone."]);
+assert.ok(lines[3].startsWith("Not made (1)"), lines[3]);
+assert.ok(lines[4].startsWith("Not tried yet"), lines[4]);
+assert.equal(lines[5], "Undo in Revit takes back one view at a time.");
+''')
+
+    def test_a_view_that_the_project_browser_leaves_out_has_no_place(self):
+        self.run_page(r'''
+await open(); await check("Architecture", "Interiors");
+tap(run()); await serve("apply");
+await happen({event: "views_finished", data: {status: "success", summary: "Made 2 views", why: "", left: [], rows: [
+  {id: "workset-1", name: "View A", reason: "", note: "", where: "Views > 3D"}, {id: "workset-2", name: "View B", reason: "", note: "Left out.", where: ""}]}});
+await settle();
+assert.ok(reportLines().includes("1 view is in Views > 3D."), reportText());
+''')
+
+    def test_the_undo_sentence_moves_to_the_report_after_the_first_run(self):
+        self.run_page(r'''
+await open(); await check("Architecture");
+assert.ok(note().includes("Undo in Revit"));
+await runAll();
+assert.ok(reportText().includes("Undo in Revit takes back one view at a time."));
+await check("Interiors");
+assert.equal(note(), "Creates a 3D view for Interiors.");
+tap($("btn-dismiss")); await flush();
+assert.ok(!note().includes("Undo"));
+''')
+
+    def test_the_list_says_the_path_only_while_no_report_has_it(self):
+        self.run_page(r'''
+await open(); await checkShown();
+await runAll();
+assert.equal(words("shared"), "5 already have their view.");
+tap($("btn-dismiss")); await flush();
+assert.ok(words("shared").startsWith("5 already have their view, in Views (Coordination) > "), words("shared"));
+''')
+
+    def test_a_press_in_the_second_after_a_run_says_one_moment(self):
+        self.run_page(r'''
+await open(); await check("Architecture");
+tap(run()); await settle(); await work();
+spoken.length = 0;
+tap(run()); await flush();
+assert.deepEqual(spoken, ["One moment."]);
+assert.equal(sent("apply").length, 1);
+''')
+
+    def test_a_long_list_keeps_its_rows_and_its_place(self):
+        self.run_page(r'''
+measured(); await open(); await check("Architecture");
+const kept = row("Links");
+$("list").scrollTop = 120;
+await runAll();
+assert.strictEqual(row("Links"), kept, "painted again, not built again");
+assert.equal($("list").scrollTop, 120);
+''')
+        # Rows above the first in view leave the list: it stays where it is.
+        self.run_page(r'''
+measured(); await open(); await check("Architecture");
+tap(filter("new")); await flush();
+$("list").scrollTop = 60;                         // Interiors is first in view, 10 px of it out of sight
+await runAll();
+assert.deepEqual(names(), ["Interiors", "Links", "Möbel", "Shared Levels and Grids"]);
+assert.equal($("list").scrollTop, 10);
+''')
+        # Other rows than before are built again, and the first in view stays.
+        self.run_page(r'''
+measured(); await open();
+const kept = row("Links");
+$("list").scrollTop = 120;                        // Links is first in view, 20 px of it out of sight
+await control("delete", "Architecture");
+await comeBack();
+assert.notStrictEqual(row("Links"), kept);
+assert.equal($("list").scrollTop, 70);
+''')
+        # The first in view is gone: the next one takes its place.
+        self.run_page(r'''
+measured(); await open();
+$("list").scrollTop = 120;
+await control("delete", "Links");
+await comeBack();
+assert.equal($("list").scrollTop, 120, "Möbel is where Links was");
+''')
+
     def test_a_changed_project_is_not_an_error(self):
         self.run_page(r'''
 await open(); await check("Architecture", "Interiors");
@@ -1115,7 +1336,7 @@ await control("rename", "Architecture", "Arch");
 tap(run()); await settle();
 assert.equal(await control("views_made", "3D WORKSET - "), 0);
 assert.equal(reportTitle(), "Nothing was made");
-assert.ok(reportText().includes("The project changed since you looked at the list."));
+assert.ok(reportText().includes("The project changed since you looked at the list. Look at the list, then press the button again."));
 assert.ok(reportText().includes("Architecture: It is called Arch now."), reportText());
 assert.equal(body(), "ready"); assert.ok(!problem());
 assert.equal(state(), "Project changed");

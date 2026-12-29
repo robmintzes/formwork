@@ -73,7 +73,7 @@
       <div class="ws-segment v3-filter" id="filter" role="radiogroup" aria-label="Which ones to show">
         <span class="ws-segment__indicator" aria-hidden="true"></span>
         <label id="show-all-label"><input type="radio" name="v3-show" id="show-all" value="all"><span>All</span></label>
-        <label id="show-new-label"><input type="radio" name="v3-show" id="show-new" value="new"><span>New</span></label>
+        <label id="show-new-label"><input type="radio" name="v3-show" id="show-new" value="new"><span>No view<span class="v3-filter__more"> yet</span></span></label>
         <label id="show-checked-label"><input type="radio" name="v3-show" id="show-checked" value="checked"><span>Checked</span></label>
         <label id="show-open-label" hidden><input type="radio" name="v3-show" id="show-open" value="open"><span>Open</span></label>
         <label id="show-closed-label" hidden><input type="radio" name="v3-show" id="show-closed" value="closed"><span>Closed</span></label>
@@ -83,6 +83,7 @@
       <button class="ws-tool v3-link" id="btn-check" type="button" aria-disabled="true">Check all shown</button>
       <button class="ws-tool v3-link" id="btn-uncheck" type="button" aria-disabled="true">Uncheck all shown</button>
     </div>
+    <p class="v3-chosen" id="chosen" hidden><span id="chosen-words"></span> <button class="ws-tool v3-link" id="btn-settings" type="button">Change settings</button></p>
     <p class="ws-problem" id="list-problem" hidden></p>
     <p class="v3-shared" id="notice" hidden></p>
     <p class="v3-shared" id="shared" hidden></p>
