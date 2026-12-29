@@ -1629,6 +1629,26 @@ class SharedTests(ToolCase):
         done = self.apply()
         self.assertEqual((done["undo"], done["undo_note"]), (False, ""), "nobody should undo that by hand")
 
+    def test_a_project_that_is_behind_makes_nothing(self):
+        self.shared([*TWO, support.ROWS[5]])
+        self.doc.behind = True
+        before = Path(self.path).read_bytes()
+        done = self.apply()
+        self.assertEqual((done["status"], done["applied"], self.steps(), Path(self.path).read_bytes(), self.doc.borrowed_now), ("failed", [], [], before, []))
+        self.assertIn("a material that would be made can be there already", done["message"])
+        self.assertIn("Collaborate > Reload Latest", done["message"])
+        self.doc.behind = False
+        self.assertEqual((self.apply()["status"], self.doc.asked), ("success", 2))
+
+    def test_whether_a_project_is_behind_is_only_asked_when_something_is_made(self):
+        self.shared()
+        self.doc.behind = True
+        self.assertEqual((self.apply()["status"], self.doc.asked), ("success", 0))
+        self.shared([*TWO, support.ROWS[5]])
+        self.doc.IsDetached = True
+        self.call("reload")
+        self.assertEqual((self.apply()["status"], self.doc.asked), ("success", 0), "a detached copy has nobody to ask")
+
     def test_undo_after_a_run_that_borrowed_and_failed(self):
         self.shared()
         self.doc.failures = [("Materials Batch", ("Error", "Not today."))]
