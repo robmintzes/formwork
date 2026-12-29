@@ -236,7 +236,9 @@ def surprises(shown, now):
         if other is None:
             found.append({"name": row["name"], "what": "It is no longer there."})
         elif other != row:
-            found.append({"name": row["name"], "what": other["why"] if other["why"] != row["why"] and other["why"] else "Something about it has changed, or about its tags or what hangs on it."})
+            parts = [words for words, keys in (("its values", ("lost", "keeps")), ("its tags", ("tags",)), ("what is deleted with it", ("goes",))) if any(row[key] != other[key] for key in keys)]
+            what = u"Something is different about {}.".format(u" and ".join([u", ".join(parts[:-1])] * (len(parts) > 1) + parts[-1:]) or "it")
+            found.append({"name": row["name"], "what": other["why"] if other["why"] != row["why"] and other["why"] else what})
     if shown["target"] != now["target"]:
         found.append({"name": "", "what": "The new type is no longer there."})
     return found

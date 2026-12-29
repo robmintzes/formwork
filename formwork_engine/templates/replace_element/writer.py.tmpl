@@ -70,8 +70,6 @@ def _make(doc, kind, point, level, floor):
     if made is None:
         raise Refused("Revit did not make a new one.")
     doc.Regenerate()
-    if floor is not None and (made.Host is None or made.Host.Id != floor.Id):
-        raise Refused("It isn't on the floor.")
     return made
 
 
@@ -145,7 +143,6 @@ def _mirror(doc, made):
 
 def _stand(doc, made, point, facing, mirrored):
     """Put a new element where an old one stands, turned and mirrored the same way. Returns whether it is mirrored as that one was."""
-    _put(doc, made, point)
     same = _is_mirrored(made) == mirrored or _mirror(doc, made)
     now = reader.ways_of(made)[1]
     angle = math.atan2(rules.cross(now, facing), now[0] * facing[0] + now[1] * facing[1])
@@ -191,7 +188,7 @@ def _carry(doc, element, values):
 
 def _end_of(tag):
     """Whether the leader of a tag ends where somebody has put it, or None without a leader that says so."""
-    end, _ = refused(lambda: tag.LeaderEndCondition) if tag.HasLeader else (None, None)
+    end, _ = refused(lambda: tag.LeaderEndCondition)
     return None if end is None else end == DB.LeaderEndCondition.Free
 
 
@@ -355,6 +352,7 @@ def _change(doc, element, kind):
 def _replace(doc, element, kind, row, values, remade):
     """Put a new element in the place of an old one, and delete that. Returns what ``_one`` does."""
     point, (hand, facing), over, pinned = element.Location.Point, reader.ways_of(element), reader.is_upside_down(element), element.Pinned
+    on_floor = reader.floor_of(element) is not None
     made = place(doc, kind, element)
     same = _stand(doc, made, point, facing, rules.is_mirrored(hand, facing, over))
     if not same and not row["mirrored"]:
@@ -372,6 +370,8 @@ def _replace(doc, element, kind, row, values, remade):
     if made.GetTypeId() != kind.Id:
         raise Refused("Revit gave the new one another type.")
     _check_place(made, point, hand, facing, same and not over)
+    if on_floor and not row["host"] and reader.floor_of(made) is None:
+        tags.notes.append("It no longer follows the floor that it stood on.")
     return {"new": made.UniqueId, "lost": lost, "tags": tags.gone(), "notes": tags.notes, "remade": tags.new, "point": _point_of(made)}
 
 
@@ -458,9 +458,8 @@ def _look_at(doc, kind, read):
     made = place(doc, kind, first)
     _put(doc, made, first.Location.Point)
     seen = {"keys": reader.keys_of(made), "tag_types": [], "flips": True, "floor": False}
-    if read[0]["tags"]:
-        _carry(doc, made, [each for each in read[0]["values"] if each["key"] in _keys(PHASES)])
-        seen["tag_types"] = _fitting(doc, made, first.Location.Point, _views(doc, elements))
+    _carry(doc, made, [each for each in read[0]["values"] if each["key"] in _keys(PHASES)])         # or the views of its tags may not show it
+    seen["tag_types"] = _fitting(doc, made, first.Location.Point, _views(doc, elements))
     on_floor = [element for element in elements if reader.floor_of(element) is not None]
     if on_floor:
         seen["floor"] = reader.floor_of(made if on_floor[0] is first else place(doc, kind, on_floor[0])) is not None

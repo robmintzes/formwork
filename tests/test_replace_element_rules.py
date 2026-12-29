@@ -187,8 +187,10 @@ class ListTests(RulesCase):
         self.assertEqual(different(same, dict(other, values=[]), type_mark="C2"), [], "nothing that matters to them")
         self.assertEqual(different(same), [("Chair : A", "It is no longer there.")])
         self.assertEqual(different(same, dict(other, why="It is in a group.")), [("Chair : A", "It is in a group.")])
-        for changed in (dict(other, tags=[self.tag("n")]), dict(other, values=[self.value("Finish")]), dict(other, goes=[{"id": "d", "name": "Dimensions"}])):
-            self.assertEqual(different(same, changed), [("Chair : A", "Something about it has changed, or about its tags or what hangs on it.")])
+        tags, values, goes = dict(tags=[self.tag("n")]), dict(values=[self.value("Finish")]), dict(goes=[{"id": "d", "name": "Dimensions"}])
+        for changed, what in ((tags, "its tags"), (values, "its values"), (goes, "what is deleted with it"), (dict(tags, **goes), "its tags and what is deleted with it"),
+                              (dict(tags, **dict(values, **goes)), "its values, its tags and what is deleted with it"), (dict(host="Walls"), "it")):
+            self.assertEqual(different(same, dict(other, **changed)), [("Chair : A", "Something is different about {}.".format(what))])
         self.assertEqual(self.rules.surprises(shown, self.rules.build([same, other], None, {}))[-1], {"name": "", "what": "The new type is no longer there."})
 
 

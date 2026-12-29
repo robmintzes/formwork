@@ -210,8 +210,8 @@ def dimensions_by_element(doc):
     found = {}
     for dimension in DB.FilteredElementCollector(doc).OfClass(DB.Dimension):
         there, _ = refused(lambda: [reference.ElementId for reference in dimension.References or []])
-        for key in set(eid_int(key) for key in there or []):
-            found.setdefault(key, []).append((dimension, there))
+        for key in there or []:
+            found.setdefault(eid_int(key), []).append((dimension, there))
     return found
 
 

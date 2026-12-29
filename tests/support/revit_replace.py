@@ -68,7 +68,7 @@ class Parameter(object):
     def __init__(self, element, asked):
         self.element, self.asked = element, asked
         self.Definition = plain(Name=asked.name, GetDataType=staticmethod(lambda: plain(TypeId=asked.data)))
-        self.StorageType, self.IsReadOnly, self.IsShared = asked.kind, asked.read_only or asked.name in HEIGHTS and asked.name != element.Document.offset, bool(asked.guid)
+        self.StorageType, self.IsReadOnly, self.IsShared = asked.kind, asked.read_only or asked.name in HEIGHTS and asked.name not in (element.Document.offset, element.Document.deaf), bool(asked.guid)
         self.Id, self.GUID = ElementId(asked.number if asked.number is not None else 900000 + asked.other + sum(ord(letter) for letter in asked.name)), asked.guid
 
     def _level(self):
@@ -77,7 +77,7 @@ class Parameter(object):
 
     @property
     def value(self):
-        if self.asked.name in HEIGHTS:
+        if self.asked.name in HEIGHTS and self.asked.name != self.element.Document.deaf:
             return self.element.point.Z - self._level()
         return self.element.said.get(self.asked.name, self.asked.start)
 
@@ -110,15 +110,15 @@ class Parameter(object):
             raise AssertionError("A {0} for a {1}".format(type(value), self.asked.kind))
         if self.asked.name in doc.refuses_values:
             return False
-        if self.asked.name in HEIGHTS:
+        if self.asked.name in HEIGHTS and self.asked.name != doc.deaf:
             self.element.point = XYZ(self.element.point.X, self.element.point.Y, self._level() + value)
             return True
         said = dict(self.element.said)
         said[self.asked.name] = value
-        for one, other in doc.follow:           # as a depth that is worked out from a width
-            if one == self.asked.name:
-                said[other] = value
         self.element.said = said
+        for one, other in doc.follow:           # as a depth that is worked out from a width, once Revit regenerates
+            if one == self.asked.name:
+                doc.pending.append((self.element, other, value))
         return True
 
 
@@ -392,13 +392,14 @@ class Document(revit_curves.Document):
     """``goes_too`` is deleted along with an element without being announced. ``refuses_values`` are the names of parameters that keep what they say, ``slips`` moves an
     element when its type is changed, and ``turns`` turns a new one a little. ``unfit`` are the names of tag types that can't be on anything, ``follow`` [(name, name)] of parameters
     of which one sets the other, ``offset`` the parameter that lifts what stands on a level (None: only moving does), ``on_floors`` whether a new one can have a floor as its host,
-    ``mirrors`` whether Revit can mirror a family without a control, and ``phase_now`` the phase that new ones get."""
+    ``deaf`` one that can be set and lifts nothing, ``mirrors`` whether Revit can mirror a family without a control, and ``phase_now`` the phase that new ones get."""
 
     def __init__(self, title="Harbor Library"):
         revit_curves.Document.__init__(self, title)
         self.categories_ = {}
         self.adds_level, self.one_each, self.refuses_values, self.slips, self.turns, self.option, self.IsDetached, self.newer = True, False, (), False, 0.0, None, False, {}
         self.unfit, self.follow, self.offset, self.on_floors, self.mirrors, self.phase_now, self.makes_nothing, self.used = (), (), HEIGHTS[0], True, True, None, False, []
+        self.deaf, self.pending = None, []
         self.Create = plain(NewFamilyInstance=staticmethod(self._place))
 
     def add(self, element):
@@ -427,13 +428,20 @@ class Document(revit_curves.Document):
 
     def fits(self, kind, element):
         """Whether a tag of this type can be on an element."""
-        return kind._name not in self.unfit and kind.Category.IsTagCategory and kind.Category.Name in (element.Category.Name[:-1] + " Tags", element.Category.Name + " Tags", "Multi-Category Tags")
+        return kind._name not in self.unfit and kind.Category.IsTagCategory and kind.Category.Name in (
+            element.Category.Name[:-1] + " Tags", element.Category.Name + " Tags", "Multi-Category Tags", "Keynote Tags")
+
+    def Regenerate(self):
+        revit_curves.Document.Regenerate(self)
+        for element, name, value in self.pending:
+            element.said = dict(element.said, **{name: value})
+        self.pending = []
 
     @staticmethod
     def shows_in(view, element):
-        """A view shows what is of its phase, when it has one."""
-        phase = getattr(view, "phase", None)
-        return phase is None or element.said.get("Phase Created") == phase.Id
+        """A view shows what is of its phase, when it has one, and in its range."""
+        phase, (low, high) = getattr(view, "phase", None), getattr(view, "range", (-1000, 1000))
+        return (phase is None or element.said.get("Phase Created") == phase.Id) and low <= element.point.Z <= high
 
     def _place(self, point, kind, *more):
         """On a floor and a level, on a level, or on nothing."""

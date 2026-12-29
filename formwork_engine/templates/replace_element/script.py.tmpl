@@ -63,7 +63,7 @@ class ReplaceElementWindow(WebToolWindow):
     def _try_out(self, key):
         """The type with this id as rules.py has it, or None without one. To look at it, Revit makes one and takes it back, which may say that the project has changed."""
         kind = self.doc.GetElement(key) if key else None
-        if kind is None or not self._read():
+        if kind is None:
             return None
         if self.target is None or self.target["id"] != key:
             read = self._read()
@@ -165,6 +165,15 @@ class ReplaceElementWindow(WebToolWindow):
             self.picked = new + left
             self._select(new)
         return {"done": done}
+
+    @expose
+    def select(self, ids=None):
+        """Select some of the elements in Revit, such as those that the report says stayed as they were. Returns how many of them are there."""
+        self._at_home()
+        there = [key for key in ids or [] if key in self.picked and self.doc.GetElement(key) is not None]
+        if there:
+            self._select(there)
+        return {"selected": len(there)}
 
     def _select(self, keys):
         try:

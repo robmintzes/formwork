@@ -16,11 +16,27 @@
   // Sentences that rules.py says, and that the page knows.
   var NO_FIT = "This tag can't be on the new category.", BOUND = "It belongs to another annotation.";
   var PINNED = "It is pinned.", UNSURE = "The change may be partly there";
-  var VALUE_HEADS = {
-    "The new type doesn't have it.": "The new type doesn't have",
-    "The new type sets it itself.": "The new type sets these itself",
-    "The old type set it itself.": "The old type set these itself, and the new one doesn't",
-    "It is another kind of value there.": "The new type has another kind of value for"
+  // Why a value doesn't come along, but for the plain case, that the new type doesn't have it.
+  var VALUE_WHY = {
+    "The new type doesn't have it.": "",
+    "The new type sets it itself.": "the new type sets it itself",
+    "The old type set it itself.": "the old type set it itself",
+    "It is another kind of value there.": "another kind of value there",
+    "There are several with this name.": "there are several with this name"
+  };
+  // The same reasons over more than one element.
+  var OVER_MANY = {
+    "It is pinned.": "They are pinned.",
+    "It is of this type already.": "They are of this type already.",
+    "It is an in-place family.": "They are in-place families.",
+    "It is a part of another family.": "They are parts of other families.",
+    "It is in a group. Edit the group, or ungroup it first.": "They are in groups. Edit the groups, or ungroup them first.",
+    "It is in an assembly. Take it out first.": "They are in assemblies. Take them out first.",
+    "It is in another design option than the one that is active, or in the main model.": "They are in another design option than the one that is active, or in the main model.",
+    "Someone else is editing it.": "Someone else is editing them.",
+    "It was changed in the central model. Reload Latest, then come back.": "They were changed in the central model. Reload Latest, then come back.",
+    "It isn't placed at one point, so nothing else can take its place.": "They aren't placed at one point, so nothing else can take their place.",
+    "It is tilted, and a new one would stand upright.": "They are tilted, and new ones would stand upright."
   };
   var HOSTS = { Walls: "a wall", Ceilings: "a ceiling", Floors: "a floor", Roofs: "a roof" };
   var UNDO = "One Undo takes it all back.";
@@ -37,7 +53,7 @@
     early: false, onScreen: null, back: null, away: false, slide: false,
     query: "", category: "", active: "", list: null, rows: {}, numbers: {}, types: {},
     pictures: {}, asking: {}, noPicture: {}, inflight: 0, seen: [],
-    unfolded: {}, shown: {}, menus: {}, report: "", outcome: null, lead: ""
+    unfolded: {}, shown: {}, menus: {}, report: "", outcome: null, lead: "", ran: false
   };
 
   function has(object, key) { return Object.prototype.hasOwnProperty.call(object, key); }
@@ -226,10 +242,7 @@
     });
     var draw = [];
     for (var index = Math.max(0, first - SPARE); first >= 0 && index <= Math.min(entries.length - 1, last + SPARE); index += 1) draw.push(index);
-    // The row that the keyboard is on stays drawn, or the list would point at nothing.
     var held = has(list.at, S.active) ? list.at[S.active] : -1;
-    if (held >= 0 && draw.indexOf(held) < 0) draw.push(held);
-    draw.sort(function (a, b) { return a - b; });
     var rows = {}, nodes = draw.map(function (at) {
       var entry = entries[at], node = S.rows[entry.key] || drawRow(entry);
       rows[entry.key] = node;
@@ -246,7 +259,7 @@
     arrange(space, nodes);
     list.inView = entries.slice(Math.max(0, first), last + 1).filter(function (entry) { return entry.type; })
       .map(function (entry) { return entry.type.id; });
-    if (held >= 0) box.setAttribute("aria-activedescendant", rowId(S.active));
+    if (draw.indexOf(held) >= 0) box.setAttribute("aria-activedescendant", rowId(S.active));
     else box.removeAttribute("aria-activedescendant");
     pump();
   }
@@ -259,7 +272,16 @@
   }
   function moveInList(event) {
     if (!S.list || event.ctrlKey || event.altKey || event.metaKey) return;
-    var ids = S.list.ids, at = ids.indexOf(S.active), key = event.key;
+    var ids = S.list.ids, key = event.key;
+    // Scrolled away from by the mouse: the keyboard goes on from what is in view.
+    if (!has(S.list.at, S.active) && /^(Arrow|Page)/.test(key) && S.list.inView.length) {
+      event.preventDefault();
+      S.active = S.list.inView[0];
+      reveal(S.active);
+      paintList();
+      return;
+    }
+    var at = ids.indexOf(S.active);
     if (key === "Enter" || key === " ") {
       event.preventDefault();
       if (!event.repeat && at >= 0) choose(S.active);
@@ -272,6 +294,13 @@
     if (!ids.length) return;
     S.active = ids[Math.max(0, Math.min(ids.length - 1, to))];
     reveal(S.active);
+    paintList();
+  }
+  // Enter never chooses a type that is out of view.
+  function scrolled() {
+    paintList();
+    if (!S.list || !S.active || S.list.inView.indexOf(S.active) >= 0) return;
+    S.active = "";
     paintList();
   }
   // Where the keyboard starts: on the chosen type, or on the first one in view.
@@ -402,8 +431,9 @@
   function paintOld() {
     var holder = $("old-side"), elements = S.data.elements, number = sum(elements, function (each) { return each.count; });
     var marks = !plan();                    // once there is a new type, one line says what becomes of them
-    var key = JSON.stringify([elements, marks, S.unfolded.old]);
-    S.seen = (S.unfolded.old ? elements : elements.slice(0, FOLD)).map(function (each) { return each.type; });
+    var closed = !!S.type && elements.length > 3 && !S.unfolded["all old"];         // the cards name them all
+    var key = JSON.stringify([elements, marks, closed, S.unfolded.old]);
+    S.seen = closed ? [] : (S.unfolded.old ? elements : elements.slice(0, FOLD)).map(function (each) { return each.type; });
     if (S.shown.old === key) return;
     S.shown.old = key;
     rebuild(holder, function () {
@@ -417,7 +447,15 @@
         make("span", "re-side__detail", each.category, names);
         if (marks && each.type_mark) make("span", "re-side__detail", "Type Mark " + each.type_mark, names);
       }
-      if (elements.length === 1) one(make("div", "re-side__one", "", holder), elements[0], elements[0].name);
+      if (closed) {
+        var open = button("re-more", "Show them", holder);
+        open.setAttribute("aria-expanded", "false");
+        open.setAttribute("data-at", "more old");           // where the button of the open list is
+        open.addEventListener("click", function () {
+          S.unfolded["all old"] = true;
+          paint();
+        });
+      } else if (elements.length === 1) one(make("div", "re-side__one", "", holder), elements[0], elements[0].name);
       else if (elements.length) {
         folded(holder, "re-side__list", elements, "old", function (item, each) { one(item, each, each.count + " x " + each.name); });
       }
@@ -468,8 +506,9 @@
   function valueWords(value, group) {
     var shown = value.shown.filter(Boolean), said = shown.slice(0, FOLD).join(", ");
     if (shown.length > FOLD) said += " and " + (shown.length - FOLD) + " more";
-    if (value.count < group.count) said += (said ? ", " : "") + "on " + value.count + " of " + group.count;
-    return said ? value.name + " (" + said + ")" : value.name;
+    if (value.count < group.count) said += (said ? ", " : "") + "on " + value.count + " of the " + group.count;
+    var why = has(VALUE_WHY, value.why) ? VALUE_WHY[value.why] : value.why.replace(/\.$/, "");
+    return value.name + (said ? ": " + said : "") + (why ? " (" + why + ")" : "");
   }
   // Each reason once, with its values after it, in the order that they first come.
   function byReason(list) {
@@ -481,7 +520,7 @@
     return reasons.map(function (why) { return { why: why, things: values[why] }; });
   }
   function tagNames(tags) {
-    return join(tags.map(function (tag) { return tag.type_name + (tag.count > 1 ? " (" + tag.count + ")" : ""); }));
+    return join(tags.map(function (tag) { return tag.type_name + (tag.count > 1 && tags.length > 1 ? " (" + tag.count + ")" : ""); }));
   }
   // What is lost on a card, the weightiest first: [{tone, words, items, key, type}]
   function losses(group, model) {
@@ -495,10 +534,10 @@
       if (reason.why === NO_FIT && model.tag_types.length) line.type = reason.things[0].type;
       lines.push(line);
     });
-    byReason(group.lost).forEach(function (reason) {
-      lines.push({ tone: "value", words: (VALUE_HEADS[reason.why] || reason.why.replace(/\.$/, "")) + ":",
-        items: reason.things.map(function (value) { return valueWords(value, group); }), key: reason.why });
-    });
+    if (group.lost.length) {
+      lines.push({ tone: "value", words: group.lost.length === 1 ? "A value that doesn't come along:" : "Values that don't come along:",
+        items: group.lost.map(function (value) { return valueWords(value, group); }), key: "values" });
+    }
     if (group.mirrored) {
       lines.push({ tone: "note", words: (group.count === 1 ? "It" : group.mirrored + " of " + group.count) +
         " won't be mirrored. The new family can't be." });
@@ -512,10 +551,11 @@
         " connected to pipes, ducts or circuits. " + (group.connected === 1 ? "The new one isn't." : "The new ones aren't.") });
     }
     group.hosts.forEach(function (host) {
-      var one = host.count === 1;
-      lines.push({ tone: "note", words: (group.count === 1 ? "It hangs" : host.count + " of " + group.count + (one ? " hangs" : " hang")) +
-        " on " + (HOSTS[host.name] || "something else (" + host.name + ")") + " now. " +
-        (one ? "The new one stands free." : "The new ones stand free.") });
+      var one = host.count === 1, cut = has(HOSTS, host.name) && host.name !== "Floors";
+      lines.push({ tone: "note", words: (group.count === 1 ? "It is" : host.count + " of " + group.count + (one ? " is" : " are")) +
+        (host.name === "Floors" ? " on " : " in or on ") + (HOSTS[host.name] || "something else (" + host.name + ")") + " now. " +
+        (one ? "The new one stands free" + (cut ? ", and an opening that it made closes." : ".") :
+          "The new ones stand free" + (cut ? ", and openings that they made close." : ".")) });
     });
     return lines;
   }
@@ -564,6 +604,10 @@
     var keeps = done.map(keepsWords), once = done.length > 1 && ways.length === 1 && keeps.every(function (words) {
       return words === keeps[0] && !/\d/.test(words);
     });
+    var own = lines.map(function (of) { return of.filter(function (line) { return common.indexOf(lineKey(line)) < 0; }); });
+    // Two or more cards that would only say that nothing is lost are one.
+    var fine = done.filter(function (group, index) { return !own[index].length && !otherTags(group, model).length; });
+    if (fine.length < 2 || done.length < 3) fine = [];
     rebuild(about, function () {
       if (ways.length === 1) {
         make("span", "re-about__line", wayWords(ways[0], sum(done, function (group) { return group.count; })), about);
@@ -574,10 +618,16 @@
         var list = make("ul", "re-losses", "", about);
         everywhere.forEach(function (line) { drawLoss(list, line, "all"); });
       }
+      var replaced = model ? model.counts.replaced : 0;
+      if (replaced) {
+        make("span", "re-about__line re-about__quiet", "What a view hides or colors on the old " + (replaced === 1 ? "one alone doesn't come along, and what was placed on it loses" :
+          "ones alone doesn't come along, and what was placed on them loses") + " its host.", about);
+      }
     });
     show(about, !!about.firstChild);
     rebuild(cards, function () {
       done.forEach(function (group, index) {
+        if (fine.indexOf(group) >= 0) return;
         var id = group.way + " " + group.name + " " + group.why, card = make("li", "re-card", "", cards);
         var head = make("div", "re-card__head", "", card);
         make("h3", "re-card__name", group.count + " x " + group.name, head);
@@ -585,10 +635,9 @@
           make("span", "re-badge", group.way === "changed" ? "Changed" : "Replaced", head).setAttribute("data-way", group.way);
           make("p", "re-card__way", wayWords(group.way, group.count), card);
         }
-        var own = lines[index].filter(function (line) { return common.indexOf(lineKey(line)) < 0; });
-        if (own.length) {
+        if (own[index].length) {
           var list = make("ul", "re-losses", "", card);
-          own.forEach(function (line) { drawLoss(list, line, id); });
+          own[index].forEach(function (line) { drawLoss(list, line, id); });
         }
         if (!once) make("p", "re-card__keeps", keeps[index], card);
         var others = otherTags(group, model);
@@ -597,13 +646,21 @@
           others.forEach(function (words) { make("li", "", words, tags); });
         }
       });
+      if (fine.length) {
+        var rest = make("li", "re-card", "", cards);
+        make("h3", "re-card__name", fine.length + (fine.length < done.length ? " other types lose nothing" : " types lose nothing") + (everywhere.length ? " else" : ""), rest);
+        folded(rest, "re-stay__names", fine, "fine", function (item, group) { item.textContent = group.count + " x " + group.name; });
+        var tags = sum(fine, function (group) { return sum(group.tags, function (tag) { return tag.count; }); });
+        if (!once) make("p", "re-card__keeps", tags ? "Place, rotation and " + count(tags, "tag") + " come along." : "Place and rotation come along.", rest);
+      }
     });
     show(cards, done.length > 0);
     var stay = byReason(groups.filter(function (group) { return group.way === "left"; }));
     rebuild($("left-groups"), function () {
       stay.forEach(function (reason) {
         var block = make("div", "re-stay", "", $("left-groups"));
-        make("p", "re-stay__why", reason.why, block);
+        var many = sum(reason.things, function (group) { return group.count; }) > 1;
+        make("p", "re-stay__why", many && has(OVER_MANY, reason.why) ? OVER_MANY[reason.why] : reason.why, block);
         folded(block, "re-stay__names", reason.things, "left " + reason.why, function (item, group) {
           item.textContent = group.count + " x " + group.name;
         });
@@ -628,6 +685,8 @@
     var looking = !!S.type && !model && !S.failure && S.slow;
     text($("looking"), looking ? "Looking at " + chosenName() + " in Revit…" : "");
     show($("looking"), looking);
+    text($("about-first"), S.ran ? "These are the picked elements as they are now. Choose another type for them, or close this window and pick others." :
+      "Choose the new type. Then you see here what comes along and what is lost.");
     show($("about-first"), !S.type && !!left());
     show($("btn-to-list"), !S.type && !!left());
     paintCards();
@@ -646,6 +705,7 @@
   function pinnedNumber(model) {
     return model.counts.pinned || sum(model.groups, function (group) { return group.way === "left" ? 0 : group.pinned; });
   }
+  function fits(model, id) { return model.tag_types.some(function (type) { return type.id === id; }); }
   function tagChoices(model) {
     var found = [], at = {};
     function add(type, number) {
@@ -659,8 +719,8 @@
         add(tag.type, tag.count);
       });
     });
-    // A choice that nothing needs now stays in view, so that it can be taken back.
-    Object.keys(S.tags).forEach(function (type) { add(type, 0); });
+    // A choice that nothing needs now stays in view, so that it can be taken back. One that the new type can't have is kept for the next type.
+    Object.keys(S.tags).forEach(function (type) { if (fits(model, S.tags[type])) add(type, 0); });
     return model.tag_types.length ? found : [];
   }
   function menuFor(type) {
@@ -695,14 +755,15 @@
       text(menu.label, name);
       text(menu.about, choice.number ? count(choice.number, "tag") + " can't be on the new category. Use:" :
         "Use in its place:");
-      var key = JSON.stringify(model.tag_types);
+      var key = JSON.stringify([model.tag_types, choice.number === 1]);
       if (menu.key !== key) {
         menu.key = key;
         clear(menu.select);
-        make("option", "", "Leave it out", menu.select).value = "";
+        make("option", "", choice.number === 1 ? "No tag (it is deleted)" : "No tag (they are deleted)", menu.select).value = "";
         model.tag_types.forEach(function (type) { make("option", "", type.name, menu.select).value = type.id; });
       }
-      if (menu.select.value !== (S.tags[choice.type] || "")) menu.select.value = S.tags[choice.type] || "";
+      var chosen = fits(model, S.tags[choice.type]) ? S.tags[choice.type] : "";
+      if (menu.select.value !== chosen) menu.select.value = chosen;
       return menu.row;
     });
     arrange($("tag-choices"), rows);
@@ -725,14 +786,17 @@
      ================================================================ */
   // What is deleted and what is lost, in all.
   function totals(model) {
-    var values = sum(model.groups, function (group) { return sum(group.lost, function (value) { return value.count; }); });
+    var values = {}, on = 0;
+    model.groups.forEach(function (group) { group.lost.forEach(function (value) { values[value.name] = true; on += value.count; }); });
+    var names = Object.keys(values);
     // Two cards can share a dimension or a tag, so these are counted where each is one.
     var known = model.deletes.filter(function (each) { return has(GOES, each.name); }), deleted = goesWords(known);
     var others = sum(model.deletes, function (each) { return has(GOES, each.name) ? 0 : each.count; });
     if (others) deleted.push(count(others, "other thing that hangs on " + (others === 1 ? "one" : "them"), "other things that hang on them"));
     var said = [];
     if (deleted.length) said.push("Deletes " + join(deleted) + ".");
-    if (values) said.push(count(values, "value") + (values === 1 ? " is" : " are") + " lost.");
+    if (names.length === 1) said.push(names[0] + " is lost" + (on > 1 ? " on " + on + " elements." : "."));
+    else if (names.length) said.push(names.length + " values are lost.");
     return said.join(" ");
   }
   function willDo(model) {
@@ -796,6 +860,13 @@
   }
   function paint() {
     if (S.broken) return;
+    var held = oneColumn() && $("control-rail").contains(document.activeElement) ? document.activeElement : null;
+    var before = held ? held.getBoundingClientRect().top : 0;
+    paintAll();
+    var moved = held && held.isConnected !== false ? held.getBoundingClientRect().top - before : 0;
+    if (moved) window.scrollBy(0, moved);
+  }
+  function paintAll() {
     if (S.data) {
       paintSettings();
       paintPreview();
@@ -805,6 +876,8 @@
       text($("preview-problem"), "The project can't be read. " + sentence(S.failure));
       show($("preview-problem"), true);
     }
+    // Beside a new plan, the report is about something else.
+    if (S.outcome && !$("result").hidden) text($("result-title"), S.outcome.ran && S.type ? "Last run" : S.outcome.title);
     paintFoot();
     var state = stateWords();
     if (state) text($("tool-state"), state);
@@ -856,7 +929,11 @@
     var seq = S.seq, type = S.type;
     S.sent = seq;
     S.previews += 1;
-    if (!S.slowTimer && !S.slow) S.slowTimer = setTimeout(function () { S.slow = true; paint(); }, SLOW_MS);
+    if (!S.slowTimer && !S.slow) S.slowTimer = setTimeout(function () {
+      S.slow = true;
+      paint();
+      if ($("looking").textContent) ui.announce($("looking").textContent);
+    }, SLOW_MS);
     bridge.call("preview", { state: { type: type, pinned: S.pinned, tags: copy(S.tags) } }).then(function (model) {
       S.previews -= 1;
       if (seq !== S.seq) { pump(); return; }
@@ -884,18 +961,6 @@
       ui.announce(S.gone);
       read();
       return;
-    }
-    // A tag type that the new type can't take is not chosen any more, and the plan is made again without it.
-    if (type) {
-      var fits = model.tag_types.map(function (each) { return each.id; });
-      var dropped = Object.keys(S.tags).filter(function (key) { return fits.indexOf(S.tags[key]) < 0; });
-      if (dropped.length) {
-        dropped.forEach(function (key) { delete S.tags[key]; });
-        S.seq += 1;
-        send();
-        paint();
-        return;
-      }
     }
     // Picked ones have gone, or something is different since the user was in Revit: read the project again.
     if ((model.old || (back !== null && asText(model) !== back)) && S.rereads < 2) {
@@ -1105,8 +1170,8 @@
     return found;
   }
   function named(each) { return [(each.number > 1 ? each.number + " x " : "") + each.thing[0], each.thing[1]]; }
-  function showResult(title, summary, where, sections) {
-    S.outcome = { title: title, summary: summary, where: where, sections: sections };
+  function showResult(title, summary, where, sections, ran) {
+    S.outcome = { title: title, summary: summary, where: where, sections: sections, ran: !!ran };
     paintReport();
     $("result").scrollTop = 0;
     $("result").scrollIntoView({ block: "nearest" });
@@ -1131,6 +1196,11 @@
         make("strong", "", line[0], item);
         make("span", "", line[1], item);
       });
+      if (section.ids && section.ids.length) {
+        var one = section.ids.length === 1, find = button("", one ? "Select it in Revit" : "Select them in Revit", list);
+        find.setAttribute("data-at", "select " + number);
+        find.addEventListener("click", function () { selectThese(section.ids, find); });
+      }
       lines.push(section.title);
       section.lines.forEach(function (line) { lines.push("- " + (typeof line === "string" ? line : line[0] + ". " + line[1])); });
     });
@@ -1139,15 +1209,28 @@
     var again = held && controlAt($("result"), held);
     if (again) again.focus({ preventScroll: true });
   }
+  function selectThese(ids, find) {
+    if (S.applying || S.broken) return;
+    bridge.call("select", { ids: ids }).then(function (result) {
+      ui.announce(result.selected ? count(result.selected, "element") + " selected in Revit." : "They are no longer there.");
+      ui.flashLabel(find, result.selected ? "Selected" : "No longer there");
+    }, function (error) {
+      report("select failed: " + reasonOf(error), error.stack);
+      ui.announce(sentence(reasonOf(error)));
+      ui.flashLabel(find, "Not selected");
+    }).catch(breakDown);
+  }
   function showDone(done, retried) {
     var rows = done.rows || [], warnings = done.warnings || [], failed = done.status === "failed", unsure = done.summary === UNSURE;
     var stayed = rows.filter(function (row) { return row.reason; });
-    var title = done.status === "success" ? "Done" : done.status === "partial" ? "Done, but not all of it" :
+    var less = rows.some(function (row) { return row.lost.length || row.tags; });
+    var title = done.status === "success" ? "Done" : done.status === "partial" ? (stayed.length ? "Done, but not all of it" :
+      less ? "Done, but something didn't come along" : "Done, but something is different now") :
       unsure ? "Check the project" : "Nothing was replaced";
     var summary = failed && !unsure ? (stayed.length ? (retried ? "Revit refused again." : "Revit refused to replace " +
       (stayed.length === 1 ? "it." : "them.")) : "Revit would not make the change.") : sentence(done.summary);
     var where = unsure ? "Look at the project in Revit. One Undo takes the change back." :
-      failed ? "The picked elements are as they were." : "The new elements are selected in Revit.";
+      failed ? "The picked elements are as they were." : "They are selected in Revit.";
     var values = [], notes = [];
     rows.forEach(function (row) {
       row.lost.forEach(function (name) { values.push(name); });
@@ -1160,7 +1243,7 @@
       tags[row.name] += row.tags;
     });
     showResult(title, summary, where, [
-      { title: "Stayed as they were", lines: tally(stayed.map(function (row) { return [row.name, row.reason]; })).map(named) },
+      { title: "Stayed as they were", ids: stayed.map(function (row) { return row.id; }), lines: tally(stayed.map(function (row) { return [row.name, row.reason]; })).map(named) },
       { title: "Values that didn't come along", lines: tally(values).map(function (each) {
         return each.thing + ", on " + count(each.number, "element");
       }) },
@@ -1169,14 +1252,17 @@
         return each.number > 1 ? each.number + " x " + each.thing : each.thing;
       }) },
       { title: "Revit also says", lines: warnings }
-    ]);
+    ], true);
+    var gone = sum(rows, function (row) { return row.tags; });
     var state = done.status === "success" ? "done" : done.status === "partial" ? "partial" : "failure";
     S.after = done.status === "success" ? "Replaced" : done.status === "partial" ? "Partly replaced" : "Not replaced";
     S.lead = state === "done" ? "" : stayed.length ? count(stayed.length, "element") + " stayed as " +
       (stayed.length === 1 ? "it was" : "they were") + ". The report says why." : "Not all of it came along. The report says what.";
     ui.setState(state);
     ui.announce(title + ". " + summary + " " + where +
-      (stayed.length ? " " + count(stayed.length, "element") + " stayed as " + (stayed.length === 1 ? "it was." : "they were.") : ""));
+      (stayed.length ? " " + count(stayed.length, "element") + " stayed as " + (stayed.length === 1 ? "it was." : "they were.") : "") +
+      (values.length ? " " + count(values.length, "value") + " didn't come along." : "") + (gone ? " " + count(gone, "tag") + (gone === 1 ? " is" : " are") + " gone." : ""));
+    S.ran = S.ran || !failed;
     return { ran: true, clean: done.status === "success" && !rows.length && !warnings.length };
   }
   function showChanged(changes) {
@@ -1242,7 +1328,7 @@
     });
     on("type-list", "keydown", moveInList);
     on("type-list", "focusin", enterList);
-    on("type-list", "scroll", paintList);
+    on("type-list", "scroll", scrolled);
     on("type-list", "click", function (event) {
       var row = event.target.closest(".re-type");
       if (row) choose(row.getAttribute("data-type"));

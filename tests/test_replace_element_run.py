@@ -224,6 +224,20 @@ class ReadTests(ToolCase):
         self.assertEqual([(group["way"], group["name"], group["why"]) for group in model["groups"]], [
             ("changed", "Single Flush : 36 x 84", ""), ("left", "Task Chair : Black", "This type needs a host or a work plane. Only an element that is placed the same way, of the same category, can get it.")])
 
+    def test_what_cannot_be_changed_is_not_tried(self):
+        chairs = [FamilyInstance(self.doc, self.doc.kinds["Black"], (number, 0, 14), self.doc.levels[1]) for number in range(5)]
+        for chair in chairs[:4]:
+            chair.GroupId = revit.ElementId(9)
+        real = FamilyInstance.ChangeTypeId
+
+        def change(element, key):
+            if element.GroupId != revit.NONE:
+                raise revit.Refusal("It is in a group.")
+            return real(element, key)
+        self.open(*chairs)
+        with mock.patch.object(FamilyInstance, "ChangeTypeId", change):
+            self.assertEqual(self.preview(RED)["counts"]["changed"], 1)
+
     def test_a_type_that_somebody_else_is_editing(self):
         """A look at a type that isn't used yet borrows it."""
         self.doc.IsWorkshared = True
@@ -526,6 +540,49 @@ class ReplaceTests(ToolCase):
             done = self.replace(CABINET, tags={mark.UniqueId: other.UniqueId})
         self.assertEqual((self.reasons(done), list(shared.on), shared in self.tags()), (["Revit refused: Not this one."], [second.Id.Value], True))
 
+    def test_a_tag_that_goes_with_one_of_its_elements(self):
+        """Nobody has measured whether Revit deletes a tag with the first thing that it is on. It is taken off before."""
+        self.doc.one_each, real = True, revit.Document.Delete
+        shared = self.doc.tags[1]
+        shared.on = {element.Id.Value: (None, None) for element in (self.doc.chairs[0], self.doc.table)}
+        self.open(self.doc.chairs[0])
+
+        def delete(doc, key):
+            on_it = [tag for tag in self.tags() if key.Value in tag.on]
+            gone = real(doc, key)
+            for tag in on_it:
+                doc.elements.pop(tag.Id.Value, None)
+            return gone + [tag.Id for tag in on_it if tag.Id not in gone]
+        with mock.patch.object(revit.Document, "Delete", delete):
+            self.assertEqual(self.reasons(self.replace(CABINET)), [""])
+        self.assertEqual((shared in self.tags(), list(shared.on)), (True, [self.doc.table.Id.Value]))
+
+    def test_a_tag_that_goes_before_its_turn(self):
+        shared, real, seen = self.doc.tags[1], revit.Document.Delete, []
+        shared.on = {chair.Id.Value: (None, None) for chair in self.doc.chairs[:2]}
+        self.changed()
+
+        def delete(doc, key):
+            gone = real(doc, key)
+            seen.append(key)
+            if len(seen) == 2:              # the first is only tried
+                doc.elements.pop(shared.Id.Value)
+            return gone
+        with mock.patch.object(revit.Document, "Delete", delete):
+            self.assertEqual([row["tags"] for row in self.replace(CABINET)["rows"]], [1, 1])
+
+    def test_a_tag_that_is_on_something_else_in_the_end_stays(self):
+        lost, real = self.doc.tags[0], revit.Document.Delete
+
+        def delete(doc, key):
+            gone = real(doc, key)
+            if key == self.doc.chairs[0].Id:
+                doc.elements[lost.Id.Value], lost.on = lost, {self.doc.table.Id.Value: (None, None)}
+            return gone
+        with mock.patch.object(revit.Document, "Delete", delete):
+            self.replace(CABINET)
+        self.assertIn(lost, self.tags())
+
     def test_a_tag_that_revit_leaves_on_nothing(self):
         """When Revit doesn't delete a tag with the last thing that it is on, the tool does."""
         lost, real = self.doc.tags[0], revit.Document.Delete
@@ -544,6 +601,8 @@ class ReplaceTests(ToolCase):
     def test_a_tag_on_two_faces_and_one_on_something_in_a_link(self):
         self.doc.tags[0].faces, self.doc.tags[1].links = 2, 1
         self.changed()
+        self.preview(CABINET)
+        self.assertEqual([len(row["tags"]) for row in self.window.plan["rows"]], [2, 1], "each once")
         self.assertEqual([(tag["how"], tag["count"]) for tag in self.group(self.preview(CABINET))["tags"]], [("lost", 1), ("moves", 1), ("leaves", 1)])
         self.doc.tags[0].links = 1
         self.changed()
@@ -562,6 +621,22 @@ class ReplaceTests(ToolCase):
                          [("Any Tag : Type Mark, any", by_hand), ("Furniture Tag : Mark", NO_FIT), ("Keynote Tag : Keynote", by_hand)])
         self.assertNotIn("Keynote Tag : Keynote", [each["name"] for each in model["tag_types"]])
         self.assertEqual(self.replace(CABINET)["status"], "success")
+
+    def test_a_tag_that_belongs_to_another_annotation(self):
+        self.doc.tags[1].MultiReferenceAnnotationId = revit.ElementId(5)
+        self.changed()
+        self.assertEqual([(tag["how"], tag["why"]) for tag in self.group(self.preview(CABINET))["tags"]][1], ("lost", "It belongs to another annotation."))
+
+    def test_a_tag_type_that_nobody_uses_is_not_tried(self):
+        """To try it would borrow it. One that is in use says the same."""
+        family = self.doc.tag_kinds["Type Mark"].Family
+        self.doc.tag_kinds["Type Mark"].IsActive = False
+        revit.FamilySymbol(self.doc, family, "Type Mark, large")
+        used, real = [], revit.FamilySymbol.Activate
+        with mock.patch.object(revit.FamilySymbol, "Activate", lambda kind: used.append(kind._name) or real(kind)):
+            self.changed()
+            self.assertIn("Casework Tag : Type Mark", [each["name"] for each in self.preview(CABINET)["tag_types"]])
+        self.assertEqual(used, [CABINET])
 
     def test_which_tag_types_fit(self):
         """What a tag of any category can be on depends on its label, so each such family is tried."""
@@ -585,10 +660,28 @@ class ReplaceTests(ToolCase):
             self.changed()
             self.assertEqual(len(self.preview(CABINET)["tag_types"]), number)
         view.IsLocked = False
+        more = [revit.View3D(self.doc, "3D {}".format(number)) for number in range(3)]
+        for each in more + [plan]:
+            IndependentTag(self.doc, self.doc.tag_kinds["Mark"], each.Id, self.doc.chairs[:1], XYZ(1, 1, 14))
+        self.changed()
+        self.assertEqual(len(self.preview(CABINET)["tag_types"]), 2, "3D views that aren't locked don't count")
+        self.doc.views[1].phase = revit.Element(self.doc, "Existing")
+        IndependentTag(self.doc, self.doc.tag_kinds["Mark"], self.doc.views[1].Id, self.doc.chairs[:1], XYZ(1, 1, 14))
+        plan.phase, self.doc.views[1].phase = self.doc.views[1].phase, None
+        self.changed()
+        self.assertEqual(len(self.preview(CABINET)["tag_types"]), 2, "one view may not show it, and another does")
+        plan.phase = None
         self.open(*self.doc.chairs[:2])
         self.assertEqual((len(self.preview(CABINET)["tag_types"]), self.doc.tags[2].OwnerViewId), (2, plan.Id), "the view of the other chair")
         self.open(self.doc.chairs[2])
         self.assertEqual((self.preview(CABINET)["tag_types"], self.group(self.preview(CABINET, pinned=True))["tags"]), ([], []), "no tags, so nothing to try")
+
+    def test_a_tag_is_tried_where_it_can_be(self):
+        """A plan shows what is in its range. The new one has to stand where one stands that has a tag there."""
+        self.doc.views[0].range = self.doc.views[1].range = (13, 15)
+        self.doc.chairs[2].is_pinned = False
+        self.open(self.doc.chairs[2], self.doc.chairs[0])
+        self.assertEqual(len(self.preview(CABINET)["tag_types"]), 2)
 
     def test_an_element_of_another_phase(self):
         """A new one gets the phase of the active view. The view of the tag doesn't show it before it has its own."""
@@ -625,7 +718,7 @@ class ReplaceTests(ToolCase):
         revision = self.preview(CABINET, tags={mark.UniqueId: other.UniqueId})["revision"]
         self.doc.elements.pop(other.Id.Value)
         self.changed()
-        self.assertEqual([each["what"] for each in self.window.apply(revision)["changed"]], ["Something about it has changed, or about its tags or what hangs on it."])
+        self.assertEqual([each["what"] for each in self.window.apply(revision)["changed"]], ["Something is different about its tags."])
         self.assertEqual([tag["how"] for tag in self.group(self.preview(CABINET, tags={mark.UniqueId: self.doc.kinds[DESK].UniqueId}))["tags"]], ["lost", "moves", "leaves"], "a desk is no tag")
 
     def test_what_is_nested_in_it(self):
@@ -639,6 +732,16 @@ class ReplaceTests(ToolCase):
         self.open(chair)
         self.assertEqual(self.group(self.preview(CABINET))["goes"], [{"name": "Furniture Tags", "count": 1}, {"name": "Nested families", "count": 2}, {"name": "Dimensions", "count": 1}])
         self.assertEqual(self.replace(CABINET)["status"], "success")
+        self.use(revit.project())
+        chair = self.doc.chairs[0]
+        chair.parts = [FamilyInstance(self.doc, self.doc.kinds[STOOL], (10, 10, 14), self.doc.levels[1])]
+        over_both = revit.Dimension(self.doc, [chair, chair.parts[0], self.doc.table, self.doc.door.Host])
+        self.open(chair)
+        self.assertEqual(self.group(self.preview(CABINET))["goes"], [{"name": "Nested families", "count": 1}, {"name": "Dimension segments", "count": 1}])
+        self.assertEqual(len(self.window.plan["rows"][0]["goes"]), 2, "it is one dimension")
+        over_both.goes_with = lambda number: True               # Revit says that all of it goes
+        self.changed()
+        self.assertEqual(self.group(self.preview(CABINET))["goes"], [{"name": "Dimensions", "count": 1}, {"name": "Nested families", "count": 1}])
 
     def test_dimensions_that_go_and_those_that_get_shorter(self):
         chairs, table, wall = self.doc.chairs, self.doc.table, self.doc.door.Host
@@ -669,7 +772,12 @@ class ReplaceTests(ToolCase):
         light.over, light.HandOrientation, light.FacingOrientation = True, XYZ(1, 0, 0), XYZ(0, 1, 0)       # and mirrored
         self.open(light)
         self.replace(CABINET)
-        self.near(self.place(self.new()[0]), (10, 10, 14, 1 * -1, 0, 0, 0, 1, 0))
+        self.near(self.place(self.new()[0]), (10, 10, 14, -1, 0, 0, 0, 1, 0))
+        self.use(revit.project())
+        self.doc.chairs[0].over = True
+        self.open(self.doc.chairs[0])
+        with mock.patch.object(sys.modules["Autodesk.Revit.DB"].ElementTransformUtils, "RotateElement", staticmethod(lambda doc, key, axis, angle: None)):
+            self.assertEqual(self.reasons(self.replace(CABINET)), ["The new one was not turned the same way."])
 
     def test_what_stands_on_a_floor(self):
         """A family without a host can have a floor as its host, too, and then goes up and down with it."""
@@ -684,6 +792,13 @@ class ReplaceTests(ToolCase):
                 self.assertEqual(self.group(self.preview(CABINET))["hosts"], hosts)
             self.assertEqual(self.replace(CABINET)["status"], "success")
             self.assertEqual([each.Host for each in self.new()], [None if takes else host, host])
+        self.doc.on_floors = True
+        chair = FamilyInstance(self.doc, self.doc.kinds["Black"], (1, 1, 14), self.doc.levels[1])
+        chair.Host = floor
+        self.open(chair)
+        revision = self.preview(CABINET)["revision"]
+        self.doc.on_floors = False
+        self.assertEqual(self.window.apply(revision)["done"]["rows"][0]["notes"], ["It no longer follows the floor that it stood on."], "which the window didn't say")
 
     def test_a_project_without_levels_and_a_foundation(self):
         self.doc.kinds[CABINET].Family.category = self.doc.kinds[CABINET].Category = self.doc.kind_of("Structural Foundations")
@@ -727,14 +842,20 @@ class ReplaceTests(ToolCase):
         self.assertFalse(second.Mirrored)
 
     def test_families_without_a_control_are_mirrored_all_the_same(self):
-        for flips in (False, "facing", True):
+        for flips, mirrors in ((False, True), ("facing", False), (True, False)):
             self.use(revit.project())
-            self.doc.kinds[TALL].Family.flips = flips
+            self.doc.kinds[TALL].Family.flips, self.doc.mirrors = flips, mirrors
             old = [self.place(each) for each in self.doc.chairs[:2]]
             self.assertEqual(self.group(self.preview(TALL))["mirrored"], 0)
             self.assertEqual(self.replace(TALL)["status"], "success")
             for made, place in zip(self.new(), old):
                 self.near(self.place(made), place)
+        self.use(revit.project())
+        with mock.patch.object(FamilyInstance, "flipHand", lambda element: True):
+            self.assertEqual((self.replace(CABINET)["status"], self.new()[1].Mirrored), ("success", True), "a control that does nothing")
+        self.use(revit.project())
+        with mock.patch.object(sys.modules["Autodesk.Revit.DB"].ElementTransformUtils, "MirrorElements", staticmethod(lambda doc, keys, plane, copies: None)):
+            self.assertEqual(self.group(self.preview(TALL))["mirrored"], 1, "a mirror that does nothing")
 
     def test_pinned_ones(self):
         self.open(*self.doc.chairs)
@@ -801,6 +922,26 @@ class RefusalTests(ToolCase):
             self.one("The new one was not in the same place.", picked=self.doc.chairs[1:2])
         with mock.patch.object(db.ElementTransformUtils, "RotateElement", staticmethod(lambda doc, key, axis, angle: None)):
             self.one("The new one was not turned the same way.")
+        made, writer = self.doc.chairs[0], self.script.writer
+        point, (hand, facing) = made.point, self.script.reader.ways_of(made)
+        writer._check_place(made, point, hand, facing, True)
+        for way in (hand, facing):
+            back = tuple(-each for each in way)
+            with self.assertRaisesRegex(writer.Refused, "The new one was not turned the same way."):
+                writer._check_place(made, point, back if way is hand else hand, back if way is facing else facing, True)
+
+    def test_an_offset_that_lifts_nothing_is_put_back(self):
+        self.doc.offset, self.doc.deaf = "Offset from Host", "Elevation from Level"
+        self.open(self.doc.chairs[0])
+        self.assertEqual(self.replace(CABINET)["status"], "success")
+        [made] = self.new()
+        self.assertEqual((made.said["Elevation from Level"], made.point.Z), (0.0, 14))
+
+    def test_one_of_another_type(self):
+        revision, real = self.preview(CABINET)["revision"], self.doc._place
+        with mock.patch.object(self.doc.Create, "NewFamilyInstance", lambda point, kind, *more: real(point, self.doc.kinds[TALL], *more)):
+            done = self.window.apply(revision)["done"]
+        self.assertEqual(self.reasons(done)[0], "Revit gave the new one another type.")
 
     def test_one_that_revit_refuses_costs_the_others_nothing(self):
         real, seen = revit.Document.Delete, []
@@ -862,7 +1003,7 @@ class WindowTests(ToolCase):
     def test_nothing_happens_when_something_changed(self):
         chair = self.doc.chairs[0]
         for change, name, what in ((lambda: chair.said.update(Mark="7"), None, None),
-                                   (lambda: revit.Dimension(self.doc, [chair]), "Task Chair : Black", "Something about it has changed, or about its tags or what hangs on it."),
+                                   (lambda: revit.Dimension(self.doc, [chair]), "Task Chair : Black", "Something is different about what is deleted with it."),
                                    (lambda: setattr(chair, "is_pinned", True), "Task Chair : Black", "It is pinned."),
                                    (lambda: self.doc.elements.pop(chair.Id.Value), "Task Chair : Black", "It is no longer there.")):
             shown = self.preview(CABINET)
@@ -906,7 +1047,7 @@ class WindowTests(ToolCase):
                 (lambda: setattr(self.doc, "IsValidObject", False), lambda: setattr(self.doc, "IsValidObject", True), "is closed. Close this window, too.")):
             revision = self.preview(CABINET)["revision"]
             change()
-            for call in (self.window.init_data, lambda: self.window.preview({}), lambda: self.window.apply(revision), self.window.thumbnail):
+            for call in (self.window.init_data, lambda: self.window.preview({}), lambda: self.window.apply(revision), self.window.thumbnail, self.window.select):
                 with self.assertRaisesRegex(ValueError, reason):
                     call()
             back()
@@ -928,6 +1069,23 @@ class WindowTests(ToolCase):
     def test_what_is_selected_in_the_end(self):
         self.window._select([self.doc.chairs[0].UniqueId, "gone", self.doc.table.UniqueId])
         self.assertEqual(self.new(), [self.doc.chairs[0], self.doc.table])
+
+    def test_those_that_stayed_can_be_selected(self):
+        self.doc.refuses = {}
+        chairs, real = self.doc.chairs, revit.Document.Delete
+
+        def delete(doc, key):
+            if key == chairs[0].Id:
+                raise revit.Refusal("Not this one.")
+            return real(doc, key)
+        with mock.patch.object(revit.Document, "Delete", delete):
+            done = self.replace(CABINET)
+        [made] = self.new()
+        self.assertEqual(self.window.select([row["id"] for row in done["rows"]]), {"selected": 1})
+        self.assertEqual(self.new(), [chairs[0]])
+        self.assertEqual([self.window.select(ids) for ids in (None, ["gone"], [self.doc.table.UniqueId], [chairs[1].UniqueId])], [{"selected": 0}] * 4, "only what is there and was picked")
+        self.assertEqual(self.new(), [chairs[0]])
+        self.assertEqual(self.window.select([made.UniqueId]), {"selected": 1})
 
     def test_a_picture(self):
         """Windows has only so many of these, so each is given back."""

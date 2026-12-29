@@ -415,6 +415,16 @@ class RenderTests(unittest.TestCase):
         for selector in re.findall(r"^\.([\w-]+)", rendered()["tool.css"], flags=re.M):
             self.assertRegex(selector, r"^(re|ws)(-|$)")
 
+    def test_the_page_knows_the_sentences_that_python_says(self):
+        """It says some of them in another way over many elements, or tells by them what can be chosen."""
+        python = "".join(render_template(TOOL, file, template_values(profile("bimxbert"), TOOL)) for file in ("rules.py", "reader.py", "writer.py"))
+        page = rendered()["tool.js"]
+        said = [sentence for name in ("VALUE_WHY", "OVER_MANY") for sentence in re.findall(r'^    "([^"]+)":', re.search(r"var " + name + r" = \{(.*?)\n  \};", page, re.S).group(1), re.M)]
+        said += re.findall(r'(?:NO_FIT|BOUND|PINNED|UNSURE) = "([^"]+)"', page)
+        self.assertEqual(len(said), 20)
+        for sentence in said:
+            self.assertIn('"' + sentence + '"', python)
+
     def test_nothing_is_built_from_markup_or_asked_with_a_native_box(self):
         self.assertNotRegex(rendered()["tool.js"], r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\b(confirm|alert|prompt)\(")
         self.assertNotRegex(rendered()["tool.js"], r"\b(const|let)\s|=>")
@@ -571,8 +581,12 @@ assert.ok(options().length < 20, options().length);
 assert.equal(activeOption().getAttribute("aria-posinset"), "366");
 key(list(), "PageUp"); assert.equal(activeOption().getAttribute("aria-posinset"), "361");
 key(list(), "PageDown"); assert.equal(activeOption().getAttribute("aria-posinset"), "366");
+dispatch(list(), "scroll"); assert.equal(activeOption().getAttribute("aria-posinset"), "366", "it is in view");
 list().scrollTop = 6000; dispatch(list(), "scroll");
-assert.ok(activeOption(), "the row that the keyboard is on stays in the page");
+assert.ok(!activeOption(), "scrolled away from with the mouse");
+const before = sent("preview").length;
+key(list(), "Enter"); assert.equal(sent("preview").length, before, "nothing is chosen that can't be seen");
+key(list(), "ArrowDown"); assert.ok(Math.abs(parseFloat(activeOption().style.top) - 6000) < 120, "it goes on from what is in view");
 assert.ok(options().length < 22);
 key(list(), "Home"); assert.equal(activeOption().getAttribute("aria-posinset"), "1");
 ''', "many")
@@ -630,6 +644,19 @@ assert.equal(state(), "Choose a type");
 
 @unittest.skipUnless(NODE, "Node required")
 class PreviewTests(NodeCase):
+    def test_many_picked_types_are_one_line_once_a_type_is_chosen(self):
+        self.run_page(r'''
+await open();
+assert.match(older(), /60 elements of 12 types/); assert.equal($("old-side").querySelectorAll("li").length, 12);
+await pick("Armoire Casework : Type 1");
+assert.match(older(), /60 elements of 12 types/); assert.equal($("old-side").querySelectorAll("li").length, 0, "the cards name them");
+const show_ = $("old-side").querySelector("button");
+assert.equal(show_.textContent, "Show them"); assert.equal(show_.getAttribute("aria-expanded"), "false");
+tap(show_);
+assert.equal($("old-side").querySelectorAll("li").filter(li => !li.hidden).length, 5);
+assert.equal(document.activeElement, $("old-side").querySelector("button"));
+''', "many")
+
     def test_a_new_category_replaces_and_says_what_is_lost(self):
         self.run_page(r'''
 await open();
@@ -638,22 +665,23 @@ assert.match(older(), /4 elements of 2 types/); assert.doesNotMatch(older(), /Ty
 assert.match(newer(), new RegExp(CABINET + "Casework"));
 assert.equal(words("mark-line"), "Type Marks D1 and FRN-14 become CSW-03.");
 assert.deepEqual(cardNames(), ["1 x Single Flush : 36 x 84", "2 x Task Chair : Black"]);
-assert.deepEqual(about(), ["A new one takes the place of each. The old ones are deleted."]);
+assert.deepEqual(about(), ["A new one takes the place of each. The old ones are deleted.",
+  "What a view hides or colors on the old ones alone doesn't come along, and what was placed on them loses its host."]);
 assert.equal(badge(cards()[0]), "", "one way, said once");
 const door = card("1 x Single Flush : 36 x 84"), chairs = card("2 x Task Chair : Black");
 assert.deepEqual(losses(door), ["1 tag is lost: Door Tag : Door. This tag can't be on the new category.",
-  "It hangs on a wall now. The new one stands free."]);
+  "It is in or on a wall now. The new one stands free, and an opening that it made closes."]);
 assert.equal(keeps(door), "Place and rotation come along.");
 assert.deepEqual(losses(chairs), ["Deletes 1 dimension with them.", "1 tag is lost: Furniture Tag : Mark. This tag can't be on the new category.",
-  "The new type has another kind of value for:"]);
-assert.deepEqual(items(chairs), ["Swivel (1, on 1 of 2)"]);
+  "A value that doesn't come along:"]);
+assert.deepEqual(items(chairs), ["Swivel: 1, on 1 of the 2 (another kind of value there)"]);
 assert.equal(keeps(chairs), "Place, rotation and 1 tag come along.");
 assert.deepEqual(otherTags(chairs), ["1 tag stays on its other elements, not on the new one: Furniture Tag : Mark."]);
 assert.deepEqual(stays(), [["It is pinned.", ["1 x Task Chair : Black"]]]);
 assert.equal(label(), "Replace 3 elements"); assert.ok(!locked(run()));
-assert.equal(note(), "Replaces 3 elements with " + CABINET + ". 1 stays as it is. Deletes 1 dimension and 2 tags. 1 value is lost. One Undo takes it all back.");
+assert.equal(note(), "Replaces 3 elements with " + CABINET + ". 1 stays as it is. Deletes 1 dimension and 2 tags. Swivel is lost. One Undo takes it all back.");
 assert.equal(state(), "Nothing replaced yet");
-assert.equal($("short-note").textContent, "Deletes 1 dimension and 2 tags. 1 value is lost.");
+assert.equal($("short-note").textContent, "Deletes 1 dimension and 2 tags. Swivel is lost.");
 ''')
 
     def test_one_that_hangs_head_down_with_pipes_on_it(self):
@@ -671,7 +699,7 @@ assert.match(note(), /Deletes 2 nested families, 1 dimension segment and 1 tag\.
 await open();
 await pick(RED);
 assert.deepEqual(cardNames(), ["1 x Single Flush : 36 x 84", "2 x Task Chair : Black"]);
-assert.deepEqual(about(), [], "two ways are said on their cards");
+assert.deepEqual(about(), ["What a view hides or colors on the old one alone doesn't come along, and what was placed on it loses its host."], "two ways are said on their cards");
 assert.equal(badge(cards()[0]), "Replaced"); assert.equal(badge(cards()[1]), "Changed");
 assert.equal(cards()[1].querySelector(".re-card__way").textContent, "Revit changes the type. The elements stay.");
 assert.equal(keeps(cards()[1]), "Place, tags and dimensions stay.");
@@ -697,8 +725,12 @@ await open();
 await pick("Armoire Casework : Type 1");
 assert.ok(about().includes("On each card below:"), about());
 assert.ok($("about-all").querySelector(".re-loss"), "the value that every one loses is above");
-assert.ok(cards().every(c => !losses(c).includes("The new type doesn't have:")), "and not on each card");
-assert.ok(cards().length > 5, "cards don't fold");
+assert.ok(cards().every(c => !losses(c).some(l => /doesn't come along/.test(l))), "and not on each card");
+assert.match(note(), /Finish is lost on \d+ elements\./);
+const fine = cards()[cards().length - 1];
+assert.match(fine.querySelector(".re-card__name").textContent, /^\d other types lose nothing else$/, "the cards that would say nothing are one");
+assert.ok(fine.querySelectorAll("li").every(li => /^\d x /.test(li.textContent)));
+assert.equal(cards().slice(0, -1).filter(c => !losses(c).length && !otherTags(c).length).length, 0);
 assert.ok(cards().every(c => c.querySelector(".re-card__name")));
 ''', "many")
 
@@ -708,13 +740,14 @@ await control("more_values", 7);
 await open();
 await pick(CABINET);
 const chairs = () => card("2 x Task Chair : Black");
-assert.ok(losses(chairs()).includes("The new type doesn't have:"));
+assert.ok(losses(chairs()).includes("Values that don't come along:"));
+assert.match(note(), /8 values are lost\./);
 const all = () => chairs().querySelectorAll(".re-values").map(v => v.children.length).reduce((a, b) => Math.max(a, b));
-assert.equal(all(), 7);
+assert.equal(all(), 8);
 assert.equal(items(chairs()).filter(i => i.startsWith("Extra")).length, 5);
-assert.equal(items(chairs())[0], "Extra 1 (Yes)", "the value is said once for both chairs");
+assert.equal(items(chairs())[0], "Extra 1: Yes", "the value is said once for both chairs");
 const more = () => chairs().querySelector(".re-more");
-assert.equal(more().textContent, "Show 2 more");
+assert.equal(more().textContent, "Show 3 more");
 tap(more());
 assert.equal(items(chairs()).filter(i => i.startsWith("Extra")).length, 7);
 assert.equal(document.activeElement, more());
@@ -727,7 +760,7 @@ assert.equal(items(card("3 x Task Chair : Black")).filter(i => i.startsWith("Ext
 await control("serials");
 await open();
 await pick(CABINET);
-assert.match($("cards").textContent + $("about-all").textContent, /Serial \(S\d+, S\d+, S\d+, S\d+, S\d+ and \d+ more\)/);
+assert.match($("cards").textContent + $("about-all").textContent, /Serial: S\d+, S\d+, S\d+, S\d+, S\d+ and \d+ more/);
 ''', "many")
 
     def test_those_that_stay_come_last_by_reason_and_fold(self):
@@ -735,12 +768,12 @@ assert.match($("cards").textContent + $("about-all").textContent, /Serial \(S\d+
 await control("pin_all");
 await open();
 await pick(CABINET);
-const pinned = stays().find(s => s[0] === "It is pinned.");
+const pinned = stays().find(s => s[0] === "They are pinned.");
 assert.equal(pinned[1].length, 5);
 const more = $("left-groups").querySelector(".re-more");
 assert.match(more.textContent, /^Show \d+ more$/);
 tap(more);
-assert.ok(stays().find(s => s[0] === "It is pinned.")[1].length > 5);
+assert.ok(stays().find(s => s[0] === "They are pinned.")[1].length > 5);
 assert.equal(document.activeElement, $("left-groups").querySelector(".re-more"));
 const go = $("left-groups").querySelectorAll("button").find(b => /Replace pinned ones/.test(b.textContent));
 tap(go);
@@ -804,7 +837,7 @@ await open();
 await pick(CABINET);
 assert.deepEqual(menus().map(m => m.querySelector("label").textContent), ["Door Tag : Door", "Furniture Tag : Mark"]);
 assert.equal(menu("Door Tag : Door").querySelector("p").textContent, "1 tag can't be on the new category. Use:");
-assert.deepEqual(menuOptions("Door Tag : Door"), ["Leave it out", "Any Tag : Type Mark, any", "Casework Tag : Type Mark"]);
+assert.deepEqual(menuOptions("Door Tag : Door"), ["No tag (it is deleted)", "Any Tag : Type Mark, any", "Casework Tag : Type Mark"]);
 assert.equal(menuValue("Door Tag : Door"), "");
 const wanted = menu("Door Tag : Door").querySelector("select").children[1].value;
 choose(menu("Door Tag : Door").querySelector("select"), wanted);
@@ -823,22 +856,22 @@ assert.deepEqual(Object.values(asked().tags), [wanted], "a multi-category tag fi
 assert.equal(menuValue("Door Tag : Door"), wanted);
 ''')
 
-    def test_choices_that_the_new_type_cannot_take_are_dropped(self):
+    def test_a_choice_that_the_new_type_cannot_take_waits_for_the_next(self):
         self.run_page(r'''
 await open();
 await pick(CABINET);
 const casework = menu("Door Tag : Door").querySelector("select").children[2].value;
 choose(menu("Door Tag : Door").querySelector("select"), casework); await serve();
+const before = sent("preview").length;
 await pick(RED);
-const both = sent("preview").slice(-2).map(m => m.kwargs.state);
-assert.deepEqual(Object.values(both[0].tags), [casework], "sent as it was chosen");
-assert.deepEqual(both[1].tags, {}, "and then again without it");
-assert.ok(locked(run()), "the first answer is not shown");
-await serve();
-assert.deepEqual(asked().tags, {});
+assert.equal(sent("preview").length, before + 1);
 assert.match($("cards").textContent, /1 tag is lost: Door Tag : Door/);
 assert.equal(menuValue("Door Tag : Door"), "");
 assert.doesNotMatch($("cards").textContent, /becomes/);
+assert.equal($("settled-words").textContent, "");
+await pick(CABINET);
+assert.equal(menuValue("Door Tag : Door"), casework, "what was chosen for this one is still chosen");
+assert.doesNotMatch(losses(card("1 x Single Flush : 36 x 84")).join(), /Door Tag/);
 ''')
 
     def test_no_tag_type_to_offer_means_no_menu(self):
@@ -914,6 +947,28 @@ await pick(CABINET);
 assert.equal(label(), "Replace 3 elements"); assert.ok(!problem());
 ''')
 
+    def test_a_slow_look_is_said(self):
+        self.run_page(r'''
+await open();
+tap(option(CABINET)); await wait(500);
+assert.equal(spoken[spoken.length - 1], "Looking at " + CABINET + " in Revit…");
+await serve();
+''')
+
+    def test_what_the_user_is_at_stays_in_place_when_the_page_grows_above_it(self):
+        self.run_page(r'''
+const moves = [];
+window.scrollBy = (x, y) => moves.push(y);
+await open();
+$("type-list").getBoundingClientRect = () => ({top: 100 + 40 * cards().length, width: 300, height: 300});
+find(CABINET); moveFocus(list()); key(list(), "Enter"); await serve();
+assert.deepEqual(moves, [80], "two cards above the list");
+moves.length = 0;
+tap($("btn-see")); tap($("btn-close"));
+comeBack(); await serve();
+assert.deepEqual(moves, []);
+''', before='window.matchMedia = query => ({matches: query === "(max-width: 760px)", addEventListener() {}});')
+
     def test_a_first_read_that_fails(self):
         self.run_page(r'''
 await control("away", true);
@@ -952,7 +1007,7 @@ tap(run()); assert.equal(sent("apply").length, 1, "once");
 await serve("apply");
 assert.ok(!$("main-body").inert); assert.ok(shown("result"));
 assert.equal($("result-title").textContent, "Done"); assert.equal($("result-summary").textContent, "Replaced 3 elements.");
-assert.equal($("result-where").textContent, "The new elements are selected in Revit.");
+assert.equal($("result-where").textContent, "They are selected in Revit.");
 assert.equal(document.activeElement, $("list"), "a clean run takes the focus to the preview, not to the button");
 await serve("init_data");
 assert.deepEqual(asked(), {type: "", pinned: false, tags: {}}, "no type is chosen any more");
@@ -960,7 +1015,10 @@ await serve();
 assert.match(older(), /4 elements of 2 types/); assert.match(older(), /3 x Base Cabinet : 24 x 24/);
 assert.equal(state(), "Replaced"); assert.ok(locked(run()));
 assert.equal(note(), "Choose the type to put in their place.");
+assert.equal(words("about-first"), "These are the picked elements as they are now. Choose another type for them, or close this window and pick others.");
 assert.ok(!shown("btn-goto"));
+await pick(RED);
+assert.equal($("result-title").textContent, "Last run", "it isn't about what is shown now");
 tap($("btn-copy")); await flush();
 assert.match(spoken[spoken.length - 1], /report/i);
 tap($("btn-dismiss")); assert.ok(!shown("result")); assert.equal(document.activeElement, $("search"));
@@ -990,6 +1048,11 @@ await serve("init_data"); await serve();
 assert.ok(locked(run())); assert.equal(state(), "Partly replaced");
 assert.equal(note(), "1 element stayed as it was. The report says why. Choose the type to put in their place.");
 assert.ok(shown("btn-goto")); tap($("btn-goto")); assert.equal(document.activeElement, $("result"));
+const find = $("result-list").querySelectorAll("button").find(b => b.textContent === "Select it in Revit");
+tap(find); assert.equal(last("select").kwargs.ids.length, 1);
+await serve("select");
+assert.equal(spoken[spoken.length - 1], "1 element selected in Revit."); assert.equal(find.textContent, "Selected");
+assert.equal(document.activeElement, find);
 ''', "refuses")
 
     def test_a_refused_run(self):
@@ -1011,7 +1074,8 @@ assert.equal(state(), "Not replaced"); assert.ok(locked(run()));
 await open();
 await pick(CABINET);
 await replace();
-assert.equal($("result-title").textContent, "Done, but not all of it");
+assert.equal($("result-title").textContent, "Done, but something didn't come along");
+assert.match(spoken.join(" "), /Replaced 3 elements\. They are selected in Revit\. 3 values didn't come along\./);
 assert.match(reportText(), /Values that didn't come along.*Mark, on 3 elements/);
 await serve("init_data"); await serve();
 assert.match(note(), /^Not all of it came along\. The report says what\. Choose/);
@@ -1034,6 +1098,7 @@ await control("straight_leaders");
 await open();
 await pick(CABINET);
 await replace();
+assert.equal($("result-title").textContent, "Done, but something is different now");
 assert.match(reportText(), /What else is different.*The leader of a tag runs another way now\./);
 assert.doesNotMatch(reportText(), /Tags that are gone/);
 await serve("init_data"); await serve();
@@ -1046,6 +1111,7 @@ await open();
 await pick(CABINET);
 await replace();
 assert.match(reportText(), /Tags that are gone.*1 tag of Task Chair : Black/);
+assert.match(spoken.join(" "), /1 tag is gone\./);
 await serve("init_data"); await serve();
 ''')
 
@@ -1072,7 +1138,7 @@ await control("dimension", 0);
 await replace();
 assert.equal($("result-title").textContent, "Nothing was replaced");
 assert.match($("result-summary").textContent, /^The project changed since the preview\./);
-assert.match(reportText(), /What is different.*Task Chair : Black.*Something about it has changed/);
+assert.match(reportText(), /What is different.*Task Chair : Black.*Something is different about what is deleted with it\./);
 assert.equal(document.activeElement, $("result")); assert.ok(!problem()); assert.equal(document.body.getAttribute("data-state"), "ready");
 await serve("init_data");
 assert.ok(asked() === undefined || asked().type !== "", "the type stays chosen");
