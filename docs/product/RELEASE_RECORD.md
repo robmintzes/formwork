@@ -942,6 +942,11 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Changed in the window:** graphics that were edited, or given to the standard, can be taken back. An open row says what happens to its
   material, also when it is made, renamed or deleted. The report says what one Undo takes back. A pattern that is there as a model and as a
   drafting one says which it is.
+- **Changed after a third review (2026-12-29), because a wrong material could be changed, made twice or deleted:** an edited row stays the material that it
+  was when it was edited, also when the project is read again. When the library or the project says something else by then, the rows are blocked with
+  the reason. A project that is behind the central model makes no new material. A second column with one of the tool's headers, or a name or a hidden
+  sheet that isn't the tool's, stops the tool from writing. What Excel gives back is compared whole, an import has to have the materials that the
+  user saw, and no advice says to replace one version of a library by another.
 - **Left out:** libraries as CSV with a JSON file beside them, which the source itself only read for old projects.
 - **Reviews:** the code by GPT-6.3 Astra (23 findings, then 16) and Gemini 4 Neon (19); the interface by Claude Fable 5.2 (21, then 6). All but
   a small part of one were accepted. The fixes after each second round are tested, and no other model has seen them.
@@ -1002,6 +1007,10 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   The report can select what got no tag and the tags that lie on others.
 - **Changed, for other firms:** views can be sorted out by Revit's view type and by every text parameter that the project gives its views, where the
   source knew `RG View Category`. Metric projects start with 3 mm.
+- **Changed after a third review (2026-12-29):** Take back is only for the tags of the last run that made some. After an Undo in Revit the counts and the report go
+  by the tags that are there. A room gets its tag where the crop shows it, whatever the crop's shape is, and none when it shows nothing of the room. In a turned
+  plan a tag is never taken for smaller than it can be, so one above or below its element can be further away than the offset, and the report says so. An
+  element that got no tag in one view gets it in another view that shares its tags. A view whose crop has a part that was moved is named in the report.
 - **Left out:** the launch log.
 - **Verification:** placement (40,000 cases), crops (20,000) and overlaps (3,000 views) side by side with the source's, without a difference;
   `tests/test_auto_tag_rules.py`; `tests/test_auto_tag_run.py` on a stand-in for Revit; `tests/test_auto_tag_page.py`; the whole of its Python but the
