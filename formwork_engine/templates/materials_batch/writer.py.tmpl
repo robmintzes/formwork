@@ -291,13 +291,7 @@ class MaterialRun(object):
                 wrong = u"Its name is {} now.".format(name) if name != review.retired_name(row["model_name"]) else (
                     u"Its Mark is {} now.".format(mark or "empty") if mark != row["mark"] else "")
             if wrong:
-                self.altered.append({"key": row["key"], "reason": u"{} {}".format(wrong, CHANGED_BY_ANOTHER), "lost": listed and not self._can_be_found(row, material)})
-
-    def _can_be_found(self, row, material):
-        """Whether the library's row would find its material the next time: by the Mark, or by the name when it has none."""
-        if material is None or reader.text_of(material, reader.MARK).upper() != row["mark"].upper():
-            return False
-        return bool(row["mark"]) or material.Name.strip() == row["material_name"]
+                self.altered.append({"key": row["key"], "reason": u"{} {}".format(wrong, CHANGED_BY_ANOTHER)})
 
 
 def run(doc, rows, comments, values, patterns):
@@ -306,7 +300,7 @@ def run(doc, rows, comments, values, patterns):
 
     applied     [row's key] of what Revit has taken
     skipped     [{"key", "reason"}] of what it hasn't
-    altered     [{"key", "reason", "lost": whether the row would no longer find its material}] of what is applied, and not as it was written
+    altered     [{"key", "reason"}] of what is applied, and not as it was written
     written     {row's key: its material's uid} of the rows of the library that are applied
     warnings    [sentence] that Revit had
     undo        whether Revit can take it back. After borrowing a material from the central model it often can't."""

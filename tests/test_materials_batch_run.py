@@ -7,6 +7,7 @@ about either of them.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -74,7 +75,22 @@ class ToolCase(unittest.TestCase):
         return {line[0] or line[1]: line + [""] * (16 - len(line)) for line in grid[1:]}
 
     def beside(self):
-        return sorted(path.name for path in self.folder.iterdir())
+        """The files there, without what is random in the name of a working file."""
+        return sorted(re.sub("-[0-9a-f]{8}[.]", ".", path.name) for path in self.folder.iterdir())
+
+    def working_file(self, what):
+        return next(path for path in self.folder.iterdir() if f".materialsbatch-{what}-" in path.name)
+
+    def project_changes(self):
+        """The user comes back to the window after something has changed in the project."""
+        self.window.control.project_is_old = True
+        return self.call("look_again")
+
+    def problem(self, key):
+        return self.row(key)["problems"][0]["text"]
+
+    def leftovers(self):
+        return [row["is"] for row in self.state["rows"] if row["leftover"]]
 
     def steps(self):
         """What the Undo list has."""
@@ -530,6 +546,63 @@ class EditTests(ToolCase):
         self.apply()
         self.assertEqual(other.values["ALL_MODEL_MARK"], "")
 
+    def test_an_edited_row_stays_its_material_when_the_project_changes(self):
+        self.open(TWO)
+        walnut = self.doc.made[1]
+        self.call("edit_mark", "WD-02", "WD-20")
+        walnut.values = dict(walnut.values, ALL_MODEL_MARK="WD-03")
+        self.project_changes()
+        self.assertEqual((self.row("WD-02")["is"], self.statuses()["WD-02"]), ("_WD-02_Walnut", "update"), "no other material is meant")
+        maple = revit.Material(self.doc, "_WD-02_Maple", "WD-02")
+        for _ in range(2):              # it isn't forgotten the next time
+            self.project_changes()
+            self.assertEqual((self.row("WD-02")["is"], self.statuses()["WD-02"]), ("_WD-02_Walnut", "attention"))
+            self.assertIn("it is _WD-02_Maple now. Take the edit back, or press Read again.", self.problem("WD-02"))
+            self.assertFalse({"_WD-02_Walnut", "_WD-02_Maple"}.intersection(self.leftovers()))
+        self.assertEqual([each["name"] for each in self.apply()["applied"]], ["_CP-01_Carpet tile"])
+        self.assertEqual((walnut._name, walnut.values["ALL_MODEL_MARK"], maple._name, maple.values["ALL_MODEL_MARK"]), ("_WD-02_Walnut", "WD-03", "_WD-02_Maple", "WD-02"))
+        self.assertEqual((self.state["edits"], self.statuses()["WD-02"], "WD-02" in self.in_library()), (["WD-02"], "attention", True))
+        self.call("edit_mark", "WD-02", "WD-02")
+        self.assertEqual((self.row("WD-02")["is"], self.statuses()["WD-02"], self.state["edits"]), ("_WD-02_Maple", "update", []), "without the edit, the library decides")
+        self.assertIn("_WD-02_Walnut", self.leftovers())
+
+    def test_an_edited_row_whose_material_is_gone(self):
+        self.open(TWO)
+        self.call("edit_look", ["WD-02"], "surface_fg", {"color": "1,2,3"})
+        del self.doc.elements[self.doc.made[1].Id.Value]
+        self.project_changes()
+        self.assertEqual(self.statuses()["WD-02"], "attention")
+        self.assertIn("is no longer in the project. Take the edit back", self.problem("WD-02"))
+        self.assertEqual(len(self.apply()["applied"]), 1)
+        self.assertNotIn("_WD-02_Walnut, oiled", self.names())
+        self.assertEqual(self.call("take_back_look", ["WD-02"])["rows"][0]["status"], "create")
+
+    def test_the_material_of_an_edited_row_that_another_row_finds(self):
+        self.open([*TWO, ["TL-09", "Tile", "", ""]])
+        self.call("edit_mark", "WD-02", "WD-20")
+        self.doc.made[1].values = dict(self.doc.made[1].values, ALL_MODEL_MARK="TL-09")
+        self.project_changes()
+        self.assertEqual([self.statuses()[key] for key in ("WD-02", "TL-09")], ["attention"] * 2)
+        self.assertIn("row 4 finds that", self.problem("WD-02"))
+        self.assertIn("row 2 was edited for it", self.problem("TL-09"))
+        self.call("reload")
+        self.assertEqual((self.row("TL-09")["is"], self.statuses()["WD-02"]), ("_WD-02_Walnut", "create"))
+
+    def test_a_row_that_was_edited_before_it_had_a_material(self):
+        self.open([*TWO, ["TL-09", "Tile", "", ""]])
+        self.call("edit_name", "TL-09", "Quarry tile")
+        tile = revit.Material(self.doc, "_TL-09_Tile", "TL-09")
+        self.project_changes()
+        self.assertEqual((self.row("TL-09")["is"], self.statuses()["TL-09"]), ("_TL-09_Tile", "update"), "nothing is made twice")
+        tile.values = dict(tile.values, ALL_MODEL_MARK="TL-08")
+        another = revit.Material(self.doc, "_TL-09_Another", "TL-09")
+        self.project_changes()
+        self.assertEqual((self.row("TL-09")["is"], self.statuses()["TL-09"]), ("_TL-09_Tile", "attention"), "from then on, it is that one")
+        del self.doc.elements[another.Id.Value]
+        self.project_changes()
+        self.apply()
+        self.assertEqual(tile._name, "_TL-09_Quarry tile")
+
     def test_a_mark_in_other_letters_is_the_same(self):
         self.open([support.ROWS[0], ["WD-02", "Walnut, oiled", "", ""]])
         self.doc.made[1].values = dict(self.doc.made[1].values, ALL_MODEL_MARK="wd-02")
@@ -603,6 +676,20 @@ class EditTests(ToolCase):
         self.assertIn("give Grout the old Mark or Name back", self.apply()["undo_note"])
         self.call("set_naming", {"prefix": "M-"})
         self.assertEqual(self.apply()["undo_note"], "", "the library knows how it was called before")
+
+    def test_an_undo_after_a_first_mark_and_another_name(self):
+        for name, told in (("Clear", True), ("Sealant", False)):
+            with self.subTest(name=name):
+                self.open([support.ROWS[0], ["", "Sealant", "", ""]])
+                sealant = revit.Material(self.doc, "_Sealant")
+                self.call("reload")
+                self.call("edit_mark", "name:sealant", "SE-01")
+                self.call("edit_name", "name:sealant", name)
+                note = self.apply()["undo_note"]
+                self.assertEqual("give SE-01 the old Mark or Name back" in note, told, note)
+                sealant._name, sealant.values = "_Sealant", dict(sealant.values, ALL_MODEL_MARK="")        # what an Undo does
+                self.call("reload")
+                self.assertEqual(self.statuses()["SE-01"], "create" if told else "update")
 
     def test_names_that_somebody_changed_in_the_library(self):
         self.open(TWO)
@@ -703,6 +790,30 @@ class EditTests(ToolCase):
         self.pick(self.path)
         self.call("choose_library")
         self.assertEqual((self.state["naming"]["separator"], self.state["example"]), (" - ", "WD-02 - Walnut, Oiled"), "the library remembers it")
+
+    def test_a_prefix_that_makes_every_name_look_retired(self):
+        self.open(TWO)
+        for prefix in ("ZZ_", " ZZ_x"):
+            self.assertIn("called like a retired one", self.refused("set_naming", {"prefix": prefix}))
+        self.assertEqual(self.call("look_again")["naming"]["prefix"], "_")
+        self.assertEqual(self.call("set_naming", {"prefix": "ZZ-"})["naming"]["prefix"], "ZZ-")
+        self.open(TWO, prefix="ZZ_")
+        self.assertEqual({self.statuses()[key] for key in ("WD-02", "CP-01")}, {"attention"}, "a library can say so, too")
+        self.assertIn("looks like the name of a retired material", self.problem("WD-02"))
+
+    def test_a_material_that_a_run_left_out_is_found_after_the_naming_changed(self):
+        self.open([*TWO, ["WD-04", "Oak", "", ""]], doc=revit.project(workshared=True))
+        oak = revit.Material(self.doc, "_Oak")
+        self.doc.others[oak.Id.Value] = "ana.reyes"
+        self.call("reload")
+        self.call("set_naming", {"prefix": "M-"})
+        self.assertEqual((self.row("WD-04")["is"], self.apply()["status"]), ("_Oak", "partial"))
+        for _ in range(2):
+            self.assertEqual((self.row("WD-04")["is"], self.row("WD-04")["becomes"], self.statuses()["WD-04"]), ("_Oak", "M-WD-04_Oak", "update"))
+            self.call("reload")
+        self.doc.others.clear()
+        self.assertEqual(self.apply()["status"], "success")
+        self.assertEqual((oak._name, len([name for name in self.names() if name.endswith("Oak")])), ("M-WD-04_Oak", 1))
 
     def test_a_row_without_a_mark_is_found_after_the_naming_changed(self):
         self.open([support.ROWS[0], ["", "Sealant", "", ""]])

@@ -310,9 +310,13 @@ class Control(object):
         values = dict([(key, graphics.effective_values(each, now.mode)) for key, each in now.resolutions.items()])
         comments = dict([(row["key"], row["comments"]) for row in now.library["rows"]])
         log(u"Materials Batch: {} rows, {}", len([row for row in now.rows if row["action"] in review.RUN_ACTIONS]), now.mode)
+
+        def revit(rows):
+            found = self.outside.run(rows, comments, values, now.project["patterns"])
+            self._look_for_lost(now, found)
+            return found
         try:
-            done = runs.Run(self.look(now), self.excel, now.marks_to_write(), now.names_to_write()).apply(
-                lambda rows: self.outside.run(rows, comments, values, now.project["patterns"]))
+            done = runs.Run(self.look(now), self.excel, now.marks_to_write(), now.names_to_write()).apply(revit)
         finally:
             self.project_is_old = True
         log(u"Materials Batch: {}: {}", done["status"], done["message"])
@@ -322,6 +326,21 @@ class Control(object):
         now.after_run(done)
         self._after(now, done)
         return self.state(done=report)
+
+    def _look_for_lost(self, now, done):
+        """Say of each material that something else has changed at once whether its row would find it the next time. When the project can't be
+        read, it counts as lost: then the library stays as it is there."""
+        if not done["altered"]:
+            return
+        skipped, finds = set([each["key"] for each in done["skipped"]]), {}
+        marks, names = [dict([(key, text) for key, text in edits.items() if key not in skipped]) for edits in (now.marks_to_write(), now.names_to_write())]
+        try:
+            finds = now.finds(self.outside.project()["materials"], marks, names)
+        except Exception as error:
+            log(u"Materials Batch: the project can't be read after the run: {}", error)
+        for each in done["altered"]:
+            uid = done["written"].get(each["key"])
+            each["lost"] = uid is not None and finds.get(each["key"]) != [uid]
 
     def _after(self, now, done):
         """Read the library and the project again after a run."""
@@ -374,18 +393,16 @@ class Control(object):
                 "undo": done["undo"], "undo_note": self._undo_note(done, names)}
 
     def _undo_note(self, done, names):
-        """A row is found by its Mark, or by its Name when it has none. An Undo gives the material the old one back, but not the row."""
-        fields = dict([(key, dict([(each["field"], each["model"]) for each in names[key]["diffs"]])) for key in done["applied"]])
-        changed = [key for key in done["applied"] if fields[key].get("Mark") or "Name" in fields[key] and not names[key]["mark"]
-                   and names[key]["name"] != self._name_before(key)]
-        if not changed or not done["undo"] or done["status"] != "ok":
+        """An Undo gives a material its old Mark and Name back, but not its row. That is told when the library, as it is now, wouldn't find the
+        material as it was."""
+        if done["status"] != "ok" or not done["undo"]:
+            return ""
+        finds = self.open.finds(self.open.project["materials"], done["marks"], done["names"])
+        changed = [key for key in done["applied"] if names[key]["action"] == review.ACTION_UPDATE and finds.get(key) != [names[key]["material_uid"]]]
+        if not changed:
             return ""
         return u"If you undo this in Revit, give {} the old Mark or Name back in the library, too. Otherwise the tool makes {} again.".format(
             runs.in_a_row([names[key]["mark"] or names[key]["name"] for key in changed]), "this material" if len(changed) == 1 else "these materials")
-
-    def _name_before(self, key):
-        """What the library called a row before this run."""
-        return self.open.by_key().get(key, {}).get("name")
 
     def _did(self, row):
         """What a run did with a row, in a sentence."""

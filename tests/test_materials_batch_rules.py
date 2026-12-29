@@ -870,12 +870,22 @@ class NamingChangeTests(unittest.TestCase):
             with self.subTest(what):
                 self.assertEqual(outcome(plain(rows, oak, naming(prefix=""), history)), expected)
 
-    def test_a_marked_row_is_matched_by_its_mark_and_ignores_the_history(self):
+    def test_a_marked_row_ignores_the_history_when_a_material_has_its_mark(self):
         paint = [mat(5, "_PT-05_Paint", "PT-05")]
         found = plain([row("PT-05", "Paint")], paint, naming(prefix=""), [naming()])[0]
         self.assertEqual((found["material_id"], found["action"], found["material_name"]), (5, UPDATE, "PT-05_Paint"))
-        found = plain([row("WD-01", OAK)], [mat(1, "_White Oak")], naming(prefix="Y_"), [naming(prefix="X_"), naming()])[0]
-        self.assertEqual((found["material_id"], found["action"]), (None, CREATE))
+        found = plain([row("PT-05", "Paint")], paint + [mat(1, "_Paint")], naming(prefix=""), [naming()])[0]
+        self.assertEqual(found["material_id"], 5)
+
+    def test_a_marked_row_finds_an_unmarked_material_by_an_earlier_name(self):
+        """A run that changed the naming can have left the material out."""
+        history, oak = [naming(prefix="X_"), naming()], [mat(1, "_White Oak")]
+        found = plain([row("WD-01", OAK)], oak, naming(prefix="Y_"), history)[0]
+        self.assertEqual((found["material_id"], found["action"], found["material_name"]), (1, UPDATE, "Y_WD-01_White Oak"))
+        rows = [row("WD-01", OAK, 2), row("WD-02", "_White Oak", 3)]
+        self.assertEqual(outcome(plain(rows, oak, naming(prefix=""), [naming()])), [("WD-01", None, CREATE), ("WD-02", 1, UPDATE)], "its name now comes first")
+        rows = [row("WD-01", OAK, 2), row("", OAK, 3)]
+        self.assertEqual(outcome(plain(rows, oak, naming(prefix="Y_"), history)), [("WD-01", None, CREATE), ("name:white oak", 1, UPDATE)])
 
     def test_a_name_edited_in_the_tool_keeps_the_row_on_its_material(self):
         edited = [row("", "Ash", match_mark="", match_name=OAK, key="name:white oak")]
@@ -980,6 +990,13 @@ class PinnedTests(unittest.TestCase):
     def test_two_rows_are_never_one_material(self):
         found = self.pinned([row("WD-01", "Oak", 2), row("WD-02", "Pine", 3)], [mat(1, "_WD-01_Oak", "WD-01")], {"WD-01": "u1", "WD-02": "u1"})
         self.assertEqual([each["material_id"] for each in found], [1, None])
+
+    def test_a_row_that_nobody_can_say_the_material_of(self):
+        rows = [row("WD-02", "Oak", 2), row("X-1", "Sealant", 3)]
+        materials = [mat(1, "_WD-02_Oak", "WD-02"), mat(2, "_WD-07_Pine", "WD-07"), mat(3, "_Sealant")]
+        found = self.pinned(rows, materials, {"WD-02": "u2"}, blocked={"WD-02": ("Nobody knows.", ["u2", "u1", "u3", "u9"])})
+        self.assertEqual([(each["key"], each["material_id"], each["action"]) for each in found], [("WD-02", 2, ATTENTION), ("X-1", None, CREATE)], "and none is a leftover")
+        self.assertEqual(blocks(found[0]), ["Nobody knows."])
 
     def test_a_pin_to_a_material_that_is_gone(self):
         found = self.pinned([row("WD-01", "Oak", 2)], [mat(1, "_WD-01_Oak", "WD-01")], {"WD-01": "u7"})
@@ -1224,6 +1241,13 @@ class RetiredMaterialTests(unittest.TestCase):
         edited = row("ST-99", "Quartz White", key="ST-99", match_mark="ST-99", match_name=QUARTZ)
         found = plain([edited], model)[0]
         self.assertEqual((found["material_id"], found["action"]), (1, UPDATE))
+
+    def test_no_row_gets_a_name_that_looks_retired(self):
+        for one, given in ((row("ST-99", "Old_DEPRECATED"), None), (row("ZZ_1", "Stone"), naming(prefix="")), (row("ST-99", QUARTZ), naming(prefix="ZZ_"))):
+            with self.subTest(row=one["key"], naming=given):
+                found = plain([one], [], given)[0]
+                self.assertEqual((found["action"], len(blocks(found))), (ATTENTION, 1))
+        self.assertEqual([review.makes_retired_names(naming(prefix=prefix)) for prefix in ("ZZ_", " ZZ_", "ZZ", "zz_", "_", "")], [True, True, False, False, False, False])
 
     def test_a_retired_material_for_another_row_does_not_stop_the_cleared_one(self):
         model = [mat(1, review.retired_name("_ST-99_" + STONE), "ST-99"), mat(2, "_ST-99_New Stone")]
