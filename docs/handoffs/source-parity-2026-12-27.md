@@ -1,15 +1,8 @@
 # Source parity and tool ports
 
-Branches, each stacked on the one before: `robmintzes/source-parity` (foundation, PR #11),
-`robmintzes/workspace-kit-array` (shared kit and Array Along Path, PR #12),
-`robmintzes/gpl-tools` (a license per tool, and Reload, PR #14),
-`robmintzes/pattern-studio` (Pattern Studio, and the kit it needs, PR #15),
-`robmintzes/copy-filters` (Copy Filters, PR #16), `robmintzes/inplace-to-loadable` (InPlace to Loadable, PR #17),
-`robmintzes/renumber-along-path` (Renumber Along Path, PR #18),
-`robmintzes/spline-to-arcs` (Spline to Arcs, PR #19), `robmintzes/segment-slicer` (Segment Slicer, PR #20),
-`robmintzes/grid-bubbles` (Grid Bubbles, PR #21), `robmintzes/crop-adjust` (Bulk Crop Adjust, PR #22),
-`robmintzes/copy-scope-boxes` (Copy Scope Boxes, PR #23), `robmintzes/material-legend` (Material Legend, PR #24),
-`robmintzes/type-mark-sync` (Type Mark Sync, PR #25), `robmintzes/materials-batch` (Materials Batch, PR #26), `robmintzes/auto-tag` (Auto Tag, PR #27).
+Merged to `main` on 2026-12-29, on Rob's word: PRs #11, #12 and #14 to #27, with merge commits, so the commit ids in the records stay
+valid. Open since then: `robmintzes/third-reviews` (what the third reviews of Materials Batch and Auto Tag found) and
+`robmintzes/legend-labels` (Legend Labels), each from `main`.
 
 ## Goal
 
@@ -23,11 +16,9 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - **Under GPL-3.0-only, one folder each** (Rob, 2026-12-27, [ADR 0011](../decisions/0011-tools-under-gpl.md)):
   Pattern Studio and Reload (pyRevit); Renumber Along Path, Legend Labels, InPlace to Loadable
   (pyChilizer); Copy Filters, 3D by Workset (EF-Tools). The rest of Formwork stays MIT.
-- **Waiting on Rob:** the six tools that credit Junho Lee. Compared line by line on 2026-12-27, none of Junho's code is in
-  today's versions. Legend Labels' first version was pyChilizer's with nothing added, and 3D by Workset's had about 30 lines of
-  Junho's (the coordination view type, and its template's worksets). Those two, Tag Doctor, Replace Element, 3D by Scope
-  Box and BIM Help have since been rewritten, and share only stock lines such as imports with what Junho wrote. Rob was
-  asked whether to port them on that basis, with the credit kept. Not started until Rob says so.
+- **The six tools that credit Junho Lee are cleared** (Rob, 2026-12-29; ADR 0011 has the reason): Legend Labels, 3D by Workset, 3D by Scope
+  Box, Tag Doctor, Replace Element and BIM Help. The credit stays. The two 3D tools share one library, so both go under GPL-3.0-only. Their view
+  type ("3D View Coordination") and browser parameters are Rockwell's and have to become the firm's own setting.
 - **Left out for now:** the Mask View buttons (Shuang Bi), with no permission recorded. Not compared.
 - **Pattern Studio is in,** with pyRevit's engine as it is. A clean-room replacement was started
   and stopped the same day; it stays on `robmintzes/pattern-engine`, unmerged.
@@ -57,17 +48,14 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 3. Bugs that the source tools share are reported in design-technology: Array Along Path #874, Copy Filters #875, Segment Slicer
    #877, InPlace to Loadable #878, Renumber Along Path #879, Grid Bubbles #880, Bulk Crop Adjust #881, Copy Scope Boxes #882,
    Spline to Arcs #883, Material Legend #885, Type Mark Sync #886, Materials Batch #887,
-   Auto Tag #888. Rob gives #877 to an agent there: Revit 2027 has
+   Auto Tag #888, Legend Labels #889. Rob gives #877 to an agent there: Revit 2027 has
    no `Curve.Intersect` that the source calls, and in any year it can delete on the wrong side of a boundary.
-4. The licensed tools: Reload, Pattern Studio, Copy Filters, InPlace to Loadable and Renumber Along Path are built. Left are
-   Legend Labels and 3D by Workset, once they are cleared.
-5. The other review-table tools (Rob, 2026-12-28: once the reviews and their fixes are done, which they are).
-   **Materials Batch** is built and reviewed (#26, on top of #25). A third code review is worth it before it runs on
-   a real project; a throwaway model and a copy of a library don't need one. **Auto Tag** is built and reviewed (#27, on top of #26), with
-   the same advice: GPT said yes to a throwaway model and no to a real project, and nobody has seen the fixes of its last 13 findings. In
-   Revit, look first at where tags with a leader land, at a rotated plan, at a view with an underlay, and at what Take back deletes: those
-   rest on Autodesk's documentation alone. That was the last tool that isn't waiting for an answer. Tag Legend is Legend Labels under its old name, so it waits with the tools that credit
-   Junho Lee.
+4. **Third reviews** (GPT-6.3 Astra, Rob's word, 2026-12-29) of Materials Batch and Auto Tag, 14 findings each: yes to a throwaway model, no to a real
+   project. The worst: after an attempt that made nothing, Take back of Auto Tag would also delete the tags of the run before; and a refresh of the project
+   could move an edit in Materials Batch to another material. Two Opus builders fix them on `robmintzes/auto-tag-third` and
+   `robmintzes/materials-batch-third`, to be merged into `robmintzes/third-reviews`. Whether either gets a fourth look before a real project is Rob's to say.
+5. **Next tools:** Legend Labels (Python side built, page being built by Sonnet on `robmintzes/labels-page`; then Astra and Neon for the code, Fable for the
+   interface), then 3D by Workset and 3D by Scope Box, Replace Element, BIM Help, and Tag Doctor last, because it is by far the largest.
 
 6. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
    decided; whether to make it MIT is Rob's to say. Its template inventory, planner and runner would suit other
