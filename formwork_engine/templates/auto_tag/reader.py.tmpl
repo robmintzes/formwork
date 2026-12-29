@@ -62,11 +62,11 @@ def _of(collector, which):
 
 
 def tag_types(doc):
-    """{tag category: [{"id", "family", "name", "is_default"}]}, the one that Revit would use first."""
+    """{tag category: [{"unique": its unique id, "family", "name", "is_default"}]}, the one that Revit would use first."""
     found = {}
     for row in rows():
         usual = doc.GetDefaultFamilyTypeId(eid(number_of(row["tag"])))
-        types = [{"id": eid_int(each.Id), "family": each.FamilyName or "", "name": name_of(each), "is_default": each.Id == usual}
+        types = [{"unique": each.UniqueId, "family": each.FamilyName or "", "name": name_of(each), "is_default": each.Id == usual}
                  for each in DB.FilteredElementCollector(doc).OfCategory(getattr(DB.BuiltInCategory, row["tag"])).WhereElementIsElementType()]
         found[row["tag"]] = sorted(types, key=lambda each: (not each["is_default"], natural(each["family"]), natural(each["name"])))
     return found
@@ -188,7 +188,7 @@ def _tagged_in(doc, owner):
 def renew(doc, view, tags):
     """Tell a tally.Tagged what the tags of a view are on now."""
     owner = owner_of(view)
-    tags.renew(eid_int(view.Id), eid_int(owner), *_tagged_in(doc, owner))
+    tags.renew(view.UniqueId, doc.GetElement(owner).UniqueId, *_tagged_in(doc, owner))
 
 
 # -- linked models -----------------------------------------------------------------------------
@@ -246,6 +246,15 @@ def annotation_crop_of(view, frame):
     if not outline or not _holds(placement.extents(outline), placement.extents([point for points in crop for point in points])):
         return None, False
     return outline, True
+
+
+def has_moved_crop(view):
+    """Whether a part of a split crop was moved. The outlines of the crop leave that out, and nobody has measured what it does to where elements and
+    tags are."""
+    shape = view.GetCropRegionShapeManager()
+    if not view.CropBoxActive or shape.NumberOfSplitRegions < 2:
+        return False
+    return any([abs(side) > placement.NOTHING for index in range(shape.NumberOfSplitRegions) for side in plain(shape.GetSplitRegionOffset(index))])
 
 
 def _holds(outer, inner):
@@ -362,6 +371,9 @@ def _spot(row, element, box, height, frame, link, crop):
     middle = placement.in_model(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), frame)
     if link is not None:
         middle = plain(link.GetTotalTransform().Inverse.OfPoint(DB.XYZ(*middle)))
+
+    def in_view(point):
+        return placement.in_plane(plain(link.GetTotalTransform().OfPoint(point) if link is not None else point), frame)
     if row["creator"] == "area":
         inside = placement.is_inside(middle[:2], _outlines(element))
     else:
@@ -369,9 +381,6 @@ def _spot(row, element, box, height, frame, link, crop):
     if inside:                      # and seen, as the middle of the part of its box that the crop shows
         return True, None
     point = getattr(element.Location, "Point", None)
-
-    def in_view(point):
-        return placement.in_plane(plain(link.GetTotalTransform().OfPoint(point) if link is not None else point), frame)
     own = in_view(point) if point is not None else None
     if own is None or crop is not None and not placement.is_inside(own, crop):
         room = [[in_view(DB.XYZ(x, y, 0)) for x, y in outline] for outline in _outlines(element)]
@@ -384,14 +393,14 @@ class _View(object):
 
     def __init__(self, doc, view, tags):
         self.doc, self.view, self.tags = doc, view, tags
-        self.key, self.kind, self.frame = eid_int(view.Id), kind_of(view), frame_of(view)
+        self.key, self.kind, self.frame = view.UniqueId, kind_of(view), frame_of(view)
         renew(doc, view, tags)
         self.unread = tags.in_links[self.key] = {}
         self.crop, self.heights = crop_of(view, self.frame), _heights_of(doc, view)
         self.rows = [row for row in rows() if self.kind in row["kinds"]]
         none = view.AreAnnotationCategoriesHidden
         self.hidden = set([row["host"] for row in self.rows if none or refused(lambda: view.GetCategoryHidden(eid(number_of(row["tag"]))))[0]])
-        self.items, self.counts, self.links = [], {}, []
+        self.items, self.tagged, self.counts, self.links = [], [], {}, []
 
     def take(self, elements, which, link=None, its_tags=()):
         """Count these elements, and keep those that need a tag."""
@@ -417,7 +426,10 @@ class _View(object):
                 counts["outside"] += 1
             elif self.heights is not None and _is_under(row, element, self.heights, transform[0][2] if transform else 0.0, self.kind != "CeilingPlan"):
                 counts["under"] += 1
-            elif self.tags.has(self.key, row["tag"], key) or any((tag, key[1]) in its_tags for tag in (row["tag"], categories.ANY_CATEGORY)):
+            elif self.tags.has(self.key, row["tag"], key):
+                counts["tagged"] += 1
+                self.tagged.append((host, key))
+            elif any((tag, key[1]) in its_tags for tag in (row["tag"], categories.ANY_CATEGORY)):
                 counts["tagged"] += 1
             elif host in self.hidden:
                 counts["hidden"] += 1
@@ -460,8 +472,8 @@ def read_view(doc, view, tags, with_links=False):
     if with_links:
         for link in list(DB.FilteredElementCollector(doc, view.Id).OfClass(DB.RevitLinkInstance)):
             made.take_link(link)
-    return {"view": made.key, "unique": view.UniqueId, "name": view.Name, "kind": made.kind, "scale": view.Scale, "turned": placement.is_turned(made.frame[1]),
-            "items": made.items, "counts": made.counts, "links": made.links}
+    return {"view": made.key, "name": view.Name, "kind": made.kind, "scale": view.Scale, "turned": placement.is_turned(made.frame[1]),
+            "items": made.items, "tagged": made.tagged, "counts": made.counts, "links": made.links}
 
 
 # -- other people ------------------------------------------------------------------------------

@@ -848,10 +848,10 @@ class RunTests(ToolCase):
         self.assertEqual(len(self.tags()), 7, "one that can't be put where it goes isn't left on its element")
         self.assertTrue(done["summary"].startswith("7 tags in 1 view. 4 elements got none"), done["summary"])
         self.assertEqual(done["views"][0]["without"], 4)
-        self.assertEqual(self.call("show_view", doc.level_1.Id.Value, "without")["selected"], 4)
+        self.assertEqual(self.call("show_view", doc.level_1.UniqueId, "without")["selected"], 4)
         self.assertEqual(sorted(key.Value for key in self.script.uidoc.Selection.keys), sorted(doc.untaggable | doc.stuck))
         doc.elements.pop(doc.chairs[0].Id.Value)
-        self.assertEqual(self.call("show_view", doc.level_1.Id.Value, "without")["selected"], 3)
+        self.assertEqual(self.call("show_view", doc.level_1.UniqueId, "without")["selected"], 3)
         self.assertEqual(self.counts("to_tag")[FURNITURE], (3,))
 
     def test_a_tag_type_that_is_gone_by_then(self):
@@ -1027,7 +1027,7 @@ class RunTests(ToolCase):
         self.go("find")
         self.call("choose", [DOORS], True)
         self.assertEqual(self.tag()["views"][0]["overlaps"], 1, "on one that was there")
-        self.assertEqual(self.call("show_view", doc.ActiveView.Id.Value, "overlaps")["selected"], 1)
+        self.assertEqual(self.call("show_view", doc.ActiveView.UniqueId, "overlaps")["selected"], 1)
         self.assertEqual([key.Value for key in self.script.uidoc.Selection.keys], [self.tags()[0].Id.Value])
 
     def test_older_tags_in_a_turned_view(self):
@@ -1107,7 +1107,7 @@ class RunTests(ToolCase):
         self.last = start
         self.assertEqual((self.state["goes_on"], done["status"], done["made"], self.state["made"]), (False, "success", len(self.tags()), len(self.tags())))
         self.assertEqual([(each["name"], each["made"]) for each in done["views"]], [("Level 1", 8), ("Level 2", 3), ("Level 1 - Furniture", 8), ("Level 1 - Ceiling", 9)])
-        self.assertEqual(self.call("show_view", doc.level_1.Id.Value, "tags")["selected"], 8)
+        self.assertEqual(self.call("show_view", doc.level_1.UniqueId, "tags")["selected"], 8)
         self.call("take_back")
         self.assertEqual((self.tags(), self.state["made"]), ([], 0))
         self.assertEqual((self.state["found"]["current"], self.state["primary"]["label"]), (True, "Tag 28 elements in 4 views"), "all of them again")
@@ -1140,7 +1140,7 @@ class RunTests(ToolCase):
         self.tag()
         self.go("find")
         self.assertEqual((self.state["result"]["made"], self.state["made"], self.state["goes_on"]), (7, 7, False), "but what is found now is another matter")
-        self.assertEqual(self.call("show_view", doc.level_1.Id.Value, "tags")["selected"], 7)
+        self.assertEqual(self.call("show_view", doc.level_1.UniqueId, "tags")["selected"], 7)
         # A new run that makes nothing leaves that as it is.
         self.assertEqual((self.tag()["made"], self.state["made"]), (0, 7))
         self.call("take_back")
@@ -1151,6 +1151,41 @@ class RunTests(ToolCase):
         self.go("find")
         self.call("choose", [DOORS], True)
         self.assertEqual((self.tag()["made"], self.state["made"]), (3, 3), "one that makes some is the last run now")
+
+    def test_a_run_that_goes_on_with_one_that_made_nothing(self):
+        """Take back stayed for the run before, whose tags are no part of the next one."""
+        doc = support.project()
+        self.start(doc, on=[FURNITURE])
+        self.tag()
+        self.go("find")
+        doc.untaggable.update([door.Id.Value for door in doc.doors])
+        self.call("choose", [DOORS], True)
+        self.assertEqual((self.tag()["made"], self.state["made"], self.state["goes_on"]), (0, 6, True))
+        doc.untaggable.clear()
+        self.assertEqual((self.tag()["made"], self.state["made"], self.state["result"]["summary"]), (3, 3, "3 tags in 1 view."))
+        self.last = 0
+        before = len(self.tags())
+        self.call("take_back")
+        self.assertEqual((len(self.tags()), self.state["notices"]), (before - 3, ["3 tags are taken back."]))
+
+    def test_stop_before_a_view_that_is_done_again(self):
+        """Its result is there from the first time, and the run was cut short all the same."""
+        doc = support.project()
+        doc.untaggable.add(doc.chairs[0].Id.Value)
+        self.start(doc, on=[FURNITURE])
+        self.assertEqual(self.tag()["status"], "partial")
+        done = self.tag(between=lambda step: self.call("stop") if step == 1 else None)
+        self.assertEqual((done["status"], done["made"], done["summary"].split(". ")[-1]), ("stopped", 5, "Stopped after 0 of 1 view."))
+
+    def test_a_split_crop_with_a_part_that_was_moved(self):
+        doc = support.project()
+        plan = doc.ActiveView = rt.ViewPlan(doc, "Split", shows=[doc.desks[1]], crop=[[(0, 0), (20, 0), (20, 40), (0, 40)], [(25, 0), (40, 0), (40, 40), (25, 40)]])
+        self.start(doc, on=[FURNITURE])
+        moved = "A part of this view's crop was moved, and tags can be in the wrong place there. Look at them in Revit."
+        for offsets, notes in (((rt.XYZ(), rt.XYZ()), []), ((rt.XYZ(), rt.XYZ(-5)), [moved])):
+            plan.offsets = offsets
+            self.assertEqual(self.tag()["views"][0]["notes"], notes)
+            self.call("take_back")
 
     def test_a_run_that_makes_nothing_in_other_views(self):
         doc = support.project()
@@ -1183,7 +1218,7 @@ class RunTests(ToolCase):
         self.call("choose", [DOORS], False)
         done = self.tag()
         self.assertEqual((done["status"], done["views"][0]["refused"][0]["label"], done["views"][0]["without"]), ("partial", "Doors", 1), "it still has none")
-        self.assertEqual(self.call("show_view", doc.level_1.Id.Value, "without")["selected"], 1)
+        self.assertEqual(self.call("show_view", doc.level_1.UniqueId, "without")["selected"], 1)
 
     def test_a_run_after_one_that_ended_is_another_one(self):
         self.start(on=[ROOMS])
@@ -1425,15 +1460,312 @@ class TakeBackTests(ToolCase):
         self.go("find")
         self.call("choose", [ROOMS], True)
         self.tag()
-        self.assertEqual(self.call("show_view", doc.level_2.Id.Value, "tags")["selected"], 1)
+        self.assertEqual(self.call("show_view", doc.level_2.UniqueId, "tags")["selected"], 1)
         self.assertIs(self.script.uidoc.ActiveView, doc.level_2)
         self.assertEqual([key.Value for key in self.script.uidoc.Selection.keys], [tag.Id.Value for tag in self.tags() if tag.view is doc.level_2])
         before = self.script.uidoc.Selection.keys
-        self.assertEqual(self.call("show_view", doc.level_1.Id.Value)["selected"], 0)
+        self.assertEqual(self.call("show_view", doc.level_1.UniqueId)["selected"], 0)
         self.assertIs(self.script.uidoc.Selection.keys, before, "only opening a view selects nothing else")
         self.assertIn("no such view", self.refused("show_view", 99))
         doc.elements.pop(doc.level_2.Id.Value)
-        self.assertIn("no longer there", self.refused("show_view", doc.level_2.Id.Value))
+        self.assertIn("no longer there", self.refused("show_view", doc.level_2.UniqueId))
+
+
+class SharedTagTests(ToolCase):
+    """Views that share their tags, because one depends on the other."""
+
+    def both(self, doc, *views, on=(DOORS,)):
+        self.start(doc, find=False)
+        self.call("set_scope", "views", [view.Id.Value for view in views])
+        self.go("find")
+        self.call("choose", list(on), True)
+
+    def test_what_gets_no_tag_in_the_first_is_tried_in_the_second(self):
+        doc = support.project()
+        doc.untaggable.add(doc.doors[0].Id.Value)
+        self.both(doc, doc.level_1, doc.north)
+        self.assertEqual(self.state["primary"]["label"], "Tag 3 elements in 1 view")
+        done = self.tag(between=lambda step: doc.untaggable.clear() if step == 2 else None)
+        self.assertEqual([(each["name"], each["made"], each["refused"]) for each in done["views"]], [("Level 1", 2, []), ("Level 1 - North", 1, [])], "it has one by now, so the first isn't without")
+        self.assertEqual((done["status"], len(self.tags()), [(each["done"], each["total"]) for each in self.progress]), ("success", 3, [(0, 1), (1, 2)]))
+
+    def test_what_gets_its_tag_in_the_second_is_not_without_one(self):
+        doc = support.project()
+        doc.untaggable.add(doc.doors[0].Id.Value)
+        self.both(doc, doc.north, doc.level_1)
+        done = self.tag(between=lambda step: doc.untaggable.clear() if step == 2 else None)
+        self.assertEqual(([each["refused"] for each in done["views"]], done["status"], done["made"]), ([[], []], "success", 3))
+
+    def test_what_gets_none_in_either_is_one_element(self):
+        doc = support.project()
+        doc.untaggable.add(doc.doors[0].Id.Value)
+        self.both(doc, doc.level_1, doc.north)
+        done = self.tag()
+        self.assertEqual([len(each["refused"]) for each in done["views"]], [1, 1], "each view once, and then the run ends")
+        self.assertEqual(done["summary"], "2 tags in 1 view. 1 element got none.")
+
+    def test_take_back_when_the_dependent_view_was_done_first(self):
+        """The primary view was read when it had the tags of the other already, so nobody knows how it lies without them."""
+        doc = support.project()
+        self.both(doc, doc.north, doc.level_1)
+        self.assertEqual([each["made"] for each in self.tag()["views"]], [2, 1])
+        self.call("take_back")
+        self.assertEqual((self.tags(), self.state["found"]["current"], self.state["primary"]["why"]),
+                         ([], False, "The tags are taken back, so these counts are old. Find the elements again."))
+        self.go("find")
+        self.assertEqual(self.tag()["made"], 3)
+
+    def test_take_back_and_another_rule_need_no_new_look(self):
+        doc = support.project()
+        self.both(doc, doc.level_1)
+        self.tag()
+        self.call("take_back")
+        self.rule(DOORS, position="N")
+        self.assertEqual((self.state["found"]["current"], self.state["primary"]["label"]), (True, "Tag 3 elements in 1 view"))
+        self.assertEqual(self.tag()["made"], 3)
+
+
+class UndoTests(ToolCase):
+    """Undo and Redo in Revit, while the window is open."""
+
+    def undo(self, view=None):
+        """Revit takes back the tags of a view, or of all."""
+        gone = [tag for tag in self.tags() if view is None or tag.OwnerViewId == view.Id]
+        for tag in gone:
+            self.doc.elements.pop(tag.Id.Value)
+        self.touch("Auto Tag: {}".format(view.Name if view is not None else "Level 1"), how="TransactionUndone")
+        return gone
+
+    def redo(self, tags):
+        for tag in tags:
+            self.doc.elements[tag.Id.Value] = tag
+        self.touch("Auto Tag: Level 1", how="TransactionRedone")
+
+    def two_views(self):
+        self.start(find=False)
+        self.call("set_scope", "views", [self.doc.level_1.Id.Value, self.doc.level_2.Id.Value])
+        self.go("find")
+        self.call("choose", [FURNITURE], True)
+
+    def test_the_report_and_the_counts_are_of_the_tags_that_are_there(self):
+        self.two_views()
+        self.assertEqual(self.tag()["summary"], "8 tags in 2 views.")
+        gone = self.undo(self.doc.level_2)
+        self.call("look_again")
+        self.assertEqual((self.state["made"], self.state["result"]["made"], [each["made"] for each in self.state["result"]["views"]]), (6, 6, [6, 0]))
+        self.assertEqual(self.state["result"]["summary"], "6 tags in 1 view. 2 tags are gone again.")
+        self.assertEqual((self.counts("to_tag")[FURNITURE], self.state["primary"]["label"]), ((2,), "Tag 2 elements in 1 view"))
+        self.redo(gone)
+        self.call("look_again")
+        self.assertEqual((self.state["made"], self.state["result"]["summary"], self.counts("to_tag")[FURNITURE]), (8, "8 tags in 2 views.", (0,)))
+        self.undo()
+        self.call("look_again")
+        self.assertEqual((self.state["made"], self.state["result"]["summary"]), (0, "No tags are left. 8 tags are gone again."))
+        self.assertIn("nothing to take back", self.refused("take_back"))
+        self.assertEqual((self.tag()["made"], self.state["made"]), (8, 8))
+
+    def test_it_is_looked_at_once_for_each_undo(self):
+        self.two_views()
+        self.tag()
+        asked, renew = [], self.window.outside.renew
+        self.window.outside.renew = lambda tags, views: asked.append(len(views)) or renew(tags, views)
+        self.call("look_again")
+        self.touch()
+        self.call("look_again")
+        self.assertEqual(asked, [], "somebody's own change is no reason")
+        self.undo(self.doc.level_2)
+        self.call("look_again")
+        self.call("look_again")
+        self.assertEqual(asked, [2])
+
+    def test_a_press_that_would_do_more_than_the_button_says(self):
+        """The window didn't have the focus in between, so the page shows the counts of before."""
+        self.two_views()
+        self.tag()
+        self.call("choose", [DOORS], True)
+        self.assertEqual(self.state["primary"]["label"], "Tag 3 elements in 1 view")
+        self.undo(self.doc.level_2)
+        self.assertIn("Look at the counts, then press again", self.refused("tag"))
+        self.assertEqual(self.call("look_again")["primary"]["label"], "Tag 5 elements in 2 views")
+        self.assertEqual(self.tag()["made"], 5)
+
+    def test_a_run_that_goes_on_after_an_undo(self):
+        self.two_views()
+        self.tag(between=lambda step: self.call("stop") if step == 2 else None)
+        start = self.last
+        self.undo()
+        self.call("look_again")
+        self.assertEqual((self.state["goes_on"], self.state["made"]), (True, 0))
+        done = self.tag()
+        self.last = start
+        self.assertEqual((done["made"], done["summary"], self.state["made"], len(self.tags())), (8, "8 tags in 2 views.", 8, 8), "and nothing of what is gone")
+
+    def test_an_undo_during_the_run(self):
+        self.two_views()
+        self.tag(between=lambda step: self.undo(self.doc.level_1) if step == 2 else None)
+        self.assertEqual((self.state["made"], self.state["result"]["summary"], self.counts("to_tag")[FURNITURE]), (2, "2 tags in 1 view. 6 tags are gone again.", (6,)))
+
+    def test_what_was_found_while_the_tags_were_there(self):
+        self.start(on=[FURNITURE])
+        self.tag()
+        self.go("find")
+        self.assertEqual(self.counts("to_tag", "tagged")[FURNITURE], (0, 8))
+        self.undo()
+        self.call("look_again")
+        self.assertEqual((self.state["found"]["current"], self.state["primary"]["why"]), (False, "Some tags are gone again, so these counts are old. Find the elements again."))
+
+    def test_take_back_is_undone(self):
+        self.start(on=[FURNITURE])
+        self.tag()
+        tags = self.tags()
+        self.call("take_back")
+        self.assertIsNone(self.state["result"])
+        for tag in tags:
+            self.doc.elements[tag.Id.Value] = tag
+        self.touch("Auto Tag: take back", how="TransactionUndone")
+        self.call("look_again")
+        self.assertEqual((self.state["made"], self.state["result"]["summary"], self.counts("to_tag")[FURNITURE]), (6, "6 tags in 1 view.", (0,)))
+        self.call("take_back")
+        self.assertEqual(self.tags(), [])
+
+
+class NumberTests(ToolCase):
+    """What is new gets another number when the project is synchronized, and its old one can become somebody else's."""
+
+    def renumber(self, view):
+        doc, tags = self.doc, [tag for tag in self.doc.all() if isinstance(tag, rt.Tag) and tag.OwnerViewId == view.Id]
+        doc.elements.pop(view.Id.Value)
+        view.Id = doc.add(view)
+        for tag in tags:
+            tag.OwnerViewId = view.Id
+
+    def test_views_that_got_other_numbers(self):
+        doc = support.project()
+        self.start(doc, find=False)
+        self.call("set_scope", "on_sheets")
+        self.go("find")
+        self.call("choose", [FURNITURE], True)
+
+        def synchronize(step):
+            if step in (1, 2):
+                self.renumber(doc.level_1)
+                self.renumber(doc.level_2)
+        done = self.tag(between=synchronize)
+        self.assertEqual(([(each["name"], each["made"]) for each in done["views"]], self.state["made"]), ([("Level 1", 6), ("Level 2", 2), ("Level 1 - Furniture", 8)], 16))
+        self.assertEqual([each["sheet"] for each in self.state["found"]["views"]], ["A-101", "A-102", "A-102", "A-201"])
+        self.renumber(doc.level_1)
+        self.assertEqual(self.call("show_view", done["views"][0]["view"], "tags")["selected"], 6)
+        self.assertIs(self.script.uidoc.ActiveView, doc.level_1)
+        self.assertEqual(self.counts("to_tag")[FURNITURE], (0,))
+        self.call("take_back")
+        self.assertEqual(([tag for tag in self.tags()], self.state["primary"]["label"]), ([], "Tag 16 elements in 3 views"))
+
+    def test_the_active_view_got_another_number(self):
+        self.start(on=[FURNITURE])
+        self.renumber(self.doc.level_1)
+        self.assertTrue(self.call("look_again")["found"]["current"], "it is the same view")
+        self.assertEqual(self.tag()["made"], 6)
+
+    def test_the_number_of_a_tag_type_becomes_another_ones(self):
+        doc = support.project()
+        other = rt.TagType(doc, "OST_FurnitureTags", doc.kinds.furniture.Family, "Somebody's")
+        self.start(doc, find=False)
+        self.call("set_scope", "views", [doc.level_1.Id.Value, doc.level_2.Id.Value])
+        self.go("find")
+        self.call("choose", [FURNITURE], True)
+
+        def swap(step):
+            if step == 2:
+                mine = doc.kinds.furniture
+                mine.Id, other.Id = other.Id, mine.Id
+                doc.elements[mine.Id.Value], doc.elements[other.Id.Value] = mine, other
+        self.tag(between=swap)
+        self.assertEqual([tag.kind._name for tag in self.tags()], ["Mark"] * 8)
+
+    def test_the_page_hears_of_the_end_also_without_a_state(self):
+        self.start(on=[FURNITURE])
+        self.last = self.doc.last_id
+        self.assertEqual(self.call("tag"), {"started": "tag"})
+        state = self.window.control.state
+        self.window.control.state = lambda: {}["gone"]
+        while self.window.queue:
+            self.window.queue.pop(0)()
+        self.window.control.state = state
+        self.assertEqual((self.window.sent[-1]["event"], list(self.window.sent[-1]["data"])), ("tag_finished", ["failed"]))
+        self.assertTrue(self.window.sent[-1]["data"]["failed"].endswith("."))
+        self.window.sent[:] = []
+        self.assertEqual((self.call("look_again")["made"], self.state["busy"], len(self.tags())), (6, "", 6))
+        self.go("find")
+        self.assertEqual(self.state["error"], "")
+
+
+class CertainTests(ToolCase):
+    """What Revit doesn't confirm, or does along with something else."""
+
+    def unconfirmed(self):
+        """Revit doesn't take back what it should, and says so."""
+        db = sys.modules["pyrevit"].DB
+        db.SubTransaction = type("Part", (db.SubTransaction,), {"RollBack": lambda part: "Error"})
+        db.Transaction = type("Whole", (db.Transaction,), {"RollBack": lambda change: change._end("left") or "Error"})
+
+    def test_take_back_that_is_not_taken_back(self):
+        doc = support.project()
+        self.start(doc, on=[ROOMS])
+        self.tag()
+        self.tags()[0].attached = [rt.Element(doc, "Somebody's note", "OST_TextNotes")]
+        self.unconfirmed()
+        reason = self.refused("take_back")
+        self.assertIn("Revit did not confirm that it took everything back", reason)
+        self.assertNotIn("still there", reason)
+        self.assertEqual((len(self.tags()), self.call("look_again")["made"]), (0, 0), "it is looked at again")
+
+    def test_a_tag_that_would_take_something_else_along(self):
+        doc = support.project()
+        doc.stuck.add(doc.chairs[0].Id.Value)
+        self.start(doc, on=[FURNITURE])
+        draw, notes, kinds = doc.Regenerate, [], ["OST_TextNotes"]
+
+        def regenerate():
+            draw()
+            for tag in self.tags():
+                if tag.element is doc.chairs[0] and not getattr(tag, "attached", ()):
+                    notes.append(rt.Element(doc, "Somebody's note", kinds[0]))
+                    tag.attached = [notes[-1]]
+        doc.Regenerate = regenerate
+        done = self.tag()
+        self.assertEqual((done["views"][0]["status"], done["made"], self.tags()), ("failed", 0, []))
+        self.assertIn("Revit would delete something else along with a tag that can't stay: ", done["views"][0]["why"])
+        kinds[0] = None
+        done = self.tag()
+        self.assertEqual((done["status"], done["made"], len(self.tags())), ("partial", 5, 5), "a part of the tag has no category")
+
+    def test_a_tag_that_fails_right_after_it_was_made(self):
+        doc = support.project()
+        self.start(doc, on=[ROOMS])
+        self.rule(ROOMS, type=["Room Tag", "Name only"])
+        self.addCleanup(setattr, rt.Tag, "ChangeTypeId", rt.Tag.ChangeTypeId)
+        rt.Tag.ChangeTypeId = lambda tag, key: 1 / 0
+        self.unconfirmed()
+        done = self.tag()
+        self.assertEqual((done["status"], done["made"], self.state["made"], len(self.tags())), ("unsure", 1, 1, 1))
+        self.assertEqual(self.counts("to_tag")[ROOMS], (1,), "one has a tag now, if a strange one")
+
+    def test_revit_answers_nothing_anymore(self):
+        """Then nobody knows what is left, and it isn't called undone."""
+        doc = support.project()
+        doc.untaggable.add(doc.chairs[0].Id.Value)
+        self.start(doc, on=[FURNITURE])
+        self.unconfirmed()
+        find = doc.GetElement
+
+        def silent(key):
+            if [each for each in doc.events if each.startswith("left")]:
+                raise rt.Refusal("The document is damaged.")
+            return find(key)
+        doc.GetElement = silent
+        done = self.tag()
+        self.assertEqual((done["status"], done["views"][0]["status"]), ("unsure", "unsure"))
+        self.assertIn("did not confirm", done["views"][0]["why"])
 
 
 class RuleTests(ToolCase):

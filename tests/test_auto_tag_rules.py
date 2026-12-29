@@ -321,7 +321,7 @@ class DrawingTests(RuleCase):
 class CountTests(RuleCase):
     def test_two_parts_of_a_run(self):
         def view(number, **more):
-            return {**self.tally.result_of({"view": number, "unique": str(number), "name": str(number)}), **more}
+            return {**self.tally.result_of({"view": number, "name": str(number)}), **more}
         still, again, by_now, other = [("OST_Doors", (0, number), "No.") for number in (5, 6, 7, 8)]
         earlier = [view(1, made=2, tags=["a", "b"], notes=["N"], warnings=["W"], overlaps=1, on_others=["a"], refused=[still, again, by_now]), view(2, status="unsure", why="Nobody knows.", made=3, tags=["x", "y", "z"])]
         later = [view(1, notes=["N", "M"], refused=[again[:2] + ("Never.",), other]), view(2, made=1, tags=["c"]), view(3)]
@@ -332,6 +332,17 @@ class CountTests(RuleCase):
         self.assertEqual(one["refused"], [still, again[:2] + ("Never.",), other], "one that has a tag by now is no problem anymore")
         self.assertEqual((two["status"], two["why"], two["notes"], two["made"], two["tags"], three["view"]), ("done", "", ["Before that: Nobody knows."], 4, ["x", "y", "z", "c"], 3))
         self.assertEqual([each["view"] for each in self.tally.joined(earlier, later[:1], tags)], [1, 2])
+        # What has a tag by now has it in each view that shares it, also in one that wasn't done again.
+        tags.renew(2, 1, [("OST_DoorTags", (0, 5))], {})
+        self.assertEqual([each["refused"] for each in self.tally.joined([view(1, refused=[still, again])], [view(2)], tags)], [[again], []])
+
+    def test_a_result_without_the_tags_that_are_gone(self):
+        result = {**self.tally.result_of({"view": 1, "name": "A"}), "made": 3, "tags": ["a", "b", "c"], "on_others": ["a", "b"], "overlaps": 2}
+        left = self.tally.without(result, {"a", "x"})
+        self.assertEqual((left["made"], left["tags"], left["on_others"], left["overlaps"], left["gone"]), (2, ["b", "c"], ["b"], 1, 1))
+        self.assertEqual(self.tally.report([left], 0, 1)["summary"], "2 tags in 1 view. 1 tag lies on another, 1 tag is gone again.")
+        self.assertEqual(result["tags"], ["a", "b", "c"], "a Redo brings them back")
+
     def test_a_tag_counts_in_every_view_that_shares_it(self):
         tags = self.tally.Tagged()
         tags.renew(1, 1, [(self.categories.ANY_CATEGORY, (0, 8))], {})
@@ -353,10 +364,11 @@ class CountTests(RuleCase):
         records = [record(1, ("OST_Doors", 7)), record(2, ("OST_Doors", 7), ("OST_Doors", 9)), record(3, ("OST_Doors", 7)), record(4, ("OST_Doors", 7), ("OST_Doors", 8)), record(5, ("OST_Rooms", 1)), record(6)]
         self.assertEqual(self.tally.to_do(records, ["OST_Doors"], tags), [0, 2, 3], "the second one shows nothing that the first doesn't, and shares its tags")
         self.assertEqual(self.tally.to_do(records, ["OST_Doors", "OST_Rooms"], tags), [0, 2, 3, 4])
+        self.assertEqual(self.tally.to_do(records, ["OST_Doors"], tags, [0, 2]), [1, 3], "what the first one has left is there for the second")
 
     def test_a_report(self):
         def view(name, status="done", made=0, **more):
-            return {**self.tally.result_of({"view": 1, "unique": "1", "name": name}), "status": status, "made": made, **more}
+            return {**self.tally.result_of({"view": 1, "name": name}), "status": status, "made": made, **more}
         refused = {"refused": [("OST_Doors", (0, 7), "No."), ("OST_Doors", (5, 7), "No.")]}
         for views, stopped, status, summary in (
                 ([view("A", made=3), view("B")], False, "success", "3 tags in 1 view."), ([view("A", made=1), view("B", made=1)], False, "success", "2 tags in 2 views."),
@@ -367,7 +379,7 @@ class CountTests(RuleCase):
                 ([view("B", "unsure")], False, "unsure", "Revit did not confirm what is left in B."),
                 ([view("A", made=3)], True, "stopped", "3 tags in 1 view. Stopped after 1 of 5 views."), ([], True, "stopped", "No tags were made. Stopped after 0 of 5 views.")):
             with self.subTest(summary=summary, status=status):
-                report = self.tally.report(views, stopped, 5)
+                report = self.tally.report(views, 5 - len(views) if stopped else 0, 5)
                 self.assertEqual((report["status"], report["summary"], len(report["views"])), (status, summary, len(views)))
                 self.assertFalse(any("tags" in each or "on_others" in each for each in report["views"]), "the page has no use for their ids")
                 self.assertEqual([(each["without"], each["refused"]) for each in report["views"] if each["refused"]],

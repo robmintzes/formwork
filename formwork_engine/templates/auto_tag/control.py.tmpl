@@ -20,6 +20,7 @@ VIEW, SHEET, VIEWS, SHEETS, ON_SHEETS = SCOPES = "view", "sheet", "views", "shee
 NONE_ON = "Check the categories that get tags."
 BUSY = "Wait until this is done, or press Stop."
 CHANGED = "What to look at has changed. Find the elements again."
+MORE = "Tags were undone in Revit, so more elements need one now. Look at the counts, then press again."
 NO_LINKS = "This version of Revit can't tell which elements of a linked model a view shows. Revit 2024 and newer can."
 SCALES = {1: "12\"", 2: "6\"", 4: "3\"", 8: "1 1/2\"", 12: "1\"", 16: "3/4\"", 24: "1/2\"", 32: "3/8\"", 48: "1/4\"", 64: "3/16\"", 96: "1/8\"", 128: "3/32\"",
           192: "1/16\""}
@@ -53,10 +54,13 @@ class Control(object):
         self.project = outside.project()
         self.busy, self.stopping, self.error, self.notices = "", False, "", []
         self.scope = {"what": VIEW if not self.project["sheet"] else SHEET, "views": [], "sheets": [], "linked": False}
-        self.found = self.tags = self.result = None         # what is in the views, which elements have a tag, and what the page says of the last run
-        self.results, self.left = [], None                  # what that did in each view, and what it was a run over, when it left something
+        self.found = self.tags = None                       # what is in the views, and which elements have a tag
+        self.run = None         # the last run: {"results": what it did in each view, "left": how many views it didn't get to, "views": of how many, "found": of what}
+        self.made, self.gone = [], set()                    # the tags that Take back is for, and those of them that aren't there now: a Redo brings them back
+        self.is_back = False                                # whether they were taken back. Then there is no report
         self.is_old = False                                 # whether the project has changed since it was found
-        self.made, self.counts, self.families = {}, {}, {}           # made is {view: the tags that the last run put in it}
+        self.was_undone = False                             # whether something of this tool was undone or redone in Revit since its tags were looked at
+        self.counts, self.families = {}, {}
         self.types = outside.types()
         kept = outside.remembered()
         self.rules, self.presets = rules.read_kept(kept.get("last")), rules.read_presets(kept.get("presets"))
@@ -78,9 +82,10 @@ class Control(object):
         return self.state()
 
     def look_again(self):
-        """The window has the focus again: another view can be the active one by now."""
+        """The window has the focus again: another view can be the active one by now, and tags can be undone."""
         if not self.busy:
             self.project = self.outside.project()
+            self._see_undone()
         return self.state()
 
     # -- in steps
@@ -97,6 +102,7 @@ class Control(object):
                 yield first
                 for each in steps:
                     yield each
+                self._see_undone()              # meanwhile, too
             except Exception as error:
                 log(u"Auto Tag: {} ended with an error: {}", what, error)
                 self.error = sentence(error)
@@ -137,18 +143,44 @@ class Control(object):
                 continue
             if record is not None:
                 records.append(record)
-        # spent: why it is of no use anymore, or "". after_run: whether tags of the last run were there already.
+        # spent: why it is of no use anymore, or "".
         self.found = {"scope": scope, "at": self._at(VIEW if scope["what"] == VIEW else SHEET), "views": views, "records": records,
-                      "others": others, "broken": broken, "spent": "", "after_run": bool(self.made)}
+                      "others": others, "broken": broken, "spent": ""}
         self._count()
 
     def _count(self):
         self.counts = tally.by_category(self.found["records"], self.tags) if self.found else {}
 
+    def _there(self):
+        """The tags that can be taken back."""
+        return [tag for tag in self.made if tag not in self.gone]
+
+    def _see_undone(self):
+        """Look once after each Undo and Redo which tags are there, and what needs one now."""
+        if self.was_undone:
+            there = self.outside.there(self.made)
+            self.gone = set([tag for tag in self.made if tag not in there])
+            self.is_back = self.is_back and not there
+            self._renew("Some tags are gone again, so these counts are old. Find the elements again.")
+            self.was_undone = False
+
+    def _renew(self, why):
+        """Read again which elements have a tag in the views. ``why`` is for when that isn't enough, because some were found with a tag that is gone."""
+        if self.found:
+            self.outside.renew(self.tags, [record["view"] for record in self.found["records"]])
+            if tally.lost(self.found["records"], self.tags):
+                self.found["spent"] = why
+        self._count()
+
+    def _to_tag(self):
+        """How many elements a run would tag."""
+        return sum([counts["to_tag"] for host, counts in self.counts.items() if self._is_on(host)])
+
     def _still_so(self):
         """Whether a press does what the page shows. Raises when other categories would get tags, because a tag type is gone or there again. What was
         found is of no use when there are other views by now."""
         self.outside.may_tag()
+        self._see_undone()
         on = [host for host in self.counts if self._is_on(host)]
         self.types = self.outside.types()
         lost = [categories.BY_HOST[host]["label"] for host in on if not self._is_on(host)]
@@ -170,59 +202,67 @@ class Control(object):
         return found
 
     def _tag(self):
+        said = self._to_tag()
         if self.found:
             self._still_so()
         label, enabled, why = self._primary()
         if not enabled:
             raise Refusal(why)
+        if self._to_tag() > said:
+            raise Refusal(MORE)
         self.keep()
-        (chosen, types), shapes = self._chosen(), {}
-        records, results = self.found["records"], []
+        (chosen, types), shapes = self._chosen(), None
+        records, results, done = self.found["records"], [], []
         todo = tally.to_do(records, chosen, self.tags)
         # A run that goes on with one that left something is a part of it, also for Take back.
-        earlier, was_old, before = self.results if self._goes_on() else [], self.is_old, self.made
-        self.made = dict(before) if earlier else {}
-        self.result, self.is_old = None, False
+        earlier, was_old = self.run["results"] if self._goes_on() else [], self.is_old
+        self.run, self.is_old = None, False
         yield {"what": "tag", "done": 0, "total": len(todo), "name": ""}
         try:
-            if self.stopping:
-                return
-            if any(records[index]["turned"] for index in todo):
-                shapes = self._shapes(chosen)
-            for done, index in enumerate(todo):
-                if done:
-                    yield {"what": "tag", "done": done, "total": len(todo), "name": records[index]["name"]}
-                if self.stopping:
-                    break
-                results.append(self._tag_view(index, chosen, types, shapes))
-                if results[-1]["status"] == "unsure":
-                    raise Stop(results[-1]["why"])
+            while todo:
+                for index in list(todo):
+                    if done:
+                        yield {"what": "tag", "done": len(done), "total": len(done) + len(todo), "name": records[index]["name"]}
+                    if self.stopping:
+                        return
+                    if shapes is None and records[index]["turned"]:
+                        shapes = self._shapes(chosen)
+                    results.append(self._tag_view(index, chosen, types, shapes or {}))
+                    done.append(index)
+                    todo.remove(index)
+                    if results[-1]["status"] == "unsure":
+                        raise Stop(results[-1]["why"])
+                # What got no tag can get one in another view that shares its tags.
+                todo = tally.to_do(records, chosen, self.tags, done)
         finally:                    # what is done is done, and said, also when the rest can't be
+            if any([each["tags"] for each in results]):         # Revit can't redo what was undone before, and may use its ids again
+                earlier, self.gone = [tally.without(each, self.gone) for each in earlier], set()
+            together = tally.joined(earlier, results, self.tags)
+            every = set([each["view"] for each in together] + [records[index]["view"] for index in todo])
+            self.run = {"results": together, "left": len(todo), "views": len(every), "found": self.found}
+            # One that made nothing leaves Take back to the run before.
+            self.made, self.is_back = [tag for each in together for tag in each["tags"]] or self.made, False
             self.is_old = self.is_old or was_old and len(results) < len(records)
             self._count()
-            self.results = tally.joined(earlier, results, self.tags)
-            there = set([each["view"] for each in self.results])
-            every = there | set([records[index]["view"] for index in todo])
-            self.result = tally.report(self.results, len(there) < len(every), len(every))
-            self.left = self.found if self.result["status"] != "success" else None
-            if not any(self.made.values()):
-                self.made = before          # nothing new that Take back could be for
-            # What has tags of before was read again by now, and then nobody knows how it lies without them.
-            read = [self.tags.shared(records[index]["view"]) for index in todo[:len(results)]]
-            old = [self.tags.shared(view) for view in before if earlier or self.made is before]
-            self.found["after_run"] = bool(old) and (self.found["after_run"] or any([view in read for view in old]))
+
+    def _report(self):
+        """What the page says of the last run, with those of its tags that are there."""
+        if self.run is None or self.is_back:
+            return None
+        return tally.report([tally.without(each, self.gone) for each in self.run["results"]], self.run["left"], self.run["views"])
 
     def _goes_on(self):
         """Whether the last run left something of what was found, and the next one goes on with that."""
-        return self.result is not None and self.left is not None and self.left is self.found
+        report = self._report()
+        return report is not None and self.run["found"] is self.found and report["status"] != "success"
 
     def _tag_view(self, index, chosen, types, shapes):
         """Read a view again and tag it, because it can have changed since it was found: then its tags would go to where things were."""
-        before, record = self.found["records"][index], None
+        before = self.found["records"][index]
         try:
-            record = self.outside.read(before["unique"], self.tags, self.found["scope"]["linked"])
+            record = self.outside.read(before["view"], self.tags, self.found["scope"]["linked"])
             if record is None:
-                self.found["records"][index] = dict(before, items=[], counts={}, links=[])
+                self.found["records"][index] = dict(before, items=[], tagged=[], counts={}, links=[])
                 return dict(tally.result_of(before), status="left", why="It is no longer there.")
             self.found["records"][index] = record
             result = self.outside.tag(record, chosen, types, self.tags, shapes)
@@ -231,7 +271,6 @@ class Control(object):
         except Exception as error:
             log(u"Auto Tag: {} could not be tagged: {}", before["name"], error)
             return dict(tally.result_of(before), status="failed", why=sentence(error))
-        self.made[record["view"]] = self.made.get(record["view"], []) + result["tags"]
         log(u"Auto Tag: {}: {}, {} made, {} on others {} {}", record["name"], result["status"], result["made"], result["overlaps"], result["why"],
             u" ".join([u"{} {}: {}".format(each["number"], each["label"], each["reason"]) for each in tally.grouped(result["refused"])] + result["warnings"] + result["notes"]))
         return result
@@ -284,9 +323,9 @@ class Control(object):
         return self.state()
 
     def _chosen(self):
-        """({host: rule}, {host: the id of its tag type}) of the categories that get tags."""
+        """({host: rule}, {host: the unique id of its tag type}) of the categories that get tags."""
         chosen = dict([(host, self.rule_of(host)) for host in self.counts if self._is_on(host)])
-        return chosen, dict([(host, rules.type_of(rule, self.types_of(host))["id"]) for host, rule in chosen.items()])
+        return chosen, dict([(host, rules.type_of(rule, self.types_of(host))["unique"]) for host, rule in chosen.items()])
 
     # -- presets, and what is remembered
 
@@ -339,26 +378,24 @@ class Control(object):
     def take_back(self):
         """Delete the tags of the last run."""
         self.idle()
-        made = [tag for tags in self.made.values() for tag in tags]
+        made = self._there()
         if not made:
             raise Refusal("There is nothing to take back.")
+        self.was_undone = True              # they are looked at again, should Revit not say what became of them
         number = self.outside.take_back(made)
         gone = len(made) - number
-        self.made, self.result = {}, None
+        self.gone, self.is_back = set(self.made), True
         self.notices.append("{} taken back.{}".format(counted(number, "tag is", "tags are"), " {} gone already.".format(counted(gone, "was", "were")) if gone else ""))
-        if self.found:
-            if self.found["after_run"]:             # they had their tags then, so nothing is known of them
-                self.found["spent"] = "The tags are taken back, so these counts are old. Find the elements again."
-            self.outside.renew(self.tags, [record["unique"] for record in self.found["records"]])
-        self._count()
+        self._renew("The tags are taken back, so these counts are old. Find the elements again.")
+        self.was_undone = False
         return self.state()
 
     def of_view(self, view, what):
-        """(its unique id, [tags], [ids of elements]) of the last run in a view, as Outside.show takes them."""
-        found = [each for each in self.results if each["view"] == view]
+        """(the view, [tags], [ids of elements]) of the last run in a view, as Outside.show takes them."""
+        found = [each for each in self.run["results"] if each["view"] == view] if self.run else []
         if not found:
             raise Refusal("There is no such view.")
-        return (found[0]["unique"], {"tags": found[0]["tags"], "overlaps": found[0]["on_others"]}.get(what, []), tally.to_select(found[0]["refused"]) if what == "without" else [])
+        return (view, {"tags": found[0]["tags"], "overlaps": found[0]["on_others"]}.get(what, []), tally.to_select(found[0]["refused"]) if what == "without" else [])
 
     def close(self):
         self.stopping = True
@@ -376,7 +413,7 @@ class Control(object):
             if not read:
                 return "reading", drawings.stand_in(kind["name"]), "", []
             try:
-                self.families[key] = self.outside.family(kind["id"])
+                self.families[key] = self.outside.family(kind["unique"])
             except Exception as error:
                 log(u"Auto Tag: {} can't be drawn: {}", kind["family"], error)
                 self.families[key] = u"This tag can't be drawn here: {}".format(sentence(error))
@@ -411,7 +448,7 @@ class Control(object):
         if not self.counts:
             return "Tag elements", False, "Nothing in these views can be tagged here."
         on = [host for host in self.counts if self._is_on(host)]
-        total = sum([self.counts[host]["to_tag"] for host in on])
+        total = self._to_tag()
         if not on:
             return "Tag elements", False, NONE_ON
         if not total:
@@ -428,9 +465,9 @@ class Control(object):
         return "Find the elements first." if self.found is None else self.found["spent"] or CHANGED
 
     def _at(self, what):
-        """The id of the active view, or of its sheet."""
+        """The unique id of the active view, or of the active sheet."""
         there = self.project["active" if what == VIEW else "sheet"]
-        return there["id"] if there else None
+        return there["unique"] if there else None
 
     def _is_current(self):
         """Whether what was found is of the views that are asked for."""
@@ -460,10 +497,10 @@ class Control(object):
         found, (label, enabled, why) = None, self._primary()
         if self.found:
             records = self.found["records"]
-            sheet_of = dict([(view["id"], view["sheet"]) for view in self.found["views"]])
+            sheet_of = dict([(view["unique"], view["sheet"]) for view in self.found["views"]])
             found = {"views": [{"name": record["name"], "sheet": sheet_of[record["view"]]} for record in records], "others": self.found["others"], "broken": self.found["broken"],
                      "links": tally.by_link(records, self.tags), "unread": self.tags.all_unread(), "current": self._is_current(), "old": self.is_old}
         return {"revision": self.revision, "title": self.project["title"], "metric": self.project["metric"], "busy": self.busy, "error": self.error, "notices": notices,
                 "scope": self.scope, "active": self.project["active"], "sheet": self.project["sheet"], "links_why": "" if self.project["links"] else NO_LINKS, "found": found,
                 "categories": [self._category(row["host"]) for row in categories.ROWS if row["host"] in self.counts], "primary": {"label": label, "enabled": enabled, "why": why},
-                "result": self.result, "goes_on": self._goes_on(), "made": sum([len(tags) for tags in self.made.values()]), "presets": [each["name"] for each in self.presets]}
+                "result": self._report(), "goes_on": self._goes_on(), "made": len(self._there()), "presets": [each["name"] for each in self.presets]}
