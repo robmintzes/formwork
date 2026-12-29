@@ -896,6 +896,19 @@ class CopyTests(ToolCase):
         model = self.preview()
         self.assertEqual((model["strays"], model["primary"]["enabled"], mine.Id.Value in self.doc.elements), (1, False, True), "all of it is done")
 
+    def test_a_line_that_was_moved_by_itself_in_a_duplicated_legend(self):
+        """It is still a line of the label that was copied along with it."""
+        styles = dict((name, self.style("3/32\" Arial")) for name in ("Type Mark", "Width"))
+        self.write("Type Mark", "Width", styles=styles)
+        copy = revit.duplicate(self.view, "Phase 2")
+        self.window_on(copy)
+        self.note("D2", copy).drag(1, 0.5)
+        self.changed()
+        before = len(self.notes(copy))
+        self.assertEqual(self.preview()["strays"], 0)
+        self.write()
+        self.assertEqual((len(self.notes(copy)), self.preview()["strays"], self.row("Single Glass")["status"]), (before, 0, "same"))
+
     def test_a_new_line_does_not_go_where_one_was_that_is_gone(self):
         styles = dict((name, self.style("3/32\" Arial")) for name in ("Type Mark", "Width", "Height"))
         self.write("Type Mark", "Width", styles=styles)
