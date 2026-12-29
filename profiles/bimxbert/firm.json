@@ -144,6 +144,7 @@
     "type-mark-sync",
     "materials-batch",
     "auto-tag",
+    "tag-doctor",
     "pattern-studio",
     "bim-help",
     "reload-pyrevit",

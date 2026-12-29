@@ -1139,9 +1139,40 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Verification:** `tests/test_replace_element_rules.py`; `tests/test_replace_element_run.py` on a stand-in for Revit; `tests/test_replace_element_page.py`; its Python but the
   window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 
+## R29 - Tag Doctor (2026-12-29)
+
+- **Authorization:** Rob, 2026-12-29, for the six tools that credit Junho Lee. MIT: no third-party code in it. It grew out of Refresh Tags by Junho Lee, who is named in the tooltip and in the guide, with
+  Rockwell Group Design Technology, whose tool this is.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R29). SHA-256:
+  - `script.py`: `d6673ee1de0b44920c3724b154fceab058e561fe362380d6bda6773ca98f9f8b`
+  - `tag_diagnosis.py`: `ad7527ade7a46cc69bec6b124f054f49b108f9f82dc5b49652ccf18d7d324168`
+  - `tag_notes.py`: `fbfb283293da9768d5db50bf46faf2c22854f0ebe501d7c548ffaca850d05cc5`
+  - `tag_reconnect.py`: `6e164ba364b9b61d1aa71ed3ece92078d4b2bca1df341a192688c35b2fe6e434`
+  - `tag_refresh.py`: `e33e35289232a3cdd759612794b27236835d8e4dc5b5343fe0cb1426c20694fc`
+  - `tag_doctor_ui.html`: `caa5e5858d520c6c1548f1460bc44042c7519590357f14486d4d99fc25629559`
+- **Kept:** scan, read the sentence, fix; tags together by cause, with one sentence and one fix; what a material tag prints is only believed once Revit has drawn its view, and is read by opening the sheets
+  one after the other; Go to, Select, the refresh by moving a tag out and back; only tags that lost what they were on can be deleted.
+- **Kept, because it was measured in Revit there** (2024 and 2025) and is in no documentation: that material tags have no text, or an old one, before their view is drawn; the two waits; that a tag that lost
+  something in a link gives no reference; where a text note lies about its insertion point; that `ShowElements` asks in a box of its own.
+- **Not taken, for Rob to decide:** whose model a link is, with what follows from it (finishes on another firm's model, tags that read a linked model, walls in one plane, labels that a team shares): it
+  rests on Rockwell's worksets, folders and job numbers. Annotations that stand in for tags and the check of finish codes: they rest on Rockwell's prefixes. The Excel file, and the evidence mode.
+- **Written anew:** all of it.
+- **Changed, because it could do harm:**
+  - Delete believes Revit's answer to the commit. The source reported "Deleted" also when Revit had taken it back. A tag that is on several elements and lost one can't be deleted any more.
+  - A tag that lost its element is only put on another when just one can be meant and the line has named it. It stays the same tag where Revit allows it. The source deleted it and made another one by the nearest element,
+    or by the first thing that a ray hit, without asking.
+  - Each tag is looked at again right before anything is done with it, and has to be where it was, on what it was on. Those that somebody else is editing are left alone.
+  - Nothing is called lost without Revit saying that it is orphaned, while a workset is closed or a link isn't loaded, or when it could have been in a link inside a link.
+- **Changed in what is found:** a room tag that prints "101?" counts; the source passed it. A partial "?" counts as wrong. A mark is compared as a whole word. A tag whose element could be on a closed workset, also in a
+  link, or in a link inside a link, is never called lost. Keynotes and painted faces are told apart. A tag in a plan that is on several sheets in parts belongs to the sheet that shows it.
+- **Changed in the run:** the scan goes in short steps, so that it can be stopped and shows how far it is. The source did it in one call.
+- **Verification:** `tests/test_tag_doctor_rules.py`; `tests/test_tag_doctor_run.py` on a stand-in for Revit; `tests/test_tag_doctor_page.py`; its Python but the
+  window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R28, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R29, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

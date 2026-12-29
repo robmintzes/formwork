@@ -1604,6 +1604,135 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R29",
+      "title": "Tag Doctor",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/tag_doctor/script.py.tmpl",
+            "formwork_engine/templates/tag_doctor/reader.py.tmpl",
+            "formwork_engine/templates/tag_doctor/views.py.tmpl",
+            "formwork_engine/templates/tag_doctor/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/tag_diagnosis.py",
+          "targets": [
+            "formwork_engine/templates/tag_doctor/rules.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/tag_notes.py",
+          "targets": [
+            "formwork_engine/templates/tag_doctor/rules.py.tmpl",
+            "formwork_engine/templates/tag_doctor/reader.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/tag_reconnect.py",
+          "targets": [
+            "formwork_engine/templates/tag_doctor/reader.py.tmpl",
+            "formwork_engine/templates/tag_doctor/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/tag_refresh.py",
+          "targets": [
+            "formwork_engine/templates/tag_doctor/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/scan_progress.py",
+          "targets": [
+            "formwork_engine/templates/tag_doctor/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/tag_doctor_ui.html",
+          "targets": [
+            "formwork_engine/templates/tag_doctor/tool.html.tmpl",
+            "formwork_engine/templates/tag_doctor/tool.css.tmpl",
+            "formwork_engine/templates/tag_doctor/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/tag_doctor/spec.md.tmpl",
+            "formwork_engine/templates/tag_doctor/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/link_labels.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: whose model a link is rests on the firm's own worksets, folders and job numbers."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/link_owner.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: whose model a link is rests on the firm's own worksets, folders and job numbers."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/tag_dummies.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: rests on the firm's family names and prefixes."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/dummy_tag_allowlist.txt",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: rests on the firm's family names and prefixes."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/tag_evidence.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: it compares the old rules with the new."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/legacy_diagnosis.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: it compares the old rules with the new."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/tag_workbook.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: the list can be copied, and there is no Excel file."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/tag_doctor.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/tag_doctor.py"
+          ],
+          "note": "Drawn anew."
+        }
+      ]
     }
   ]
 }

@@ -2,8 +2,8 @@
 
 Merged to `main` on 2026-12-29, on Rob's word: PRs #11, #12 and #14 to #27, with merge commits, so the commit ids in the records stay
 valid. Open since then, one on top of the other: `robmintzes/third-reviews` (what the third reviews of Materials Batch and Auto Tag found, PR #28),
-`robmintzes/legend-labels` (PR #29), `robmintzes/3d-views` (3D by Workset and 3D by Scope Box, PR #31), `robmintzes/bim-help` (BIM Help, PR #32) and
-`robmintzes/replace-element` (Replace Element).
+`robmintzes/legend-labels` (PR #29), `robmintzes/3d-views` (3D by Workset and 3D by Scope Box, PR #31), `robmintzes/bim-help` (BIM Help, PR #32),
+`robmintzes/replace-element` (Replace Element, PR #33) and `robmintzes/tag-doctor` (Tag Doctor, PR #34). They merge in that order.
 
 ## Goal
 
@@ -49,7 +49,7 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 3. Bugs that the source tools share are reported in design-technology: Array Along Path #874, Copy Filters #875, Segment Slicer
    #877, InPlace to Loadable #878, Renumber Along Path #879, Grid Bubbles #880, Bulk Crop Adjust #881, Copy Scope Boxes #882,
    Spline to Arcs #883, Material Legend #885, Type Mark Sync #886, Materials Batch #887,
-   Auto Tag #888, Legend Labels #889. Rob gives #877 to an agent there: Revit 2027 has
+   Auto Tag #888, Legend Labels #889, Replace Element #890, Tag Doctor #891. Rob gives #877 to an agent there: Revit 2027 has
    no `Curve.Intersect` that the source calls, and in any year it can delete on the wrong side of a boundary.
 4. **Third reviews** (GPT-6.3 Astra, Rob's word, 2026-12-29) of Materials Batch and Auto Tag, 14 findings each: yes to a throwaway model, no to a real
    project. 27 are fixed in PR #28, and no other model has seen those fixes. The worst: after an attempt that made nothing, Take back of Auto Tag would also
@@ -60,8 +60,14 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    In Revit, look first at a duplicated legend with a swapped component, and at labels above their components.
    **Also done:** 3D by Workset and 3D by Scope Box, which are one tool with two buttons. In Revit, look first at a section box of a scope box that is turned, and at a
    project whose Project Browser is sorted by texts. Replace Element, which deletes elements: in Revit, look first at the
-   height of a new one on a level that isn't at zero, at a light on the face of a ceiling, at a tag on two elements, and at a yes/no that is off. **Next:** Tag Doctor, the last one and
-   by far the largest.
+   height of a new one on a level that isn't at zero, at a light on the face of a ceiling, at a tag on two elements, and at a yes/no that is off. Tag Doctor, the last of the six
+   that Rob cleared.
+
+   **Tag Doctor** can delete tags, so it is the one to be careful with. Both code reviewers said no to a real project before their findings were fixed, and the
+   fixes of the second round have been seen by no other model. A third look before a real project is worth it. In Revit, look first at: a tag of an element in a link, in a
+   closed workset and in a link inside a link (none of them may be offered for deletion); a tag with two elements of which one is gone; whether Refresh changes a
+   “?” at all; and how long Revit takes to open a sheet, because the times that the window gives are an estimate that has never met Revit.
+   Left for later: telling the firm's own links from other people's.
 
 6. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
    decided; whether to make it MIT is Rob's to say. Its template inventory, planner and runner would suit other
@@ -131,3 +137,6 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - 2026-12-29: Replace Element. The Python side, the stand-in Revit and the fixes by Opus; the page by a Claude Sonnet 5.6 builder. Code reviewed by Gemini 4 Neon (both rounds) and by
   Claude Fable 5.2, which stood in for GPT-6.3 Astra at its usage limit; interface by Claude Fable 5.2 (yes to staff on a copy of a project, after four fixes, which are made). The
   fixes of the last code round and of the interface review have been seen by no other model.
+- 2026-12-29: Tag Doctor. The Python side, the stand-in Revit and the fixes by Opus; the page and its fixes after the review by two Claude Sonnet 5.6 builders. Code reviewed by
+  Gemini 4 Neon and, back from its limit, GPT-6.3 Astra, 16 and 12 findings, all fixed; interface by Claude Fable 5.2, 15 findings. The fixes of the second code
+  round and of the interface review have been seen by no other model.

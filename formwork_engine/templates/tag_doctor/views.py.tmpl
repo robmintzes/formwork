@@ -1,0 +1,121 @@
+# -*- coding: utf-8 -*-
+"""Tag Doctor: opening views in Revit, to have it draw what material tags print, and to show a tag. What the tool opened to read is closed again, and what was open stays."""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from System.Collections.Generic import List
+
+from {{ package }}.changes import refused
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+
+__author__ = {{ author_literal }}
+
+AROUND = 1.0 / 3        # feet on paper around a tag that is shown
+
+
+def open_ids(uidoc):
+    return set(eid_int(each.ViewId) for each in uidoc.GetOpenUIViews())
+
+
+def show(uidoc, view):
+    """Make a view the active one, and have it drawn. Raises a sentence when Revit doesn't."""
+    _, why = refused(lambda: setattr(uidoc, "ActiveView", view))
+    if why:
+        raise ValueError(u"Revit can't open {} ({}).".format(view.Name, why.rstrip(".")))
+    uidoc.RefreshActiveView()           # Revit doesn't repaint by itself while this window is open
+
+
+def close(uidoc, number):
+    """Close an open view, but never the active one: Revit can't close the last."""
+    active = eid_int(uidoc.ActiveView.Id)
+    for each in list(uidoc.GetOpenUIViews()):
+        if eid_int(each.ViewId) == number != active:
+            _, why = refused(each.Close)
+            if why:
+                log(u"Tag Doctor: a view stays open: {}", why)
+
+
+class Tour(object):
+    """Goes from view to view, so that Revit draws them, with one of them open at a time. ``stops`` are [{"id", "name", ...}] as rules.reading has them."""
+
+    def __init__(self, uidoc, stops=()):
+        self.uidoc, self.doc, self.stops, self.at = uidoc, uidoc.Document, list(stops), -1
+        self.home, self.opened = uidoc.ActiveView.Id, None
+
+    def open(self, view):
+        """Open a view, and close the one that this has opened before. Raises a sentence when Revit doesn't open it. Only what is open right before and right after says whose a view is: the user
+        can open and close some meanwhile."""
+        number, home, last, before = eid_int(view.Id), eid_int(self.home), self.opened, open_ids(self.uidoc)
+        show(self.uidoc, view)
+        there = dict((eid_int(each.ViewId), each.ViewId) for each in self.uidoc.GetOpenUIViews())
+        others = [key for key in there if key not in before and key != number]
+        is_ours = number not in before
+        # Of a user who is in a view on a sheet, Revit names that view instead of the sheet. Once another view is opened it names the sheet, which was open all the time: that is where to go back to.
+        if home in before and home not in there:
+            self.home, is_ours = there[others[0] if others else number], is_ours and bool(others)
+        elif number == home and others:         # that same view, now in a window of its own
+            self.home, is_ours = there[others[0]], True
+        self.opened = number if is_ours or number == last else None
+        if last is not None and last != number:
+            close(self.uidoc, last)
+
+    def go_on(self):
+        """Open the next stop that is still there. Returns it, or None after the last."""
+        while self.at + 1 < len(self.stops):
+            self.at += 1
+            view = self.doc.GetElement(self.stops[self.at]["id"])
+            if view is None:
+                continue
+            try:
+                self.open(view)
+            except ValueError as error:
+                log(u"Tag Doctor: {}", error)
+                continue
+            return self.stops[self.at]
+        return None
+
+    def end(self):
+        """Back to where the user was, with nothing left open that wasn't. Not when the project is closed, or another one is in front: then Revit has no view of it to change."""
+        opened, self.opened = self.opened, None
+        if not self.doc.IsValidObject or self.uidoc.ActiveView is None:
+            return
+        view = self.doc.GetElement(self.home)
+        if view is not None and self.uidoc.ActiveView.Id != self.home:
+            try:
+                show(self.uidoc, view)
+            except ValueError as error:
+                log(u"Tag Doctor: {}", error)
+        if opened is not None:
+            close(self.uidoc, opened)
+
+
+def select(uidoc, elements):
+    uidoc.Selection.SetElementIds(List[DB.ElementId]([element.Id for element in elements]))
+    uidoc.RefreshActiveView()
+
+
+def _zoom(uidoc, view, point, around):
+    for each in uidoc.GetOpenUIViews():
+        if each.ViewId == view.Id:
+            corner = (view.RightDirection + view.UpDirection) * around
+            refused(lambda: each.ZoomAndCenterRectangle(point - corner, point + corner))
+
+
+def go_to(uidoc, view, element, point):
+    """Show a tag or a note in a view: it is opened, the element is selected, and the view goes to it. Not with ShowElements: that asks in a box of Revit's when it finds no view."""
+    show(uidoc, view)
+    select(uidoc, [element])
+    if point is not None:
+        _zoom(uidoc, view, point, AROUND * (view.Scale or 1))
+
+
+def go_to_sheet(uidoc, view, sheet):
+    """Show a view on its sheet."""
+    show(uidoc, sheet)
+    for port in [port for port in [uidoc.Document.GetElement(key) for key in sheet.GetAllViewports()] if port is not None and port.ViewId == view.Id]:
+        select(uidoc, [port])
+        outline = port.GetBoxOutline()
+        for each in uidoc.GetOpenUIViews():
+            if each.ViewId == sheet.Id:
+                refused(lambda: each.ZoomAndCenterRectangle(outline.MinimumPoint, outline.MaximumPoint))
