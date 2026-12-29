@@ -1,0 +1,470 @@
+# -*- coding: utf-8 -*-
+"""Auto Tag: what is in a view, where, and whether it has a tag already. Nothing here writes.
+
+Where an element is comes from its box in the model, which Revit has ready. Its box in a view would make Revit draw the view first.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from System.Collections.Generic import List
+
+from {{ package }}.changes import refused
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+from {{ package }}.words import natural
+import {{ ns }}_tags_categories as categories
+import {{ ns }}_tags_placement as placement
+import {{ ns }}_tags_tally as tally
+
+__author__ = {{ author_literal }}
+
+NEAR = 0.01                 # feet
+BELOW = 4.0                 # feet: a plan still shows floors that are this far below its range
+HERE = 0                    # stands for the link of an element that isn't in one
+ROOM_TAGS, SPACE_TAGS, AREA_TAGS = SPATIAL_TAGS = "OST_RoomTags", "OST_MEPSpaceTags", "OST_AreaTags"
+
+
+def plain(point):
+    return point.X, point.Y, point.Z
+
+
+def name_of(element):
+    """A type's Name can't be read from the element itself in IronPython."""
+    return DB.Element.Name.GetValue(element) or ""
+
+
+# -- categories --------------------------------------------------------------------------------
+
+def number_of(name):
+    """The id of a built-in category as a number, or None when this Revit doesn't have it."""
+    there = getattr(DB.BuiltInCategory, name, None)
+    return None if there is None else eid_int(DB.ElementId(there))
+
+
+def rows():
+    """The pairs of categories that this Revit has."""
+    return [row for row in categories.ROWS if number_of(row["host"]) is not None and number_of(row["tag"]) is not None]
+
+
+def _category(element, names):
+    """The element's category by its name in ``names``, {number: name}, or None."""
+    return names.get(eid_int(element.Category.Id)) if element.Category is not None else None
+
+
+def _names(which):
+    return dict([(number_of(name), name) for name in which if number_of(name) is not None])
+
+
+def _of(collector, which):
+    """What a collector finds of these categories, without types."""
+    wanted = List[DB.BuiltInCategory]([getattr(DB.BuiltInCategory, name) for name in which])
+    return collector.WherePasses(DB.ElementMulticategoryFilter(wanted)).WhereElementIsNotElementType()
+
+
+def tag_types(doc):
+    """{tag category: [{"id", "family", "name", "is_default"}]}, the one that Revit would use first."""
+    found = {}
+    for row in rows():
+        usual = doc.GetDefaultFamilyTypeId(eid(number_of(row["tag"])))
+        types = [{"id": eid_int(each.Id), "family": each.FamilyName or "", "name": name_of(each), "is_default": each.Id == usual}
+                 for each in DB.FilteredElementCollector(doc).OfCategory(getattr(DB.BuiltInCategory, row["tag"])).WhereElementIsElementType()]
+        found[row["tag"]] = sorted(types, key=lambda each: (not each["is_default"], natural(each["family"]), natural(each["name"])))
+    return found
+
+
+# -- which views -------------------------------------------------------------------------------
+
+def kind_of(view):
+    """"FloorPlan", "CeilingPlan" or "AreaPlan" for a view that can be tagged here, else None."""
+    kind = "{}".format(view.ViewType) if isinstance(view, DB.ViewPlan) and not view.IsTemplate else ""
+    return kind if kind in categories.KINDS else None
+
+
+def is_sheet(view):
+    return isinstance(view, DB.ViewSheet)
+
+
+def views_on(doc, sheets):
+    """The views on these sheets."""
+    return [view for view in [doc.GetElement(key) for sheet in sheets for key in sheet.GetAllPlacedViews()] if view is not None]
+
+
+def all_sheets(doc):
+    return [sheet for sheet in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheet) if not sheet.IsPlaceholder]
+
+
+def sheets_of(doc):
+    """{view's id: the number of the sheet that it is on}. A plan can only be on one."""
+    return dict([(eid_int(key), sheet.SheetNumber) for sheet in all_sheets(doc) for key in sheet.GetAllPlacedViews()])
+
+
+def _texts_of_views(doc):
+    """[(name, definition)] of the text parameters that this project gives its views. Offices sort their views by them."""
+    views, found = number_of("OST_Views"), []
+    there = doc.ParameterBindings.ForwardIterator()
+    while there.MoveNext():
+        if isinstance(there.Current, DB.InstanceBinding) and any(eid_int(each.Id) == views for each in there.Current.Categories):
+            found.append((there.Key.Name, there.Key))
+    return sorted(found, key=lambda each: natural(each[0]))
+
+
+def views_to_pick(doc):
+    """What the page offers: {"views": [{"id", "name", "kind", "sheet", "by": {what: value}}], "by": [what], "sheets": [{"id", "number", "name",
+    "views": how many of its views can be tagged}]}. ``by`` is what the views can be sorted out by: Revit's view type, and the project's own
+    parameters that have a value anywhere."""
+    sheet_of = sheets_of(doc)
+    sheets = [{"id": eid_int(sheet.Id), "number": sheet.SheetNumber, "name": sheet.Name, "views": len([view for view in views_on(doc, [sheet]) if kind_of(view)])}
+              for sheet in sorted(all_sheets(doc), key=lambda each: natural(each.SheetNumber))]
+    try:
+        texts = _texts_of_views(doc)
+    except Exception as error:          # the list is only easier to look through with them
+        log(u"Auto Tag: the parameters of views can't be read: {}", error)
+        texts = []
+    views, used = [], set()
+    for view in DB.FilteredElementCollector(doc).OfClass(DB.ViewPlan):
+        kind = kind_of(view)
+        if not kind:
+            continue
+        kind_type = doc.GetElement(view.GetTypeId())
+        by = {"View type": name_of(kind_type) if kind_type is not None else ""}
+        for name, definition in texts:
+            value = view.get_Parameter(definition)
+            words = value.AsString() if value is not None and value.StorageType == DB.StorageType.String else ""
+            if words:
+                by[name] = words
+                used.add(name)
+        views.append({"id": eid_int(view.Id), "name": view.Name, "kind": categories.KINDS[kind], "sheet": sheet_of.get(eid_int(view.Id), ""), "by": by})
+    return {"views": sorted(views, key=lambda each: natural(each["name"])), "sheets": sheets,
+            "by": ["View type"] + [name for name, _ in texts if name in used and name != "View type"]}
+
+
+# -- which elements have a tag -----------------------------------------------------------------
+
+def owner_of(view):
+    """The id of the view that has a view's tags. A dependent view's are its primary view's: measured in Revit 2022."""
+    primary = view.GetPrimaryViewId()
+    return view.Id if primary == DB.ElementId.InvalidElementId else primary
+
+
+def _element(both):
+    """An element as tally.py has it, of Revit's LinkElementId."""
+    if both.LinkInstanceId == DB.ElementId.InvalidElementId:
+        return HERE, eid_int(both.HostElementId)
+    return eid_int(both.LinkInstanceId), eid_int(both.LinkedElementId)
+
+
+def _tagged_by(category, tag):
+    """The elements that a tag is on."""
+    if category == ROOM_TAGS:
+        return [_element(tag.TaggedRoomId)]
+    if category in (SPACE_TAGS, AREA_TAGS):
+        there = tag.Space if category == SPACE_TAGS else tag.Area
+        return [(HERE, eid_int(there.Id))] if there is not None else []
+    return [_element(each) for each in tag.GetTaggedElementIds()]
+
+
+def tags_in(collector):
+    """The tags of all kinds that ``collector()`` finds, as (category's name, tag)."""
+    names = _names([row["tag"] for row in categories.ROWS] + [categories.ANY_CATEGORY])
+    found = [(_category(tag, names), tag) for tag in collector().OfClass(DB.IndependentTag)]
+    for category in SPATIAL_TAGS:       # OfClass doesn't take their class, and something else can be in the category, too
+        found += [(category, tag) for tag in collector().OfCategory(getattr(DB.BuiltInCategory, category)).WhereElementIsNotElementType()
+                  if isinstance(tag, DB.SpatialElementTag)]
+    return [each for each in found if each[0] is not None]
+
+
+def _tagged_in(doc, owner):
+    """([(tag category, element)] of the tags that a view has, {tag category: how many can't be read})"""
+    found, unread = [], {}
+    for category, tag in tags_in(lambda: DB.FilteredElementCollector(doc).OwnedByView(owner)):
+        try:
+            found += [(category, element) for element in _tagged_by(category, tag)]
+        except Exception as error:
+            unread[category] = unread.get(category, 0) + 1
+            log(u"Auto Tag: a tag can't be read: {}", error)
+    return found, unread
+
+
+def renew(doc, view, tags):
+    """Tell a tally.Tagged what the tags of a view are on now."""
+    owner = owner_of(view)
+    tags.renew(eid_int(view.Id), eid_int(owner), *_tagged_in(doc, owner))
+
+
+# -- linked models -----------------------------------------------------------------------------
+
+def can_read_links():
+    """Whether Revit can say which elements of a link a view shows, and whether it shows the link by one of the link's own views. That
+    came with 2024. Without it, hidden elements would get tags, and those that have one in the link would get another."""
+    return hasattr(DB.View, "GetLinkOverrides")
+
+
+def _way_of(view, link):
+    """How a view shows a link: ("host", "by view" or "custom", the id of the link's own view or None)."""
+    settings = view.GetLinkOverrides(link.Id) or view.GetLinkOverrides(link.GetTypeId())       # None when the link has none of its own
+    if settings is None:
+        return "host", None
+    way = {"ByLinkView": "by view", "Custom": "custom"}.get("{}".format(settings.LinkVisibilityType), "host")
+    own = settings.LinkedViewId
+    return way, None if way == "host" or own is None or own == DB.ElementId.InvalidElementId else own
+
+
+def _tags_of_link(model, key):
+    """({(tag category, element's id)} of the tags that a linked model has in one of its views, {tag category: how many can't be read})"""
+    view = model.GetElement(key)
+    found, unread = _tagged_in(model, owner_of(view)) if view is not None else ([], {})
+    return set([(category, number) for category, (link, number) in found if link == HERE]), unread
+
+
+# -- one view ----------------------------------------------------------------------------------
+
+def frame_of(view):
+    return plain(view.Origin), plain(view.RightDirection), plain(view.UpDirection)
+
+
+def _in_plane(loop, frame):
+    return [placement.in_plane(plain(point), frame) for curve in loop for point in list(curve.Tessellate())[:-1]]
+
+
+def crop_of(view, frame):
+    """The outlines of the crop in the plane of the view, or None without one. They come in the coordinates of the model, whatever Autodesk
+    says of them: measured in Revit 2022 on a turned plan."""
+    if not view.CropBoxActive:
+        return None
+    return [_in_plane(loop, frame) for loop in view.GetCropRegionShapeManager().GetCropShape()]
+
+
+def annotation_crop_of(view, frame):
+    """(the outline that all of a tag has to be in, or None without one, whether that can be told). Revit hides a tag that touches it."""
+    crop, asked = crop_of(view, frame), view.get_Parameter(DB.BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)
+    shape = view.GetCropRegionShapeManager()
+    if crop is None or asked is None or not asked.AsInteger() or not shape.CanHaveAnnotationCrop:
+        return None, True
+    loop, _ = refused(shape.GetAnnotationCropShape)
+    outline = _in_plane(loop, frame) if loop is not None else []
+    # It is never smaller than the crop of the model. If it seems to be, it is in other coordinates than that one.
+    if not outline or not _holds(placement.extents(outline), placement.extents([point for points in crop for point in points])):
+        return None, False
+    return outline, True
+
+
+def _holds(outer, inner):
+    return outer[0] < inner[0] + NEAR and outer[1] < inner[1] + NEAR and outer[2] > inner[2] - NEAR and outer[3] > inner[3] - NEAR
+
+
+def _heights_of(doc, view):
+    """(from, to), the heights that a plan shows itself, each None without a limit, or None for a plan without an underlay. With one, Revit also
+    lists what is on another level and only shows in gray."""
+    if view.GetUnderlayBaseLevel() == DB.ElementId.InvalidElementId or view.GenLevel is None:
+        return None
+    there, levels = view.GetViewRange(), sorted(DB.FilteredElementCollector(doc).OfClass(DB.Level), key=lambda each: each.ProjectElevation)
+    own = [index for index, level in enumerate(levels) if level.Id == view.GenLevel.Id][0]
+    beside = {eid_int(DB.PlanViewRange.Current): own, eid_int(DB.PlanViewRange.LevelAbove): own + 1, eid_int(DB.PlanViewRange.LevelBelow): own - 1}
+
+    def height(plane):
+        key = there.GetLevelId(plane)
+        found = [index for index, level in enumerate(levels) if level.Id == key]
+        place = found[0] if found else beside.get(eid_int(key), -1)             # else there is no limit
+        return levels[place].ProjectElevation + there.GetOffset(plane) if 0 <= place < len(levels) else None
+    planes = DB.PlanViewPlane
+    return (height(planes.CutPlane), height(planes.ViewDepthPlane)) if kind_of(view) == "CeilingPlan" else (height(planes.ViewDepthPlane), height(planes.TopClipPlane))
+
+
+def _is_under(row, element, heights, lift, looks_down):
+    """Whether an element is not in the heights that a plan shows itself. ``lift`` is how much higher its model is in this one."""
+    box, (low, high) = element.get_BoundingBox(None), heights
+    if row["creator"] == "area":                # flat, and only in the plans of its own level
+        return False
+    slack = -BELOW if row["host"] == "OST_Floors" and looks_down else NEAR
+    return low is not None and box.Max.Z + lift < low + slack or high is not None and box.Min.Z + lift > high - NEAR
+
+
+def box_of(element, frame, transform=None, view=None):
+    """An element's box in the plane of a view, and how high its middle is in its own model, or (None, None). ``view`` for the box of what is
+    drawn in it."""
+    box = element.get_BoundingBox(view)
+    if box is None:
+        return None, None
+    points = _corners(box)
+    heights = [point[2] for point in points]
+    here = [placement.moved(point, transform) for point in points] if transform else points
+    return placement.extents([placement.in_plane(point, frame) for point in here]), (min(heights) + max(heights)) / 2
+
+
+def _corners(box, place=None):
+    """The corners of one of Revit's boxes. ``place`` moves what is in a family to where it is in the model."""
+    points = [box.Transform.OfPoint(DB.XYZ(*corner)) for corner in placement.corners(plain(box.Min), plain(box.Max))]
+    return [plain(place.OfPoint(point) if place is not None else point) for point in points]
+
+
+def _own_points(element):
+    """Points (x, y, z) of its model that are close around an element, also when it is turned: the corners of the box that its family has, or
+    the edges of what Revit builds itself. [] when some of it can't be told."""
+    if isinstance(element, DB.SpatialElement):
+        return [point + (0.0,) for outline in _outlines(element) for point in outline]
+    found = []
+    for each in element.get_Geometry(DB.Options()) or []:
+        if isinstance(each, DB.GeometryInstance):
+            box = each.GetSymbolGeometry().GetBoundingBox()
+            found += _corners(box, each.Transform) if box is not None else []
+        elif isinstance(each, DB.Solid):
+            found += [plain(point) for edge in each.Edges for point in edge.Tessellate()]
+        elif isinstance(each, DB.Mesh):
+            found += [plain(point) for point in each.Vertices]
+        else:
+            return []
+    return found
+
+
+def _closer(element, box, frame, transform):
+    """(the box of an element in a view that is turned, whether it is no larger than the element). Revit's own is along the axes of the model, so in
+    such a view there is too much of it: a wall that runs along the view would be as high as it is long."""
+    points, _ = refused(lambda: _own_points(element))
+    flat = element.get_BoundingBox(None)
+    # Points that don't go around all of the element are of no use: its tag could lie on the rest.
+    if not points or not _holds(placement.extents(points), (flat.Min.X, flat.Min.Y, flat.Max.X, flat.Max.Y)):
+        return box, False
+    found = placement.extents([placement.in_plane(placement.moved(point, transform) if transform else point, frame) for point in points])
+    return found, True
+
+
+def ink_of(tag, view, frame, drawn):
+    """(the box of a tag in the plane of its view, whether it is no larger than the tag), or (None, True) for one that shows nothing. ``drawn`` is
+    what its family draws, as a drawing.Turned, or None."""
+    box, there, head = box_of(tag, frame, None, view)[0], tag.get_BoundingBox(view), tag.TagHeadPosition
+    if box is None or not placement.is_turned(frame[1]):
+        return box, True
+    paper = view.Scale / 12.0
+    measured = [side / paper for side in placement.shifted(placement.extents(_corners(there)), (head.X, head.Y), (0, 0))]
+    found = drawn.box(measured) if drawn is not None else None
+    if found is None:
+        return box, False
+    return placement.shifted([side * paper for side in found], (0, 0), placement.in_plane(plain(head), frame)), True
+
+
+def _outlines(area):
+    found = []
+    for loop in area.GetBoundarySegments(DB.SpatialElementBoundaryOptions()) or []:
+        points = []
+        for segment in loop:
+            points += [plain(point)[:2] for point in list(segment.GetCurve().Tessellate())[:-1]]
+        found.append(points)
+    return found
+
+
+def _point_inside(row, element, box, height, frame, link, crop):
+    """None when the middle of a room, space or area is in it, else the point that Revit has for it. When the crop hides that, another one."""
+    middle = placement.in_model(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), frame)
+    if link is not None:
+        middle = plain(link.GetTotalTransform().Inverse.OfPoint(DB.XYZ(*middle)))
+    if row["creator"] == "area":
+        inside = placement.is_inside(middle[:2], _outlines(element))
+    else:
+        inside = getattr(element, "IsPointInRoom" if row["creator"] == "room" else "IsPointInSpace")(DB.XYZ(middle[0], middle[1], height))
+    def there(point):
+        return placement.in_plane(plain(link.GetTotalTransform().OfPoint(point) if link is not None else point), frame)
+    if inside:
+        return None
+    point = getattr(element.Location, "Point", None)
+    own = there(point) if point is not None else None
+    if crop is None or own is not None and placement.is_inside(own, crop):
+        return own
+    return placement.spot_in(box, [[there(DB.XYZ(x, y, 0)) for x, y in outline] for outline in _outlines(element)], crop) or own
+
+
+class _View(object):
+    """A view while it is read."""
+
+    def __init__(self, doc, view, tags):
+        self.doc, self.view, self.tags = doc, view, tags
+        self.key, self.kind, self.frame = eid_int(view.Id), kind_of(view), frame_of(view)
+        renew(doc, view, tags)
+        self.unread = tags.in_links[self.key] = {}
+        self.crop, self.heights = crop_of(view, self.frame), _heights_of(doc, view)
+        self.rows = [row for row in rows() if self.kind in row["kinds"]]
+        none = view.AreAnnotationCategoriesHidden
+        self.hidden = set([row["host"] for row in self.rows if none or refused(lambda: view.GetCategoryHidden(eid(number_of(row["tag"]))))[0]])
+        self.items, self.counts, self.links = [], {}, []
+
+    def take(self, elements, which, link=None, its_tags=()):
+        """Count these elements, and keep those that need a tag."""
+        hosts, transform, right = _names([row["host"] for row in which]), None, self.frame[1]
+        if link is not None:
+            total = link.GetTotalTransform()
+            transform = [plain(part) for part in (total.Origin, total.BasisX, total.BasisY, total.BasisZ)]
+            right = placement.in_plane(right, ((0, 0, 0), transform[1], transform[2]))
+        for element in elements:
+            host = _category(element, hosts)
+            if host is None:
+                continue
+            row = categories.BY_HOST[host]
+            box, height = box_of(element, self.frame, transform)
+            # A room that isn't placed or has no walls around it, one that is there twice, or something without a shape.
+            if box is None or categories.is_spatial(row) and not element.Area > 0:
+                continue
+            box, exact = _closer(element, box, self.frame, transform) if placement.is_turned(right) else (box, True)
+            counts = self.counts.setdefault(host, tally.new_counts())
+            key = (HERE if link is None else eid_int(link.Id), eid_int(element.Id))
+            if self.crop is not None and not placement.meets(box, self.crop):       # the collector finds them all the same
+                counts["outside"] += 1
+            elif self.heights is not None and _is_under(row, element, self.heights, transform[0][2] if transform else 0.0, self.kind != "CeilingPlan"):
+                counts["under"] += 1
+            elif self.tags.has(self.key, row["tag"], key) or any((tag, key[1]) in its_tags for tag in (row["tag"], categories.ANY_CATEGORY)):
+                counts["tagged"] += 1
+            elif host in self.hidden:
+                counts["hidden"] += 1
+            else:
+                box = placement.seen_part(box, self.crop) if self.crop is not None else box
+                inside = _point_inside(row, element, box, height, self.frame, link, self.crop) if categories.is_spatial(row) else None
+                self.items.append({"host": host, "element": key, "box": box, "exact": exact, "inside": inside})
+
+    def take_link(self, link):
+        model = link.GetLinkDocument()
+        if model is None:               # not loaded
+            return
+        kind = self.doc.GetElement(link.GetTypeId())
+        row = {"id": eid_int(link.Id), "name": name_of(kind) if kind is not None else model.Title, "way": "unread"}
+        self.links.append(row)
+        both, reason = refused(lambda: _way_of(self.view, link))
+        if reason:                      # one link is no reason to leave out the view
+            log(u"Auto Tag: how {} shows {} can't be read: {}", self.view.Name, row["name"], reason)
+            return
+        way, own = both
+        row["way"] = way
+        if way == "by view":            # it brings the tags of that view along
+            return
+        its_tags = ()
+        if own is not None:
+            its_tags, unread = _tags_of_link(model, own)            # each time, because somebody can have reloaded the link
+            for category, number in unread.items():
+                self.unread[category] = self.unread.get(category, 0) + number
+        which = [each for each in self.rows if each["creator"] in ("element", "room")]      # Revit can't tag a linked space or area
+        if which:
+            self.take(_of(DB.FilteredElementCollector(self.doc, self.view.Id, link.Id), [each["host"] for each in which]), which, link, its_tags)
+
+
+def read_view(doc, view, tags, with_links=False):
+    """A record of a view, as tally.py has it, and ``tags`` gets to know what has a tag in it now."""
+    made = _View(doc, view, tags)
+    made.take(_of(DB.FilteredElementCollector(doc, view.Id), [row["host"] for row in made.rows]), made.rows)
+    if with_links:
+        for link in list(DB.FilteredElementCollector(doc, view.Id).OfClass(DB.RevitLinkInstance)):
+            made.take_link(link)
+    return {"view": made.key, "unique": view.UniqueId, "name": view.Name, "kind": made.kind, "scale": view.Scale, "turned": placement.is_turned(made.frame[1]),
+            "items": made.items, "counts": made.counts, "links": made.links}
+
+
+# -- other people ------------------------------------------------------------------------------
+
+def held(doc, view):
+    """Who else is editing a view, or "". A dependent view's tags belong to its primary view, so that one counts, too."""
+    if not doc.IsWorkshared:
+        return ""
+    for key in (view.Id, view.GetPrimaryViewId()):
+        if key != DB.ElementId.InvalidElementId and DB.WorksharingUtils.GetCheckoutStatus(doc, key) == DB.CheckoutStatus.OwnedByOtherUser:
+            return DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, key).Owner or "Somebody else"
+    return ""
+
+
+def is_metric(doc):
+    return doc.DisplayUnitSystem == DB.DisplayUnit.METRIC

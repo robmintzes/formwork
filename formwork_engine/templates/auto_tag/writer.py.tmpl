@@ -1,0 +1,285 @@
+# -*- coding: utf-8 -*-
+"""Auto Tag: making the tags of a view, and taking back those of a run. This is the only file that changes the project.
+
+Each view has a transaction, and each tag is a part of it: one that Revit refuses is gone, and the others stay. When Revit reports an error for the
+view, all of the view goes back. Only tags that this run has made are moved or deleted. A linked model is only read.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from System.Collections.Generic import List
+
+from {{ package }}.changes import FATAL, Refused, Unsure, in_part, in_transaction
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+from {{ package }}.words import counted
+import {{ ns }}_tags_categories as categories
+import {{ ns }}_tags_drawing as drawings
+import {{ ns }}_tags_placement as placement
+import {{ ns }}_tags_reader as reader
+import {{ ns }}_tags_rules as rules
+import {{ ns }}_tags_tally as tally
+
+__author__ = {{ author_literal }}
+
+
+SAME = 1e-3                 # feet
+HIDDEN = "The annotation crop would hide the tag."
+ELSEWHERE = "Revit moved the tag away from its place, so it was deleted again."
+
+
+class _Nothing(Refused):
+    """There is nothing to keep of a view."""
+
+
+def _reason(error):
+    """The first line of what an error says. As text, one of Revit's brings its stack along."""
+    lines = (getattr(error, "Message", None) or u"{}".format(error)).strip().splitlines()
+    words = lines[0] if lines else type(error).__name__
+    return words if words[-1:] in (".", "!", "?") else words + "."
+
+
+def _one(doc, work):
+    """(what ``work`` returns, None), or (None, why it was called off) with nothing of it left. What concerns the whole view is raised."""
+    try:
+        return in_part(doc, work), None
+    except (Unsure,) + FATAL:
+        raise
+    except Exception as error:
+        return None, _reason(error)
+
+
+def _find(doc, key):
+    """(the element, the link that it is in or None)"""
+    link, number = key
+    if link == reader.HERE:
+        return doc.GetElement(eid(number)), None
+    there = doc.GetElement(eid(link))
+    model = there.GetLinkDocument() if there is not None else None
+    return (model.GetElement(eid(number)) if model is not None else None), there
+
+
+def _make(doc, view, item, rule, kind, frame, scale):
+    """A tag without a leader, where it goes if it were nothing but a point. Its size isn't known before Revit has drawn it."""
+    row, (element, link) = categories.BY_HOST[item["host"]], _find(doc, item["element"])
+    if element is None or kind is None:
+        raise Refused("It is no longer there." if element is None else "The tag type is no longer there.")
+    # A tag of a room starts in the room. It can only leave it once it has a leader.
+    position = "C" if categories.is_spatial(row) else rule["position"]
+    point = DB.XYZ(*placement.in_model(placement.target(item["box"], position, rule["offset"], scale, item["inside"]), frame))
+    if row["creator"] == "element":
+        what = DB.Reference(element)
+        way = DB.TagOrientation.Vertical if rule["turned"] else DB.TagOrientation.Horizontal
+        return DB.IndependentTag.Create(doc, kind.Id, view.Id, what if link is None else what.CreateLinkReference(link), False, way, point)
+    place = DB.UV(point.X, point.Y)
+    if row["creator"] == "room":
+        tag = doc.Create.NewRoomTag(DB.LinkElementId(element.Id) if link is None else DB.LinkElementId(link.Id, element.Id), place, view.Id)
+    elif row["creator"] == "space":
+        tag = doc.Create.NewSpaceTag(element, place, view)
+    else:
+        tag = doc.Create.NewAreaTag(view, element, place)
+    if tag is None:
+        raise Refused("Revit made no tag.")
+    if tag.GetTypeId() != kind.Id:
+        tag.ChangeTypeId(kind.Id)
+    if tag.HasLeader:
+        tag.HasLeader = False
+    tag.TagOrientation = DB.SpatialElementTagOrientation.Vertical if rule["turned"] else DB.SpatialElementTagOrientation.Horizontal
+    return tag
+
+
+def _is_at(tag, frame, head):
+    there = placement.in_plane(reader.plain(tag.TagHeadPosition), frame)
+    return max(abs(head[0] - there[0]), abs(head[1] - there[1])) < SAME
+
+
+def _place(tag, view, item, rule, frame, scale, crop, ink):
+    """Put a tag where its side that faces the element is at the offset. Returns (its box, where its head is). ``crop`` is the annotation
+    crop, and ``ink`` the box that the tag has now, or None when it shows nothing.
+
+    Its head is given a place, and not moved by a distance: Revit puts the head of a new tag with a leader somewhere of its own, so the leader
+    comes when the tag has been measured, and what it does to the head doesn't matter."""
+    at = placement.in_plane(reader.plain(tag.TagHeadPosition), frame)
+    ink = ink or (at[0], at[1], at[0], at[1])
+    goal = placement.target(item["box"], rule["position"], rule["offset"], scale, item["inside"])
+    head = placement.head(rule["position"], goal, ink, at)
+    leader, box = rules.leader_of(categories.BY_HOST[item["host"]], rule)[0], placement.shifted(ink, at, head)
+    if crop is not None and not placement.is_within(box, crop):
+        raise Refused(HIDDEN)
+    if leader:
+        tag.HasLeader = True
+    if leader or not _is_at(tag, frame, head):
+        there = placement.in_model(head, frame)
+        tag.TagHeadPosition = DB.XYZ(there[0], there[1], tag.TagHeadPosition.Z)
+    return box, head
+
+
+def _others(doc, view, frame, made):
+    """[(id, box)] of the tags in a view but for these."""
+    found = []
+    for _, tag in reader.tags_in(lambda: DB.FilteredElementCollector(doc, view.Id)):
+        if eid_int(tag.Id) not in made:
+            box = reader.box_of(tag, frame, None, view)[0]
+            if box is not None:
+                found.append((eid_int(tag.Id), box))
+    return found
+
+
+def _notes(tags, view, hosts, loose, crop_is_known, unseen, others_are_known):
+    """What the user should know of a view that has its tags."""
+    found, labels = [], dict([(host, categories.BY_HOST[host]["label"]) for host in hosts])
+    for host in hosts:
+        unread = tags.unread_in(view, categories.BY_HOST[host]["tag"])
+        if unread:
+            found.append("Revit couldn't tell what {} here {} on, so an element of {} can have two now.".format(counted(unread, "tag"), "is" if unread == 1 else "are", labels[host]))
+    if loose:
+        found.append("In this rotated view, some tags of {} can be further away than the offset.".format(", ".join([labels[host] for host in hosts if host in loose])))
+    if unseen:
+        found.append("{} nothing in this view: the text is empty, or a filter hides {}.".format(counted(unseen, "tag shows", "tags show"), "it" if unseen == 1 else "them"))
+    if not others_are_known:
+        found.append("In this rotated view, nobody can tell whether new tags lie on older ones.")
+    if not crop_is_known:
+        found.append("The annotation crop of this view can hide some of the new tags. Revit couldn't tell which.")
+    return found
+
+
+def _with_owners(doc, tags):
+    """[(tag's unique id, its view's)]. An id can become another one when the project is synchronized, and a unique id can't."""
+    owners = dict([(eid_int(key), doc.GetElement(key).UniqueId) for key in [tag.OwnerViewId for tag in tags]])
+    return [(tag.UniqueId, owners[eid_int(tag.OwnerViewId)]) for tag in tags]
+
+
+def tag_view(doc, view, record, chosen, types, tags, shapes):
+    """Tag what ``record`` has of a view, which was made right before with the same ``tags``. ``chosen`` is {host: rule}, ``types`` {host: the id of its tag
+    type}, ``tags`` a tally.Tagged, which gets the new ones, and ``shapes`` {host: what its tag type draws}, for a view that is turned. Returns a result as
+    tally.py has it. It is "unsure" when Revit didn't confirm that the view is as it was, with the tags that are there all the same."""
+    result = tally.result_of(record)
+    owner = reader.held(doc, view)
+    if owner:
+        result.update(status="left", why=u"{} is editing this view.".format(owner))
+        return result
+    work = [item for item in record["items"] if item["host"] in chosen]
+    kinds = dict([(host, doc.GetElement(eid(types[host]))) for host in set([item["host"] for item in work])])
+    frame, scale, (crop, crop_is_known) = reader.frame_of(view), view.Scale, reader.annotation_crop_of(view, reader.frame_of(view))
+    drawn = dict([(host, drawings.Turned(shape, frame)) for host, shape in shapes.items()])
+    kept, unseen, others, loose, tried = [], [], [], set(), []
+
+    doubtful = []
+
+    def drop(tag, item, reason):
+        """It would lie on its element, or nobody would see it."""
+        doc.Delete(tag.Id)
+        tally.refuse(result, item, reason)
+
+    def tag_all():
+        made, asleep = [], [kind for kind in kinds.values() if kind is not None and not kind.IsActive]
+        for kind in asleep:             # a type that was never used has no shape before
+            kind.Activate()
+        if asleep:
+            doc.Regenerate()
+        for item in work:
+            tag, reason = _one(doc, lambda: _make(doc, view, item, chosen[item["host"]], kinds[item["host"]], frame, scale))
+            if tag is None:
+                tally.refuse(result, item, reason)
+            else:
+                made.append((tag, item))
+                tried.append(tag.UniqueId)
+        doc.Regenerate()
+        there = []
+        for tag, item in made:
+            rule = chosen[item["host"]]
+            ink, exact = reader.ink_of(tag, view, frame, drawn.get(item["host"]))
+            place, reason = _one(doc, lambda: _place(tag, view, item, rule, frame, scale, crop, ink))
+            if place is None:
+                drop(tag, item, reason)
+            else:
+                there.append((tag, item) + place)
+                if rule["position"] != "C" and not (exact and item["exact"]):
+                    loose.add(item["host"])
+        doc.Regenerate()
+        for tag, item, box, head in there:          # Revit can have an idea of its own
+            whole = reader.box_of(tag, frame, None, view)[0]                # with its leader
+            is_in = crop is None or whole is None or placement.is_within(whole, crop)
+            if not _is_at(tag, frame, head):
+                drop(tag, item, ELSEWHERE)
+            elif not is_in and not record["turned"]:
+                drop(tag, item, HIDDEN)
+            else:
+                kept.append((tag, item, box))
+                if whole is None:
+                    unseen.append(tag)
+                elif not is_in and tag.HasLeader:                           # in a turned view that box is too large to tell
+                    doubtful.append(tag)
+        if not kept:
+            raise _Nothing()
+        new = [(eid_int(tag.Id), box) for tag, _, box in kept]
+        others.extend(_others(doc, view, frame, set([key for key, _ in new])))
+        # Revit's box of an older tag is too large in a turned view, and it would lie on tags beside it.
+        pairs = placement.overlaps(new, others if not record["turned"] else [], scale)
+        on_others = set([key for pair in pairs for key in pair])
+        result["tags"] = _with_owners(doc, [tag for tag, _, _ in kept])
+        result["on_others"] = [mine for mine, (key, _) in zip(result["tags"], new) if key in on_others]
+        result["overlaps"] = len(result["on_others"])
+    try:
+        if work:
+            in_transaction(doc, u"Auto Tag: {}".format(view.Name), tag_all, result["warnings"])
+    except _Nothing:
+        return result
+    except Unsure as error:
+        there = [tag for tag in [doc.GetElement(unique) for unique in tried] if tag is not None]
+        tally.fail(result, _reason(error))
+        result.update(status="unsure", made=len(there), tags=_with_owners(doc, there))
+        return result
+    except Exception as error:
+        log(u"Auto Tag: {} is as it was: {}", record["name"], error)
+        tally.fail(result, _reason(error))
+        return result
+    with_some = set([item["host"] for _, item, _ in kept])
+    result["notes"] += _notes(tags, record["view"], [row["host"] for row in categories.ROWS if row["host"] in with_some], loose & with_some, crop_is_known and not doubtful, len(unseen),
+                              not (record["turned"] and others))
+    result["warnings"] = tally.said_once(result["warnings"])
+    for _, item, _ in kept:
+        tags.add(record["view"], categories.BY_HOST[item["host"]]["tag"], item["element"])
+    result["made"] = len(kept)
+    return result
+
+
+def _mine(doc, unique, owner):
+    """A tag that a run has made, or None when it is gone."""
+    element = doc.GetElement(unique)
+    view = doc.GetElement(element.OwnerViewId) if element is not None else None
+    return element if view is not None and view.UniqueId == owner else None
+
+
+def tags_of(doc, made):
+    """The tags of a run that are still there, of its [(unique id, owner view's unique id)]."""
+    return [tag for tag in [_mine(doc, unique, owner) for unique, owner in made] if tag is not None]
+
+
+def take_back(doc, made):
+    """Delete the tags of a run that are still there, all or none, and nothing else. Returns (how many, the warnings)."""
+    tags, warnings = tags_of(doc, made), []
+    wanted = [tag.Id for tag in tags]
+    # What Revit keeps for itself, as a part of a tag, has no category.
+    parts = [key for tag in tags for key in tag.GetDependentElements(None) if getattr(doc.GetElement(key), "Category", None) is None]
+    strange = []
+
+    def delete():
+        strange.extend([key for key in doc.Delete(List[DB.ElementId](wanted)) if key not in wanted and key not in parts])
+        if strange:
+            raise Refused("Revit would delete something else.")
+    try:
+        if wanted:
+            in_transaction(doc, "Auto Tag: take back", delete, warnings)
+    except Refused:
+        if strange:
+            raise Refused(u"Revit would delete something else along with these tags, so all of them are still there: {}.".format(
+                u", ".join([_words_of(doc, key) for key in strange[:3]]) + (u" and {} more".format(len(strange) - 3) if len(strange) > 3 else "")))
+        raise
+    return len(wanted), warnings
+
+
+def _words_of(doc, key):
+    element = doc.GetElement(key)
+    category = getattr(element, "Category", None)
+    return u"{} (id {})".format(category.Name if category is not None else "an element", eid_int(key))

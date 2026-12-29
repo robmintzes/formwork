@@ -137,7 +137,7 @@ class Line(Curve):
         self.__init__(self.Evaluate(start, False), self.Evaluate(end, False))
 
     def Evaluate(self, raw, normalized):
-        return self.start + (self.end - self.start) * (raw / self.Length)
+        return self.start + (self.end - self.start) * (raw if normalized else raw / self.Length)
 
     def ComputeDerivatives(self, parameter, normalized):
         point = self.Evaluate(self.ComputeRawParameter(parameter) if normalized else parameter, False)
@@ -185,6 +185,7 @@ class Ellipse(Round):
         self.Length = sum(a.DistanceTo(b) for a, b in zip(points, points[1:]))
 
     def Evaluate(self, raw, normalized):
+        raw = self.ComputeRawParameter(raw) if normalized else raw
         return self.Center + self.XDirection * (self.RadiusX * math.cos(raw)) + self.YDirection * (self.RadiusY * math.sin(raw))
 
     def ComputeDerivatives(self, parameter, normalized):
@@ -223,6 +224,7 @@ class Arc(Round):
         return math.atan2(way.DotProduct(self.YDirection), way.DotProduct(self.XDirection)) % (2 * math.pi)
 
     def Evaluate(self, raw, normalized):
+        raw = self.ComputeRawParameter(raw) if normalized else raw
         return self.Center + (self.XDirection * math.cos(raw) + self.YDirection * math.sin(raw)) * self.Radius
 
     def ComputeDerivatives(self, parameter, normalized):

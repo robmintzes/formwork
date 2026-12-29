@@ -1,0 +1,212 @@
+# -*- coding: utf-8 -*-
+"""Auto Tag: what a tag family draws, for the preview. The family is opened as a copy, and closed without saving.
+
+What a type shows can depend on its parameters, so each type is made the current one in a transaction that is always taken back. An
+annotation that is nested in the tag is read from its own family with the values that it has in the tag. One that can't be read is left out,
+and said. The text is the sample that the label has in the family: Revit doesn't tell which parameters it stands for.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_tags_drawing as drawings
+import {{ ns }}_tags_reader as reader
+
+__author__ = {{ author_literal }}
+
+DEEPEST = 4                 # annotations in annotations
+UNSEEN = "OST_InvisibleLines", "OST_ReferenceLines"
+SKETCH = "OST_SketchLines"
+VALUES = {"Double": "AsDouble", "Integer": "AsInteger", "String": "AsString"}
+
+
+def _inches(point):
+    return [point.X * 12, point.Y * 12]
+
+
+def _points(curve):
+    """Points along a curve, close enough together for a tag. Revit's own steps are made for a model."""
+    if isinstance(curve, DB.Line):
+        return [_inches(curve.GetEndPoint(0)), _inches(curve.GetEndPoint(1))]
+    if curve.IsBound:
+        return [_inches(curve.Evaluate(step / 48, True)) for step in range(49)]
+    return [_inches(curve.Evaluate(step / 48 * curve.Period, False)) for step in range(49)]
+
+
+def _is_seen(element):
+    """Whether an element shows in the type that is the current one."""
+    visible = element.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
+    return visible is None or visible.AsInteger() != 0
+
+
+def _line(element, of_region=False):
+    """The points of a line that prints, or None."""
+    if element.CurveElementType == DB.CurveElementType.ReferenceLine or getattr(element, "IsReferenceLine", False) or not _is_seen(element):
+        return None
+    unseen = [reader.number_of(name) for name in UNSEEN]
+    sketch = reader.number_of(SKETCH)
+    style = getattr(element.LineStyle, "GraphicsStyleCategory", None)
+    if style is not None and eid_int(style.Id) in unseen + [sketch]:
+        return None
+    # The outline of a region is sketched, and prints with it. Alone, a line of a sketch doesn't.
+    if element.Category is not None and eid_int(element.Category.Id) in unseen + ([] if of_region else [sketch]):
+        return None
+    return _points(element.GeometryCurve) if element.GeometryCurve is not None else None
+
+
+def _outline(doc, region):
+    """The lines around a region that print."""
+    edges = {}
+    for key in region.GetDependentElements(None):
+        element = doc.GetElement(key)
+        for each in [doc.GetElement(part) for part in element.GetAllElements()] if isinstance(element, DB.Sketch) else [element]:
+            if isinstance(each, DB.CurveElement):
+                edges[eid_int(each.Id)] = each
+    return [line for line in [_line(edges[key], True) for key in sorted(edges)] if line]
+
+
+def _region(doc, region):
+    loops = []
+    for loop in region.GetBoundaries():
+        loops.append([point for curve in loop for point in _points(curve)[:-1]])
+    kind = doc.GetElement(region.GetTypeId())
+    masks = region.IsMasking or bool(kind is not None and kind.IsMasking)
+    return drawings.drawing(_outline(doc, region), [{"loops": loops, "masks": masks}])
+
+
+def _text(element):
+    def style(name, read, usual):
+        value = element.Symbol.get_Parameter(getattr(DB.BuiltInParameter, name)) if element.Symbol is not None else None
+        return getattr(value, read)() if value is not None else usual
+    along, up = element.BaseDirection, element.UpDirection
+    return {"text": element.Text or "", "at": _inches(element.Coord), "along": [along.X, along.Y], "up": [up.X, up.Y], "width": element.Width * 12, "height": element.Height * 12,
+            "h": "{}".format(element.HorizontalAlignment), "v": "{}".format(element.VerticalAlignment), "font": style("TEXT_FONT", "AsString", "") or "",
+            "size": style("TEXT_SIZE", "AsDouble", 0.0) * 12, "bold": bool(style("TEXT_STYLE_BOLD", "AsInteger", 0)), "italic": bool(style("TEXT_STYLE_ITALIC", "AsInteger", 0)),
+            "underline": bool(style("TEXT_STYLE_UNDERLINE", "AsInteger", 0)), "narrow": style("TEXT_WIDTH_SCALE", "AsDouble", 1.0) or 1.0, "wraps": bool(element.IsTextWrappingActive)}
+
+
+def _own(doc):
+    """What the family draws itself, in the order that Revit draws it: the regions first, as far as anybody can tell."""
+    found = [_region(doc, each) for each in DB.FilteredElementCollector(doc).OfClass(DB.FilledRegion) if _is_seen(each)]
+    lines = [_line(each) for each in DB.FilteredElementCollector(doc).OfClass(DB.CurveElement)]
+    texts = [_text(each) for each in DB.FilteredElementCollector(doc).OfClass(DB.TextElement) if _is_seen(each)]
+    return drawings.joined(found + [drawings.drawing([line for line in lines if line], [], texts)])
+
+
+# -- annotations in it -------------------------------------------------------------------------
+
+def _values(element):
+    """{name: value} of the parameters that can go along to another family. A name that is there twice, or for something of this family,
+    is None."""
+    found = {}
+    for each in element.Parameters:
+        name, kind = each.Definition.Name, "{}".format(each.StorageType)
+        if each.HasValue:
+            value = getattr(each, VALUES[kind])() if kind in VALUES else None
+            found[name] = None if name in found else "" if value is None and kind == "String" else value
+    return found
+
+
+def _nested(doc):
+    found = []
+    for each in DB.FilteredElementCollector(doc).WhereElementIsNotElementType():         # no collector takes their class
+        if not isinstance(each, DB.AnnotationSymbol) or not _is_seen(each):
+            continue
+        way = each.GetTransform()
+        found.append({"family": each.Symbol.Family.Id, "name": each.Symbol.Family.Name, "type": reader.name_of(each.Symbol), "flat": abs(way.BasisX.Z) + abs(way.BasisY.Z) < 1e-8,
+                      "at": _inches(way.Origin), "along": [way.BasisX.X, way.BasisX.Y], "up": [way.BasisY.X, way.BasisY.Y], "own": _values(each), "of_type": _values(each.Symbol)})
+    return found
+
+
+def _set_values(manager, wanted):
+    """Give the current type of a family the values that a nested one of it has."""
+    names = [each.Definition.Name for each in manager.Parameters]
+    for each in list(manager.Parameters):
+        name, values = each.Definition.Name, wanted["own"] if each.IsInstance else wanted["of_type"]
+        if each.IsReadOnly or each.IsDeterminedByFormula or name not in values:
+            continue
+        if values[name] is None or names.count(name) > 1:
+            raise ValueError(u"its parameter {} can't be told".format(name))
+        manager.Set(each, values[name])
+
+
+class _Reading(object):
+    """The copies of families that are open."""
+
+    def __init__(self):
+        self.copies, self.by_family, self.known, self.missed = [], {}, {}, []
+
+    def open(self, doc, family):
+        """A copy of a family of ``doc``. There is only one, because Revit doesn't open a family that is open."""
+        key = [copy is doc for copy in self.copies].index(True) if doc in self.copies else None, eid_int(family.Id)
+        if key not in self.by_family:
+            self.by_family[key] = doc.EditFamily(family)
+            self.copies.append(self.by_family[key])
+        return self.by_family[key]
+
+    def close(self):
+        for copy in reversed(self.copies):          # the innermost first
+            try:
+                if copy.Close(False) is False:
+                    log(u"Auto Tag: a copy of a family did not close: {}", copy.Title)
+            except Exception as error:
+                log(u"Auto Tag: a copy of a family did not close: {}", error)
+
+    def types(self, doc, wanted=None, depth=0):
+        """{type: drawing}: of all types, or of the one that a nested annotation has."""
+        manager, found = doc.FamilyManager, {}
+        there = list(manager.Types)
+        if wanted is not None:
+            mine = [each for each in there if each.Name == wanted["type"]]
+            # A family with one type can have it under another name in the tag, and one without any has it only there.
+            there = mine or there if len(mine or there) < 2 else None
+            if there is None:
+                raise ValueError(u"it has no type {}".format(wanted["type"]))
+        probe = DB.Transaction(doc, "Auto Tag preview")
+        probe.Start()
+        try:
+            for kind in there or [None]:
+                if kind is not None:
+                    manager.CurrentType = kind
+                elif wanted is not None:
+                    manager.NewType(wanted["type"])
+                if wanted is not None:
+                    _set_values(manager, wanted)
+                doc.Regenerate()
+                found[kind.Name if kind is not None and wanted is None else ""] = _own(doc), _nested(doc)
+        finally:
+            probe.RollBack()
+        # A family can't be opened from one that is being changed, so what is nested comes after.
+        return dict([(name, drawings.joined([own] + [part for part in [self.nested(doc, each, depth) for each in inner] if part])) for name, (own, inner) in found.items()])
+
+    def nested(self, doc, wanted, depth):
+        """The drawing of a nested annotation in its place, or None."""
+        key = repr([doc.Title, eid_int(wanted["family"]), wanted["type"], sorted(wanted["own"].items()), sorted(wanted["of_type"].items())])
+        try:
+            if not wanted["flat"]:
+                raise ValueError("it doesn't lie flat")
+            if depth >= DEEPEST:
+                raise ValueError("it is too deep in other annotations")
+            if key not in self.known:
+                family = doc.GetElement(wanted["family"])
+                self.known[key] = self.types(self.open(doc, family), wanted, depth + 1)[""]
+            return drawings.placed(self.known[key], wanted["at"], wanted["along"], wanted["up"])
+        except Exception as error:          # one symbol is no reason to show nothing
+            log(u"Auto Tag: {} is not drawn: {}", wanted["name"], error)
+            if wanted["name"] not in self.missed:
+                self.missed.append(wanted["name"])
+            return None
+
+
+def read(doc, family):
+    """({type: drawing}, [the names of nested annotations that aren't drawn]) of a tag family."""
+    reading = _Reading()
+    try:
+        found = reading.types(reading.open(doc, family))
+        if list(found) == [""]:             # the project calls the one type of a family without types like the family
+            found = {family.Name: found[""]}
+        return found, reading.missed
+    finally:
+        reading.close()

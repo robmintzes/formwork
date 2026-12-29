@@ -1,0 +1,258 @@
+# -*- coding: utf-8 -*-
+"""Auto Tag: where a tag goes, and which tags lie on each other. The preview and the run both go by this. Nothing here knows Revit.
+
+A point is (u, v) in the plane of the view, in feet: u to the right on the screen, and v up. A box is (left, bottom, right, top). An offset
+is in feet on paper, and the scale of the view makes feet in the model of it.
+"""
+from __future__ import absolute_import, division, print_function
+import re
+
+__author__ = {{ author_literal }}
+
+POSITIONS = {"NW": (-1, 1), "N": (0, 1), "NE": (1, 1), "W": (-1, 0), "C": (0, 0), "E": (1, 0), "SW": (-1, -1), "S": (0, -1), "SE": (1, -1)}
+MOST_OFFSET = 2.0 / 12
+TOUCHING = 1.0 / 64 / 12            # on paper: tags that share less than this don't lie on each other
+HAIR = 0.01                         # feet in the model
+MM = 304.8
+DECIMAL = re.compile(r"^(\d+\.?\d*|\.\d+)$")
+FRACTION = re.compile(r"^(?:(\d+) )?(\d+)/(\d+)$")
+
+
+# -- between the model and the plane of a view ---------------------------------------------------
+
+def _along(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def in_plane(point, frame):
+    """A point (x, y, z) of the model as (u, v). ``frame`` is (origin, right, up) of the view."""
+    origin, right, up = frame
+    way = [point[axis] - origin[axis] for axis in range(3)]
+    return _along(way, right), _along(way, up)
+
+
+def in_model(point, frame):
+    origin, right, up = frame
+    return tuple([origin[axis] + point[0] * right[axis] + point[1] * up[axis] for axis in range(3)])
+
+
+def moved(point, transform):
+    """A point of a linked model in this one. ``transform`` is (origin, x, y, z), as Revit has it."""
+    origin, x, y, z = transform
+    return tuple([origin[axis] + point[0] * x[axis] + point[1] * y[axis] + point[2] * z[axis] for axis in range(3)])
+
+
+def corners(low, high):
+    return [(x, y, z) for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])]
+
+
+def extents(points):
+    us, vs = [point[0] for point in points], [point[1] for point in points]
+    return min(us), min(vs), max(us), max(vs)
+
+
+# -- one tag -------------------------------------------------------------------------------------
+
+def _edge(way, low, high):
+    return high if way > 0 else low if way < 0 else (low + high) / 2
+
+
+def target(box, position, offset, scale, inside=None):
+    """The point that a tag goes to: the middle of the element, or its corner or side, and from there away from it by the offset.
+
+    ``inside`` is for a room, a space or an area: None when its middle is in it, else the point that Revit has for it. The middle of
+    an L can be in the room next door."""
+    ways = POSITIONS[position]
+    if ways == (0, 0) and inside is not None:
+        return tuple(inside)
+    return tuple([_edge(way, box[axis], box[axis + 2]) + way * offset * scale for axis, way in enumerate(ways)])
+
+
+def head(position, goal, ink, at):
+    """Where the head of a tag goes, so that the side of the tag that faces the element is at ``goal``. ``ink`` is the tag's box while
+    its head is ``at`` a point.
+
+    Sideways nothing is centered: the head itself stays level with the middle of the element. A tag with a line of text above its box
+    would hang too low otherwise, and its leader would run at an angle."""
+    found = []
+    for axis, way in enumerate(POSITIONS[position]):
+        edge = ink[axis] if way > 0 else ink[axis + 2] if way < 0 else at[axis]
+        found.append(at[axis] + goal[axis] - edge)
+    return tuple(found)
+
+
+def shifted(box, start, end):
+    u, v = end[0] - start[0], end[1] - start[1]
+    return box[0] + u, box[1] + v, box[2] + u, box[3] + v
+
+
+# -- a view that is turned -----------------------------------------------------------------------
+
+def is_turned(right):
+    """Whether something with this way to the right doesn't run along the axes of the model."""
+    return min(abs(right[0]), abs(right[1])) > 1e-6
+
+
+# -- a crop, and the outline of a room -----------------------------------------------------------
+
+def is_inside(point, outlines):
+    """Whether a point is in what these outlines enclose. One that lies in another is a hole."""
+    u, v = point
+    inside = False
+    for outline in outlines:
+        for index, one in enumerate(outline):
+            other = outline[index - 1]
+            if (one[1] > v) != (other[1] > v) and u < (other[0] - one[0]) * (v - one[1]) / (other[1] - one[1]) + one[0]:
+                inside = not inside
+    return inside
+
+
+def _side(a, b, point):
+    turn = (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0])
+    return 0 if abs(turn) < 1e-12 else 1 if turn > 0 else -1
+
+
+def _cross(a, b, c, d):
+    """Whether the line from a to b and the one from c to d cross. Touching isn't crossing."""
+    return _side(a, b, c) * _side(a, b, d) < 0 and _side(c, d, a) * _side(c, d, b) < 0
+
+
+def meets(box, outlines):
+    """Whether some of a box is inside one of these outlines. A split crop has one for each part."""
+    left, bottom, right, top = box
+    around = _around(box)
+    for outline in outlines:
+        if any(is_inside(corner, [outline]) for corner in around) or any(left <= u <= right and bottom <= v <= top for u, v in outline):
+            return True
+        if any(_cross(around[one - 1], around[one], outline[two - 1], outline[two]) for one in range(4) for two in range(len(outline))):
+            return True
+    return False
+
+
+def _cut(outline, box):
+    """What an outline encloses in a box, side by side of the box."""
+    for axis, side, way in ((0, box[0], 1), (0, box[2], -1), (1, box[1], 1), (1, box[3], -1)):
+        kept = []
+        for index, point in enumerate(outline):
+            before = outline[index - 1]
+            if (way * (point[axis] - side) >= 0) != (way * (before[axis] - side) >= 0):
+                part = (side - before[axis]) / (point[axis] - before[axis])
+                kept.append([before[each] + part * (point[each] - before[each]) for each in (0, 1)])
+            if way * (point[axis] - side) >= 0:
+                kept.append(point)
+        outline = kept
+    return outline
+
+
+def _in_one(part, outline):
+    """The longest stretch of a box that runs inside an outline: a wall can cross both legs of a U."""
+    along = 0 if part[2] - part[0] >= part[3] - part[1] else 1
+    level, ends = (part[1 - along] + part[3 - along]) / 2, [part[along], part[along + 2]]
+    for index, one in enumerate(outline):
+        other = outline[index - 1]
+        if (one[1 - along] > level) != (other[1 - along] > level):
+            ends.append(one[along] + (level - one[1 - along]) / (other[1 - along] - one[1 - along]) * (other[along] - one[along]))
+    ends = sorted([end for end in ends if part[along] <= end <= part[along + 2]])
+
+    def between(start, end):
+        middle = (start + end) / 2
+        return is_inside((middle, level) if along == 0 else (level, middle), [outline])
+    inside = [(end - start, start, end) for start, end in zip(ends, ends[1:]) if between(start, end)]
+    if not inside:
+        return part
+    _, start, end = max(inside)
+    return (start, part[1], end, part[3]) if along == 0 else (part[0], start, part[2], end)
+
+
+def seen_part(box, outlines):
+    """The part of an element's box that a crop leaves, or the largest one of a crop in parts. A tag in the middle of a wall can be far outside
+    of the view otherwise."""
+    parts = [_in_one(extents(piece), outline) for piece, outline in [(_cut(outline, box), outline) for outline in outlines] if piece]
+    return max(parts, key=lambda part: (part[2] - part[0] + 1) * (part[3] - part[1] + 1)) if parts else box
+
+
+def spot_in(box, room, crop):
+    """A point of a box that is in a room and in the crop, as far from the lines of both as it goes, or None. For a room whose middle and whose own
+    point aren't seen."""
+    lines = [(one, outline[index - 1]) for outline in room + crop for index, one in enumerate(outline)]
+    best = None
+    for column in range(1, 16):
+        for row in range(1, 16):
+            point = box[0] + (box[2] - box[0]) * column / 16, box[1] + (box[3] - box[1]) * row / 16
+            if is_inside(point, room) and is_inside(point, crop):
+                free = min([_away(point, one, other) for one, other in lines])
+                best = max(best, (free, point)) if best else (free, point)
+    return best[1] if best else None
+
+
+def _away(point, one, other):
+    """How far a point is from the line between two others."""
+    x, y = other[0] - one[0], other[1] - one[1]
+    part = max(0.0, min(1.0, ((point[0] - one[0]) * x + (point[1] - one[1]) * y) / (x * x + y * y or 1.0)))
+    return ((one[0] + part * x - point[0]) ** 2 + (one[1] + part * y - point[1]) ** 2) ** 0.5
+
+
+def _around(box):
+    left, bottom, right, top = box
+    return [(left, bottom), (right, bottom), (right, top), (left, top)]
+
+
+def is_within(box, rectangle):
+    """Whether all of a box is inside a rectangle, which can be turned, and doesn't touch it."""
+    return all(is_inside(corner, [rectangle]) for corner in _around((box[0] - HAIR, box[1] - HAIR, box[2] + HAIR, box[3] + HAIR)))
+
+
+# -- tags on tags --------------------------------------------------------------------------------
+
+def overlaps(new, others, scale):
+    """[(a new tag, a tag that lies on it)]. Both are [(id, box)], and a pair of new ones is there once."""
+    least = TOUCHING * scale
+    every = sorted([(box, key, True) for key, box in new] + [(box, key, False) for key, box in others], key=lambda each: each[0][0])
+    found, near = [], []
+    for box, key, is_new in every:          # from left to right, beside those that reach this far
+        near = [each for each in near if each[0][2] - box[0] > least]
+        for there, other, other_is_new in near:
+            if (is_new or other_is_new) and min(there[2], box[2]) - box[0] > least and min(there[3], box[3]) - max(there[1], box[1]) > least:
+                found.append((key, other) if is_new else (other, key))
+        near.append((box, key, is_new))
+    return found
+
+
+# -- an offset, as somebody writes it ------------------------------------------------------------
+
+def _number(words, metric):
+    """What the words say in inches or millimeters, or None."""
+    if metric:
+        words = words.replace(",", ".")
+    elif "/" in words:
+        found = FRACTION.match(" ".join(words.split()))
+        whole, over, under = found.groups() if found else ("", "", "0")
+        return float(whole or 0) + float(over) / float(under) if float(under) else None
+    return float(words) if DECIMAL.match(words) else None
+
+
+def read_offset(text, metric):
+    """Feet on paper from what somebody typed: 1/8, 1 1/2" or 0.25 in inches, and 2.5 or 3 mm in millimeters."""
+    words = u"{}".format(text or "").strip().lower()
+    for unit in ("mm",) if metric else ("in.", "in", "\"", u"”"):
+        if words.endswith(unit):
+            words = words[:-len(unit)].strip()
+            break
+    number = _number(words, metric)
+    if number is None:
+        raise ValueError("Write the offset like {}.".format("2.5 or 3 mm" if metric else "1/8 or 1 1/2\""))
+    feet = number / MM if metric else number / 12
+    if feet > (50 / MM if metric else MOST_OFFSET) + 1e-9:
+        raise ValueError("The offset is at most {} on paper.".format("50 mm" if metric else "2\""))
+    return feet
+
+
+def offset_name(feet, metric):
+    if metric:
+        return "{:g} mm".format(round(feet * MM, 2))
+    whole, over = divmod(int(round(feet * 12 * 64)), 64)
+    under = 64
+    while over and over % 2 == 0:
+        over, under = over // 2, under // 2
+    fraction = "{}/{}".format(over, under) if over else ""
+    return " ".join([part for part in ("{}".format(whole) if whole or not over else "", fraction) if part]) + "\""

@@ -452,6 +452,105 @@ result = {"text": dumps({"names": [grid["name"] for grid in page["grids"]], "cou
                          "problems": done["views"][0]["problems"], "surprises": len(plans.surprises(plan, again)), "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
+# Auto Tag's whole Python but the window, on the stand-in Revit: real .NET lists, division, steps, names that aren't ASCII, and what is remembered.
+TAGS_SCRIPT = r"""import os, sys, traceback
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+os.environ["LOCALAPPDATA"] = case["folder"]
+import revit_tags as rt
+doc = rt.Document(u"M\u00f6bel")
+def draw(copy):
+    rt.lines(copy, [(-0.3, -0.125), (0.3, -0.125), (0.3, 0.125), (-0.3, 0.125), (-0.3, -0.125)])
+    rt.CurveElement(copy, rt.Arc(rt.XYZ(), 0.01, 0, 3, rt.XYZ(1), rt.XYZ(0, 1)))
+    rt.TextElement(copy, u"T\u00fcr", (0, 0), width=0.4)
+furniture = rt.TagType(doc, "OST_FurnitureTags", rt.TagFamily(doc, u"M\u00f6belschild", draw), u"Gro\u00df", usual=True)
+room = rt.TagType(doc, "OST_RoomTags", rt.TagFamily(doc, "Room Tag", draw), "Name", usual=True)
+desk = rt.Thing(doc, "OST_Furniture", u"Schreibtisch \u00c4", (10, 10, 15, 12))
+bar = rt.Thing(doc, "OST_Walls", "Wall", (-10, -0.25, 10, 0.25), way=rt.turn(30, 30, 30))
+number = rt.TagType(doc, "OST_WallTags", rt.TagFamily(doc, "Wall Tag", draw), "Name", usual=True)
+chair = rt.Thing(doc, "OST_Furniture", "Chair", (20, 10, 22, 12))
+corner = rt.Room(doc, u"K\u00fcche", [(0, 0), (20, 0), (20, 4), (4, 4), (4, 20), (0, 20)], (2, 3))
+steel = rt.Document("Structure")
+linked = rt.Thing(steel, "OST_Furniture", "Bench", (0, 0, 6, 2))
+link = rt.RevitLinkInstance(doc, steel, rt.Transform(rt.XYZ(50, 50), rt.XYZ(0, 1), rt.XYZ(-1, 0)))
+plan = rt.ViewPlan(doc, u"Erdgescho\u00df", shows=[desk, chair, corner, bar, link], turned=30, crop=[[(-5, -5), (60, -5), (60, 60), (-5, 60)]])
+plan.annotation = [(-15, -15), (75, -15), (75, 75), (-15, 75)]
+upper = rt.ViewPlan(doc, "Upper", shows=[desk], scale=100)
+sheet = rt.ViewSheet(doc, "A-101", u"Pl\u00e4ne", [plan, upper])
+doc.ActiveView = plan
+ground = rt.revit_curves.Level(doc, "Ground", 0.0)
+plan.GenLevel = plan.underlay = ground
+doc.view_texts = [(u"Plangr\u00f6\u00dfe", True)]
+plan.texts = {u"Plangr\u00f6\u00dfe": u"gro\u00df"}
+found = rt.modules(doc)
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+planes = found["Autodesk.Revit.DB"].PlanViewRange
+plan.planes = {"ViewDepthPlane": (planes.Current, -1.0), "TopClipPlane": (planes.LevelAbove, 0.0)}
+import bimxbert_tags_control as control
+import bimxbert_tags_family as family
+import bimxbert_tags_reader as reader
+import bimxbert_tags_writer as writer
+from bimxbert_web import remembered
+from bimxbert_web.bridge import dumps
+from bimxbert_web.compat import eid, eid_int
+
+class Outside(object):
+    def project(self):
+        view = doc.ActiveView
+        return {"title": doc.Title, "metric": reader.is_metric(doc), "links": reader.can_read_links(), "active": {"id": eid_int(view.Id), "name": view.Name, "why": ""}, "sheet": None}
+    def views(self, scope): return [{"id": eid_int(view.Id), "unique": view.UniqueId, "name": view.Name, "sheet": reader.sheets_of(doc)[eid_int(view.Id)]} for view in reader.views_on(doc, reader.all_sheets(doc))], []
+    def may_tag(self): pass
+    def types(self): return reader.tag_types(doc)
+    def renew(self, tags, views): [reader.renew(doc, doc.GetElement(key), tags) for key in views]
+    def read(self, key, tags, with_links): return reader.read_view(doc, doc.GetElement(key), tags, with_links)
+    def tag(self, record, chosen, types, tags, shapes): return writer.tag_view(doc, doc.GetElement(record["unique"]), record, chosen, types, tags, shapes)
+    def take_back(self, made): return writer.take_back(doc, made)[0]
+    def family(self, kind): return family.read(doc, doc.GetElement(eid(kind)).Family)
+    def remembered(self): return remembered.read("auto-tag")
+    def fits(self, values): return remembered.fits(values)
+    def remember(self, values): remembered.write("auto-tag", values)
+
+result, said = {}, {}
+try:
+    window = control.Control(Outside())
+    window.set_scope("on_sheets", linked=True)
+    said["steps"] = [each["name"] for each in window.start("find")]
+    state = window.choose(["OST_Furniture", "OST_Rooms", "OST_Walls"], True)
+    said["found"] = [[each["host"], each["to_tag"], each["linked"], each["on"]] for each in state["categories"]]
+    window.set_rule("OST_Furniture", {"position": "NE", "offset": "3/16", "leader": True})
+    window.set_rule("OST_Rooms", {"position": "W", "offset": "0"})
+    said["button"] = window.state()["primary"]["label"]
+    window.save_preset(u"M\u00f6bel gro\u00df")
+    said["preset"] = window.use_preset(u"M\u00f6bel gro\u00df")["notices"]
+    preview = window.preview("OST_Furniture", read=True)
+    said["preview"] = [preview["state"], preview["tag"]["texts"][0]["text"], len(preview["tag"]["lines"]), [round(side, 3) for side in preview["tag"]["box"]], preview["scale"], len(dumps(preview)) > 1500]
+    for each in window.start("tag"):
+        said["steps"].append(each["name"])
+        if each["name"]:
+            window.stop()
+    said["stopped"] = window.state()["result"]["summary"]
+    list(window.start("tag"))
+    state = window.state()
+    said["result"] = [state["result"]["status"], state["result"]["summary"], state["error"]]
+    tags = [each for each in doc.all() if isinstance(each, rt.Tag)]
+    bench = [each for each in tags if each.element is linked][0]
+    left, bottom, right, top = bench.ink()
+    corners = [link.place.OfPoint(rt.XYZ(x, y)) - plan.Origin for x in (0, 6) for y in (0, 2)]
+    said["gap"] = [round((left - max([each.DotProduct(plan.RightDirection) for each in corners])) / 48 * 12, 6), round((bottom - max([each.DotProduct(plan.UpDirection) for each in corners])) / 48 * 12, 6), bench.leader]
+    [beside] = [each for each in tags if each.element is bar]
+    said["gap"].append(round((beside.ink()[0] - max([(each - plan.Origin).DotProduct(plan.RightDirection) for each in bar.corners()])) / 48 * 12, 6))
+    said["notes"] = [each["notes"] for each in state["result"]["views"]]
+    said["left"] = [each["to_tag"] for each in state["categories"]]
+    said["took"] = [window.take_back()["notices"], len([each for each in doc.all() if isinstance(each, rt.Tag)])]
+    said["pick"] = reader.views_to_pick(doc)
+    window.close()
+    said["again"] = [control.Control(Outside()).state()["presets"], sorted(control.Control(Outside()).rules["OST_Furniture"].items())]
+except Exception:
+    result["error"] = traceback.format_exc()
+result["text"] = dumps(said).encode("unicode_escape")
+"""
+
 # Bulk Crop Adjust's whole Python but the window, on the stand-in Revit: division, lengths read through a .NET reference, a crop
 # that isn't a rectangle, a view that is turned on its sheet, and what is remembered.
 CROPS_SCRIPT = r"""import sys
@@ -1340,7 +1439,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "material-legend", "type-mark-sync", "materials-batch"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "material-legend", "type-mark-sync", "materials-batch", "auto-tag"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -1610,6 +1709,31 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_crop_adjust_on_netcore(self) -> None:
         self._crops_run(ironpython.NETCORE)
+
+    def _tags_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Annotation.panel/AutoTag.pushbutton"))
+        with tempfile.TemporaryDirectory(prefix="formwork-remembered-") as folder:
+            result, details = self._run(runtime, TAGS_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool), "folder": folder})
+        self.assertNotIn("error", result, details)
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual(found["steps"], ["", "Upper", "", "Upper"], details)
+        self.assertEqual((found["found"], found["button"]), ([["OST_Rooms", 1, 0, True], ["OST_Furniture", 4, 1, True], ["OST_Walls", 1, 0, True]], "Tag 6 elements in 2 views"), details)
+        self.assertEqual(found["preview"], ["ready", "Tür", 5, [-0.3, -0.125, 0.3, 0.125], "1/4\" = 1'-0\"", True], details)
+        self.assertEqual((found["result"], found["left"]), (["success", "6 tags in 2 views.", ""], [0, 0, 0]), details)
+        self.assertEqual((found["stopped"], found["preset"]), ("5 tags in 1 view. Stopped after 1 of 2 views.", ["Preset Möbel groß is in use: Rooms, Furniture and Walls are checked, linked models included."]), details)
+        # The plan is turned, and the text could have a second line by the size of the tag's box.
+        self.assertEqual((found["gap"], found["notes"]), ([0.1875, 0.2875, True, 0.125], [[], []]), details)
+        self.assertEqual(found["took"], [["6 tags are taken back."], 0], details)
+        self.assertEqual((found["pick"]["by"], found["pick"]["views"][0]["by"]["Plangröße"]), (["View type", "Plangröße"], "groß"), details)
+        self.assertEqual((found["again"][0], dict(found["again"][1])["type"], dict(found["again"][1])["position"]), (["Möbel groß"], ["Möbelschild", "Groß"], "NE"), details)
+
+    def test_auto_tag_on_netfx(self) -> None:
+        self._tags_run(ironpython.NETFX)
+
+    def test_auto_tag_on_netcore(self) -> None:
+        self._tags_run(ironpython.NETCORE)
 
     def _bubbles_run(self, runtime: str) -> None:
         self._engine(runtime)

@@ -1277,6 +1277,117 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R24",
+      "title": "Auto Tag",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/auto_tag/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/autotag_ui.py",
+          "targets": [
+            "formwork_engine/templates/auto_tag/control.py.tmpl",
+            "formwork_engine/templates/auto_tag/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/autotag_state.py",
+          "targets": [
+            "formwork_engine/templates/auto_tag/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/autotag_scope.py",
+          "targets": [
+            "formwork_engine/templates/auto_tag/reader.py.tmpl",
+            "formwork_engine/templates/auto_tag/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/autotag_discovery.py",
+          "targets": [
+            "formwork_engine/templates/auto_tag/reader.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/autotag_index.py",
+          "targets": [
+            "formwork_engine/templates/auto_tag/tally.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/autotag_categories.py",
+          "targets": [
+            "formwork_engine/templates/auto_tag/categories.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/autotag_planner.py",
+          "targets": [
+            "formwork_engine/templates/auto_tag/placement.py.tmpl",
+            "formwork_engine/templates/auto_tag/drawing.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/autotag_presets.py",
+          "targets": [
+            "formwork_engine/templates/auto_tag/rules.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/autotag_linework.py",
+          "targets": [
+            "formwork_engine/templates/auto_tag/family.py.tmpl",
+            "formwork_engine/templates/auto_tag/drawing.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/autotag_commit.py",
+          "targets": [
+            "formwork_engine/templates/auto_tag/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/index.html",
+          "targets": [
+            "formwork_engine/templates/auto_tag/tool.html.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/auto-tag.css",
+          "targets": [
+            "formwork_engine/templates/auto_tag/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/at-app.js",
+          "targets": [
+            "formwork_engine/templates/auto_tag/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/at-preview.js",
+          "targets": [
+            "formwork_engine/templates/auto_tag/tool.js.tmpl",
+            "formwork_engine/templates/auto_tag/drawing.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Auto Tag.pushbutton/at-glyphs.js",
+          "targets": [
+            "formwork_engine/templates/auto_tag/drawing.py.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

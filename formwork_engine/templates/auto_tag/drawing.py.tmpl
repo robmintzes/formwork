@@ -1,0 +1,210 @@
+# -*- coding: utf-8 -*-
+"""Auto Tag: what the preview draws, a tag with its sample text and an element beside it. Nothing here knows Revit.
+
+A drawing is {"lines": [points], "fills": [{"loops": [points], "masks": whether it hides what is under it}], "texts": [text], "box"}, in
+inches on paper around the head of the tag, with y up. A text is {"text", "at", "along", "up", "width", "height", "h", "v", "font", "size",
+"bold", "italic", "underline", "narrow", "wraps"}: ``along`` and ``up`` are the ways it runs, ``h`` and ``v`` say which point of its frame is
+``at``, and ``narrow`` is its width factor.
+"""
+from __future__ import absolute_import, division, print_function
+import math
+
+import {{ ns }}_tags_placement as placement
+
+__author__ = {{ author_literal }}
+
+LETTER = 0.6                # how wide a letter is, for its size. A family doesn't say how wide its text is.
+MOST_LINES = 4              # more than its sample has, and one
+UNLIKE = 0.05               # how much of a tag, in inches on paper, may be missing in the drawing of its family
+H = {"Left": (0.0, 1.0), "Center": (-0.5, 0.5), "Right": (-1.0, 0.0)}
+V = {"Top": (-1.0, 0.0), "Middle": (-0.5, 0.5), "Bottom": (0.0, 1.0)}
+
+
+# -- a tag ---------------------------------------------------------------------------------------
+
+def _frame_box(text, width):
+    """The box of a text that is so wide."""
+    return placement.extents([[text["at"][axis] + across * width * text["along"][axis] + high * text["height"] * text["up"][axis] for axis in (0, 1)]
+                              for across in H[text["h"]] for high in V[text["v"]]])
+
+
+def _lines_of(text):
+    return text["text"].replace("\r", "\n").replace("\v", "\n").split("\n")
+
+
+def text_box(text):
+    """About what a text covers. Its frame can be much wider: 2" around 0.7" of text in one tag that was measured."""
+    longest = max([len(line.strip()) for line in _lines_of(text)])
+    return _frame_box(text, min(text["width"], longest * text["size"] * text["narrow"] * LETTER) if longest and text["size"] else text["width"])
+
+
+def _points(found):
+    """Points around all that is drawn but for the text."""
+    return [point for line in found["lines"] for point in line] + [point for fill in found["fills"] for loop in fill["loops"] for point in loop]
+
+
+def _corners(box):
+    left, bottom, right, top = box
+    return [(left, bottom), (right, bottom), (right, top), (left, top)]
+
+
+def drawing(lines=(), fills=(), texts=()):
+    found = {"lines": list(lines), "fills": list(fills), "texts": list(texts)}
+    points = _points(found) + [corner for text in texts for corner in _corners(text_box(text))]
+    return dict(found, box=list(placement.extents(points)) if points else None)
+
+
+def joined(drawings):
+    """One drawing of several, in this order."""
+    return drawing(*[[item for each in drawings for item in each[part]] for part in ("lines", "fills", "texts")])
+
+
+def placed(found, at, along, up):
+    """A drawing that is part of another one: ``at`` a point, with its x and y going these ways."""
+    def way(point):
+        return [along[axis] * point[0] + up[axis] * point[1] for axis in (0, 1)]
+
+    def there(points):
+        return [[at[axis] + way(point)[axis] for axis in (0, 1)] for point in points]
+    return drawing([there(line) for line in found["lines"]], [dict(fill, loops=[there(loop) for loop in fill["loops"]]) for fill in found["fills"]],
+                   [dict(text, at=there([text["at"]])[0], along=way(text["along"]), up=way(text["up"])) for text in found["texts"]])
+
+
+def turned(found):
+    """A tag that reads from the bottom up."""
+    return placed(found, (0, 0), (0, 1), (-1, 0))
+
+
+class Turned(object):
+    """What a tag covers in a view that is turned.
+
+    Revit gives a box along the axes of the model, and around something that is turned that is too large. The family's drawing has the right shape,
+    but only a sample of each text. So each text is taken to be as long as it can be in that box, and to have as many lines: never too small, and
+    hardly ever too large."""
+
+    def __init__(self, found, frame):
+        self.texts, self.way, points = found["texts"], [side[:2] for side in frame[1:]], _points(found)
+        # What doesn't change, in the plane of the view and along the axes of the model.
+        self.fixed = [_corners(placement.extents(each)) if each else [] for each in (points, self._in_model(points))]
+
+    def _in_model(self, points):
+        return [[point[0] * self.way[0][axis] + point[1] * self.way[1][axis] for axis in (0, 1)] for point in points]
+
+    def _longest(self, text, line, measured):
+        """How long it can be, with lines of this height. A line is higher than its letters, and nobody knows which of both Revit measures: by
+        the letters it is longer."""
+        at, along, up = self._in_model([text["at"], text["along"], text["up"]])
+        spare = max(0.0, line - text["size"]) / 2 if text["size"] else 0.0
+        low, high = [side * text["height"] for side in V[text["v"]]]
+        found = [text["width"]]
+        for across in H[text["h"]]:
+            for side in (low + spare, high - spare):
+                for axis in (0, 1):
+                    way = across * along[axis]
+                    if abs(way) > 1e-9:
+                        found.append((measured[axis + 2 if way > 0 else axis] - at[axis] - side * up[axis]) / way)
+        return min(found)
+
+    def _corners_of(self, text, more, measured):
+        """Of a text with so many more lines than its sample. [] when it can't be in the box: it is empty in the project, or has fewer lines."""
+        lines = len(_lines_of(text))
+        line = text["height"] / lines
+        tall = dict(text, height=line * (lines + more))
+        length = self._longest(tall, line, measured)
+        # A text that goes on in another line has one that is longer than half of its frame.
+        return _corners(_frame_box(tall, length)) if length > (text["width"] / 2 if more else 0) else []
+
+    def _box_of(self, corners, measured):
+        """What it covers with texts at these corners, or None when it would have another box in Revit. A bit can be missing: then it is so much larger."""
+        if not self.fixed[0] + corners:
+            return None
+        found, there = placement.extents(self.fixed[0] + corners), placement.extents(self.fixed[1] + self._in_model(corners))
+        missing = max(0.0, there[0] - measured[0], there[1] - measured[1], measured[2] - there[2], measured[3] - there[3])
+        return (found[0] - missing, found[1] - missing, found[2] + missing, found[3] + missing) if missing < UNLIKE else None
+
+    def box(self, measured):
+        """What it covers when Revit gives it this box, both around its head and in inches on paper. None when they don't go together. Each text can
+        have gone on in more lines, and all that fits counts: near 45 degrees nobody can tell a longer text from a higher one."""
+        ways = [[]]
+        for text in self.texts:
+            each = [self._corners_of(text, 0, measured)]
+            for more in range(1, MOST_LINES):
+                each.append(self._corners_of(text, more, measured))
+                if not each[-1]:
+                    each.pop()
+                    break
+            ways = [way + corners for way in ways for corners in each]
+        found = [each for each in [self._box_of(way, measured) for way in ways] if each]
+        return placement.extents([corner for each in found for corner in _corners(each)]) if found else None
+
+
+def stand_in(words):
+    """A box with a name in it, for a tag that hasn't been read."""
+    wide, high = max(0.5, 0.075 * len(words) + 0.1), 0.25
+    text = {"text": words, "at": (0, 0), "along": (1, 0), "up": (0, 1), "width": wide, "height": high, "h": "Center", "v": "Middle", "font": "", "size": 0.09,
+            "bold": False, "italic": False, "underline": False, "narrow": 1.0, "wraps": False}
+    around = placement.extents([(-wide / 2, -high / 2), (wide / 2, high / 2)])
+    return dict(drawing([_rectangle(*around)], [], [text]), box=list(around))
+
+
+# -- what it is a tag of -------------------------------------------------------------------------
+
+def _rectangle(left, bottom, right, top):
+    return [(left, bottom), (right, bottom), (right, top), (left, top), (left, bottom)]
+
+
+def _around(u, v, radius, start=0, end=360):
+    steps = max(2, int(abs(end - start) / 7.5))
+    return [(u + radius * math.cos(math.radians(start + (end - start) * step / steps)), v + radius * math.sin(math.radians(start + (end - start) * step / steps)))
+            for step in range(steps + 1)]
+
+
+# {glyph: (the box that Revit has for the element, [lines])}, in feet, with the middle of the box at (0, 0).
+ELEMENTS = {
+    "door": ((-1.5, -0.25, 1.5, 0.25), [_rectangle(-3.5, -0.25, -1.5, 0.25), _rectangle(1.5, -0.25, 3.5, 0.25), _rectangle(-1.5, 0.25, -1.38, 3.25), _around(-1.5, 0.25, 3, 0, 90)]),
+    "window": ((-2, -0.25, 2, 0.25), [_rectangle(-4, -0.25, 4, 0.25), _rectangle(-2, -0.25, 2, 0.25), [(-2, 0), (2, 0)]]),
+    "furniture": ((-1.1, -1.1, 1.1, 1.1), [_rectangle(-0.8, -1.1, 0.8, 0.7), _rectangle(-1.1, 0.7, 1.1, 1.1), _rectangle(-1.1, -0.8, -0.8, 0.7), _rectangle(0.8, -0.8, 1.1, 0.7)]),
+    "casework": ((-3, -1, 3, 1), [_rectangle(-3, -1, 3, 1), [(-3, -0.8), (3, -0.8)], [(-1, -0.8), (-1, 1)], [(1, -0.8), (1, 1)]]),
+    "light": ((-1, -1, 1, 1), [_around(0, 0, 1), [(-0.7, -0.7), (0.7, 0.7)], [(-0.7, 0.7), (0.7, -0.7)]]),
+    "plumbing": ((-0.85, -1.2, 0.85, 1.2), [_rectangle(-0.85, 0.6, 0.85, 1.2), _around(0, -0.45, 0.75)]),
+    "wall": ((-6, -0.25, 6, 0.25), [_rectangle(-6, -0.25, 6, 0.25)]),
+    "ceiling": ((-4, -4, 4, 4), [_rectangle(-4, -4, 4, 4), [(-4, 0), (4, 0)], [(0, -4), (0, 4)]]),
+    "generic": ((-1.5, -1.5, 1.5, 1.5), [_rectangle(-1.5, -1.5, 1.5, 1.5), [(-1.5, -1.5), (1.5, 1.5)]]),
+}
+# {name: (its words, the outline, the point that Revit has for the room)}. The middle of the last two is not in them.
+ROOMS = {
+    "rectangle": ("Rectangle", [(-10, -7), (10, -7), (10, 7), (-10, 7)], (-6, -3)),
+    "l": ("L-shaped", [(-10, -7), (10, -7), (10, -2), (-4, -2), (-4, 7), (-10, 7)], (-7, 2)),
+    "u": ("U-shaped", [(-10, -7), (10, -7), (10, 7), (5, 7), (5, -2), (-5, -2), (-5, 7), (-10, 7)], (-7, 2)),
+}
+
+
+def element(glyph, room="rectangle"):
+    """(the box of an element, its lines, the point inside as reader.py has it)"""
+    if glyph != "room":
+        return ELEMENTS[glyph] + (None,)
+    _, outline, point = ROOMS[room]
+    return placement.extents(outline), [outline + outline[:1]], None if placement.is_inside((0, 0), [outline]) else point
+
+
+def scene(tag, glyph, position, offset, scale, leader, room="rectangle"):
+    """What the page draws, in inches on paper, with the middle of the element at (0, 0): {"element": [lines], "head": where the tag's drawing goes,
+    "from", "to": where the offset is measured, or None, "leader": [points] or None}.
+
+    The leader of a room's tag has to end in the room, so Revit draws it to where the tag was made: the middle of the room, or its own point."""
+    box, lines, inside = element(glyph, room)
+    inches = 12.0 / scale
+    ink = tag["box"] or (0, 0, 0, 0)
+
+    def paper(point):
+        return [round(point[0] * inches, 5), round(point[1] * inches, 5)]
+    goal = placement.target(box, position, offset, scale, inside)
+    head = placement.head(position, goal, [side / inches for side in ink], (0, 0))
+    start = placement.target(box, position, 0, scale, inside)
+    end = [goal[axis] if way else head[axis] for axis, way in enumerate(placement.POSITIONS[position])]
+    return {"element": [[paper(point) for point in line] for line in lines], "head": paper(head), "from": paper(start) if offset else None, "to": paper(goal) if offset else None,
+            "leader": leader and _leader(paper(placement.target(box, "C", 0, scale, inside) if glyph == "room" else start), paper(end)) or None}
+
+
+def _leader(start, end):
+    return [start, end] if start != end else None

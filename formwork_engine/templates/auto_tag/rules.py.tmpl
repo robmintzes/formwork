@@ -1,0 +1,101 @@
+# -*- coding: utf-8 -*-
+"""Auto Tag: a rule for each category, and presets of them. Nothing here knows Revit.
+
+A rule is {"on", "type": [family, type] or None, "position", "offset": feet on paper, "leader", "turned": whether it reads from the
+bottom up}. It calls a type by its names, so that it goes along to another project. ``types`` are the tag types of a category in this
+project, as reader.py has them: [{"id", "family", "name", "is_default"}].
+"""
+from __future__ import absolute_import, division, print_function
+
+import {{ ns }}_tags_categories as categories
+import {{ ns }}_tags_placement as placement
+
+__author__ = {{ author_literal }}
+
+ROOM_NEEDS_LEADER = "A tag outside its room needs a leader, or Revit warns about every one."
+CENTER_HAS_NONE = "A tag in the middle of an element has no leader."
+MOST_PRESETS = 15
+LONGEST_NAME = 60
+KEYS = ("on", "type", "position", "offset", "leader", "turned")
+
+try:
+    TEXT = unicode  # noqa: F821 - IronPython 2.7
+except NameError:
+    TEXT = str
+
+
+def first(row, types=(), metric=False):
+    """The rule that a category starts with: rooms in the middle, and everything else 1/8" or 3 mm to the right."""
+    spatial = categories.is_spatial(row)
+    usual = [each for each in types if each["is_default"]] or list(types)
+    return {"on": False, "type": [usual[0]["family"], usual[0]["name"]] if usual else None, "position": "C" if spatial else "E",
+            "offset": 0.0 if spatial else 3 / placement.MM if metric else 1.0 / 8 / 12, "leader": False, "turned": False}
+
+
+def type_of(rule, types):
+    """The rule's type in this project, or None."""
+    found = [each for each in types if [each["family"], each["name"]] == rule["type"]]
+    return found[0] if found else None
+
+
+def leader_of(row, rule):
+    """(whether its tags get a leader, why the user has no choice, or "")"""
+    if rule["position"] == "C":
+        return False, CENTER_HAS_NONE
+    if categories.is_spatial(row):
+        return True, ROOM_NEEDS_LEADER
+    return rule["leader"], ""
+
+
+def changed(rule, changes):
+    """The rule with some of its values changed. Raises a ValueError when one can't be."""
+    made = dict(rule, **changes)
+    kind = made["type"]
+    if sorted(made) != sorted(KEYS) or made["position"] not in placement.POSITIONS:
+        raise ValueError("There is no such choice.")
+    if kind is not None and not (isinstance(kind, (list, tuple)) and len(kind) == 2 and all(isinstance(part, (str, TEXT)) for part in kind)):
+        raise ValueError("There is no such tag type.")
+    offset = made["offset"]
+    if isinstance(offset, bool) or not isinstance(offset, (int, float)) or not 0 <= offset <= placement.MOST_OFFSET + 1e-9:
+        raise ValueError("The offset is at most {} on paper.".format(placement.offset_name(placement.MOST_OFFSET, False)))
+    return dict(made, on=bool(made["on"]), type=list(kind) if kind else None, offset=float(offset), leader=bool(made["leader"]), turned=bool(made["turned"]))
+
+
+# -- presets, and what was used last -------------------------------------------------------------
+
+def read_kept(kept):
+    """{host: rule} from a file. What isn't a rule, or for a category that isn't in the list, is left out."""
+    found = {}
+    for host, values in (kept.items() if isinstance(kept, dict) else ()):
+        if host in categories.BY_HOST and isinstance(values, dict):
+            try:
+                found[host] = changed(first(categories.BY_HOST[host]), dict([(key, values[key]) for key in KEYS if key in values]))
+            except (ValueError, TypeError):
+                pass
+    return found
+
+
+def read_presets(kept):
+    """[{"name", "linked", "rules"}] from a file, by name."""
+    found = {}
+    for each in kept if isinstance(kept, list) else ():
+        if isinstance(each, dict) and isinstance(each.get("name"), (str, TEXT)) and each["name"].strip():
+            found[each["name"].strip().lower()] = {"name": each["name"].strip(), "linked": bool(each.get("linked")), "rules": read_kept(each.get("rules"))}
+    return [found[key] for key in sorted(found)]
+
+
+def with_preset(presets, name, linked, rules):
+    """The presets with this one in them. One with the same name is replaced."""
+    name = u" ".join(u"{}".format(name or "").split())
+    if not name:
+        raise ValueError("Give the preset a name.")
+    if len(name) > LONGEST_NAME:
+        raise ValueError("The name can have {} characters.".format(LONGEST_NAME))
+    others = without_preset(presets, name)
+    if len(others) >= MOST_PRESETS:
+        raise ValueError("There is room for {} presets. Delete one first.".format(MOST_PRESETS))
+    return read_presets(others + [{"name": name, "linked": linked, "rules": rules}])
+
+
+def without_preset(presets, name):
+    return [each for each in presets if each["name"].lower() != name.lower()]

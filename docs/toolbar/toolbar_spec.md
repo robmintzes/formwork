@@ -152,6 +152,16 @@ step with a material library, an Excel file with a row for each material: it cre
 or deletes those that the library no longer has, and writes the graphics that it applied back into the file. High risk, because
 it deletes materials and writes to a user's workbook; live Revit verification is required before production use.
 
+## Generated tool registration: Auto Tag
+
+The opt-in `auto-tag` surface registers `auto-tag` (Auto Tag, PushButton, annotation, Medium risk, sandbox) in the generated
+firm's **Annotation** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/auto_tag/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Annotation.panel/AutoTag.pushbutton`. It puts tags on what has none, in one floor,
+ceiling or area plan or in many, with a tag type and a place for each category. It only makes tags, and it can take back those
+of its last run. Medium risk, because one press can make thousands of them; live Revit verification is required before
+production use.
+
 ## Generated tool registration: Pattern Studio
 
 The opt-in `pattern-studio` surface registers `pattern-studio` (Pattern Studio, PushButton,

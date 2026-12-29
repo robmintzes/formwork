@@ -1,0 +1,95 @@
+# Auto Tag
+
+On the ribbon: **{{ tab_display }} / {{ panel_display }} / Auto Tag**.
+
+Puts tags on what has none: rooms, doors, furniture and more, in one floor, ceiling or area plan, or in all that are on sheets. You choose a tag
+type and a place beside the element for each category, and see how that looks first.
+
+## Use it
+
+1. Open a plan and click the button. The tool looks at what is in the plan. For more than one view, choose under **Where**: the active sheet, views or
+   sheets that you choose, or all views on sheets. Then press **Find elements**.
+2. Under **What**, check the categories that get tags. The number is how many elements have none yet.
+3. Click a category to set its rule: the tag type, where the tag goes, how far from the element on paper, and whether it has a leader. The
+   drawing shows it at the scale of the first view.
+4. Press the button at the bottom right. The tool works through the views one at a time. **Stop** ends it after the view that is being done, and the next
+   press goes on with the others. When something got no tag, the next press tries that once more.
+5. The report says what was made in each view, what got no tag and why, and how many tags lie on others. It can select each of them in Revit.
+
+**Presets** keep your rules under a name, which categories are checked, and whether linked models are included, for you on this computer. What you used
+last is there again the next time.
+
+## What gets a tag
+
+- **An element that has none.** Any tag of its category counts, whatever its type, and so does a multi-category tag. Keynotes don't count.
+- **In a view and its dependent views** an element gets one tag, because they share their tags.
+- **What the crop leaves out** gets none, and neither does anything in a view that doesn't show the tags of its category. When the annotation
+  crop would hide a tag, it isn't made, and the report counts it.
+- **The underlay** gets none. When a view has one, what lies outside of its view range is only counted, also in a plan region.
+- **Rooms, spaces and areas** that aren't enclosed, or are there twice, get none.
+- **A category without a loaded tag** can't be checked. Load a tag family in Revit, then press **Find elements** again.
+- **Curtain walls are walls**, and parts of a family that are shared have a tag of their own. Check a small plan first if you aren't sure what
+  your families do.
+
+## Where a tag goes
+
+- **The position** is as you see the plan on the screen: Right is right, also in a plan that is rotated. The offset is on paper, from the
+  element to the near side of the tag.
+- **To the right or the left**, the middle of the tag is level with the middle of the element. The middle is where the family has its origin.
+- **The element** is the box around all of it, also of parts that don't show in the plan, such as a clearance. A tag beside something that
+  is rotated can be further away than you expect. When the crop cuts an element off, only what is left of it counts, and the
+  largest part when the crop is split.
+- **A room, a space or an area** gets its tag in the middle. When the middle isn't in the room, as in an L, it goes where the room has its own point,
+  at the crossing of its two lines, and where the crop hides that, to another place in the room. Outside the room, a tag always has a leader, because
+  Revit warns about every one without. The leader ends in the room, not at its edge.
+- **In a plan that is rotated**, Revit only gives the box around a tag along the axes of the model. The tool works out the tag from its family, so
+  the offset can be up to 1/4" larger there, most of all near 45 degrees. When it can't, the report says so.
+- **A tag family that rotates with its element** isn't drawn rotated in the preview. Check a few of its tags in Revit first.
+- **Tags aren't moved out of each other's way.** The report counts those that lie on others.
+
+## Linked models
+
+With **Include linked models**, what you see of a link gets tags, too, except its spaces and areas. How the view shows the link decides:
+
+- **By host view:** its elements get tags in this project.
+- **By linked view:** none. The link's own view brings its tags along, and a second set would lie on them.
+- **Custom, with a linked view:** only what has no tag in that view.
+
+This needs Revit 2024 or newer. Older ones don't tell what a view shows of a link.
+
+## What to know
+
+- **The drawing** is the family's own lines with the sample text that its labels have. The text of your project can be longer. Fonts, line
+  weights and hatches can look a little different in Revit.
+- **The project can change while the window is open.** Each view is read again right before it is tagged, so tags go to where things are by then.
+  When there are other views on the sheets by then, or a tag type is gone, nothing is made until you have looked at it.
+- **Take back** deletes the tags of the last run, also those that somebody has moved or pinned since, and nothing else. A run that
+  goes on with one that left something is a part of it. It is there until you close the window or start another run, also after you find elements again.
+  **Undo** in Revit takes back one view at a time.
+- **When Revit reports an error for a view**, all of that view is as it was, and the others go on. The report says what Revit said. Warnings don't
+  stop anything, and are in the report, too. When Revit doesn't even confirm that a view is as it was, the run ends there: look at that view.
+- **Workshared projects:** a view that somebody else is editing is left alone, and so are its dependent views.
+- **Design options:** while you are editing one, the tool makes no tags, because they would become a part of it.
+
+## For developers
+
+Generated by the `auto-tag` surface. Medium risk, because one press can make thousands of tags; sandbox until the live check below.
+
+Without Revit: `{{ ns }}_tags_categories.py` says which tag goes on which category, `_placement.py` where a tag goes and what lies on what, `_rules.py` has the
+rules and presets, `_tally.py` counts, `_drawing.py` makes the preview, and `_control.py` has what the window may do. `_reader.py` reads the project, `_family.py` reads a copy of
+a tag family and closes it without saving, and `_writer.py` is the only one that changes the project.
+
+**How a tag gets its place:** Revit makes it without a leader, and draws the view once. Then its box is measured, its leader is turned on, and its head is put where the near
+side of the box is at the offset. A tag that is made with a leader has its head somewhere else than it was asked for, by Autodesk's documentation,
+and its box takes the leader along, so neither would do. Then the view is drawn again, and a tag that isn't in its place by then is deleted.
+
+**Live check before production:** each category on a floor plan, a ceiling plan and an area plan; each position with and without a leader, measured
+against the offset; a tag that reads from the bottom up; a plan that is turned, by its crop and by True North, with short and long text in the tags, and a wall and a desk
+that run along it; tags near the edge of an annotation crop; a family that turns with its element; rooms, also an L and one that isn't
+enclosed, in the middle and outside with a leader; tag types that were never used; the preview beside the same tags in Revit, with an annotation nested in the
+tag; a split crop and one that is no rectangle; a primary and its dependent views, tagged together and one after the other; a link shown by host view,
+by linked view and custom, moved and turned, and the same link twice; an underlay, in a floor plan and a ceiling plan, with the view range as it comes and with another one; a view with a filter that hides tags; long walls and
+rooms across a crop; elements in groups, in design options (and tags in one that the view doesn't show) and in other phases; the leaders of room tags, with their elbows; stacked and
+curtain walls; a view whose tags are turned off, by category and by template; all views on sheets of a large project, stopped halfway; Take back after
+some tags were moved and deleted; Undo after each view; the project changed, closed, or another one made active during a run; a workshared
+project with a view that somebody else has; Revit 2023 without links; light and dark icons.

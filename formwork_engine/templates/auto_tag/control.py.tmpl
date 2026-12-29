@@ -1,0 +1,469 @@
+# -*- coding: utf-8 -*-
+"""Auto Tag: what the window knows, and what it may do. ``Control.state`` is all that the page gets to know.
+
+Revit and what is remembered come in through ``outside`` (script.py's Outside), so that everything here can be tested without them.
+``find`` and ``tag`` can take minutes, so they are done in steps, with the window alive between them: each returns a generator that says what
+comes next, does it, and so on.
+"""
+from __future__ import absolute_import, division, print_function
+from {{ package }}.log import log
+from {{ package }}.words import counted
+import {{ ns }}_tags_categories as categories
+import {{ ns }}_tags_drawing as drawings
+import {{ ns }}_tags_placement as placement
+import {{ ns }}_tags_rules as rules
+import {{ ns }}_tags_tally as tally
+
+__author__ = {{ author_literal }}
+
+VIEW, SHEET, VIEWS, SHEETS, ON_SHEETS = SCOPES = "view", "sheet", "views", "sheets", "on_sheets"
+NONE_ON = "Check the categories that get tags."
+BUSY = "Wait until this is done, or press Stop."
+CHANGED = "What to look at has changed. Find the elements again."
+NO_LINKS = "This version of Revit can't tell which elements of a linked model a view shows. Revit 2024 and newer can."
+SCALES = {1: "12\"", 2: "6\"", 4: "3\"", 8: "1 1/2\"", 12: "1\"", 16: "3/4\"", 24: "1/2\"", 32: "3/8\"", 48: "1/4\"", 64: "3/16\"", 96: "1/8\"", 128: "3/32\"",
+          192: "1/16\""}
+
+
+class Refusal(ValueError):
+    """Why something can't be done, in a sentence for the user."""
+
+
+class Stop(Refusal):
+    """Why nothing more can be done: the project is gone, for example."""
+
+
+def sentence(error):
+    lines = u"{}".format(error).strip().splitlines()
+    words = lines[0] if lines else type(error).__name__
+    return words if words[-1:] in (".", "!", "?") else words + "."
+
+
+def listed(words):
+    return words[0] if len(words) == 1 else u"{} and {}".format(u", ".join(words[:-1]), words[-1])
+
+
+def scale_name(scale, metric):
+    return "{} = 1'-0\"".format(SCALES[scale]) if not metric and scale in SCALES else "1:{}".format(scale)
+
+
+class Control(object):
+    def __init__(self, outside):
+        self.outside, self.revision = outside, 0
+        self.project = outside.project()
+        self.busy, self.stopping, self.error, self.notices = "", False, "", []
+        self.scope = {"what": VIEW if not self.project["sheet"] else SHEET, "views": [], "sheets": [], "linked": False}
+        self.found = self.tags = self.result = None         # what is in the views, which elements have a tag, and what the page says of the last run
+        self.results, self.left = [], None                  # what that did in each view, and what it was a run over, when it left something
+        self.is_old = False                                 # whether the project has changed since it was found
+        self.made, self.counts, self.families = {}, {}, {}           # made is {view: the tags that the last run put in it}
+        self.types = outside.types()
+        kept = outside.remembered()
+        self.rules, self.presets = rules.read_kept(kept.get("last")), rules.read_presets(kept.get("presets"))
+        self.scope["linked"] = bool(kept.get("linked")) and self.project["links"]
+
+    # -- what is asked for
+
+    def idle(self):
+        if self.busy:
+            raise Refusal(BUSY)
+        self.error = ""
+
+    def set_scope(self, what, views=(), sheets=(), linked=False):
+        """Which views. What was found in others is no longer what the button is about."""
+        self.idle()
+        if what not in SCOPES:
+            raise Refusal("There is no such choice.")
+        self.scope = {"what": what, "views": [int(key) for key in views or ()], "sheets": [int(key) for key in sheets or ()], "linked": bool(linked) and self.project["links"]}
+        return self.state()
+
+    def look_again(self):
+        """The window has the focus again: another view can be the active one by now."""
+        if not self.busy:
+            self.project = self.outside.project()
+        return self.state()
+
+    # -- in steps
+
+    def start(self, what):
+        """The steps of "find" or "tag". Raises a Refusal when there is nothing to do."""
+        self.idle()
+        steps = self._find() if what == "find" else self._tag()
+        first = next(steps)             # what can be refused is refused now
+        self.busy, self.stopping = what, False
+
+        def go():
+            try:
+                yield first
+                for each in steps:
+                    yield each
+            except Exception as error:
+                log(u"Auto Tag: {} ended with an error: {}", what, error)
+                self.error = sentence(error)
+            finally:
+                self.busy = ""
+        return go()
+
+    def stop(self):
+        self.stopping = True
+
+    def _find(self):
+        self.project = self.outside.project()
+        scope = dict(self.scope)
+        views, others = self.outside.views(scope)
+        if not views:
+            raise Refusal("None of these views can be tagged here. Floor, ceiling and area plans can." if others else "There are no views to look at.")
+        self.found = None
+        self.counts = {}
+        yield {"what": "find", "done": 0, "total": len(views), "name": ""}
+        if self.stopping:
+            return
+        self.types, self.tags, self.families = self.outside.types(), tally.Tagged(), {}
+        records, broken = [], []
+        self.is_old = False
+        for index, view in enumerate(views):
+            name = view["name"]
+            if index:
+                yield {"what": "find", "done": index, "total": len(views), "name": name}
+            if self.stopping:
+                return
+            try:
+                record = self.outside.read(view["unique"], self.tags, scope["linked"])
+            except Stop:
+                raise
+            except Exception as error:          # one view is no reason to find nothing
+                log(u"Auto Tag: {} can't be read: {}", name, error)
+                broken.append({"name": name, "why": sentence(error)})
+                continue
+            if record is not None:
+                records.append(record)
+        # spent: why it is of no use anymore, or "". after_run: whether tags of the last run were there already.
+        self.found = {"scope": scope, "at": self._at(VIEW if scope["what"] == VIEW else SHEET), "views": views, "records": records,
+                      "others": others, "broken": broken, "spent": "", "after_run": bool(self.made)}
+        self._count()
+
+    def _count(self):
+        self.counts = tally.by_category(self.found["records"], self.tags) if self.found else {}
+
+    def _still_so(self):
+        """Whether a press does what the page shows. Raises when other categories would get tags, because a tag type is gone or there again. What was
+        found is of no use when there are other views by now."""
+        self.outside.may_tag()
+        on = [host for host in self.counts if self._is_on(host)]
+        self.types = self.outside.types()
+        lost = [categories.BY_HOST[host]["label"] for host in on if not self._is_on(host)]
+        back = [categories.BY_HOST[host]["label"] for host in self.counts if self._is_on(host) and host not in on]
+        if lost:
+            raise Refusal(u"The tag type for {} is not in the project anymore. Choose another one.".format(listed(lost)))
+        if back:
+            raise Refusal(u"The tag type for {} is in the project again, so there would be tags for them, too. Look at the list, then press again.".format(listed(back)))
+        if self._primary()[1] and sorted([view["unique"] for view in self.outside.views(self.found["scope"])[0]]) != sorted([view["unique"] for view in self.found["views"]]):
+            self.found["spent"] = CHANGED
+
+    def _shapes(self, chosen):
+        """{host: what its tag type draws}, for views that are turned: there Revit's own box of a tag is too large."""
+        found = {}
+        for host, rule in chosen.items():
+            state, shape, _, missed = self._shape(host, rule, True)
+            if state == "ready" and not missed:
+                found[host] = drawings.turned(shape) if rule["turned"] else shape
+        return found
+
+    def _tag(self):
+        if self.found:
+            self._still_so()
+        label, enabled, why = self._primary()
+        if not enabled:
+            raise Refusal(why)
+        self.keep()
+        (chosen, types), shapes = self._chosen(), {}
+        records, results = self.found["records"], []
+        todo = tally.to_do(records, chosen, self.tags)
+        # A run that goes on with one that left something is a part of it, also for Take back.
+        earlier, was_old, before = self.results if self._goes_on() else [], self.is_old, self.made
+        self.made = dict(before) if earlier else {}
+        self.result, self.is_old = None, False
+        yield {"what": "tag", "done": 0, "total": len(todo), "name": ""}
+        try:
+            if self.stopping:
+                return
+            if any(records[index]["turned"] for index in todo):
+                shapes = self._shapes(chosen)
+            for done, index in enumerate(todo):
+                if done:
+                    yield {"what": "tag", "done": done, "total": len(todo), "name": records[index]["name"]}
+                if self.stopping:
+                    break
+                results.append(self._tag_view(index, chosen, types, shapes))
+                if results[-1]["status"] == "unsure":
+                    raise Stop(results[-1]["why"])
+        finally:                    # what is done is done, and said, also when the rest can't be
+            self.is_old = self.is_old or was_old and len(results) < len(records)
+            self._count()
+            self.results = tally.joined(earlier, results, self.tags)
+            there = set([each["view"] for each in self.results])
+            every = there | set([records[index]["view"] for index in todo])
+            self.result = tally.report(self.results, len(there) < len(every), len(every))
+            self.left = self.found if self.result["status"] != "success" else None
+            if not any(self.made.values()):
+                self.made = before          # nothing new that Take back could be for
+            # What has tags of before was read again by now, and then nobody knows how it lies without them.
+            read = [self.tags.shared(records[index]["view"]) for index in todo[:len(results)]]
+            old = [self.tags.shared(view) for view in before if earlier or self.made is before]
+            self.found["after_run"] = bool(old) and (self.found["after_run"] or any([view in read for view in old]))
+
+    def _goes_on(self):
+        """Whether the last run left something of what was found, and the next one goes on with that."""
+        return self.result is not None and self.left is not None and self.left is self.found
+
+    def _tag_view(self, index, chosen, types, shapes):
+        """Read a view again and tag it, because it can have changed since it was found: then its tags would go to where things were."""
+        before, record = self.found["records"][index], None
+        try:
+            record = self.outside.read(before["unique"], self.tags, self.found["scope"]["linked"])
+            if record is None:
+                self.found["records"][index] = dict(before, items=[], counts={}, links=[])
+                return dict(tally.result_of(before), status="left", why="It is no longer there.")
+            self.found["records"][index] = record
+            result = self.outside.tag(record, chosen, types, self.tags, shapes)
+        except Stop:
+            raise
+        except Exception as error:
+            log(u"Auto Tag: {} could not be tagged: {}", before["name"], error)
+            return dict(tally.result_of(before), status="failed", why=sentence(error))
+        self.made[record["view"]] = self.made.get(record["view"], []) + result["tags"]
+        log(u"Auto Tag: {}: {}, {} made, {} on others {} {}", record["name"], result["status"], result["made"], result["overlaps"], result["why"],
+            u" ".join([u"{} {}: {}".format(each["number"], each["label"], each["reason"]) for each in tally.grouped(result["refused"])] + result["warnings"] + result["notes"]))
+        return result
+
+    # -- the rules
+
+    def types_of(self, host):
+        return self.types.get(categories.BY_HOST[host]["tag"], [])
+
+    def rule_of(self, host):
+        if host not in self.rules:
+            self.rules[host] = self._first(host)
+        return self.rules[host]
+
+    def _first(self, host):
+        return rules.first(categories.BY_HOST[host], self.types_of(host), self.project["metric"])
+
+    def _host(self, host):
+        if host not in categories.BY_HOST:
+            raise Refusal("There is no such category.")
+        return host
+
+    def set_rule(self, host, changes):
+        """Change a rule. "offset" is what somebody typed."""
+        self.idle()
+        changes, rule = dict(changes), self.rule_of(self._host(host))
+        if "offset" in changes:
+            changes["offset"] = placement.read_offset(changes["offset"], self.project["metric"])
+        rule = rules.changed(rule, changes)
+        if changes.get("on") and rules.type_of(rule, self.types_of(host)) is None:
+            raise Refusal(self._no_type(host))
+        self.rules[host] = rule
+        return self.state()
+
+    def _is_on(self, host):
+        """Whether a category gets tags. One whose tag type isn't in this project gets none, until another is chosen."""
+        rule = self.rule_of(host)
+        return rule["on"] and rules.type_of(rule, self.types_of(host)) is not None
+
+    def _no_type(self, host):
+        label = categories.BY_HOST[host]["label"]
+        return "Choose a tag type for {} first.".format(label) if self.types_of(host) else "This project has no tag for {}. Load one in Revit, then find the elements again.".format(label)
+
+    def choose(self, hosts, on):
+        """Turn categories on or off. Those that have no tag type stay off."""
+        self.idle()
+        for host in hosts:
+            rule = self.rule_of(self._host(host))
+            self.rules[host] = dict(rule, on=bool(on) and rules.type_of(rule, self.types_of(host)) is not None)
+        return self.state()
+
+    def _chosen(self):
+        """({host: rule}, {host: the id of its tag type}) of the categories that get tags."""
+        chosen = dict([(host, self.rule_of(host)) for host in self.counts if self._is_on(host)])
+        return chosen, dict([(host, rules.type_of(rule, self.types_of(host))["id"]) for host, rule in chosen.items()])
+
+    # -- presets, and what is remembered
+
+    def _compact(self, found):
+        """Only the rules that say something, because the file that they are kept in is small."""
+        return dict([(host, rule) for host, rule in found.items() if rule["on"] or rule != self._first(host)])
+
+    def _kept(self, presets):
+        return {"last": self._compact(self.rules), "linked": self.scope["linked"], "presets": presets}
+
+    def keep(self):
+        kept = self._kept(self.presets)
+        # A file that is too large reads as nothing, and the presets are worth more than what was used last.
+        self.outside.remember(kept if self.outside.fits(kept) else dict(kept, last={}))
+
+    def save_preset(self, name):
+        self.idle()
+        presets = rules.with_preset(self.presets, name, self.scope["linked"], self._compact(self.rules))
+        if not self.outside.fits(self._kept(presets)):
+            raise Refusal("There is no room for another preset. Delete one first.")
+        self.presets = presets
+        self.keep()
+        return self.state()
+
+    def use_preset(self, name):
+        """Take the rules of a preset. A category that isn't in it gets no tags."""
+        self.idle()
+        found = [each for each in self.presets if each["name"] == name]
+        if not found:
+            raise Refusal("There is no such preset.")
+        missing = [host for host, rule in found[0]["rules"].items() if rule["on"] and self.types_of(host) and rules.type_of(rule, self.types_of(host)) is None]
+        self.rules = dict(found[0]["rules"])
+        self.scope = dict(self.scope, linked=found[0]["linked"] and self.project["links"])
+        on = [row["label"] for row in categories.ROWS if self._is_on(row["host"])]
+        self.notices.append(u"Preset {} is in use: {} {} checked, linked models {}.".format(
+            found[0]["name"], listed(on) if on else "nothing", "are" if len(on) > 1 else "is", "included" if self.scope["linked"] else "not included"))
+        if missing:
+            self.notices.append(u"This project doesn't have the tag types of the preset for {}. Choose others for them.".format(
+                u", ".join([row["label"] for row in categories.ROWS if row["host"] in missing])))
+        return self.state()
+
+    def delete_preset(self, name):
+        self.idle()
+        self.presets = rules.without_preset(self.presets, name)
+        self.keep()
+        return self.state()
+
+    # -- after a run
+
+    def take_back(self):
+        """Delete the tags of the last run."""
+        self.idle()
+        made = [tag for tags in self.made.values() for tag in tags]
+        if not made:
+            raise Refusal("There is nothing to take back.")
+        number = self.outside.take_back(made)
+        gone = len(made) - number
+        self.made, self.result = {}, None
+        self.notices.append("{} taken back.{}".format(counted(number, "tag is", "tags are"), " {} gone already.".format(counted(gone, "was", "were")) if gone else ""))
+        if self.found:
+            if self.found["after_run"]:             # they had their tags then, so nothing is known of them
+                self.found["spent"] = "The tags are taken back, so these counts are old. Find the elements again."
+            self.outside.renew(self.tags, [record["unique"] for record in self.found["records"]])
+        self._count()
+        return self.state()
+
+    def of_view(self, view, what):
+        """(its unique id, [tags], [ids of elements]) of the last run in a view, as Outside.show takes them."""
+        found = [each for each in self.results if each["view"] == view]
+        if not found:
+            raise Refusal("There is no such view.")
+        return (found[0]["unique"], {"tags": found[0]["tags"], "overlaps": found[0]["on_others"]}.get(what, []), tally.to_select(found[0]["refused"]) if what == "without" else [])
+
+    def close(self):
+        self.stopping = True
+        self.keep()
+
+    # -- the preview
+
+    def _shape(self, host, rule, read):
+        """(state, its drawing, a sentence, [what isn't drawn]) of the rule's tag type."""
+        kind = rules.type_of(rule, self.types_of(host))
+        if kind is None:
+            return "none", drawings.stand_in(categories.BY_HOST[host]["label"]), self._no_type(host), []
+        key = categories.BY_HOST[host]["tag"], kind["family"]
+        if key not in self.families or read and isinstance(self.families[key], type(u"")):
+            if not read:
+                return "reading", drawings.stand_in(kind["name"]), "", []
+            try:
+                self.families[key] = self.outside.family(kind["id"])
+            except Exception as error:
+                log(u"Auto Tag: {} can't be drawn: {}", kind["family"], error)
+                self.families[key] = u"This tag can't be drawn here: {}".format(sentence(error))
+        there = self.families[key]
+        if isinstance(there, type(u"")):
+            return "broken", drawings.stand_in(kind["name"]), there, []
+        shape = there[0].get(kind["name"])
+        if shape is None or shape["box"] is None:
+            return "broken", drawings.stand_in(kind["name"]), "This type draws nothing in its family.", there[1]
+        return "ready", shape, "", there[1]
+
+    def preview(self, host, room="rectangle", read=False):
+        """What the page draws of a rule. A family that hasn't been read is "reading": ask again with ``read``, which can take some seconds."""
+        if read:
+            self.idle()
+        rule, row = self.rule_of(self._host(host)), categories.BY_HOST[host]
+        state, shape, why, missed = self._shape(host, rule, read)
+        if rule["turned"]:
+            shape = drawings.turned(shape)
+        first = self.found["records"][0] if self.found and self.found["records"] else {"scale": 100 if self.project["metric"] else 48, "name": ""}
+        scale = first["scale"]
+        room = room if room in drawings.ROOMS else "rectangle"
+        return {"state": state, "why": why, "missed": missed, "tag": shape, "scale": scale_name(scale, self.project["metric"]), "view": first["name"], "room": room if row["glyph"] == "room" else "",
+                "scene": drawings.scene(shape, row["glyph"], rule["position"], rule["offset"], scale, rules.leader_of(row, rule)[0], room)}
+
+    # -- what the page gets
+
+    def _primary(self):
+        """(the button's label, whether it can be pressed, why not)"""
+        if self.found is None or not self._is_current():
+            return "Tag elements", False, self._to_find()
+        if not self.counts:
+            return "Tag elements", False, "Nothing in these views can be tagged here."
+        on = [host for host in self.counts if self._is_on(host)]
+        total = sum([self.counts[host]["to_tag"] for host in on])
+        if not on:
+            return "Tag elements", False, NONE_ON
+        if not total:
+            return "Tag elements", False, "Nothing in the checked categories needs a tag."
+        return "Tag {} in {}".format(counted(total, "element"), counted(len(tally.to_do(self.found["records"], on, self.tags)), "view")), True, ""
+
+    def _to_find(self):
+        """What to do before anything can be tagged."""
+        what, active = self.scope["what"], self.project["active"]
+        if what == VIEW and active["why"]:
+            return u"{} can't be tagged. Open a floor, ceiling or area plan, or choose other views.".format(active["name"] or "This")
+        if what in (VIEWS, SHEETS) and not self.scope[what]:
+            return "Choose {} first.".format(what)
+        return "Find the elements first." if self.found is None else self.found["spent"] or CHANGED
+
+    def _at(self, what):
+        """The id of the active view, or of its sheet."""
+        there = self.project["active" if what == VIEW else "sheet"]
+        return there["id"] if there else None
+
+    def _is_current(self):
+        """Whether what was found is of the views that are asked for."""
+        if self.found["spent"]:
+            return False
+        then, now = self.found["scope"], self.scope
+        same = then["what"] == now["what"] and then["linked"] == now["linked"]
+        if now["what"] in (VIEW, SHEET):
+            return same and self.found["at"] == self._at(now["what"])
+        return same and (now["what"] == ON_SHEETS or sorted(then[now["what"]]) == sorted(now[now["what"]]))
+
+    def _category(self, host):
+        row, rule, counts = categories.BY_HOST[host], self.rule_of(host), self.counts[host]
+        leader, leader_why = rules.leader_of(row, rule)
+        types = self.types_of(host)
+        there = rules.type_of(rule, types) is not None
+        return dict(counts, host=host, label=row["label"], glyph=row["glyph"], types=[[each["family"], each["name"]] for each in types],
+                    on=self._is_on(host), type=rule["type"] if there else None, missing=u": ".join(rule["type"]) if rule["type"] and not there and types else "",
+                    why="" if there else self._no_type(host), position=rule["position"], offset=placement.offset_name(rule["offset"], self.project["metric"]),
+                    offset_why="In the middle it isn't used." if rule["position"] == "C" else "",
+                    leader=leader, leader_why=leader_why, turned=rule["turned"])
+
+    def state(self):
+        """All that the page shows. script.py says what is in it."""
+        self.revision += 1
+        notices, self.notices = self.notices, []
+        found, (label, enabled, why) = None, self._primary()
+        if self.found:
+            records = self.found["records"]
+            sheet_of = dict([(view["id"], view["sheet"]) for view in self.found["views"]])
+            found = {"views": [{"name": record["name"], "sheet": sheet_of[record["view"]]} for record in records], "others": self.found["others"], "broken": self.found["broken"],
+                     "links": tally.by_link(records, self.tags), "unread": self.tags.all_unread(), "current": self._is_current(), "old": self.is_old}
+        return {"revision": self.revision, "title": self.project["title"], "metric": self.project["metric"], "busy": self.busy, "error": self.error, "notices": notices,
+                "scope": self.scope, "active": self.project["active"], "sheet": self.project["sheet"], "links_why": "" if self.project["links"] else NO_LINKS, "found": found,
+                "categories": [self._category(row["host"]) for row in categories.ROWS if row["host"] in self.counts], "primary": {"label": label, "enabled": enabled, "why": why},
+                "result": self.result, "goes_on": self._goes_on(), "made": sum([len(tags) for tags in self.made.values()]), "presets": [each["name"] for each in self.presets]}
