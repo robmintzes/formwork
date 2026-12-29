@@ -41,7 +41,7 @@ def state_of(text):
     words = (text or "").strip()
     if not words:
         return "nothing"
-    return "all" if not words.strip("? \r\n\t/-") else "part" if "?" in words else "fine"
+    return "fine" if "?" not in words else "part" if words.strip("? \r\n\t/-") else "all"
 
 
 def on_one_line(text):

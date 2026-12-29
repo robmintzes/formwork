@@ -226,7 +226,7 @@ class TagDoctorWindow(WebToolWindow):
         if not ids or any(key not in rows or rows[key]["action"] != action for key in ids):
             raise ValueError("The list has changed. Look at it again, then press the button.")
         self.read_stop()
-        self.project = reader.Project(self.doc, self.uidoc)
+        self.project, before = reader.Project(self.doc, self.uidoc), self.changed
         log("Tag Doctor: {} {}", action, len(ids))
         done = writer.act(self.doc, self.uidoc, action, [{"id": key, "name": rows[key]["tag"], "near": self.tags[key]["near"]} for key in ids], self._again)
         self.project = reader.Project(self.doc, self.uidoc)
@@ -236,6 +236,7 @@ class TagDoctorWindow(WebToolWindow):
             if tag is not None:
                 self._look(tag)
         self._judge()
+        self.changed = before           # by this, which the list knows of
         return done
 
     def _again(self, tag):

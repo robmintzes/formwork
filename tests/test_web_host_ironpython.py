@@ -774,6 +774,55 @@ result = {"text": dumps({"first": first, "second": second, "types": reader.types
                          "tags": [len(each.on) for each in doc.all() if isinstance(each, revit_replace.IndependentTag)], "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
+# Tag Doctor's whole Python but the window, on the stand-in Revit: tags of elements, materials and rooms, sets of numbers, curly quotation marks, and names that aren't ASCII. First the list, then
+# a sheet that is read, and then each of the three things that it can do.
+DOCTOR_SCRIPT = r"""import sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_doctor
+doc = revit_doctor.project()
+doc.materials[1]._name = u"Fl" + unichr(228) + u"che"
+found = revit_doctor.modules(doc)
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_doctor_reader as reader
+import bimxbert_doctor_rules as rules
+import bimxbert_doctor_views as views
+import bimxbert_doctor_writer as writer
+from bimxbert_web.bridge import dumps
+
+sheets = reader.sheets_of(doc)
+there = reader.views_in(doc, "sheets", doc.uidoc.ActiveView, sheets)
+def model():
+    project = reader.Project(doc, doc.uidoc)
+    tags = [reader.look(project, tag) for tag in reader.tags_in(doc, there)]
+    notes, places = reader.notes_in(project, there), reader.view_facts(project, there, sheets)
+    return project, tags, notes, places, rules.build(tags, notes, places, project.marks())
+
+project, tags, notes, places, first = model()
+tour = views.Tour(doc.uidoc, rules.reading(first["rows"], places))
+stops = []
+while True:
+    stop = tour.go_on()
+    if stop is None:
+        break
+    stops.append(stop["name"])
+    second = model()[4]
+tour.end()
+near = dict((tag["id"], tag["near"]) for tag in tags)
+def judge(tag):
+    facts = reader.look(project, tag)
+    seen = rules.judge(facts, rules.over(facts, notes, places[facts["view"]]))
+    return seen["action"] if seen else "", facts["near"]
+done = []
+for action in ("refresh", "reattach", "delete"):
+    rows = [row for cause in first["causes"] if cause["action"] == action for row in cause["rows"]]
+    done.append(writer.act(doc, doc.uidoc, action, [{"id": row["id"], "name": row["tag"], "near": near[row["id"]]} for row in rows], judge))
+third = model()[4]
+result = {"text": dumps({"first": first["counts"], "second": second["counts"], "third": third["counts"], "titles": [cause["title"] for cause in second["causes"]], "stops": stops, "done": done,
+                         "prints": [row["prints"] for row in second["rows"]], "log": doc.uidoc.log[:3], "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
 # BIM Help, with names that aren't ASCII in the mail. Nothing is opened: only whether Windows could be asked.
 HELP_SCRIPT = r"""import os, sys, types
 
@@ -1777,6 +1826,26 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_replace_element_on_netcore(self) -> None:
         self._replace_run(ironpython.NETCORE)
+
+    def _doctor_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Annotation.panel/TagDoctor.pushbutton"))
+        result, details = self._run(runtime, DOCTOR_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual([[found[name][key] for key in ("lost", "nothing", "part", "place", "covered", "typed", "hidden", "unread")] for name in ("first", "second", "third")],
+                         [[3, 3, 1, 3, 0, 2, 2, 5], [3, 4, 2, 3, 1, 1, 2, 0], [0, 2, 1, 3, 0, 2, 2, 5]], details)
+        self.assertEqual([(done["status"], done["summary"]) for done in found["done"]], [("success", "Refreshed 1 tag"), ("success", "Reattached 1 tag"), ("success", "Deleted 2 tags")], details)
+        self.assertIn("The material Fläche has no Mark.", found["titles"], details)
+        self.assertEqual((found["stops"], found["log"], found["events"]), (["A-601 Lobby Elevations"], ["open Lobby Elevations", "open Level 1 - Finishes", "close Lobby Elevations"],
+                                                                         "one step: Tag Doctor: delete tags"), details)
+        self.assertIn("MT-73003?", found["prints"], details)
+
+    def test_tag_doctor_on_netfx(self) -> None:
+        self._doctor_run(ironpython.NETFX)
+
+    def test_tag_doctor_on_netcore(self) -> None:
+        self._doctor_run(ironpython.NETCORE)
 
     def _help_run(self, runtime: str) -> None:
         self._engine(runtime)

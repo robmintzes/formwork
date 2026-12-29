@@ -58,7 +58,7 @@ def _refresh(doc, uidoc, tags, warnings):
     """{unique id: why a tag was not refreshed}. A tag is moved a little, its view is drawn, and it is moved back: then Revit works out its text again. That is what the original tool did."""
     reasons, places = {}, dict((tag.UniqueId, reader.head_of(tag)) for tag in tags)
     ways = dict((tag.UniqueId, doc.GetElement(tag.OwnerViewId).RightDirection * STEP) for tag in tags)
-    back = dict((key, way * -1) for key, way in ways.items())
+    back = dict((key, way * -1.0) for key, way in ways.items())
 
     def all_of_it():
         in_transaction(doc, UNDO[rules.REFRESH], lambda: _each(doc, tags, ways, reasons), warnings)
@@ -119,9 +119,7 @@ def _reattach(doc, tag, near):
     _, why = refused(lambda: in_part(doc, on_it))
     if why:
         log(u"Tag Doctor: a tag is made again: {}", why)
-        tag, why = refused(lambda: in_part(doc, lambda: _again(doc, tag, reference)))
-        if why:
-            raise Refused(u"Revit refused: {}.".format(why.rstrip(".")))
+        tag = _again(doc, tag, reference)
         note = "Another tag like it is in its place."
     doc.Regenerate()
     keys = [(each.LinkedElementId if link is not None else each.ElementId) for each in tag.GetTaggedReferences()]
@@ -162,7 +160,12 @@ def run(doc, uidoc, action, shown, judge, warnings):
         return rows
 
     def work(tag, near):
-        return lambda: _reattach(doc, tag, near) if action == rules.REATTACH else _delete(doc, tag)
+        def carry_out():
+            made, why = refused(lambda: _reattach(doc, tag, near) if action == rules.REATTACH else _delete(doc, tag))
+            if made is None:
+                raise Refused(u"Revit refused: {}.".format(why.rstrip(".")))
+            return made
+        return carry_out
     done = one_by_one(doc, UNDO[action], [work(tag, near) for _, tag, near in able], warnings)
     for (row, _, _), (made, reason) in zip(able, done):
         row.update(made or {}, reason=reason or "")
