@@ -1144,7 +1144,7 @@
     if (number) {
       var what = wrong.every(function (row) { return row.prints === ""; }) ? "nothing" : "“?”";
       var who = number < total ? num(number) + " of them" : one ? "It" : total === 2 ? "Both" : "They all";
-      verdict = who + " still " + (number === 1 && (one || number < total) ? "prints " : "print ") + what + ".";
+      verdict = who + " still " + (number === 1 ? "prints " : "print ") + what + ".";
       lines.push("The refresh didn't help, so a value that " + (number === 1 ? "it shows" : "they show") +
         " is empty. Fill it in, or look at the label in the tag's family.");
     } else if (total && !unread && !other) verdict = one ? "It prints right now." : "They print right now.";
