@@ -25,7 +25,7 @@
     sayTimer: null, foundTimer: null, said: null, found: "", lead: "", quiet: false, early: false, onScreen: null, back: null,
     reading: false, applying: false, failure: "", failed: "", again: false, retried: false, after: "", dirty: false, away: false,
     asking: false, broken: "", report: "", glideRows: false, glideLines: false, addedRow: null, addedLine: null,
-    wrote: null, partial: false      // the words that the labels there were written with, and whether a run left some out
+    partial: false      // whether a run left some out
   };
   var params = Object.create(null), orderRows = Object.create(null), cards = Object.create(null), spots = [];
 
@@ -130,7 +130,6 @@
     return { names: S.names.slice(), with_names: S.withNames, position: S.position, style: S.style, styles: styles, remove_old: S.removeOld };
   }
   // What decides the words of a label, apart from the values.
-  function wording(names, withNames) { return JSON.stringify([names, withNames]); }
   function chosen(name) { return S.names.indexOf(name) >= 0; }
   function there(name) { return S.data.parameters.some(function (each) { return each.name === name; }); }
 
@@ -474,20 +473,25 @@
     var there = rows.filter(function (row) { return row.status === "update" || row.status === "same"; });
     return there.length && there.every(function (row) { return row.copied; }) ? there.length : 0;
   }
-  // What a card says of its label, the weightiest first. ``copies`` is whether the copies are said above the cards, and
-  // ``sameWords`` whether the labels there were written with the same parameters, in the same order, as these.
-  function remarks(row, copies, sameWords) {
+  // Whether every label that changes keeps its words. That is said once, too, when there are several.
+  function allStay(rows) {
+    var changed = rows.filter(function (row) { return row.status === "update"; });
+    return changed.length > 1 && changed.every(function (row) { return row.stays && !row.edited; });
+  }
+  // What a card says of its label, the weightiest first. ``copies`` and ``stay`` are whether that is said above the cards.
+  function remarks(row, copies, stay) {
     var found = [];
     function add(tone, words) { found.push({ tone: tone, words: words }); }
     if (row.edited) add("warn", "Edited in Revit. " + (row.goes.length ? "This goes: " + quoted(row.goes) + "." : "It will be replaced."));
     if (row.leaders) add("warn", "A text note with a leader goes. The leader goes with it.");
+    else if (row.fewer && !row.goes.length && !row.edited) add("info", "It has more text notes than it needs. " + count(row.fewer, "note") + " will go.");
     if (row.back) add("info", "Moved by hand. It goes to the new position now.");
     else if (row.moved && !row.pinned) add("info", "Moved by hand. It keeps its place.");       // a pinned one stays anyway
     if (row.pinned) add("info", "Pinned. It stays where it is.");
     if (row.copied && !copies) add("info", "Copied with its component. The tool takes it over.");
     if (row.status === "update" && !row.edited) {
       if (row.goes.length) add("quiet", "Before: " + quoted(row.goes) + ".");
-      else if (!found.length && !row.copied && sameWords) add("quiet", "The words stay. Its place or text style changes.");
+      else if (!found.length && !row.copied && !stay && row.stays) add("quiet", "The words stay. Its place or text style changes.");
     }
     return found;
   }
@@ -514,7 +518,7 @@
     return one.rows[key];
   }
   // Lines come in the chosen order, without the parameters that the type doesn't have.
-  function paintCard(one, row, model, fresh, copies) {
+  function paintCard(one, row, model, fresh, copies, stay) {
     var names = model.settings.names.filter(function (name) { return row.missing.indexOf(name) < 0; });
     var keys = row.lines.map(function (line, index) { return names[index] === undefined ? "#" + index : names[index]; });
     text(one.name, row.label);
@@ -541,7 +545,7 @@
     arrange(one.lines, nodes);
     Object.keys(before).forEach(function (key) { glide(one.rows[key].item, before[key]); });
     if (fresh && S.addedLine && one.rows[S.addedLine]) fadeIn(one.rows[S.addedLine].item);
-    var found = remarks(row, copies, S.wrote === wording(model.settings.names, model.settings.with_names)), said = JSON.stringify(found);
+    var found = remarks(row, copies, stay), said = JSON.stringify(found);
     if (one.said !== said) {
       clear(one.notes);
       found.forEach(function (note) { make("li", "", note.words, one.notes).setAttribute("data-tone", note.tone); });
@@ -552,14 +556,14 @@
   function paintCards(model) {
     // Only a new answer moves anything.
     var rows = model ? model.rows.filter(writes) : [], kept = Object.create(null), fresh = !!model && S.answered === S.seq && model !== S.drawn;
-    var copies = allCopied(rows);
+    var copies = allCopied(rows), stay = allStay(rows);
     text($("copied-words"), !copies ? "" : copies === 1 ? "This label came with a copy of the legend. The tool takes it over."
       : "These labels came with a copy of the legend. The tool takes them over.");
     show($("copied-words"), !!copies);
     var nodes = rows.map(function (row) {
       var one = card(row.uid);
       kept[row.uid] = true;
-      paintCard(one, row, model, fresh, copies);
+      paintCard(one, row, model, fresh, copies, stay);
       return one.item;
     });
     Object.keys(cards).forEach(function (uid) { if (!kept[uid]) delete cards[uid]; });
@@ -578,6 +582,7 @@
     if (rows.some(function (row) { return writes(row) && row.lines.some(function (line) { return line.blank; }); })) {
       words.push("A dash is written where a type has no value.");
     }
+    if (allStay(rows) && !allCopied(rows)) words.push("The words stay. The place or the text style of the labels changes.");
     text($("about"), words.join(" "));
     show($("about"), words.length > 0);
   }
@@ -861,7 +866,6 @@
       S.removeOld = state.remove_old;
       buildPad();
     }
-    if (data.again) S.wrote = wording(data.state.names, data.state.with_names);
     buildParameters();
   }
   function read() {
@@ -1030,11 +1034,10 @@
       state = "done";
       S.after = "Done";
       S.dirty = S.partial = false;
-      S.wrote = wording(S.names, S.withNames);
       S.data.again = true;
     } else if (done.status === "partial") {
       title = "Done, but not all of it";
-      words = sentence(done.summary) + " Revit refused the " + (done.problems || []).length + " listed here. The preview shows what is still to do.";
+      words = sentence(done.summary) + " Look at what is listed here. The preview shows what is still to do.";
       state = "partial";
       S.after = "Partly done";
       S.again = S.partial = S.dirty = true;

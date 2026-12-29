@@ -132,10 +132,10 @@ def _row(component, notes, chosen, scale):
     "held" when it can't be done, with the reason in ``why``. ``parts`` are the notes it takes, and ``drop`` the ids of notes that
     it had and doesn't take any more, with their number in ``fewer``. ``leaders`` is whether one of those has a leader. ``moved`` is
     whether somebody has put it where it is, and ``back`` whether it goes from there to another position now. ``goes`` are the lines
-    that it has now and won't have any more. ``notes`` is what there is of it now."""
+    that it has now and won't have any more, and ``stays`` is whether it says the very same. ``notes`` is what there is of it now."""
     lines, missing = rules.lines_of(chosen["names"], component["values"] or {}, chosen["with_names"])
     row = {"uid": component["uid"], "label": component["label"], "detail": component["detail"], "status": "held", "why": _why_not(component, chosen["names"], missing),
-           "lines": [], "missing": missing if component["values"] is not None else [], "parts": [], "drop": [], "fewer": 0, "silent": [], "goes": [], "edited": False,
+           "lines": [], "missing": missing if component["values"] is not None else [], "parts": [], "drop": [], "fewer": 0, "silent": [], "goes": [], "stays": False, "edited": False,
            "moved": False, "back": False, "pinned": False, "copied": False, "leaders": False, "notes": signature(notes)}
     if row["why"]:
         return dict(row, missing=[])
@@ -144,8 +144,16 @@ def _row(component, notes, chosen, scale):
         return dict(row, status="none", why=why if chosen["names"] else "", silent=notes)
     row["lines"] = [{"text": line["text"], "blank": line["blank"], "style": chosen["style"] if chosen["styles"] is None else chosen["styles"][line["name"]]} for line in lines]
     parts, notes = _parts(lines, chosen), sorted(notes, key=lambda note: (-note["place"][1], note["line"]))
-    (taken, left), stays = _match(notes, parts), [each for part in parts for each in part["text"].split(u"\n")]
-    row["goes"] = [each for note in notes for each in rules.tidy(note["text"]).split(u"\n") if each.strip() and each not in stays]
+    taken, left = _match(notes, parts)
+    # A second note for the same line says nothing that the first one doesn't.
+    said = [note for note in notes if not (note in left and note["line"] in taken and not owners.is_edited(note))]
+    now, then = [[each for part in both for each in rules.tidy(part["text"]).split(u"\n")] for both in (said, parts)]
+    row["stays"] = now == then
+    for each in now:
+        if each in then:
+            then.remove(each)
+        elif each.strip():
+            row["goes"].append(each)
     places = dict((note["id"], owners.by_hand(note, component)) for note in notes)
     if any(note["record"]["position"] != chosen["position"] for note in notes):
         # How far it was from one corner of the component says nothing about another corner. It could lie on the component.

@@ -120,6 +120,14 @@ def stray(host, first_line):
     _changed(host)
 
 
+def twin(host, first_line):
+    """A second note for the same component, as after two people have run the tool."""
+    first = _note(host, first_line)
+    other = revit_labels.copy_of(first, host.window.view)
+    other.stored = {key: dict(kept, uid=other.UniqueId) for key, kept in first.stored.items()}
+    _changed(host)
+
+
 def leader(host, first_line):
     _note(host, first_line).LeaderCount = 1
     _changed(host)
@@ -149,7 +157,7 @@ def away(host, yes):
 
 
 CONTROLS = {function.__name__: function for function in
-            (say, drop_param, add_params, unread, move_part, delete_part, group, group_all, stick, edit, drag, pin, stray, leader, copy_pair,
+            (say, drop_param, add_params, unread, move_part, delete_part, group, group_all, stick, edit, drag, pin, stray, leader, twin, copy_pair,
              drop_style, away)}
 
 
@@ -901,6 +909,31 @@ tap(part("Description", "up")); await serve();
 assert.equal(badge(cardOf("Double Flush")), "Update"); assert.deepEqual(remarks(cardOf("Double Flush")), []);
 ''')
 
+    def test_the_words_stay_is_said_once_for_all_of_them(self):
+        self.run_page(r'''
+await open();
+await check("Type Mark");
+await runNow();
+await act(spot("Above, left"));
+assert.match($("about").textContent, /^The words stay\. The place or the text style of the labels changes\.$/);
+for (const door of DOORS) assert.deepEqual(remarks(cardOf(door.split(" : ")[0])), []);
+await control("say", 3, "Type Mark", "D2A");
+await reread();
+assert.ok(!/The words stay/.test($("about").textContent), "not for one of them");
+assert.deepEqual(remarks(cardOf("Double Flush")), [WORDS_STAY]);
+''')
+
+    def test_a_second_note_for_one_label(self):
+        """Two people have run the tool before they synchronized."""
+        self.run_page(r'''
+await open();
+await check("Type Mark");
+await runNow();
+await control("twin", "D2");
+await reread();
+assert.deepEqual(remarks(cardOf("Single Glass")), ["It has more text notes than it needs. 1 note will go."]);
+''')
+
     def test_back_to_the_new_position_and_one_remark_where_two_would_say_the_same(self):
         self.run_page(r'''
 await open();
@@ -1210,7 +1243,7 @@ await control("stick", "D2");
 comeBack(); await serve(); await serve("init_data"); await serve();
 tap(run()); await serve("apply");
 assert.equal($("result-title").textContent, "Done, but not all of it");
-assert.equal($("result-summary").textContent, "1 label updated. Revit refused the 1 listed here. The preview shows what is still to do.");
+assert.equal($("result-summary").textContent, "1 label updated. Look at what is listed here. The preview shows what is still to do.");
 assert.match($("result-list").textContent, /Single Glass : 36" x 96" \(Front\)The text note can't be changed\./);
 assert.equal(document.activeElement, $("result")); assert.equal(document.body.getAttribute("data-state"), "partial");
 await serve();
@@ -1230,7 +1263,7 @@ await control("say", 3, "Type Mark", "X2"); await control("say", 0, "Type Mark",
 await control("stick", "D2"); await control("stick", "D3");
 await reread();
 await runNow();
-assert.match($("result-summary").textContent, /Revit refused the 2 listed here\./);
+assert.match($("result-summary").textContent, /Look at what is listed here\./);
 ''')
         self.run_page(r'''
 await open();

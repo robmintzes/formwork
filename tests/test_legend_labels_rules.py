@@ -117,7 +117,9 @@ class OwnerTests(RuleCase):
             self.assertEqual(self.owners(components, [own, copy]), ({"a": ["1"], "b": ["2"]}, [], 0))
         self.assertEqual(self.owners([a, c], [own, copy]), ({"a": ["1"], "c": ["2"]}, [], 0), "and one that is alike will do")
         self.assertEqual(self.owners([a, self.component("d", 22.5)], [own, copy]), ({"a": ["1"]}, [], 1), "but not one that only touches it")
-        for x, y, wide, high in ((20, 0, 13, 7), (21, 2, 1, 1), (20, 0, 9, 40)):
+        nowhere = dict(self.component("e", 20), box=None)
+        self.assertEqual(self.owners([a, nowhere], [own, copy]), ({"a": ["1"]}, [], 1))
+        for x, y, wide, high in ((20, 0, 13, 7), (21, 2, 1, 1), (20, 0, 9, 40), (20, 0, 12, 1)):
             self.assertEqual(self.owners([a, self.component("e", x, y, wide, high)], [own, copy]), ({"a": ["1"], "e": ["2"]}, [], 0), "whatever its size is, there or starting there")
 
     def test_a_duplicated_legend(self):

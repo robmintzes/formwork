@@ -132,6 +132,13 @@ class ReadTests(ToolCase):
         self.assertEqual([row["goes"] for row in self.preview("Fire Rating", styles=styles)["rows"]], [[], ["D2", "45 min"], ["D3", "See A-601"], [], []])
         self.write()
         self.assertEqual([row["goes"] for row in self.preview("Type Mark")["rows"]][1:3], [["60 min"], ["90 min"]])
+        # Of two lines that say the same, one that goes is one that goes.
+        self.part(GLASS).kind.say("Description", "60 min")
+        self.changed()
+        self.write("Fire Rating", "Description", styles=None)
+        self.assertEqual([(row["goes"], row["stays"]) for row in self.preview("Fire Rating")["rows"][1:3]], [(["60 min"], False), (["Tür, zweiflügelig"], False)])
+        self.assertEqual([(row["goes"], row["stays"]) for row in self.preview("Fire Rating", "Description", position="Top Left")["rows"][1:3]], [([], True)] * 2)
+        self.assertEqual([(row["goes"], row["stays"]) for row in self.preview("Description", "Fire Rating")["rows"][1:3]], [([], True), ([], False)], "another order says something else")
 
     def test_a_legend_without_any_value(self):
         for kind in [each for each in self.doc.all() if isinstance(each, revit.FamilyType)]:
@@ -422,7 +429,20 @@ class AgainTests(ToolCase):
         note.Pinned = False
         self.write()
         self.assertEqual((note.HorizontalAlignment, self.top(note)[0]), ("Right", 13))
+        # Not when its text changes, either, and one that was moved before it was pinned isn't said to go back.
+        note.drag(0, 1)
+        self.write()
+        note.Pinned = True
+        self.part(GLASS).kind.say("Type Mark", "D2A")
+        self.changed()
+        row = self.row("Single Glass", model=self.preview(position="Bottom Left"))
+        self.assertEqual((row["back"], row["pinned"], row["status"]), (False, True, "update"))
+        before = note.HorizontalAlignment, self.top(note)
+        self.write()
+        self.assertEqual((note.lines(), note.HorizontalAlignment, self.top(note)), (["D2A"],) + before)
+        note.Pinned = False
         # On the same side, too.
+        self.write(position="Top Right")
         note.Pinned = True
         self.write(position="Bottom Right")
         note.Pinned = False
@@ -654,6 +674,11 @@ class AgainTests(ToolCase):
             twin.stored = {key: stored for key in twin.stored}
         self.changed()
         self.assertEqual((self.row("Single Glass", model=self.preview())["fewer"], self.row("Single Glass")["goes"]), (1, []), "though no word goes")
+        twin._text = "D2 (north)"
+        self.changed()
+        self.assertEqual(self.row("Single Glass", model=self.preview())["goes"], ["D2 (north)"])
+        twin._text = "D2"
+        self.changed()
         self.assertEqual(self.write(), "1 label updated")
         self.assertEqual((first.Id.Value in self.doc.elements, twin.Id.Value in self.doc.elements), (True, False))
 
@@ -1005,6 +1030,14 @@ class RefusalTests(ToolCase):
 
     def test_what_else_can_change_before_the_press(self):
         self.write("Type Mark")
+        self.part(GLASS).kind.say("Type Mark", "D2A")
+        self.changed()
+        self.preview(position="Top Right")
+        self.note("D2").Pinned = True
+        self.assertEqual([each["name"] for each in self.call("apply", revision=self.model["revision"])["changed"]], ["Single Glass : 36\" x 96\" (Front)"], "it was going to move")
+        self.note("D2").Pinned = False
+        self.part(GLASS).kind.say("Type Mark", "D2")
+        self.changed()
         self.preview(position="Top Left")
         self.doc.legend._scale = 96
         self.assertEqual(self.call("apply", revision=self.model["revision"])["changed"], [{"name": "", "what": "The legend has another scale."}])
