@@ -33,6 +33,11 @@ def _percent(value):
         return None
 
 
+def called(row):
+    """A row by its Mark and its Name."""
+    return u" ".join([row[what] for what in ("mark", "name") if row[what]])
+
+
 def _says_the_same(field, value, there):
     """Whether an edited value says what the library says already, if perhaps in other words. An empty cell leaves the project alone, so
     "No" or 0 in its place is an edit all the same."""
@@ -54,7 +59,7 @@ class Open(object):
         self.pins, self.blocked = {}, {}        # which material a row is, and the rows that nobody can say it of, as review.build_review wants them
         self.kept = {}          # {edited row's key: the uid of the material that it was when it was edited, or None}
         self.carried = {}       # where a run has changed the project but not the library: {row's key: (uid, the checksum of that library)}
-        self.owed = set()       # the keys of the rows that Revit has taken and the library doesn't have yet
+        self.owed = {}          # {key: how Revit has it, see ``called``} of the rows that Revit has taken and the library doesn't have yet
         self.rows, self.naming = [], runs.naming_from_metadata(found["metadata"])
         self.find()
         self.mode = graphics.initial_mode(found["metadata"], graphics.resolve_library(found, standards, self.codes()), bool(standards))
@@ -84,7 +89,7 @@ class Open(object):
         found = review.found_by(self.library["rows"], self.project["materials"], self.said("naming"), runs.previous_namings(self.library["metadata"]), self.codes())
         alone = dict([(key, uids[0]) for key, uids in found.items() if len(uids) == 1])
         self.carried = dict([(key, (uid, of)) for key, (uid, of) in self.carried.items() if key in rows and uid in names and alone.get(key) != uid])
-        self.kept, self.owed = dict([(key, uid or alone.get(key)) for key, uid in self.kept.items() if key in rows]), self.owed & set(rows)
+        self.kept, self.owed = dict([(key, uid or alone.get(key)) for key, uid in self.kept.items() if key in rows]), dict([(key, name) for key, name in self.owed.items() if key in rows])
         sure = dict([(key, uid) for key, (uid, of) in self.carried.items() if of == self.library["fingerprint"]["sha1"]])
         held = dict([(key, (uid, "applied to", LIBRARY_DECIDES)) for key, (uid, _) in self.carried.items() if key not in sure])
         held.update([(key, (uid, "edited for", TAKE_BACK)) for key, uid in self.kept.items() if uid and key not in sure])
@@ -183,9 +188,13 @@ class Open(object):
     def edited(self):
         return sorted(set(self.looks) | self.reverts | set(self.names) | set(self.marks))
 
+    def waiting(self):
+        """The keys of the rows that can't be applied now."""
+        return set([row["key"] for row in self.rows if row["action"] == review.ACTION_ATTENTION])
+
     def _of_rows_that_can_be_applied(self, edits):
         """The others wait: a row is found by its Mark and its Name, so they only go into the library along with its material."""
-        held = set([row["key"] for row in self.rows if row["action"] == review.ACTION_ATTENTION])
+        held = self.waiting()
         return dict([(key, text) for key, text in edits.items() if key not in held])
 
     def marks_to_write(self):
@@ -213,11 +222,12 @@ class Open(object):
         wasn't written, all of them stay, and the rows stay with their materials, which have what was applied."""
         self.carried.update([(key, (uid, self.library["fingerprint"]["sha1"])) for key, uid in done["written"].items()])
         if done["status"] != "ok":
-            self.owed = self.owed | set(done["written"])
+            self.owed = dict(list(self.owed.items()) + [(row["key"], called(row)) for row in self.rows if row["key"] in done["written"]])
             return
-        self.owed, marks, names = set(), done["marks"], done["names"]
+        marks, names = done["marks"], done["names"]
         moved = library.rekeyed_rows(self.library, names, marks)
         skipped = set([each["key"] for each in done["skipped"]])
+        self.owed = dict([(moved.get(key, key), name) for key, name in self.owed.items() if key in skipped | self.waiting()])           # the library was left as it is there
         if self.mode == graphics.MODE_STANDARD:          # the standard has taken their place
             covered = self.covered() - skipped
             self.looks = dict([(key, changes) for key, changes in self.looks.items() if key not in covered])

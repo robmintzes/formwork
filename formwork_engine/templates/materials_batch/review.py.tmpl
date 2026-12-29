@@ -350,6 +350,7 @@ def owner_text(owner, mark, taken_by_another_row):
 
 ALSO_HAS_MARK_NOTE = "Also has Mark {0}."
 SHARES_MARK_NOTE = "Shares Mark {0}."
+TAKES_OVER_NOTE = u"This is {0} in the project, which has no Mark. If it is something else, give that material another name first."
 _SHARED_MARK_FIX = u"Retire one under Leftovers or change its Mark in Revit."
 
 
@@ -544,6 +545,7 @@ def build_review(library_rows, resolutions, model_materials, mode,
             marked.append((key, _full_names(marks, name, match_name, naming, load_namings)))
     reserve(mark_less)
     reserve(marked)
+    known = set(by_key)
     reserve(by_name_only)
     for lib in library_rows:
         mark = source.text(lib.get("mark"))
@@ -593,6 +595,8 @@ def build_review(library_rows, resolutions, model_materials, mode,
                 matches = [pick]
         if not matches and key in by_key:
             matches = [by_key[key]]
+            if key not in known:            # nothing but its name says so, and somebody can have made it for something else
+                attention.append({"text": TAKES_OVER_NOTE.format(source.text(matches[0].get("name"))), "blocking": False})
         row["could_be"] = [each.get("uid") for each in matches]
         if len(matches) == 1:
             claimed.setdefault(matches[0]["id"], key)

@@ -983,23 +983,18 @@ def is_working_file(path):
     return bool([what for what in (_PENDING, _CONFLICT) + _OWN + _OF_ANOTHER if _is_called(path, what)])
 
 
-def _there(path, what, more):
-    """The files beside the library that are called so, with ``more`` behind it, a pattern: X.pending.xlsx, X.pending.2.xlsx, and so on, in
-    that order."""
-    folder = os.path.dirname(path)
-    stem, extension = os.path.splitext(os.path.basename(path))
-    pattern = re.compile(u"^{0}{1}{2}$".format(re.escape(stem + what), more, re.escape(extension)), re.IGNORECASE | re.UNICODE)
-    return [os.path.join(folder, name) for name in sorted([name for name in os.listdir(folder or u".") if pattern.match(name)], key=lambda name: (len(name), name))]
-
-
 def leftover_files(path):
-    """The files of earlier runs that are still beside the library.
+    """The files of earlier runs that are still beside the library, kind by kind: X.pending.xlsx, X.pending.2.xlsx, and so on. The folder is listed once, because it can be a large one on a slow
+    network.
 
     While there is one, the project may be ahead of the library, or two versions of it have to be put together, and nothing may be written.
     A temp counts, too: it can be the only new version, when it could not be moved. One that a crash has left may be unfinished.
     """
+    folder, (stem, extension) = os.path.dirname(path), os.path.splitext(os.path.basename(path))
     kinds = [(what, u"(?:[.][0-9]+)?") for what in (_PENDING, _CONFLICT)] + [(what, _OF_ONE_RUN) for what in _OWN] + [(what, u"") for what in _OF_ANOTHER]
-    return [each for what, more in kinds for each in _there(path, what, more)]
+    patterns = [re.compile(u"^{0}{1}{2}$".format(re.escape(stem + what), more, re.escape(extension)), re.IGNORECASE | re.UNICODE) for what, more in kinds]
+    names = sorted(os.listdir(folder or u"."), key=lambda name: (len(name), name))
+    return [os.path.join(folder, name) for pattern in patterns for name in names if pattern.match(name)]
 
 
 def leftover_kind(path):

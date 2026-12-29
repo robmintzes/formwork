@@ -292,9 +292,8 @@ class Control(object):
 
     def look(self, read):
         """What a run goes by."""
-        cannot = set([row["key"] for row in read.rows if row["action"] == review.ACTION_ATTENTION])
         return {"library": read.library, "rows": read.rows, "resolutions": read.resolutions, "mode": read.mode, "naming": read.naming,
-                "context": self.context(read.project), "undo": self._undo(read), "owed": read.owed - cannot}
+                "context": self.context(read.project), "undo": self._undo(read), "owed": set(read.owed) - read.waiting()}
 
     def new_metadata(self, project):
         """What a library says of itself before its first run."""
@@ -391,8 +390,7 @@ class Control(object):
         if status == "success" and done["altered"]:
             status = "partial"
         warnings = [u"{}: {}".format(names[each["key"]]["material_name"], each["reason"]) for each in done["altered"]] + done["warnings"]
-        if done["status"] == "swap_failed":
-            warnings += self._only_in_the_project(done, names)
+        warnings += self._only_in_the_project(done, names)
         summary = u"{} changed in the project".format(counted(len(applied), "material")) if applied else "Nothing in the project was changed"
         if done["status"] == "ok" and (applied or late):
             summary += u". {} is saved".format(library.display_name(self.open.library["path"]))
@@ -405,14 +403,12 @@ class Control(object):
                 "undo": done["undo"], "undo_note": self._undo_note(done, names)}
 
     def _only_in_the_project(self, done, names):
-        """The Marks and Names that Revit has taken and the library doesn't have, as [sentence], so that somebody can write them there by hand."""
-        lost, rows = set([each["key"] for each in done["altered"] if each["lost"]]), self.open.by_key()
-        said = []
-        for key in sorted((set(done["written"]) | self.open.owed) - lost):
-            was, now = [u" ".join([each[what] for what in ("mark", "name") if each[what]]) for each in (rows[key], names[key])]
-            if was != now:
-                said.append(u"Only the project has this yet: {} is {} now.".format(was, now))
-        return said
+        """The Marks and Names that Revit has taken, now or before, and the library still doesn't have, as [sentence], so that somebody can write them there by hand."""
+        lost, skipped, rows = [set([each["key"] for each in found]) for found in ([each for each in done["altered"] if each["lost"]], done["skipped"])] + [self.open.by_key()]
+        there = dict([(key, name) for key, name in self.open.owed.items() if done["status"] != "ok" or key in skipped | self.open.waiting()])
+        if done["status"] == "swap_failed":
+            there.update([(key, opened.called(names[key])) for key in done["written"]])
+        return [u"Only the project has this yet: {} is {} now.".format(opened.called(rows[key]), there[key]) for key in sorted(set(there) - lost) if opened.called(rows[key]) != there[key]]
 
     def _undo_note(self, done, names):
         """An Undo gives a material its old Mark and Name back, but not its row. That is told when the library, as it is now, wouldn't find the
