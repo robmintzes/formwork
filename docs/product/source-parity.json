@@ -1443,6 +1443,80 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R26",
+      "title": "3D by Workset and 3D by Scope Box",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_create_views",
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromWorkset.pushbutton",
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromScopeBox.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_create_views/core.py",
+          "targets": [
+            "formwork_engine/templates/views_3d/rules.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_create_views/host.py",
+          "targets": [
+            "formwork_engine/templates/views_3d/reader.py.tmpl",
+            "formwork_engine/templates/views_3d/writer.py.tmpl",
+            "formwork_engine/templates/views_3d/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_create_views/dialog.py",
+          "targets": [
+            "formwork_engine/templates/views_3d/tool.html.tmpl",
+            "formwork_engine/templates/views_3d/tool.css.tmpl",
+            "formwork_engine/templates/views_3d/tool.js.tmpl",
+            "formwork_engine/templates/views_3d/rules.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_create_views/CreateViewsWindow.xaml",
+          "targets": [
+            "formwork_engine/templates/views_3d/tool.html.tmpl",
+            "formwork_engine/templates/views_3d/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_create_views/__init__.py",
+          "targets": [
+            "formwork_engine/templates/views_3d/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromWorkset.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/views_3d/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromScopeBox.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/views_3d/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromWorkset.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/views_3d/workset-spec.md.tmpl",
+            "formwork_engine/templates/views_3d/workset-doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromScopeBox.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/views_3d/box-spec.md.tmpl",
+            "formwork_engine/templates/views_3d/box-doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

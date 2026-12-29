@@ -1060,9 +1060,42 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   that are edited and run fifteen times each (12,000 were tried once, without a wrong label); `tests/test_legend_labels_page.py`; the whole
   of its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 
+## R26 - 3D by Workset and 3D by Scope Box (2026-12-29)
+
+- **Authorization:** Rob, 2026-12-29, for the six tools that credit Junho Lee; the license is [ADR 0011](../decisions/0011-tools-under-gpl.md)'s.
+  GPL-3.0-only: 3D by Workset is adapted from EF-Tools by Erik Frits, and 3D by Scope Box, by Junho Lee, has shared its code since 2026-09. Both are
+  named in the tooltips and in the guides.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R26). SHA-256:
+  - `core.py`: `443cb35e5dc7004297024b4b5fb50fec54e0587ea1916b0648d2bedb06dd336f`
+  - `host.py`: `9834c70c9e05d450de1b7864df55d7885066d339c1a3025cf80de5a40c1cd915`
+  - `dialog.py`: `5fc2c620ce71c351e46fa6d6f6b69d3bf24d912efbe60b8d068e45594bd2988d`
+  - `CreateViewsWindow.xaml`: `a7bb589c3b826fc2d2061d52978dc98c8e66cef4f8bb2fca86de38e2b3e623fc`
+  - `fromWorkset.pushbutton/script.py`: `be44e12b8efe97256d51dbcc802ed3d941f0e1380530b720b626519c9c5776cd`
+  - `fromScopeBox.pushbutton/script.py`: `ff3875ade7e0df6a82feaf9c30777f06b6e4fb053457c115b6734e6425228560`
+- **Kept, but for the words:** nothing is checked at first, search and filters, the name that is put before each and the view name in the list, no change to a view
+  that is there, a transaction for each view, the view template taken off the new view only, one visible workset, a section box from the edges of the scope box, Stop
+  between two views, and where each view is in the Project Browser, read after it was made.
+- **Changed for other firms:**
+  - The 3D view type is chosen in the window. The source takes the one with "3D View Coordination" in its name, and doesn't open when there is none or two.
+  - So is the folder in the Project Browser. The source sets RG View Category and RG View SubCategory to 03-Coordination, and can't make a view in a project
+    without these two parameters. Here the texts that sort the Project Browser are read, and a new view gets the values that the views of the chosen folder have.
+    It can also be left to Revit.
+  - Both are remembered for the next time.
+- **Changed in what counts as there:** only a 3D view. The source also counts a plan, a sheet or a view template with the same name.
+- **Changed in the list:** one that has its view already can't be checked, and the list says where that view is. The source lets it be checked and then skips it.
+- **Changed in the section box:** it has the ways of the model when the scope box isn't turned, and is turned as little as possible otherwise. The place is the same.
+- **Changed in the run:** the window stays open. When something changed since the list was shown, nothing is made; the source stops at the first view that this
+  goes for. A view is looked at before Revit commits it: its name, its folder, no view template, the visibility of every workset, or whether the section box is
+  where the scope box is. As in the source, the workset or the scope box is looked at again just before its view is made.
+- **Changed in what is read:** views of assemblies are left out, because their names and folders are their own. In Revit 2026 and later a folder can come from a parameter of a view's
+  sheet or level; those aren't taken for texts of the view.
+- **Verification:** `tests/test_views_3d_rules.py`; `tests/test_views_3d_run.py` on a stand-in for Revit; `tests/test_views_3d_page.py`; the whole of its Python but the
+  window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R25, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R26, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

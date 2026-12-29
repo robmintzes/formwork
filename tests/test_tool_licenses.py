@@ -59,7 +59,7 @@ class ToolLicenseTests(unittest.TestCase):
             with self.subTest(tool=tool.surface):
                 first = tool.origin.author.split(" and ")[0]
                 self.assertIn(first, tool.tooltip)
-                self.assertIn(first, (TEMPLATES / tool.templates / "doc.md.tmpl").read_text(encoding="utf-8"))
+                self.assertIn(first, (TEMPLATES / tool.templates / (tool.documents[1] + ".tmpl")).read_text(encoding="utf-8"))
 
     def test_nothing_under_mit_is_built_from_a_licensed_tool(self):
         # The line that keeps the rest of Formwork MIT: no other source file carries a licensed tool's
@@ -119,7 +119,7 @@ class ToolLicenseTests(unittest.TestCase):
     def test_the_wizard_offers_every_surface(self):
         wizard = (ROOT / "formwork_wizard/static/app.js").read_text(encoding="utf-8")
         listed = wizard[wizard.index("const SURFACES = ["):]
-        self.assertEqual(re.findall(r"^  \['([a-z-]+)',", listed[:listed.index("];")], re.M), list(SURFACES))
+        self.assertEqual(re.findall(r"^  \['([a-z0-9-]+)',", listed[:listed.index("];")], re.M), list(SURFACES))
 
 
 if __name__ == "__main__":

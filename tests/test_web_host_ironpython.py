@@ -704,6 +704,41 @@ result = {"text": dumps({"added": added, "updated": updated, "names": plans.firs
                          "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
+# 3D by Workset's and 3D by Scope Box's whole Python but the window, on the stand-in Revit: names that aren't ASCII, a class with a setter-only Name, and
+# a run of each. The modules are the same, so the second tool finds them loaded, as it can in pyRevit.
+VIEWS_SCRIPT = r"""import sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_3d
+doc = revit_3d.project()
+found = revit_3d.modules(doc)
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_views3d_reader as reader
+import bimxbert_views3d_rules as rules
+import bimxbert_views3d_writer as writer
+from bimxbert_web.bridge import dumps
+from json import loads
+
+def run(tool, names):
+    project = reader.read(doc, tool)
+    state = dict(rules.first_state(project, tool, {}), checked=[source["id"] for source in project["sources"] if source["name"] in names])
+    plan = rules.build(project, tool, loads(dumps(state)), reader.is_valid_name)
+    again = rules.build(reader.read(doc, tool), tool, state, reader.is_valid_name)
+    done = [writer.make(doc, tool, plan, row) for row in plan["make"]]
+    kept = loads(dumps(rules.to_keep(plan)))
+    return {"primary": plan["primary"], "surprises": rules.surprises(plan, again), "report": rules.report(plan, done), "first": rules.first_state(project, tool, kept) == dict(state, checked=[]),
+            "details": [source["detail"] for source in project["sources"]], "folders": [rules.folder_name(folder) for folder in project["folders"]]}
+
+worksets = run("3d-by-workset", (u"M\u00f6bel", "Links"))
+boxes = run("3d-by-scope-box", (u"M\u00f6bellager", "Core"))
+views = dict((view.Name, view) for view in doc.views())
+turned = [each for each in doc.all() if isinstance(each, revit_3d.ScopeBox) and each.turned == 0.4][0]
+off = max(abs(a - b) for one, other in zip(views[u"3D SCOPE BOX - M\u00f6bellager"].corners(), revit_3d.corners_of(turned)) for a, b in zip(one, other))
+result = {"text": dumps({"worksets": worksets, "boxes": boxes, "off": off < 0.0001, "seen": sorted(views[u"3D WORKSET - M\u00f6bel"].worksets.items()), "texts": views["3D WORKSET - Links"].texts,
+                         "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
 # Type Mark Sync's whole Python but the window, on the stand-in Revit: a real HashSet, names that aren't ASCII, and a workbook by
 # the xlsxwriter that pyRevit brings along.
 MARKS_SCRIPT = r"""import datetime, sys
@@ -1482,7 +1517,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "material-legend", "type-mark-sync", "materials-batch", "auto-tag", "legend-labels"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "3d-by-workset", "3d-by-scope-box", "material-legend", "type-mark-sync", "materials-batch", "auto-tag", "legend-labels"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -1634,6 +1669,29 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_legend_labels_on_netcore(self) -> None:
         self._labels_run(ironpython.NETCORE)
+
+    def _views_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Views.panel/ThreeDByScopeBox.pushbutton"))
+        result, details = self._run(runtime, VIEWS_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        for name, names in (("worksets", ["3D WORKSET - Links", "3D WORKSET - Möbel"]), ("boxes", ["3D SCOPE BOX - Core", "3D SCOPE BOX - Möbellager"])):
+            run = found[name]
+            self.assertEqual((run["primary"]["label"], run["surprises"], run["first"]), ("Create 2 views", [], True), details)
+            self.assertEqual((run["report"]["status"], [(row["name"], row["reason"], row["note"]) for row in run["report"]["rows"]]), ("success", [(each, "", "") for each in names]), details)
+            self.assertEqual(run["report"]["rows"][0]["where"], "Views (Coordination) > 03-Coordination > 03-Coordination 3D > 02 - 3D View Coordination", details)
+            self.assertIn("03-Coordination / 03-Coordination 3D", run["folders"], details)
+        self.assertEqual((found["worksets"]["details"][2], found["boxes"]["details"][0]), ("Closed", "20'-0\" x 30'-0\" x 120'-0\""), details)
+        self.assertEqual((found["off"], [value for _, value in found["seen"]]), (True, ["Hidden", "Hidden", "Hidden", "Visible", "Hidden"]), details)
+        self.assertEqual(found["texts"], {"View Category": "03-Coordination", "View SubCategory": "03-Coordination 3D"}, details)
+        self.assertEqual(found["events"], "commit 3D by Scope Box: 3D SCOPE BOX - Möbellager", details)
+
+    def test_3d_views_on_netfx(self) -> None:
+        self._views_run(ironpython.NETFX)
+
+    def test_3d_views_on_netcore(self) -> None:
+        self._views_run(ironpython.NETCORE)
 
     def _marks_run(self, runtime: str) -> None:
         packages = self._engine(runtime).parents[3] / "site-packages"

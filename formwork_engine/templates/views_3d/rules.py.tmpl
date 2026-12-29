@@ -1,0 +1,238 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""3D by Workset and 3D by Scope Box: names, places and the plan, without Revit.
+
+``project`` is what reader.read finds:
+
+    {"title",
+     "sources": [{"id", "name", "detail": what the list says of it, "why": why it can't get a view, or "", "box": where a scope box is, as ``box_of``
+                 has it, or None}],
+     "types": [{"id", "name", "template": the name of the view template that its views start with, or "", "usual": whether Revit would take it}],
+     "levels": [{"id", "name"}] of the texts of a view that sort the Project Browser now,
+     "folders": [{"id", "values": [a text for each level], "views", "views_3d": how many are in it}],
+     "there": {same_name: id} of the 3D views}
+
+``state`` is what the page has chosen: {"checked": [id], "prefix", "type": id, "folder": id, or "" to leave it to Revit}.
+"""
+from __future__ import absolute_import, division, print_function
+import math
+
+from {{ package }}.words import counted, natural
+
+__author__ = {{ author_literal }}
+
+KINDS = {
+    "3d-by-workset": {"kind": "workset", "title": "3D by Workset", "one": "workset", "many": "worksets", "prefix": "3D WORKSET - "},
+    "3d-by-scope-box": {"kind": "box", "title": "3D by Scope Box", "one": "scope box", "many": "scope boxes", "prefix": "3D SCOPE BOX - "},
+}
+PROHIBITED = u"\\:{}[]|;<>?`~"        # Revit takes none of these in a name
+FIRST = "coordination"                  # a type or a folder with this in its name comes first
+NOTHING = u"???"                        # what the Project Browser says for a text that isn't there
+SAME = 0.001                            # feet
+GONE = "It is no longer there."
+
+try:
+    TEXT = (basestring,)  # noqa: F821 - IronPython 2.7
+except NameError:
+    TEXT = (str,)
+
+
+def text_of(value):
+    return u"{}".format(value) if isinstance(value, TEXT) else u""
+
+
+def same_name(name):
+    """What a name is compared by. Revit takes names that differ in case for others; people don't."""
+    return name.strip().lower()
+
+
+# -- scope boxes -------------------------------------------------------------------------------
+
+def box_of(edges):
+    """Where a scope box is: {"origin", "x", "y": the ways its sides go, level and at right angles, "low", "high": its corners from the origin along
+    these ways and up}. ``edges`` are its edges, as pairs of points. It is turned as little as its sides allow, so that one that isn't turned has
+    the ways of the model. Raises ValueError with a sentence when the edges are no box."""
+    ways = []
+    for start, end in edges:
+        across, along = end[0] - start[0], end[1] - start[1]
+        length = math.sqrt(across * across + along * along)
+        if length > SAME:                   # the others go straight up
+            turn = length if (across, along) > (0.0, 0.0) else -length          # an edge can be told from either end
+            ways.append((across / turn, along / turn))
+    if not ways:
+        raise ValueError("Revit does not say where it is.")
+    x = max(ways, key=lambda way: (round(way[0], 6), way[1]))
+    origin, points = edges[0][0], [point for edge in edges for point in edge]
+    from_origin = [[point[axis] - origin[axis] for axis in range(3)] for point in points]
+    inside = [(across * x[0] + along * x[1], along * x[0] - across * x[1], up) for across, along, up in from_origin]
+    low, high = [[pick(point[axis] for point in inside) for axis in range(3)] for pick in (min, max)]
+    if any(high[axis] - low[axis] < SAME for axis in range(3)):
+        raise ValueError("It has no size.")
+    return {"origin": list(origin), "x": [x[0], x[1], 0.0], "y": [-x[1], x[0], 0.0], "low": low, "high": high}
+
+
+def size_of(box):
+    """[width, depth, height] of a scope box, along its own sides."""
+    return [high - low for low, high in zip(box["low"], box["high"])]
+
+
+def corners_of(box):
+    """The eight corners in the model."""
+    return [tuple(box["origin"][axis] + across * box["x"][axis] + along * box["y"][axis] + (up if axis == 2 else 0.0) for axis in range(3))
+            for across in (box["low"][0], box["high"][0]) for along in (box["low"][1], box["high"][1]) for up in (box["low"][2], box["high"][2])]
+
+
+def are_same_corners(ones, others, within=SAME):
+    """Whether each has all the corners of the other. A box without a size can have all of its corners at one of the other's."""
+    return all(any(max(abs(a - b) for a, b in zip(corner, each)) < within for each in there) for here, there in ((ones, others), (others, ones)) for corner in here)
+
+
+def is_same_box(one, other):
+    """Whether two scope boxes, or two looks at one, take the same place. None is one that a workset doesn't have."""
+    if one is None or other is None:
+        return one is other
+    return are_same_corners(corners_of(one), corners_of(other))
+
+
+# -- folders of the Project Browser ------------------------------------------------------------
+
+def folder_id(values):
+    return u"\x1f".join(values)
+
+
+def folders_of(views):
+    """The folders that these views are in, as ``project`` has them. ``views`` is [([a text for each level], whether it is a 3D view)]. One without
+    any text is no folder to choose: Revit shows it as ???."""
+    found = {}
+    for values, is_3d in views:
+        if any(values):
+            folder = found.setdefault(folder_id(values), {"id": folder_id(values), "values": list(values), "views": 0, "views_3d": 0})
+            folder["views"] += 1
+            folder["views_3d"] += 1 if is_3d else 0
+    return sorted(found.values(), key=lambda folder: [natural(value) for value in folder["values"]])
+
+
+def folder_name(folder):
+    return u" / ".join(value or NOTHING for value in folder["values"])
+
+
+# -- what the window starts with ---------------------------------------------------------------
+
+def first_state(project, tool, kept):
+    """Nothing is checked. The type and the folder are those of the last run, when this project has them, or else those that are for coordination. That
+    the folder was left to Revit counts in every project. ``kept`` is what ``to_keep`` gave then."""
+    types, folders = project["types"], project["folders"]
+    named = [each for each in types if same_name(each["name"]) == same_name(text_of(kept.get("type")))]
+    first = named or [each for each in types if FIRST in each["name"].lower()] or [each for each in types if each["usual"]] or types
+    last = kept.get("folder")
+    folder = [each for each in folders if _named(project["levels"], each) == last]
+    if not folder and last != []:
+        folder = sorted([each for each in folders if each["views_3d"] and FIRST in folder_name(each).lower()], key=lambda each: -each["views_3d"])
+    return {"checked": [], "prefix": KINDS[tool]["prefix"], "type": first[0]["id"] if first else "", "folder": folder[0]["id"] if folder else ""}
+
+
+def _named(levels, folder):
+    """A folder by the names of its texts, which can be the same."""
+    return [[level["name"], value] for level, value in zip(levels, folder["values"])]
+
+
+def to_keep(plan):
+    """What a run leaves for the next one, by name, because another project has other ids."""
+    return {"type": plan["type"]["name"], "folder": _named(plan["levels"], plan["folder"]) if plan["folder"] else []}
+
+
+# -- the plan ----------------------------------------------------------------------------------
+
+def _wrong_with(name, is_valid):
+    """Why Revit won't take a name, in a sentence, or ""."""
+    if is_valid(name):
+        return ""
+    return u"Revit names can't have any of these: {}".format(u" ".join(PROHIBITED)) if any(letter in PROHIBITED for letter in name) else "Revit does not take this name."
+
+
+def _row(project, source, name, twice, is_valid, words):
+    """What becomes of one source."""
+    row = {"id": source["id"], "source": source["name"], "name": name, "box": source["box"], "status": "wrong", "why": source["why"], "view": ""}
+    if source["why"]:
+        return row
+    if _wrong_with(name, is_valid):
+        return dict(row, why=_wrong_with(name, is_valid))
+    if twice:
+        return dict(row, why="Another {} would give its view the same name.".format(words["one"]))
+    if same_name(name) in project["there"]:
+        return dict(row, status="there", why="There is a 3D view with this name.", view=project["there"][same_name(name)])
+    return dict(row, status="new", why="")
+
+
+def build(project, tool, state, is_valid):
+    """What the button would do:
+
+        rows      [{"id", "source": its name, "name": of the view, "status": "new", "there" when there is a 3D view with this name, which stays as it is, or
+                  "wrong" when it can't get one, "why": a sentence, or "", "view": the id of the one that is there, or "", "box"}] for
+                  every source, in the order of ``project``
+        make      the rows of the views that would be made: those that are checked and new
+        type      the one of the views, or None
+        folder    the one they go to, or None when that is left to Revit. levels: as in ``project``
+        prefix_why  why Revit won't take a name with this text before it, or "". It is the ``why`` of the rows, then, too
+        counts    {"checked": how many views would be made, "new", "there", "wrong"}
+        primary   {"label", "enabled", "why": why not, in a sentence}"""
+    words, prefix = KINDS[tool], text_of(state.get("prefix"))
+    names, prefix_why = [(prefix + source["name"]).strip() for source in project["sources"]], _wrong_with((prefix + "A").strip(), is_valid)
+    keys = [same_name(name) for name in names]
+    rows = [_row(project, source, name, keys.count(same_name(name)) > 1, is_valid, words) for source, name in zip(project["sources"], names)]
+    checked = state.get("checked") if isinstance(state.get("checked"), list) else []
+    make = [row for row in rows if row["status"] == "new" and row["id"] in checked]
+    types = [each for each in project["types"] if each["id"] == state.get("type")]
+    folders = [each for each in project["folders"] if each["id"] == state.get("folder")]
+    counts = dict((status, len([row for row in rows if row["status"] == status])) for status in ("new", "there", "wrong"))
+    why = ""
+    if not types:
+        why = "Choose a 3D view type." if project["types"] else "This project has no 3D view type. Make one in Revit first."
+    elif state.get("folder") and not folders:
+        why = "This folder is no longer in the Project Browser. Choose another one."
+    elif not make:
+        why = "Check each {} you want a 3D view of.".format(words["one"]) if counts["new"] else "Revit won't take these names." if prefix_why \
+            else "None of them can get a view. The list says why." if counts["wrong"] \
+            else "Every {} already has its view. To make new ones, change the text before each name.".format(words["one"])
+    return {"rows": rows, "make": make, "type": types[0] if types else None, "folder": folders[0] if folders else None, "levels": project["levels"],
+            "prefix_why": prefix_why, "counts": dict(counts, checked=len(make)),
+            "primary": {"label": "Create {}".format(counted(len(make), "view")) if make else "Create views", "enabled": not why, "why": why}}
+
+
+def difference(row, name, box):
+    """What is different now about the one that a row is for, in a sentence, or ""."""
+    if name != row["source"]:
+        return u"It is called {} now.".format(name)
+    return "" if is_same_box(row["box"], box) else "It was moved, turned or given another size."
+
+
+def surprises(shown, now):
+    """[{"name", "what"}] where a plan that is made now would do something else than the one that the page showed."""
+    found, rows = [], dict((row["id"], row) for row in now["rows"])
+    for row in shown["make"]:
+        other = rows.get(row["id"])
+        what = GONE if other is None else difference(row, other["source"], other["box"]) or other["why"]
+        if what:
+            found.append({"name": row["source"], "what": what})
+    seen = [row["id"] for row in shown["make"]]
+    found += [{"name": row["source"], "what": "It can get a view now. The list said that it can't."} for row in now["make"] if row["id"] not in seen]
+    if now["type"] is None or [now["type"][key] for key in ("name", "template")] != [shown["type"][key] for key in ("name", "template")]:
+        found.append({"name": shown["type"]["name"], "what": "This view type was changed or deleted."})
+    if shown["folder"] and (now["folder"] is None or now["levels"] != shown["levels"]):
+        found.append({"name": folder_name(shown["folder"]), "what": "The Project Browser is sorted in another way now, or this folder is gone."})
+    return found
+
+
+# -- the report --------------------------------------------------------------------------------
+
+def report(plan, done, ending="", why=""):
+    """What the page says after a run. ``done`` is [{"id", "source", "name", "reason": why there is no view, or "", "where", "note"}] of what was tried,
+    ``ending`` "stopped" by the user, "unsure" when Revit didn't confirm that a view is gone, "broken" when the run couldn't go on, or "", and ``why`` a
+    sentence for the last two. Returns {"status": "success", "partial", "failed", "stopped" or "unsure", "summary", "why", "rows": done, "left":
+    [{"id", "name"}] of the views that nobody has tried}."""
+    made, left = [row for row in done if not row["reason"]], [{"id": row["id"], "name": row["name"]} for row in plan["make"][len(done):]]
+    whole = len(plan["make"])
+    status = ending if ending in ("stopped", "unsure") else "success" if len(made) == whole else "partial" if made else "failed"
+    summary = "No view was made" if not made else "Made {}".format(counted(len(made), "view")) if len(made) == whole else "Made {} of {}".format(
+        len(made), counted(whole, "view"))
+    return {"status": status, "summary": summary, "why": why, "rows": done, "left": left}

@@ -1004,6 +1004,8 @@ const SURFACES = [
   ['grid-bubbles', 'Grid Bubbles', 'Shows or hides grid bubbles across many views and lines up the grid heads. Requires the web tool host and the tool UI kit.'],
   ['crop-adjust', 'Bulk Crop Adjust', 'Expands, shrinks or resizes the crops of many views at once. Requires the web tool host and the tool UI kit.'],
   ['copy-scope-boxes', 'Copy Scope Boxes', 'Copies scope boxes from linked models into the project. Requires the web tool host and the tool UI kit.'],
+  ['3d-by-workset', '3D by Workset', 'Makes a 3D view for each workset you check. After EF-Tools, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
+  ['3d-by-scope-box', '3D by Scope Box', 'Makes a 3D view for each scope box you check, with a section box in the same place. It is one tool with 3D by Workset, so it is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['material-legend', 'Material Legend', 'Draws a finish legend with a swatch for each material, and keeps it up to date. Requires the web tool host and the tool UI kit.'],
   ['legend-labels', 'Legend Labels', 'Writes the values of a type next to each legend component, and keeps them up to date. Adapted from pyChilizer, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['type-mark-sync', 'Type Mark Sync', 'Writes the mark of the finish material into the Type Mark of floor, ceiling and roof types. Requires the web tool host and the tool UI kit.'],

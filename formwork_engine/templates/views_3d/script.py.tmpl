@@ -1,0 +1,227 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""{{ tool_title }}: a 3D view for each one that is checked.
+
+Generated, managed file. 3D by Workset and 3D by Scope Box are the same tool but for what they go by, which is TOOL. The window stays open: the
+page asks for a plan, shows it as a list, and has it carried out, one view at a time, so that it can be stopped. Each view is one step to undo.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+import System
+from pyrevit import forms, revit
+from System.Windows.Threading import DispatcherPriority        # after pyrevit, which loads WPF
+from {{ package }} import remembered
+from {{ package }}.changes import Unsure
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.log import log
+import {{ ns }}_views3d_reader as reader
+import {{ ns }}_views3d_rules as rules
+import {{ ns }}_views3d_writer as writer
+
+__author__ = {{ author_literal }}
+__title__ = "{{ tool_title }}"
+TITLE = "{{ tool_title }}"
+TOOL = "{{ tool_id }}"
+HERE = os.path.dirname(os.path.abspath(__file__))
+EVENT_PROGRESS, EVENT_FINISHED = "views_progress", "views_finished"
+
+
+class Views3DWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes an open list first, and the page asks while views are being made
+
+    def __init__(self, doc):
+        self.doc, self.project, self.listed = doc, None, None       # listed: what the page has in its lists
+        self.places = {}                                            # where views are in the Project Browser, by their ids
+        self.revision, self.plan, self.state = 0, None, None        # which plan the page got last, and for which settings
+        self.steps, self.stopping, self.running, self.made = None, False, None, []         # running: the plan, and made: what writer.make said so far
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1120, 780
+        self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
+        if self.doc.IsValidObject and args.GetDocument().Equals(self.doc):
+            self.project = None
+
+    def _at_home(self):
+        """Raise a sentence for the user when the window can't work with its project now."""
+        if not self.doc.IsValidObject:
+            raise ValueError("The project this window was opened from is closed. Close this window, too.")
+        if revit.doc is None or not revit.doc.Equals(self.doc):
+            raise ValueError(u"Another project is active in Revit. Go back to {} to go on.".format(self.doc.Title))
+        if self.doc.IsReadOnly or self.doc.IsModifiable:
+            raise ValueError("Revit is busy with this project. Finish what you are doing there, then try again.")
+
+    def _idle(self):
+        if self.steps is not None:
+            raise ValueError("Views are being made. Wait until that has ended, or stop it.")
+        self._at_home()
+
+    def _read(self):
+        if self.project is None:
+            self.project, self.places = reader.read(self.doc, TOOL), {}
+        return self.project
+
+    def _where(self, view):
+        """Where a view is that is there already. Revit is asked only for those that the list names: a project can have thousands."""
+        if view not in self.places:
+            self.places[view] = reader.where_is(self.doc, self.doc.GetElement(view))[0]
+        return self.places[view]
+
+    def _listed(self):
+        project = self._read()
+        return {"sources": [dict((key, source[key]) for key in ("id", "name", "detail")) for source in project["sources"]],
+                "types": [dict((key, kind[key]) for key in ("id", "name", "template")) for kind in project["types"]],
+                "folders": [dict(id=folder["id"], name=rules.folder_name(folder), views=folder["views"], views_3d=folder["views_3d"]) for folder in project["folders"]],
+                "levels": [level["name"] for level in project["levels"]]}
+
+    @expose
+    def init_data(self):
+        """What the page starts with. It asks again when the user wants to see the project as it is now:
+
+        title     of the project
+        tool      {"kind": "workset" or "box", "title", "one", "many": what it goes by, in words, "prefix": the usual one}
+        sources   [{"id", "name", "detail": "Open" or "Closed" for a workset, the size of a scope box}], in order
+        types     [{"id", "name", "template": the view template that its views start with, or ""}] of the 3D view types
+        folders   [{"id", "name": "03 / 3D", "views", "views_3d": how many are in it now}] of the Project Browser that the views can go to
+        levels    [name] of the texts of a view that make these folders. Without any, Revit decides where a view goes
+        state     what ``preview`` takes, for a start: {"checked": [], "prefix", "type": id or "", "folder": id, or "" to leave it to Revit}"""
+        self._idle()
+        self.project = self.plan = None
+        project, self.listed = self._read(), self._listed()
+        return dict(self.listed, title=self.doc.Title, tool=rules.KINDS[TOOL], state=rules.first_state(project, TOOL, remembered.read(TOOL)))
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("{} client error: {}", TITLE, message or "(no message)")
+        if stack:
+            log("{} client stack: {}", TITLE, stack)
+        return {"logged": True}
+
+    @expose
+    def preview(self, state=None):
+        """What the page's state would do: {"revision": the number to send to ``apply``, "rows", "prefix_why", "counts", "primary"}, as rules.build describes them,
+        without each row's "box" and "view" but with "where" that view is in the Project Browser, or "", and "old": whether what ``init_data`` said is no longer so. Ask for it again then."""
+        self._idle()
+        self.plan, self.revision, self.state = None, self.revision + 1, dict(state or {})       # nothing can run until there is a new plan
+        self.plan = plan = rules.build(self._read(), TOOL, self.state, reader.is_valid_name)
+        return {"revision": self.revision, "prefix_why": plan["prefix_why"], "counts": plan["counts"], "primary": plan["primary"], "old": self._listed() != self.listed,
+                "rows": [dict(((key, value) for key, value in row.items() if key not in ("box", "view")), where=self._where(row["view"]) if row["view"] else "")
+                         for row in plan["rows"]]}
+
+    @expose
+    def apply(self, revision=None):
+        """Carry out what the plan with this revision showed. {"changed": [{"name", "what"}]}, with nothing made, when something else would happen now, or
+        {"started": how many} at once. Then it sends "views_progress" {"done", "total", "name"} before each view, and "views_finished" with rules.report.
+        Ask for a new ``preview`` after either. Raises unless it was the last plan."""
+        self._idle()
+        if self.plan is None or revision != self.revision or not self.plan["primary"]["enabled"]:
+            raise ValueError("The list has changed. Look at it again, then press the button.")
+        shown, self.plan, self.project = self.plan, None, None
+        now = rules.build(self._read(), TOOL, self.state, reader.is_valid_name)
+        found = rules.surprises(shown, now)
+        if found:
+            return {"changed": found}
+        log("{}: {}", TITLE, len(now["make"]))
+        self.stopping, self.running, self.made, self.steps = False, now, [], self._run(now)
+        try:
+            self._queue()
+        except Exception:
+            self.steps = None
+            raise
+        return {"started": len(now["make"])}
+
+    @expose
+    def stop(self):
+        """Stop after the view that is being made."""
+        self.stopping = True
+        return {"stopping": True}
+
+    # -- in steps: each runs when the window has nothing else to do, so that Stop and the progress get through
+
+    def _run(self, plan):
+        """Make the views, one each time it is asked to go on. Yields the progress before each."""
+        for index, row in enumerate(plan["make"]):
+            yield {"done": index, "total": len(plan["make"]), "name": row["name"]}
+            if self.stopping:
+                self._end("stopped")
+                return
+            try:
+                self._at_home()
+                self.made.append(writer.make(self.doc, TOOL, plan, row))
+            except Unsure as reason:
+                self.made.append(dict(writer.outcome(row), reason="Something of this view may be left."))
+                self._end("unsure", reason)
+                return
+        self._end()
+
+    def _end(self, ending="", why=""):
+        """Tell the page how the run went. Whatever went wrong, it hears that the run is over: it is locked until then."""
+        self.steps = self.project = None
+        if any(not row["reason"] for row in self.made):
+            remembered.write(TOOL, rules.to_keep(self.running))
+        self._tell(EVENT_FINISHED, rules.report(self.running, self.made, ending, u"{}".format(why)))
+
+    def _queue(self):
+        self.Dispatcher.BeginInvoke(DispatcherPriority.Background, System.Action(self._step))
+
+    def _step(self):
+        """Do one step, and queue the next. Never raises: it would reach Revit's own message loop."""
+        if self._disposed:                  # the command has ended, and Revit may not be asked anything anymore
+            self.steps = None
+            return
+        try:
+            progress = next(self.steps, None)
+            if progress is not None:
+                if not self._tell(EVENT_PROGRESS, progress):        # nobody can press Stop anymore
+                    self.stopping = True
+                self._queue()
+        except Exception as error:          # the project is closed, another one is active, or the window can't go on
+            log(u"{}: the run ended: {}", TITLE, error)
+            self._end("broken", error)
+
+    def _tell(self, event, data):
+        """Whether the page got an event. What has been made in the project counts all the same."""
+        try:
+            self.post_event(event, data)
+            return True
+        except Exception as error:
+            log(u"{}: the page could not be told: {}", TITLE, error)
+            return False
+
+
+def why_not(doc):
+    """Why the tool can't work here, in a sentence, or ""."""
+    if doc is None or doc.IsFamilyDocument:
+        return "Open a project first. This tool makes views in a project, not in a family."
+    if doc.IsReadOnly:
+        return "This project is read-only, so no view can be made in it."
+    if rules.KINDS[TOOL]["kind"] == "workset":
+        return "" if doc.IsWorkshared else "This project has no worksets. Turn on worksharing in Revit first."
+    return "" if reader.scope_boxes(doc) else "This project has no scope boxes. Draw one in a plan first, with View, Scope Box."
+
+
+def main():
+    doc = revit.doc
+    reason = why_not(doc)
+    if reason:
+        forms.alert(reason, title=TITLE)
+        return
+    try:
+        window = Views3DWindow(doc)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()
