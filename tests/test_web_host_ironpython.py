@@ -740,6 +740,38 @@ result = {"text": dumps({"worksets": worksets, "boxes": boxes, "off": off < 0.00
                          "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
+# Replace Element's whole Python but the window, on the stand-in Revit: parameters by their numbers and GUIDs, .NET lists of references, and names that aren't
+# ASCII. First three chairs become cabinets, two of them with tags, and then two come back as stools.
+REPLACE_SCRIPT = r"""import sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_replace
+doc = revit_replace.project()
+doc.chairs[0].said = dict(doc.chairs[0].said, Comments=u"F\u00fcr M\u00f6bel")
+found = revit_replace.modules(doc)
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_replace_reader as reader
+import bimxbert_replace_rules as rules
+import bimxbert_replace_writer as writer
+from bimxbert_web.bridge import dumps
+
+def run(keys, name, **state):
+    kind = doc.kinds[name]
+    elements = reader.read(doc, keys)
+    target = reader.probe(doc, kind, [doc.GetElement(key) for key in keys])
+    plan = rules.build(elements, target, dict(state, type=kind.UniqueId))
+    done, new = writer.run(doc, plan, elements)
+    return {"groups": [dict((key, value) for key, value in group.items() if key != "ids") for group in plan["groups"]], "primary": plan["primary"], "done": done,
+            "surprises": rules.surprises(plan, plan)}, new
+
+first, new = run([each.UniqueId for each in doc.chairs], u"60 x 200 gr\u00fcn", pinned=True)
+said = [doc.GetElement(key).said for key in new]
+second, last = run(new[:2], "Oak")
+result = {"text": dumps({"first": first, "second": second, "types": reader.types(doc, reader.read(doc, last)), "marks": [each.get("Mark") for each in said], "comments": said[0].get("Comments"),
+                         "tags": [len(each.on) for each in doc.all() if isinstance(each, revit_replace.IndependentTag)], "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
 # BIM Help, with names that aren't ASCII in the mail. Nothing is opened: only whether Windows could be asked.
 HELP_SCRIPT = r"""import os, sys, types
 
@@ -1547,7 +1579,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "3d-by-workset", "3d-by-scope-box", "material-legend", "type-mark-sync", "materials-batch", "auto-tag", "legend-labels", "bim-help"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "3d-by-workset", "3d-by-scope-box", "material-legend", "type-mark-sync", "materials-batch", "auto-tag", "legend-labels", "bim-help", "replace-element"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -1722,6 +1754,27 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_3d_views_on_netcore(self) -> None:
         self._views_run(ironpython.NETCORE)
+
+    def _replace_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Elements.panel/ReplaceElement.pushbutton"))
+        result, details = self._run(runtime, REPLACE_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        for name, label in (("first", "Replace 3 elements"), ("second", "Replace 2 elements")):
+            self.assertEqual((found[name]["primary"]["label"], found[name]["done"]["status"], found[name]["done"]["warnings"], found[name]["surprises"]), (label, "success", [], []), details)
+        [group] = found["first"]["groups"]
+        self.assertEqual((group["count"], group["way"], [tag["how"] for tag in group["tags"]], group["goes"], group["mirrored"]),
+                         (3, "replaced", ["lost", "moves", "leaves"], [{"name": "Dimensions", "count": 1}], 1), details)
+        self.assertEqual((found["marks"], found["comments"], found["events"]), (["1", "2", "3"], "Für Möbel", "one step: Replace Element"), details)
+        self.assertIn("60 x 200 grün", [each["name"] for each in found["types"]], details)
+        self.assertEqual(sorted(found["tags"]), [1, 1, 1], details)
+
+    def test_replace_element_on_netfx(self) -> None:
+        self._replace_run(ironpython.NETFX)
+
+    def test_replace_element_on_netcore(self) -> None:
+        self._replace_run(ironpython.NETCORE)
 
     def _help_run(self, runtime: str) -> None:
         self._engine(runtime)
