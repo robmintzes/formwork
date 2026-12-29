@@ -41,13 +41,26 @@ def _value(parameter):
 
 
 def _values(kind):
-    found = []
+    """What a type says: "values", "clashes" and "broken" as plan.py has them."""
+    found, broken = [], []
     for parameter in kind.Parameters:
+        name = None
         try:
-            found.append((parameter.Definition.Name, _value(parameter)))
-        except Exception as error:              # one that can't be read isn't offered; the others are
-            log(u"Legend Labels: a parameter can't be read: {}", error)
-    return rules.values_of(found)
+            name = parameter.Definition.Name
+            found.append((name, _value(parameter)))
+        except Exception as error:              # the others can be used all the same
+            log(u"Legend Labels: a parameter can't be read: {} {}", name, error)
+            broken.append(name)
+    values, clashes = rules.values_of(found)
+    return {"values": dict([(name, "") for name in broken if name], **values), "clashes": clashes, "broken": broken}
+
+
+def _is_newer(doc, element):
+    """Whether somebody has changed or deleted an element in the central model, as far as this copy of the project knows."""
+    if not doc.IsWorkshared or doc.IsDetached:
+        return False
+    status, _ = refused(lambda: DB.WorksharingUtils.GetModelUpdatesStatus(doc, element.Id))
+    return status in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral)
 
 
 def _box(component, view):
@@ -56,16 +69,18 @@ def _box(component, view):
 
 
 def _component(doc, component, view, types):
-    """One component. ``types`` keeps the values of each type, because a legend often shows one from several sides."""
+    """One component. ``types`` keeps what each type says, because a legend often shows one from several sides."""
     found = {"uid": component.UniqueId, "label": _shown(component, DB.BuiltInParameter.LEGEND_COMPONENT) or "Legend component {}".format(eid_int(component.Id)),
-             "detail": _shown(component, DB.BuiltInParameter.LEGEND_COMPONENT_VIEW), "box": _box(component, view), "values": None, "why": ""}
+             "detail": _shown(component, DB.BuiltInParameter.LEGEND_COMPONENT_VIEW), "box": _box(component, view), "values": None, "why": "", "clashes": {}, "broken": []}
     parameter = component.get_Parameter(DB.BuiltInParameter.LEGEND_COMPONENT)
     kind = doc.GetElement(parameter.AsElementId()) if parameter is not None else None
     if not isinstance(kind, DB.ElementType):
         return dict(found, why="Revit does not say which type it shows.")
+    if _is_newer(doc, kind):
+        return dict(found, why="Its type was changed in the central model. Reload Latest, then come back.")
     if kind.UniqueId not in types:
         types[kind.UniqueId] = _values(kind)
-    return dict(found, values=types[kind.UniqueId], why="" if found["box"] else "Revit does not say where it is.")
+    return dict(found, why="" if found["box"] else "Revit does not say where it is.", **types[kind.UniqueId])
 
 
 # -- notes -------------------------------------------------------------------------------------
@@ -75,7 +90,9 @@ def place_of(note):
 
 
 def side_of(note):
-    return ([side for side in SIDES if note.HorizontalAlignment == getattr(DB.HorizontalTextAlignment, side)] or [""])[0]
+    """The side that a note is aligned to, or "" for one that isn't aligned to its top: its place is a corner that nobody knows then."""
+    sides = [side for side in SIDES if note.HorizontalAlignment == getattr(DB.HorizontalTextAlignment, side)]
+    return sides[0] if sides and note.VerticalAlignment == DB.VerticalTextAlignment.Top else ""
 
 
 def _held(doc, note):
@@ -84,21 +101,26 @@ def _held(doc, note):
         return "Its label is in a group. Ungroup it first."
     if edited_by_another(doc, note):
         return "Someone else is editing its label."
-    if doc.IsWorkshared and not doc.IsDetached:
-        status, _ = refused(lambda: DB.WorksharingUtils.GetModelUpdatesStatus(doc, note.Id))
-        if status in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
-            return "Its label was changed in the central model. Reload Latest, then come back."
+    if _is_newer(doc, note):
+        return "Its label was changed in the central model. Reload Latest, then come back."
     return ""
 
 
-def _notes(doc, view):
+def _is_hidden(doc, view, uid, shown):
+    """Whether a component is in this view, and isn't shown."""
+    element = doc.GetElement(uid) if uid not in shown else None
+    return element is not None and element.OwnerViewId == view.Id
+
+
+def _notes(doc, view, shown):
     found = []
     for note in DB.FilteredElementCollector(doc).OfClass(DB.TextNote).WherePasses(DB.ElementOwnerViewFilter(view.Id)):
         mark = stamps.read(note)
         if mark is not None:
             kind = doc.GetElement(note.GetTypeId())
             found.append(dict(mark, id=eid_int(note.Id), uid=note.UniqueId, text=note.Text, style=kind.UniqueId if kind is not None else "", place=place_of(note),
-                              align=side_of(note), pinned=bool(note.Pinned), held=_held(doc, note)))
+                              align=side_of(note), height=note.Height, leaders=int(note.LeaderCount), pinned=bool(note.Pinned), held=_held(doc, note),
+                              hidden=_is_hidden(doc, view, mark["component"], shown)))
     return found
 
 
@@ -123,5 +145,6 @@ def _first_style(doc, styles):
 def look(doc, view):
     types, styles = {}, _styles(doc)
     components = [_component(doc, component, view, types) for component in components_in(doc, view)]
-    return {"view": view.Name, "scale": int(view.Scale), "styles": styles, "first_style": _first_style(doc, styles),
-            "components": [components[index] for index in rules.reading_order([component["box"] for component in components])], "notes": _notes(doc, view)}
+    return {"view": view.Name, "uid": view.UniqueId, "scale": int(view.Scale), "styles": styles, "first_style": _first_style(doc, styles),
+            "components": [components[index] for index in rules.reading_order([component["box"] for component in components])],
+            "notes": _notes(doc, view, set(component["uid"] for component in components))}

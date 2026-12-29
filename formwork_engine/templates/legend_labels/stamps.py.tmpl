@@ -39,9 +39,10 @@ def schema():
 
 
 def write(note, component, line, record):
-    """Mark a note, in a transaction. ``component`` is a UniqueId, and ``line`` None for a label that is one note."""
+    """Mark a note, in a transaction. ``component`` is a UniqueId, and ``line`` the parameter that it says, or "" for a label that is
+    one note."""
     entity = Entity(schema())
-    for name, value in zip(FIELDS, (note.UniqueId, component, "" if line is None else "{}".format(line), rules.dump(record))):
+    for name, value in zip(FIELDS, (note.UniqueId, component, line, rules.dump(record))):
         entity.Set[String](name, value)
     note.SetEntity(entity)
 
@@ -53,6 +54,4 @@ def read(note):
         return None
     uid, component, line, record = [entity.Get[String](name) or "" for name in FIELDS]
     record = rules.load(record)
-    if record is None or line and not line.isdigit():
-        return None
-    return {"own": uid == note.UniqueId, "component": component, "line": int(line) if line else None, "record": record}
+    return None if record is None else {"own": uid == note.UniqueId, "component": component, "line": line, "record": record}

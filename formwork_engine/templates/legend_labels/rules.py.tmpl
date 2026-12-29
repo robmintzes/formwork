@@ -12,6 +12,7 @@ __author__ = {{ author_literal }}
 
 GAP = 0.02                      # feet on the sheet between a component and its label, 0.24"
 SAME_PLACE = 1e-3               # feet
+SAME_HEIGHT = 1e-5              # feet on the sheet
 BLANK = u"—"               # a dash, for a parameter that is there without a value: a gap that somebody can see
 POSITIONS = "Top Left", "Top Center", "Top Right", "Bottom Left", "Bottom Center", "Bottom Right"
 FIRST_POSITION = "Bottom Left"
@@ -38,13 +39,16 @@ def one_line(text):
 
 
 def values_of(parameters):
-    """{name: value} of a type's [(name, value or None)]. Of two parameters with one name, the one with a value counts."""
-    found = {}
+    """({name: value}, {name: [values]} of names with several) of a type's [(name, value or None)]. Of two parameters with one name,
+    the one with a value counts. When both have one, nobody can tell which is meant."""
+    found, several = {}, {}
     for name, value in parameters:
         value = tidy(value)
         if name and (name not in found or value and not found[name]):
             found[name] = value
-    return found
+        elif name and value and value not in several.get(name, [found[name]]):
+            several.setdefault(name, [found[name]]).append(value)
+    return found, several
 
 
 def lines_of(names, values, with_names):
@@ -98,6 +102,21 @@ def tops(heights, position):
     return found
 
 
+def moved(box, way):
+    return box[0] + way[0], box[1] + way[1], box[2] + way[0], box[3] + way[1]
+
+
+def shared(one, two):
+    """How much of two boxes is the same, from 0 to 1."""
+    def size(box):
+        return max(box[2] - box[0], SAME_PLACE) * max(box[3] - box[1], SAME_PLACE)
+    wide, high = min(one[2], two[2]) - max(one[0], two[0]), min(one[3], two[3]) - max(one[1], two[1])
+    if wide < 0 or high < 0:
+        return 0.0
+    both = max(wide, SAME_PLACE) * max(high, SAME_PLACE)
+    return both / (size(one) + size(two) - both)
+
+
 def near(one, two):
     return abs(one[0] - two[0]) <= SAME_PLACE and abs(one[1] - two[1]) <= SAME_PLACE
 
@@ -121,16 +140,17 @@ def dump(record):
     return u"" + json.dumps(dict(record, version=RECORD), sort_keys=True, ensure_ascii=False)
 
 
-def _is_point(value):
-    return isinstance(value, list) and len(value) == 2 and all(isinstance(each, (int, float)) for each in value)
+def _are_numbers(value, count):
+    return isinstance(value, list) and len(value) == count and all(isinstance(each, (int, float)) for each in value)
 
 
 def load(text):
     """What ``dump`` kept, or None for something else, or from a newer version."""
     try:
         record = json.loads(text)
-        fine = record["version"] <= RECORD and all(_is_point(record[name]) for name in ("anchor", "at", "by_hand")) and (
-            record["position"] in POSITIONS and record["scale"] > 0 and isinstance(record["text"], type(u"")) and isinstance(record["settings"], dict))
+        fine = record["version"] <= RECORD and all(_are_numbers(record[name], 2) for name in ("anchor", "at", "by_hand")) and _are_numbers(record["box"], 4) and (
+            _are_numbers([record["scale"], record["height"]], 2) and record["scale"] > 0 and record["position"] in POSITIONS
+            and all(isinstance(record[name], type(u"")) for name in ("text", "view")) and isinstance(record["settings"], dict))
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
     return record if fine else None

@@ -137,15 +137,38 @@ class ReadTests(ToolCase):
 
     def test_two_parameters_with_one_name(self):
         kind = self.part(WINDOW).kind
-        for values, wanted in (((None, "Oak"), "Oak"), (("Oak", None), "Oak"), (("Oak", "Ash"), "Oak")):
+        for values in ((None, "Oak"), ("Oak", None), ("Oak", "Oak")):
             kind.says = [("Finish", value) for value in values]
             self.changed()
-            self.assertEqual(self.preview("Finish")["rows"][4]["lines"][0]["text"], wanted)
+            self.assertEqual(self.preview("Finish")["rows"][4]["lines"][0]["text"], "Oak")
+        self.write()
+        kind.says = [("Finish", "Oak"), ("Finish", "Ash"), ("Type Mark", "W1")]
+        self.changed()
+        self.assertEqual((self.preview()["rows"][4]["status"], self.model["rows"][4]["why"], self.model["old"]), ("held", "Its type has several parameters called Finish, and they say Oak and Ash.", []))
+        self.assertEqual(self.preview("Type Mark")["rows"][4]["status"], "update", "it matters only when it is asked for")
 
     def test_a_parameter_that_cannot_be_read(self):
+        self.write("Type Mark", "Height")
         self.part(WINDOW).kind.broken = ("Height",)
         self.window_on(self.view)
-        self.assertEqual([each["present"] for each in self.init["parameters"] if each["name"] in ("Height", "Width")], [4, 5])
+        self.assertEqual([(each["present"], each["filled"]) for each in self.init["parameters"] if each["name"] in ("Height", "Width")], [(5, 4), (5, 5)])
+        for names in (["Height"], ["Type Mark", "Height"]):
+            self.assertEqual((self.preview(names=names)["rows"][4]["why"], self.model["old"]), ("Revit did not give the value of Height.", []), "its label stays as it is")
+        self.assertEqual(self.preview(names=["Type Mark"])["rows"][4]["status"], "update")
+        # One that doesn't even say its name could be any that the type doesn't seem to have.
+        with mock.patch.object(revit.FamilyType, "Parameters", property(lambda kind: [revit.plain(), kind._parameter("Type Mark", "X")])):
+            self.changed()
+            self.assertEqual(self.preview(names=["Type Mark"])["rows"][4]["lines"][0]["text"], "X")
+            self.assertEqual(self.preview(names=["Type Mark", "Height"])["rows"][4]["why"], "Revit did not give all of its parameters.")
+
+    def test_parameters_that_nothing_here_has(self):
+        """The project is open in another language, for example."""
+        self.write("Type Mark")
+        for kind in [each for each in self.doc.all() if isinstance(each, revit.FamilyType)]:
+            kind.says = [("Typenmarkierung" if name == "Type Mark" else name, value) for name, value in kind.says]
+        self.window_on(self.view)
+        self.preview()
+        self.assertEqual((self.state["names"], self.model["old"], self.model["primary"]["enabled"]), (["Type Mark"], [], False), "that is no reason to remove labels")
 
     def test_a_component_that_says_little(self):
         self.part(WINDOW).kind = None
@@ -215,7 +238,7 @@ class PlaceTests(ToolCase):
                     self.write("Type Mark", "Width", position=position)
                     note = self.note("D2")
                     self.assertEqual(self.top(note), (round(x, 6), round(y, 6)))
-                    self.assertEqual((note.HorizontalAlignment, note.VerticalAlignment), (position.split()[1], position.split()[0].replace("Bottom", "Up").replace("Top", "Bottom").replace("Up", "Top")))
+                    self.assertEqual((note.HorizontalAlignment, note.VerticalAlignment), (position.split()[1], "Top"))
                     self.assertEqual(note.lines(), ["D2", "3'-0\""])
                     # Nothing is new to it the next time, whatever corner Revit tells.
                     self.changed()
@@ -235,6 +258,24 @@ class PlaceTests(ToolCase):
             for note in self.notes():
                 self.doc.elements.pop(note.Id.Value)
             self.changed()
+
+    def test_a_text_style_that_is_larger_now(self):
+        styles = {"Type Mark": self.style("1/8\" Arial Bold"), "Width": self.style("3/32\" Arial")}
+        self.write("Type Mark", "Width", styles=styles)
+        named(self.doc, "1/8\" Arial Bold").size *= 2
+        self.assertEqual(self.write(), "5 labels updated")
+        first, second = [note for note in self.notes() if 9 < note._coord.X < 14 and note._coord.Y > 15]
+        self.assertAlmostEqual(first._coord.Y - second._coord.Y, first.Height * 48, msg="and no line lies on another")
+        self.assertEqual(set(status for _, status in self.rows(self.preview())), {"same"})
+
+    def test_a_label_above_that_somebody_made_longer(self):
+        self.write("Type Mark", position="Top Left")
+        before = self.top(self.note("D2"))
+        self.note("D2")._text = "D2\rexisting\rsee note"
+        self.changed()
+        self.assertFalse(self.row("Single Glass", model=self.preview())["moved"])
+        self.write()
+        self.assertEqual(self.top(self.note("D2")), before)
 
     def test_the_scale_counts(self):
         self.write("Type Mark")
@@ -270,7 +311,9 @@ class AgainTests(ToolCase):
         self.write("Width", "Type Mark", with_names=True, position="Top Center", styles=styles)
         self.window_on(self.view)
         self.assertEqual(self.state, {"names": ["Width", "Type Mark"], "with_names": True, "position": "Top Center", "style": self.style("3/32\" Arial"), "styles": styles, "remove_old": True})
-        self.doc.elements.pop(named(self.doc, "1/16\" Arial").Id.Value)
+        small = self.doc.elements.pop(named(self.doc, "1/16\" Arial").Id.Value)
+        for note in [note for note in self.notes() if note.GetTypeId() == small.Id]:
+            self.doc.elements.pop(note.Id.Value)            # as Revit does
         self.window_on(self.view)
         self.assertEqual(self.state["styles"], {"Type Mark": styles["Type Mark"], "Width": self.style("3/32\" Arial")}, "one that is gone is the usual one again")
 
@@ -376,15 +419,36 @@ class AgainTests(ToolCase):
         self.write("Type Mark", "Width")
         ids = [note.Id.Value for note in self.notes()]
         styles = {"Type Mark": self.style("1/8\" Arial Bold"), "Width": self.style("3/32\" Arial")}
+        self.note("D2").LeaderCount = 1
         self.assertEqual(self.write(styles=styles, remove_old=False), "5 labels updated")
-        self.assertEqual((len(self.notes()), [number for number in ids if number in self.doc.elements]), (10, []), "nothing of the first is left under it, whatever happens to old labels")
-        self.write(styles=None)
+        self.assertEqual((len(self.notes()), [number for number in ids if number not in self.doc.elements]), (10, []), "each note is its first line now, with its leader")
+        self.assertEqual([note.lines() for note in self.notes() if note.LeaderCount], [["D2"]])
+        [other] = [note for note in self.notes() if note.lines() == ["3'-0\""] and 9 < note._coord.X < 14]
+        self.changed()
+        self.assertFalse(self.row("Single Glass", model=self.preview(styles=None))["leaders"], "the one with the leader stays")
+        other.LeaderCount = 2
+        self.changed()
+        self.assertTrue(self.row("Single Glass", model=self.preview())["leaders"], "one of them goes")
+        self.write()
         self.assertEqual(sorted(note.lines() for note in self.notes())[0], ["D1", "3'-0\""])
         self.assertEqual(len(self.notes()), 5)
         # A line less.
         self.write(styles=styles)
         self.assertEqual(self.write("Type Mark"), "5 labels updated")
         self.assertEqual([note.lines() for note in self.notes()], [["D1"], ["D2"], ["D3"], ["D1"], ["W1"]])
+
+    def test_every_line_keeps_its_own_note(self):
+        styles = dict((name, self.style("3/32\" Arial")) for name in ("Type Mark", "Width", "Height"))
+        self.write("Type Mark", "Width", "Height", styles=styles)
+        ids = dict((note.lines()[0], note.Id.Value) for note in self.notes() if 9 < note._coord.X < 14 and note._coord.Y > 15)
+        [width] = [self.doc.elements[ids[text]] for text in ids if text == "3'-0\""]
+        width.drag(2, 0)
+        self.write("Height", "Width", "Type Mark")
+        after = [note for note in self.notes() if note.Id.Value in ids.values()]
+        self.assertEqual([(note.lines()[0], note.Id.Value) for note in after], [(text, ids[text]) for text in ("8'-0\"", "3'-0\"", "D2")], "the same notes in another order")
+        self.assertEqual([self.top(note)[0] for note in after], [10, 12, 10])
+        self.write("Width")
+        self.assertEqual([(note.Id.Value, self.top(note)[0]) for note in self.notes() if note.lines() == ["3'-0\""] and 9 < note._coord.X < 14], [(width.Id.Value, 12)])
 
     def test_another_note_takes_the_place_of_one_that_somebody_changed(self):
         styles = {"Type Mark": self.style("1/8\" Arial Bold"), "Width": self.style("3/32\" Arial")}
@@ -396,13 +460,20 @@ class AgainTests(ToolCase):
         self.preview(styles=styles)
         self.assertEqual([(row["status"], row["moved"], row["edited"], row["why"]) for row in self.model["rows"]], [
             ("update", False, False, ""), ("update", True, False, ""), ("update", False, True, ""), ("update", False, False, ""),
-            ("held", False, False, "Its label is pinned, and another one would take its place. Unpin it first.")])
-        self.assertEqual(self.write(), "4 labels updated")
-        self.assertEqual([self.top(note)[0] for note in self.notes() if note.lines()[0] == "D2"], [11], "where somebody had put the first one")
-        self.assertEqual(self.note("W1").lines(), ["W1", "4'-0\""])
+            ("update", False, False, "")])
+        self.assertTrue(self.model["rows"][4]["pinned"])
+        self.assertEqual(self.write(), "5 labels updated")
+        self.assertEqual([self.top(note)[0] for note in self.notes() if 9 < note._coord.X < 14 and note._coord.Y > 15], [11, 11], "where somebody had put the first one")
+        self.assertEqual(self.top(self.note("W1")), (10, round(2 - GAP, 6)))
         # And a line more goes where the others are.
         self.write("Type Mark", "Width", "Height", styles=dict(styles, Height=self.style("3/32\" Arial")))
         self.assertEqual([self.top(note)[0] for note in self.notes() if note.lines() == ["8'-0\""]], [11])
+        # Of two that become one, a pinned one that would go is in the way.
+        [size] = [note for note in self.notes() if note.lines() == ["5'-0\""]]
+        size.Pinned = True
+        self.changed()
+        self.preview(styles=None)
+        self.assertEqual((self.model["rows"][4]["status"], self.model["rows"][4]["why"]), ("held", "Its label is pinned, and a part of it would go. Unpin it first."))
 
     def test_an_old_label_that_is_pinned_stays(self):
         self.write("Type Mark")
@@ -427,6 +498,42 @@ class AgainTests(ToolCase):
         self.assertEqual(self.write(), "2 old labels removed")
         self.assertEqual([note.lines()[0] for note in self.notes()], ["Painted, flush", "Narrow stile", "Painted, flush"])
         self.assertIn(self.doc.note.Id.Value, self.doc.elements, "and nothing of somebody's own")
+
+    def test_an_old_label_of_several_notes_goes_all_or_not_at_all(self):
+        styles = {"Type Mark": self.style("1/8\" Arial Bold"), "Fire Rating": self.style("3/32\" Arial")}
+        self.write("Type Mark", "Fire Rating", styles=styles)
+        [mark, rating] = [note for note in self.notes() if 9 < note._coord.X < 14 and note._coord.Y > 15]
+        self.doc.elements.pop(self.part(GLASS).Id.Value)
+        self.doc.stuck.add(rating.Id.Value)
+        done = self.apply()["done"]
+        self.assertEqual((done["status"], [each["name"] for each in done["problems"]]), ("failed", ["D2 45 min"]))
+        rating.GroupId = ElementId(5)
+        self.changed()
+        self.assertEqual([(each["text"], each["goes"], each["held"]) for each in self.preview()["old"]], [("D2 45 min", False, "Its label is in a group. Ungroup it first.")])
+        rating.GroupId, self.doc.stuck = revit.NONE, set()
+        self.assertEqual(self.write(), "1 old label removed", "one label, whatever it is made of")
+        self.assertFalse(mark.Id.Value in self.doc.elements or rating.Id.Value in self.doc.elements)
+
+    def test_the_label_of_a_component_that_is_hidden_stays(self):
+        self.write("Type Mark")
+        self.part(GLASS).is_hidden = True
+        self.changed()
+        self.assertEqual([(each["text"], each["goes"], each["held"]) for each in self.preview()["old"]], [("D2", False, "Its component is hidden in this legend.")])
+        self.assertFalse(self.model["primary"]["enabled"])
+
+    def test_nothing_goes_along_with_an_old_label(self):
+        self.write("Type Mark")
+        note = self.note("D2")
+        self.doc.elements.pop(self.part(GLASS).Id.Value)
+        leader = revit.revit_legends.Element(self.doc, "A part of the note")
+        note.attached = [leader]
+        self.assertEqual(self.write(), "1 old label removed", "what has no category is a part of it")
+        other = self.note("D3")
+        self.doc.elements.pop(self.part(DOUBLE).Id.Value)
+        other.attached = [revit.revit_legends.Element(self.doc, "Somebody's dimension", "OST_Dimensions")]
+        done = self.apply()["done"]
+        self.assertEqual((done["status"], done["problems"]), ("failed", [{"name": "D3", "why": "Revit would delete something else along with it."}]))
+        self.assertIn(other.attached[0].Id.Value, self.doc.elements)
 
     def test_a_type_that_cannot_be_read_costs_no_label(self):
         self.write("Type Mark")
@@ -486,7 +593,73 @@ class CopyTests(ToolCase):
         self.part(DOUBLE).box = None
         self.assertEqual(self.write(), "1 label added, 1 updated")
         self.assertEqual((self.top(label)[0], sorted(self.top(note)[0] for note in self.notes() if note.lines() == ["D2"])), (40, [10, 40]), "one for each of them")
+        self.assertEqual(json.loads(list(label.stored.values())[0]["record"])["by_hand"], [0, 0])
         self.assertEqual(self.preview()["strays"], 1)
+
+    def test_a_component_in_a_copy_that_is_larger_now(self):
+        """Swapped for a wider type, its label has to be found all the same, or there would be two that say different things."""
+        self.write("Type Mark")
+        copy = revit.duplicate(self.view, "Door types - Phase 2")
+        [glass] = [part for part in copy.shows if isinstance(part, revit.LegendComponent) and part.kind is self.part(GLASS).kind]
+        glass.kind, glass.box = self.part(WINDOW).kind, (9.5, 20, 13.5, 27)
+        self.window_on(copy)
+        self.assertEqual((self.preview()["strays"], self.write()), (0, "5 labels updated"))
+        self.assertEqual([(note.lines()[0], self.top(note)[0]) for note in self.notes() if 9 < note._coord.X < 14 and note._coord.Y > 15], [("W1", 9.5)])
+        # And in the same legend.
+        part = revit.copy_of(self.part(DOUBLE), self.doc.legend, 0, 30)
+        label = revit.copy_of(self.note("D3", self.doc.legend), self.doc.legend, 0, 30)
+        part.kind, part.box = self.part(SINGLE).kind, (21, 50, 24, 57)
+        self.window_on(self.doc.legend)
+        self.assertEqual(self.write(), "1 label updated")
+        self.assertEqual((label.lines(), self.top(label)[0]), (["D1"], 21))
+
+    def test_a_moved_label_in_a_copy_goes_with_its_own_component(self):
+        self.write("Type Mark")
+        self.note("D2").drag(6, 0)                      # nearer to the next door
+        copy = revit.duplicate(self.view, "Door types - Phase 2")
+        self.window_on(copy)
+        self.write()
+        self.assertEqual(sorted((note.lines()[0], self.top(note)[0]) for note in self.notes() if note._coord.Y > 15), [("D1", 0), ("D2", 16), ("D3", 20)])
+
+    def test_a_copy_that_somebody_wrote_in_is_never_taken(self):
+        self.write("Type Mark", "Width")
+        copy = revit.copy_of(self.note("D2"), self.view, 4, 3)
+        copy._text = "See A-601"
+        styles = {"Type Mark": self.style("1/8\" Arial Bold"), "Width": self.style("3/32\" Arial")}
+        for state in ({"styles": styles, "remove_old": False}, {}, {"styles": None}, {"names": ["Width"]}, {"position": "Top Left"}):
+            self.changed()
+            self.assertEqual(self.preview(**state)["strays"], 1)
+            if self.model["primary"]["enabled"]:
+                self.write()
+        self.assertEqual(copy.lines(), ["See A-601"])
+        # Nor when its first one is deleted, or in a copy of the legend.
+        self.doc.elements.pop([note for note in self.notes() if 9 < note._coord.X < 11 and note._coord.Y > 15][0].Id.Value)
+        self.assertEqual(self.write(), "1 label added")
+        other = revit.duplicate(self.view, "Door types - Phase 2")
+        self.window_on(other)
+        self.assertEqual((self.preview()["strays"], self.write()), (1, "5 labels updated"))
+        self.assertEqual([note.lines() for note in self.notes() if note.lines()[0].startswith("See")], [["See A-601"]])
+
+    def test_an_edited_label_that_was_copied_with_its_component(self):
+        self.write("Type Mark")
+        self.note("D2")._text = "D2 (existing)"
+        revit.copy_of(self.part(GLASS), self.view, 30, -10)
+        copy = revit.copy_of(self.note("D2 (existing)"), self.view, 30, -10)
+        self.changed()
+        self.preview()
+        self.assertEqual([(row["status"], row["edited"], row["copied"]) for row in self.model["rows"] if row["label"].startswith("Single Glass")], [("update", True, False), ("update", True, True)])
+        self.write()
+        self.assertEqual(copy.lines(), ["D2"], "in its place, and said before")
+
+    def test_the_settings_of_somebody_elses_copy_do_not_count(self):
+        self.write("Type Mark")
+        copy = revit.duplicate(self.view, "Other")
+        self.window_on(copy)
+        self.write("Description", position="Top Left")
+        stray = revit.copy_of(self.note("Narrow stile"), self.doc.legend, 200, 200)
+        self.window_on(self.doc.legend)
+        self.assertEqual((self.state["names"], self.state["position"], self.preview()["strays"]), (["Type Mark"], "Bottom Left", 1))
+        self.assertTrue(stray)
 
     def test_a_copy_that_is_somebodys_own_text(self):
         self.write("Type Mark")
@@ -529,6 +702,13 @@ class RefusalTests(ToolCase):
         self.changed()
         self.assertEqual([(each["goes"], each["held"]) for each in self.preview()["old"]], [(False, "Its label is in a group. Ungroup it first.")])
 
+    def test_a_type_that_is_newer_in_the_central_model(self):
+        self.write("Type Mark")
+        self.part(GLASS).kind.say("Type Mark", "D2A")
+        self.doc.IsWorkshared, self.doc.newer = True, [self.part(GLASS).kind.Id]
+        self.changed()
+        self.assertEqual((self.preview()["rows"][1]["why"], self.model["old"]), ("Its type was changed in the central model. Reload Latest, then come back.", []))
+
     def test_what_revit_refuses_costs_the_others_nothing(self):
         self.write("Type Mark")
         glass, double = self.note("D2"), self.note("D3")
@@ -567,6 +747,11 @@ class RefusalTests(ToolCase):
         self.doc.failures = [("Legend Labels", ("Warning", "Text overlaps."))]
         done = self.apply()["done"]
         self.assertEqual((done["status"], done["warnings"]), ("success", ["Revit warns: Text overlaps."]))
+        # The reason for all of them comes before that of one.
+        self.doc.failures = [("Legend Labels", ("Error", "The text is too long."))]
+        self.doc.stuck.add(self.note("D2").Id.Value)
+        done = self.apply(position="Top Left")["done"]
+        self.assertEqual([each["why"] for each in done["problems"]], ["Revit took the change back: The text is too long.", "The text note can't be changed."])
 
     def test_something_breaks_on_the_way(self):
         changes = sys.modules[layout.web_host_package(PROFILE.config.technical) + ".changes"]
@@ -604,6 +789,20 @@ class RefusalTests(ToolCase):
             for note in self.notes():
                 if 9 < note._coord.X < 14 and note._coord.Y > 15:
                     note.kind = named(self.doc, "1/16\" Arial").Id
+        def elsewhere(name):
+            self.note("D2").drag(10, 0)
+
+        def without_a_mark(name):
+            self.note("D2").stored = {}
+        for change in (elsewhere, without_a_mark):
+            for note in self.notes():
+                self.doc.elements.pop(note.Id.Value)
+            self.doc.at_commit = change
+            self.assertEqual(self.apply("Type Mark")["done"]["problems"], [problem], change.__name__)
+        self.doc.at_commit = None
+        with mock.patch.object(self.script.writer.Labels, "changed_since", side_effect=ZeroDivisionError):
+            done = self.apply("Type Mark", position="Top Left")["done"]
+        self.assertEqual((done["status"], done["problems"][0]["why"]), ("partial", "The labels are written, and Revit did not let them be read again. Look at the legend."))
         self.doc.at_commit = another_style
         styles = {"Type Mark": self.style("1/8\" Arial Bold"), "Width": self.style("3/32\" Arial")}
         self.assertEqual(self.apply("Type Mark", "Width", styles=styles)["done"]["problems"], [problem], "once, though both of its lines are others")
@@ -634,6 +833,10 @@ class RefusalTests(ToolCase):
         self.note("D2")._text = "D2 (existing)"
         self.assertEqual(self.call("apply", revision=self.model["revision"])["changed"], [what], "nobody has said that this would be lost")
         self.preview()
+        self.note("D2 (existing)")._text = "D2 (existing), see A-601"
+        self.assertEqual(self.call("apply", revision=self.model["revision"])["changed"], [what], "and this is more than that")
+        self.note("D2 (existing), see A-601")._text = "D2 (existing)"
+        self.preview()
         first = self.note("D2 (existing)")
         twin = revit.copy_of(first, self.view)
         twin.stored = {key: dict(stored, uid=twin.UniqueId) for key, stored in first.stored.items()}
@@ -662,7 +865,7 @@ class RefusalTests(ToolCase):
         self.write("Type Mark")
         note = self.note("D2")
         [key] = note.stored
-        for change in ({"record": "{"}, {"record": "[]"}, {"line": "first"}, {"record": json.dumps(dict(json.loads(note.stored[key]["record"]), version=9))},
+        for change in ({"record": "{"}, {"record": "[]"}, {"record": json.dumps(dict(json.loads(note.stored[key]["record"]), version=9))},
                        {"record": json.dumps(dict(json.loads(note.stored[key]["record"]), scale=0))}, {"record": json.dumps(dict(json.loads(note.stored[key]["record"]), at=[1]))}):
             with self.subTest(change=change):
                 before, note.stored = note.stored, {key: dict(note.stored[key], **change)}

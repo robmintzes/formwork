@@ -22,7 +22,12 @@ import {{ ns }}_labels_stamps as stamps
 __author__ = {{ author_literal }}
 
 UNDO = "Legend Labels"
+OTHERWISE = "Revit or another add-in changed this label afterward. Look at it."
 A_LINE = 3.0 / 32 / 12          # feet on the sheet, when Revit doesn't say how high a note is
+
+
+class _Nothing(Refused):
+    """No label was changed, and each has said why."""
 
 
 class Labels(object):
@@ -31,7 +36,7 @@ class Labels(object):
         self.boxes = dict((component["uid"], component["box"]) for component in snapshot["components"])
         self.when = DateTime.UtcNow.ToString("s")
         self.added = self.updated = self.removed = 0
-        self.written, self.problems = [], []            # [(row, part, note's UniqueId)], [{"name", "why"}]
+        self.written, self.problems = [], []            # [(row, part, note's UniqueId, what it keeps)], [{"name", "why"}]
 
     def run(self):
         for row in self.plan["rows"]:
@@ -41,10 +46,10 @@ class Labels(object):
                     self.written += notes
                     self.added, self.updated = self.added + (row["status"] == "new"), self.updated + (row["status"] == "update")
         for old in self.plan["old"]:
-            if old["goes"] and self._try(old["text"], lambda: self.doc.Delete(eid(old["id"]))) is not None:
+            if old["goes"] and self._try(old["text"], lambda: self._delete(old["ids"])) is not None:
                 self.removed += 1
         if not (self.added or self.updated or self.removed):
-            raise Refused(self.problems[0]["why"] if self.problems else "There was nothing to do.")
+            raise _Nothing("There was nothing to do.")
 
     def _try(self, name, work):
         """What ``work`` returns, or None when Revit refuses a part of it. Then nothing of it is kept."""
@@ -58,6 +63,14 @@ class Labels(object):
             self.problems.append({"name": name, "why": why})
         return made
 
+    def _delete(self, numbers):
+        """Delete notes, all or none, and nothing else. What Revit keeps for itself, as a part of a note, has no category."""
+        wanted = [eid(number) for number in numbers]
+        parts = [key for note in wanted for key in self.doc.GetElement(note).GetDependentElements(None) if getattr(self.doc.GetElement(key), "Category", None) is None]
+        if [key for note in wanted for key in self.doc.Delete(note) if key not in wanted and key not in parts]:
+            raise Refused("Revit would delete something else along with it.")
+        return len(wanted)
+
     def _style(self, uid):
         kind = self.doc.GetElement(uid)
         if not isinstance(kind, DB.TextNoteType):
@@ -65,11 +78,10 @@ class Labels(object):
         return kind
 
     def _label(self, row):
-        """Write one component's label, and return [(row, part, the note's UniqueId)]."""
-        for number in row["drop"]:
-            self.doc.Delete(eid(number))
-        position = self.chosen["position"]
-        side, anchor = getattr(DB.HorizontalTextAlignment, rules.alignment(position)), rules.anchor(self.boxes[row["uid"]], position, self.scale)
+        """Write one component's label, and return what ``written`` has of its notes."""
+        self._delete(row["drop"])
+        position, box = self.chosen["position"], self.boxes[row["uid"]]
+        side, anchor = getattr(DB.HorizontalTextAlignment, rules.alignment(position)), rules.anchor(box, position, self.scale)
         notes = [self._note(part, side, anchor) for part in row["parts"]]
         self.doc.Regenerate()                   # only now does Revit know how high the notes are, on the sheet
         ups = rules.tops([(note.Height or A_LINE) * self.scale for note in notes], position)
@@ -78,16 +90,15 @@ class Labels(object):
         self.doc.Regenerate()
         for part, note in zip(row["parts"], notes):
             self._check(part, note)
-        if len(notes) == 1 and rules.is_above(position):
-            # What somebody adds to it in Revit pushes it up, not into the component. Revit doesn't move a note for this.
-            notes[0].VerticalAlignment = DB.VerticalTextAlignment.Bottom
-            self.doc.Regenerate()
-        for part, note in zip(row["parts"], notes):
-            stamps.write(note, row["uid"], part["line"], plans.record_for(part, self.chosen, self.scale, anchor, reader.place_of(note), self.when))
-        return [(row, part, note.UniqueId) for part, note in zip(row["parts"], notes)]
+        kept = [plans.record_for(part, self.chosen, self.scale, self.view.UniqueId, box, anchor, reader.place_of(note), note.Height, self.when)
+                for part, note in zip(row["parts"], notes)]
+        for part, note, record in zip(row["parts"], notes, kept):
+            stamps.write(note, row["uid"], part["line"], record)
+        return [(row, part, note.UniqueId, record) for part, note, record in zip(row["parts"], notes, kept)]
 
     def _note(self, part, side, anchor):
-        """The note of a part, with its text and its style. A place is always that of a note's top edge here."""
+        """The note of a part, with its text and its style. Every note is aligned to its top, also above a component: only then does
+        Autodesk say which corner its place is."""
         kind, text = self._style(part["style"]), rules.for_revit(part["text"])
         if part["note"] is None:
             options = DB.TextNoteOptions(kind.Id)
@@ -124,9 +135,11 @@ class Labels(object):
     def changed_since(self):
         """[row] of the labels that aren't as they were written. Another add-in can change what Revit is about to commit."""
         found = []
-        for row, part, uid in self.written:
+        for row, part, uid, record in self.written:
             note = self.doc.GetElement(uid)
-            if (note is None or self._differs(part, note)) and row not in found:
+            mark = None if note is None else stamps.read(note)
+            same = mark is not None and mark["own"] and mark["component"] == row["uid"] and not self._differs(part, note) and rules.near(reader.place_of(note), record["at"])
+            if not same and row not in found:
                 found.append(row)
         return found
 
@@ -139,16 +152,19 @@ def run(doc, view, snapshot, plan):
         in_transaction(doc, UNDO, labels.run, warnings)
     except Unsure as reason:
         return _failed("The change may be partly there", [{"name": "", "why": u"{}".format(reason)}])
-    except Refused as reason:
+    except _Nothing as reason:
         return _failed("Nothing was changed", labels.problems or [{"name": "", "why": u"{}".format(reason)}])
+    except Refused as reason:
+        return _failed("Nothing was changed", [{"name": "", "why": u"{}".format(reason)}] + labels.problems)
     except Exception as error:
         log(u"Legend Labels: failed: {}", error)
         return _failed("Nothing was changed", [{"name": "", "why": u"Revit stopped the change: {}".format(error)}])
     # The project has changed from here on, whatever goes wrong with the words about it.
     try:
-        labels.problems += [{"name": plans.name_of(row), "why": "Revit or another add-in changed this label afterward. Look at it."} for row in labels.changed_since()]
+        labels.problems += [{"name": plans.name_of(row), "why": OTHERWISE} for row in labels.changed_since()]
     except Exception as error:
         log(u"Legend Labels: the labels can't be read again: {}", error)
+        labels.problems.append({"name": "", "why": "The labels are written, and Revit did not let them be read again. Look at the legend."})
     return {"status": "partial" if labels.problems else "success", "summary": plans.summary(labels.added, labels.updated, labels.removed),
             "problems": labels.problems, "warnings": [u"Revit warns: {}".format(text) for text in warnings]}
 

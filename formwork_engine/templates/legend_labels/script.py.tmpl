@@ -67,7 +67,7 @@ class LegendLabelsWindow(WebToolWindow):
         self.snapshot = self.plan = None
         found = self._look()
         return {"title": self.doc.Title, "view": found["view"], "scale": found["scale"], "components": len(found["components"]),
-                "parameters": rules.coverage([component["values"] for component in found["components"] if component["values"] is not None]),
+                "parameters": rules.coverage([component["values"] or {} for component in found["components"]]),
                 "styles": found["styles"], "positions": list(rules.POSITIONS), "state": plans.first_state(found), "again": bool(found["notes"])}
 
     @expose
@@ -88,7 +88,7 @@ class LegendLabelsWindow(WebToolWindow):
         plan = plans.build(found, self.state)
         self.plan = plan
         boxes = dict((component["uid"], component["box"]) for component in found["components"])
-        rows = [dict(((key, value) for key, value in row.items() if key not in ("parts", "drop")), size=self._on_the_sheet(boxes[row["uid"]])) for row in plan["rows"]]
+        rows = [dict(((key, value) for key, value in row.items() if key not in ("parts", "drop", "notes")), size=self._on_the_sheet(boxes[row["uid"]])) for row in plan["rows"]]
         return dict(plan, rows=rows, revision=self.revision)
 
     def _on_the_sheet(self, box):

@@ -45,7 +45,7 @@ class TextNoteType(revit_legends.TextNoteType):
 
 class TextNote(revit_legends.TextNote):
     """``bold`` is what somebody has made bold in it. That is lost when the text is set."""
-    bold = ""
+    bold, LeaderCount = "", 0
 
     @staticmethod
     def Create(doc, view, point, text, options):
@@ -145,7 +145,8 @@ class FamilyType(revit_legends.ElementType):
 
 
 class LegendComponent(revit_legends.Element):
-    """``box`` is (left, bottom, right, top) in the view, in feet."""
+    """``box`` is (left, bottom, right, top) in the view, in feet. ``is_hidden`` when somebody has hidden it there."""
+    is_hidden = False
 
     def __init__(self, doc, view, kind, box, side="Front"):
         revit_legends.Element.__init__(self, doc, "Legend component", "OST_LegendComponents")
@@ -172,7 +173,7 @@ class Legend(revit_legends.View):
 
     @property
     def shows(self):
-        return [element for element in self.Document.all() if getattr(element, "OwnerViewId", None) == self.Id]
+        return [element for element in self.Document.all() if getattr(element, "OwnerViewId", None) == self.Id and not getattr(element, "is_hidden", False)]
 
     @shows.setter
     def shows(self, value):

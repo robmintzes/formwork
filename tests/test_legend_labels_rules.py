@@ -27,8 +27,9 @@ class TextTests(RuleCase):
         self.assertEqual((self.rules.for_revit("a\nb"), self.rules.one_line(" a\n b ")), ("a\rb", "a b"))
 
     def test_lines_and_what_is_missing(self):
-        values = self.rules.values_of([("Mark", "D1"), ("Rating", None), ("Rating", "45 min"), ("Mark", "D2"), ("", "x"), ("Note", "a\r\nb\r\n")])
-        self.assertEqual(values, {"Mark": "D1", "Rating": "45 min", "Note": "a\nb"})
+        values, several = self.rules.values_of([("Mark", "D1"), ("Rating", None), ("Rating", "45 min"), ("Mark", "D2"), ("Mark", "D1"), ("Mark", "D3"), ("", "x"), ("", "y"),
+                                                ("Note", "a\r\nb\r\n"), ("Note", "a\nb"), ("Note", "")])
+        self.assertEqual((values, several), ({"Mark": "D1", "Rating": "45 min", "Note": "a\nb"}, {"Mark": ["D1", "D2", "D3"]}))
         lines, missing = self.rules.lines_of(["Rating", "Cost", "Note"], dict(values, Rating=""), True)
         self.assertEqual((lines, missing), ([{"name": "Rating", "text": "Rating : —", "blank": True}, {"name": "Note", "text": "Note : a\nb", "blank": False}], ["Cost"]))
 
@@ -66,11 +67,13 @@ class PlaceTests(RuleCase):
 
 class RecordTests(RuleCase):
     def test_what_a_note_keeps(self):
-        record = {"anchor": [1.5, 2.0], "at": [1.5, 1.0], "by_hand": [0.0, 0.0], "position": "Top Left", "scale": 48, "text": "Tür", "when": "x", "settings": {"names": ["Größe"]}}
+        record = {"view": "v", "box": [0, 0, 1, 2], "anchor": [1.5, 2.0], "at": [1.5, 1.0], "by_hand": [0.0, 0.0], "height": 0.01, "position": "Top Left", "scale": 48, "text": "Tür",
+                  "when": "x", "settings": {"names": ["Größe"]}}
         kept = self.rules.dump(record)
         self.assertIn("Größe", kept)
         self.assertEqual(self.rules.load(kept), dict(record, version=1))
-        for change in ({"anchor": [1]}, {"at": "x"}, {"by_hand": ["1", 2]}, {"position": "Middle"}, {"scale": 0}, {"scale": None}, {"text": 5}, {"settings": []}):
+        for change in ({"anchor": [1]}, {"at": "x"}, {"by_hand": ["1", 2]}, {"position": "Middle"}, {"scale": 0}, {"scale": None}, {"text": 5}, {"settings": []}, {"view": None}, {"box": [1, 2, 3]},
+                       {"height": None}):
             self.assertIsNone(self.rules.load(self.rules.dump(dict(record, **change))), change)
         for text in ("", "{", "[]", "3", "null", "{}", kept.replace('"version": 1', '"version": 2')):
             self.assertIsNone(self.rules.load(text), text)
@@ -86,8 +89,13 @@ class SettingTests(RuleCase):
         self.assertFalse(self.plans.settings(self.snapshot, {"remove_old": False})["remove_old"])
 
     def test_the_newest_run_counts(self):
-        notes = [{"record": {"when": when, "settings": {"names": [when]}}} for when in ("2026-12-01T10:00:00", "2026-12-24T09:00:00", "2026-12-03T10:00:00")]
-        self.assertEqual(self.plans.first_state(dict(self.snapshot, notes=notes))["names"], ["2026-12-24T09:00:00"])
+        notes = [{"own": True, "component": "c", "record": {"when": when, "settings": {"names": [when]}}} for when in ("2026-12-01T10:00:00", "2026-12-24T09:00:00", "2026-12-03T10:00:00")]
+        gone = {"own": True, "component": "gone", "record": {"when": "2026-12-25T10:00:00", "settings": {"names": ["other"]}}}
+        self.assertEqual(self.plans.first_state(dict(self.snapshot, components=[{"uid": "c"}], notes=notes + [gone]))["names"], ["2026-12-24T09:00:00"])
+
+    def test_how_much_of_two_boxes_is_the_same(self):
+        for one, two, wanted in (((0, 0, 2, 2), (0, 0, 2, 2), 1), ((0, 0, 2, 2), (1, 0, 3, 2), 1 / 3), ((0, 0, 2, 2), (3, 0, 4, 2), 0), ((0, 0, 2, 0), (0, 0, 2, 0), 1), ((0, 0, 4, 4), (1, 1, 2, 2), 1 / 16)):
+            self.assertAlmostEqual(self.rules.shared(one, two), wanted, msg=(one, two))
 
 
 if __name__ == "__main__":
