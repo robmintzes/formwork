@@ -930,6 +930,21 @@ class Outside(object):
     def remembered(self): return remembered.read("materials-batch")
     def remember(self, more): remembered.write("materials-batch", dict(remembered.read("materials-batch"), **more))
 
+def type_in(session, path, cells):
+    get, call = excel._com_get, excel._com_call
+    books = get(session.app(), "Workbooks")
+    wb = call(books, "Open", path)
+    sheets = get(wb, "Worksheets")
+    sheet = get(sheets, "Item", "Materials")
+    for address, value in cells.items():
+        if value.startswith("="):       # the tool's own columns are text, in which nothing is worked out
+            excel._set_range_property(sheet, address, "NumberFormat", "General", session)
+        excel._set_range_property(sheet, address, "Formula", value, session)
+    call(wb, "Save")
+    call(wb, "Close", False)
+    excel._release_all([books, wb, sheets, sheet], session)
+    excel._collect()
+
 result, said = {}, {}
 window = control.Control(Outside())
 try:
@@ -955,8 +970,16 @@ try:
     state = window.apply(state["revision"])
     said["third"] = [state["done"]["status"], state["done"]["undo"]]
     said["materials"] = [[each.values["ALL_MODEL_MARK"], each._name] for each in doc.all() if getattr(each, "_name", "").startswith((u"_M\u00d6", "_Fuge"))]
+    # What people type in Excel: a number, a line break, and formulas. The next version has to come back as it was planned all the same.
+    columns = dict((text, letter) for letter, text in library.read_library(path)["raw_rows"][0]["values"].items())
+    type_in(window.session, path, {columns["Transparency"] + "3": "15", columns["Comments"] + "3": u"ge\u00f6lt" + chr(10) + "matt", columns["Name"] + "4": '="Fu"&"ge"', columns["Comments"] + "4": "=1+1"})
+    state = window.reload()
+    said["typed"] = [[row["name"], row["comments"], row["cells"]["ShadingTransparency"]] for row in window.open.library["rows"]][1:]
+    state = window.change(lambda now: now.edit_look([u"M\u00d6-09"], "surface_fg", {"color": "10,20,30"}))
+    state = window.apply(state["revision"])
+    said["fourth"] = [state["done"]["status"], state["done"]["message"], state["blocked"]]
     state = window.change(lambda now: now.edit_name("WD-02", "Walnut, oiled"))
-    doc.made[1]._Transparency = 12
+    doc.made[1]._Transparency = 13
     doc.made[1].values = dict(doc.made[1].values, ALL_MODEL_INSTANCE_COMMENTS="x")
     state = window.apply(state["revision"])
     said["surprise"] = [each["name"].split(",")[0] for each in state["changed"]]
@@ -1971,7 +1994,9 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual((found["library"], found["edits"]), (["MÖ-01", "WD-02", ""], ["MÖ-01"]), details)
         self.assertEqual(found["third"], ["success", True], details)
         self.assertEqual(found["materials"], [["MÖ-09", "_MÖ-09_Möbelplatte"], ["", "_Fuge"]], details)
-        self.assertEqual((found["events"], found["surprise"], found["session"]), (3, ["WD-02 Walnut"], "closed"), details)
+        self.assertEqual(found["typed"], [["Walnut", "geölt\nmatt", "15"], ["Fuge", "2", ""]], details)
+        self.assertEqual(found["fourth"], ["success", "", ""], details)
+        self.assertEqual((found["events"], found["surprise"], found["session"]), (4, ["WD-02 Walnut"], "closed"), details)
 
     def test_the_window_of_materials_batch_on_netfx(self) -> None:
         self._materials_window_run(ironpython.NETFX)
