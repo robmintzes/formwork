@@ -126,6 +126,12 @@ def refused_name_text(mark, name, naming):
     return u"The name has {0}, which Revit does not allow in material names. {1}".format(listed, fix)
 
 
+def looks_retired_text(name):
+    """Why a row cannot have a name that the tool takes for a retired material's."""
+    return (u"{0} looks like the name of a retired material, so the tool would not find it again. Change the Prefix under Names, or "
+            u"the Mark or Name here or in the Excel file.").format(name)
+
+
 def retired_name_taken_text(name):
     """Why a material cannot be retired: its retired name is already in the project."""
     return (u"The project already has a material named {0}, so this one can't be retired. "
@@ -243,13 +249,18 @@ def _is_retired(name):
     return name.startswith(DEPRECATION_PREFIX) or name.endswith(DEPRECATION_SUFFIX)
 
 
+def makes_retired_names(naming):
+    """Whether every material would look retired under this naming, and no row would find its own again."""
+    return all(_is_retired(combined_name(mark, name, naming)) for mark, name in (("0", "0"), ("0", ""), ("", "0")))
+
+
 def _new_row(key, mark, name, material_name, row_number):
     return {
         "key": key, "mark": mark, "name": name, "material_name": material_name,
         "row_number": row_number, "action": "", "material_id": None, "diffs": [],
         "material_uid": None, "attention": [], "graphics_state": "", "note": "", "not_in_file": False,
         "replaced_by": "", "purge_eligible": None, "name_mark": "", "model_name": "",
-        "shares_mark": "", "ambiguous": False,
+        "shares_mark": "", "ambiguous": False, "could_be": [],
     }
 
 
@@ -287,19 +298,18 @@ def _placeholders_for(numbered_mark, placeholders, finish_codes):
     return []
 
 
-def _unmarked_names(match_name, naming, load_namings, loaded_mark_less):
+def _unmarked_names(match_name, naming, load_namings):
     """The names of unmarked materials that a row falls back to, best first.
 
-    The name it gets under the current naming comes first. A row that was loaded without a Mark also gets the names it
-    had under the namings the library was named with, newest first, so that a naming change renames its material and
-    doesn't create a second one.
+    The name it gets under the current naming comes first, then those under the namings the library was named with,
+    newest first, so that a naming change renames its material and doesn't create a second one, even when a run has left
+    the material out.
     """
-    names = [combined_name("", match_name, naming)]
-    if loaded_mark_less:
-        for earlier in load_namings:
-            name = combined_name("", match_name, earlier)
-            if name not in names:
-                names.append(name)
+    names = []
+    for each in [naming] + list(load_namings):
+        name = combined_name("", match_name, each)
+        if name not in names:
+            names.append(name)
     return names
 
 
@@ -383,13 +393,23 @@ def _pick_by_name(materials, match_mark, name, match_name, namings):
     return None
 
 
+def found_by(library_rows, model_materials, naming, load_namings, finish_codes=None):
+    """{row key: [uid]}: the material that a row finds by what the library says, or several when it can't tell which is its own. A row that
+    finds none isn't there."""
+    rows = build_review(library_rows, {}, model_materials, graphics.MODE_NONE, naming, None, finish_codes, load_namings)
+    return dict([(row["key"], row["could_be"]) for row in rows if row["could_be"]])
+
+
 def build_review(library_rows, resolutions, model_materials, mode,
                  naming=None, pattern_index=None, finish_codes=None, load_namings=None, has_standards=True,
-                 pinned=None):
+                 pinned=None, blocked=None):
     """The review rows in library order, then the project's leftovers.
 
     ``pinned`` is {row key: a material's uid}: which material a row is, when that was found before its Mark or its Name was edited. An
     edit never makes a row another material's.
+
+    ``blocked`` is {row key: (reason, [uid])}: rows that can't be applied, because it isn't sure which of these materials they are. None of
+    the materials is another row's then, or a leftover.
 
     resolutions is {row key: resolution}, from graphics.resolve_library. A review row's "key" is its library row's
     identity (its "key", else source.row_key): its Mark, or name:<name> for a row without one. pattern_index is
@@ -400,18 +420,20 @@ def build_review(library_rows, resolutions, model_materials, mode,
 
     - The one with its "match_mark", the Mark it was loaded with (its Mark when absent).
     - With none, a row with a Name matches a material with no Mark that has the name the row would get without its
-      Mark, so that adding a Mark later updates the same material. That name is built from "match_name", the Name the
-      row was loaded with (its Name when absent), so a Name edited in the tool keeps the row on its material and the
-      Update renames it. A Name changed in Excel is a new row. A row loaded without a Mark whose load-time material
-      name is exactly an unmarked material's name keeps that material whatever the row order; other rows fall back
-      only to unmarked materials that no row has taken, each by one row only.
+      Mark, under the current naming, then the load-time and earlier ones, so that adding a Mark later updates the
+      same material. That name is built from "match_name", the Name the row was loaded with (its Name when absent), so
+      a Name edited in the tool keeps the row on its material and the Update renames it. A Name changed in Excel is a
+      new row. A row loaded without a Mark whose load-time material name is exactly an unmarked material's name keeps
+      that material whatever the row order; other rows fall back only to unmarked materials that no row has taken,
+      each by one row only.
     - Before that fallback, and after the exact Mark match, a row whose Mark (its Mark now, edited or not) no
       material holds also matches an unmarked material named exactly the name it gets with that Mark, under the
       current naming, then the load-time and earlier namings, then the same with the Mark it was loaded with when
       that was edited in the tool. Someone cleared the Mark in Revit; the Update puts it back, or sets the new one.
       It takes only what the Mark-less rows left.
 
-    A material name that another material has blocks the row.
+    A material name that another material has blocks the row. So does one that looks retired, because the row would not
+    find its material by it again.
 
     A shared Mark: when several live materials hold the row's "match_mark", the row matches the one named exactly as it
     expects (its names with match_mark, current naming first, then the load-time and earlier namings), and each other
@@ -424,9 +446,9 @@ def build_review(library_rows, resolutions, model_materials, mode,
     a row that reuses a retired material's Mark is new.
 
     load_namings lists the namings that the library's materials were named with, newest first: the naming saved in the
-    library, then its earlier ones. A row loaded without a Mark also matches the unmarked material named under each,
-    after an exact match under the current naming, so that a naming change renames the material even when an earlier
-    run did not. Marked rows match by Mark and ignore them.
+    library, then its earlier ones. A row whose Mark no material has also matches the unmarked material named under each,
+    after an exact match under the current naming, so that a naming change renames the material even when an earlier run
+    did not. A row that is found by its Mark ignores them.
 
     A row's attention lists the reasons that block it first, then the warnings, so that the reason under a row that
     can't apply is the block.
@@ -471,7 +493,8 @@ def build_review(library_rows, resolutions, model_materials, mode,
     # naming are reserved before any earlier naming's, then each earlier naming's newest first, and each row reserves
     # one material at most. Then a Marked row whose Mark no material holds reserves an unmarked material named exactly
     # its name with its Mark (its Mark was cleared in Revit), current naming first, then with the Mark it was loaded
-    # with when edited in the tool, from what the Mark-less rows left. A material is reserved for one row only.
+    # with when edited in the tool, from what the Mark-less rows left. The last are Marked rows and materials that are
+    # called as they would be without their Mark. A material is reserved for one row only.
     reserved = {}           # {unmarked material id: the key of the row it belongs to}
     by_key = {}             # {row key: the unmarked material reserved for it}
 
@@ -481,7 +504,7 @@ def build_review(library_rows, resolutions, model_materials, mode,
                 if each_key in by_key or pick >= len(names):
                     continue
                 unmarked = by_unmarked.get(names[pick])
-                if unmarked is not None and unmarked["id"] not in reserved:
+                if unmarked is not None and unmarked["id"] not in reserved and unmarked["id"] not in claimed:
                     reserved[unmarked["id"]] = each_key
                     by_key[each_key] = unmarked
 
@@ -491,10 +514,16 @@ def build_review(library_rows, resolutions, model_materials, mode,
         if uid in by_uid and by_uid[uid]["id"] not in claimed:
             pins[each_key] = by_uid[uid]
             claimed[by_uid[uid]["id"]] = each_key
+    blocked = blocked or {}
+    for each_key, (_, uids) in sorted(blocked.items()):
+        for uid in [uid for uid in uids if uid in by_uid]:
+            claimed.setdefault(by_uid[uid]["id"], each_key)
+    spoken_for = set(claimed)
     numbers = dict([(lib.get("key"), lib.get("row_number")) for lib in library_rows])
 
     mark_less = []
     marked = []
+    by_name_only = []
     for lib in library_rows:
         mark, name = source.text(lib.get("mark")), source.text(lib.get("name"))
         key = lib.get("key") or source.row_key(mark, name)
@@ -503,7 +532,9 @@ def build_review(library_rows, resolutions, model_materials, mode,
         match_mark = source.text(lib.get("match_mark", mark))
         match_name = source.text(lib.get("match_name", name))
         if not match_mark and match_name:
-            mark_less.append((key, _unmarked_names(match_name, naming, load_namings, True)))
+            mark_less.append((key, _unmarked_names(match_name, naming, load_namings)))
+        elif match_name and not holders(match_mark, name, match_name):
+            by_name_only.append((key, _unmarked_names(match_name, naming, load_namings)))
         # A Marked row takes an unmarked material when nothing holds its Mark: for the load-time Mark that is what
         # matching sees (holders, so a retired material named for another row does not stop it); a Mark edited in the
         # tool must be on no material at all.
@@ -513,6 +544,7 @@ def build_review(library_rows, resolutions, model_materials, mode,
             marked.append((key, _full_names(marks, name, match_name, naming, load_namings)))
     reserve(mark_less)
     reserve(marked)
+    reserve(by_name_only)
     for lib in library_rows:
         mark = source.text(lib.get("mark"))
         name = source.text(lib.get("name"))
@@ -559,17 +591,9 @@ def build_review(library_rows, resolutions, model_materials, mode,
                     shares.setdefault(other["id"], (match_mark, ALSO_HAS_MARK_NOTE.format(match_mark)))
             if pick is not None:
                 matches = [pick]
-        mine = by_key.get(key)
-        if not matches and mine is not None and mine["id"] not in claimed:
-            matches = [mine]
-        if not matches and match_name:
-            # The name without the Mark, from what no row reserved or matched.
-            for candidate in _unmarked_names(match_name, naming, load_namings, not match_mark):
-                unmarked = by_unmarked.get(candidate)
-                if (unmarked is not None and unmarked["id"] not in claimed
-                        and reserved.get(unmarked["id"], key) == key):
-                    matches = [unmarked]
-                    break
+        if not matches and key in by_key:
+            matches = [by_key[key]]
+        row["could_be"] = [each.get("uid") for each in matches]
         if len(matches) == 1:
             claimed.setdefault(matches[0]["id"], key)
         if len(matches) > 1:
@@ -604,10 +628,14 @@ def build_review(library_rows, resolutions, model_materials, mode,
         refused = refused_name_text(mark, name, naming) if writes_name else ""
         if refused:
             attention.append({"text": refused, "blocking": True})
+        if _is_retired(expected):
+            attention.append({"text": looks_retired_text(expected), "blocking": True})
         if not mark:
             attention.append({"text": "No Mark. Add one here or in the Excel file.", "blocking": False})
         if not name:
             attention.append({"text": "No Name. Add one here or in the Excel file.", "blocking": False})
+        if key in blocked:              # nothing else can be said of it for sure
+            attention = [{"text": blocked[key][0], "blocking": True}]
         # Blocking reasons first, then warnings, each in the order found (a stable sort).
         attention.sort(key=lambda item: not item["blocking"])
         row["attention"] = attention
@@ -637,7 +665,7 @@ def build_review(library_rows, resolutions, model_materials, mode,
             row["diffs"] = diffs
             row["action"] = ACTION_UPDATE if diffs else ACTION_UP_TO_DATE
         rows.append(row)
-    matched = set(row["material_id"] for row in rows if row["material_id"] is not None)
+    matched = set(row["material_id"] for row in rows if row["material_id"] is not None) | spoken_for
     rows.extend(_not_in_file_rows(library_rows, library_marks, model_materials, finish_codes,
                                   [naming] + load_namings, matched, shares))
     return rows

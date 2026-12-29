@@ -147,6 +147,20 @@ def underlay(host):
     plan.planes = {"ViewDepthPlane": (db.PlanViewRange.Current, 0.0), "TopClipPlane": (db.PlanViewRange.LevelAbove, 0.0), "CutPlane": (upper.Id, 4.0)}
 
 
+def no_doors(host):
+    """Revit refuses to tag them."""
+    host.doc.untaggable.update([door.Id.Value for door in host.doc.doors])
+
+
+def silent(host, yes):
+    """Python can't say what the project is like."""
+    control = host.window.control
+    if yes:
+        control.state = lambda: 1 / 0
+    else:
+        del control.state
+
+
 def undone_in_revit(host):
     """Somebody takes the tags away with Revit's own Undo."""
     for tag in [each for each in host.doc.all() if isinstance(each, rt.Tag)]:
@@ -155,7 +169,7 @@ def undone_in_revit(host):
 
 CONTROLS = {function.__name__: function for function in
             (step, queued, closed, changed, activate, away, another_view, unreadable, unconfirmed, mended, break_pill, parameterless_view, rename_type, views_total, tags_made, shown_view, selected_tags,
-             nested_link, host_column, underlay, undone_in_revit)}
+             nested_link, host_column, underlay, no_doors, silent, undone_in_revit)}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -1226,6 +1240,16 @@ assert.equal(await control("tags_made"), 3); assert.match(note(), /The tags are 
 assert.equal($("stale").textContent, "The tags are taken back, so these counts are old. Find the elements again.");
 ''')
 
+    def test_what_becomes_of_the_tags_before_a_run_that_made_none(self):
+        self.run_page(r'''
+await open();
+await act(box("Rooms")); await runAll(); await findNow();
+await control("no_doors"); await act(box("Doors")); await runAll();
+assert.equal($("report-title").textContent, "No tags were made. 3 elements got none.");
+assert.equal(given.made, 2); assert.ok(given.goes_on);
+assert.ok(note().startsWith("The 2 tags made before stay. Take back is then only for the new ones. This tries what got no tag once more. "), note());
+''')
+
     def test_a_press_that_can_do_nothing_promises_nothing(self):
         self.run_page(r'''
 await open();
@@ -1285,6 +1309,24 @@ assert.ok(shown("report")); assert.ok(shown("report-error"));
 assert.match($("report-error").textContent, /Another project is active in Revit/);
 assert.match($("report-title").textContent, /Stopped after 1 of 4 views\.$/);
 assert.ok(spoken.some(w => /Another project is active/.test(w)));
+''')
+
+    def test_a_run_that_ends_without_a_state(self):
+        self.run_page(r'''
+await open();
+await checkAll();
+await pressRun(); await onward();
+await control("silent", true);
+for (const event of await control("step")) await happen(event);
+assert.equal(note(), "division by zero."); assert.ok(problem()); assert.ok(!$("main-body").inert, "the page doesn't wait anymore");
+assert.equal(spoken.filter(w => w === "division by zero.").length, 1);
+nothingWaits("tag"); waiting("look_again");
+await control("silent", false);
+await settle(); await held();
+assert.equal(note(), "division by zero.", "it is still what the user has to know");
+assert.equal(given.made, 14); assert.equal(number("Doors"), "0 to tag"); assert.ok(shown("btn-show-report"));
+await act($("btn-show-report")); assert.match($("report-title").textContent, /^14 tags in 1 view\./);
+await findNow(); assert.ok(!problem());
 ''')
 
     def test_what_nobody_knows_is_said(self):

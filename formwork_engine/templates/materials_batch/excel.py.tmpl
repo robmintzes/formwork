@@ -10,8 +10,7 @@ import {{ ns }}_materials_source as source
 
 __author__ = {{ author_literal }}
 
-LIST_NAMES = (("graphics", "MB_Graphics"), ("surface", "MB_SurfacePatterns"),
-              ("drafting", "MB_DraftingPatterns"), ("yes_no", "MB_YesNo"))
+LIST_NAMES = library.LIST_NAMES
 
 # The formatting pass. dress_spec decides what to do, as data; _apply_dress runs it through Excel. Office enumeration values are
 # numbers, so no interop assembly is needed.
@@ -794,7 +793,7 @@ def _write_lists(wb, sheets, lists, session):
             for row, value in enumerate(values):
                 block[row, 0] = value
             _set_range_property(sheet, u"{0}1:{0}{1}".format(column, len(values)), "Value2", block, session)
-            # Adding an existing name replaces it.
+            # Adding an existing name replaces it, so library.in_the_way has looked whose it is.
             _release_all([_com_call(names, "Add", name, u"='{0}'!${1}$1:${1}${2}".format(
                 library.LISTS_SHEET, column, len(values)))], session)
         _com_set(sheet, "Visible", _XL_SHEET_VERY_HIDDEN)
@@ -1085,7 +1084,7 @@ def write_version(loaded, plan, metadata, origin, temp, session):
     poisoned: the temp file is removed, the session is ended through end_session (quit, or handed over when a user workbook is
     open in it; never killed), and RuntimeError is raised.
     """
-    if os.path.exists(temp):        # library.leftover_files has looked for it, so this one isn't of this run
+    if os.path.exists(temp):        # so it isn't of this run
         raise RuntimeError(u"{0} is there already. Press Read again.".format(library.display_name(temp)))
     try:
         _fill_workbook(session.app(), loaded, plan, metadata, origin, temp, session)
@@ -1125,14 +1124,15 @@ def write_new_library(rows, temp, session, lists, metadata):
     _write_new_xlsx(_with_columns(grid, 1), temp, session, lists=lists, metadata=metadata)
 
 
-def import_table(origin, temp, session, lists, metadata):
-    """Write a CSV, or an Excel file's material sheet, as a new .xlsx library with the tool's columns to temp.
+def import_table(read, temp, session, lists, metadata):
+    """Write a CSV, or an Excel file's material sheet, as a new .xlsx library with the tool's columns to temp. ``read`` is what
+    library.import_grid has read of it.
 
     Every cell comes across as text, exactly as written (leading and trailing spaces included; an empty cell stays empty). A
     library's own data comes along to the new one. Title rows above the header come across too, and the formatting pass works
-    from the detected header row. An Excel file brings its material sheet only, as values. The origin is never changed.
+    from the detected header row. An Excel file brings its material sheet only, as values.
     """
-    grid, loaded = library.import_grid(origin)
+    grid, loaded = read
     header_row = loaded["header_row_number"]
     if not loaded["has_tool_columns"]:
         grid = _with_columns(grid, header_row)
@@ -1184,8 +1184,9 @@ def _write_new_xlsx(grid, temp, session, lists=None, metadata=None, snapshot=Non
     and released by _close_workbook, and _collect() below finalizes the wrappers.
     """
     session.dress_problems = []
-    if os.path.exists(temp):        # library.leftover_files has looked for it, so this one isn't of this run
+    if os.path.exists(temp):        # so it isn't of this run
         raise RuntimeError(u"{0} is there already. Choose another name.".format(library.display_name(temp)))
+    saved = False
     try:
         from System import Array, Object
         app = session.app()
@@ -1217,6 +1218,7 @@ def _write_new_xlsx(grid, temp, session, lists=None, metadata=None, snapshot=Non
                 _fill_metadata(meta, metadata or {}, snapshot or {}, session)
             session.dress_problems = _dress(wb, ws, sheets, lambda: _new_library_spec(grid, lists, header_row), session)
             _com_call(wb, "SaveAs", temp, _XL_OPEN_XML_WORKBOOK)
+            saved = True
         finally:
             _release_all(held, session)
             _close_workbook(wb, session)
@@ -1229,8 +1231,9 @@ def _write_new_xlsx(grid, temp, session, lists=None, metadata=None, snapshot=Non
         if session.poisoned:
             # After SaveAs the workbook we could not close is named temp.
             ended = _end_poisoned(session, [temp])
+        if session.poisoned or not saved:
+            _discard_partial(temp, session.notes)
     if session.poisoned:
-        _discard_partial(temp, session.notes)
         log(u"Materials Batch: the new library was not saved: {}", session.exit_path)
         raise RuntimeError(u"Materials Batch could not close the new library in its hidden Excel, so it {0}. Nothing was "
                            u"saved.".format(ended))

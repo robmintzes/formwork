@@ -13,6 +13,7 @@ import importlib
 import io
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
@@ -302,7 +303,7 @@ class ReadingTests(Case):
 
     def test_the_tools_own_sheets_are_never_the_library(self):
         path = write_xlsx(self.folder / "Lib.xlsx", [
-            (library.LISTS_SHEET, [["Mark", "Name"], ["XX-01", "From the list sheet"]], "veryHidden"),
+            (library.LISTS_SHEET, [["Standard", "None", "None", "Yes"], ["Custom", "Name", "Mark", "No"], ["", "XX-01"]], "veryHidden"),
             (library.METADATA_SHEET, [[library.METADATA_TITLE], ["Mark", "Name"], ["XX-02", "From the other one"]], "veryHidden"),
             ("Materials", [["Mark", "Name"], ["XX-TL-03", "Tile"]], "")])
         self.assertEqual([row["mark"] for row in library.read_library(path)["rows"]], ["XX-TL-03"])
@@ -313,6 +314,23 @@ class ReadingTests(Case):
             with self.assertRaises(ValueError) as caught:
                 library.read_library(path)
             self.assertIn("a sheet called {} that is not from this tool".format(name), str(caught.exception))
+
+    def test_the_sheet_with_the_lists_is_the_tools_only_when_it_looks_so(self):
+        own = [["Standard", "None", "None", "Yes"], ["Custom", "Brick", "Sand", "No"], ["", "Sand"]]
+        cases = [(own, True), ([["Old Standard", "None", "None", "Yes"], ["Custom", "", "", "No"]], True), ([], True), ([["Standard"], ["Custom"]], True),
+                 ([["Suppliers"], ["Any"]], False), ([line + ["mine"] for line in own], False), ([["Standard", "None", "None", "Yes"], ["Custom", "", "", "Perhaps"]], False),
+                 ([["", "Brick"]], False), (own + [["mine"]], False)]
+        for lines, fine in cases:
+            path = write_xlsx(self.folder / "Lib.xlsx", [("Materials", [["Mark"], ["XX-01"]], ""), (library.METADATA_SHEET, [[library.METADATA_TITLE]], "veryHidden"),
+                                                         (library.LISTS_SHEET, lines, "veryHidden")])
+            with self.subTest(lines=lines):
+                if fine:
+                    self.assertEqual(len(library.read_library(path)["rows"]), 1)
+                else:
+                    with self.assertRaises(ValueError) as caught:
+                        library.read_library(path)
+                    self.assertIn("a sheet called _MaterialsBatchLists that is not from this tool", str(caught.exception))
+        self.assertFalse(library._are_lists([{"values": {"A": "Standard"}, "formulas": ["A"]}]))
 
     def test_columns_are_the_tools_with_its_sheet_and_most_of_them_or_when_all_are_there(self):
         for count, own in ((7, False), (8, True), (12, True)):
@@ -375,7 +393,7 @@ class ImportCheckTests(Case):
         self.assertEqual(library.inspect_import(path), {
             "ok": True, "no_mark_column": False, "headers": ["Mark", "Name", "Comments"], "count": 4, "has_name_column": True,
             "has_comments_column": True, "no_mark_rows": [4], "no_name_rows": [2], "duplicates": [("PT-05", [2, 3, 5])],
-            "has_tool_columns": False, "doubtful": [], "error": ""})
+            "has_tool_columns": False, "doubtful": [], "in_the_way": "", "error": ""})
         done = write_library(self.folder / "L.xlsx", "Mark,Name,Graphics,Surface FG Color\nPT-05,A,,\n")
         self.assertIs(library.inspect_import(done)["has_tool_columns"], True)
 
@@ -714,6 +732,11 @@ class PutAwayTests(Case):
                 self.assertNotRegex(content.decode("utf-8"), pattern, name)
 
 
+def plain_name(text):
+    """Without what is random in the names of the working files."""
+    return re.sub("-[0-9a-f]{8}[.]", ".", text)
+
+
 class SwapTests(Case):
     def pair(self, dest="Lib.xlsx", old="old", new="new"):
         stem, extension = os.path.splitext(dest)
@@ -750,8 +773,11 @@ class SwapTests(Case):
         before = more.pop("before", None)
         if before:
             before()
-        outcome, message = library.swap_in(temp, lib, sleep=more.get("sleep", lambda seconds: None))
-        return outcome, message, {name: self.read(name) for name in self.names()}
+        made = library.checksum(temp)
+        if more.get("then"):
+            more["then"](temp)
+        outcome, message = library.swap_in(temp, lib, made, sleep=more.get("sleep", lambda seconds: None), keep=more.get("keep", True))
+        return outcome, message, {plain_name(name): self.read(name) for name in self.names()}
 
     def test_a_new_version_takes_the_librarys_place(self):
         self.assertEqual(self.swap(), ("done", "", {"Lib.xlsx": "new"}))
@@ -767,6 +793,50 @@ class SwapTests(Case):
         outcome, message, files = self.swap(before=lambda: self.put("Lib.xlsx", "theirs"))
         self.assertEqual((outcome, files), ("conflict", {"Lib.xlsx": "theirs", "Lib.conflict.xlsx": "new"}))
         self.assertIn("so that version stays. The new version is beside it: Lib.conflict.xlsx.", message)
+
+    def test_two_saves_by_somebody_else(self):
+        """One right before the new version comes, and one before what was there is put back, or while that is done."""
+        real = File.Replace
+        for before_it_is_looked_at, last, other in ((True, "theirs, again", "theirs"), (False, "theirs", "theirs, again")):
+            with self.subTest(before_it_is_looked_at=before_it_is_looked_at):
+                calls = []
+
+                def replace(origin, destination, backup):
+                    if calls and not before_it_is_looked_at:
+                        self.put("Lib.xlsx", "theirs, again")
+                    real(origin, destination, backup)
+                    if not calls and before_it_is_looked_at:
+                        self.put("Lib.xlsx", "theirs, again")
+                    calls.append(1)
+                with mock.patch.object(File, "Replace", replace):
+                    outcome, message, files = self.swap(before=lambda: self.put("Lib.xlsx", "theirs"))
+                self.assertEqual((outcome, files), ("conflict", {"Lib.xlsx": last, "Lib.materialsbatch-old.xlsx": other, "Lib.conflict.xlsx": "new"}))
+                self.assertIn("Somebody saved Lib.xlsx more than once at the same time.", message)
+                self.assertIn("The new version is beside it: Lib.conflict.xlsx.", message)
+                for name in self.names():
+                    File.Delete(self.path(name))
+
+    def test_a_save_right_after_the_new_version_came(self):
+        real = File.Replace
+
+        def replace(origin, destination, backup):
+            real(origin, destination, backup)
+            self.put("Lib.xlsx", "theirs")
+        with mock.patch.object(File, "Replace", replace):
+            outcome, message, files = self.swap()
+        self.assertEqual((outcome, files), ("conflict", {"Lib.xlsx": "theirs", "Lib.conflict.xlsx": "new"}))
+
+    def test_a_new_version_that_is_not_what_was_looked_at(self):
+        outcome, message, files = self.swap(then=lambda temp: Path(temp).write_text("another", encoding="utf-8"))
+        self.assertEqual((outcome, files), ("failed", {"Lib.xlsx": "old", "Lib.materialsbatch-new.xlsx": "another"}))
+        self.assertIn("is not what the tool has written anymore", message)
+
+    def test_what_can_be_made_again_is_not_kept(self):
+        with mock.patch.object(File, "Replace", sharing):
+            outcome, message, files = self.swap(keep=False)
+        self.assertEqual((outcome, message, files), ("failed", "Lib.xlsx could not be replaced ([Errno 32] busy).", {"Lib.xlsx": "old"}))
+        outcome, message, files = self.swap(keep=False, before=lambda: self.put("Lib.xlsx", "theirs"))
+        self.assertEqual((outcome, files), ("conflict", {"Lib.xlsx": "theirs"}))
 
     def test_what_somebody_saves_between_two_attempts_stays(self):
         real, calls = File.Replace, []
@@ -785,13 +855,13 @@ class SwapTests(Case):
         real = File.Replace
 
         def one_way(origin, destination, backup):
-            if ".materialsbatch-old." in origin:
+            if ".materialsbatch-old-" in origin:
                 raise ValueError("No way back.")
             real(origin, destination, backup)
         with mock.patch.object(File, "Replace", one_way):
             outcome, message, files = self.swap(before=lambda: self.put("Lib.xlsx", "theirs"))
         self.assertEqual((outcome, files), ("conflict", {"Lib.xlsx": "new", "Lib.materialsbatch-old.xlsx": "theirs"}))
-        self.assertIn("That version is beside it now: Lib.materialsbatch-old.xlsx.", message)
+        self.assertIn("That version is beside it now: Lib.materialsbatch-old.xlsx.", plain_name(message))
 
     def test_a_backup_with_somebodys_version_is_never_deleted(self):
         """Windows has moved a newer version to the backup and stopped, and then somebody saves once more."""
@@ -822,7 +892,7 @@ class SwapTests(Case):
         with mock.patch.object(File, "Replace", sharing), mock.patch.object(File, "Move", side_effect=clr_error()):
             outcome, message, files = self.swap()
         self.assertEqual((outcome, files), ("failed", {"Lib.xlsx": "old", "Lib.materialsbatch-new.xlsx": "new"}))
-        self.assertIn("beside it: Lib.materialsbatch-new.xlsx.", message)
+        self.assertIn("beside it: Lib.materialsbatch-new.xlsx.", plain_name(message))
 
     def test_a_replace_that_stops_after_the_backup_puts_the_old_library_back(self):
         def half(origin, destination, backup):
@@ -846,11 +916,29 @@ class SwapTests(Case):
 class OneRunTests(Case):
     def test_the_copy_is_what_was_read_or_there_is_none(self):
         lib = self.lib("Mark,Name\nXX-01,Tile\n")
-        copy = library.origin_path_for(lib["path"])
+        copy, other = library.origin_path_for(lib["path"]), library.origin_path_for(lib["path"])
         self.assertIs(library.take_copy(lib, copy), True)
-        self.assertEqual((os.path.basename(copy), Path(copy).read_bytes()), ("Lib.materialsbatch-origin.xlsx", Path(lib["path"]).read_bytes()))
+        self.assertEqual((plain_name(os.path.basename(copy)), Path(copy).read_bytes()), ("Lib.materialsbatch-origin.xlsx", Path(lib["path"]).read_bytes()))
+        self.assertNotEqual(copy, other)
         self.put("Lib.xlsx", "changed")
-        self.assertIs(library.take_copy(lib, copy), False)
+        self.assertIs(library.take_copy(lib, other), False)
+        with self.assertRaises(ValueError):
+            library.take_copy(lib, copy)
+        with mock.patch.object(library.shutil, "copyfile", side_effect=lambda path, target: (Path(target).write_text("half"), sharing())):
+            with self.assertRaises(OSError):
+                library.take_copy(lib, library.origin_path_for(lib["path"]))
+        self.assertEqual(len(self.names()), 3, "nothing is left of half a copy")
+
+    def test_only_what_the_tool_made_is_put_away(self):
+        path = self.put("Lib.materialsbatch-new-0a1b2c3d.xlsx", "ours")
+        made = library.checksum(path)
+        self.put("Lib.materialsbatch-new-0a1b2c3d.xlsx", "theirs")
+        library.remove_own(path, made)
+        self.assertTrue(os.path.exists(path))
+        self.put("Lib.materialsbatch-new-0a1b2c3d.xlsx", "ours")
+        library.remove_own(path, made)
+        self.assertFalse(os.path.exists(path))
+        library.remove_own(path, made)
 
     def test_two_runs_do_not_write_at_once(self):
         first, second = library.Lease(self.path("Lib.xlsx")), library.Lease(self.path("Lib.xlsx"))
@@ -884,7 +972,7 @@ class WorkingFileTests(Case):
         self.assertEqual([library.leftover_kind(name) for name in names], ["temp", "temp", "backup"])
 
     def test_the_tools_own_files_are_recognized(self):
-        for name in ("Lib.pending.xlsx", "Lib.pending.2.xlsx", "Lib.materialsbatch-old.xlsm", "Lib.materialsbatch-new.csv", "lib.PENDING.XLSX"):
+        for name in ("Lib.pending.xlsx", "Lib.pending.2.xlsx", "Lib.materialsbatch-old.xlsm", "Lib.materialsbatch-new.csv", "lib.PENDING.XLSX", "Lib.materialsbatch-new-0a1b2c3d.xlsx"):
             self.assertTrue(library.is_working_file(self.path(name)), name)
         for name in ("Lib.xlsx", "pending list.xlsx", "Lib.csv", "Lib.materialsbatch.json"):
             self.assertFalse(library.is_working_file(self.path(name)), name)
@@ -900,24 +988,33 @@ class WorkingFileTests(Case):
         self.assertEqual(found, ["Lib.pending.xlsx", "Lib.conflict.2.xlsx", "Lib.materialsbatch-old.xlsx", "Lib.materialsbatch-new.xlsx",
                                  "Lib.materialsbatch-second.xlsx", "Lib.materialsbatch-origin.xlsx"])
         self.assertEqual([library.leftover_kind(name) for name in found], ["pending", "conflict", "backup", "temp", "temp", "temp"])
+        dest = self.put("New.xlsx")
+        for name in ("New.pending.10.xlsx", "New.pending.9.xlsx", "New.materialsbatch-new-0a1b2c3d.xlsx", "New.materialsbatch-import-0a1b2c3d.xlsx", "New.materialsbatch-new-mine.xlsx"):
+            self.put(name)
+        found = [os.path.basename(path) for path in library.leftover_files(dest)]
+        self.assertEqual(found, ["New.pending.9.xlsx", "New.pending.10.xlsx", "New.materialsbatch-new-0a1b2c3d.xlsx", "New.materialsbatch-import-0a1b2c3d.xlsx"])
+        self.assertEqual([library.leftover_kind(name) for name in found], ["pending", "pending", "temp", "import"])
 
 
 class CopyAndImportTests(Case):
     def test_a_new_file_goes_where_nothing_is_or_where_the_user_said_so(self):
         temp = self.put("New.materialsbatch-new.xlsx", "new")
         dest = self.path("New.xlsx")
-        library.publish(temp, dest, None)
+        with self.assertRaises(ValueError):
+            library.publish(temp, dest, None, "another checksum")
+        library.publish(temp, dest, None, library.checksum(temp))
         self.assertEqual((self.names(), self.read("New.xlsx")), (["New.xlsx"], "new"))
         there = library.fingerprint(dest)
         self.put("New.materialsbatch-new.xlsx", "newer")
+        made = library.checksum(temp)
         with self.assertRaises(ValueError):
-            library.publish(temp, dest, None)
+            library.publish(temp, dest, None, made)
         self.put("New.xlsx", "somebody's")
         with self.assertRaises(ValueError) as caught:
-            library.publish(temp, dest, there)
+            library.publish(temp, dest, there, made)
         self.assertIn("Somebody has just saved New.xlsx", str(caught.exception))
         self.assertEqual((self.read("New.xlsx"), self.read("New.materialsbatch-new.xlsx")), ("somebody's", "newer"))
-        library.publish(temp, dest, library.fingerprint(dest))
+        library.publish(temp, dest, library.fingerprint(dest), made)
         self.assertEqual((self.names(), self.read("New.xlsx")), (["New.xlsx"], "newer"))
 
     def test_a_new_file_that_a_scanner_holds_for_a_moment(self):
@@ -935,7 +1032,7 @@ class CopyAndImportTests(Case):
     def captured(self, origin, **kwargs):
         seen = {}
         with mock.patch.object(excel, "_write_new_xlsx", lambda grid, temp, session, **more: seen.update(more, grid=grid)):
-            excel.import_table(origin, self.path("New.xlsx"), None, kwargs.get("lists"), {"mode": "new"})
+            excel.import_table(library.import_grid(origin), self.path("New.xlsx"), None, kwargs.get("lists"), {"mode": "new"})
         return seen
 
     def test_import_keeps_title_rows_and_dresses_from_the_header(self):
@@ -1254,8 +1351,7 @@ class WriteTests(ExcelCase):
         return lib, dict(plan, lists=library.pattern_lists({}))
 
     def write(self, lib, plan, session, metadata=None):
-        path = lib["path"]
-        excel.write_version(lib, plan, metadata or {}, library.origin_path_for(path), library.temp_path_for(path), session)
+        excel.write_version(lib, plan, metadata or {}, self.path("Lib.materialsbatch-origin.xlsx"), self.path("Lib.materialsbatch-new.xlsx"), session)
 
     def test_a_write_fills_a_copy_and_releases_everything(self):
         lib, plan = self.library_and_plan()
@@ -1299,7 +1395,7 @@ class WriteTests(ExcelCase):
 
     def test_a_workbook_that_will_not_close_poisons_the_session(self):
         lib, plan = self.library_and_plan()
-        session, app = self.started(stuck=True, open_books=[library.origin_path_for(lib["path"])])
+        session, app = self.started(stuck=True, open_books=[self.path("Lib.materialsbatch-origin.xlsx")])
         with self.assertRaises(RuntimeError) as raised:
             self.write(lib, plan, session)
         self.assertEqual(str(raised.exception), "Materials Batch could not close Lib.xlsx in its hidden Excel, so it asked that Excel to quit. "
@@ -1307,20 +1403,20 @@ class WriteTests(ExcelCase):
         self.assertEqual(session.poisoned, "close workbook: OSError: close refused")
         self.assertEqual(session.exit_path, "exited; close workbook: OSError: close refused")
         self.assertIn(("Quit",), app.events)
-        self.assertFalse(os.path.exists(library.temp_path_for(lib["path"])))
+        self.assertEqual(self.names(), ["Lib.xlsx"])
         with self.assertRaises(RuntimeError) as again:
             session.app()
         self.assertIn("ExcelSession is closed: close workbook", str(again.exception))
 
     def test_a_poisoned_session_that_holds_a_users_workbook_is_handed_over(self):
         lib, plan = self.library_and_plan()
-        session, app = self.started(stuck=True, open_books=[library.origin_path_for(lib["path"]), "C:/x/Budget.xlsx"])
+        session, app = self.started(stuck=True, open_books=[self.path("Lib.materialsbatch-origin.xlsx"), "C:/x/Budget.xlsx"])
         with self.assertRaises(RuntimeError) as raised:
             self.write(lib, plan, session)
         self.assertIn("so it made that Excel visible instead of quitting it, because it also holds C:/x/Budget.xlsx.", str(raised.exception))
         self.assertNotIn(("Quit",), app.events)
         self.assertEqual((app.Visible, self.jobs), (True, [("released", "JOB")]))
-        self.assertFalse(os.path.exists(library.temp_path_for(lib["path"])))
+        self.assertEqual(self.names(), ["Lib.xlsx"])
 
     def test_a_new_library_that_will_not_close_is_abandoned(self):
         for books, ended in ((["C:/x/Budget.xlsx"], "handed over"), ([], "exited")):
@@ -1330,6 +1426,15 @@ class WriteTests(ExcelCase):
             self.assertIn("could not close the new library", str(raised.exception))
             self.assertTrue(session.exit_path.startswith(ended), session.exit_path)
             self.assertEqual(self.names(), [])
+
+    def test_a_new_library_that_cannot_be_saved_leaves_nothing(self):
+        def half(book, path, file_format):
+            Path(path).write_bytes(b"half")
+            raise IOError("The disk is full.")
+        session, app = self.started()
+        with mock.patch.object(Book, "SaveAs", half), self.assertRaises(IOError):
+            excel.write_new_library([{"mark": "XX-01"}], self.path("New.materialsbatch-new.xlsx"), session, None, {})
+        self.assertEqual((self.names(), session.closed), ([], False))
 
     def test_a_write_that_fails_leaves_the_session_open(self):
         session, app = self.started()
