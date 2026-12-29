@@ -338,7 +338,7 @@ def _of_element(project, tag, text):
         if not project.all_loaded:
             return {"kind": kind, "why": LOST_WITH_LINKS}
         if things and all(each["there"] for each in things):
-            things = things + [{"name": "", "category": "", "link": "", "there": False}] if len(things) > 1 else []
+            things.append(_thing(None, None))           # Revit only names what is left: the tag still belongs there
     return {"kind": kind, "on": things, "empty": empty}
 
 

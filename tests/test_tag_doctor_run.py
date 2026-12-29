@@ -215,7 +215,7 @@ class FactTests(ToolCase):
         gone = Reference(types.SimpleNamespace(Id=revit.ElementId(987654)), doc.link)
         tag = self.tag(on=[doc.doors[0], gone])
         self.assertTrue(tag.IsOrphaned)
-        self.assertEqual(self.one(tag)[:3], ("lost", "What they were on is gone.", "delete"), "one reference is left, which Revit calls orphaned")
+        self.assertEqual(self.one(tag)[:3], ("lost", "They were on several elements, and some are gone.", ""), "Revit only names the one that is left")
         tag = self.tag(on=[doc.doors[0], doc.doors[1], gone])
         self.assertEqual(self.one(tag)[:3], ("lost", "They were on several elements, and some are gone.", ""))
 
