@@ -1,0 +1,373 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Copy Filters: a read-only inventory of the project's view templates.
+
+One pass over the document's views returns:
+
+    templates       the view templates of the graphics view types, each with its group label, its state for one
+                    controlling parameter ("ok", "uncontrolled" or "busy"), its workshared owner, what the section's
+                    read_items found on it, and the views that use it (name, sheet number, dependent count, and the
+                    view family type the view was made from: type_id and type_name)
+    sources         what a tool can copy from: templates with at least one item, views that keep their own items,
+                    and views whose items come from a source template
+    template_names  every view template name in the document, of every view type (for copy naming)
+    view_type_names every view family type name in the document, of every view family (for naming a new view type)
+
+It never names the thing being copied: the caller passes in the controlling BuiltInParameter and its own
+read_items(view) -> [int]. No transactions, no geometry, no bounding boxes, and no view or sheet is
+opened. It is read when the window opens and again after each run; nothing here is called per click.
+
+Runs inside Revit on IronPython 2.7.12: ASCII source, unicode text, no f-strings.
+"""
+
+from Autodesk.Revit.DB import (
+    BuiltInParameter, CheckoutStatus, Element, ElementId, FilteredElementCollector, View, ViewFamilyType, ViewType,
+    WorksharingUtils,
+)
+
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+
+__author__ = {{ author_literal }}
+
+try:
+    _TEXT = unicode  # IronPython 2.7
+except NameError:
+    _TEXT = str      # CPython 3
+
+
+# The view types whose templates and views carry graphics settings (visibility and graphic overrides).
+GRAPHICS_VIEW_TYPES = (
+    ViewType.FloorPlan,
+    ViewType.CeilingPlan,
+    ViewType.ThreeD,
+    ViewType.Section,
+    ViewType.Elevation,
+    ViewType.Detail,
+    ViewType.AreaPlan,
+    ViewType.EngineeringPlan,
+)
+
+# (ViewType name, group label), in the order the groups are shown. Elevation, Section and Detail share one group, as
+# Revit's own view template dialog groups them (a section template can report ViewType Elevation).
+GROUP_LABELS = (
+    ("FloorPlan", u"Floor plans"),
+    ("CeilingPlan", u"Ceiling plans"),
+    ("ThreeD", u"3D views"),
+    ("Elevation", u"Elevations, sections, and details"),
+    ("Section", u"Elevations, sections, and details"),
+    ("Detail", u"Elevations, sections, and details"),
+    ("AreaPlan", u"Area plans"),
+    ("EngineeringPlan", u"Structural plans"),
+)
+
+
+def _group_order():
+    order = []
+    for _name, label in GROUP_LABELS:
+        if label not in order:
+            order.append(label)
+    return tuple(order)
+
+
+# Each group label once, in display order.
+GROUP_ORDER = _group_order()
+
+# What VIEWER_SHEET_NUMBER reads on a view that is on no sheet: no parameter (None), an empty string, or "---".
+# Revit 2024 and 2026 read "---"; the other two stay as a guard.
+UNPLACED_SHEET_NUMBERS = (u"", u"---")
+
+# Template states, as the planner and the page read them.
+STATE_OK = "ok"
+STATE_UNCONTROLLED = "uncontrolled"
+STATE_BUSY = "busy"
+
+# Why a view is a source of its own: it has no template, or its template does not control the parameter. The second
+# is a code, not display text: the tool words it for the page with its own noun.
+REASON_NO_TEMPLATE = u"no template"
+REASON_UNCONTROLLED = u"uncontrolled"
+
+
+# --- dependent views ------------------------------------------------------------------------------------------
+#
+# Measured in Revit 2024 and 2026: a dependent view follows its primary's view
+# template, so assigning a template to the primary carries its dependents with it; assigning a template to a
+# dependent directly commits but is silently ignored, and the dependent stays with its primary. So a dependent is
+# never a row of its own: it is counted on its primary (each view's "dependents"), it is not a source of its own, and
+# the runner assigns only the primary, never a dependent.
+
+
+def primary_view_id(view):
+    """The int ID of the view's primary view when the view is a dependent, else None."""
+    primary = view.GetPrimaryViewId()
+    if primary is None:
+        return None
+    value = eid_int(primary)
+    if value == eid_int(ElementId.InvalidElementId):
+        return None
+    return value
+
+
+def dependent_view_ids(view):
+    """The int IDs of the view's dependent views (empty for a view that has none)."""
+    return [eid_int(value) for value in view.GetDependentViewIds()]
+
+
+# --- small helpers -------------------------------------------------------------------------------------------------
+
+
+def _text(value):
+    if value is None:
+        return u""
+    if isinstance(value, _TEXT):
+        return value
+    return _TEXT(value)
+
+
+def _clean(value):
+    return _text(value).strip()
+
+
+def _fold(value):
+    # str.casefold is not available in IronPython 2.7; the planner compares names the same way.
+    return _clean(value).lower()
+
+
+def _by_name(record):
+    return (_fold(record["name"]), record["id"])
+
+
+def group_label(view_type_name):
+    """The group label for a ViewType name ("FloorPlan" -> "Floor plans"); None for a type with no group."""
+    for name, label in GROUP_LABELS:
+        if name == view_type_name:
+            return label
+    return None
+
+
+def sheet_number(raw):
+    """VIEWER_SHEET_NUMBER's raw string -> the sheet number, or None when the view is on no sheet."""
+    text = _clean(raw)
+    if text in UNPLACED_SHEET_NUMBERS:
+        return None
+    return text
+
+
+# --- reading the model ---------------------------------------------------------------------------------------------
+
+def all_views(doc):
+    """Every View element in the document (templates included), from one collector pass."""
+    return list(FilteredElementCollector(doc).OfClass(View))
+
+
+def view_template_names(doc):
+    """Every view template name in the document, of every view type."""
+    return sorted([_clean(view.Name) for view in all_views(doc) if view.IsTemplate], key=_fold)
+
+
+def element_type_name(element_type):
+    """An ElementType's name, u"" when it cannot be read.
+
+    Under pyRevit's IronPython, element.Name raises AttributeError on an ElementType (a view family type included),
+    so the .NET property getter is called first, then the plain attribute, then the type-name parameters. A name that
+    cannot be read is logged, never swallowed into a lookup that silently misses.
+    """
+    readers = (
+        lambda: Element.Name.GetValue(element_type),
+        lambda: Element.Name.__get__(element_type),
+        lambda: element_type.Name,
+    )
+    for read in readers:
+        try:
+            value = read()
+        except Exception:
+            continue
+        if value is not None:
+            return _clean(value)
+    for label in ("SYMBOL_NAME_PARAM", "ALL_MODEL_TYPE_NAME"):
+        try:
+            parameter = element_type.get_Parameter(getattr(BuiltInParameter, label))
+            if parameter is not None and parameter.HasValue:
+                return _clean(parameter.AsString())
+        except Exception:
+            continue
+    log(u"Copy Filters: could not read the name of type {0}", eid_int(element_type.Id))
+    return u""
+
+
+def view_type_names_by_id(doc):
+    """{int ID: name} for every view family type in the document, of every view family."""
+    names = {}
+    for family_type in FilteredElementCollector(doc).OfClass(ViewFamilyType):
+        names[eid_int(family_type.Id)] = element_type_name(family_type)
+    return names
+
+
+def view_type_names(doc):
+    """Every view family type name in the document, of every view family (a new type's name must avoid them all)."""
+    return sorted([name for name in view_type_names_by_id(doc).values() if name], key=_fold)
+
+
+def view_type_id(view):
+    """The int ID of the view family type the view was made from, or None when it reports none."""
+    value = eid_int(view.GetTypeId())
+    if value == eid_int(ElementId.InvalidElementId):
+        return None
+    return value
+
+
+def parameter_int_id(controlling_param):
+    """The int ID of a BuiltInParameter, as GetNonControlledTemplateParameterIds reports it."""
+    return eid_int(ElementId(controlling_param))
+
+
+def controls_parameter(template, parameter_id):
+    """True when the template controls the parameter (its Include box is on): parameter_id, an int, is not in the
+    template's non-controlled set."""
+    try:
+        non_controlled = template.GetNonControlledTemplateParameterIds()
+    except Exception as error:
+        log(u"Copy Filters: could not read the non-controlled parameters of {0} ({1}): {2}",
+            _clean(template.Name), eid_int(template.Id), error)
+        return False
+    for value in non_controlled:
+        if eid_int(value) == parameter_id:
+            return False
+    return True
+
+
+def checked_out_by_other(doc, element_id):
+    """(True, owner) when another user has the element in a workshared model, else (False, None).
+
+    owner is the user name Revit reports, or None when it reports none. GetCheckoutStatus answers from Revit's local
+    cache (its Help says so), which suits a list a person reads; the runner asks again just before it writes, and a
+    commit that touches someone else's element does not return Committed.
+    """
+    if not doc.IsWorkshared:
+        return False, None
+    status = WorksharingUtils.GetCheckoutStatus(doc, element_id)
+    # Revit 2024 and 2026 bind the plain overload and return a CheckoutStatus. The tuple guard stays for an engine
+    # that binds the overload with the owner out-parameter.
+    if isinstance(status, tuple):
+        status = status[0]
+    if status != CheckoutStatus.OwnedByOtherUser:
+        return False, None
+    owner = None
+    try:
+        owner = _clean(WorksharingUtils.GetWorksharingTooltipInfo(doc, element_id).Owner) or None
+    except Exception as error:
+        log(u"Copy Filters: no owner name for element {0}: {1}", eid_int(element_id), error)
+    return True, owner
+
+
+def _graphics_type_name(view):
+    """The view's ViewType name ("FloorPlan") when it is one of GRAPHICS_VIEW_TYPES, else None."""
+    view_type = view.ViewType
+    if view_type not in GRAPHICS_VIEW_TYPES:
+        return None
+    return _TEXT(view_type)
+
+
+def _view_sheet_number(view):
+    parameter = view.get_Parameter(BuiltInParameter.VIEWER_SHEET_NUMBER)
+    return sheet_number(None if parameter is None else parameter.AsString())
+
+
+def _template_record(doc, template, template_id, type_name, controls, read_items):
+    owner = None
+    if not controls:
+        state = STATE_UNCONTROLLED
+    else:
+        busy, owner = checked_out_by_other(doc, template.Id)
+        state = STATE_BUSY if busy else STATE_OK
+    return {
+        "id": template_id,
+        "name": _clean(template.Name),
+        "view_type": type_name,
+        "group": group_label(type_name),
+        "state": state,
+        "owner": owner,
+        "item_ids": [int(value) for value in (read_items(template) or [])],
+        "views": [],
+    }
+
+
+def read_inventory(doc, controlling_param, read_items):
+    """The inventory (see the top of this file) from one read-only pass over the document's views.
+
+    controlling_param is the BuiltInParameter a template must control for a change to reach its views through the
+    template. read_items(view) -> [int] is the section's reader for what a view or template already carries. Every ID
+    in the result is an int; lists are sorted by name, case-insensitively.
+    """
+    parameter_id = parameter_int_id(controlling_param)
+    invalid_id = eid_int(ElementId.InvalidElementId)
+
+    templates = {}      # template ID -> record, graphics view types only
+    controlled = {}     # template ID -> whether it controls the parameter, every view template
+    names = []          # every view template name
+    views = []          # (view, view ID, template ID) for graphics views that are not dependents
+    dependents = {}     # primary view ID -> number of dependent views
+
+    for view in all_views(doc):
+        view_id = eid_int(view.Id)
+        type_name = _graphics_type_name(view)
+        if view.IsTemplate:
+            names.append(_clean(view.Name))
+            controlled[view_id] = controls_parameter(view, parameter_id)
+            if type_name is not None:
+                templates[view_id] = _template_record(
+                    doc, view, view_id, type_name, controlled[view_id], read_items)
+            continue
+        if type_name is None:
+            continue
+        primary = primary_view_id(view)
+        if primary is not None:
+            dependents[primary] = dependents.get(primary, 0) + 1
+            continue
+        views.append((view, view_id, eid_int(view.ViewTemplateId)))
+
+    type_names = view_type_names_by_id(doc)
+    source_templates = set(tid for tid in templates if templates[tid]["item_ids"])
+    own_views = []
+    uses = []
+    for view, view_id, template_id in views:
+        name = _clean(view.Name)
+        if template_id in templates:
+            type_id = view_type_id(view)
+            templates[template_id]["views"].append({
+                "id": view_id,
+                "name": name,
+                "sheet": _view_sheet_number(view),
+                "dependents": dependents.get(view_id, 0),
+                "type_id": type_id,
+                "type_name": type_names.get(type_id, u""),
+            })
+        if template_id == invalid_id or template_id not in controlled:
+            reason = REASON_NO_TEMPLATE
+        elif not controlled[template_id]:
+            reason = REASON_UNCONTROLLED
+        else:
+            if template_id in source_templates:
+                uses.append({"id": view_id, "name": name, "template_id": template_id,
+                             "template_name": templates[template_id]["name"]})
+            continue
+        if read_items(view):
+            own_views.append({"id": view_id, "name": name, "reason": reason})
+
+    template_list = sorted(templates.values(), key=_by_name)
+    for record in template_list:
+        record["views"].sort(key=_by_name)
+    source_list = [
+        {"id": record["id"], "name": record["name"]}
+        for record in template_list if record["id"] in source_templates
+    ]
+    return {
+        "templates": template_list,
+        "sources": {
+            "templates": source_list,
+            "views": sorted(own_views, key=_by_name),
+            "uses": sorted(uses, key=_by_name),
+        },
+        "template_names": sorted(names, key=_fold),
+        "view_type_names": sorted([value for value in type_names.values() if value], key=_fold),
+    }

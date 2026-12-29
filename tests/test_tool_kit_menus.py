@@ -29,6 +29,12 @@ function tick(ms) {
 function matches(el, selector) {
   return selector.split(",").some(part => {
     part = part.trim();
+    const steps = part.split(/\s+(?![^\[]*\])/);
+    if (steps.length > 1) {
+      if (!matches(el, steps.pop())) return false;
+      for (let n = el.parentNode; n; n = n.parentNode) if (matches(n, steps.join(" "))) return true;
+      return false;
+    }
     if (part === ":focus-visible") return el === document.activeElement && keyboard;
     const m = part.match(/^([a-z]*)((?:\.[\w-]+)*)((?:\[[^\]]+\])*)$/);
     if (!m) throw new Error("stand-in selector: " + part);
@@ -416,6 +422,42 @@ assert.equal(document.on.filter(l => l.name === "keydown" && l.capture).length, 
 
 
 class RevealAndPaneTests(NodeCase):
+    def test_a_handle_with_nowhere_to_go_is_hidden_and_comes_back_with_the_room(self):
+        self.run_node(kit() + r'''
+const css = {}, handle = add(make("div"));
+handle.offsetWidth = 9; handle.setPointerCapture = () => {};
+const layout = {clientWidth: 744, style: {setProperty: (k, v) => { css[k] = v; }}};
+window.localStorage = null;
+ui.wireResizablePane(handle, {layout, pane: {getBoundingClientRect: () => ({width: parseFloat(css["--w"])})},
+  property: "--w", storageKey: "k", initial: 320, min: 260, max: 480, mainMin: 480});
+const resize = () => window.on.filter(l => l.name === "resize").forEach(l => l.fn());
+assert.equal(handle.style.visibility, "hidden");                            // out of sight and the tab order
+assert.equal(css["--w"], "260px");
+layout.clientWidth = 1224; resize();
+assert.equal(handle.style.visibility, ""); assert.equal(css["--w"], "320px");
+layout.clientWidth = 0; resize();
+assert.equal(handle.style.visibility, "", "a layout that is not drawn yet says nothing");
+''')
+
+    def test_a_divider_comes_back_when_the_other_pane_makes_room(self):
+        self.run_node(kit() + r'''
+const css = {}, layout = {clientWidth: 1200, style: {setProperty: (k, v) => { css[k] = v; }}};
+window.localStorage = null;
+const wide = name => parseFloat(css[name]) || 0;
+const wire = (name, other, edge, initial) => {
+  const handle = add(make("div")); handle.offsetWidth = 9; handle.setPointerCapture = () => {};
+  ui.wireResizablePane(handle, {layout, pane: {getBoundingClientRect: () => ({width: wide(name)})}, property: name, storageKey: name,
+    edge, initial, min: 260, max: 520, get mainMin() { return 440 + wide(other); }});
+  return handle;
+};
+const left = wire("--a", "--b", "start", 260), right = wire("--b", "--a", "end", 260);
+press("End", {}, right); assert.equal(wide("--b"), 491);
+assert.equal(left.style.visibility, "hidden"); assert.equal(left.getAttribute("aria-valuemax"), "260");
+press("Home", {}, right); assert.equal(wide("--b"), 260);
+assert.equal(left.style.visibility, "", "there is room again"); assert.equal(left.getAttribute("aria-valuemax"), "491");
+assert.equal(wide("--a"), 260, "and its pane has not moved by itself");
+''')
+
     def test_a_found_setting_is_shown_focused_and_marked_for_a_while(self):
         self.run_node(kit() + r'''
 const field = add(make("input"));
@@ -731,6 +773,74 @@ tabTo(save); assert.ok(open());
 assert.equal(card().style.pointerEvents, "none");                           // the press lands on what is under it
 dispatch(add(make("div")), "pointerdown"); assert.ok(!open());
 over(move); tick(300); assert.equal(card().style.pointerEvents, "");
+''')
+
+
+class PrimaryActionTests(NodeCase):
+    # A workspace page's header is .ws-header: its usage badge has to set the grammar too.
+    PRIMARY = r'''
+const badge = make("span", "usage", {"data-usage": "one-time"});
+add(make("header", "ws-header", {}, badge));
+const button = add(make("button", "btn btn--primary", {}));
+let expired = 0;
+const primary = ui.primaryAction(button, {verb: "Copy", onExpire: () => expired++});
+const seconds = n => { for (let i = 0; i < n; i++) tick(1000); };   // one countdown timer per second
+'''
+
+    def test_a_workspace_headers_badge_sets_the_grammar(self):
+        self.run_node(kit() + self.PRIMARY + r'''
+assert.equal(button.textContent, "Copy");
+primary.markRun({status: "success"});
+assert.equal(button.textContent, "Close (5)");
+seconds(6); assert.equal(expired, 1);
+''')
+
+    def test_reset_takes_back_done_and_no_later_key_brings_it_again(self):
+        self.run_node(kit() + self.PRIMARY + r'''
+primary.markRun({status: "success"});
+dispatch(document.body, "pointerdown");                       // cancels the countdown: Done
+assert.equal(button.textContent, "Done");
+primary.reset();
+assert.equal(button.textContent, "Copy");
+assert.ok(button.classList.contains("btn--primary") && !button.classList.contains("btn--success"));
+button.textContent = "Copy 2 filters";
+press("a", {}, document.body);                                 // the other once-only listener is gone
+assert.equal(button.textContent, "Copy 2 filters");
+seconds(20); assert.equal(expired, 0);
+primary.markRun({status: "success"});                          // and a second run counts down again
+assert.equal(button.textContent, "Close (5)");
+''')
+
+    def test_reset_stops_a_countdown_that_is_still_running(self):
+        self.run_node(kit() + self.PRIMARY + r'''
+primary.markRun({status: "success"});
+primary.reset();
+seconds(20); assert.equal(expired, 0); assert.equal(button.textContent, "Copy");
+''')
+
+    def test_a_scroll_keeps_the_window_like_a_click_or_key(self):
+        for gesture in ("wheel", "touchstart"):
+            with self.subTest(gesture=gesture):
+                self.run_node(kit() + self.PRIMARY + r'''
+primary.markRun({status: "success"});
+dispatch(document.body, GESTURE);
+assert.equal(button.textContent, "Done");
+seconds(20); assert.equal(expired, 0);
+'''.replace("GESTURE", repr(gesture)))
+
+    def test_the_countdown_is_said_once_and_does_not_replace_what_the_page_says(self):
+        self.run_node(kit() + self.PRIMARY + r'''
+const said = () => document.querySelectorAll("[aria-live]").map(region => region.textContent).filter(Boolean).sort();
+assert.equal(document.querySelectorAll("[aria-live]").length, 1, "the countdown's region waits, empty, from the start");
+assert.deepEqual(said(), []);
+ui.announce("Copied.");
+primary.markRun({status: "success"});
+assert.deepEqual(said(), ["Closes in 5 seconds. Press Tab to keep it open.", "Copied."]);
+seconds(3);
+assert.equal(button.textContent, "Close (2)");
+assert.deepEqual(said(), ["Closes in 5 seconds. Press Tab to keep it open.", "Copied."], "not once a second");
+primary.reset();
+assert.deepEqual(said(), ["Copied."]);
 ''')
 
 

@@ -3,7 +3,8 @@
 Branches, each stacked on the one before: `robmintzes/source-parity` (foundation, PR #11),
 `robmintzes/workspace-kit-array` (shared kit and Array Along Path, PR #12),
 `robmintzes/gpl-tools` (a license per tool, and Reload, PR #14),
-`robmintzes/pattern-studio` (Pattern Studio, and the kit it needs, PR #15).
+`robmintzes/pattern-studio` (Pattern Studio, and the kit it needs, PR #15),
+`robmintzes/copy-filters` (Copy Filters, PR #16).
 
 ## Goal
 
@@ -35,15 +36,19 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 
 ## Open
 
-1. **Live runs, ready to do.** `D:/Live Check/BIMxBert` holds the PR #15 version, and Rob's pyRevit
+1. **Live runs, ready to do.** `D:/Live Check/BIMxBert` holds the PR #16 version, and Rob's pyRevit
    loads that folder (settings backed up beside the original as
    `pyRevit_config.ini.bak-2026-12-27-before-bimxbert-live-check`). In Revit 2024 to 2027: Web Tool
-   Demo first, then Array Along Path, Pattern Studio and Reload. Each tool's list is at the end of its
+   Demo first, then Array Along Path, Copy Filters, Pattern Studio and Reload. Each tool's list is at the end of its
    guide (`docs/toolbar/tools/` there). Nothing generated here has run in Revit yet.
 2. The Array Along Path bugs that the source tool shares are reported there as issue #874.
-3. The licensed tools: Reload and Pattern Studio are built and reviewed. Next are Copy Filters, InPlace to
-   Loadable and Renumber Along Path, then Legend Labels and 3D by Workset once they are cleared.
+3. The licensed tools: Reload, Pattern Studio and Copy Filters are built and reviewed. Next are InPlace to Loadable and
+   Renumber Along Path, then Legend Labels and 3D by Workset once they are cleared.
 4. Then Spline to Arcs, Segment Slicer, Grid Bubbles, Crop Adjust, and the review-table tools.
+
+5. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
+   decided; whether to make it MIT is Rob's to say. Its template inventory, planner and runner would suit other
+   view-template tools, which is when the question starts to matter.
 
 ## Incremental Edit Log
 
@@ -55,3 +60,6 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
   Sonnet 5.6 builders; the Revit side, the look and the joining by Opus. Code reviewed by GPT-6.3 Astra, Gemini 4
   Neon and Claude Fable 5.2 (in Astra's place for round two, at its usage limit); interface by Fable, fixes by Sonnet
   and Opus. Both reviews had their two rounds.
+- 2026-12-27: Copy Filters. The Python side, the stand-in Revit and the joining by Opus; the page and the planner tests by
+  Claude Sonnet 5.6. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2 (both
+  rounds), fixes by Sonnet and Opus.

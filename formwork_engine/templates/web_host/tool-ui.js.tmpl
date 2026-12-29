@@ -15,16 +15,27 @@
   "use strict";
 
   var STATES = ["idle", "waiting", "partial", "failure", "canceled", "done", "ready", "submitting"];
-  var live = null;
+  var live = null, timed = null;      // what the page says, and what a countdown says, so neither replaces the other
 
   function liveRegion() {
     if (live) return live;
-    live = document.createElement("div");
-    live.className = "sr-only";
-    live.setAttribute("aria-live", "polite");
-    live.setAttribute("role", "status");
-    document.body.appendChild(live);
+    live = politeRegion();
     return live;
+  }
+
+  // Made ahead of its first words: a screen reader can miss what a region holds as it appears.
+  function countdownRegion() {
+    if (!timed) timed = politeRegion();
+    return timed;
+  }
+
+  function politeRegion() {
+    var region = document.createElement("div");
+    region.className = "sr-only";
+    region.setAttribute("aria-live", "polite");
+    region.setAttribute("role", "status");
+    document.body.appendChild(region);
+    return region;
   }
 
   function announce(text) {
@@ -98,8 +109,11 @@
   }
 
   // <button data-countdown="30" data-countdown-text="Close ({s})">Close</button>
-  // Calls onExpire at zero (default: close the tool). Any interaction stops it and
-  // restores the label.
+  // Calls onExpire at zero (default: close the tool). A click, key, wheel or touch
+  // stops it and restores the label. It is announced once. Returns a function that
+  // stops it.
+  var KEEPS_OPEN = ["keydown", "pointerdown", "wheel", "touchstart"];
+
   function startCountdown(button, onExpire) {
     var seconds = parseInt(button.getAttribute("data-countdown"), 10);
     if (isNaN(seconds) || seconds < 0) {
@@ -109,13 +123,21 @@
     var template = button.getAttribute("data-countdown-text") || "Close ({s})";
     var base = button.textContent;
     var timer = null;
+    // The listeners go together: one left behind would put the old label back on a
+    // later key or press, over whatever the button says by then.
+    function forget() {
+      KEEPS_OPEN.forEach(function (name) { document.removeEventListener(name, stop); });
+    }
     function stop() {
       clearTimeout(timer);
+      forget();
       button.textContent = base;
+      timed.textContent = "";
     }
     function tick() {
       button.textContent = template.replace("{s}", seconds);
       if (seconds-- <= 0) {
+        forget();
         var close = onExpire || (window.{{ ns }} && window.{{ ns }}.close);
         if (close) close();
         return;
@@ -123,10 +145,12 @@
       timer = setTimeout(tick, 1000);
     }
     button.addEventListener("click", function () { clearTimeout(timer); });
-    ["keydown", "pointerdown"].forEach(function (name) {
-      document.addEventListener(name, stop, { once: true });
+    KEEPS_OPEN.forEach(function (name) {
+      document.addEventListener(name, stop);
     });
+    countdownRegion().textContent = "Closes in " + seconds + (seconds === 1 ? " second" : " seconds") + ". Press Tab to keep it open.";
     tick();
+    return stop;
   }
 
   var USAGE = {
@@ -150,15 +174,18 @@
   // stays open; any other tool turns into a "Done" button that counts down.
   //   var action = ui.primaryAction(button, { verb: "Run audit", object: "audit" });
   //   action.markRun(result);   // result.status === "success"
+  //   action.reset();           // the choices changed: back to the verb, no countdown
   function primaryAction(button, options) {
     options = options || {};
-    var badge = document.querySelector(".tool-header .usage[data-usage]");
+    var badge = document.querySelector(".tool-header .usage[data-usage]") ||
+      document.querySelector(".ws-header .usage[data-usage]");
     var usage = badge && badge.getAttribute("data-usage");
     if (!USAGE[usage] || (options.usage && options.usage !== usage)) {
       throw new Error("Primary action usage does not match the header");
     }
     button.textContent = options.verb;
-    var ran = false;
+    if (usage !== "reusable") countdownRegion();
+    var ran = false, stop = null;
     return {
       markRun: function (result) {
         if (!result || result.status !== "success") return;
@@ -172,8 +199,17 @@
           if (!button.getAttribute("data-countdown")) {
             button.setAttribute("data-countdown", String(options.countdown || 5));
           }
-          startCountdown(button, options.onExpire);
+          stop = startCountdown(button, options.onExpire);
         }
+      },
+      reset: function () {
+        if (stop) stop();
+        stop = null;
+        ran = false;
+        button.classList.remove("btn--success");
+        button.classList.add("btn--primary");
+        button.removeAttribute("data-countdown");
+        button.textContent = options.verb;
       },
       hasRun: function () { return ran; }
     };
@@ -184,6 +220,7 @@
   //   ui.wireResizablePane(handle, {layout, pane, property: "--ws-rail", storageKey,
   //                                 initial: 340, min: 280, max: 520, mainMin: 370});
   // edge: "end" is for a pane to the right of its handle.
+  var dividers = [];      // what each divider says of the room it has; another one moving can change it
   function wireResizablePane(handle, options) {
     var layout = options.layout, pane = options.pane;
     var initial = options.initial || 320, minimum = options.min || 260, maximum = options.max || 560;
@@ -196,12 +233,18 @@
     function limit() {
       return Math.max(minimum, Math.min(maximum, layout.clientWidth - (options.mainMin || 320) - handle.offsetWidth));
     }
+    function describe() {
+      handle.setAttribute("aria-valuemax", String(Math.round(limit())));
+      // A window with room for one width only: the handle goes, out of the tab order too.
+      // Hidden and not removed, so a grid keeps its column.
+      handle.style.visibility = layout.clientWidth > 0 && limit() <= minimum ? "hidden" : "";
+    }
     function apply() {
       var width = Math.max(minimum, Math.min(limit(), preferred));
       layout.style.setProperty(options.property, width + "px");
       handle.setAttribute("aria-valuemin", String(minimum));
-      handle.setAttribute("aria-valuemax", String(Math.round(limit())));
       handle.setAttribute("aria-valuenow", String(Math.round(width)));
+      dividers.forEach(function (tell) { tell(); });
       return width;
     }
     function save() {
@@ -238,6 +281,7 @@
       set(to);
     });
     window.addEventListener("resize", apply);
+    dividers.push(describe);
     apply();
     return { set: set, reset: function () { set(initial); } };
   }
@@ -683,7 +727,7 @@
     if (!top) return;
     dialogs.forEach(function (dialog) { dialog.element.classList[dialog === top ? "remove" : "add"]("ws-dialog-under"); });
     function hold(other) {
-      if (other === live || top.keep.indexOf(other) >= 0 || other.hasAttribute("inert")) return;
+      if (other === live || other === timed || top.keep.indexOf(other) >= 0 || other.hasAttribute("inert")) return;
       if (other.classList.contains("ws-menu") || other.classList.contains("ws-card")) return;
       if (top.keep.some(function (kept) { return other.contains(kept); })) {
         Array.prototype.forEach.call(other.children, hold);

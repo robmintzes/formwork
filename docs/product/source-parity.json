@@ -531,6 +531,91 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R13",
+      "title": "Copy Filters",
+      "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/graphics.stack/ViewFiltersCopy.pushbutton",
+        "DT Tools/DT Tools.extension/lib/rgdt_templates"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/graphics.stack/ViewFiltersCopy.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/copy_filters/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/graphics.stack/ViewFiltersCopy.pushbutton/copy_run.py",
+          "targets": [
+            "formwork_engine/templates/copy_filters/run.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/graphics.stack/ViewFiltersCopy.pushbutton/filters_revit.py",
+          "targets": [
+            "formwork_engine/templates/copy_filters/revit.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/graphics.stack/ViewFiltersCopy.pushbutton/filters_section.py",
+          "targets": [
+            "formwork_engine/templates/copy_filters/section.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/graphics.stack/ViewFiltersCopy.pushbutton/view_filters_copy.html",
+          "targets": [
+            "formwork_engine/templates/copy_filters/tool.html.tmpl",
+            "formwork_engine/templates/copy_filters/tool.css.tmpl",
+            "formwork_engine/templates/copy_filters/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/graphics.stack/ViewFiltersCopy.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/copy_filters/spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/graphics.stack/ViewFiltersCopy.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/copy_filters/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_templates/inventory.py",
+          "targets": [
+            "formwork_engine/templates/copy_filters/inventory.py.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_templates/planner.py",
+          "targets": [
+            "formwork_engine/templates/copy_filters/planner.py.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt_templates/runner.py",
+          "targets": [
+            "formwork_engine/templates/copy_filters/runner.py.tmpl"
+          ]
+        },
+        {
+          "source": "DT Tools/DT Tools.extension/lib/rgdt-design-system/rgdt-template-tree.js",
+          "targets": [
+            "formwork_engine/templates/copy_filters/template-tree.js.tmpl"
+          ]
+        },
+        {
+          "source": "docs/toolbar/tools/view-filters-copy.md",
+          "targets": [
+            "formwork_engine/templates/copy_filters/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

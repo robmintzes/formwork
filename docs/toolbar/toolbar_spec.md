@@ -45,6 +45,17 @@ paths, so generated workspace validators check the actual ribbon mapping.
 It creates copies along lines or walls in a single undoable transaction after a live HTML preview;
 live Revit verification is required before production use.
 
+## Generated tool registration: Copy Filters
+
+The opt-in `copy-filters` surface registers `copy-filters` (Copy Filters, PushButton, graphics, High
+risk, sandbox) in the generated firm's **Graphics** panel. It requires `web-host`, `ui-kit` and
+`pyrevit-sample`. Its source templates are `formwork_engine/templates/copy_filters/`; its generated bundle
+is `extensions/<extension>.extension/<tab>.tab/Graphics.panel/CopyFilters.pushbutton`. It adds view filters
+to view templates, or to a copy of one that takes some of its views, one transaction per template, after a
+preview the user confirms with a button that says what will change. It follows an EF-Tools tool and is under
+GPL-3.0-only ([ADR 0011](../decisions/0011-tools-under-gpl.md)); live Revit verification is required before
+production use.
+
 ## Generated tool registration: Pattern Studio
 
 The opt-in `pattern-studio` surface registers `pattern-studio` (Pattern Studio, PushButton,

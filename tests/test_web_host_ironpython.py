@@ -239,6 +239,110 @@ thread.Start()
 thread.Join()
 """
 
+# Runs three copies: the page stops the first, the close box is clicked during the second, and
+# Escape is pressed during the third. The page takes every close and Escape request it gets.
+COPY_JS = """\
+var seen = [], runs = 0, asked = 0;
+bimxbert.onCloseRequest(function () { asked += 1; });
+window.addEventListener("bimxbert:escape", function (event) { event.preventDefault(); asked += 1; });
+function copy() {
+    bimxbert.call("init_data").then(function (data) {
+        var source = data.sources.templates.filter(function (t) { return t.name === "Construction Plan"; })[0].id;
+        var selection = {};
+        data.groups.forEach(function (group) {
+            group.templates.forEach(function (t) { if (t.state === "ok" && t.id !== source) selection[t.id] = {scope: "all"}; });
+        });
+        bimxbert.call("get_filters", {source_id: source}).then(function (found) {
+            var choices = {source_id: source, item_ids: [found.items[7].id], selection: selection};
+            bimxbert.call("plan", choices).then(function (plan) {
+                choices.fingerprint = plan.fingerprint;
+                return bimxbert.call("execute", choices);
+            }).then(function (reply) { seen.push(reply.status + " " + reply.total); });
+        });
+    });
+}
+bimxbert.on("copy_progress", function (data) {
+    if (data.done === 1) bimxbert.call(["cancel", "click_close", "press_escape"][runs]);
+});
+bimxbert.on("copy_stopping", function () { seen.push("stopping"); });
+bimxbert.on("copy_finished", function (result) {
+    seen.push(result.status, result.items[0].message);
+    runs += 1;
+    if (runs < 3) copy();
+    else bimxbert.call("report", {seen: seen, asked: asked}).then(function () { bimxbert.close(); });
+});
+copy();
+"""
+
+COPY_SCRIPT = """\
+import os
+import sys
+import time
+import traceback
+import clr
+import System
+from System.Threading import Thread, ThreadStart, ApartmentState
+
+sys.path[:0] = [case["lib"], case["stub"], case["support"], case["tool"]]
+os.environ["LOCALAPPDATA"] = case["appdata"]
+os.environ["BIMXBERT_WEBVIEW2_DIR"] = case["revit"]
+clr.AddReferenceToFileAndPath(case["ipywpf"])
+result = {}
+
+def body():
+    try:
+        import pyrevit
+        pyrevit.HOST_APP.version = case["year"]
+        import revit_views
+        doc = revit_views.project()
+        found = revit_views.modules(doc)
+        for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "pyrevit.revit"):
+            sys.modules[name] = found[name]
+        pyrevit.revit = found["pyrevit.revit"]
+        commit = revit_views.Transaction.Commit
+        def slowly(transaction):    # as long as a real template takes, or the run is over before any Stop
+            time.sleep(0.15)
+            return commit(transaction)
+        revit_views.Transaction.Commit = slowly
+        import script
+        from bimxbert_web import host
+        from bimxbert_web.bridge import expose
+
+        class Escape(object):
+            Key = host.Key.Escape
+            Handled = False
+
+        class Tool(script.CopyFiltersWindow):
+            html_file = case["html"]
+
+            @expose
+            def press_escape(self):
+                self.Dispatcher.BeginInvoke(System.Action(lambda: self._on_preview_key_down(self, Escape())))
+                return True
+
+            @expose
+            def click_close(self):
+                self.Dispatcher.BeginInvoke(System.Action(self.Close))
+                return True
+
+            @expose
+            def report(self, seen=None, asked=None):
+                result.update(seen=seen, asked=asked)
+                return True
+
+        window = Tool(doc)
+        window.show()
+        result.update(written=len([e for e in doc.events if e.startswith("commit")]), open=doc.IsModifiable,
+                      disposed=window._disposed, left=window._run is not None)
+    except Exception:
+        result["error"] = traceback.format_exc()
+
+thread = Thread(ThreadStart(body))
+thread.SetApartmentState(ApartmentState.STA)
+thread.Start()
+thread.Join()
+"""
+
 COMPILE_SCRIPT = """\
 import sys
 
@@ -434,6 +538,28 @@ class IronPythonWebHostTests(unittest.TestCase):
     ) -> tuple[dict, str, Path]:
         """Open the tool after the given preloads. A step is "revit", "pyrevit" or "isolated"
         for a whole pair, or (how, whose, file names) for part of one."""
+        case, log, pyrevit_bin = self._window_case(runtime, year, page, order)
+        case.update(navigations=navigations, close_box=close_box, oversize=oversize)
+        result, details = self._run(runtime, WEB_HOST_SCRIPT, case, log)
+        self.assertNotIn("error", result, details)
+        if refused:
+            self.assertIn("refused", result, details)
+            return result, details, pyrevit_bin
+        self.assertNotIn("refused", result, details)
+        self.assertIs(result.get("ready"), True, details)
+        self.assertGreater(result.get("fonts") or 0, 0, details)
+        self.assertEqual(result.get("note"), "Collapsed", details)
+        self.assertTrue(result.get("control"), details)
+        if not close_box:
+            self.assertEqual(result.get("handled"), [True, True], details)
+            self.assertEqual(result.get("seen"), ["escape", "escape", "close"], details)
+        self.assertEqual(result.get("alerts"), [], details)
+        self.assertIs(result.get("disposed"), True, details)
+        self.assertNotIn("Cannot access a disposed object", details)
+        return result, details, pyrevit_bin
+
+    def _window_case(self, runtime: str, year: int, page: str, order: tuple = ()) -> tuple[dict, Path, Path]:
+        """What a script needs to open a window on this page: the case, its log file and pyRevit's folder."""
         engine = self._engine(runtime)
         revit = _revit_dir(year)
         if revit is None:
@@ -460,28 +586,11 @@ class IronPythonWebHostTests(unittest.TestCase):
         log = appdata / "bimxbert" / "logs" / "web.log"
         self.html.with_name("tool.js").write_text(page, encoding="ascii")
         case = {
-            "year": year, "revit": str(revit), "navigations": navigations, "close_box": close_box, "oversize": oversize,
-            "preload": [step(item) for item in order],
+            "year": year, "revit": str(revit), "preload": [step(item) for item in order],
             "lib": str(self.lib), "stub": str(self.stub), "html": str(self.html),
             "appdata": str(appdata), "ipywpf": str(engine / "pyRevitLabs.IronPython.Wpf.dll"),
         }
-        result, details = self._run(runtime, WEB_HOST_SCRIPT, case, log)
-        self.assertNotIn("error", result, details)
-        if refused:
-            self.assertIn("refused", result, details)
-            return result, details, pyrevit_bin
-        self.assertNotIn("refused", result, details)
-        self.assertIs(result.get("ready"), True, details)
-        self.assertGreater(result.get("fonts") or 0, 0, details)
-        self.assertEqual(result.get("note"), "Collapsed", details)
-        self.assertTrue(result.get("control"), details)
-        if not close_box:
-            self.assertEqual(result.get("handled"), [True, True], details)
-            self.assertEqual(result.get("seen"), ["escape", "escape", "close"], details)
-        self.assertEqual(result.get("alerts"), [], details)
-        self.assertIs(result.get("disposed"), True, details)
-        self.assertNotIn("Cannot access a disposed object", details)
-        return result, details, pyrevit_bin
+        return case, log, pyrevit_bin
 
     def test_2024_no_preloads(self) -> None:
         self._web_host(ironpython.NETFX, 2024)
@@ -553,12 +662,27 @@ class IronPythonWebHostTests(unittest.TestCase):
                 self.assertNotIn("seen", result, details)
                 self.assertIn("Nothing in the page took the close request", details)
 
+    def test_a_stop_or_a_close_lands_between_two_templates(self) -> None:
+        for runtime, year in ((ironpython.NETFX, 2024), (ironpython.NETCORE, 2026)):
+            with self.subTest(year=year):
+                case, log, _ = self._window_case(runtime, year, COPY_JS)
+                tool = next(self.workspace.glob("extensions/*.extension/*.tab/Graphics.panel/CopyFilters.pushbutton"))
+                case.update(tool=str(tool), support=str(REPO / "tests" / "support"))
+                result, details = self._run(runtime, COPY_SCRIPT, case, log)
+                self.assertNotIn("error", result, details)
+                started = result["seen"][0]
+                self.assertRegex(started, r"^started \d+$", details)
+                stopped = ["canceled", "Changed Building Section."]
+                self.assertEqual(result["seen"], [started] + stopped + [started, "stopping"] + stopped + [started, "stopping"] + stopped, details)
+                self.assertLess(result["written"], int(started.split()[1]), details)     # three runs, none finished
+                self.assertEqual((result["asked"], result["open"], result["left"], result["disposed"]), (0, False, False, True), details)
+
     def _compile_generated_modules(self, runtime: str) -> None:
         self._engine(runtime)
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter

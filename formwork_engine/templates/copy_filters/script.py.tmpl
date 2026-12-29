@@ -1,0 +1,439 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Copy Filters: put view filters, with their look, onto view templates.
+
+Generated, managed file. The page chooses; Python plans, and writes one template at a time in
+its own transaction. Unlike most tools here it writes while its window is open, so that Stop
+works and the next copy can start from the same choices: see ``execute``. Adapted from Rob
+Mintzes's Copy Filters, after EF-Tools by Erik Frits; NOTICE.txt beside this file has the credits.
+"""
+from __future__ import absolute_import, print_function
+import os
+import traceback
+
+import System
+from System.Windows.Input import Key
+from System.Windows.Threading import DispatcherPriority
+from Autodesk.Revit.DB import BuiltInParameter, View
+from pyrevit import forms, revit
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.compat import eid
+from {{ package }}.log import log
+import {{ ns }}_filters_inventory as inventory
+import {{ ns }}_filters_planner as planner
+import {{ ns }}_filters_revit as filters
+import {{ ns }}_filters_run as copy_run
+import {{ ns }}_filters_runner as runner
+import {{ ns }}_filters_section as section
+
+__author__ = {{ author_literal }}
+__title__ = "Copy Filters"
+TITLE = "Copy Filters"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Leads each transaction's name, which is the Undo step Revit shows ("Copy Filters: Power Plans").
+UNDO_LABEL = u"Copy Filters"
+# The parameter a template must control for its filters to reach its views. One that leaves it to
+# the views is "uncontrolled" in the inventory, and the planner skips it.
+CONTROLS = BuiltInParameter.VIS_GRAPHICS_FILTERS
+STALE = u"The model or your choices changed since the preview. Check the preview and run again."
+# The inventory reports a code for a view whose template leaves its filters to it; the page says this.
+OWN_FILTERS = u"own filters"
+RUN_ACTIVE = u"Copy Filters is still copying. Wait for it to finish, or press Stop."
+STOPPING = u"Stopping after the current template."
+NOT_CHOICES = u"Copy Filters can't use what the page sent. Close the window and open it again."
+UNBUILT = u"Copy Filters could not report how the copy went ({0}). Each card shows how its template ended."
+
+# What a run tells the page (window.{{ ns }}.on(name, handler)); see execute.
+EVENT_PROGRESS = "copy_progress"
+EVENT_FINISHED = "copy_finished"
+EVENT_STOPPING = "copy_stopping"
+
+try:
+    INTEGERS, TEXT = (int, long), unicode  # noqa: F821 - IronPython 2.7
+except NameError:
+    INTEGERS, TEXT = (int,), str
+
+
+def _clean(value):
+    return u"" if value is None else u"{0}".format(value).strip()
+
+
+def _is_id(value):
+    return isinstance(value, INTEGERS) and not isinstance(value, bool) and 0 <= value < 2 ** 63
+
+
+def _is_ids(value):
+    return isinstance(value, list) and all(_is_id(item) for item in value)
+
+
+def _is_choice(choice):
+    """One template's choice: {"scope": "all"}, or {"scope": "some", "view_ids", "new_name", "view_type"}."""
+    if not isinstance(choice, dict) or choice.get("scope") not in ("all", "some"):
+        return False
+    return choice["scope"] == "all" or (
+        _is_ids(choice.get("view_ids")) and isinstance(choice.get("new_name"), (TEXT, type(None)))
+        and isinstance(choice.get("view_type"), (bool, type(None))))
+
+
+def check_choices(source_id, item_ids=None, selection=None):
+    """The page's values, before anything looks them up. Raises ValueError for one that is not a choice."""
+    selection = {} if selection is None else selection
+    if not ((source_id is None or _is_id(source_id)) and _is_ids([] if item_ids is None else item_ids)
+            and isinstance(selection, dict)
+            and all(key.isdigit() and _is_id(int(key)) and _is_choice(choice) for key, choice in selection.items())):
+        raise ValueError(NOT_CHOICES)
+
+
+def _error_text(error):
+    try:
+        text = _clean(error)
+    except Exception:
+        text = u""
+    return text or u"{0}".format(type(error).__name__)
+
+
+def document_away(doc):
+    """Why a run can't write to the window's own document now, or None."""
+    if not doc.IsValidObject:
+        return u"The document this window was opened from is closed."
+    if revit.doc is None or not revit.doc.Equals(doc):
+        return u"Another document is active in Revit. Go back to '{0}', then press the button again.".format(doc.Title)
+    return None
+
+
+def unbuilt_result(records, error):
+    """The run result when copy_run could not make one: built from the run's own records, so the page still
+    ends the run. Partial when a template did change, so the outcome is not understated."""
+    changed = len([record for record in records if record["status"] == copy_run.SUCCESS])
+    summary = UNBUILT.format(_error_text(error))
+    return {
+        "status": copy_run.PARTIAL if changed else copy_run.FAILED,
+        "summary": summary,
+        "counts": {"success": changed, "failed": len(records) - changed, "skipped": 0, "not_run": 0},
+        "log": [u"Failed: " + summary],
+        "items": records,
+    }
+
+
+def page_sources(sources):
+    """The inventory's sources for step 1, with each own-filters view's reason in words."""
+    views = [{"id": record["id"], "name": record["name"],
+              "reason": OWN_FILTERS if record["reason"] == inventory.REASON_UNCONTROLLED else record["reason"]}
+             for record in sources["views"]]
+    return {"templates": sources["templates"], "views": views, "uses": sources["uses"]}
+
+
+def page_groups(templates):
+    """[{"label", "templates": [{"id", "name", "state", "owner", "views"}]}] in the inventory's group order,
+    templates by name inside a group. Empty groups are left out."""
+    groups = []
+    for label in inventory.GROUP_ORDER:
+        members = [dict((key, record[key]) for key in ("id", "name", "state", "owner", "views"))
+                   for record in templates if record["group"] == label]
+        if members:
+            members.sort(key=lambda member: (_clean(member["name"]).lower(), member["id"]))
+            groups.append({"label": label, "templates": members})
+    return groups
+
+
+class CopyFiltersWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True  # Escape closes the Activity drawer first
+
+    def __init__(self, doc):
+        self.doc = doc
+        self._snapshot = None      # the inventory the preview plans from; read again after each run
+        self._looked = None        # (source ID, its filters as they were) from the last get_filters: what step 2 shows
+        self._last_plan = None     # {"fingerprint", "users", "inventory"} of the last preview; execute must match it
+        self._run = None           # the run in progress, or None: see execute
+        self._steps = None         # the generator a run steps through, one template per dispatcher callback
+        self._stop = False
+        self._drawer_open = False
+        self._started_over = False # the page was loaded again during a run, and no longer knows about it
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1240, 800
+        self.MinWidth, self.MinHeight = 760, 600
+
+    # -- closing ----------------------------------------------------------------
+    def _on_window_closing(self, sender, args):
+        """A close during a run stops it after the current template instead. No queued template may ever
+        run once the window has gone, so this comes before anything the page or the host decides."""
+        if self._run is not None:
+            args.Cancel = True
+            self._allow_close = False
+            self._ask_to_stop()
+            return
+        WebToolWindow._on_window_closing(self, sender, args)
+
+    def _on_preview_key_down(self, sender, args):
+        """Escape during a run is a Stop at once, without waiting for the page to say so. With the Activity
+        drawer open it is the drawer's: the page closes that first."""
+        if self._run is not None and not self._drawer_open and args.Key == Key.Escape:
+            args.Handled = True
+            self._ask_to_stop()
+            return
+        WebToolWindow._on_preview_key_down(self, sender, args)
+
+    def _ask_to_stop(self):
+        self._stop = True
+        self._post(EVENT_STOPPING, {})
+
+    @expose
+    def close_window(self):
+        if self._run is not None:
+            self._ask_to_stop()
+            return {"closed": False, "message": STOPPING}
+        return WebToolWindow.close_window(self)
+
+    @expose
+    def drawer(self, is_open=False):
+        """The page opened or closed its Activity drawer; see _on_preview_key_down."""
+        self._drawer_open = is_open is True
+        return True
+
+    # -- reading the model --------------------------------------------------------
+    def _read_inventory(self):
+        self._snapshot = inventory.read_inventory(self.doc, CONTROLS, filters.read_template_filter_ids)
+        return self._snapshot
+
+    def _source_view(self, source_id):
+        """The source view or template the page named, or None when it is no longer one."""
+        element = None if source_id is None else self.doc.GetElement(eid(source_id))
+        return element if isinstance(element, View) else None
+
+    def _chosen_items(self, view, item_ids):
+        """[{"id", "name"}]: the chosen filters that are on the source now, in the source's own order."""
+        wanted = set(item_ids or [])
+        items = []
+        for item_id in filters.read_template_filter_ids(view):
+            element = self.doc.GetElement(eid(item_id)) if item_id in wanted else None
+            if element is not None:
+                items.append({"id": item_id, "name": _clean(element.Name)})
+        return items
+
+    def _build(self, snapshot, source_id, item_ids, selection):
+        """(source view, chosen filters, plan, users) for one request; the source and its filters are read now.
+
+        ``users`` is what the plan's fingerprint only counts: the views that use each template, and the
+        dependent views of the ones that move. A run needs them to be the ones in the preview."""
+        check_choices(source_id, item_ids, selection)
+        view = self._source_view(source_id)
+        source, items = None, []
+        if view is not None:
+            source = {"id": source_id, "name": _clean(view.Name), "kind": "template" if view.IsTemplate else "view"}
+            items = self._chosen_items(view, item_ids)
+        plan = planner.build_plan(snapshot, source, items, selection or {}, section.plan_template, section.NOUN)
+        reached = set(op["template_id"] for op in plan["operations"] if op["kind"] != "skip")
+        users = [(record["id"], sorted((used["id"], used["dependents"]) for used in record["views"]))
+                 for record in snapshot["templates"] if record["id"] in reached]
+        for op in plan["operations"]:
+            for view_id in op.get("view_ids") or []:
+                moving = self.doc.GetElement(eid(view_id))
+                users.append((view_id, sorted(inventory.dependent_view_ids(moving)) if isinstance(moving, View) else None))
+        return view, items, plan, users
+
+    def _as_shown(self, source_id, view, items):
+        """True when the chosen filters are as step 2 shows them: the same names, order and looks. A new
+        preview does not refresh step 2, so this holds a run back until the page has read them again."""
+        if not items:
+            return True
+        chosen = set(item["id"] for item in items)
+        seen = self._looked[1] if self._looked is not None and self._looked[0] == source_id else []
+        return [row for row in seen if row[0] in chosen] == [row for row in filters.read_state(self.doc, view) if row[0] in chosen]
+
+    # -- what the page calls ------------------------------------------------------
+    @expose
+    def init_data(self):
+        """{"sources", "groups", "noun"}: read when the window opens, and again after each run. {"running": True}
+        for a page that was loaded again during a run: it waits for copy_finished."""
+        if self._run is not None:
+            self._started_over, self._drawer_open = True, False
+            return {"running": True}
+        snapshot = self._read_inventory()
+        self._last_plan = None
+        return {"sources": page_sources(snapshot["sources"]), "groups": page_groups(snapshot["templates"]),
+                "noun": dict(section.NOUN)}
+
+    @expose
+    def get_filters(self, source_id=None):
+        """{"items": [{"id", "name", "look", "swatch_rgb", "words"}]}, in the source's own order."""
+        check_choices(source_id)
+        view = self._source_view(source_id)
+        self._looked = None if view is None else (source_id, filters.read_state(self.doc, view))
+        items = [] if view is None else filters.read_source_filters(self.doc, view)
+        for item in items:
+            item["words"] = section.look_words(item["look"])
+        return {"items": items}
+
+    @expose
+    def plan(self, source_id=None, item_ids=None, selection=None):
+        """The preview: the planner's answer for these choices, from the last reading of the model."""
+        if self._run is not None:
+            raise RuntimeError(RUN_ACTIVE)
+        snapshot = self._snapshot or self._read_inventory()
+        _, _, result, users = self._build(snapshot, source_id, item_ids, selection)
+        self._last_plan = {"fingerprint": result["fingerprint"], "users": users, "inventory": snapshot}
+        return result
+
+    @expose
+    def execute(self, source_id=None, item_ids=None, selection=None, fingerprint=None):
+        """Check the preview, start the copy, and return at once; the outcome arrives as events.
+
+        WebView2 delivers no message while a call is on Revit's thread, so a Stop sent during a blocking run
+        would wait until it had ended. Each template is written in its own dispatcher callback instead, at
+        background priority, and Stop is read between them. The callbacks run inside this command (the host
+        holds it open until the window closes), so Revit accepts their transactions.
+
+        The reply is a run result with status "failed" when nothing was started (the project is away, the
+        preview is stale, or a target is not a view template), or {"status": "started", "total"}. With
+        "stale", the page has to read the model and the source's filters again. Then:
+
+          copy_progress   {"done", "total", "label", "template_id", "status": "success" | "failed"}, per template
+          copy_finished   the run result, once: {"status": success | partial | advisory | failed | canceled,
+                          "summary", "counts": {"success", "failed", "skipped", "not_run"}, "log": [str],
+                          "items": [{"template_id", "kind", "status", "message"}]}
+          copy_stopping   {}, when the window was asked to close during a run
+        """
+        if self._run is not None:
+            raise RuntimeError(RUN_ACTIVE)
+        check_choices(source_id, item_ids, selection)
+        away = document_away(self.doc)
+        if away:
+            return copy_run.refusal(away, u"Not run: " + away)
+        # Never trust the page's plan: make it again from the model as it is and require the one that was
+        # shown. Who has each template is taken from the preview, so one that was taken since then fails by
+        # name when its turn comes instead of making the whole plan stale.
+        fresh, last = self._read_inventory(), self._last_plan
+        if last is not None:
+            fresh = copy_run.overlay_ownership(fresh, last["inventory"])
+        view, items, plan, users = self._build(fresh, source_id, item_ids, selection)
+        if (last is None or not fingerprint == last["fingerprint"] == plan["fingerprint"] or users != last["users"]
+                or not self._as_shown(source_id, view, items)):
+            log(u"Copy Filters: refused, the preview is stale")
+            return dict(copy_run.refusal(STALE, u"Not run: " + STALE), stale=True)
+        if not plan["ready"]:
+            return copy_run.refusal(plan["status"]["lead"], u"Not run: " + plan["status"]["lead"])
+        to_run = [op for op in plan["operations"] if op["kind"] != "skip"]
+        for op in to_run:
+            target = self.doc.GetElement(eid(op["template_id"]))
+            if not isinstance(target, View) or not target.IsTemplate:
+                summary = u"Nothing changed. Copy Filters only writes to view templates, and {0} is not one.".format(op["template_name"])
+                return copy_run.refusal(summary, u"Not run: " + summary)
+        self._stop = self._started_over = False
+        self._run = {"operations": plan["operations"], "to_run": to_run, "source": view,
+                     "item_ids": [item["id"] for item in items], "records": [], "canceled": False, "error": None}
+        self._steps = self._each_template()
+        try:
+            self._queue_step()
+        except Exception:
+            self._run = self._steps = None
+            raise
+        log(u"Copy Filters: started {0} of {1} planned operations", len(to_run), len(plan["operations"]))
+        return {"status": "started", "total": len(to_run)}
+
+    @expose
+    def cancel(self):
+        """Stop after the template in progress."""
+        self._stop = True
+        return {"ok": True}
+
+    # -- the run: one template per dispatcher callback ------------------------------
+    def _queue_step(self):
+        self.Dispatcher.BeginInvoke(DispatcherPriority.Background, System.Action(self._step))
+
+    def _step(self):
+        """Write one template, then queue the next. Never raises: it would reach Revit's own message loop."""
+        try:
+            try:
+                next(self._steps)
+            except StopIteration:
+                self._finish()
+            else:
+                self._queue_step()
+        except Exception as error:
+            log(u"Copy Filters: the run stopped unexpectedly: {0}", traceback.format_exc())
+            if self._run is not None:
+                self._run["error"] = _error_text(error)
+                self._finish()
+
+    def _each_template(self):
+        run = self._run
+        total = len(run["to_run"])
+        for index, op in enumerate(run["to_run"]):
+            if self._stop or self._disposed:     # disposed: closed without being asked, as when Revit shuts it
+                run["canceled"] = True
+                return
+            run["error"] = document_away(self.doc)
+            if run["error"]:
+                return
+            record = self._write(op)
+            run["records"].append(record)
+            self._post(EVENT_PROGRESS, {
+                "done": index + 1, "total": total, "label": u"Copying filters {0} / {1}".format(index + 1, total),
+                "template_id": record["template_id"], "status": record["status"]})
+            yield
+
+    def _write(self, op):
+        """One template, in its own transaction. Whatever goes wrong is this template's alone."""
+        run = self._run
+        try:
+            outcome = runner.run_operation(
+                self.doc, op, lambda target: filters.apply_filters(run["source"], target, run["item_ids"]), UNDO_LABEL)
+        except Exception as error:
+            log(u"Copy Filters: {0} raised: {1}", op["template_name"], traceback.format_exc())
+            lead = u"was not copied" if op["kind"] == "new" else u"was not changed"
+            outcome = {"status": runner.FAILED, "message": u"{0} {1}: {2}".format(op["template_name"], lead, _error_text(error))}
+        return {"template_id": int(op["template_id"]), "kind": op["kind"], "message": _clean(outcome["message"]),
+                "status": copy_run.SUCCESS if outcome["status"] == runner.SUCCESS else copy_run.FAILED}
+
+    def _finish(self):
+        """End the run and say how it went. The page keeps its choices locked until this arrives. When
+        there is no page to take it, or it has started over, a message box does: a run never ends without a word."""
+        run, self._run, self._steps = self._run, None, None
+        self._last_plan = self._snapshot = None      # the model changed
+        try:
+            result = copy_run.run_result(run["operations"], run["records"], len(run["item_ids"]), section.NOUN,
+                                         canceled=run["canceled"], error=run["error"])
+        except Exception as error:
+            log(u"Copy Filters: the run result could not be built: {0}", traceback.format_exc())
+            result = unbuilt_result(run["records"], error)
+        for line in [result["summary"]] + result["log"]:
+            log(u"Copy Filters: {0}", line)
+        if not self._post(EVENT_FINISHED, result) or self._started_over:
+            try:
+                forms.alert(u"\n".join([result["summary"], u""] + result["log"]), title=TITLE)
+            except Exception:
+                log(u"Copy Filters: could not show the result: {0}", traceback.format_exc())
+
+    def _post(self, name, data):
+        """An event for the page, logged and not raised: a run goes on without its page. False when it
+        did not go out."""
+        if self._disposed:
+            return False
+        try:
+            self.post_event(name, data)
+            return True
+        except Exception:
+            log(u"Copy Filters: could not post {0}: {1}", name, traceback.format_exc())
+            return False
+
+
+def main():
+    doc = revit.doc
+    if doc is None:
+        print("Copy Filters requires an open document.")
+        return
+    if doc.IsReadOnly or doc.IsModifiable:
+        forms.alert("Open an editable document with no active transaction.", title=TITLE)
+        return
+    try:
+        CopyFiltersWindow(doc).show()
+    except WebView2HostError as error:
+        forms.alert(str(error), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

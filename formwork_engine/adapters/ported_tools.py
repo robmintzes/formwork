@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from formwork_engine.adapters import array_along_path, pattern_studio, reload_pyrevit
+from formwork_engine.adapters import array_along_path, copy_filters, pattern_studio, reload_pyrevit
 from formwork_engine.adapters.tool_port import ToolPort
 
-TOOLS: tuple[ToolPort, ...] = (array_along_path.TOOL, pattern_studio.TOOL, reload_pyrevit.TOOL)
+TOOLS: tuple[ToolPort, ...] = (array_along_path.TOOL, copy_filters.TOOL, pattern_studio.TOOL, reload_pyrevit.TOOL)

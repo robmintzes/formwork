@@ -1,0 +1,362 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Copy Filters: the writing. One planned operation, one transaction, one Undo step.
+
+run_operation(doc, op, apply_items, label) carries out one operation from the planner in one Transaction:
+
+    change  apply_items(template) on the template itself; every view that uses it shows the change
+    new     duplicate the template, name the copy, apply_items(copy), and move the chosen views to the copy; then, for
+            each entry in op["view_types"], duplicate that view family type by name and set its default template to
+            the copy, so a new view of that type starts with it (no existing view or type is changed)
+
+Before it writes, it checks the model again: the target is still a view template, nobody else has it, and it is up to
+date with the central model; for a copy, each chosen view still uses the original and passes the same checks, the copy's name is still free and valid, and each
+new view type's source type is still there, takes the template as a default, and its new name is free and valid. A
+failed check writes nothing. A note from apply_items, an exception, or a commit Revit does not keep rolls the whole
+operation back (view types included); a Transaction is never left open. Only Commit() == TransactionStatus.Committed
+is a success.
+
+It never names the thing being copied: the section's apply_items(target) -> [unicode notes] is passed in, and an empty list means it applied cleanly. Messages name the template or the view in words.
+
+Runs inside Revit on IronPython 2.7.12: ASCII source, unicode text, no f-strings.
+"""
+
+import traceback
+
+from Autodesk.Revit.DB import (
+    CopyPasteOptions, ElementId, ElementTransformUtils, ModelUpdatesStatus, NamingUtils, Transaction,
+    TransactionStatus, Transform, ViewFamilyType, WorksharingUtils,
+)
+
+from {{ package }}.compat import eid_int, eid as make_eid
+from {{ package }}.log import log
+import {{ ns }}_filters_inventory as inventory
+import {{ ns }}_filters_planner as planner
+
+__author__ = {{ author_literal }}
+
+try:
+    _TEXT = unicode  # IronPython 2.7
+except NameError:
+    _TEXT = str      # CPython 3
+
+
+SUCCESS = "success"
+FAILED = "failed"
+
+
+# --- small helpers -------------------------------------------------------------------------------------------------
+
+
+def _text(value):
+    if value is None:
+        return u""
+    if isinstance(value, _TEXT):
+        return value
+    return _TEXT(value)
+
+
+def _clean(value):
+    return _text(value).strip()
+
+
+def _error_text(error):
+    try:
+        text = _clean(u"{0}".format(error))
+    except Exception:
+        text = u""
+    return text or _TEXT(type(error).__name__)
+
+
+def _result(status, message):
+    return {"status": status, "message": message}
+
+
+def _not_editable(doc, element, name):
+    """Why Revit would refuse to change this element in a workshared model, or None: someone else has it, or it is
+    out of date, and the commit would be rolled back without saying so. This asks what this copy of the model knows;
+    Revit asks the central model itself when the element is written, and a refusal there rolls this template back."""
+    busy, owner = inventory.checked_out_by_other(doc, element.Id)
+    if busy:
+        return u"{0} is being edited by {1}.".format(name, owner or u"someone else")
+    return _out_of_date(doc, element, name)
+
+
+def _out_of_date(doc, element, name):
+    """The message for an element that changed in the central model since this copy was opened, or None."""
+    if doc.IsWorkshared and WorksharingUtils.GetModelUpdatesStatus(doc, element.Id) in (
+            ModelUpdatesStatus.UpdatedInCentral, ModelUpdatesStatus.DeletedInCentral):
+        return u"{0} has changed in the central model. Reload Latest, then try again.".format(name)
+    return None
+
+
+def _template_id_of(view):
+    """The int ID of the view's template, or None for an element that is not a view."""
+    template_id = getattr(view, "ViewTemplateId", None)
+    return None if template_id is None else eid_int(template_id)
+
+
+# --- duplicating a template ----------------------------------------------------------------------------------------
+
+# Measured in Revit 2024 and 2026: a CopyElements duplicate keeps every Include flag of the original, its scale and
+# detail level, and the order and look of the items it carries, so nothing here copies those across. The looks compared
+# were all one plain look (hidden, turned on, no halftone, no colors); a colored or halftone one is not measured.
+
+
+def duplicate_template(doc, template):
+    """Duplicate a view template. View.Duplicate is refused on templates ("View cannot be duplicated"); the supported
+    path is ElementTransformUtils.CopyElements within the document. Returns the new template element. Raises if no
+    template comes back."""
+    from System.Collections.Generic import List
+    src_ids = List[ElementId]()
+    src_ids.Add(template.Id)
+    copied = ElementTransformUtils.CopyElements(
+        doc, src_ids, doc, Transform.Identity, CopyPasteOptions())
+    copied_ids = [eid for eid in copied]
+    for eid in copied_ids:
+        el = doc.GetElement(eid)
+        if el is not None and getattr(el, "IsTemplate", False):
+            return el
+    if copied_ids:
+        el = doc.GetElement(copied_ids[0])
+        if el is not None:
+            return el
+    raise Exception(
+        "CopyElements returned no template (got {0} element(s))".format(
+            len(copied_ids)))
+
+
+# --- checks before writing -----------------------------------------------------------------------------------------
+# GetCheckoutStatus may not be dependable inside a local transaction (its Help says so), so every check runs before
+# the Transaction starts. Each returns (what it found, None) or (None, the message for the person).
+
+
+def _current_template(doc, op):
+    """The operation's template, when it is still a view template that nobody else has."""
+    name = _clean(op.get("template_name"))
+    template = doc.GetElement(make_eid(op["template_id"]))
+    if template is None or not getattr(template, "IsTemplate", False):
+        return None, u"{0} is no longer a view template.".format(name)
+    problem = _not_editable(doc, template, name)
+    return (None, problem) if problem else (template, None)
+
+
+def _views_to_move(doc, op, template):
+    """The chosen views, when each still uses the template and nobody else has it or a view that moves with it."""
+    template_id = eid_int(template.Id)
+    template_name = _clean(op.get("template_name"))
+    planned_names = op.get("view_names") or []
+    views = []
+    for index, value in enumerate(op.get("view_ids") or []):
+        view = doc.GetElement(make_eid(value))
+        if view is not None:
+            view_name = _clean(view.Name)
+        elif index < len(planned_names):
+            view_name = _clean(planned_names[index])
+        else:
+            view_name = u"A chosen view"
+        if view is None or getattr(view, "IsTemplate", True) or _template_id_of(view) != template_id:
+            return None, u"{0} no longer uses {1}.".format(view_name, template_name)
+        moving = [view]
+        for dependent_id in inventory.dependent_view_ids(view):
+            moving.append(doc.GetElement(make_eid(dependent_id)))
+        for element in moving:
+            if element is None:
+                continue
+            problem = _not_editable(doc, element, _clean(element.Name))
+            if problem:
+                return None, problem
+        views.append(view)
+    if not views:
+        return None, u"No views were chosen to move to a copy of {0}.".format(template_name)
+    return views, None
+
+
+def _name_problem(doc, new_name):
+    """None when new_name is still free among the view templates and Revit accepts it; else the message."""
+    error = planner.validate_copy_names({"copy": new_name}, inventory.view_template_names(doc))["copy"]
+    if error:
+        return error
+    if not NamingUtils.IsValidName(new_name):
+        return u"Revit can't use '{0}' as a name.".format(new_name)
+    return None
+
+
+def _view_types_to_make(doc, op, template):
+    """[(source ViewFamilyType, new type name)] for the operation's view_types, when each source type is still in the
+    model and takes the template as a default (the copy is the same kind of template), and each new name is free among
+    the view family types and valid. ([], None) when the operation asks for none."""
+    entries = op.get("view_types") or []
+    if not entries:
+        return [], None
+    template_name = _clean(op.get("template_name"))
+    taken = set(_clean(name).lower() for name in inventory.view_type_names(doc))
+    out = []
+    for entry in entries:
+        source_name = _clean(entry.get("source_type_name")) or u"the views' view type"
+        new_type_name = _clean(entry.get("new_type_name"))
+        source = doc.GetElement(make_eid(entry["source_type_id"]))
+        if source is None or not isinstance(source, ViewFamilyType):
+            return None, u"The view type {0} is no longer in the model.".format(source_name)
+        problem = _out_of_date(doc, source, u"The view type {0}".format(source_name))      # a copy needs no ownership
+        if problem:
+            return None, problem
+        if not source.IsValidDefaultTemplate(template.Id):
+            # Checked before the transaction, so nothing at all is copied; the message says so.
+            return None, u"{0} was not copied: it can't start new views of the view type {1}.".format(
+                template_name, source_name)
+        if not new_type_name:
+            return None, u"Give the new view type a name."
+        if new_type_name.lower() in taken:
+            return None, u"A view type named '{0}' already exists.".format(new_type_name)
+        if not NamingUtils.IsValidName(new_type_name):
+            return None, u"Revit can't use '{0}' as a name.".format(new_type_name)
+        taken.add(new_type_name.lower())
+        out.append((source, new_type_name))
+    return out, None
+
+
+def _make_view_types(view_types, duplicate):
+    """Inside the copy's Transaction: each source type duplicated by name (never .Name, which IronPython cannot set on
+    a type), and the new type's default template set to the copy. Notes on the first failure, so the whole operation
+    rolls back; an empty list when every type was made."""
+    for source, new_type_name in view_types:
+        try:
+            new_type = source.Duplicate(new_type_name)
+            if not new_type.IsValidDefaultTemplate(duplicate.Id):
+                return [u"the view type {0} can't start new views with the copy".format(new_type_name)]
+            new_type.DefaultTemplateId = duplicate.Id
+        except Exception as error:
+            log(u"Copy Filters: making the view type '{0}' raised: {1}", new_type_name, traceback.format_exc())
+            return [u"the view type {0} could not be made: {1}".format(new_type_name, _error_text(error))]
+    return []
+
+
+# --- the transaction -----------------------------------------------------------------------------------------------
+
+
+def _final_answer(transaction):
+    """Ask for a modal failure dialog, so Commit answers for good: Committed or rolled back, never pending."""
+    options = transaction.GetFailureHandlingOptions()
+    options.SetForcedModalHandling(True)
+    transaction.SetFailureHandlingOptions(options)
+
+
+def _close(transaction, name):
+    """Roll back a transaction that is still open, then dispose of it. Never raises."""
+    try:
+        if transaction.HasStarted() and not transaction.HasEnded():
+            transaction.RollBack()
+    except Exception:
+        log(u"Copy Filters: rolling back '{0}' raised: {1}", name, traceback.format_exc())
+    try:
+        transaction.Dispose()
+    except Exception:
+        log(u"Copy Filters: disposing of '{0}' raised: {1}", name, traceback.format_exc())
+
+
+def _in_transaction(doc, name, body, failed_lead):
+    """Run body() in one Transaction called name. None when Revit committed it; otherwise the failure message.
+
+    body() returns a list of notes; an empty list means it applied cleanly. Notes, an exception, or any commit status
+    other than Committed leave nothing behind: the finally clause rolls back whatever is still open.
+    """
+    transaction = Transaction(doc, name)
+    try:
+        try:
+            if transaction.Start() != TransactionStatus.Started:
+                return u"{0}: Revit could not start the change.".format(failed_lead)
+            _final_answer(transaction)
+            notes = [_clean(note) for note in (body() or [])]
+            if notes:
+                log(u"Copy Filters: '{0}' rolled back on notes: {1}", name, u"; ".join(notes))
+                return u"{0}: {1}".format(failed_lead, u"; ".join(notes))
+            status = transaction.Commit()
+        except Exception as error:
+            log(u"Copy Filters: '{0}' raised: {1}", name, traceback.format_exc())
+            return u"{0}: {1}".format(failed_lead, _error_text(error))
+        if status != TransactionStatus.Committed:
+            log(u"Copy Filters: '{0}' ended {1}, not Committed", name, status)
+            return u"{0}: Revit rolled it back.".format(failed_lead)
+        return None
+    finally:
+        _close(transaction, name)
+
+
+# --- the operations ------------------------------------------------------------------------------------------------
+
+
+def _run_change(doc, op, apply_items, label):
+    name = _clean(op.get("template_name"))
+    template, problem = _current_template(doc, op)
+    if problem:
+        return _result(FAILED, problem)
+
+    def body():
+        return apply_items(template)
+
+    problem = _in_transaction(doc, label + u": " + name, body, u"{0} was not changed".format(name))
+    if problem:
+        return _result(FAILED, problem)
+    return _result(SUCCESS, u"Changed {0}.".format(name))
+
+
+def _run_new(doc, op, apply_items, label):
+    name = _clean(op.get("template_name"))
+    new_name = _clean(op.get("new_name"))
+    template, problem = _current_template(doc, op)
+    if problem:
+        return _result(FAILED, problem)
+    views, problem = _views_to_move(doc, op, template)
+    if problem:
+        return _result(FAILED, problem)
+    problem = _name_problem(doc, new_name)
+    if problem:
+        return _result(FAILED, problem)
+    view_types, problem = _view_types_to_make(doc, op, template)
+    if problem:
+        return _result(FAILED, problem)
+    # The dependent views that go with the chosen views; Revit moves them with their primary.
+    dependent_count = sum(len(inventory.dependent_view_ids(view)) for view in views)
+    if dependent_count != op.get("dependent_count", dependent_count):
+        return _result(FAILED, u"The dependent views of the views to move changed since the preview.")
+
+    def body():
+        duplicate = duplicate_template(doc, template)
+        if not getattr(duplicate, "IsTemplate", False):
+            return [u"the copy Revit made is not a view template"]
+        duplicate.Name = new_name
+        notes = apply_items(duplicate)
+        if notes:
+            return notes
+        for view in views:
+            # Only the primary is assigned: its dependent views follow it (see inventory.py).
+            view.ViewTemplateId = duplicate.Id
+        # In this same Transaction, so a view type that fails takes the copy and the moved views back with it.
+        return _make_view_types(view_types, duplicate)
+
+    problem = _in_transaction(doc, label + u": copy " + name, body, u"{0} was not copied".format(name))
+    if problem:
+        return _result(FAILED, problem)
+    sentences = [u"Created {0} and moved {1} to it.".format(
+        new_name, planner.views_and_dependents(len(views), dependent_count))]
+    # Each view type made, in the card's words ("Also created view type X from Y, so new views of that type start
+    # with this template."); every entry was checked above and made in the committed transaction.
+    sentences += [planner.view_type_sentence(entry, done=True) for entry in op.get("view_types") or []]
+    return _result(SUCCESS, u" ".join(sentences))
+
+
+def run_operation(doc, op, apply_items, label):
+    """Carry out one "change" or "new" operation from the planner in its own Transaction.
+
+    apply_items(target) -> [unicode notes] is the section's write onto a template (an empty list means clean); label
+    leads the Transaction's name, which is the Undo step Revit shows. Returns {"status": "success" | "failed",
+    "message": unicode}. A "skip" operation never reaches here; the caller reports it.
+    """
+    kind = op.get("kind")
+    if kind == "change":
+        return _run_change(doc, op, apply_items, label)
+    if kind == "new":
+        return _run_new(doc, op, apply_items, label)
+    return _result(FAILED, u"{0}: a '{1}' operation has nothing to run.".format(
+        _clean(op.get("template_name")), _text(kind)))

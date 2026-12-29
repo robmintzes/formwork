@@ -1,0 +1,93 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Copy Filters: what is particular to filters, the pure part.
+
+The planner never names what is being copied. This module is the other side of that seam: the noun, the per-template answer (plan_template) and the plain-words description of a
+filter's look. The Revit-side reading and writing live in revit.py; nothing here imports Autodesk.
+
+Runs on CPython 3 (tests) and IronPython 2.7.12 (inside Revit): ASCII source, unicode text, no f-strings,
+no str.casefold.
+"""
+
+# The noun the shared planner uses in its counts, status line and button label.
+NOUN = {"one": "filter", "many": "filters"}
+
+# The fixed palette a swatch is named from. Order matters only for an exact tie: the earlier entry wins.
+_COLOR_TABLE = (
+    (u"black", (0, 0, 0)),
+    (u"gray", (128, 128, 128)),
+    (u"white", (255, 255, 255)),
+    (u"red", (220, 40, 40)),
+    (u"orange", (240, 140, 30)),
+    (u"yellow", (240, 220, 40)),
+    (u"green", (50, 160, 70)),
+    (u"blue", (40, 90, 200)),
+    (u"purple", (130, 60, 170)),
+    (u"brown", (130, 85, 50)),
+)
+
+# A look is described with at most this many words, so a row of the preview stays one short line.
+_MAX_LOOK_WORDS = 3
+
+
+def plan_template(template, item_ids):
+    """What one template would gain from these filters: {"adds": [...], "already": [...]}.
+
+    "Already" means the filter is on the template's own list (template["item_ids"]); presence is all that is
+    checked. A filter that is already there still gets its look set to match the source when the copy runs,
+    so the plan reports it rather than hiding it. Both lists keep the caller's order.
+    """
+    have = set(template.get("item_ids") or [])
+    adds = []
+    already = []
+    for item_id in item_ids or []:
+        if item_id in have:
+            already.append(item_id)
+        else:
+            adds.append(item_id)
+    return {"adds": adds, "already": already}
+
+
+def nearest_color_name(rgb):
+    """The name of the palette color nearest to [r, g, b] by squared RGB distance."""
+    red, green, blue = rgb[0], rgb[1], rgb[2]
+    best_name = None
+    best_distance = None
+    for name, (r, g, b) in _COLOR_TABLE:
+        distance = (red - r) ** 2 + (green - g) ** 2 + (blue - b) ** 2
+        if best_distance is None or distance < best_distance:
+            best_name = name
+            best_distance = distance
+    return best_name
+
+
+def look_words(look):
+    """A filter's look in plain words, for the source row and the preview.
+
+    look is {"visible", "enabled", "halftone", "transparency", "proj_line_rgb", "surface_fg_rgb",
+    "cut_fg_rgb"}; each color is [r, g, b] or None. A hidden filter is "hidden" and a filter that is switched
+    off is "turned off"; neither says more. Otherwise up to three of, in this order: halftone, "<color> fill"
+    (the surface foreground), "<color> lines" (the projection lines, or the cut foreground when there are
+    none) and "N% transparent". A filter with none of those changes nothing about how a view looks.
+    """
+    if not look["visible"]:
+        return u"hidden"
+    if not look["enabled"]:
+        return u"turned off"
+    words = []
+    if look["halftone"]:
+        words.append(u"halftone")
+    surface = look.get("surface_fg_rgb")
+    if surface is not None:
+        words.append(u"{0} fill".format(nearest_color_name(surface)))
+    lines = look.get("proj_line_rgb")
+    if lines is None:
+        lines = look.get("cut_fg_rgb")
+    if lines is not None:
+        words.append(u"{0} lines".format(nearest_color_name(lines)))
+    transparency = int(look["transparency"])
+    if transparency > 0:
+        words.append(u"{0}% transparent".format(transparency))
+    if not words:
+        return u"no change in look"
+    return u", ".join(words[:_MAX_LOOK_WORDS])

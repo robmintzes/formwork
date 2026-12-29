@@ -84,6 +84,7 @@ none has had its live Revit check.
 | Surface id | Panel | Requires | License |
 | --- | --- | --- | --- |
 | `array-along-path` | Elements | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
+| `copy-filters` | Graphics | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `pattern-studio` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `reload-pyrevit` | Support | `pyrevit-sample` | GPL-3.0-only |
 
@@ -896,8 +897,14 @@ not changed, and writes in one short transaction in the original command context
 reports what the model holds, not what was asked for. Math that decides positions lives in a
 file with no page and no Revit in it, so tests can run it directly.
 
+A tool that makes several separate changes may write while its window is open, so that the user can
+stop it between two of them and start the next run from the same choices. Copy Filters does. Each
+change is one transaction, written in its own dispatcher callback inside the same command; the
+window refuses to close until the run has ended, whatever the page or the close box asks; and the
+result says what was changed, what failed and what was not run.
+
 `python tools/preview_tool.py <tool>` serves a tool's page on `127.0.0.1` with demo data for
-design review.
+design review. A page that needs its Python gets the real scripts, over a stand-in for Revit.
 
 A tool built on code under another license sets `ToolPort.origin`. Its folder then carries that
 license and a notice, and nothing outside the folder may use its code
