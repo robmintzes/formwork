@@ -37,42 +37,54 @@ def close(uidoc, number):
 
 
 class Tour(object):
-    """Goes from sheet to sheet, so that Revit draws them. ``stops`` are [{"id", "name", ...}] as rules.reading has them."""
+    """Goes from view to view, so that Revit draws them, with one of them open at a time. ``stops`` are [{"id", "name", ...}] as rules.reading has them."""
 
-    def __init__(self, uidoc, stops):
-        self.uidoc, self.doc, self.stops, self.at = uidoc, uidoc.Document, stops, -1
-        self.before, self.start, self.opened = open_ids(uidoc), uidoc.ActiveView.Id, None
+    def __init__(self, uidoc, stops=()):
+        self.uidoc, self.doc, self.stops, self.at = uidoc, uidoc.Document, list(stops), -1
+        self.before, self.home, self.opened = open_ids(uidoc), uidoc.ActiveView.Id, None
+
+    def open(self, view):
+        """Open a view, and close the one that this has opened before. Raises a sentence when Revit doesn't open it."""
+        number, last = eid_int(view.Id), self.opened
+        show(self.uidoc, view)
+        there = dict((eid_int(each.ViewId), each.ViewId) for each in self.uidoc.GetOpenUIViews())
+        if eid_int(self.home) not in there:
+            # The user was in a view on a sheet, and Revit named that instead of the sheet. Now it names the sheet, which was open all the time: that is where to go back to.
+            sheets = [key for key in there if key not in self.before and key != number] or [number]
+            self.before.update(sheets)
+            self.home = there[sheets[0]]
+        self.opened = number if number not in self.before else None
+        if last is not None and last != number:
+            close(self.uidoc, last)
 
     def go_on(self):
-        """Open the next one that is still there, and close the one before. Returns it, or None after the last."""
+        """Open the next stop that is still there. Returns it, or None after the last."""
         while self.at + 1 < len(self.stops):
             self.at += 1
             view = self.doc.GetElement(self.stops[self.at]["id"])
             if view is None:
                 continue
-            last, number = self.opened, eid_int(view.Id)
             try:
-                show(self.uidoc, view)
+                self.open(view)
             except ValueError as error:
                 log(u"Tag Doctor: {}", error)
                 continue
-            self.opened = number if number not in self.before else None
-            if last is not None and last != number:
-                close(self.uidoc, last)
             return self.stops[self.at]
         return None
 
     def end(self):
-        """Back to where the user was, with nothing left open that wasn't."""
-        view = self.doc.GetElement(self.start)
-        if view is not None and self.uidoc.ActiveView.Id != self.start:
+        """Back to where the user was, with nothing left open that wasn't. Not when the project is closed, or another one is in front: then Revit has no view of it to change."""
+        opened, self.opened = self.opened, None
+        if not self.doc.IsValidObject or self.uidoc.ActiveView is None:
+            return
+        view = self.doc.GetElement(self.home)
+        if view is not None and self.uidoc.ActiveView.Id != self.home:
             try:
                 show(self.uidoc, view)
             except ValueError as error:
                 log(u"Tag Doctor: {}", error)
-        if self.opened is not None:
-            close(self.uidoc, self.opened)
-        self.opened = None
+        if opened is not None:
+            close(self.uidoc, opened)
 
 
 def select(uidoc, elements):
@@ -87,25 +99,20 @@ def _zoom(uidoc, view, point, around):
             refused(lambda: each.ZoomAndCenterRectangle(point - corner, point + corner))
 
 
-def go_to(uidoc, element, point):
-    """Show a tag or a note: its view is opened, it is selected, and the view goes to it. Not with ShowElements: that asks in a box of Revit's when it finds no view."""
-    view = uidoc.Document.GetElement(element.OwnerViewId)
+def go_to(uidoc, view, element, point):
+    """Show a tag or a note in a view: it is opened, the element is selected, and the view goes to it. Not with ShowElements: that asks in a box of Revit's when it finds no view."""
     show(uidoc, view)
     select(uidoc, [element])
     if point is not None:
         _zoom(uidoc, view, point, AROUND * (view.Scale or 1))
 
 
-def go_to_sheet(uidoc, element, sheet):
-    """Show the view of a tag on its sheet."""
+def go_to_sheet(uidoc, view, sheet):
+    """Show a view on its sheet."""
     show(uidoc, sheet)
-    ports = [uidoc.Document.GetElement(key) for key in sheet.GetAllViewports()]
-    for port in [port for port in ports if port is not None]:
-        view = uidoc.Document.GetElement(port.ViewId)
-        if view is not None and element.OwnerViewId in (view.Id, view.GetPrimaryViewId()):
-            select(uidoc, [port])
-            outline = port.GetBoxOutline()
-            for each in uidoc.GetOpenUIViews():
-                if each.ViewId == sheet.Id:
-                    refused(lambda: each.ZoomAndCenterRectangle(outline.MinimumPoint, outline.MaximumPoint))
-            return
+    for port in [port for port in [uidoc.Document.GetElement(key) for key in sheet.GetAllViewports()] if port is not None and port.ViewId == view.Id]:
+        select(uidoc, [port])
+        outline = port.GetBoxOutline()
+        for each in uidoc.GetOpenUIViews():
+            if each.ViewId == sheet.Id:
+                refused(lambda: each.ZoomAndCenterRectangle(outline.MinimumPoint, outline.MaximumPoint))

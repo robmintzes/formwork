@@ -793,10 +793,15 @@ from bimxbert_web.bridge import dumps
 
 sheets = reader.sheets_of(doc)
 there = reader.views_in(doc, "sheets", doc.uidoc.ActiveView, sheets)
+shown = reader.shown_in(there, sheets)
+def look(project, tag):
+    facts = reader.look(project, tag, shown[tag.OwnerViewId.Value])
+    return dict(facts, near=reader.beside(project, tag, facts))
 def model():
     project = reader.Project(doc, doc.uidoc)
-    tags = [reader.look(project, tag) for tag in reader.tags_in(doc, there)]
-    notes, places = reader.notes_in(project, there), reader.view_facts(project, there, sheets)
+    tags = [look(project, tag) for tag in reader.tags_in(doc, shown)]
+    notes = [note for note in [reader.look_at_note(project, note, shown[note.OwnerViewId.Value]) for note in reader.notes_in(doc, shown)] if note is not None]
+    places = reader.view_facts(project, there, sheets)
     return project, tags, notes, places, rules.build(tags, notes, places, project.marks())
 
 project, tags, notes, places, first = model()
@@ -811,7 +816,7 @@ while True:
 tour.end()
 near = dict((tag["id"], tag["near"]) for tag in tags)
 def judge(tag):
-    facts = reader.look(project, tag)
+    facts = look(project, tag)
     seen = rules.judge(facts, rules.over(facts, notes, places[facts["view"]]))
     return seen["action"] if seen else "", facts["near"]
 done = []
@@ -1835,7 +1840,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
         self.assertEqual([[found[name][key] for key in ("lost", "nothing", "part", "place", "covered", "typed", "hidden", "unread")] for name in ("first", "second", "third")],
                          [[3, 3, 1, 3, 0, 2, 2, 5], [3, 4, 2, 3, 1, 1, 2, 0], [0, 2, 1, 3, 0, 2, 2, 5]], details)
-        self.assertEqual([(done["status"], done["summary"]) for done in found["done"]], [("success", "Refreshed 1 tag"), ("success", "Reattached 1 tag"), ("success", "Deleted 2 tags")], details)
+        self.assertEqual([(done["status"], done["summary"]) for done in found["done"]], [("success", "Refreshed 3 tags"), ("success", "Reattached 1 tag"), ("success", "Deleted 2 tags")], details)
         self.assertIn("The material Fläche has no Mark.", found["titles"], details)
         self.assertEqual((found["stops"], found["log"], found["events"]), (["A-601 Lobby Elevations"], ["open Lobby Elevations", "open Level 1 - Finishes", "close Lobby Elevations"],
                                                                          "one step: Tag Doctor: delete tags"), details)

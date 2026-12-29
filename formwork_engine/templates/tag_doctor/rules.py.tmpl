@@ -3,13 +3,14 @@
 
 ``tags`` are what reader.look finds of each:
 
-    {"id", "kind": "element", "material", "room" or "area", "category", "type": "Family : Type", "view": id of its view, "at": (across, up) of its head in the view's plane, or None, "leader",
+    {"id", "kind": "element", "material", "keynote", "room" or "area", "category", "type": "Family : Type", "view": id of the view that shows it, which can be a dependent one, "owner": id of
+     the view that it belongs to, "at": (across, up) of its head in the plane of that, or None, "leader",
      "text": what it prints, or None when Revit doesn't say, "drawn": whether Revit has drawn its view in this session, "hidden": "" or why it isn't shown, "why": why nothing can be said, or "",
      "on": [{"name", "category", "link": name of the link that it is in, or "", "there": whether it still is}] for what it is on,
-     "empty": [{"value": "Mark", "of": what lacks it}] of the values that such a tag usually shows and that are empty,
+     "empty": [{"value": "Mark", "of": what lacks it}] of the values that such a tag usually shows and that are empty, "filled": whether another of those is filled in, as far as anybody has to know,
      "place": "" or what is wrong with its room or area, "near": the one thing that it could be put on again {"id", "link", "name"}, or None}
 
-``notes`` are the text notes in those views: {"id", "view", "text", "at", "along": the direction of its lines, both as (across, up), "box": (left, right, bottom, top) from ``at``, in feet}.
+``notes`` are the text notes in those views: {"id", "view", "owner", "text", "at", "along": the direction of its lines, both as (across, up), "box": (left, right, bottom, top) from ``at``, in feet}.
 
 ``views`` is {id: {"name", "sheet": number of the sheet that it is on, or "", "sheet_name", "sheet_id", "model": whether it shows the model, so that tags belong in it, "drawn", "scale"}}.
 
@@ -28,6 +29,7 @@ FINDINGS = ((COVERED, "Covered by a text note"), (LOST, "Lost what they were on"
             (PLACE, "Room or area problem"), (TYPED, "Typed where a tag belongs"), (HIDDEN, "Not shown in their view"), (UNKNOWN, "Can't be judged"))
 WRONG = COVERED, LOST, NOTHING, PART, PLACE
 REFRESH, REATTACH, DELETE = "refresh", "reattach", "delete"
+MATERIAL = "material"       # what is empty when something has none
 MARGIN = 1.0 / 192          # feet on paper: a sixteenth of an inch
 WORDS, LINES = 5, 2         # a typed code is at most this long: more is an instruction
 SHORT = 60                  # letters of a note that are repeated
@@ -55,13 +57,14 @@ def tokens(text):
 
 
 def typed_mark(text, marks):
-    """The mark that a text note is, alone or with a few words of description, or "". ``marks`` are those of the project's materials, in capitals. A number alone could be anything."""
+    """The mark that a text note is, alone or with a few words of description, or "". ``marks`` are those of the project's materials, in capitals. Only one with a digit
+    in it counts, because WOOD is a word, and not a number alone, which could be anything."""
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     words = [word for word in re.split(r"[\s/]+", " ".join(lines)) if word]
     if not words or len(lines) > LINES or len(words) > WORDS + 1 or re.search(r"[,;:]|\.$", " ".join(lines)):
         return ""
     first = words[0].upper()
-    return first if first in marks and not first.isdigit() and len(first) > 1 else ""
+    return first if first in marks and not first.isdigit() and any(letter.isdigit() for letter in first) else ""
 
 
 # -- notes over tags ---------------------------------------------------------------------------
@@ -116,15 +119,21 @@ def _prints(tag, state):
         return _finding(finding, ("stale", tag["kind"]), "The values that such a tag usually shows are filled in, so these may only be out of date.",
                         "Refresh them. If that doesn't help, the tag shows another value, and that one is empty.", REFRESH)
     values = sorted(set(each["value"] for each in empty))
-    if tag["kind"] == "element":
+    if values == [MATERIAL]:
+        return _finding(finding, (MATERIAL,), "What they point at has no material of its own.", "Give it a material, or point the tag at something that has one.")
+    fill = u"Fill in the {}".format(" and the ".join(values))
+    if tag["kind"] in ("element", "keynote"):
         # Each has its own element, so what they have in common is the value that is empty.
         where = _names([each["category"] for each in tag["on"]] or [tag["category"]])
-        return _finding(finding, ("empty", where) + tuple(values), u"What they are on has no {} ({}).".format(" and no ".join(values), where), u"Fill in the {} of each.".format(" and the ".join(values)))
+        title = u"What they are on has no {} ({}).".format(" and no ".join(values), where)
+        if tag["filled"]:           # nobody can tell which of the two such a tag shows
+            return _finding(finding, ("empty or stale", where) + tuple(values), title + " If they show something else, they may only be out of date.",
+                            u"{} of each. If the tag doesn't show that, refresh it.".format(fill), REFRESH)
+        return _finding(finding, ("empty", where) + tuple(values), title, fill + " of each.")
     of = sorted(set(each["of"] for each in empty), key=natural)
     if tag["kind"] == "material" and len(of) > 1:
-        return _finding(finding, ("materials",) + tuple(of), u"One of these materials has no {}: {}.".format(" or ".join(values), _names(of)),
-                        u"Fill in the {} of the material that the tag points at.".format(" and the ".join(values)))
-    return _finding(finding, ("empty", of[0]) + tuple(values), u"{} has no {}.".format(of[0], " and no ".join(values)), u"Fill in the {}.".format(" and the ".join(values)))
+        return _finding(finding, ("materials",) + tuple(of), u"One of these materials has no {}: {}.".format(" or ".join(values), _names(of)), fill + " of the material that the tag points at.")
+    return _finding(finding, ("empty", of[0]) + tuple(values), u"{} has no {}.".format(of[0], " and no ".join(values)), fill + ".")
 
 
 PLACES = {
@@ -135,31 +144,35 @@ PLACES = {
 }
 
 
+def _said(notes):
+    """What the notes over a tag say, in a sentence, or ""."""
+    more = len(notes) - 1
+    return u"The note says “{}”.".format(on_one_line(notes[0]["text"])) + (" There {} more.".format("is 1" if more == 1 else "are {}".format(more)) if more else "") if notes else ""
+
+
 def judge(tag, notes=()):
     """What is wrong with a tag: {"finding", "cause", "title", "fix", "action", "what"}, or None when it is fine. ``notes`` are those that lie over its head."""
     if tag["why"]:
         return _finding(UNKNOWN, (tag["why"],), tag["why"], "")
     found = _lost(tag)
     if found is not None:
-        return found
+        return dict(found, what=u" ".join([part for part in (found["what"], _said(notes).replace("The note says", "A note over it says")) if part]))
     if tag["hidden"]:
         return _finding(HIDDEN, (tag["hidden"],), tag["hidden"], "Delete it in Revit if nobody needs it, or bring it back into view if it should print.")
+    state = state_of(tag["text"])
     if tag["place"]:
         title, fix = PLACES[tag["place"]]
         found = _finding(PLACE, (tag["place"],) + ((tag["on"][0]["name"], tag["on"][0]["link"]) if "{}" in title else ()), title.format(tag["on"][0]["name"]), fix)
-    elif tag["kind"] == "material" and not tag["drawn"]:
+    elif not tag["drawn"] and (tag["kind"] == "material" or tag["kind"] == "keynote" and state != "fine"):
         return _finding(UNREAD, (), "Revit has not drawn their view yet.", "")
     elif tag["text"] is None:
         return _finding(UNKNOWN, ("text",), "Revit doesn't say what they print.", "")
+    elif state == "fine":
+        return None
     else:
-        state = state_of(tag["text"])
-        if state == "fine":
-            return None
         found = _prints(tag, state)
     if notes:
-        more = len(notes) - 1
-        said = u"The note says “{}”.".format(on_one_line(notes[0]["text"])) + (" There {} more.".format("is 1" if more == 1 else "are {}".format(more)) if more else "")
-        return _finding(COVERED, found["cause"], found["title"], found["fix"] + " Then see that each tag says what its note says, and delete the note.", found["action"], said)
+        return _finding(COVERED, found["cause"], found["title"], found["fix"] + " Then see that each tag says what its note says, and delete the note.", found["action"], _said(notes))
     return found
 
 
@@ -180,7 +193,7 @@ def _row(tag, found, views):
 
 def over(tag, notes, view):
     """The notes that lie over the head of a tag."""
-    return [note for note in notes if note["view"] == tag["view"] and tag["at"] is not None and covers(note, tag["at"], MARGIN * view["scale"])]
+    return [note for note in notes if note["owner"] == tag["owner"] and tag["at"] is not None and covers(note, tag["at"], MARGIN * view["scale"])]
 
 
 def build(tags, notes, views, marks):
@@ -188,9 +201,9 @@ def build(tags, notes, views, marks):
     "fine", "checked": how many tags there are}. ``marks`` are {mark in capitals: name} of the project's materials."""
     by_view, rows, fine, taken = {}, [], 0, set()
     for note in notes:
-        by_view.setdefault(note["view"], []).append(note)
+        by_view.setdefault(note["owner"], []).append(note)
     for tag in tags:
-        lying = over(tag, by_view.get(tag["view"], []), views[tag["view"]])
+        lying = over(tag, by_view.get(tag["owner"], []), views[tag["view"]])
         found = judge(tag, lying)
         if found is None:
             fine += 1

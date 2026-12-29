@@ -23,14 +23,14 @@ class RulesCase(unittest.TestCase):
         cls.addClassCleanup(context.__exit__, None, None, None)
 
     def tag(self, key="t", **more):
-        return dict({"id": key, "kind": "element", "category": "Door Tags", "type": "Door Tag : Mark", "view": "plan", "at": (0.0, 0.0), "leader": False, "text": "101", "drawn": True, "hidden": "", "why": "",
+        return dict({"owner": more.get("view", "plan"), "filled": False, "id": key, "kind": "element", "category": "Door Tags", "type": "Door Tag : Mark", "view": "plan", "at": (0.0, 0.0), "leader": False, "text": "101", "drawn": True, "hidden": "", "why": "",
                      "on": [dict(DOOR)], "empty": [], "place": "", "near": None}, **more)
 
     def empty(self, value="Mark", of="a door"):
         return {"value": value, "of": of}
 
     def note(self, key="n", text="MT-29", **more):
-        return dict({"id": key, "view": "plan", "text": text, "at": (0.0, 0.5), "along": (1.0, 0.0), "box": (0.0, 4.0, -1.0, 0.0)}, **more)
+        return dict({"owner": more.get("view", "plan"), "id": key, "view": "plan", "text": text, "at": (0.0, 0.5), "along": (1.0, 0.0), "box": (0.0, 4.0, -1.0, 0.0)}, **more)
 
     def view(self, name="Level 1", sheet="A-101", **more):
         return dict({"name": name, "sheet": sheet, "sheet_name": "Plans" if sheet else "", "sheet_id": "sheet " + sheet if sheet else "", "model": True, "drawn": True, "scale": 48}, **more)
@@ -59,9 +59,9 @@ class TextTests(RulesCase):
         self.assertEqual((self.rules.on_one_line("  a\r\n b "), len(self.rules.on_one_line("x" * 100)), self.rules.on_one_line("x" * 100)[-1]), ("a b", 60, "…"))
 
     def test_a_mark_that_is_typed(self):
-        marks = {"PT-1": "Paint", "12": "Steel", "X": "Glass", "MT-29": "Brass"}
+        marks = {"PT-1": "Paint", "12": "Steel", "WOOD": "Oak", "MT-29": "Brass"}
         for text, mark in (("PT-1", "PT-1"), ("pt-1", "PT-1"), ("PT-1\nWHITE", "PT-1"), ("MT-29 / BRUSHED BRASS", "MT-29"), ("PT-1 a b c d e", "PT-1"), ("PT-1 a b c d e f", ""), ("PT-1\nA\nB", ""),
-                           ("PT-10", ""), ("ALL WALLS PT-1", ""), ("PT-1, UNLESS NOTED", ""), ("PT-1 TO MATCH.", ""), ("SEE: PT-1", ""), ("12 GA STUDS", ""), ("X", ""), ("", ""), ("//", ""), (None, "")):
+                           ("PT-10", ""), ("ALL WALLS PT-1", ""), ("PT-1, UNLESS NOTED", ""), ("PT-1 TO MATCH.", ""), ("SEE: PT-1", ""), ("12 GA STUDS", ""), ("WOOD BLOCKING", ""), ("", ""), ("//", ""), (None, "")):
             self.assertEqual(self.rules.typed_mark(text, marks), mark, repr(text))
 
 
@@ -101,7 +101,10 @@ class JudgeTests(RulesCase):
                               (dict(text="PT-1?"), "part"), (dict(text=None), "unknown")):
             everything.update(more)
             self.assertEqual(self.judge(**everything)["finding"], finding)
-        self.assertEqual(self.judge(drawn=False, text="?")["finding"], "nothing", "only a material tag has to be drawn")
+        self.assertEqual(self.judge(drawn=False, text="?")["finding"], "nothing", "a tag of an element says what it prints without being drawn")
+        self.assertEqual([self.said(kind="keynote", drawn=drawn, text=text) for drawn, text in ((False, ""), (False, "09 91 00"))], [("unread", "Revit has not drawn their view yet.", ""), None],
+                         "nobody can tell whether a keynote is of a material")
+        self.assertEqual(self.judge(kind="keynote", text="?", empty=[self.empty("Keynote")])["title"], "What they are on has no Keynote (Doors).")
 
     def test_what_is_gone(self):
         self.assertEqual(self.said(on=[]), ("lost", "What they were on is gone.", "delete"))
@@ -115,6 +118,8 @@ class JudgeTests(RulesCase):
         mark, kind = self.empty(), self.empty("Type Mark")
         for more, title, action in (
                 (dict(), STALE, "refresh"), (dict(empty=[mark]), "What they are on has no Mark (Doors).", ""), (dict(empty=[mark, kind]), "What they are on has no Mark and no Type Mark (Doors).", ""),
+                (dict(empty=[mark], filled=True), "What they are on has no Mark (Doors). If they show something else, they may only be out of date.", "refresh"),
+                (dict(kind="material", empty=[self.empty("material", "")]), "What they point at has no material of its own.", ""),
                 (dict(kind="room", empty=[self.empty("Name", "Room 104")]), "Room 104 has no Name.", ""),
                 (dict(kind="material", empty=[self.empty("Mark", "The material Paint")]), "The material Paint has no Mark.", ""),
                 (dict(kind="material", empty=[self.empty("Mark", "The material B"), self.empty("Mark", "The material A")]), "One of these materials has no Mark: The material A, The material B.", "")):
@@ -134,6 +139,8 @@ class JudgeTests(RulesCase):
         self.assertEqual(self.judge([self.note(), self.note("m")], text="?")["what"], "The note says “MT-29”. There is 1 more.")
         self.assertEqual(self.said(self.note(), text="?"), ("covered", STALE, "refresh"))
         self.assertEqual(self.said(self.note(), kind="room", place="outside")[0], "covered")
+        self.assertEqual(self.judge([self.note()], on=[])["what"], "A note over it says “MT-29”.", "it would stay behind")
+        self.assertEqual(self.judge([self.note()], on=[], near={"id": "d", "link": "", "name": "Door 106"})["what"], "Beside it: Door 106 A note over it says “MT-29”.")
         for more, finding in ((dict(on=[]), "lost"), (dict(hidden="x"), "hidden"), (dict(why="x"), "unknown"), (dict(kind="material", drawn=False), "unread")):
             self.assertEqual(self.said(self.note(), **more)[0], finding)
 

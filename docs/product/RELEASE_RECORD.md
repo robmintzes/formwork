@@ -1164,7 +1164,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
     or by the first thing that a ray hit, without asking.
   - Each tag is looked at again right before anything is done with it. Those that somebody else is editing are left alone.
 - **Changed in what is found:** a room tag that prints "101?" counts; the source passed it. A partial "?" counts as wrong. A mark is compared as a whole word. A tag whose element could be on a closed workset, also in a
-  link, is never called lost.
+  link, or in a link inside a link, is never called lost. Keynotes and painted faces are told apart. A tag in a plan that is on several sheets in parts belongs to the sheet that shows it.
 - **Changed in the run:** the scan goes in short steps, so that it can be stopped and shows how far it is. The source did it in one call.
 - **Verification:** `tests/test_tag_doctor_rules.py`; `tests/test_tag_doctor_run.py` on a stand-in for Revit; `tests/test_tag_doctor_page.py`; its Python but the
   window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**

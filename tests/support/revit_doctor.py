@@ -3,7 +3,7 @@
 
 It is not evidence about Revit. What it does the same is what Autodesk documents, or what the original tool measured in Revit 2024 and 2025: a material tag has no text until its view is
 drawn, a tag that lost something in a link gives no reference to it, an empty value prints a question mark and the values run together, the active view can't be changed while a transaction is
-open, Revit can't close its last view, and a sheet that is open draws the views on it. What nobody knows can be switched: ``late`` has a view drawn only at the second look, ``never_again`` has
+open, Revit can't close its last view, a sheet that is open draws the views on it, and of a user who is in a view on a sheet Revit names that view as the open one until another is opened. What nobody knows can be switched: ``late`` has a view drawn only at the second look, ``never_again`` has
 Revit refuse to put a tag that is on nothing on something, and ``stays`` keeps a tag from moving back.
 
 Runs on CPython 3 and IronPython 2.7: ASCII source, no f-strings, no annotations.
@@ -42,7 +42,7 @@ for _place, _name in enumerate((
 WORDS = {"DoorTags": "Door Tags", "WindowTags": "Window Tags", "WallTags": "Wall Tags", "FurnitureTags": "Furniture Tags", "CaseworkTags": "Casework Tags", "RoomTags": "Room Tags",
          "AreaTags": "Area Tags", "MaterialTags": "Material Tags", "MultiCategoryTags": "Multi-Category Tags", "KeynoteTags": "Keynote Tags", "SpanDirectionSymbol": "Span Direction Symbol",
          "RevisionCloudTags": "Revision Cloud Tags", "TextNotes": "Text Notes"}
-MARK, TYPE_MARK, DESCRIPTION, NUMBER, NAME = "ALL_MODEL_MARK", "ALL_MODEL_TYPE_MARK", "ALL_MODEL_DESCRIPTION", "ROOM_NUMBER", "ROOM_NAME"
+MARK, TYPE_MARK, DESCRIPTION, NUMBER, NAME, KEYNOTE = "ALL_MODEL_MARK", "ALL_MODEL_TYPE_MARK", "ALL_MODEL_DESCRIPTION", "ROOM_NUMBER", "ROOM_NAME", "KEYNOTE_PARAM"
 
 
 class Id(ElementId):
@@ -84,12 +84,13 @@ def asked(element, which):
 
 
 class Thing(Element):
-    """An element that has a tag. ``at`` is the middle of its box, ``size`` its width and depth, ``materials`` are those of the element, and ``faces`` {reference's face: material}."""
+    """An element that has a tag. ``at`` is the middle of its box, ``size`` its width and depth, ``materials`` are those of the element, and ``faces`` {reference's face: material, or None for one without its
+    own}, of which ``painted`` are {face: material} those that are painted."""
 
     def __init__(self, doc, kind, at, size=(3, 1), materials=(), **said):
         Element.__init__(self, doc, kind._name if kind is not None else "")
         self.kind, self.at, self.size, self.said, self.materials, self.out_of = kind.Id if kind is not None else NONE, at, size, said, [each.Id for each in materials], []
-        self.Category, self.faces = kind.Category if kind is not None else None, {}
+        self.Category, self.faces, self.painted = kind.Category if kind is not None else None, {}, {}
 
     def get_Parameter(self, which):
         return asked(self, which)
@@ -109,7 +110,8 @@ class Thing(Element):
     def GetGeometryObjectFromReference(self, reference):
         if reference.face not in self.faces:
             raise BadArgument("There is no such geometry.")
-        return plain(MaterialElementId=self.faces[reference.face].Id)
+        of = self.faces[reference.face]
+        return plain(MaterialElementId=of.Id if of is not None else NONE, paint=self.painted.get(reference.face))
 
 
 class Material(Thing):
@@ -151,12 +153,21 @@ class LinkElementId(object):
         self.LinkInstanceId, self.LinkedElementId = link, element
 
 
+class RevitLinkType(Element):
+    loaded = True
+
+    @staticmethod
+    def IsLoaded(doc, key):
+        return doc.GetElement(key).loaded
+
+
 class RevitLinkInstance(Element):
     """``source`` is the linked document, or None while it isn't loaded."""
 
     def __init__(self, doc, name, source, origin=None):
         Element.__init__(self, doc, name + ".rvt : 1")
-        self.kind, self.source, self.place, self.Category = Element(doc, name + ".rvt").Id, source, Transform(origin or XYZ()), None
+        kind = RevitLinkType(doc, name + ".rvt")
+        self.kind, self.source, self.place, self.Category, kind.loaded = kind.Id, source, Transform(origin or XYZ()), None, source is not None
 
     def GetLinkDocument(self):
         return self.source
@@ -177,12 +188,24 @@ class Tag(Element):
         Element.__init__(self, doc, kind._name)
         self.kind, self.OwnerViewId, self.on, self.head, self.shows, self.HasLeader, self.keeps = kind.Id, view.Id, list(on), XYZ(*head), shows, leader, keeps
         self.Category, self.Pinned, self.drawn_text, self.TagOrientation, self.angle, self.dependents = kind.Category, False, None, "Horizontal", 0.0, []
+        self.GroupId, self.DesignOption, self.end, self.elbow, self.drifts = NONE, None, None, None, False
 
     def GetTypeId(self):
         return self.kind
 
     def IsHidden(self, view):
         return self.Id.Value in view.hides
+
+    def GetLeaderEnd(self, reference):
+        if self.end is None:
+            raise Refusal("There is no leader end because the tag does not use a free end leader.")
+        return self.end
+
+    def HasLeaderElbow(self, reference):
+        return self.elbow is not None
+
+    def GetLeaderElbow(self, reference):
+        return self.elbow
 
     def GetDependentElements(self, wanted):
         return [self.Id] + self.dependents
@@ -194,6 +217,8 @@ class Tag(Element):
     @TagHeadPosition.setter
     def TagHeadPosition(self, point):
         self.Document.must_be_open()
+        if self.Pinned:
+            raise Refusal("The tag is pinned.")
         self.head = point
 
     def _there(self):
@@ -238,6 +263,7 @@ class IndependentTag(Tag):
         text = ""
         for reference, (source, element) in zip(self.on, self._there()):
             material = element.faces.get(reference.face) if element is not None else None
+            material = element.painted.get(reference.face, material) if element is not None else None
             values = [material.said.get(which) if material is not None else "" for which in self.shows]
             text += "".join(value or "?" for value in values) if material is not None else ""
         return text
@@ -310,15 +336,19 @@ class TextNote(Element):
         self.OwnerViewId, self.Text, self.Coord, self.Width, self.Height, self.HorizontalAlignment, self.VerticalAlignment = view.Id, text, XYZ(*at), width, height, side, level
         self.BaseDirection, self.Category = view.RightDirection, Category("TextNotes")
 
+    def IsHidden(self, view):
+        return self.Id.Value in view.hides
+
 
 # -- views ---------------------------------------------------------------------------------------
 
 class View(Element):
-    """``frame`` is its annotation crop, (left, right, bottom, top), or None. ``hides`` are the numbers of what is hidden in it, and ``off`` of what it doesn't draw for another reason."""
+    """``frame`` is its annotation crop, (left, right, bottom, top), or None, or that of its crop when ``annotation`` is False. ``turned_off`` are the names of categories. ``hides`` are the numbers of what is hidden in it, and ``off`` of what it doesn't draw for another reason."""
 
     def __init__(self, doc, name, kind="FloorPlan", scale=48, primary=None, template=False, up=None, right=None):
         Element.__init__(self, doc, name)
         self.ViewType, self.Scale, self.IsTemplate, self.primary, self.frame, self.hides, self.off, self.isolates = kind, scale, template, primary, None, [], [], False
+        self.annotation, self.turned_off = True, ()
         self.Origin, self.RightDirection, self.UpDirection = XYZ(), right or XYZ(1, 0, 0), up or XYZ(0, 1, 0)
         self.Category = Category("Views")
 
@@ -334,12 +364,21 @@ class View(Element):
         return self.isolates
 
     def get_Parameter(self, which):
-        return plain(AsInteger=staticmethod(lambda: int(self.frame is not None))) if which == "VIEWER_ANNOTATION_CROP_ACTIVE" else None
+        return plain(AsInteger=staticmethod(lambda: int(self.frame is not None and self.annotation))) if which == "VIEWER_ANNOTATION_CROP_ACTIVE" else None
 
     def GetCropRegionShapeManager(self):
         left, right, bottom, top = self.frame
         corners = [self.Origin + self.RightDirection * x + self.UpDirection * y for x, y in ((left, bottom), (right, bottom), (right, top), (left, top))]
-        return plain(GetAnnotationCropShape=staticmethod(lambda: [plain(GetEndPoint=staticmethod(lambda end, corner=corner: corner)) for corner in corners]))
+        loop = [plain(GetEndPoint=staticmethod(lambda end, corner=corner: corner)) for corner in corners]
+
+        def annotation():
+            if not self.annotation:
+                raise Refusal("View is not allowed to have an annotation crop.")
+            return loop
+        return plain(GetAnnotationCropShape=staticmethod(annotation), GetCropShape=staticmethod(lambda: [loop]))
+
+    def GetCategoryHidden(self, key):
+        return key.Value in [CATEGORIES["OST_" + name] for name in self.turned_off]
 
 
 class ViewSheet(View):
@@ -378,7 +417,9 @@ class UIView(object):
 
 
 class UIDocument(object):
-    """``log`` is what was opened and closed. ``wont_open`` are the names of views that Revit doesn't open."""
+    """``log`` is what was opened and closed. ``wont_open`` are the names of views that Revit doesn't open. ``inside`` is the sheet on which the user is in a view, and with ``away`` another project
+    is in front."""
+    inside, away = None, False
 
     def __init__(self, doc, view):
         self.Document, self.active, self.open, self.log, self.wont_open, self.zoomed, self.waiting = doc, view, [view.Id], [], (), None, []
@@ -392,9 +433,13 @@ class UIDocument(object):
     def GetOpenUIViews(self):
         return [UIView(self, key) for key in self.open]
 
+    def enter(self, sheet, view):
+        """The user double-clicks a view on a sheet."""
+        self.open, self.active, self.inside = [view.Id], view, sheet
+
     @property
     def ActiveView(self):
-        return self.active
+        return None if self.away else self.active
 
     @ActiveView.setter
     def ActiveView(self, view):
@@ -402,6 +447,8 @@ class UIDocument(object):
             raise Refusal("The active view can't be changed while a transaction is open.")
         if view._name in self.wont_open:
             raise BadArgument("The view can not be activated.")
+        if self.inside is not None:
+            self.open[self.open.index(self.active.Id)], self.inside = self.inside.Id, None
         self.active = view
         self.log.append("open " + view._name)
         if view.Id not in self.open:
@@ -422,9 +469,12 @@ class UIDocument(object):
     def draw(self, view):
         doc = self.Document
         views = [view] + ([doc.GetElement(key) for key in view.GetAllPlacedViews()] if isinstance(view, ViewSheet) else [])
-        keys = [each.Id for each in views] + [each.GetPrimaryViewId() for each in views]
-        for tag in [tag for tag in doc.all() if isinstance(tag, IndependentTag) and tag.IsMaterialTag and tag.OwnerViewId in keys]:
-            tag.drawn_text = tag.worked_out()
+        for each in views:
+            whole = each.primary or each
+            left, right, bottom, top = each.frame if each.primary is not None and each.frame is not None else (-1e9, 1e9, -1e9, 1e9)
+            for tag in [tag for tag in doc.all() if isinstance(tag, IndependentTag) and tag.IsMaterialTag and tag.OwnerViewId == whole.Id]:
+                if left <= tag.head.X <= right and bottom <= tag.head.Y <= top:
+                    tag.drawn_text = tag.worked_out()
 
 
 # -- the project ---------------------------------------------------------------------------------
@@ -464,6 +514,12 @@ class Document(revit_curves.Document):
         if not self.IsModifiable:
             raise Refusal("Modifying is forbidden because the document has no open transaction.")
 
+    def IsPainted(self, key, face):
+        return face.paint is not None
+
+    def GetPaintedMaterial(self, key, face):
+        return face.paint.Id if face.paint is not None else NONE
+
     def GetWarnings(self):
         return [plain(GetFailureDefinitionId=staticmethod(lambda guid=guid: plain(Guid=guid)), GetFailingElements=staticmethod(lambda keys=keys: keys)) for guid, keys in self.warnings]
 
@@ -485,6 +541,8 @@ def move_element(doc, key, way):
     if tag._name in doc.stays:
         raise BadArgument("The element can not be moved.")
     tag.head, tag.keeps = tag.head + way, None
+    if tag.end is not None:
+        tag.end = tag.end + way * (0.5 if tag.drifts and way.X < 0 else 1)
 
 
 class Collector(object):
@@ -499,7 +557,8 @@ class Collector(object):
             if link is not None:
                 self.elements = [each for each in doc.GetElement(link).source.all() if isinstance(each, Thing)]
             else:
-                self.elements = [each for each in doc.all() if (getattr(each, "OwnerViewId", view) == view) and each.Id.Value not in seen.hides + seen.off and seen not in getattr(each, "out_of", [])]
+                keys = [view, seen.GetPrimaryViewId()]         # a dependent view shows what belongs to the one that it depends on
+                self.elements = [each for each in doc.all() if (getattr(each, "OwnerViewId", view) in keys) and each.Id.Value not in seen.hides + seen.off and seen not in getattr(each, "out_of", [])]
 
     def _some(self, test):
         self.elements = [element for element in self.elements if test(element)]
@@ -524,7 +583,7 @@ class Collector(object):
 def modules(doc, alerts=None):
     found = revit_curves.modules(doc, alerts)
     db = found["Autodesk.Revit.DB"]
-    for kind in (XYZ, FamilySymbol, Material, SpatialElement, Reference, RevitLinkInstance, IndependentTag, SpatialElementTag, AreaTag, TextNote, View, ViewSheet):
+    for kind in (XYZ, FamilySymbol, Material, SpatialElement, Reference, RevitLinkInstance, RevitLinkType, IndependentTag, SpatialElementTag, AreaTag, TextNote, View, ViewSheet):
         setattr(db, kind.__name__, kind)
     db.ElementId, db.FilteredElementCollector, db.SubTransaction = Id, Collector, revit_grids.SubTransaction
     db.Element = plain(Name=plain(GetValue=staticmethod(lambda element: element._name)))
