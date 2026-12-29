@@ -85,7 +85,7 @@ def note_box(width, height, side, level):
 # -- one tag -----------------------------------------------------------------------------------
 
 def _finding(finding, key, title, fix, action="", what=""):
-    """``key`` is what tags with the same cause have in common, ``title`` the sentence over them, and ``what`` what there is to say of this one alone."""
+    """``key`` is what tags with the same cause have in common, ``title`` the sentence that says it, under the name of the finding, and ``what`` what there is to say of this one alone."""
     return {"finding": finding, "cause": (finding,) + key, "title": title, "fix": fix, "action": action, "what": what}
 
 
@@ -101,38 +101,37 @@ def _lost(tag):
     if tag["on"] and not gone:
         return None
     if tag["on"] and len(gone) < len(tag["on"]):
-        return _finding(LOST, ("some",), "Tags on several elements, of which some are gone.", "In Revit, select the tag and choose Add/Remove Host.")
+        return _finding(LOST, ("some",), "They were on several elements, and some are gone.", "In Revit, select the tag and choose Add/Remove Host.")
     if tag["near"]:
-        return _finding(LOST, ("near",), "Tags that lost what they were on, where just one element without a tag stands beside each.",
+        return _finding(LOST, ("near",), "What they were on is gone, and just one element without a tag stands beside each.",
                         "Reattach puts each on the element that its line names. Look at them first.", REATTACH, u"Beside it: {}".format(tag["near"]["name"]))
-    return _finding(LOST, ("all",), "Tags that lost what they were on.", "If the element is still there, tag it again. A link that was reloaded can have it under a new number. Delete the ones that nobody needs.",
+    return _finding(LOST, ("all",), "What they were on is gone.", "If the element is still there, tag it again. A link that was reloaded can have it under a new number. Delete the ones that nobody needs.",
                     DELETE)
 
 
 def _prints(tag, state):
     """The finding for a tag that prints a question mark or nothing."""
-    part, empty = state == "part", tag["empty"]
-    finding, says = (PART, u"Tags that print “?” for a part") if part else (NOTHING, u"Tags that print “?” or nothing")
+    finding, empty = PART if state == "part" else NOTHING, tag["empty"]
     if not empty:
-        return _finding(finding, ("stale", tag["kind"]), says + u", though the values that such a tag usually shows are filled in.",
+        return _finding(finding, ("stale", tag["kind"]), "The values that such a tag usually shows are filled in, so these may only be out of date.",
                         "Refresh them. If that doesn't help, the tag shows another value, and that one is empty.", REFRESH)
     values = sorted(set(each["value"] for each in empty))
     if tag["kind"] == "element":
         # Each has its own element, so what they have in common is the value that is empty.
         where = _names([each["category"] for each in tag["on"]] or [tag["category"]])
-        return _finding(finding, ("empty", where) + tuple(values), u"{}. {}: no {}.".format(says, where, " or ".join(values)), u"Fill in the {} of each.".format(" and the ".join(values)))
+        return _finding(finding, ("empty", where) + tuple(values), u"What they are on has no {} ({}).".format(" and no ".join(values), where), u"Fill in the {} of each.".format(" and the ".join(values)))
     of = sorted(set(each["of"] for each in empty), key=natural)
     if tag["kind"] == "material" and len(of) > 1:
-        return _finding(finding, ("materials",) + tuple(of), u"{}. One of these materials has no {}: {}.".format(says, " or ".join(values), _names(of)),
+        return _finding(finding, ("materials",) + tuple(of), u"One of these materials has no {}: {}.".format(" or ".join(values), _names(of)),
                         u"Fill in the {} of the material that the tag points at.".format(" and the ".join(values)))
-    return _finding(finding, ("empty", of[0]) + tuple(values), u"{}. {} has no {}.".format(says, of[0], " and no ".join(values)), u"Fill in the {}.".format(" and the ".join(values)))
+    return _finding(finding, ("empty", of[0]) + tuple(values), u"{} has no {}.".format(of[0], " and no ".join(values)), u"Fill in the {}.".format(" and the ".join(values)))
 
 
 PLACES = {
     "unplaced": ("{} isn't placed.", "Place it again, or delete the tag in Revit."),
     "open": ("{} isn't enclosed.", "Close the walls or the separation lines around it."),
     "twice": ("{} shares its walls with another one.", "Delete one of the two, or put walls or separation lines between them."),
-    "outside": ("Room tags that are outside their room.", "Move each into its room, or give it a leader."),
+    "outside": ("They are outside their room.", "Move each into its room, or give it a leader."),
 }
 
 
@@ -149,9 +148,9 @@ def judge(tag, notes=()):
         title, fix = PLACES[tag["place"]]
         found = _finding(PLACE, (tag["place"],) + ((tag["on"][0]["name"], tag["on"][0]["link"]) if "{}" in title else ()), title.format(tag["on"][0]["name"]), fix)
     elif tag["kind"] == "material" and not tag["drawn"]:
-        return _finding(UNREAD, (), "Material tags whose view Revit has not drawn yet.", "")
+        return _finding(UNREAD, (), "Revit has not drawn their view yet.", "")
     elif tag["text"] is None:
-        return _finding(UNKNOWN, ("text",), "Revit doesn't say what these print.", "")
+        return _finding(UNKNOWN, ("text",), "Revit doesn't say what they print.", "")
     else:
         state = state_of(tag["text"])
         if state == "fine":
@@ -160,8 +159,7 @@ def judge(tag, notes=()):
     if notes:
         more = len(notes) - 1
         said = u"The note says “{}”.".format(on_one_line(notes[0]["text"])) + (" There {} more.".format("is 1" if more == 1 else "are {}".format(more)) if more else "")
-        return _finding(COVERED, found["cause"], u"A text note lies over the tag, so the sheet looks right. Without it: " + found["title"][:1].lower() + found["title"][1:],
-                        found["fix"] + " Then see that the tag says what the note says, and delete the note.", REFRESH if found["action"] == REFRESH else "", said)
+        return _finding(COVERED, found["cause"], found["title"], found["fix"] + " Then see that each tag says what its note says, and delete the note.", found["action"], said)
     return found
 
 
@@ -169,7 +167,7 @@ def judge(tag, notes=()):
 
 def _on(tag):
     """What a tag is on, in a line."""
-    names = [u"{}{}".format(each["name"], u", in {}".format(each["link"]) if each["link"] else "") if each["there"] else "something that is gone" for each in tag["on"]]
+    names = [each["name"] + (u", in {}".format(each["link"]) if each["link"] else "") if each["there"] else "something that is gone" for each in tag["on"]]
     return _names(names, 2) if names else ""
 
 

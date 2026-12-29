@@ -26,11 +26,11 @@ PARTNERS = dict(("OST_" + tag, "OST_" + of) for tag, of in (
     ("SpecialityEquipmentTags", "SpecialityEquipment"), ("FoodServiceEquipmentTags", "FoodServiceEquipment"), ("SignageTags", "Signage"), ("CurtainWallPanelTags", "CurtainWallPanels"),
     ("StairsTags", "Stairs"), ("PlantingTags", "Planting"), ("ColumnTags", "Columns"), ("StructuralColumnTags", "StructuralColumns")))
 BESIDE = 1.0 / 12           # feet on paper: how far from its tag an element can be
-HIDDEN = "Tags that are hidden in their view, with Hide in View."
-CROPPED = "Tags that lie outside the annotation crop of their view."
-NOT_DRAWN = "Tags that Revit doesn't draw in their view: turned off in Visibility/Graphics, by a filter or by a phase."
-CLOSED = "Tags whose elements are gone, or on a workset that is closed. Open all worksets to find out."
-LOST_WITH_LINKS = "Tags that are on nothing now, while a link isn't loaded: they could belong in there."
+HIDDEN = "They are hidden in their view, with Hide in View."
+CROPPED = "They lie outside the annotation crop of their view."
+NOT_DRAWN = "Revit doesn't draw them in their view: turned off in Visibility/Graphics, by a filter or by a phase."
+CLOSED = "What they were on is gone, or on a workset that is closed. Open all worksets to find out."
+LOST_WITH_LINKS = "They are on nothing now, while a link isn't loaded: they could belong in there."
 
 
 def plain(point):
@@ -235,7 +235,7 @@ def _look_up(project, key, linked=None):
     if link is None:
         return None, None, "", ""
     if link["doc"] is None:
-        return None, None, link["name"], u"Tags on something in {}, a link that isn't loaded.".format(link["name"])
+        return None, None, link["name"], u"They are on something in {}, a link that isn't loaded.".format(link["name"])
     element = link["doc"].GetElement(linked)
     return element, link["doc"], link["name"], CLOSED if element is None and link["closed"] else ""
 
@@ -316,13 +316,13 @@ def nothing_of(project, tag):
     """A tag that can't be looked at, as rules.py has it."""
     view = project.doc.GetElement(tag.OwnerViewId)
     return {"id": tag.UniqueId, "kind": "element", "category": "", "type": "Tag", "view": view.UniqueId, "at": None, "leader": False, "text": None, "drawn": True, "hidden": "",
-            "why": "Tags that Revit doesn't tell anything about.", "on": [], "empty": [], "place": "", "near": None}
+            "why": "Revit doesn't tell anything about them.", "on": [], "empty": [], "place": "", "near": None}
 
 
 def _of_element(project, tag, text):
     references, why = refused(lambda: list(tag.GetTaggedReferences()))
     if references is None:
-        return {"why": u"Tags that Revit doesn't tell anything about ({}).".format((why or "it gave no reason").rstrip("."))}
+        return {"why": u"Revit doesn't tell anything about them ({}).".format((why or "it gave no reason").rstrip("."))}
     kind = "material" if tag.IsMaterialTag else "element"
     things, empty = [], []
     for reference in references:
@@ -346,7 +346,7 @@ def _of_room(project, tag):
     kind = "area" if isinstance(tag, DB.AreaTag) else "room"
     if kind == "area":
         if tag.IsTaggingLink:
-            return {"kind": kind, "why": "Tags of areas in a link. Revit doesn't say which area each is on."}
+            return {"kind": kind, "why": "They are on areas in a link, and Revit doesn't say on which."}
         room, doc, link, why = tag.Area, project.doc, "", ""
         why = CLOSED if room is None and project.closed else ""
     elif tag.IsTaggingLink:
