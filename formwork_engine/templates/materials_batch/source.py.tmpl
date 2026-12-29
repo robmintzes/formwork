@@ -347,6 +347,14 @@ def workbook_sheets(archive):
     return sheets
 
 
+def defined_names(archive):
+    """[(name, what it refers to)] of a workbook, also those of a single sheet."""
+    if "xl/workbook.xml" not in archive.namelist():
+        return []
+    root = ET.fromstring(zip_member(archive, "xl/workbook.xml"))
+    return [(node.get("name", ""), text(node.text)) for node in root.findall(".//" + _q(MAIN_NS, "definedName"))]
+
+
 def _cell_value(cell, shared_strings):
     cell_type = cell.get("t", "")
     if cell_type == "inlineStr":

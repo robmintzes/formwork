@@ -72,8 +72,16 @@ class Control(object):
             if path and _is_there(path):
                 self.opening = path
             elif path:
-                self.error = u"The library of this project is no longer there: {}.".format(path)
+                self.error = u" ".join([u"The library of this project is no longer there: {}.".format(path), self._left_of(path)]).strip()
         return self.state()
+
+    def _left_of(self, path):
+        """What an earlier run has left of a library that is gone, in sentences, or ""."""
+        try:
+            return runs.leftover_text(path)
+        except Exception as error:          # its folder can be gone, too
+            log(u"Materials Batch: nobody can look beside {}: {}", path, error)
+            return ""
 
     def open_remembered(self):
         path, self.opening = self.opening, ""
@@ -168,7 +176,7 @@ class Control(object):
         """Whether the library can be written now. Without ``thorough``, the hidden Excel isn't asked anything: when it hangs, so would Revit."""
         path, self.blocked, self.again = self.open.library["path"], "", False
         try:
-            self.blocked = runs.leftover_text(path)
+            self.blocked = runs.leftover_text(path) or self.open.library["in_the_way"]
             if not self.blocked:
                 changed, reason = library.has_changed(self.open.library)
                 if changed:
@@ -284,8 +292,9 @@ class Control(object):
 
     def look(self, read):
         """What a run goes by."""
+        cannot = set([row["key"] for row in read.rows if row["action"] == review.ACTION_ATTENTION])
         return {"library": read.library, "rows": read.rows, "resolutions": read.resolutions, "mode": read.mode, "naming": read.naming,
-                "context": self.context(read.project), "undo": self._undo(read)}
+                "context": self.context(read.project), "undo": self._undo(read), "owed": read.owed - cannot}
 
     def new_metadata(self, project):
         """What a library says of itself before its first run."""
@@ -376,13 +385,16 @@ class Control(object):
         applied = [{"name": names[key]["material_name"], "what": self._did(names[key])} for key in done["applied"]]
         skipped = [{"name": names[each["key"]]["material_name"], "reason": each["reason"]} for each in done["skipped"]]
         status = {"ok": "partial" if skipped else "success", "swap_failed": "library", "unsure": "unsure"}.get(done["status"], "failed")
-        if status == "partial" and not applied:
+        late = done["status"] == "ok" and not applied and bool(self.open.owed)          # the library has what an earlier run had left to write
+        if status == "partial" and not applied and not late:
             status = "failed"
         if status == "success" and done["altered"]:
             status = "partial"
         warnings = [u"{}: {}".format(names[each["key"]]["material_name"], each["reason"]) for each in done["altered"]] + done["warnings"]
+        if done["status"] == "swap_failed":
+            warnings += self._only_in_the_project(done, names)
         summary = u"{} changed in the project".format(counted(len(applied), "material")) if applied else "Nothing in the project was changed"
-        if done["status"] == "ok" and applied:
+        if done["status"] == "ok" and (applied or late):
             summary += u". {} is saved".format(library.display_name(self.open.library["path"]))
         if status == "unsure":
             summary = "The change may be partly there"
@@ -391,6 +403,16 @@ class Control(object):
         held = len([row for row in names.values() if row["action"] == review.ACTION_ATTENTION and not row["not_in_file"]])
         return {"status": status, "summary": summary, "message": done["message"], "applied": applied, "skipped": skipped, "held": held, "warnings": warnings,
                 "undo": done["undo"], "undo_note": self._undo_note(done, names)}
+
+    def _only_in_the_project(self, done, names):
+        """The Marks and Names that Revit has taken and the library doesn't have, as [sentence], so that somebody can write them there by hand."""
+        lost, rows = set([each["key"] for each in done["altered"] if each["lost"]]), self.open.by_key()
+        said = []
+        for key in sorted((set(done["written"]) | self.open.owed) - lost):
+            was, now = [u" ".join([each[what] for what in ("mark", "name") if each[what]]) for each in (rows[key], names[key])]
+            if was != now:
+                said.append(u"Only the project has this yet: {} is {} now.".format(was, now))
+        return said
 
     def _undo_note(self, done, names):
         """An Undo gives a material its old Mark and Name back, but not its row. That is told when the library, as it is now, wouldn't find the

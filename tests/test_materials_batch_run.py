@@ -983,7 +983,21 @@ class LibraryTests(ToolCase):
         done = self.apply()
         self.assertEqual((done["status"], self.beside()), ("library", ["Finishes.pending.xlsx", "Finishes.xlsx"]))
         self.assertIn("The network is gone", done["message"])
-        self.assertIn("in place of the old file", self.state["blocked"])
+        for words in ("Keep both files and compare them", "somebody can have saved Finishes.xlsx since"):
+            self.assertIn(words, self.state["blocked"])
+        self.assertNotIn("newer", self.state["blocked"], "nobody knows that")
+
+    def test_only_what_a_run_left_is_there(self):
+        self.open(TWO)
+        for name in ("Finishes.materialsbatch-old-0a1b2c3d.xlsx", "Finishes.materialsbatch-new.xlsx"):
+            (self.folder / name).write_bytes(Path(self.path).read_bytes())
+        self.call("look_again")
+        self.assertIn("Keep both, and compare them in Excel.", self.state["blocked"])
+        Path(self.path).unlink()
+        self.assertIn("Finishes.xlsx is not there, only what was left", self.call("look_again")["blocked"])
+        self.assertIn("Finishes.materialsbatch-new.xlsx and Finishes.materialsbatch-old-0a1b2c3d.xlsx", self.state["blocked"])
+        self.window = self.script.MaterialsBatchWindow(self.doc)
+        self.assertIn("Give the version that has your materials the name Finishes.xlsx", self.call("init_data")["error"])
 
     def test_the_only_new_version_is_never_deleted(self):
         self.open(TWO)
@@ -991,8 +1005,8 @@ class LibraryTests(ToolCase):
         self.script.files.File.Replace = self.script.files.File.Move = broken
         done = self.apply()
         self.assertEqual((done["status"], self.beside()), ("library", ["Finishes.materialsbatch-new.xlsx", "Finishes.xlsx"]))
-        self.assertIn("Finishes.materialsbatch-new.xlsx", done["message"])
-        self.assertEqual(self.in_library(self.folder / "Finishes.materialsbatch-new.xlsx")["WD-02"][1], "Walnut, oiled")
+        self.assertIn(self.working_file("new").name, done["message"])
+        self.assertEqual(self.in_library(self.working_file("new"))["WD-02"][1], "Walnut, oiled")
 
     def test_the_only_new_version_is_never_deleted_after_a_second_try(self):
         self.open(TWO)
@@ -1003,9 +1017,113 @@ class LibraryTests(ToolCase):
         broken = staticmethod(lambda *args: (_ for _ in ()).throw(IOError("The network is gone.")))
         self.script.files.File.Replace = self.script.files.File.Move = broken
         self.assertEqual(self.apply()["status"], "library")
-        self.assertEqual(self.beside(), ["Finishes.materialsbatch-second.xlsx", "Finishes.xlsx"])
-        self.assertEqual(sorted(self.in_library(self.folder / "Finishes.materialsbatch-second.xlsx")), ["CP-09", "WD-02"])
-        self.assertIn("Finishes.materialsbatch-second.xlsx", self.state["blocked"])
+        self.assertEqual(self.beside(), ["Finishes.materialsbatch-new.xlsx", "Finishes.xlsx"])
+        self.assertEqual(sorted(self.in_library(self.working_file("new"))), ["CP-09", "WD-02"], "without what Revit refused")
+        self.assertIn(self.working_file("new").name, self.state["blocked"])
+
+    def test_a_file_that_a_run_did_not_make_is_left_alone(self):
+        """Somebody puts a file where the new version is about to be written, and another one in the place of the finished version."""
+        self.open(TWO)
+        write, theirs = self.script.excel.write_version, []
+
+        def somebody_is_faster(loaded, plan, metadata, origin, temp, session):
+            theirs.append(Path(temp))
+            Path(temp).write_text("somebody's own", encoding="utf-8")
+            write(loaded, plan, metadata, origin, temp, session)
+        self.script.excel.write_version = somebody_is_faster
+        self.assertEqual((self.apply()["status"], self.steps(), theirs[0].read_text(encoding="utf-8")), ("failed", [], "somebody's own"))
+        theirs[0].unlink()
+        self.script.excel.write_version = write
+        self.call("look_again", thorough=True)
+        before = Path(self.path).read_bytes()
+
+        def replace_the_new_version(name):
+            theirs.append(self.working_file("new"))
+            theirs[1].write_bytes(before)
+        self.doc.at_commit = replace_the_new_version
+        self.assertEqual((self.apply()["status"], self.in_library()["WD-02"][1], self.doc.made[1]._name), ("success", "Walnut, oiled", "_WD-02_Walnut, oiled"))
+        self.assertEqual((theirs[1].read_bytes(), theirs[1].name in self.state["blocked"]), (before, True))
+        self.assertEqual(self.in_library()["CP-01"][5:7], ["", ""])
+
+    def test_every_run_has_names_of_its_own(self):
+        self.open(TWO)
+        for what in ("new", "origin", "second", "old"):
+            self.assertFalse((self.folder / f"Finishes.materialsbatch-{what}.xlsx").exists())
+        write, names = self.script.excel.write_version, []
+        self.script.excel.write_version = lambda loaded, plan, metadata, origin, temp, session: (names.extend([origin, temp]), write(loaded, plan, metadata, origin, temp, session))
+        self.apply()
+        self.call("edit_name", "WD-02", "Walnut")
+        self.apply()
+        self.assertEqual((len(set(names)), self.beside()), (4, ["Finishes.xlsx"]))
+
+    def test_a_conflict_that_somebody_resolved_in_another_way(self):
+        """In Excel, the material got its new Mark, and another one its old Mark. The project has a material with the old Mark, too."""
+        self.open(TWO)
+        walnut = self.doc.made[1]
+        self.call("edit_mark", "WD-02", "WD-20")
+        self.doc.at_commit = lambda name: self.rewrite("CP-01", 3, "Somebody")
+        self.assertEqual(self.apply()["status"], "library")
+        self.doc.at_commit = None
+        other = revit.Material(self.doc, "_WD-02_Old oak", "WD-02")
+        self.rewrite("WD-02", 0, "WD-20")
+        sheets = workbooks.sheets_of(self.module["source"], self.path)
+        sheets["Materials"].append(["WD-02", "Oak", "", ""])
+        workbooks.save(self.path, [(name, lines, "veryHidden") if name.startswith("_") else (name, lines) for name, lines in sheets.items()])
+        (self.folder / "Finishes.conflict.xlsx").unlink()
+        self.call("reload")
+        self.assertEqual([self.statuses()[key] for key in ("WD-02", "WD-20")], ["attention"] * 2)
+        self.assertIn("applied to the material _WD-20_Walnut, oiled, but by its Mark or Name in the library it is _WD-02_Old oak now", self.problem("WD-02"))
+        self.assertIn("row 4 was applied to it", self.problem("WD-20"))
+        self.assertFalse({"_WD-20_Walnut, oiled", "_WD-02_Old oak"}.intersection(self.leftovers()))
+        self.project_changes()
+        self.assertEqual([self.statuses()[key] for key in ("WD-02", "WD-20")], ["attention"] * 2, "still")
+        self.call("reload")             # as the window says, when the library is right
+        self.assertEqual([self.row(key)["is"] for key in ("WD-02", "WD-20")], ["_WD-02_Old oak", "_WD-20_Walnut, oiled"])
+        self.assertEqual(self.apply()["status"], "success")
+        self.assertEqual((walnut._name, other._name), ("_WD-20_Walnut, oiled", "_WD-02_Oak"))
+
+    def test_what_a_run_applied_stays_sure_while_the_library_is_the_same(self):
+        self.open(TWO)
+        self.call("edit_mark", "WD-02", "WD-20")
+        self.script.excel.fails = {2: RuntimeError("No."), 3: RuntimeError("No.")}
+        self.doc.made[2].locked = True
+        self.call("edit_mark", "CP-01", "CP-20")
+        self.assertEqual(self.apply()["status"], "library")
+        revit.Material(self.doc, "_WD-02_Maple", "WD-02")
+        self.project_changes()
+        self.assertEqual((self.row("WD-02")["is"], self.statuses()["WD-02"]), ("_WD-20_Walnut, oiled", "up_to_date"))
+        self.assertIn("_WD-02_Maple", self.leftovers())
+
+    def test_what_revit_took_is_written_the_next_time_even_when_it_refuses_the_rest_again(self):
+        self.open(TWO)
+        self.doc.made[1].locked = True
+        self.call("edit_mark", "WD-02", "WD-20")
+        self.call("edit_mark", "CP-01", "CP-20")
+        broken = RuntimeError("Excel does not answer.")
+        self.script.excel.fails = {2: broken, 3: broken}
+        done = self.apply()
+        self.assertEqual((done["status"], done["warnings"]), ("library", ["Only the project has this yet: CP-01 Carpet tile is CP-20 Carpet tile now."]))
+        self.assertEqual(self.beside(), ["Finishes.xlsx"], "nothing that Revit refused waits there")
+        self.script.excel.fails = {self.script.excel.writes + number: broken for number in (2, 3)}
+        self.assertEqual(self.apply()["warnings"], done["warnings"], "it is told each time")
+        done = self.apply()
+        self.assertEqual((done["status"], done["applied"], done["summary"]), ("partial", [], "Nothing in the project was changed. Finishes.xlsx is saved"))
+        self.assertEqual((sorted(self.in_library()), self.state["edits"], self.row("CP-20")["is"]), (["CP-20", "WD-02"], ["WD-02"], "_CP-20_Carpet tile"))
+        before = Path(self.path).read_bytes()
+        self.assertEqual((self.apply()["status"], Path(self.path).read_bytes()), ("failed", before), "nothing is left to write")
+
+    def test_what_revit_took_is_written_when_the_central_model_does_not_answer(self):
+        self.open(TWO, doc=revit.project(workshared=True))
+        self.doc.made[1].locked = True
+        self.call("edit_mark", "WD-02", "WD-20")
+        self.call("edit_name", "CP-01", "Carpet, gray")
+        self.script.excel.fails = {number: RuntimeError("No.") for number in (2, 3)}
+        self.assertEqual(self.apply()["status"], "library")
+        self.doc.central = revit.Refusal("The central model could not be reached.")
+        done = self.apply()
+        self.assertEqual((done["status"], self.in_library()["CP-01"][1], "WD-02" in self.in_library()), ("partial", "Carpet, gray", True))
+        self.assertIn("Try again in a minute", done["skipped"][0]["reason"])
+        self.assertEqual(self.apply()["status"], "failed", "nothing is left to write")
 
     def test_two_libraries_have_no_file_in_common(self):
         self.open(TWO)
@@ -1137,14 +1255,64 @@ class LibraryTests(ToolCase):
         self.assertEqual((done["status"], self.steps(), self.beside()), ("failed", [], ["Finishes.xlsx"]), "found before Revit changes anything")
         self.assertIn("row 3 another Mark or Name", done["message"])
 
+    def test_formulas_that_go_by_what_is_written(self):
+        """A row that becomes a material, one that is none anymore, and other Comments, patterns or modes: the review goes by all of it."""
+        def new_row(grid):
+            grid.append(["PT-07", "Paint, sage"])
+
+        def no_row(grid):
+            grid[2][:2] = ["", ""]
+
+        def comments(grid):
+            grid[2][2] = "By a formula"
+
+        def color(grid):
+            grid[2][13] = "1,1,1"
+
+        def marker(grid):
+            grid[1][4] = "Standard"
+        for change, said in ((new_row, "row 4 a Mark or a Name"), (no_row, "row 3 no Mark and no Name"), (comments, "row 3 other Comments"), (color, "row 3 other patterns or colors"),
+                             (marker, "row 2 other patterns or colors")):
+            with self.subTest(change=change.__name__):
+                self.open(TWO)
+                self.call("choose_action", ["model:" + self.doc.made[4].UniqueId], "delete")
+                write, wanted = self.script.excel.write_version, [1]
+
+                def and_works_it_out_again(loaded, plan, metadata, origin, temp, session):
+                    write(loaded, plan, metadata, origin, temp, session)
+                    if self.script.excel.writes in wanted:
+                        sheets = workbooks.sheets_of(self.module["source"], temp)
+                        change(sheets["Materials"])
+                        workbooks.save(temp, [(name, lines, "veryHidden") if name.startswith("_") else (name, lines) for name, lines in sheets.items()])
+                self.script.excel.write_version = and_works_it_out_again
+                done = self.apply()
+                self.assertEqual((done["status"], self.steps(), self.beside()), ("failed", [], ["Finishes.xlsx"]))
+                self.assertIn(said, done["message"])
+                self.assertIn("press Read again", done["message"])
+                self.assertIsNotNone(self.material("_PT-07_Paint, sage"))
+                # The corrected version after the commit is no different.
+                wanted[:] = [3, 4]
+                self.doc.made[1].locked = True
+                self.call("edit_mark", "WD-02", "WD-20")
+                before = self.in_library()
+                self.assertEqual((self.apply()["status"], self.in_library(), self.beside()), ("library", before, ["Finishes.xlsx"]))
+
+    def test_an_add_in_that_gives_a_material_a_retired_name(self):
+        self.open(TWO)
+        self.call("edit_mark", "WD-02", "WD-20")
+        self.doc.meddles = lambda material: material.__dict__.update(_name="ZZ_Something_DEPRECATED") if material is self.doc.made[1] else None
+        self.assertEqual(self.apply()["status"], "partial")
+        self.assertIn("WD-02", self.in_library(), "with the new Mark, the row would not find it: the tool takes it for a retired one")
+        self.assertEqual(self.row("WD-02")["is"], "ZZ_Something_DEPRECATED")
+
     def test_the_copy_is_looked_at_before_each_write(self):
         self.open(TWO)
         self.doc.made[1].locked = True
         self.call("edit_mark", "WD-02", "WD-20")
-        copy, library = str(self.folder / "Finishes.materialsbatch-origin.xlsx"), self.path
+        library = self.path
 
         def write_into_the_copy(name):
-            self.path = copy
+            self.path = str(self.working_file("origin"))
             self.rewrite("CP-01", 3, "Somebody else")
             self.path = library
         self.doc.at_commit = write_into_the_copy
@@ -1253,6 +1421,47 @@ class LibraryTests(ToolCase):
         self.window.control.close()
         self.assertTrue(second.closed)
         self.assertIsNot(first, second)
+
+
+class OwnershipTests(ToolCase):
+    """What is the user's in the workbook stays so."""
+
+    def refuses(self, *said):
+        before = Path(self.path).read_bytes()
+        for words in said:
+            self.assertIn(words, self.state["blocked"])
+        self.assertFalse(self.state["primary"]["enabled"])
+        self.assertIsNone(self.apply())
+        self.assertEqual((Path(self.path).read_bytes(), self.steps(), self.script.excel.writes), (before, [], 0))
+
+    def test_a_second_column_with_a_header_of_the_tools(self):
+        for place, header in ((5, "Transparency"), (6, "Graphics"), (16, "Cut BG Color"), (16, "Graphics")):
+            with self.subTest(place=place, header=header):
+                self.open([[*line[:place], header if number == 0 else "35", *line[place:]] for number, line in enumerate(TWO)])
+                self.refuses("more than one column called", header)
+
+    def test_a_column_of_that_name_before_the_tools_is_the_users(self):
+        self.open([[*line[:3], "Transparency" if number == 0 else "35", *line[4:]] for number, line in enumerate(TWO)])
+        self.assertEqual((self.state["blocked"], self.apply()["status"], self.in_library()["CP-01"][3]), ("", "success", "35"))
+
+    def test_a_block_that_the_users_own_columns_hide(self):
+        self.open([[*line, *(["Graphics", "Transparency"] if number == 0 else ["mine", "35"])] for number, line in enumerate(TWO)], path="Finishes.xlsx")
+        self.assertIn("more than one column called Graphics", self.state["importing"]["findings"][-1]["text"])
+        self.assertFalse(self.state["importing"]["can_save"])
+
+    def test_a_name_that_the_workbook_uses_for_something_else(self):
+        for refers_to, own in (("Suppliers!$A$1", False), ("'_MaterialsBatchLists'!$D$1:$D$2", True), ("_MaterialsBatchLists!$D$1:$D$2", True), ("[Old.xlsx]_MaterialsBatchLists!$D$1", False),
+                               ("#REF!$D$1", False)):
+            with self.subTest(refers_to=refers_to):
+                self.tool()
+                self.path = support.save_library(self.folder / "Finishes.xlsx", TWO)
+                workbooks.give_names(self.path, {"mb_yesno": refers_to, "Costs": "Suppliers!$B$1"})
+                self.pick(self.path)
+                self.call("choose_library")
+                if own:
+                    self.assertEqual(self.state["blocked"], "")
+                else:
+                    self.refuses("uses the name mb_yesno")
 
 
 class RememberTests(ToolCase):
@@ -1496,6 +1705,79 @@ class ImportTests(ToolCase):
         path.write_text("no Excel file anymore", encoding="utf-8")
         self.assertIn("has changed since the tool looked at it", self.call("import_save")["importing"]["failure"])
         self.assertEqual((old.read_bytes(), self.beside()), (before, ["Finishes.xlsx", "Harbor.xlsx"]))
+
+    def test_the_source_is_read_only_once(self):
+        """Somebody empties it between the last look at it and the import."""
+        source = self.write("List.csv", "Mark,Name\nTL-02,Quarry tile\n")
+        old = support.save_library(self.folder / "Harbor.xlsx", TWO)
+        self.call("choose_library")
+        self.save_as(old)
+        self.call("import_target")
+        project, self.path = self.window.outside.project, old
+
+        def meanwhile():
+            source.write_text("Mark,Name\n", encoding="utf-8")
+            return project()
+        self.window.outside.project = meanwhile
+        self.assertIsNotNone(self.call("import_save")["importing"]["saved"])
+        self.assertEqual(sorted(self.in_library()), ["TL-02"], "what the user has seen")
+
+    def test_an_export_is_read_only_once(self):
+        path = workbooks.save(self.folder / "Export.xlsx", [("Report", [["Control #", "Item Description"], ["TL-02", "Quarry tile"]])])
+        self.pick(path)
+        self.call("choose_library", "spec_export")
+        project = self.window.outside.project
+        self.window.outside.project = lambda: (workbooks.save(path, [("Report", [["Control #", "Item Description"]])]), project())[1]
+        self.path = self.call("import_save")["library"]["path"]
+        self.assertEqual(sorted(self.in_library()), ["TL-02"])
+
+    def test_an_import_that_does_not_have_what_was_seen(self):
+        self.write("List.csv", "Mark,Name\nTL-02,Quarry tile\nTL-03,Tile\n")
+        old = Path(support.save_library(self.folder / "Harbor.xlsx", TWO))
+        before = old.read_bytes()
+        self.call("choose_library")
+        self.save_as(old)
+        self.call("import_target")
+        write = self.script.excel._write_new_xlsx
+        for change in (lambda grid: grid[:2], lambda grid: [grid[0], grid[1], ["TL-03", "Another", *grid[2][2:]]]):
+            self.script.excel._write_new_xlsx = lambda grid, *args, **more: write(change(grid), *args, **more)
+            self.assertIn("doesn't have the same materials as List.csv", self.call("import_save")["importing"]["failure"])
+            self.assertEqual((old.read_bytes(), self.beside()), (before, ["Harbor.xlsx", "List.csv"]))
+
+    def test_an_import_that_is_saved_and_cannot_be_opened(self):
+        for kind in ("csv", "workbook"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                if kind == "csv":
+                    self.write("List.csv", "Mark,Name\nTL-02,Quarry tile\n")
+                else:
+                    self.plain()
+                self.call("choose_library")
+                publish = self.module["library"].Lease.release
+
+                def and_then_the_project_breaks(lease):
+                    publish(lease)
+                    self.window.outside.project = lambda: (_ for _ in ()).throw(revit.Refusal("Not now."))
+                self.module["library"].Lease.release = and_then_the_project_breaks
+                importing = self.call("import_save")["importing"]
+                self.assertEqual((importing["failure"], importing["can_save"], self.state["library"]), ("", False, None))
+                self.assertIn("is saved in" if kind == "csv" else "has the columns", importing["saved"][0])
+                self.assertIn("It could not be opened just now", importing["saved"][1])
+                self.assertIn("Not now.", importing["saved"][1])
+
+    def test_what_a_failed_import_left_is_told_apart(self):
+        self.plain()
+        self.script.files.File.Replace = staticmethod(lambda *args: (_ for _ in ()).throw(IOError("The network is gone.")))
+        self.call("choose_library")
+        self.assertIn("The network is gone", self.call("import_save")["importing"]["failure"])
+        self.assertEqual(self.beside(), ["Finishes.xlsx"], "nothing goes by it, and it can be made again")
+        (self.folder / "Finishes.materialsbatch-import-0a1b2c3d.xlsx").write_text("half of it", encoding="utf-8")       # Revit crashed
+        self.call("import_close")
+        self.plain()
+        said = self.call("choose_library")["importing"]["findings"][-1]
+        self.assertEqual(said["kind"], "stop")
+        self.assertIn("left when an import was cut off: Finishes.materialsbatch-import-0a1b2c3d.xlsx", said["text"])
+        self.assertNotIn("applying", said["text"])
 
     def test_a_save_over_the_target_while_excel_writes(self):
         self.write("List.csv", "Mark,Name\nTL-02,Quarry tile\n")

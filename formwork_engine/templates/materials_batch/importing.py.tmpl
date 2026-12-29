@@ -35,6 +35,7 @@ def _found(kind, text):
 def findings(info, name, beside):
     """What there is to say about a file, as [{"kind": "ok", "note", "look" (it comes in, and needs a look) or "stop", "text"}]. ``info`` is
     library.inspect_import's, and ``beside`` run.leftover_text."""
+    beside = u" ".join([each for each in (info["in_the_way"], beside) if each])
     if info["no_mark_column"] and info["headers"]:
         said = [_found("stop", u"There is no column for the Mark. The columns are: {}.".format(u", ".join(info["headers"])))]
     elif not info["ok"] and not info["no_mark_column"]:
@@ -77,8 +78,20 @@ class Import(object):
         info = library.inspect_spec_export(path) if self.kind == "spec_export" else library.inspect_import(path)
         self.findings = findings(info, self.name, runs.leftover_text(path) if self.kind == "workbook" else "")
         self.saved, self.failure = None, ""
+        self.read = self._read() if self.kind != "workbook" and self.can_save() else None
         self.extension = ".xlsm" if path.lower().endswith(".xlsm") and self.kind == "workbook" else ".xlsx"         # it keeps its macros
         self._aim(path if self.kind == "workbook" else self._free(), True)
+
+    def _read(self):
+        """What the import brings, as the user gets to see it here. Whatever happens to the file until it is saved, this is what comes in."""
+        if self.kind == "csv":
+            read = library.import_grid(self.path)
+        else:
+            marks = [row["mark"] for row in library.spec_export_rows(self.path)["rows"]]
+            read = library.spec_export_rows(self.path, source.finish_codes(marks, self.control.standards))
+        if library.fingerprint(self.path) != self.looked_at:
+            raise Refusal(u"{} has changed just now. Choose it again.".format(self.name))
+        return read
 
     def _aim(self, target, is_default):
         """Save it there, over what is there now, if anything. Something else can be there by the time it is saved."""
@@ -129,7 +142,8 @@ class Import(object):
                 "target": {"name": library.display_name(self.target), "folder": os.path.dirname(self.target), "in_place": self.in_place()}}
 
     def save(self):
-        """Write the library and open it. When that fails, what was open stays, and so does this."""
+        """Write the library and open it. When it can't be written, what was open stays, and so does this. Once it is in its place, the import is
+        done, whether or not it can be opened."""
         if not self.can_save():
             return
         self.failure = ""
@@ -148,34 +162,37 @@ class Import(object):
             log(u"Materials Batch: {} can't be imported: {}", self.path, error)
             self.failure = runs.sentence(error)
         else:
-            self.saved = self._saved()
+            self.saved = self._open()
 
     def _make(self):
         """A new Excel file from a CSV or an export. It is written beside the target, and only goes there once it is complete."""
         control, project = self.control, self.control.project_now()
-        temp, lease = library.temp_path_for(self.target), library.Lease(self.target)
+        temp, made, lease = library.temp_path_for(self.target, importing=True), None, library.Lease(self.target)
         lease.take()
         try:
             beside = runs.leftover_text(self.target)
             if beside:                      # one of them can be the only new version of a library
                 raise Refusal(beside)
             library.check_target(self.target, self.there)
-            try:
-                more = control.excel(), library.pattern_lists(project["pattern_shapes"]), control.new_metadata(project)
-                if self.kind == "csv":
-                    excel.import_table(self.path, temp, *more)
-                else:
-                    marks = [row["mark"] for row in library.spec_export_rows(self.path)["rows"]]
-                    export = library.spec_export_rows(self.path, source.finish_codes(marks, control.standards))
-                    excel.write_new_library(export["rows"], temp, *more)
-                    control.notices += export["warnings"]
-                library.read_library(temp)              # or it says why it is none
-                library.publish(temp, self.target, self.there)
-            finally:
-                library.remove_quietly(temp)            # of this import, if it is still there: there was none before
+            more = control.excel(), library.pattern_lists(project["pattern_shapes"]), control.new_metadata(project)
+            if self.kind == "csv":
+                excel.import_table(self.read, temp, *more)
+            else:
+                excel.write_new_library(self.read["rows"], temp, *more)
+            made = library.checksum(temp)
+            self._check(temp, made)
+            library.publish(temp, self.target, self.there, made)
         finally:
+            if made:
+                library.remove_own(temp, made)
             lease.release()
-        self._open()
+        control.notices += self.read["warnings"] if self.kind == "spec_export" else []
+
+    def _check(self, temp, made):
+        """Raise unless the new library has the materials that the user has seen here."""
+        written, seen = library.read_library(temp), self.read[1]["rows"] if self.kind == "csv" else self.read["rows"]
+        if written["fingerprint"]["sha1"] != made or [(row["mark"], row["name"]) for row in written["rows"]] != [(row["mark"], row["name"]) for row in seen]:
+            raise Refusal(u"What Excel wrote doesn't have the same materials as {}, so nothing was saved. Try again.".format(self.name))
 
     def _adopt(self):
         """Add the tool's columns to an Excel file, or to a copy of it that has everything the file has."""
@@ -187,19 +204,20 @@ class Import(object):
         done = run.save() if self.in_place() else run.save(self.target, self.there)
         if done["status"] != "ok":
             raise Refusal(done["message"])
-        self._open()
 
     def _open(self):
-        self.control.about_format(library.display_name(self.target))
-        self.control.show(self.target)
-
-    def _saved(self):
-        """What there is now, as [sentence]."""
+        """Open the new library. What there is now, as [sentence]."""
         control, name = self.control, library.display_name(self.target)
+        said = [u"{} has the columns for the graphics now.".format(name) if self.in_place() else u"{} is saved in {}.".format(name, os.path.dirname(self.target))]
+        control.about_format(name)
+        try:
+            control.show(self.target)
+        except Exception as error:
+            log(u"Materials Batch: {} is saved, but can't be opened: {}", self.target, error)
+            return said + [u"It could not be opened just now, so choose it once more. {}".format(runs.sentence(error))]
         rows = [row for row in control.open.rows if not row["not_in_file"]]
         new = len([row for row in rows if row["action"] == review.ACTION_CREATE])
-        said = [u"{} has the columns for the graphics now.".format(name) if self.in_place() else u"{} is saved in {}.".format(name, os.path.dirname(self.target)),
-                u"{} in it, {} new to this project.".format(counted(len(rows), "material"), new or "none")]
+        said.append(u"{} in it, {} new to this project.".format(counted(len(rows), "material"), new or "none"))
         if self.kind == "csv":
             said.append("From now on, change the Excel file, not the CSV.")
         said.append("It opens by itself the next time you use this tool in this project." if control.outside.key()
