@@ -9,8 +9,8 @@ import os
 
 import System
 from System.Collections.Generic import List
-from System.Windows.Threading import DispatcherPriority
 from pyrevit import DB, forms, revit
+from System.Windows.Threading import DispatcherPriority        # after pyrevit, which loads WPF
 from {{ package }} import remembered
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.bridge import expose

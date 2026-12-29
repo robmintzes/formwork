@@ -12,10 +12,10 @@ import os
 import traceback
 
 import System
-from System.Windows.Input import Key
+from pyrevit import forms, revit
+from System.Windows.Input import Key        # after pyrevit, which loads WPF
 from System.Windows.Threading import DispatcherPriority
 from Autodesk.Revit.DB import BuiltInParameter, View
-from pyrevit import forms, revit
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.bridge import expose
 from {{ package }}.compat import eid

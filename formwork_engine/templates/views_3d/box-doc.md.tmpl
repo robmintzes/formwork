@@ -8,31 +8,39 @@ room.
 
 ## Use it
 
+The project needs at least one scope box. The three sizes in the list are its width, depth and height.
+
 1. Click the button. The window lists the scope boxes of the project, each with the name that its view would get.
-2. **Check the ones that need a view.** Search or filter the list when it is long.
+2. **Check the ones that need a view.** Search or filter the list when it is long. **No view yet** leaves out those that have one, and **Checked** shows what you have
+   chosen. To check a whole range, check the first one and then the last one with Shift held down. A dash stands where a box would be when there is nothing to
+   check: the list says whether that one has a view already, or why it can't get one.
 3. **Look at the settings** on the left:
    - **Name:** what is put before the name of each scope box.
    - **3D view type:** the new views start with the settings of its view template, if it has one.
-   - **Folder in the Project Browser:** where the views go. The list has the folders that your views are in now. The tool gives the new views the
-     same values, such as View Category and View SubCategory, that make this folder.
+   - **Folder in the Project Browser:** where the views go. The list is made from the values that your views have now, such as those of View Category and
+     View SubCategory. The new views get the same ones.
 4. Press **Create 3 views**, or however many it says. **Stop** ends after the view that is being made. The window stays open.
 
 ## What to know
 
 - **The section box** has the position, the turn and the height of the scope box. It doesn't follow it: when you move the scope box, delete the view and
   run the tool again.
-- **Only scope boxes of this project** are in the list. Copy those of a linked model into the project first.
+- **Only scope boxes of this project** are in the list. Copy those of a linked model into the project first. One on a closed workset isn't in the list, either: open the
+  workset first.
 - **A 3D view with the same name stays as it is.** The list says that it is there already, and where. To make a new one, change what is put before
   the names, or delete or rename the old view first.
 - **The view type** is the one of your last run. Before that, it is one with "coordination" in its name if there is one, or else the one that Revit
-  would take. The folder is chosen in the same way.
-- **The view template of the type** only gives the new views their first settings. It doesn't stay on them, because it could say itself what they show.
+  would take. The folder is chosen in the same way, but the tool never guesses one that has nothing to do with coordination.
+- **The view template of the type** only gives the new views their first settings. It isn't assigned to them, because a template on a view could turn its section box off.
 - **Leave it to Revit** is a choice for the folder, too. The views then get no values from the tool, and may land under ???.
-- **When the list of folders is empty,** the Project Browser isn't sorted by a text that your office gives its views. Folders that come from a view's
-  type, phase or discipline follow from the view itself.
+- **When there is no folder to choose,** the Project Browser isn't sorted by a text that your office gives its views, or no view has such a text yet. Folders
+  that come from a view's type, phase or discipline follow from the view itself.
 - **The report** says where each view is in the Project Browser. If its filter hides a view, the report says that, too.
-- **When Revit refuses a view,** nothing is left of that one, and the others are made. When the project has changed since you looked at the list,
-  nothing is made: look at the new list and press again. **Copy report** puts the report on the clipboard.
+- **When Revit refuses a view,** nothing is left of that one, and the others are made. If the report says **Check the project**, Revit didn't confirm that a refused
+  view is gone, and the run stopped there: look for the view in the Project Browser and delete it.
+- **When the project has changed** since you looked at the list, nothing is made: look at the new list and press again. **Copy report** puts the report on the
+  clipboard.
+- **You can go on working in Revit** while the window is open. It reads the project again when you come back to it. The checks are gone once you close it.
 - **Undo** in Revit takes back one view at a time.
 
 ## For developers

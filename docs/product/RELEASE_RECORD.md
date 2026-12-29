@@ -1055,6 +1055,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Changed for workshared projects:** a component is known by its unique id, because the number of a new one can change when it is synchronized. A label that
   somebody else is editing, or that is newer in the central model, is left alone, and the window says so.
 - **Added:** the window starts with the settings of the last run in that legend, which it reads from the labels, so that an update is one press.
+- **Added:** the window tells what somebody wrote in a label in Revit apart from what the tool wrote, before it is replaced, and the report has those words.
 - **Verification:** `tests/test_legend_labels_rules.py`; `tests/test_legend_labels_run.py` on a stand-in for Revit; `tests/test_legend_labels_random.py`, 250 random legends
   that are edited and run fifteen times each (12,000 were tried once, without a wrong label); `tests/test_legend_labels_page.py`; the whole
   of its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
@@ -1085,7 +1086,10 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Changed in the list:** one that has its view already can't be checked, and the list says where that view is. The source lets it be checked and then skips it.
 - **Changed in the section box:** it has the ways of the model when the scope box isn't turned, and is turned as little as possible otherwise. The place is the same.
 - **Changed in the run:** the window stays open. When something changed since the list was shown, nothing is made; the source stops at the first view that this
-  goes for. A view is looked at before Revit commits it: its name, its folder, no view template, and the workset or the section box.
+  goes for. A view is looked at before Revit commits it: its name, its folder, no view template, the visibility of every workset, or whether the section box is
+  where the scope box is. As in the source, the workset or the scope box is looked at again just before its view is made.
+- **Changed in what is read:** views of assemblies are left out, because their names and folders are their own. In Revit 2026 and later a folder can come from a parameter of a view's
+  sheet or level; those aren't taken for texts of the view.
 - **Verification:** `tests/test_views_3d_rules.py`; `tests/test_views_3d_run.py` on a stand-in for Revit; `tests/test_views_3d_page.py`; the whole of its Python but the
   window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 

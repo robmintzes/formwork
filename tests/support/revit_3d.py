@@ -21,11 +21,13 @@ VIEW_TYPE = ElementId(-1007400)         # one of Revit's own parameters, that vi
 
 class Document(revit_links.Document):
     """``refuses`` maps the name of a view to what Revit says when it gets it. ``forgets`` are the names of texts that a view doesn't keep, and ``shows_all``
-    makes worksets stay visible. ``sorted_by`` are the parameters that the Project Browser is sorted by: texts, or VIEW_TYPE. ``leaves_out(view)`` is
-    its filter. ``browser_fails`` is what Revit says instead of an answer about it."""
+    makes worksets stay visible. ``read_only`` are names of texts that can't be set. ``sorted_by`` are the parameters that the Project Browser is sorted by: texts, or VIEW_TYPE. ``leaves_out(view)`` is
+    its filter. ``browser_fails`` is what Revit says instead of an answer about it. ``paths`` is a Revit since 2026, which says of a folder by which path
+    from the view its parameter is found: a parameter in ``of_sheets`` is one of the view's sheet."""
 
     def __init__(self, title="Harbor Library", worksets=(), unit="feetFractionalInches"):
         revit_links.Document.__init__(self, title, worksets, unit)
+        self.read_only, self.paths, self.of_sheets = (), False, ()
         self.refuses, self.forgets, self.shows_all, self.browser_fails, self.usual_3d = {}, (), False, "", None
         self.sorted_by, self.leaves_out, self.browser_name = [], lambda view: False, "Coordination"
 
@@ -36,6 +38,8 @@ class Document(revit_links.Document):
 
     def GetElement(self, key):
         """By its id, or by its unique id."""
+        if key is None:
+            raise BadArgument("A non-optional argument was null")
         if hasattr(key, "Value"):
             return self.elements.get(key.Value)
         found = [element for element in self.elements.values() if element.UniqueId == key]
@@ -76,7 +80,7 @@ class View(Element):
     def __init__(self, doc, name, kind="FloorPlan", texts=None, template=False, controls=()):
         Element.__init__(self, doc, name)
         self.ViewType, self.texts, self.IsTemplate, self.controls = kind, dict(texts or {}), template, controls
-        self._template, self.type_id = NONE, NONE
+        self._template, self.type_id, self.IsAssemblyView = NONE, NONE, False
 
     @property
     def Name(self):
@@ -110,14 +114,19 @@ class View(Element):
         if self.Document.GetElement(element.Id) is None or element._name in self.Document.without:
             return None
         name = element._name
+        is_held = self._held(name) or name in self.Document.read_only
 
         def write(value):
             self.Document.must_be_open()
+            if is_held:
+                raise Refusal("The parameter is read-only.")
+            if self.texts.get(name) == value:
+                return False                    # Revit may say no to what is so already
             if name not in self.Document.forgets:
                 self.texts = dict(self.texts)       # another one, so that a rollback has the one before
                 self.texts[name] = value
             return name not in self.Document.locked
-        return plain(StorageType="String" if element.is_text else "Integer", IsReadOnly=self._held(name), AsString=staticmethod(lambda: self.texts.get(name)),
+        return plain(StorageType="String" if element.is_text else "Integer", IsReadOnly=is_held, AsString=staticmethod(lambda: self.texts.get(name)),
                      Set=staticmethod(write))
 
 
@@ -127,7 +136,7 @@ class BoundingBoxXYZ(object):
 
 class View3D(View):
     """``worksets`` is {the number of a workset: "Visible" or "Hidden"}, for those that were set."""
-    IsSectionBoxActive = False
+    _is_active = False
 
     def __init__(self, doc, name, kind=None, texts=None, template=False, controls=()):
         View.__init__(self, doc, name, "ThreeD", texts, template, controls)
@@ -157,11 +166,26 @@ class View3D(View):
     def GetWorksetVisibility(self, workset):
         return self.worksets.get(workset.IntegerValue, "UseGlobalSetting")
 
+    @property
+    def IsSectionBoxActive(self):
+        return self._is_active
+
+    @IsSectionBoxActive.setter
+    def IsSectionBoxActive(self, value):
+        """Nobody has measured whether turning it on gives the view a box around all of the model. Here it does."""
+        self.Document.must_be_open()
+        if value and not self._is_active:
+            self.box = plain(Transform=revit_curves.revit_families.Transform(), Min=XYZ(-999, -999, -999), Max=XYZ(999, 999, 999))
+        self._is_active = value
+
     def SetSectionBox(self, box):
         self.Document.must_be_open()
         if any(getattr(box.Max, axis) - getattr(box.Min, axis) <= 0 for axis in "XYZ"):
             raise BadArgument("Bounding box cannot be empty.")
-        self.box, self.IsSectionBoxActive = box, True
+        self.box = box
+
+    def GetSectionBox(self):
+        return self.box
 
     def corners(self):
         """The corners of its section box, in the model."""
@@ -195,10 +219,14 @@ class BrowserOrganization(Element):
 
     def GetFolderItems(self, key):
         view, found = self.Document.GetElement(key), []
+        if view.IsAssemblyView:
+            raise BadArgument("elementId is not a valid Element identifier.")
         for each in self.Document.sorted_by:
             kind = self.Document.GetElement(view.type_id)
             name = (view.texts.get(each._name) or "???") if isinstance(each, ParameterElement) else kind._name if kind is not None else view.ViewType
-            found.append(plain(ElementId=each.Id if isinstance(each, ParameterElement) else each, Name=name, Dispose=staticmethod(lambda: None)))
+            own = each.Id if isinstance(each, ParameterElement) else each
+            more = {"GetGroupingParameterIdPath": staticmethod(lambda own=own, each=each: ([ElementId(-1005112)] if each in self.Document.of_sheets else []) + [own])}
+            found.append(plain(ElementId=own, Name=name, Dispose=staticmethod(lambda: None), **(more if self.Document.paths else {})))
         return found
 
 
@@ -208,7 +236,7 @@ def modules(doc, alerts=None):
     for kind in (View, View3D, ViewFamilyType, ParameterElement, BrowserOrganization, BoundingBoxXYZ, ElementId, XYZ):
         setattr(db, kind.__name__, kind)
     db.ViewFamily, db.WorksetVisibility = plain(ThreeDimensional="ThreeDimensional", FloorPlan="FloorPlan"), plain(Visible="Visible", Hidden="Hidden")
-    db.StorageType = plain(String="String", Integer="Integer")
+    db.StorageType, db.ViewType = plain(String="String", Integer="Integer"), plain(ThreeD="ThreeD")
 
     class Fresh(type):
         Identity = property(lambda self: revit_curves.revit_families.Transform())       # Revit gives another one each time

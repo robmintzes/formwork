@@ -101,6 +101,13 @@ class ReadTests(ToolCase):
             self.assertEqual(self.window.init_data()["levels"], ["View Category", "View SubCategory"], "asked of a view that is shown")
         self.doc.leaves_out = lambda view: True
         self.assertEqual(self.window.init_data()["levels"], ["View Category", "View SubCategory"], "or of any")
+        self.doc.leaves_out = lambda view: False
+        with mock.patch.object(revit.BrowserOrganization, "GetFolderItems", autospec=True, side_effect=self._only("Working")):
+            self.assertEqual(self.window.init_data()["levels"], ["View Category", "View SubCategory"], "one that is in no folder can't tell")
+        real, self.doc.leaves_out = revit.BrowserOrganization.GetFolderItems, lambda view: view.Name != "Working"
+        with mock.patch.object(revit.BrowserOrganization, "GetFolderItems",
+                               lambda organization, key: real(organization, key)[:2 if self.doc.GetElement(key).Name == "Working" else 1]):
+            self.assertEqual(self.window.init_data()["levels"], ["View Category", "View SubCategory"], "one that is shown knows better")
 
     def _only(self, name):
         real = revit.BrowserOrganization.GetFolderItems
@@ -125,6 +132,26 @@ class ReadTests(ToolCase):
         self.assertEqual((rows["Links"]["status"], rows["Links"]["where"]), ("there", "Views (Coordination) > 03-Coordination > 03-Coordination 3D > 3D View"))
         self.assertEqual([rows[name]["status"] for name in ("Interiors", "Architecture", "Möbel")], ["new"] * 3)
         self.assertEqual(self.rows(prefix="New ")["Links"]["status"], "new")
+
+    def test_the_project_browser_is_only_asked_for_what_the_list_names(self):
+        for number in range(300):
+            revit.View3D(self.doc, "Other {}".format(number), self.doc.types[0], FOLDER)
+        revit.View3D(self.doc, "3D WORKSET - Links", self.doc.types[0], FOLDER)
+        real, asked = revit.BrowserOrganization.GetFolderItems, []
+        with mock.patch.object(revit.BrowserOrganization, "GetFolderItems", lambda organization, key: asked.append(key.Value) or real(organization, key)):
+            self.window.init_data()
+            for prefix in ("3D WORKSET - ", "3D WORKSET -", "3D WORKSET - "):
+                self.rows(prefix=prefix)
+        self.assertEqual(len(asked), 2, "one to learn how it is sorted, and the one that is there")
+        self.doc.views()[-1].texts = {"View Category": "Moved"}
+        self.window.project_changed(None, types.SimpleNamespace(GetDocument=lambda: self.doc))
+        self.assertEqual(self.rows()["Links"]["where"], "Views (Coordination) > Moved > ??? > 3D View")
+
+    def test_the_view_template_is_there_until_the_view_has_its_settings(self):
+        seen, real = [], revit.Document.Regenerate
+        with mock.patch.object(revit.Document, "Regenerate", lambda doc: seen.append([view._template != revit.NONE for view in doc.views()][-1]) or real(doc)):
+            self.run_("Links")
+        self.assertEqual(seen, [True, False])
 
     def test_the_list_may_be_old(self):
         self.assertFalse(self.window.preview(self.state())["old"])
@@ -182,8 +209,8 @@ class WorksetTests(ToolCase):
         self.assertEqual(self.window.stop(), {"stopping": True})
         self.go_on()
         report = self.window.events[-1][1]
-        self.assertEqual((report["status"], report["summary"], report["left"], list(self.new())),
-                         ("stopped", "Made 1 of 3 views", ["3D WORKSET - Links", "3D WORKSET - Möbel"], ["3D WORKSET - Architecture"]))
+        self.assertEqual((report["status"], report["summary"], report["left"], list(self.new())), ("stopped", "Made 1 of 3 views", [
+            {"id": "workset-5", "name": "3D WORKSET - Links"}, {"id": "workset-4", "name": "3D WORKSET - Möbel"}], ["3D WORKSET - Architecture"]))
         self.assertEqual(self.run_("Links", "Möbel")["status"], "success", "the next run isn't stopped")
 
     def test_a_page_that_is_gone(self):
@@ -203,7 +230,7 @@ class WorksetTests(ToolCase):
         self.doc.refuses = {"3D WORKSET - Links": "Name must be unique.\nAt line 1"}
         report = self.run_("Links", "Architecture", "Möbel")
         self.assertEqual((report["status"], report["summary"]), ("partial", "Made 2 of 3 views"))
-        self.assertEqual(self.reasons(report), [("Architecture", ""), ("Links", "Revit would not make it (Name must be unique)."), ("Möbel", "")])
+        self.assertEqual(self.reasons(report), [("Architecture", ""), ("Links", "Revit refused: Name must be unique."), ("Möbel", "")])
         self.assertEqual(len(self.new()), 2, "nothing is left of the one that was refused")
 
     def test_a_view_that_does_not_become_what_it_should_is_taken_back(self):
@@ -213,13 +240,19 @@ class WorksetTests(ToolCase):
             self.assertEqual(self.new(), {})
         self.doc.shows_all = True
         one("Revit did not keep which worksets the view shows.")
+        real = revit.View3D.SetWorksetVisibility
+        with mock.patch.object(revit.View3D, "SetWorksetVisibility", lambda view, key, value: real(view, key, value) if value == "Visible" else None):
+            self.doc.shows_all = False
+            one("Revit did not keep which worksets the view shows.")        # the others go by the project's setting, which shows them
         self.doc.shows_all = False
         self.doc.forgets = ("View Category",)
         one("Revit did not keep View Category of the view.")
         self.doc.forgets = ()
         self.doc.locked = ("View SubCategory",)
         one("Revit would not set View SubCategory of the view.")
-        self.doc.locked = ()
+        self.doc.locked, self.doc.read_only = (), ("View Category",)
+        one("Revit would not set View Category of the view.")
+        self.doc.read_only = ()
         with mock.patch.object(revit.View3D, "Name", property(lambda view: view._name, lambda view, value: None)):
             report = self.run_("Links")
             self.assertRegex(report["rows"][0]["reason"], r"^Revit called the view 3D View \d+\.$")
@@ -254,7 +287,7 @@ class WorksetTests(ToolCase):
         with mock.patch.object(db.Transaction, "RollBack", lambda transaction: "Pending"):
             report = self.run_("Links", "Architecture", "Möbel")
         self.doc.IsModifiable = False
-        self.assertEqual((report["status"], report["summary"], report["left"]), ("unsure", "Made 1 of 3 views", ["3D WORKSET - Möbel"]))
+        self.assertEqual((report["status"], report["summary"], [each["name"] for each in report["left"]]), ("unsure", "Made 1 of 3 views", ["3D WORKSET - Möbel"]))
         self.assertIn("Revit did not confirm", report["why"])
         self.assertEqual(self.reasons(report), [("Architecture", ""), ("Links", "Something of this view may be left.")])
 
@@ -274,11 +307,67 @@ class WorksetTests(ToolCase):
         self.go_on(1)
         self.doc.elements.pop(self.doc.types[1].Id.Value)
         self.go_on()
-        self.assertEqual(self.reasons(self.window.events[-1][1]), [("Architecture", ""), ("Links", "This workset is no longer there."), ("Möbel", "The 3D view type is no longer there.")])
+        self.assertEqual(self.reasons(self.window.events[-1][1]), [("Architecture", ""), ("Links", "It is no longer there."), ("Möbel", "The 3D view type is no longer there.")])
+        self.assertEqual(len(self.new()), 1)
+
+    def test_a_text_of_the_views_that_goes_in_the_middle(self):
+        self.apply("Links", "Architecture")
+        self.go_on(2)
+        self.doc.elements.pop(self.doc.sorted_by[1].Id.Value)
+        self.doc.sorted_by = self.doc.sorted_by[:1]
+        self.go_on()
+        self.assertEqual(self.reasons(self.window.events[-1][1]), [("Architecture", ""), ("Links", "Revit would not set View SubCategory of the view.")])
+
+    def test_a_workset_that_gets_another_name_in_the_middle(self):
+        self.apply("Links", "Architecture")
+        self.go_on(2)
+        self.doc.worksets[4].Name = "RVT"
+        self.go_on()
+        self.assertEqual(self.reasons(self.window.events[-1][1]), [("Architecture", ""), ("Links", "It is called RVT now.")])
 
     def test_a_view_that_the_project_browser_leaves_out(self):
         self.doc.leaves_out = lambda view: view.Name.startswith("3D WORKSET")
-        self.assertEqual(self.run_("Links")["rows"][0]["note"], "The Project Browser leaves this view out now, because of its filter.")
+        for items in (None, lambda organization, key: [], mock.Mock(side_effect=revit.BadArgument("Not in the browser."))):
+            with mock.patch.object(revit.BrowserOrganization, "GetFolderItems", items or revit.BrowserOrganization.GetFolderItems):
+                row = self.run_("Links", prefix="3D WORKSET {} ".format(len(self.new())), folder="")["rows"][0]
+            self.assertEqual((row["where"], row["note"]), ("", "The Project Browser leaves this view out now, because of its filter."))
+
+    def test_views_of_assemblies_are_none_of_these(self):
+        view = revit.View3D(self.doc, "3D WORKSET - Links", self.doc.types[0], {"View Category": "Assembly"})
+        view.IsAssemblyView = True
+        self.doc.elements = dict([(1, self.doc.elements.pop(view.Id.Value))] + list(self.doc.elements.items()))     # the first one there is
+        view.Id = revit.ElementId(1)
+        walk = revit.View3D(self.doc, "3D WORKSET - Interiors", self.doc.types[0], FOLDER)
+        walk.ViewType = "Walkthrough"
+        init = self.window.init_data()
+        self.assertEqual((init["levels"], len(init["folders"])), (["View Category", "View SubCategory"], 4))
+        self.assertEqual([self.rows()[name]["status"] for name in ("Links", "Interiors")], ["new", "new"])
+
+    def test_folders_that_come_from_a_sheet(self):
+        """Since 2026, the Project Browser can sort a view by a parameter of its sheet or its level."""
+        self.doc.paths = True
+        self.assertEqual(self.window.init_data()["levels"], ["View Category", "View SubCategory"])
+        self.doc.of_sheets = self.doc.sorted_by[:1]
+        init = self.window.init_data()
+        self.assertEqual((init["levels"], init["state"]["folder"]), (["View SubCategory"], "03-Coordination 3D"))
+
+    def test_the_window_never_stays_locked(self):
+        revision = self.window.preview(self.state("Links", "Möbel"))["revision"]
+        with mock.patch.object(self.window.Dispatcher, "BeginInvoke", side_effect=RuntimeError("Not now.")), self.assertRaisesRegex(RuntimeError, "Not now."):
+            self.window.apply(revision)
+        self.assertEqual((self.window.steps, self.window.events), (None, []))
+        self.assertIn("started", self.apply("Links", "Möbel"))
+        self.go_on(1)
+        with mock.patch.object(self.window.Dispatcher, "BeginInvoke", side_effect=RuntimeError("Not now.")):
+            self.go_on()
+        report = self.window.events[-1][1]
+        self.assertEqual((self.window.events[-1][0], report["status"], report["summary"], report["why"], len(report["left"])),
+                         ("views_finished", "partial", "Made 1 of 2 views", "Not now.", 1))
+        self.window.init_data()
+
+    def test_a_text_that_the_view_template_has_set_already(self):
+        self.doc.template.texts = {"View Category": "03-Coordination", "View SubCategory": "03-Coordination 3D"}
+        self.assertEqual((self.run_("Links")["status"], self.new()["3D WORKSET - Links"].texts), ("success", FOLDER))
 
     def test_another_folder_type_and_name(self):
         report = self.run_("Möbel", folder="03-Coordination\x1f", type=self.kind("02 - 3D View Coordination"), prefix="WS ")
@@ -302,9 +391,19 @@ class ChangeTests(ToolCase):
                 self.window.apply(shown["revision"])
         self.assertEqual([event for event in self.doc.events if event.startswith("start")], [])
 
+    def test_no_more_is_made_than_the_button_said(self):
+        there = revit.View3D(self.doc, "3D WORKSET - Links")
+        self.window.init_data()
+        shown = self.window.preview(self.state("Links", "Möbel"))
+        self.assertEqual(shown["primary"]["label"], "Create 1 view")
+        there._name = "Something else"
+        self.assertEqual(self.window.apply(shown["revision"]), {"changed": [{"name": "Links", "what": "It can get a view now. The list said that it can't."}]})
+
     def test_only_the_last_plan_can_be_carried_out(self):
         first = self.window.preview(self.state("Links"))["revision"]
         self.window.preview(self.state("Möbel"))
+        with self.assertRaisesRegex(ValueError, "The list has changed"):
+            self.window.apply(first)
         nothing = self.window.preview(self.state())["revision"]
         for revision in (first, nothing, None):
             with self.assertRaisesRegex(ValueError, "The list has changed"):
@@ -325,7 +424,7 @@ class ChangeTests(ToolCase):
         self.run_("Links", type=chosen["type"])
         self.assertEqual(self.script.remembered.read("3d-by-workset"), {}, "what failed isn't")
         self.run_("Links", **chosen)
-        self.assertEqual(self.script.remembered.read("3d-by-workset"), {"type": "Presentation 3D", "folder": {"View Category": "01-Documentation", "View SubCategory": "Floor Plans"}})
+        self.assertEqual(self.script.remembered.read("3d-by-workset"), {"type": "Presentation 3D", "folder": [["View Category", "01-Documentation"], ["View SubCategory", "Floor Plans"]]})
         self.assertEqual(self.script.Views3DWindow(self.doc).init_data()["state"], {"checked": [], "type": chosen["type"], "folder": chosen["folder"], "prefix": "3D WORKSET - "},
                          "but for the prefix: another one would hide which views are there already")
 
@@ -379,6 +478,28 @@ class ScopeBoxTests(ToolCase):
         core.middle = core.middle + revit.XYZ(0, 0, 0.5)
         self.assertEqual(self.window.apply(shown["revision"]), {"changed": [{"name": "Core", "what": "It was moved, turned or given another size."}]})
 
+    def test_one_that_changes_in_the_middle(self):
+        for change, reason in ((lambda box: self.doc.elements.pop(box.Id.Value), "It is no longer there."),
+                               (lambda box: setattr(box, "turned", 0.1), "It was moved, turned or given another size."),
+                               (lambda box: setattr(box, "_name", "Hall"), "It is called Hall now."),
+                               (lambda box: setattr(box, "get_Geometry", lambda options: None), "Revit does not say where it is.")):
+            self.use(revit.project())
+            self.apply("Core", "Lobby")
+            self.go_on(2)
+            change(next(each for each in self.doc.all() if isinstance(each, revit.ScopeBox) and each._name == "Lobby"))
+            self.go_on()
+            self.assertEqual((self.reasons(self.window.events[-1][1]), list(self.new())), ([("Core", ""), ("Lobby", reason)], ["3D SCOPE BOX - Core"]))
+
+    def test_a_section_box_somewhere_else(self):
+        real = revit.View3D.SetSectionBox
+
+        def elsewhere(view, box):
+            box.Max = box.Max + revit.XYZ(0, 0, 0.02)
+            real(view, box)
+        with mock.patch.object(revit.View3D, "SetSectionBox", elsewhere):
+            self.assertEqual(self.reasons(self.run_("Core")), [("Core", "Revit did not put the section box where the scope box is.")])
+        self.assertEqual(self.new(), {})
+
     def test_one_that_cannot_be_read(self):
         def geometry(box, options):
             if box._name == "Core":
@@ -390,6 +511,12 @@ class ScopeBoxTests(ToolCase):
             rows = self.rows()
             self.assertEqual([(rows[name]["status"], rows[name]["why"]) for name in ("Core", "Lobby", "Level 1")],
                              [("wrong", "Revit does not say where it is."), ("wrong", "Revit does not say where it is."), ("new", "")])
+
+    def test_one_without_a_size(self):
+        real = revit.ScopeBox.get_Geometry
+        with mock.patch.object(revit.ScopeBox, "get_Geometry", lambda box, options: [line for line in real(box, options) if line.GetEndPoint(0).Z == line.GetEndPoint(1).Z == 0]):
+            self.window.init_data()
+            self.assertEqual((self.rows()["Core"]["status"], self.rows()["Core"]["why"]), ("wrong", "It has no size."))
 
     def test_a_section_box_that_does_not_go_on(self):
         with mock.patch.object(revit.View3D, "IsSectionBoxActive", property(lambda view: False, lambda view, value: None)):

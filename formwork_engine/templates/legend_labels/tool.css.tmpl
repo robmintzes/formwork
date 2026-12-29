@@ -194,12 +194,15 @@
 @media (max-width: 560px) {
   .ll .ws-actions .ws-primary { flex: 1 1 200px; }
 }
-/* A short window, or 200% zoom: only the two buttons stay in view. The note is in the page, where the foot was. */
+.ll-also { display: none; }
+/* A short window, or 200% zoom: only the two buttons stay in view, with what they do beyond the number on them. The note is in the page, where the foot was. */
 @media (max-width: 760px) and (max-height: 560px) {
   html:has(body.ll) { scroll-padding-bottom: 54px; }
+  html:has(body.ll .ll-also:not([hidden])) { scroll-padding-bottom: 96px; }
+  .ll-also:not([hidden]) { display: block; flex: 1 0 100%; margin: 0; color: var(--ink); }
   .ll .ws-actions { display: contents; }
   .ll .ws-actions__note { order: 0; flex: none; padding: 8px 18px; border-top: {{ stroke_hairline }} solid var(--line-strong); }
-  .ll .ll-buttons { position: sticky; bottom: 0; z-index: 4; display: flex; flex-shrink: 0; gap: 8px; padding: 5px 18px 4px; border-top: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); }
+  .ll .ll-buttons { position: sticky; bottom: 0; z-index: 4; display: flex; flex-flow: row wrap; flex-shrink: 0; gap: 4px 8px; padding: 5px 18px 4px; border-top: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); }
   /* The primary's corner marks and the focus rings stay inside it. */
   .ll .ll-buttons .btn--primary::before { inset: -4px; }
   .ll .ll-buttons .btn:focus-visible { outline-offset: 2px; }
