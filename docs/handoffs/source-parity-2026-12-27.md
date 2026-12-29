@@ -3,7 +3,7 @@
 Merged to `main` on 2026-12-29, on Rob's word: PRs #11, #12 and #14 to #27, with merge commits, so the commit ids in the records stay
 valid. Open since then, one on top of the other: `robmintzes/third-reviews` (what the third reviews of Materials Batch and Auto Tag found, PR #28),
 `robmintzes/legend-labels` (PR #29), `robmintzes/3d-views` (3D by Workset and 3D by Scope Box, PR #31), `robmintzes/bim-help` (BIM Help, PR #32),
-`robmintzes/replace-element` (Replace Element, PR #33) and `robmintzes/tag-doctor` (Tag Doctor). They merge in that order.
+`robmintzes/replace-element` (Replace Element, PR #33) and `robmintzes/tag-doctor` (Tag Doctor, PR #34). They merge in that order.
 
 ## Goal
 
