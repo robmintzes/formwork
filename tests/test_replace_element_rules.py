@@ -21,7 +21,7 @@ class RulesCase(unittest.TestCase):
         cls.addClassCleanup(context.__exit__, None, None, None)
 
     def value(self, name, kind="String", shown="x"):
-        return {"key": "named " + name, "name": name, "kind": kind, "value": shown, "shown": shown}
+        return {"key": "named " + name, "name": name, "kind": kind, "value": shown, "shown": shown, "twice": False}
 
     def tag(self, key="1", category=5, **more):
         return dict({"id": key, "type": "mark", "type_name": "Tag : Mark", "category": category, "several": False, "bound": False}, **more)
@@ -66,6 +66,10 @@ class RowTests(RulesCase):
         for takes, lost in (([], [("Gone", "Oak", NOT_THERE), ("Follows", "x", SET_BY_TYPE), ("Number", "3", OTHER_KIND)]), (["a"], [("Gone", "Oak", NOT_THERE)])):
             [row] = self.build([element], self.target(keys=keys, takes=takes))["rows"]
             self.assertEqual([(each["name"], each["shown"], each["why"]) for each in row["lost"]], lost)
+        both = [dict(self.value("Same", shown=shown), twice=True) for shown in ("Oak", "Ash")]
+        for takes, lost in (([], [("Oak", "There are several with this name."), ("Ash", "There are several with this name.")]), (["a"], [])):
+            [row] = self.build([self.element("a", values=both)], self.target(keys=keys, takes=takes))["rows"]
+            self.assertEqual([(each["shown"], each["why"]) for each in row["lost"]], lost)
 
     def test_what_becomes_of_a_tag(self):
         for more, tags, how, to, why in (

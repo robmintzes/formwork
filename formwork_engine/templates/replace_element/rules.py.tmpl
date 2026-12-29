@@ -8,7 +8,8 @@ and its host. When Revit doesn't, as for a type of another category, a new eleme
 
     {"id", "name": "Family : Type", "category", "type": id, "type_mark", "why": why nothing can be done with it, or "", "why_new": why no new one can take its
      place, or "", "pinned", "host": what it hangs on, or "", "mirrored",
-     "values": [{"key", "name", "kind", "value", "shown": as Revit shows it}] of the instance parameters that somebody can set and that say something,
+     "values": [{"key", "name", "kind", "value", "shown": as Revit shows it, "twice": whether another parameter of the element has the same key}] of the instance parameters
+     that somebody can set and that say something,
      "tags": [{"id", "type": id, "type_name", "category": of the tag's family, "several": whether it is on other elements, too, "bound": whether it belongs to
      something else, as a multi-rebar annotation}],
      "goes": [{"id", "name"}] of what Revit deletes along with it, but for its tags}
@@ -31,6 +32,7 @@ NEAR = 0.001            # feet, and how far two directions may be apart
 PINNED = "It is pinned."
 SAME = "It is of this type already."
 NOT_THERE, SET_BY_TYPE, OTHER_KIND = "The new type doesn't have it.", "The new type sets it itself.", "It is another kind of value there."
+TWICE = "There are several with this name."
 BOUND, NO_FIT = "It belongs to another annotation.", "This tag can't be on the new category."
 
 
@@ -61,7 +63,9 @@ def _lost_values(element, target, stays):
     found = []
     for each in element["values"]:
         there = target["keys"].get(each["key"])
-        if there is None:
+        if each["twice"] and not stays:
+            why = TWICE
+        elif there is None:
             why = NOT_THERE
         elif there["read_only"]:
             why = SET_BY_TYPE

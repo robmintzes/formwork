@@ -103,15 +103,17 @@ def key_of(parameter):
     return u"shared {}".format(parameter.GUID) if parameter.IsShared else u"named {}".format(parameter.Definition.Name)
 
 
+def _by_key(element):
+    """{key: [parameters]}"""
+    found = {}
+    for parameter in element.Parameters:
+        found.setdefault(key_of(parameter), []).append(parameter)
+    return found
+
+
 def by_key(element):
     """{key: parameter}. Of two with one key nobody can tell which is meant, so neither is there."""
-    found, twice = {}, set()
-    for parameter in element.Parameters:
-        key = key_of(parameter)
-        if key in found:
-            twice.add(key)
-        found[key] = parameter
-    return dict((key, parameter) for key, parameter in found.items() if key not in twice)
+    return dict((key, there[0]) for key, there in _by_key(element).items() if len(there) == 1)
 
 
 def value_of(parameter):
@@ -128,12 +130,12 @@ def value_of(parameter):
 
 def values_of(element):
     skipped, found = set("revit {}".format(number_of(name)) for name in ITS_OWN), []
-    for key, parameter in by_key(element).items():
+    for key, parameter, twice in [(key, parameter, len(there) > 1) for key, there in _by_key(element).items() for parameter in there]:
         if parameter.IsReadOnly or key in skipped or parameter.StorageType == getattr(DB.StorageType, "None"):
             continue
         value = value_of(parameter)
         if value is not None:
-            found.append({"key": key, "name": parameter.Definition.Name, "kind": "{}".format(parameter.StorageType), "value": value,
+            found.append({"key": key, "name": parameter.Definition.Name, "kind": "{}".format(parameter.StorageType), "value": value, "twice": twice,
                           "shown": parameter.AsValueString() or (parameter.AsString() if parameter.StorageType == DB.StorageType.String else "") or ""})
     return sorted(found, key=lambda each: natural(each["name"]))
 

@@ -81,6 +81,22 @@ class ReadTests(ToolCase):
         self.open(*self.doc.chairs)
         self.assertNotIn("Doors", [each["category"] for each in self.init["types"]], "a type that needs a wall is only for what is in one")
 
+    def test_which_values_count(self):
+        chair, reader = self.doc.chairs[0], self.script.reader
+        chair.said = dict(chair.said, Comments="", Swivel=0)
+        self.assertEqual([(each["name"], each["shown"], each["twice"]) for each in reader.values_of(chair)],
+                         [("Finish", "Oak", False), ("Mark", "1", False), ("Phase Created", "New Construction", False), ("Workset", "1", False)], "nothing empty, off, or about its place")
+        self.assertEqual([each["name"] for each in reader.values_of(self.doc.table)], ["Mark", "Width", "Workset"], "and nothing that follows from something else")
+        self.doc.kinds["Black"].Family.asks += [revit.Asked("Arm Rests", "Integer")]
+        chair.said = dict(chair.said, **{"Arm Rests": 1})
+        self.assertEqual([each["twice"] for each in reader.values_of(chair) if each["name"] == "Arm Rests"], [True, True])
+        self.assertNotIn("named Arm Rests", reader.by_key(chair))
+
+    def test_what_something_hangs_on(self):
+        self.open(self.doc.chairs[0], self.doc.door)
+        self.doc.chairs[0].Host = self.doc.levels[1]
+        self.assertEqual([each["host"] for each in self.script.reader.read(self.doc, [self.doc.chairs[0].UniqueId, self.doc.door.UniqueId])], ["Walls", ""])
+
     def test_nothing_is_chosen_yet(self):
         model = self.window.preview({})
         self.assertEqual((model["groups"], model["target"], model["primary"]), ([], None, {"label": "Replace", "enabled": False, "why": "Choose the type to put in their place."}))
@@ -103,6 +119,15 @@ class ReadTests(ToolCase):
         self.changed()
         self.preview(CABINET)
         self.assertGreater(len(self.doc.events), number, "the project has changed")
+
+    def test_the_look_itself_is_no_change(self):
+        """Nobody has measured whether Revit says that the project has changed when a transaction is taken back."""
+        real = self.script.reader.probe
+        with mock.patch.object(self.script.reader, "probe", lambda *args: (real(*args), self.changed())[0]):
+            self.assertEqual(self.preview(CABINET)["primary"]["label"], "Replace 2 elements")
+        number = len(self.doc.events)
+        self.preview(CABINET, pinned=True)
+        self.assertEqual(len(self.doc.events), number)
 
     def test_what_cannot_be_replaced(self):
         first, option = self.doc.chairs[0], revit.Element(self.doc, "Option 2")
@@ -164,6 +189,7 @@ class ChangeTests(ToolCase):
         self.assertEqual(self.look(), others, "tags and dimensions, too")
         self.assertEqual(self.doc.events[-1], "one step: Replace Element")
         self.assertEqual(self.new(), self.doc.chairs[:2])
+        self.assertEqual(self.window.init_data()["elements"][0]["count"], 2, "each once")
 
     def test_values_that_the_type_does_not_have(self):
         model = self.preview(DESK)
@@ -181,6 +207,9 @@ class ChangeTests(ToolCase):
         done = self.replace(RED)
         self.assertEqual((done["status"], [row["reason"] for row in done["rows"]]), ("failed", ["It did not stay in its place."] * 2))
         self.assertEqual([each.Symbol._name for each in self.doc.chairs], ["Black"] * 3)
+        self.doc.slips = False
+        with mock.patch.object(FamilyInstance, "ChangeTypeId", lambda element, key: None):
+            self.assertEqual([row["reason"] for row in self.replace(RED)["rows"]], ["Revit did not give it the new type."] * 2)
 
 
 class ReplaceTests(ToolCase):
@@ -229,6 +258,28 @@ class ReplaceTests(ToolCase):
         self.assertNotIn(self.doc.tags[0], self.doc.all())
         self.assertEqual(len(self.tags()), 3)
 
+    def test_tags_are_off_the_old_one_before_it_goes(self):
+        """Nobody has measured what Revit does with a tag that is on an element that is deleted."""
+        real, seen = revit.Document.Delete, []
+        with mock.patch.object(revit.Document, "Delete", lambda doc, key: seen.append([key.Value in tag.on for tag in self.doc.tags]) or real(doc, key)):
+            self.replace(CABINET)
+        self.assertEqual(seen, [[True, False, False, False], [False, False, False, False]], "only the one that the window calls lost")
+
+    def test_a_tag_that_goes_all_the_same_is_counted(self):
+        real = revit.Document.Delete
+
+        def delete(doc, key):
+            gone = real(doc, key)
+            doc.elements.pop(self.doc.tags[1].Id.Value, None)
+            self.doc.tags[1].IsValidObject = False
+            return gone
+        with mock.patch.object(revit.Document, "Delete", delete):
+            done = self.replace(CABINET)
+        self.assertEqual((done["status"], [(row["reason"], row["tags"]) for row in done["rows"]]), ("partial", [("", 1)]))
+        self.use(revit.project())
+        with mock.patch.object(revit.Document, "Delete", lambda doc, key: real(doc, key) + [self.doc.tags[1].Id]):
+            self.assertEqual([row["reason"] for row in self.replace(CABINET)["rows"]], ["Revit would delete a tag that is on the new one already."])
+
     def test_a_leader_stays_as_it_was(self):
         """From a chair to a stool of another placement, so that the tag's category fits."""
         self.doc.kinds[STOOL].Family.category = self.doc.kinds[STOOL].Category = self.doc.kind_of("Furnitures")       # tagged by the same tags
@@ -267,8 +318,6 @@ class ReplaceTests(ToolCase):
 
     def test_a_tag_that_cannot_be_made_again(self):
         self.doc.one_each = True
-        with mock.patch.object(revit.Document, "fits", lambda doc, kind, element: "Mark, any" in kind._name and "stay" in getattr(element, "why", "stay") and not doc.events[-1].startswith("start Replace Element") or kind._name == "Type Mark"):
-            self.window.preview({})
         real = IndependentTag.Create
 
         def create(doc, kind, *more):
@@ -399,6 +448,14 @@ class WindowTests(ToolCase):
         self.doc.elements.pop(self.doc.kinds[CABINET].Id.Value)
         self.assertEqual(self.window.apply(shown["revision"])["changed"][-1], {"name": "", "what": "The new type is no longer there."})
 
+    def test_the_project_is_read_again_before_anything_is_done(self):
+        for name in (CABINET, RED):
+            shown = self.preview(name)
+            self.doc.chairs[0].is_pinned = True             # and Revit has not said that anything changed
+            self.assertEqual(self.window.apply(shown["revision"]), {"changed": [{"name": "Task Chair : Black", "what": "It is pinned."}]})
+            self.doc.chairs[0].is_pinned = False
+            self.changed()
+
     def test_only_the_last_plan_can_be_carried_out(self):
         first = self.preview(CABINET)["revision"]
         second = self.preview(RED)["revision"]
@@ -440,6 +497,10 @@ class StartTests(unittest.TestCase):
         for how, picked in ((dict(selected=chairs[:2] + [tag]), chairs[:2]), (dict(selected=[tag], picks=[door, tag, doc.dimension]), [door]), (dict(picks=chairs), chairs)):
             self.assertEqual(self.start(doc, **how), ([], [[each.UniqueId for each in picked]]))
         self.assertEqual((self.start(doc), self.start(doc, picks=[])), (([], []),) * 2, "Escape, or nothing")
+        note = FamilyInstance(doc, doc.tag_kinds["Mark"], (0, 0, 0))            # an annotation
+        detail = FamilyInstance(doc, doc.kinds["Oak"], (0, 0, 0))
+        detail.OwnerViewId = doc.views[0].Id
+        self.assertEqual(self.start(doc, selected=[note, detail], picks=[note, detail]), ([], []))
 
     def test_when_it_does_not_open(self):
         family, closed = revit.project(), revit.project()
