@@ -95,6 +95,15 @@ closes it writes numbers in the order of a drawn path, and can arrange a sheet's
 transaction. It is adapted from pyChilizer and is under GPL-3.0-only
 ([ADR 0011](../decisions/0011-tools-under-gpl.md)); live Revit verification is required before production use.
 
+## Generated tool registration: Grid Bubbles
+
+The opt-in `grid-bubbles` surface registers `grid-bubbles` (Grid Bubbles, PushButton, annotation, Medium risk, sandbox) in
+the generated firm's **Annotation** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/grid_bubbles/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Annotation.panel/GridBubbles.pushbutton`. It shows and hides grid bubbles in
+the views the user picks, and moves the 2D ends of grids to a common line in each of them, in a single undoable step.
+Medium risk, because it changes many views at once; live Revit verification is required before production use.
+
 ## Generated tool registration: Pattern Studio
 
 The opt-in `pattern-studio` surface registers `pattern-studio` (Pattern Studio, PushButton,

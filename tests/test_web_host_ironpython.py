@@ -422,6 +422,34 @@ result = {"text": dumps({
 }).encode("unicode_escape")}
 """
 
+# Grid Bubbles' whole Python but the window, on the stand-in Revit: division, sorting, sets, and a grid that isn't ASCII.
+BUBBLES_SCRIPT = r"""import sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_grids
+doc = revit_grids.project()
+found = revit_grids.modules(doc)
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_bubbles_plan as plans
+import bimxbert_bubbles_reader as reader
+import bimxbert_bubbles_writer as writer
+from bimxbert_web.bridge import dumps
+
+grids = reader.grids_of(doc)
+views = reader.views_with_grids(doc, grids)
+scans = [reader.scan(doc, view, grids) for view in views[:2]]
+wanted = {"bubbles": {"top": False, u"wing:30.0:upper": False}, "align": ["top", "left", "wing:30.0:upper"], "lines": {str(scans[1]["view"]): {"top": 50}}}
+plan = plans.Plan(scans, plans.settings_from(wanted))
+grids[6].refuses = (scans[0]["view"],)
+page = plan.for_page(scans[0]["view"])
+done = writer.run(doc, plan)
+grids[2].set_line(views[0], 40, -8, 40, 30)
+again = plans.Plan([reader.scan(doc, view, grids) for view in views[:2]], plan.settings)
+result = {"text": dumps({"names": [grid["name"] for grid in page["grids"]], "counts": page["counts"], "page": len(dumps(page)) > 5000, "summary": done["summary"],
+                         "problems": done["views"][0]["problems"], "surprises": len(plans.surprises(plan, again)), "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
 # The shared transactions, with real .NET errors in the place of Revit's: what a user reads is one sentence.
 CHANGES_SCRIPT = r"""import sys, types, System
 
@@ -851,7 +879,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -941,6 +969,24 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertTrue(found["page"], details)
         self.assertEqual(found["events"], ["commit Spline to Arcs", "start Dimension the walls", "commit Dimension the walls",
                                            "one step: Spline to Arcs"], details)
+
+    def _bubbles_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Annotation.panel/GridBubbles.pushbutton"))
+        result, details = self._run(runtime, BUBBLES_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual(found["names"], ["1", "2", "3", "10", "A", "B", "R", "W1", "W2", "W3", "Ä"], details)
+        self.assertEqual((found["counts"]["bubbles_hidden"], found["counts"]["alignments"], found["page"]), (14, 9, True), details)
+        self.assertEqual(found["summary"], "14 bubbles off, 8 heads moved (7 to 2D), in 2 views", details)
+        self.assertEqual(found["problems"], [{"grid": "Ä", "reason": "Revit would not move this head."}], details)
+        self.assertEqual((found["surprises"], found["events"]), (1, "one step: Grid Bubbles"), details)
+
+    def test_grid_bubbles_on_netfx(self) -> None:
+        self._bubbles_run(ironpython.NETFX)
+
+    def test_grid_bubbles_on_netcore(self) -> None:
+        self._bubbles_run(ironpython.NETCORE)
 
     def test_a_refusal_is_one_sentence(self) -> None:
         for runtime in (ironpython.NETFX, ironpython.NETCORE):

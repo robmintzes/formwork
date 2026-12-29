@@ -1,0 +1,741 @@
+# -*- coding: utf-8 -*-
+"""Grid Bubbles: the rules, without Revit.
+
+It says which edge every end of a grid belongs to, groups angled grids into
+wings, and turns a request into a plan: which bubble changes, which head moves
+where, and what is left alone and why. Everything here works on plain numbers
+in view coordinates (feet, x right, y up), so it runs without Revit. The
+script translates between Revit geometry and these shapes.
+
+Shapes
+------
+grid (one scan row): {
+    "grid_id": str, "name": str,
+    "orientation": "orthogonal" | "diagonal",
+    "linear": bool,
+    "angle": float,                 # on-screen direction, degrees in [0, 180)
+    "wing": float,                  # diagonal grids only: their wing's angle
+    "end0": end_state, "end1": end_state,
+    "geometry": {"p0": [x, y], "p1": [x, y]}, # each end where Revit draws it
+    "measured": bool,               # optional: False when that is only a guess
+    "held": str                     # optional: why nothing about it can change
+}
+end_state: {"region": str, "has_bubble": bool, "visible": bool,
+            "extent": "model" | "view",     # 3D or 2D in this view
+            "wing_role": "upper" | "lower"}   # diagonal grids only
+
+A wing is the diagonal grids of one view that share an on-screen angle
+(grids within WING_CLUSTER_DEG of each other, chained). Its bands are named
+"wing:<angle>:upper" and "wing:<angle>:lower" (angle with one decimal), and
+they work everywhere an edge name works: in "regions", "align_bands" and
+"lines". A grid belongs to the requested wing key nearest its own angle,
+within WING_MATCH_DEG, unless the request names each view's wings itself
+(request["wing_members"], see wing_key_map).
+
+A band is an edge or a wing key: the set of grid ends that answer to one
+control, and the line those heads are lined up on.
+
+request: {
+    "regions": {"top": True|False|None, "wing:30.0:upper": ..., ...},
+    "overrides": {"<grid_id>": [end0_val, end1_val]},  # True|False|None
+    "align_bands": ["top", ...],
+    "lines": {"top": offset, ...},      # optional: pinned lines for this view
+    "wing_members": {"30.0": 30.8},     # optional: see wing_key_map
+    "min_length": float,                # optional: view feet (the guard rail)
+}
+Aligning always switches a moving 3D end to 2D in that view, since the move
+is a 2D edit; there is no option for it.
+
+skip: {"grid_id": str, "name": str, "end": 0|1|None, "reason": str}
+    name is the grid's name, or "Grid <grid_id>" when it has none.
+
+op: {"grid_id": str, "end": 0|1, "bubble": True|False|None,
+     "convert_2d": bool, "align_t": float|None, "band": str|None}
+    align_t is a fraction along p0->p1; band names the band an aligning end
+    moves to.
+"""
+
+from __future__ import absolute_import, division, print_function
+
+import math
+
+__author__ = {{ author_literal }}
+
+DIAGONAL_TOLERANCE_DEG = 15.0
+
+# Grids drawn at exactly the tolerance land a hair on either side of it. This
+# keeps them all on the same one: they still belong to an edge.
+_ANGLE_NOISE_DEG = 1e-6
+
+REGIONS = ("top", "bottom", "left", "right")
+
+# Outward normals per edge in view coordinates (x right, y up).
+BAND_NORMALS = {
+    "top": (0.0, 1.0),
+    "bottom": (0.0, -1.0),
+    "left": (-1.0, 0.0),
+    "right": (1.0, 0.0),
+}
+
+# A grid whose direction sits within 15 degrees of the alignment line runs
+# along the line instead of into it; moving its end there would throw it
+# absurdly far, so alignment skips it.
+_ALIGN_PARALLEL_SIN = math.sin(math.radians(DIAGONAL_TOLERANCE_DEG))
+
+# A target closer than this (in view units) to the end's current spot is
+# already on the line and produces no op.
+_ALIGN_REST_TOLERANCE = 1e-6
+
+# Offsets within this (in view units, feet) of each other count as already
+# sharing a line for the most-heads-win vote. Neatly drawn heads are exactly
+# equal; the inch absorbs float noise without merging real steps.
+_ALIGN_CLUSTER_TOLERANCE = 1.0 / 12.0
+
+# Diagonal grids within this many degrees of a neighbor share a wing. Drawn
+# wings are exactly parallel; the degree absorbs float noise and hand-drawn
+# drift without merging two real wings.
+WING_CLUSTER_DEG = 1.0
+
+# A request's wing key claims a grid whose angle is within this of the key's
+# angle (the page may merge wings from several views into one key).
+WING_MATCH_DEG = 2.0
+
+# With request["wing_members"], a key reaches only the wing named for it in
+# that view: same angle to one decimal, so float noise is all this absorbs.
+WING_EXACT_DEG = 0.05
+
+WING_ROLES = ("upper", "lower")
+
+# Why a head is not moved. The page matches these two sentences word for word.
+GUARD_CROSSES = "the line would cross its other head"
+GUARD_TOO_SHORT = "the line would leave it shorter than 1/2 in on the sheet"
+
+_NO_LENGTH = "it has no length in this view"
+
+
+def deviation_from_axes(direction_xy):
+    """Smallest angle in degrees between a direction and the view axes.
+
+    Returns 0 for axis-aligned, 45 for a true diagonal, 0 for a zero vector.
+    """
+    dx = abs(direction_xy[0])
+    dy = abs(direction_xy[1])
+    if dx <= 0 and dy <= 0:
+        return 0.0
+    theta = math.degrees(math.atan2(dy, dx))
+    return min(theta, 90.0 - theta)
+
+
+def is_diagonal(direction_xy, tolerance_deg=DIAGONAL_TOLERANCE_DEG):
+    """True when a grid direction is further off-axis than the tolerance."""
+    return deviation_from_axes(direction_xy) > tolerance_deg + _ANGLE_NOISE_DEG
+
+
+def screen_angle(direction_xy):
+    """A grid's on-screen direction in degrees, in [0, 180).
+
+    A line has no arrow, so 30 and 210 are the same grid direction.
+    """
+    theta = math.degrees(math.atan2(direction_xy[1], direction_xy[0]))
+    theta = theta % 180.0
+    if theta >= 180.0 - 1e-9:
+        theta = 0.0
+    return theta
+
+
+def wing_roles(end0_xy, end1_xy):
+    """("upper", "lower") or ("lower", "upper") for a diagonal grid's ends.
+
+    A diagonal grid is never horizontal, so one end is always higher on
+    screen; that end is the upper end, whichever way the grid was drawn.
+    """
+    if end0_xy[1] >= end1_xy[1]:
+        return ("upper", "lower")
+    return ("lower", "upper")
+
+
+def wing_key(angle, role):
+    """The band name of one end role of a wing: "wing:30.0:upper"."""
+    return "wing:%.1f:%s" % (float(angle), role)
+
+
+def parse_wing_key(band):
+    """(angle, role) for a wing band name, or None for anything else."""
+    try:
+        if not band.startswith("wing:"):
+            return None
+    except AttributeError:
+        return None
+    parts = band.split(":")
+    if len(parts) != 3 or parts[2] not in WING_ROLES:
+        return None
+    try:
+        angle = float(parts[1])
+    except ValueError:
+        return None
+    if not (0.0 <= angle < 180.0):
+        return None
+    return (angle, parts[2])
+
+
+def _angle_gap(a, b):
+    """Degrees between two line directions (each in [0, 180))."""
+    gap = abs(a - b) % 180.0
+    return min(gap, 180.0 - gap)
+
+
+def band_normal(band):
+    """The outward unit normal of an edge or a wing band, or None.
+
+    A wing's upper band points along the wing toward its upper ends; its
+    lower band points the other way. The band's line runs across the wing,
+    perpendicular to its grids.
+    """
+    if band in BAND_NORMALS:
+        return BAND_NORMALS[band]
+    parsed = parse_wing_key(band)
+    if parsed is None:
+        return None
+    angle, role = parsed
+    rad = math.radians(angle)
+    sign = 1.0 if role == "upper" else -1.0
+    return (sign * math.cos(rad), sign * math.sin(rad))
+
+
+def group_wings(grids, tolerance_deg=WING_CLUSTER_DEG):
+    """Cluster one view's diagonal grids into wings by on-screen angle.
+
+    grids: scan rows with "grid_id", "orientation" and "angle". Sets each
+    diagonal row's "wing" to its wing's angle and returns
+    [{"angle": float, "grid_ids": [...]}] sorted by angle. A wing's angle is
+    its members' mean, to one decimal; a lone diagonal is a one-grid wing.
+    Diagonals sit 15 to 75 or 105 to 165 degrees, so no wing wraps past 0.
+    """
+    diagonal = sorted((row for row in grids or []
+                       if row.get("orientation") == "diagonal"
+                       and row.get("angle") is not None),
+                      key=lambda row: row["angle"])
+    clusters = []
+    for row in diagonal:
+        if (clusters
+                and row["angle"] - clusters[-1][-1]["angle"] <= tolerance_deg):
+            clusters[-1].append(row)
+        else:
+            clusters.append([row])
+    wings = []
+    for members in clusters:
+        angle = round(sum(row["angle"] for row in members) / len(members), 1)
+        if angle >= 180.0:
+            angle = 0.0
+        for row in members:
+            row["wing"] = angle
+        wings.append({"angle": angle,
+                      "grid_ids": [row["grid_id"] for row in members]})
+    return wings
+
+
+def wing_key_map(grids, keys, members=None):
+    """{wing angle: {role: key}}: which requested wing key drives which wing.
+
+    grids: one view's scan rows (diagonal rows carry "wing"); keys: band
+    names, of which only wing keys count. Each key claims the view's wing
+    nearest its angle, within WING_MATCH_DEG, so a key never reaches past
+    its own wing into a neighbor; when two keys claim one wing and role,
+    the nearer wins.
+
+    members ({"30.0": 30.8, ...}, optional) is the page's own answer for
+    this view: the wing angle each key angle means here. With it, a key
+    claims only that wing, and a key it does not name claims nothing, so
+    Revit changes exactly the wings the page drew under that control.
+    """
+    wings = sorted(set(row["wing"] for row in grids or []
+                       if row.get("orientation") == "diagonal"
+                       and row.get("wing") is not None))
+    claims = {}
+    for key in sorted(set(keys or [])):
+        parsed = parse_wing_key(key)
+        if parsed is None:
+            continue
+        angle, role = parsed
+        target, limit = angle, WING_MATCH_DEG
+        if members is not None:
+            named = members.get("%.1f" % angle)
+            if named is None:
+                continue
+            try:
+                target, limit = float(named), WING_EXACT_DEG
+            except (TypeError, ValueError):
+                continue
+        best = None
+        for wing in wings:
+            gap = _angle_gap(wing, target)
+            if gap <= limit and (best is None or gap < best[0]):
+                best = (gap, wing)
+        if best is None:
+            continue
+        held = claims.get((best[1], role))
+        if held is None or best[0] < held[0]:
+            claims[(best[1], role)] = (best[0], key)
+    found = {}
+    for (wing, role), (_gap, key) in claims.items():
+        found.setdefault(wing, {})[role] = key
+    return found
+
+
+def wing_band_of(grid, end, key_map):
+    """The requested wing key for one end of a diagonal grid, or None."""
+    if grid.get("orientation") != "diagonal":
+        return None
+    return (key_map.get(grid.get("wing")) or {}).get(end.get("wing_role"))
+
+
+def classify_grid(direction_xy, end0_xy, end1_xy,
+                  tolerance_deg=DIAGONAL_TOLERANCE_DEG):
+    """Orientation plus both end regions for one grid in one view.
+
+    Regions follow the grid line, not the plan position: the upper end of a
+    vertical grid is "top" wherever the grid sits, because that is the bubble
+    the user means. Going by the position from the center instead would call
+    the top bubble of a far-right grid "right" and change the wrong bubbles.
+    """
+    orientation = ("diagonal" if is_diagonal(direction_xy, tolerance_deg)
+                   else "orthogonal")
+    dx = direction_xy[0]
+    dy = direction_xy[1]
+    if abs(dx) >= abs(dy):
+        # Horizontal grid: ends are left and right.
+        if end0_xy[0] <= end1_xy[0]:
+            regions = ("left", "right")
+        else:
+            regions = ("right", "left")
+    else:
+        # Vertical grid: ends are bottom and top.
+        if end0_xy[1] <= end1_xy[1]:
+            regions = ("bottom", "top")
+        else:
+            regions = ("top", "bottom")
+    return {"orientation": orientation, "end0_region": regions[0],
+            "end1_region": regions[1]}
+
+
+def _vote_line(offsets):
+    """Most-heads-win line from [(offset, grid_id)].
+
+    Sorted outward-first; a gap wider than the cluster tolerance starts a new
+    cluster. The largest cluster wins, so one head dragged far away cannot
+    move the line; ties break outward, so a split vote never pulls heads
+    inward. Returns the winning offset, always one real member's offset (the
+    outermost of its cluster).
+    """
+    ordered = sorted(offsets, key=lambda item: -item[0])
+    best = None
+    run = []
+    for offset, grid_id in ordered + [(None, None)]:
+        if (offset is not None and run
+                and offset >= run[0][0] - _ALIGN_CLUSTER_TOLERANCE):
+            run.append((offset, grid_id))
+            continue
+        if run:
+            candidate = (len(run), run[0][0])
+            if best is None or candidate > best:
+                best = candidate
+        run = [(offset, grid_id)] if offset is not None else []
+    return best[1] if best else None
+
+
+def alignment_targets(band, members, line=None):
+    """Where each member's band end must move so all ends share one line.
+
+    members: [{"grid_id", "end" (0|1), "p0": [x, y], "p1": [x, y]}].
+    The line sits where the most heads already are (ties break outward),
+    so alignment moves the fewest ends. Each target is a fraction t along
+    p0->p1 (t outside [0, 1] extends the grid); the caller maps t back onto
+    the grid's 3D line, which keeps the replacement curve coincident as
+    Revit requires. Ends already on the line are dropped silently; problems
+    land in "skipped".
+
+    Pass line to pin the vote: apply uses the preview's planned line so the
+    preview is the contract even when switching to 2D shifts curves.
+    """
+    normal = band_normal(band)
+
+    def offset(point):
+        return point[0] * normal[0] + point[1] * normal[1]
+
+    ends = {}
+    for member in members or []:
+        point = member["p1"] if member["end"] == 1 else member["p0"]
+        ends[member["grid_id"]] = (point, member)
+    if not ends:
+        return {"line_offset": None, "targets": {}, "skipped": {}}
+
+    if line is None:
+        line = _vote_line([(offset(point), grid_id)
+                           for grid_id, (point, _member) in ends.items()])
+    targets = {}
+    skipped = {}
+    for grid_id, (point, member) in ends.items():
+        p0 = member["p0"]
+        p1 = member["p1"]
+        direction = (p1[0] - p0[0], p1[1] - p0[1])
+        length = math.hypot(direction[0], direction[1])
+        if length <= 0:
+            skipped[grid_id] = _NO_LENGTH
+            continue
+        denom = direction[0] * normal[0] + direction[1] * normal[1]
+        if abs(denom) < length * _ALIGN_PARALLEL_SIN:
+            skipped[grid_id] = "it runs along the line, not across it"
+            continue
+        t = (line - offset(p0)) / denom
+        rest = 1.0 if member["end"] == 1 else 0.0
+        if abs(t - rest) * length < _ALIGN_REST_TOLERANCE:
+            continue
+        targets[grid_id] = {"end": member["end"], "t": t}
+    return {"line_offset": line, "targets": targets, "skipped": skipped}
+
+
+def grid_write_plan(p0, p1, ops, drawn, modes, lines):
+    """Where apply puts each end of one grid's new 2D curve, in one view.
+
+    p0, p1: the grid's 2D (view-specific) line after any 3D ends were
+    switched, in view coordinates. ops: the ends this grid aligns,
+    [{"end": 0|1, "band": str, "switched": bool}]. drawn, modes: each end as
+    the scan saw it before the switch ([x, y] where Revit drew it, and
+    "model" or "view"). lines: the preview's planned line per band.
+
+    Returns {"refused": reason}, or {"t": [t0, t1], "moved": [...],
+    "revert": [...]}: t are fractions along p0->p1 for the new curve's two
+    ends, moved the ends whose drawn spot changes, and revert every end that
+    was 3D and does not move. Those are set back to 3D after the write, so a
+    switch is never kept without its move and a fixed 3D end stays 3D: Revit
+    switches a 3D end to 2D when a curve write changes its 2D point, which
+    writing its model point over a stale stored value does.
+
+    An end that is not aligned stays where it is drawn: a 2D end keeps its
+    stored value exactly, and a 3D end is written at its drawn (model) point,
+    so a stale stored 2D value cannot collapse or reverse the grid. An empty
+    "moved" means nothing changes.
+    """
+    direction = (p1[0] - p0[0], p1[1] - p0[1])
+    length = math.hypot(direction[0], direction[1])
+    if length <= 0:
+        return {"refused": _NO_LENGTH}
+
+    def t_of(point):
+        return ((point[0] - p0[0]) * direction[0]
+                + (point[1] - p0[1]) * direction[1]) / (length * length)
+
+    t = [0.0, 1.0]
+    for end in (0, 1):
+        if modes[end] == "model":
+            t[end] = t_of(drawn[end])
+    moved = []
+    for op in ops:
+        end = op["end"]
+        band = op.get("band")
+        if band_normal(band) is None:
+            return {"refused": "this head is not on an edge or a wing"}
+        line = lines.get(band)
+        if line is None:
+            return {"refused": "the preview has no line for this head"}
+        result = alignment_targets(
+            band, [{"grid_id": "grid", "end": end, "p0": p0, "p1": p1}],
+            line=line)
+        if "grid" in result["skipped"]:
+            return {"refused": result["skipped"]["grid"]}
+        target = result["targets"].get("grid")
+        final = target["t"] if target is not None else float(end)
+        if abs(final - t_of(drawn[end])) * length > _ALIGN_REST_TOLERANCE:
+            t[end] = final
+            moved.append(end)
+        elif op.get("switched"):
+            t[end] = float(end)
+    revert = [end for end in (0, 1) if end not in moved and modes[end] == "model"]
+    if moved:
+        span = (t[1] - t[0]) * length
+        if abs(span) <= _ALIGN_REST_TOLERANCE:
+            return {"refused": "the move would leave it with no length"}
+        if span < 0:
+            return {"refused": "the move would turn it around"}
+    return {"t": t, "moved": sorted(moved), "revert": revert}
+
+
+def _pinned_line(lines, band):
+    """A request's hand-placed (or last previewed) line for a band, or None."""
+    value = (lines or {}).get(band)
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _guard_reason(end, t, member, min_length):
+    """Why one head must not move to fraction t along p0->p1, or None.
+
+    The other end stays at its own fraction (0 for end 0, 1 for end 1). A head
+    at or past the other end would reverse or collapse the grid; a grid left
+    shorter than min_length view feet reads as broken on the sheet.
+    """
+    other = 1.0 - end
+    if (t - other) * (1.0 if end == 1 else -1.0) <= _ALIGN_REST_TOLERANCE:
+        return GUARD_CROSSES
+    if min_length is None:
+        return None
+    p0 = member["p0"]
+    p1 = member["p1"]
+    length = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+    if abs(t - other) * length < float(min_length) - _ALIGN_REST_TOLERANCE:
+        return GUARD_TOO_SHORT
+    return None
+
+
+def _pair_reason(t0, t1, geometry, min_length):
+    """Why a grid must not end at fractions t0 and t1 along p0->p1, or None.
+
+    The same guard as _guard_reason, for a grid whose two ends both move.
+    """
+    p0 = geometry["p0"]
+    p1 = geometry["p1"]
+    span = (t1 - t0) * math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+    if span <= _ALIGN_REST_TOLERANCE:
+        return GUARD_CROSSES
+    if (min_length is not None
+            and span < float(min_length) - _ALIGN_REST_TOLERANCE):
+        return GUARD_TOO_SHORT
+    return None
+
+
+def build_apply_plan(grids, request):
+    """Turn scan rows plus a request from the page into per-end ops.
+
+    Region values apply to orthogonal ends only; per-grid overrides win over
+    regions, and overrides and wing keys are the only ways to drive diagonal
+    ends. Bubble changes never switch an end to 2D; a 3D end that alignment
+    moves always switches in that view. Returns {"ops": [...], "skipped":
+    [...], "align_lines": {...}, "band_stats": {...}}: align_lines maps each
+    requested band to its target line offset (or None when the band had no
+    members and no pinned line), and band_stats maps each requested band to
+    {"members", "targets", "converting", "skipped"}: ends in the band, ends
+    that will move, movers switching 3D to 2D, and ends refused for their
+    geometry or by the guard rails.
+
+    request["lines"] ({band: offset}, optional) pins a band's line for this
+    view instead of the vote. request["wing_members"] ({key angle: wing
+    angle}, optional) names the wing each wing key means in this view.
+    request["min_length"] (view feet, optional) skips a move that would leave
+    the grid shorter than that; a move that would put the head at or past the
+    grid's other end is always skipped. A grid whose two ends both have
+    somewhere to go is judged by where both end up.
+    """
+    request = request or {}
+    regions = request.get("regions") or {}
+    overrides = request.get("overrides") or {}
+    align_bands = request.get("align_bands") or []
+    lines = request.get("lines") or {}
+    min_length = request.get("min_length")
+    wing_members = request.get("wing_members")
+
+    ops = {}
+    skipped = []
+    align_lines = {}
+    band_stats = {}
+
+    by_id = {}
+    for grid in grids or []:
+        by_id[grid.get("grid_id")] = grid
+    if any(grid.get("orientation") == "diagonal" and grid.get("wing") is None
+           for grid in grids or []):
+        group_wings(grids)
+    region_wings = wing_key_map(grids, list(regions.keys()), wing_members)
+    align_wings = wing_key_map(grids, align_bands, wing_members)
+
+    def skip(grid_id, end, reason):
+        name = (by_id.get(grid_id) or {}).get("name")
+        if not name:
+            name = u"Grid %s" % grid_id
+        skipped.append({"grid_id": grid_id, "name": name, "end": end,
+                        "reason": reason})
+
+    def op_for(grid_id, end):
+        key = (grid_id, end)
+        if key not in ops:
+            ops[key] = {"grid_id": grid_id, "end": end, "bubble": None,
+                        "convert_2d": False, "align_t": None, "band": None}
+        return ops[key]
+
+    def stay(op):
+        """Take a planned move back."""
+        stats = band_stats[op["band"]]
+        stats["targets"] -= 1
+        stats["skipped"] += 1
+        if op["convert_2d"]:
+            stats["converting"] -= 1
+        op.update(align_t=None, convert_2d=False, band=None)
+
+    for grid in grids or []:
+        grid_id = grid.get("grid_id")
+        diagonal = grid.get("orientation") == "diagonal"
+        override = overrides.get(grid_id) or [None, None]
+        for index in (0, 1):
+            end = grid.get("end0" if index == 0 else "end1") or {}
+            desired = None
+            if index < len(override):
+                desired = override[index]
+            if desired is None:
+                if diagonal:
+                    desired = regions.get(wing_band_of(grid, end,
+                                                       region_wings))
+                else:
+                    desired = regions.get(end.get("region"))
+            if desired is None:
+                continue
+            desired = bool(desired)
+            if not end.get("has_bubble"):
+                if desired:
+                    skip(grid_id, index, "one of its heads has no bubble in this view")
+                continue
+            if bool(end.get("visible")) == desired:
+                continue
+            op_for(grid_id, index)["bubble"] = desired
+
+    # First every band's members and targets, then the guard rails: a grid with
+    # somewhere to go at both ends has to be judged by where both end up.
+    planned = []
+    both_ends = {}
+    for band in align_bands:
+        if band_normal(band) is None:
+            continue
+        wing_band = parse_wing_key(band) is not None
+        line = _pinned_line(lines, band)
+        refused = []
+        members = []
+        for grid in grids or []:
+            grid_id = grid.get("grid_id")
+            if (grid.get("orientation") == "diagonal") != wing_band:
+                continue
+            if not grid.get("linear", True):
+                continue
+            in_band = []
+            for index in (0, 1):
+                end = grid.get("end0" if index == 0 else "end1") or {}
+                if wing_band:
+                    if wing_band_of(grid, end, align_wings) == band:
+                        in_band.append(index)
+                elif end.get("region") == band:
+                    in_band.append(index)
+            if not in_band:
+                continue
+            if len(in_band) == 2:
+                refused.append((grid_id, None,
+                                "both of its heads would move to the same line"))
+                continue
+            geometry = grid.get("geometry") or {}
+            if ("p0" not in geometry or "p1" not in geometry
+                    or not grid.get("measured", True)):
+                refused.append((grid_id, in_band[0],
+                                "it cannot be measured in this view"))
+                continue
+            members.append({"grid_id": grid_id, "end": in_band[0],
+                            "p0": geometry["p0"], "p1": geometry["p1"]})
+        result = alignment_targets(band, members, line=line)
+        planned.append((band, line, refused, members, result))
+        for grid_id, target in result["targets"].items():
+            both_ends.setdefault(grid_id, {})[target["end"]] = target["t"]
+
+    # Grids whose two moves are sound together. Neither end is then checked
+    # against where the other one is now, which it is about to leave.
+    together = set(
+        grid_id for grid_id, ends in both_ends.items()
+        if len(ends) == 2
+        and _pair_reason(ends[0], ends[1], by_id[grid_id]["geometry"],
+                         min_length) is None)
+
+    for band, line, refused, members, result in planned:
+        stats = {"members": len(members), "targets": 0, "converting": 0,
+                 "skipped": 0}
+        band_stats[band] = stats
+        for grid_id, end, reason in refused:
+            skip(grid_id, end, reason)
+            stats["skipped"] += 1
+        by_member = dict((member["grid_id"], member) for member in members)
+        align_lines[band] = line if line is not None else result["line_offset"]
+        for grid_id, reason in result["skipped"].items():
+            skip(grid_id, None, reason)
+            stats["skipped"] += 1
+        for grid_id in sorted(result["targets"]):
+            target = result["targets"][grid_id]
+            guard = None
+            if grid_id not in together:
+                guard = _guard_reason(target["end"], target["t"],
+                                      by_member[grid_id], min_length)
+            if guard is not None:
+                skip(grid_id, target["end"], guard)
+                stats["skipped"] += 1
+                continue
+            stats["targets"] += 1
+            end = (by_id.get(grid_id) or {}).get(
+                "end0" if target["end"] == 0 else "end1") or {}
+            op = op_for(grid_id, target["end"])
+            op["align_t"] = target["t"]
+            op["band"] = band
+            if end.get("extent") == "model":
+                op["convert_2d"] = True
+                stats["converting"] += 1
+
+    # Two heads that each clear the other's current spot can still cross, or
+    # leave a stub, once both have moved. Then neither moves. And nothing
+    # changes on a grid that is held.
+    for grid_id in sorted(set(key[0] for key in ops)):
+        pair = [ops.get((grid_id, end)) for end in (0, 1)]
+        held = by_id[grid_id].get("held")
+        if held:
+            for end, op in enumerate(pair):
+                if op is None:
+                    continue
+                if op.get("align_t") is not None:
+                    stay(op)
+                skip(grid_id, end, held)
+                del ops[(grid_id, end)]
+            continue
+        if not all(op is not None and op.get("align_t") is not None
+                   for op in pair):
+            continue
+        reason = _pair_reason(pair[0]["align_t"], pair[1]["align_t"],
+                              by_id[grid_id]["geometry"], min_length)
+        if reason is None:
+            continue
+        for end, op in enumerate(pair):
+            stay(op)
+            skip(grid_id, end, reason)
+            if op.get("bubble") is None:
+                del ops[(grid_id, end)]
+
+    ordered = [ops[key] for key in sorted(ops)]
+    return {"ops": ordered, "skipped": skipped, "align_lines": align_lines,
+            "band_stats": band_stats}
+
+
+def summarize_ops(ops, skipped):
+    """Counts for the result dialog. One op can carry several changes."""
+    counts = {"changes": 0, "bubbles_shown": 0, "bubbles_hidden": 0,
+              "conversions": 0, "alignments": 0,
+              "skipped": len(skipped or [])}
+    for op in ops or []:
+        changed = False
+        if op.get("bubble") is True:
+            counts["bubbles_shown"] += 1
+            changed = True
+        elif op.get("bubble") is False:
+            counts["bubbles_hidden"] += 1
+            changed = True
+        if op.get("convert_2d"):
+            counts["conversions"] += 1
+            changed = True
+        if op.get("align_t") is not None:
+            counts["alignments"] += 1
+            changed = True
+        if changed:
+            counts["changes"] += 1
+    return counts

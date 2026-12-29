@@ -1,0 +1,1221 @@
+"use strict";
+/* Grid Bubbles: the window (generated, managed file).
+   Python reads the views, plans every change and carries it out. This file sends the settings, shows the model that
+   comes back, says what it means and asks for the one change. grid-drawing.js draws it. The window stays open after
+   a run, for the next one. */
+(function () {
+  var bridge = window.{{ ns }}, ui = window.{{ ns }}ui;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var SLOW_MS = 400, SAY_MS = 500, LATER_MS = 200;
+  var BROKEN = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
+  var EDGES = ["top", "bottom", "left", "right"];
+  var EDGE_NAMES = { top: "Top", bottom: "Bottom", left: "Left", right: "Right" };
+  var STATE_WORDS = { none: "No change", on: "On", off: "Off" };
+  var SCOPES = ["active", "sheet", "picked"];
+
+  var S = {
+    data: null, scope: "active", picked: {}, seeded: false, view: null,
+    settings: { bubbles: {}, align: [], lines: {}, exceptions: {} },
+    model: null, seq: 0, sent: -1, answered: -1, slow: false, slowTimer: null, laterTimer: null, sayTimer: null,
+    said: "", lead: "", quiet: false, stepped: false, foundTimer: null, failure: "", refused: "", done: "", follow: false,
+    again: "", stuck: null, gone: "", early: false, applying: false, after: "", away: false, broken: "", report: ""
+  };
+  var drawing = null;
+  var SVG = $("drawing").namespaceURI;
+
+  function copy(value) { return JSON.parse(JSON.stringify(value)); }
+  function reasonOf(error) { return (error && error.message) || String(error); }
+  function sentence(words) { return /[.!?]$/.test(words) ? words : words + "."; }
+  function count(number, one, many) { return number + " " + (number === 1 ? one : many || one + "s"); }
+  function capital(words) { return words.charAt(0).toUpperCase() + words.slice(1); }
+  function listed(words) { return words.length < 2 ? words.join("") : words.slice(0, -1).join(", ") + " and " + words[words.length - 1]; }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function text(id, words) { if ($(id).textContent !== words) $(id).textContent = words; }
+  function show(id, on) { $(id).hidden = !on; }
+  function lock(element, on) { if (on) element.setAttribute("aria-disabled", "true"); else element.removeAttribute("aria-disabled"); }
+  function isLocked(element) { return element.getAttribute("aria-disabled") === "true"; }
+  function toggleClass(element, name, on) { element.classList[on ? "add" : "remove"](name); }
+  function make(tag, className, words, parent) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (words) node.textContent = words;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  // Puts exactly these nodes in a list, moving none that is in place, so that focus stays where it is.
+  function arrange(list, nodes) {
+    Array.prototype.slice.call(list.children).forEach(function (child) { if (nodes.indexOf(child) < 0) list.removeChild(child); });
+    nodes.forEach(function (node, index) { if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null); });
+  }
+
+  /* ================================================================
+     Errors
+     ================================================================ */
+  function report(message, stack) {
+    if (!bridge || !bridge.hosted) { console.error("client_error:", message, stack); return; }
+    bridge.call("client_error", { message: String(message), stack: String(stack || "") }).catch(function () {});
+  }
+  // Nothing on the page can be trusted now, so only Close is left.
+  function stop(message) {
+    if (S.broken) return;
+    S.broken = message;
+    S.seq += 1;                       // whatever is still on its way is out of date
+    clearTimeout(S.sayTimer);
+    clearTimeout(S.laterTimer);
+    stopWaiting();
+    if (drawing) drawing.stop();
+    $("main-body").inert = true;
+    text("action-note", message);
+    $("action-note").classList.add("problem");
+    text("tool-state", "Stopped");
+    lock($("btn-apply"), true);
+    lock($("btn-close"), false);
+    ui.announce(message);
+    $("btn-close").focus();
+  }
+  function breakDown(error) {
+    report(reasonOf(error), error && error.stack);
+    stop(BROKEN);
+  }
+  window.addEventListener("error", function (event) {
+    report(event.message, event.error && event.error.stack);
+    stop(BROKEN);
+  });
+  window.addEventListener("unhandledrejection", function (event) { breakDown(event.reason); });
+
+  /* ================================================================
+     Views
+     ================================================================ */
+  var byId = {};
+  function viewById(id) { return byId[id] || null; }
+  function nameOf(id) {
+    var view = viewById(id);
+    return view ? view.name : "A view";
+  }
+  function sheetViews() { return S.data.sheet ? S.data.sheet.views.filter(viewById) : []; }
+  function scoped() {
+    if (!S.data) return [];
+    if (S.scope === "active") return S.data.active !== null && viewById(S.data.active) ? [S.data.active] : [];
+    if (S.scope === "sheet") return sheetViews();
+    return S.data.views.filter(function (view) { return S.picked[view.id]; }).map(function (view) { return view.id; });
+  }
+  // The view that is drawn: the one chosen, else the active one, else the first in scope.
+  function drawn(views) {
+    if (views.indexOf(S.view) >= 0) return S.view;
+    if (S.data.active !== null && views.indexOf(S.data.active) >= 0) return S.data.active;
+    return views.length ? views[0] : null;
+  }
+
+  /* ================================================================
+     Edges, wings and lines
+     ================================================================ */
+  function angleWords(angle) { return (Math.abs(angle - Math.round(angle)) < 0.05 ? String(Math.round(angle)) : angle.toFixed(1)) + "°"; }
+  function wingOf(band) { return /^wing:([\d.]+):(upper|lower)$/.exec(band); }
+  function wingAt(band) {
+    var wings = S.model ? S.model.wings : [];
+    return wings.filter(function (wing) { return wing.upper === band || wing.lower === band; })[0] || null;
+  }
+  // Whole degrees, unless another wing would read the same.
+  function degrees(angle) {
+    var alike = S.model.wings.filter(function (wing) { return !wing.curved && Math.round(wing.angle) === Math.round(angle); });
+    return alike.length > 1 ? angle.toFixed(1) + "°" : Math.round(angle) + "°";
+  }
+  function wingName(wing) {
+    var names = wing.names.slice().sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true }); });
+    var which = names.length > 3 ? names[0] + " to " + names[names.length - 1] : listed(names);
+    if (wing.curved) return (names.length > 1 ? "Curved grids " : "Curved grid ") + which;
+    return degrees(wing.angle) + " wing: " + which;
+  }
+  function bandWords(band) {
+    var wing = wingOf(band), known = wingAt(band);
+    if (!wing) return EDGE_NAMES[band] + " heads";
+    return (known ? wingName(known) : angleWords(Number(wing[1])) + " wing") + ", " + wing[2] + " heads";
+  }
+  function allBands() {
+    var bands = EDGES.slice();
+    if (S.model) S.model.wings.forEach(function (wing) { bands.push(wing.upper, wing.lower); });
+    return bands;
+  }
+  // Edges and wing ends that have heads in these views, in a fixed order.
+  function linedBands() {
+    if (!S.model) return [];
+    return allBands().filter(function (band) { return S.model.views.some(function (view) { return view.bands[band]; }); });
+  }
+  function stateOf(band) {
+    var value = S.settings.bubbles[band];
+    return value === true ? "on" : value === false ? "off" : "none";
+  }
+  function nextState(state) { return state === "none" ? true : state === "on" ? false : null; }
+
+  /* ================================================================
+     What a model says
+     ================================================================ */
+  function inches(value) {
+    var whole = Math.floor(value + 1 / 128), rest = Math.round((value - whole) * 64), under = 64;
+    if (value < 1 / 128) return "less than 1/64 in";
+    if (rest === 64) { whole += 1; rest = 0; }
+    while (rest && rest % 2 === 0) { rest /= 2; under /= 2; }
+    if (!rest) return whole + " in";
+    return (whole ? whole + " " : "") + rest + "/" + under + " in";
+  }
+  // Heads that stay where they are, for a reason.
+  function staying(model) {
+    var total = 0;
+    model.views.forEach(function (view) {
+      Object.keys(view.bands).forEach(function (band) { total += view.bands[band].skipped || 0; });
+    });
+    return total;
+  }
+  // Which views stay as they are while others change, by name when they are few.
+  function restWords(model) {
+    var rest = model.views.filter(function (view) { return !view.counts.changes; }).map(function (view) { return view.name; });
+    if (!rest.length) return "";
+    return " " + (rest.length > 3 ? count(rest.length, "view") : listed(rest)) + (rest.length === 1 ? " stays as it is." : " stay as they are.");
+  }
+  function changingViews() {
+    return S.model ? S.model.views.filter(function (view) { return view.counts.changes > 0; }).length : 0;
+  }
+  function runWords(model) {
+    var c = model.counts, on = c.bubbles_shown, off = c.bubbles_hidden, moved = c.alignments, two = c.conversions;
+    var turn = "", move = "";
+    if (on) turn = "turn " + count(on, "bubble") + " on" + (off ? " and " + off + " off" : "");
+    else if (off) turn = "turn " + count(off, "bubble") + " off";
+    if (moved) {
+      var to = !two ? "" : two < moved ? ", " + two + " of them to 2D" : moved === 1 ? " to 2D" : ", all of them to 2D";
+      move = "move " + count(moved, "head") + to;
+    }
+    var what = turn && move ? turn + (on && off ? ", and " : " and ") + move : turn || move;
+    var changing = changingViews(), all = model.views.length, stay = staying(model);
+    var views = changing < all ? changing + " of the " + count(all, "view") : count(changing, "view");
+    var words = "Will " + what + (what.indexOf(",") < 0 ? " in " : ", in ") + views + "." + restWords(model);
+    if (stay) words += " " + count(stay, "head stays", "heads stay") + " where " + (stay === 1 ? "it is" : "they are") + ".";
+    return words + " One Undo takes it all back.";
+  }
+  function asked(model) {
+    var bands = linedBands();
+    return Object.keys(S.settings.bubbles).length > 0 || S.settings.align.some(function (band) { return bands.indexOf(band) >= 0; }) ||
+      model.grids.some(function (grid) { return S.settings.exceptions[grid.id]; });
+  }
+  function emptyWords() {
+    if (S.scope === "active") {
+      return S.data.active === null || !viewById(S.data.active) ? "The active view can't show grids. Choose other views." : "Choose at least one view.";
+    }
+    if (S.scope === "sheet") return "No view on this sheet shows grids. Choose other views.";
+    return "Choose at least one view.";
+  }
+  function nothingWords() {
+    if (!scoped().length) return emptyWords();
+    var m = S.model;
+    if (!asked(m)) return "Nothing is asked for yet. Set bubbles to On or Off, or line up heads.";
+    if (m.counts.skipped > 0) return "Nothing would change: what you asked for has a reason to stay as it is. Point at a head, or press [ and ], to see why.";
+    return "Everything is that way already in " + (m.views.length === 1 ? "this view." : "these views.");
+  }
+  function buttonLabel() {
+    var changing = changingViews();
+    return S.model && S.model.can_run && changing ? "Change " + count(changing, "view") : "Change views";
+  }
+  function about() {
+    if (!S.model) return nothingWords();
+    return S.model.can_run ? runWords(S.model) : nothingWords();
+  }
+  function scopeWords() {
+    var views = scoped();
+    if (S.scope === "active") return views.length ? "Changes the active view, " + nameOf(views[0]) + "." : emptyWords();
+    if (S.scope === "sheet") return views.length ? "Changes " + count(views.length, "view") + " on " + S.data.sheet.name + ":" : emptyWords();
+    return views.length ? "Changes the " + count(views.length, "view") + " you picked." : "No view is picked yet.";
+  }
+  function summary() {
+    var crop = S.model && S.model.drawing ? S.model.drawing.crop.note : "";
+    return scopeWords() + " " + (S.model && S.model.can_run ? buttonLabel() + ". " + about() : about()) + (crop ? " " + crop : "");
+  }
+
+  /* ================================================================
+     The rail
+     ================================================================ */
+  function paintScope() {
+    var views = scoped(), hasSheet = sheetViews().length > 0;
+    var usable = SCOPES.filter(function (name) { return name !== "sheet" || hasSheet; });
+    show("scope-sheet-label", hasSheet);
+    SCOPES.forEach(function (name) { $("scope-" + name).checked = name === S.scope; });
+    $("scope-active").disabled = S.data.active === null || !viewById(S.data.active);
+    $("scopes").querySelector(".ws-segment__indicator").hidden = false;
+    $("scopes").style.setProperty("--n", String(usable.length));
+    $("scopes").style.setProperty("--i", String(Math.max(0, usable.indexOf(S.scope))));
+    text("scope-words", scopeWords());
+    var names = S.scope === "sheet" ? views : [];
+    show("scope-names", names.length > 0);
+    clear($("scope-names"));
+    names.forEach(function (id) { make("li", "", nameOf(id), $("scope-names")); });
+    show("picker", S.scope === "picked");
+    if (S.scope === "picked") paintPicker();
+  }
+
+  var viewRows = {};
+  function buildViews() {
+    var list = $("view-list");
+    clear(list);
+    viewRows = {};
+    byId = {};
+    S.data.views.forEach(function (view) {
+      byId[view.id] = view;
+      var item = make("li", "gb-view", "", list);
+      var row = make("label", "ws-check gb-small-check", "", item);
+      var box = make("input", "", "", row);
+      box.type = "checkbox";
+      box.setAttribute("data-view", view.id);
+      var mark = make("span", "ws-check__box", "", row);
+      mark.setAttribute("aria-hidden", "true");
+      var icon = document.createElementNS(SVG, "svg");
+      icon.setAttribute("viewBox", "0 0 20 20");
+      var tick = document.createElementNS(SVG, "polyline");
+      tick.setAttribute("points", "4,10 8,14 16,5");
+      icon.appendChild(tick);
+      mark.appendChild(icon);
+      make("span", "gb-view__name", view.name, row);
+      make("span", "gb-view__kind", view.kind, row);
+      box.addEventListener("change", function () { pickView(view.id, box.checked); });
+      viewRows[view.id] = { item: item, box: box, words: (view.name + " " + view.kind).toLowerCase() };
+    });
+  }
+  // Every word of the search somewhere in the text, and a number only as a whole number: 1 is 1 and 01, and not 21.
+  function matcher(search) {
+    var words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return function (content) {
+      var numbers = (content.match(/\d+/g) || []).map(Number);
+      return words.every(function (word) {
+        return /^\d+$/.test(word) ? numbers.indexOf(Number(word)) >= 0 : content.indexOf(word) >= 0;
+      });
+    };
+  }
+  // What a search found, said once the typing rests.
+  function sayFound(search, number) {
+    clearTimeout(S.foundTimer);
+    if (search.trim()) S.foundTimer = setTimeout(function () { ui.announce(number + " found"); }, SAY_MS);
+  }
+  function found() {
+    var matches = matcher($("view-search").value), only = $("chk-selected-only").checked;
+    return S.data.views.filter(function (view) { return (!only || S.picked[view.id]) && matches(viewRows[view.id].words); });
+  }
+  function paintPicker() {
+    var shownViews = found(), picked = scoped().length, ids = {};
+    shownViews.forEach(function (view) { ids[view.id] = true; });
+    S.data.views.forEach(function (view) {
+      var row = viewRows[view.id];
+      if (row.item.hidden === !!ids[view.id]) row.item.hidden = !ids[view.id];
+      if (row.box.checked !== !!S.picked[view.id]) row.box.checked = !!S.picked[view.id];
+    });
+    var narrowed = shownViews.length !== S.data.views.length;
+    text("pick-count", picked + " of " + count(S.data.views.length, "view") + " picked" +
+      (narrowed ? " · " + shownViews.length + " shown" : ""));
+    text("btn-select-found", $("view-search").value.trim() ? "Select " + shownViews.length + " found" : "Select all");
+    lock($("btn-select-found"), !shownViews.some(function (view) { return !S.picked[view.id]; }));
+    lock($("btn-clear-views"), !picked);
+    show("no-views-found", !shownViews.length);
+  }
+  function pickView(id, on) {
+    if (on) S.picked[id] = true; else delete S.picked[id];
+    later();
+  }
+
+  var lineRows = {};
+  // Which views a line was placed in, when there is more than one to choose from.
+  function handViews(names) {
+    var views = scoped().length;
+    if (views < 2) return "";
+    return " in " + (names.length > 3 ? count(names.length, "view") : listed(names)) + (names.length < views ? " only" : "");
+  }
+  // How many heads at an edge Revit would not change in the last run.
+  function refusedAt(band) {
+    var total = 0;
+    Object.keys(S.stuck || {}).forEach(function (view) {
+      S.model.grids.forEach(function (grid) { if (S.stuck[view][grid.name] && grid.bands.indexOf(band) >= 0) total += 1; });
+    });
+    return total;
+  }
+  function lineStatus(band) {
+    var views = S.model.views.filter(function (view) { return view.bands[band]; });
+    var aligned = S.settings.align.indexOf(band) >= 0;
+    if (aligned) {
+      var moves = 0, two = 0, skipped = 0, hand = [], known = true;
+      views.forEach(function (view) {
+        var info = view.bands[band];
+        if (info.moves === undefined) { known = false; return; }
+        moves += info.moves;
+        two += info.to_2d;
+        skipped += info.skipped;
+        if (info.by_hand) hand.push(view.name);
+      });
+      if (!known) return "";
+      var refused = Math.min(moves, refusedAt(band)), parts = [];
+      moves -= refused;
+      two = Math.min(two, moves);
+      if (moves) parts.push(count(moves, "head moves", "heads move") + (!two ? "" : two === moves ? ", to 2D" : ", " + two + " to 2D"));
+      else if (!skipped && !refused) parts.push("Already in line");
+      if (skipped) parts.push(count(skipped, "head stays", "heads stay"));
+      if (refused) parts.push("Revit refused " + count(refused, "head"));
+      if (hand.length) parts.push("placed by hand" + handViews(hand));
+      return parts.join(" · ");
+    }
+    var spreads = views.map(function (view) { return view.bands[band].spread_in; }).filter(function (value) { return typeof value === "number"; });
+    if (!spreads.length) return "";
+    var spread = Math.max.apply(null, spreads);
+    if (spread < 1 / 64) return "Dead straight";
+    return (spread < 1 / 16 ? "A hair off: " : "Ragged: ") + inches(spread) + " on the sheet";
+  }
+  function lineRow(band) {
+    if (lineRows[band]) return lineRows[band];
+    var item = make("li", "gb-line-row");
+    var row = make("label", "ws-check gb-small-check", "", item);
+    var box = make("input", "", "", row);
+    box.type = "checkbox";
+    box.setAttribute("data-line", band);
+    var mark = make("span", "ws-check__box", "", row);
+    mark.setAttribute("aria-hidden", "true");
+    var icon = document.createElementNS(SVG, "svg");
+    icon.setAttribute("viewBox", "0 0 20 20");
+    var tick = document.createElementNS(SVG, "polyline");
+    tick.setAttribute("points", "4,10 8,14 16,5");
+    icon.appendChild(tick);
+    mark.appendChild(icon);
+    var name = make("span", "gb-line-row__name", "", row);
+    var status = make("span", "gb-line-row__status", "", item);
+    status.id = "status-" + band.replace(/[^\w]/g, "-");
+    box.setAttribute("aria-describedby", status.id);
+    box.addEventListener("change", function () {
+      var at = S.settings.align.indexOf(band);
+      if (box.checked && at < 0) S.settings.align.push(band);
+      if (!box.checked && at >= 0) S.settings.align.splice(at, 1);
+      decide(bandWords(band) + (box.checked ? " lined up." : " left as they are."));
+    });
+    lineRows[band] = { item: item, box: box, name: name, status: status };
+    return lineRows[band];
+  }
+  function paintLines() {
+    var bands = linedBands();
+    var nodes = bands.map(function (band) {
+      var row = lineRow(band);
+      row.name.textContent = bandWords(band);
+      row.box.checked = S.settings.align.indexOf(band) >= 0;
+      var words = lineStatus(band);
+      if (row.status.textContent !== words) row.status.textContent = words;
+      return row.item;
+    });
+    arrange($("line-list"), nodes);
+    var none = !!S.model && !bands.length;
+    show("no-lines", none);
+    text("no-lines", none ? "No heads here that can be moved. Curved grids don't move." : "");
+    var views = scoped();
+    show("own-line", views.length > 1);
+    text("own-line", views.length > 1 ? "Each view gets its own line. This is " + nameOf(drawn(views)) +
+      ". Use the arrows above the drawing to see the others." : "");
+    paintHand();
+  }
+  var handRows = {};
+  function paintHand() {
+    var nodes = [];
+    Object.keys(S.settings.lines).forEach(function (viewId) {
+      Object.keys(S.settings.lines[viewId]).forEach(function (band) {
+        var key = viewId + " " + band, row = handRows[key];
+        if (!row) {
+          var item = make("li", "gb-hand__row");
+          var name = make("span", "gb-hand__name", "", item);
+          var back = make("button", "ws-tool gb-link", "Put back", item);
+          back.type = "button";
+          back.setAttribute("data-hand", key);
+          back.addEventListener("click", function () { putBack(Number(viewId), band); });
+          row = handRows[key] = { item: item, name: name, back: back };
+        }
+        row.name.textContent = nameOf(Number(viewId)) + " · " + bandWords(band);
+        var words = wingOf(band) ? bandWords(band) : bandWords(band).toLowerCase();
+        row.back.setAttribute("aria-label", "Put back the line for " + words + " in " + nameOf(Number(viewId)));
+        nodes.push(row.item);
+      });
+    });
+    arrange($("hand-list"), nodes);
+    show("hand", nodes.length > 0);
+  }
+
+  var gridRows = {};
+  function exceptionCount() {
+    if (!S.model) return 0;
+    return S.model.grids.filter(function (grid) { return S.settings.exceptions[grid.id]; }).length;
+  }
+  // The lower, left or bottom end first.
+  function endOrder(bands) {
+    function rank(band) { var wing = wingOf(band || ""); return wing ? (wing[2] === "lower" ? 0 : 1) : band === "left" || band === "bottom" ? 0 : 1; }
+    return rank(bands[0]) <= rank(bands[1]) ? [0, 1] : [1, 0];
+  }
+  function headWords(band) {
+    var wing = wingOf(band || "");
+    return wing ? capital(wing[2]) + " head" : band ? EDGE_NAMES[band] + " head" : "Head";
+  }
+  function gridRow(grid) {
+    var row = gridRows[grid.id];
+    if (row) return row;
+    var item = make("li", "gb-grid-row");
+    var name = make("span", "gb-grid-row__name", "Grid " + grid.name, item);
+    row = gridRows[grid.id] = { item: item, wing: make("span", "gb-grid-row__wing", "", name), selects: [null, null], labels: [null, null] };
+    endOrder(grid.bands).forEach(function (index) {
+      var cell = make("label", "gb-grid-row__end", "", item);
+      row.labels[index] = make("span", "", "", cell);
+      var select = row.selects[index] = make("select", "", "", cell);
+      [["", "As its edge"], ["on", "On"], ["off", "Off"]].forEach(function (pair) {
+        var option = make("option", "", pair[1], select);
+        option.value = pair[0];
+      });
+      select.addEventListener("change", function () { except(grid.id, index, select.value); });
+    });
+    return row;
+  }
+  function except(id, index, value) {
+    var ends = (S.settings.exceptions[id] || [null, null]).slice();
+    ends[index] = value === "on" ? true : value === "off" ? false : null;
+    if (ends[0] === null && ends[1] === null) delete S.settings.exceptions[id];
+    else S.settings.exceptions[id] = ends;
+    decide("Exception set.");
+  }
+  function paintExceptions() {
+    var total = exceptionCount();
+    text("exception-count", total ? count(total, "grid") : "None");
+    if (!$("exceptions").open || !S.model) return;
+    var matches = matcher($("grid-filter").value), nodes = [];
+    S.model.grids.forEach(function (grid) {
+      if (!matches(grid.name.toLowerCase())) return;
+      var row = gridRow(grid), ends = S.settings.exceptions[grid.id] || [null, null];
+      var wing = wingAt(grid.bands[0]) || wingAt(grid.bands[1]), words = wing ? wingName(wing) : "";
+      if (row.wing.textContent !== words) row.wing.textContent = words;
+      [0, 1].forEach(function (index) {
+        var band = grid.bands[index], wing = !!wingOf(band || "");
+        row.labels[index].textContent = headWords(band);
+        var select = row.selects[index];
+        select.children[0].textContent = wing ? "As its wing" : "As its edge";
+        var value = ends[index] === true ? "on" : ends[index] === false ? "off" : "";
+        if (select.value !== value) select.value = value;
+        select.setAttribute("aria-label", "Bubble at the " + headWords(band).toLowerCase() + " of grid " + grid.name);
+      });
+      nodes.push(row.item);
+    });
+    arrange($("grid-list"), nodes);
+    show("no-grids-found", !nodes.length && S.model.grids.length > 0);
+    return nodes.length;
+  }
+
+  /* ================================================================
+     Above and around the drawing
+     ================================================================ */
+  function paintChip(button, words, band, name) {
+    var state = stateOf(band);
+    button.setAttribute("data-state", state);
+    words.textContent = STATE_WORDS[state];
+    var next = state === "none" ? "On" : state === "on" ? "Off" : "No change";
+    button.setAttribute("aria-label", name + " bubbles: " + STATE_WORDS[state] + ". Press for " + next + ".");
+  }
+  function endsIn(band) {
+    return !S.model || S.model.grids.some(function (grid) { return grid.bands.indexOf(band) >= 0; });
+  }
+  function paintEdges() {
+    EDGES.forEach(function (band) {
+      var button = $("edge-" + band), words = $("words-" + band);
+      paintChip(button, words, band, EDGE_NAMES[band] + " edge");
+      var none = !endsIn(band) && stateOf(band) === "none";
+      if (none) {
+        words.textContent = "No grids";
+        button.setAttribute("aria-label", EDGE_NAMES[band] + " edge: no grid has a head here.");
+      }
+      lock(button, none);
+    });
+  }
+  var wingRows = {}, lit = { pointer: null, focus: null };
+  function relight() { drawing.light(lit.pointer || lit.focus || []); }
+  function wingRow(wing) {
+    if (wingRows[wing.upper]) return wingRows[wing.upper];
+    var item = make("li", "gb-wing"), bands = [wing.upper, wing.lower];
+    var head = make("span", "gb-wing__head", "", item);
+    var glyph = document.createElementNS(SVG, "svg");
+    glyph.setAttribute("class", "gb-wing__glyph");
+    glyph.setAttribute("viewBox", "0 0 20 20");
+    glyph.setAttribute("aria-hidden", "true");
+    var line = document.createElementNS(SVG, "path"), r = wing.angle * Math.PI / 180;
+    line.setAttribute("d", "M" + (10 - 8 * Math.cos(r)).toFixed(2) + " " + (10 + 8 * Math.sin(r)).toFixed(2) +
+      "L" + (10 + 8 * Math.cos(r)).toFixed(2) + " " + (10 - 8 * Math.sin(r)).toFixed(2));
+    glyph.appendChild(line);
+    head.appendChild(glyph);
+    var name = make("span", "gb-wing__name", "", head);
+    var row = wingRows[wing.upper] = { item: item, name: name, said: "", buttons: {}, words: {} };
+    ["upper", "lower"].forEach(function (role) {
+      var button = make("button", "gb-chip gb-chip--wing", "", item);
+      button.type = "button";
+      button.setAttribute("data-wing", wing[role]);
+      make("span", "gb-chip__name", capital(role), button);
+      var state = make("span", "gb-chip__state", "", button);
+      make("span", "gb-chip__mark", "", state).setAttribute("aria-hidden", "true");
+      row.words[role] = make("span", "gb-chip__words", "", state);
+      row.buttons[role] = button;
+      button.addEventListener("click", function () { cycle(wing[role], row.said + ", " + role + " heads"); });
+    });
+    // Its grids are lit in the drawing while a pointer or the focus is on it.
+    item.addEventListener("pointerenter", function () { lit.pointer = bands; relight(); });
+    item.addEventListener("pointerleave", function () { lit.pointer = null; relight(); });
+    item.addEventListener("focusin", function () { lit.focus = bands; relight(); });
+    item.addEventListener("focusout", function (event) {
+      if (item.contains(event.relatedTarget)) return;
+      lit.focus = null;
+      relight();
+    });
+    return row;
+  }
+  function paintWings() {
+    var wings = S.model ? S.model.wings : [];
+    var nodes = wings.map(function (wing) {
+      var row = wingRow(wing);
+      var name = row.said = wingName(wing);
+      if (row.name.textContent !== name) row.name.textContent = name;
+      row.item.title = wing.curved ? name : count(wing.grids, "grid") + " at " + angleWords(wing.angle);
+      ["upper", "lower"].forEach(function (role) {
+        paintChip(row.buttons[role], row.words[role], wing[role], name + ", " + role + " heads,");
+      });
+      return row.item;
+    });
+    arrange($("wing-list"), nodes);
+    show("wing-list", nodes.length > 0);
+  }
+  // A view in the list of views to draw: what happens in it.
+  function whichWords(id) {
+    var view = S.model && S.model.views.filter(function (each) { return each.id === id; })[0], words = [];
+    if (!view || !asked(S.model)) return nameOf(id);
+    var turned = view.counts.bubbles_shown + view.counts.bubbles_hidden, moved = view.counts.alignments;
+    if (turned) words.push(count(turned, "bubble"));
+    if (moved) words.push(count(moved, "head moves", "heads move"));
+    return nameOf(id) + " · " + (words.join(", ") || "no change");
+  }
+  function paintWhich() {
+    var views = scoped(), several = views.length > 1, at = drawn(views);
+    ["btn-prev-view", "view-shown", "btn-next-view"].forEach(function (id) { show(id, several); });
+    show("view-name", !several);
+    text("view-name", at === null ? "No view chosen" : nameOf(at));
+    var select = $("view-shown");
+    if (!several) return;
+    var key = views.map(function (id) { return id + ":" + whichWords(id); }).join("|");
+    if (select.getAttribute("data-key") !== key) {
+      clear(select);
+      views.forEach(function (id) { make("option", "", whichWords(id), select).value = String(id); });
+      select.setAttribute("data-key", key);
+    }
+    select.value = String(at);
+  }
+  function paintAll() {
+    var values = allBands().map(stateOf);
+    ["on", "off", "none"].forEach(function (state) {
+      $("btn-all-" + state).setAttribute("aria-pressed", String(values.every(function (value) { return value === state; })));
+    });
+  }
+  // What Revit refused stays as it is in the drawing, until a setting changes.
+  function asDrawn(data) {
+    var refused = S.stuck && S.stuck[data.view];
+    if (!refused) return data;
+    var found = copy(data);
+    found.grids.forEach(function (grid) {
+      if (!refused[grid.name] && !refused[""]) return;
+      grid.ends.forEach(function (end) {
+        if (!end.to && end.bubble === end.will_have) return;
+        end.to = null;
+        end.to_2d = false;
+        end.will_have = end.bubble;
+        end.why_not = end.why_not.concat(["Revit refused this change"]);
+      });
+    });
+    return found;
+  }
+  function describeDrawing() {
+    var m = S.model, d = m && m.drawing;
+    if (!d) return "No drawing.";
+    var view = m.views.filter(function (each) { return each.id === d.view; })[0];
+    var ends = [], on = 0, off = 0, moves = 0, refused = 0;
+    asDrawn(d).grids.forEach(function (grid) { ends = ends.concat(grid.ends); });
+    ends.forEach(function (end) {
+      if (end.will_have && !end.bubble) on += 1;
+      if (!end.will_have && end.bubble) off += 1;
+      if (end.to) moves += 1;
+      if (end.why_not.indexOf("Revit refused this change") >= 0) refused += 1;
+    });
+    var parts = [count(d.grids.length, "grid")], stay = view.skipped.length + refused;
+    if (on) parts.push(count(on, "bubble") + " on");
+    if (off) parts.push(count(off, "bubble") + " off");
+    if (moves) parts.push(count(moves, "head moves", "heads move"));
+    if (stay) parts.push(count(stay, "head stays", "heads stay") + " for a reason");
+    return d.name + ": " + parts.join(", ") + ".";
+  }
+  function paintDrawing() {
+    var d = S.model && S.model.drawing;
+    if (d) drawing.show(asDrawn(d), S.settings.align);
+    else drawing.clear();
+    text("drawing-text", describeDrawing());
+    var crop = d ? d.crop.note : "";
+    show("crop-note", !!crop);
+    text("crop-note", crop);
+  }
+  function paintControls() {
+    if (!S.data) return;
+    paintScope();
+    paintWhich();
+    paintEdges();
+    paintWings();
+    paintAll();
+    paintLines();
+    paintExceptions();
+  }
+  function paintProblem() {
+    var words = S.failure ? "The preview is not current: " + sentence(S.failure) : S.gone;
+    show("preview-problem", !!words);
+    text("preview-problem", words);
+  }
+
+  /* ================================================================
+     The header and the foot
+     ================================================================ */
+  // [what the foot says, whether it is a problem], or null to leave it as it is while an answer is on its way.
+  function footNote() {
+    if (S.applying) return ["Revit is making the change…", false];
+    if (S.failure) {
+      var what = S.data ? "The preview could not be made: " : "The grids could not be read: ";
+      return [what + sentence(S.failure) + " Press Try again.", true];
+    }
+    if (!S.data) return ["Reading the grids…", false];
+    if (S.refused) return [S.refused, true];
+    if (S.answered !== S.seq) return S.early ? ["The preview is updating. Check it, then press the button again.", false] : null;
+    var can = !!(S.model && S.model.can_run), check = S.early && can ? "Check the preview, then press again. " : "";
+    // After a run the foot says only how it went. A project that had changed has a new plan to read, too.
+    if (S.done && !S.follow && !check) return [S.done + (S.again && can ? " " + S.again : ""), false];
+    return [(S.done ? S.done + " " : "") + check + about(), false];
+  }
+  function stateWords() {
+    if (S.applying) return "Changing in Revit…";
+    if (!S.data && !S.failure) return "Reading the grids…";
+    if (S.slow) return "Updating the preview…";
+    if (S.failure) return S.data ? "Preview not current" : "Grids not read";
+    if (S.after) return S.after;
+    if (!scoped().length) return "No view chosen";
+    if (!S.model) return "Reading the grids…";
+    return S.model.can_run ? "Nothing changed yet" : "Nothing to change";
+  }
+  function paint() {
+    if (S.broken) return;
+    var note = footNote(), button = $("btn-apply");
+    if (note) {
+      text("action-note", note[0]);
+      toggleClass($("action-note"), "problem", note[1]);
+    }
+    text("apply-label", S.failure ? "Try again" : buttonLabel());
+    if (S.applying) lock(button, true);
+    else if (S.failure) lock(button, false);                         // pressing asks again, and changes nothing
+    else if (!S.data) lock(button, true);
+    else if (S.answered === S.seq) lock(button, !(S.model && S.model.can_run));
+    lock($("btn-close"), S.applying);
+    text("tool-state", stateWords());
+    paintProblem();
+  }
+  function sayNote() { ui.announce($("action-note").textContent); }
+
+  /* ================================================================
+     How settings travel
+     ================================================================ */
+  function stopWaiting() {
+    clearTimeout(S.slowTimer);
+    S.slowTimer = null;
+    S.slow = false;
+  }
+  function moveOn() {
+    S.seq += 1;
+    S.failure = S.refused = "";
+    S.early = false;
+  }
+  // Only the answer to the newest question is shown.
+  function send() {
+    if (S.broken || !S.data) return;
+    clearTimeout(S.laterTimer);
+    var seq = S.seq, views = scoped();
+    S.sent = seq;
+    if (!views.length) {          // nothing to ask: what was set up waits for a view
+      stopWaiting();
+      S.answered = seq;
+      S.model = null;
+      paintDrawing();
+      paintControls();
+      paint();
+      say(!S.said);
+      return;
+    }
+    var settings = copy(S.settings);
+    if (!S.slowTimer && !S.slow) S.slowTimer = setTimeout(function () { S.slow = true; paint(); }, SLOW_MS);
+    bridge.call("preview", { views: views, shown: drawn(views), settings: settings }).then(function (model) {
+      if (seq !== S.seq) return;
+      stopWaiting();
+      take(model);
+    }, function (error) {
+      if (seq !== S.seq) return;
+      stopWaiting();
+      report("preview failed: " + reasonOf(error), error.stack);
+      S.failure = reasonOf(error);
+      paint();
+      ui.announce($("action-note").textContent);
+    }).catch(breakDown);
+  }
+  // A change the user made. ``lead`` is said with the result. Drawing another view (``stepping``) changes nothing, so
+  // what the last run did stays said.
+  function change(lead, stepping) {
+    if (S.broken || S.applying || !S.data) return;
+    if (!stepping) {
+      S.done = S.after = "";
+      lastRun();
+    }
+    S.gone = "";
+    S.stepped = !!stepping;
+    S.lead = lead || "";
+    moveOn();
+    paintControls();
+    send();
+    paint();
+  }
+  // A setting, so what Revit refused is asked afresh.
+  function decide(lead) {
+    if (S.applying) return;
+    S.stuck = null;
+    change(lead);
+  }
+  // Changes that come in quickly, such as arrow keys, are sent once they rest.
+  function later() {
+    if (S.broken || S.applying || !S.data) return;
+    S.done = S.after = S.gone = "";
+    lastRun();
+    S.lead = "";
+    S.stepped = false;
+    moveOn();
+    paintControls();
+    paint();
+    clearTimeout(S.laterTimer);
+    S.laterTimer = setTimeout(function () { send(); }, LATER_MS);
+  }
+  function dropGone(gone) {
+    function left(id) { return gone.indexOf(id) < 0; }
+    S.data.views = S.data.views.filter(function (view) { return left(view.id); });
+    if (S.data.sheet) S.data.sheet.views = S.data.sheet.views.filter(left);
+    if (gone.indexOf(S.data.active) >= 0) S.data.active = null;
+    gone.forEach(function (id) { delete S.picked[id]; });
+    buildViews();
+    S.gone = count(gone.length, "view is", "views are") + " no longer in the project.";
+    ui.announce(S.gone);
+  }
+  function take(model) {
+    var first = S.said === "";
+    S.model = model;
+    S.answered = S.seq;
+    S.settings = copy(model.settings);
+    if (model.gone.length) dropGone(model.gone);
+    var views = scoped();
+    if (model.gone.length && views.length && (!model.drawing || views.indexOf(model.drawing.view) < 0)) {
+      S.view = drawn(views);
+      moveOn();
+      send();
+      paint();
+      return;
+    }
+    if (model.drawing) S.view = model.drawing.view;
+    paintControls();
+    paintDrawing();
+    $("main-body").inert = false;
+    paint();
+    say(first);
+  }
+  // The result, announced once: the first at once, later ones when they rest.
+  function say(first) {
+    clearTimeout(S.sayTimer);
+    if (first) {
+      S.said = summary();
+      ui.announce("Preview ready. " + S.said);
+      return;
+    }
+    if (S.quiet) { S.quiet = false; S.said = summary(); return; }
+    S.sayTimer = setTimeout(function () {
+      var words = summary(), lead = S.lead ? S.lead + " " : "";
+      if (S.stepped) ui.announce("Drawing " + describeDrawing());
+      else if (words !== S.said || lead) ui.announce(lead + words);
+      S.said = words;
+      S.lead = "";
+      S.stepped = false;
+    }, SAY_MS);
+  }
+
+  /* ================================================================
+     Reading the project
+     ================================================================ */
+  function boot() {
+    S.failure = "";
+    S.seq += 1;
+    paint();
+    bridge.call("init_data").then(function (data) {
+      S.data = data;
+      S.picked = {};
+      S.seeded = false;
+      buildViews();
+      if (data.active !== null && viewById(data.active)) S.scope = "active";
+      else if (sheetViews().length) S.scope = "sheet";
+      else S.scope = "picked";
+      $("main-body").inert = false;
+      paintControls();
+      send();
+      paint();
+    }, function (error) {
+      report("init_data failed: " + reasonOf(error), error.stack);
+      S.failure = reasonOf(error);
+      paint();
+      sayNote();
+    }).catch(breakDown);
+  }
+
+  /* ================================================================
+     The run
+     ================================================================ */
+  function press() {
+    if (S.broken || S.applying) return;
+    if (!S.data) {
+      if (S.failure) boot();
+      return;
+    }
+    // What runs is what the user has seen: a change not yet shown is waited for, and not run.
+    if (S.answered !== S.seq || S.failure) {
+      var again = S.sent !== S.seq || !!S.failure;
+      S.early = true;
+      S.failure = S.refused = "";
+      if (again) send();
+      paint();
+      sayNote();
+      return;
+    }
+    if (!S.model || !S.model.can_run) { sayNote(); return; }
+    apply();
+  }
+  function apply() {
+    S.applying = true;
+    S.early = S.follow = false;
+    S.refused = S.done = S.again = S.after = S.gone = "";
+    S.stuck = null;
+    drawing.stop();
+    $("main-body").inert = true;
+    ui.setState("submitting");
+    ui.announce("Revit is making the change.");
+    paint();
+    bridge.call("apply", { revision: S.model.revision }).then(function (result) {
+      var clean = true;
+      if (result && result.changed) showChanged(result.changed);
+      else if (result && result.done) clean = showDone(result.done);
+      else throw new Error("Revit did not say what happened.");
+      finish(clean);
+    }, function (error) {
+      report("apply failed: " + reasonOf(error), error.stack);
+      S.refused = "Nothing was changed: " + sentence(reasonOf(error));
+      ui.setState("ready");
+      finish(true);
+      ui.announce(S.refused);
+    }).catch(breakDown);
+  }
+  // Whatever Revit said, the drawing on screen is old now. When not all of it was done, the report takes the focus, so
+  // that the same press isn't the next thing to hand.
+  function finish(clean) {
+    S.applying = false;
+    $("main-body").inert = false;
+    // Only a plan that nobody has heard is announced.
+    S.quiet = !S.follow;
+    if (S.follow) S.lead = "New preview:";
+    S.seq += 1;
+    send();
+    paint();
+    $(clean ? "btn-apply" : "result").focus();
+  }
+
+  // The report is about the last run, not about what is being set up now.
+  function lastRun() { if (S.last) text("result-title", "Last run: " + S.last); }
+  function showResult(title, words, rows, last) {
+    show("result", true);
+    S.last = last;
+    text("result-title", title);
+    text("result-summary", words);
+    var list = $("result-list");
+    clear(list);
+    var report = [title, words];
+    rows.forEach(function (row) {
+      var item = make("li", "", "", list);
+      make("strong", "", row.name, item);
+      if (row.said) make("span", "gb-result__said", row.said, item);
+      report.push(row.name + (row.said ? ": " + row.said : ""));
+      if (row.problems.length) {
+        var inner = make("ul", "gb-result__problems", "", item);
+        row.problems.forEach(function (problem) {
+          make("li", "", problem, inner);
+          report.push("  " + problem);
+        });
+      }
+    });
+    S.report = "Grid Bubbles\n" + report.join("\n");
+    text("btn-copy", "Copy report");
+    $("result").scrollIntoView({ block: "nearest" });
+  }
+  // True when all of it was done.
+  function showDone(done) {
+    var status = done.status, refusals = 0, stuck = {};
+    var title = status === "success" ? "Done" : status === "partial" ? "Done, but not all of it" : "Nothing was changed";
+    var rows = done.views.map(function (view) {
+      view.problems.forEach(function (problem) {
+        refusals += 1;
+        (stuck[view.id] = stuck[view.id] || {})[problem.grid] = true;
+      });
+      return { name: view.name, said: view.said.join(", "),
+        problems: view.problems.map(function (p) { return (p.grid ? "Grid " + p.grid + ": " : "") + p.reason; }) };
+    });
+    if (done.warnings.length) rows.push({ name: status === "failed" ? "Why" : "Revit also says", said: "", problems: done.warnings });
+    var words = status === "failed" && done.summary === "Nothing was changed" ? "Revit would not make the change." : sentence(done.summary);
+    showResult(title, words, rows, status === "success" ? "done" : status === "partial" ? "not all of it" : "nothing changed");
+    var refused = refusals ? "Revit refused " + count(refusals, "change") : "";
+    if (status === "success") S.done = "Done: " + words;
+    else if (status !== "partial" && !refusals) S.done = "Nothing was changed. The report says why.";
+    else {
+      S.done = (status === "partial" ? "Done, but " : "Nothing was changed: ") + (refused || "not all of it was kept") + ". The report lists " + (refusals === 1 ? "it." : "them.");
+      if (refusals) S.again = "Pressing again asks Revit for the same " + (refusals === 1 ? "one." : refusals + ".");
+    }
+    S.stuck = refusals ? stuck : null;
+    S.after = status === "success" ? "Changed" : status === "partial" ? "Partly changed" : "Not changed";
+    ui.setState(status === "success" ? "done" : status === "partial" ? "partial" : "failure");
+    ui.announce(title + ". " + (refused ? refused + ". " : "") + words);
+    return status === "success";
+  }
+  function showChanged(changes) {
+    var rows = [], byView = {};
+    changes.forEach(function (change) {
+      var row = byView[change.view];
+      if (!row) rows.push(row = byView[change.view] = { name: change.view, said: "", problems: [] });
+      row.problems.push(change.grid ? "Grid " + change.grid + ": " + change.what + "." : sentence(change.what));
+    });
+    var words = "The project changed since the preview, so nothing was written. Check the new preview, then press the button again.";
+    showResult("Nothing was written", words, rows, "nothing written");
+    S.done = "Nothing was written, because the project changed.";
+    S.follow = true;
+    S.after = "Project changed";
+    ui.setState("ready");
+    ui.announce("Nothing was written. The project changed since the preview. " + count(changes.length, "difference") + " listed in the report.");
+  }
+
+  /* ================================================================
+     Buttons and keys
+     ================================================================ */
+  function cycle(band, words) {
+    var next = nextState(stateOf(band));
+    if (next === null) delete S.settings.bubbles[band];
+    else S.settings.bubbles[band] = next;
+    decide(capital(words) + ": " + STATE_WORDS[stateOf(band)].toLowerCase() + ".");
+  }
+  function allAt(value) {
+    S.settings.bubbles = {};
+    if (value !== null) allBands().forEach(function (band) { S.settings.bubbles[band] = value; });
+    decide(value === null ? "All bubbles: no change." : "All bubbles: " + (value ? "on." : "off."));
+  }
+  function putBack(viewId, band) {
+    var placed = S.settings.lines[viewId];
+    if (placed) {
+      delete placed[band];
+      if (!Object.keys(placed).length) delete S.settings.lines[viewId];
+    }
+    if (S.model && S.model.drawing && S.model.drawing.view === viewId) drawing.release(band);
+    decide(bandWords(band) + " line back to automatic.");
+    var line = $("canvas-wrap").querySelector('[data-band="' + band + '"]');
+    if (line && document.activeElement === document.body) line.focus();
+  }
+  function placeLine(band, at) {
+    var view = S.model.drawing.view;
+    S.stuck = null;
+    (S.settings.lines[view] = S.settings.lines[view] || {})[band] = at;
+  }
+  function byHand(view, band) { return !!S.settings.lines[view] && S.settings.lines[view][band] !== undefined; }
+  var hooks = {
+    editable: function () { return !S.broken && !S.applying && !!(S.model && S.model.drawing); },
+    bandWords: bandWords,
+    wingName: function (band) { var wing = wingAt(band); return wing ? wingName(wing) : ""; },
+    place: function (band, at, name) {
+      placeLine(band, at);
+      decide(bandWords(band) + " line placed" + (name ? " at " + name : "") + ".");
+    },
+    nudge: function (band, at) {
+      placeLine(band, at);
+      later();
+    },
+    reset: function (band) {
+      // A line that was never placed by hand has nothing to go back to.
+      var view = S.model.drawing.view;
+      if (!byHand(view, band)) { drawing.release(band); return; }
+      putBack(view, band);
+    }
+  };
+
+  function chooseScope(name) {
+    if (S.applying || S.broken || !S.data) return;
+    if (name === "picked" && !S.seeded) {
+      S.seeded = true;
+      scoped().forEach(function (id) { S.picked[id] = true; });
+    }
+    S.scope = name;
+    change("");
+  }
+  function step(way) {
+    var views = scoped();
+    if (views.length < 2) return;
+    var at = views.indexOf(drawn(views));
+    S.view = views[(at + way + views.length) % views.length];
+    change("", true);
+  }
+  function refresh() {
+    if (S.broken || S.applying || !S.data || drawing.dragging()) return;
+    moveOn();
+    send();
+    paint();
+  }
+  function close() {
+    if (isLocked($("btn-close"))) return;
+    bridge.close().catch(function (error) { report("close failed: " + reasonOf(error), error.stack); });
+  }
+  function closeReport() {
+    show("result", false);
+    S.report = "";
+    $("btn-apply").focus();
+  }
+  function copyReport() {
+    ui.copyText(S.report).then(function (ok) {
+      ui.flashLabel($("btn-copy"), ok ? "Copied" : "Copy failed");
+      ui.announce(ok ? "Report copied." : "The report could not be copied.");
+    });
+  }
+  // Whether something set up on screen has not been made yet.
+  function unmade() {
+    if (S.broken || S.applying || !S.data) return false;
+    if (S.answered === S.seq) return !!(S.model && S.model.can_run);
+    var set = S.settings;
+    return S.after !== "Changed" && (Object.keys(set.bubbles).length > 0 || set.align.length > 0 || Object.keys(set.exceptions).length > 0);
+  }
+  function askToClose() {
+    ui.ask({ title: "Close Grid Bubbles?", body: "The changes you set up have not been made.", confirm: "Close" })
+      .then(function (yes) { if (yes) close(); }).catch(breakDown);
+  }
+  // Escape lets go of one thing at a time. When there is nothing left to let go of, it closes the window, and asks first
+  // if that would lose what was set up.
+  function escape(event) {
+    if (event.defaultPrevented) return;
+    var active = document.activeElement;
+    var line = active && active.getAttribute && active.getAttribute("data-band");
+    if (drawing.escape()) { event.preventDefault(); return; }
+    if ((active === $("view-search") || active === $("grid-filter")) && active.value) {
+      active.value = "";
+      if (active === $("view-search")) paintPicker(); else paintExceptions();
+    } else if (!$("result").hidden && $("result").contains(active)) closeReport();
+    else if (line && hooks.editable() && byHand(S.model.drawing.view, line)) putBack(S.model.drawing.view, line);
+    else if (unmade()) askToClose();
+    else return;
+    event.preventDefault();
+  }
+
+  function on(id, name, handler) { $(id).addEventListener(name, handler); }
+  function isText(node) {
+    var tag = (node.tagName || "").toLowerCase();
+    return tag === "select" || tag === "textarea" || (tag === "input" && node.type !== "checkbox" && node.type !== "radio");
+  }
+  function wire() {
+    SCOPES.forEach(function (name) { on("scope-" + name, "change", function () { chooseScope(name); }); });
+    on("view-search", "input", function () {
+      paintPicker();
+      sayFound($("view-search").value, found().length);
+    });
+    on("chk-selected-only", "change", paintPicker);
+    on("btn-select-found", "click", function () {
+      if (isLocked($("btn-select-found"))) return;
+      found().forEach(function (view) { S.picked[view.id] = true; });
+      change("");
+    });
+    on("btn-clear-views", "click", function () {
+      if (isLocked($("btn-clear-views"))) return;
+      S.picked = {};
+      change("");
+    });
+    on("exceptions", "toggle", paintExceptions);
+    on("grid-filter", "input", function () {
+      var number = paintExceptions();
+      sayFound($("grid-filter").value, number || 0);
+    });
+    on("view-shown", "change", function () { S.view = Number($("view-shown").value); change("", true); });
+    on("btn-prev-view", "click", function () { step(-1); });
+    on("btn-next-view", "click", function () { step(1); });
+    on("btn-all-on", "click", function () { allAt(true); });
+    on("btn-all-off", "click", function () { allAt(false); });
+    on("btn-all-none", "click", function () { allAt(null); });
+    EDGES.forEach(function (band) {
+      on("edge-" + band, "click", function () {
+        if (!isLocked($("edge-" + band))) cycle(band, EDGE_NAMES[band] + " bubbles");
+      });
+    });
+    ["bubbles", "moves", "crop"].forEach(function (name) {
+      on("layer-" + name, "change", function () {
+        drawing.setLayers({ bubbles: $("layer-bubbles").checked, moves: $("layer-moves").checked, crop: $("layer-crop").checked });
+      });
+    });
+    on("btn-fit", "click", function () { drawing.frame(); });
+    on("btn-apply", "click", press);
+    on("btn-close", "click", close);
+    on("btn-copy", "click", copyReport);
+    on("btn-dismiss", "click", closeReport);
+    bridge.onCloseRequest(function () { if (!S.applying) close(); });
+    // In Revit, Escape reaches the page as this event and not as a key.
+    window.addEventListener("{{ ns }}:escape", escape);
+    window.addEventListener("keydown", function (event) { if (event.key === "Escape") escape(event); });
+    // [ and ] go through the heads from anywhere but a text field.
+    window.addEventListener("keydown", function (event) {
+      var typed = event.getModifierState && event.getModifierState("AltGraph");
+      if (event.defaultPrevented || (event.key !== "[" && event.key !== "]") || (!typed && (event.ctrlKey || event.altKey || event.metaKey))) return;
+      if (!S.model || !S.model.drawing || S.applying || isText(event.target)) return;
+      event.preventDefault();
+      $("canvas-wrap").focus({ preventScroll: true });
+      drawing.step(event.key === "]" ? 1 : -1);
+    });
+    // In a short window the wings and what is shown are chosen below the drawing, so that more of it is in view.
+    var low = window.matchMedia("(max-height: 560px)");
+    function place() {
+      var layers = $("layers"), wings = $("wing-list"), at = document.activeElement;
+      var held = layers.contains(at) || wings.contains(at) ? at : null;
+      if (low.matches) $("layers-below").appendChild(wings);
+      else $("stage").parentNode.insertBefore(wings, $("stage"));
+      (low.matches ? $("layers-below") : $("layers-above")).appendChild(layers);
+      if (held) held.focus({ preventScroll: true });
+    }
+    low.addEventListener("change", place);
+    place();
+    window.addEventListener("blur", function () { S.away = true; });
+    window.addEventListener("focus", function () {
+      if (!S.away) return;
+      S.away = false;
+      refresh();
+    });
+    var box = $("canvas-wrap");
+    function measure() { drawing.resize(); }
+    if (window.ResizeObserver) new window.ResizeObserver(measure).observe(box);
+    else window.addEventListener("resize", measure);
+  }
+
+  ui.keepWorkspaceOrder($("main-body"));
+  ui.wireResizablePane($("pane-divider"), { layout: $("main-body"), pane: $("control-rail"), property: "--ws-rail",
+    storageKey: "{{ ns }}.gridBubbles.rail", initial: 340, min: 290, max: 520, mainMin: 520 });
+  drawing = window.GridDrawing($("canvas-wrap"), ui, hooks);
+  drawing.resize();
+  wire();
+  $("main-body").inert = true;
+  if (!bridge.hosted) {
+    stop("This window needs Revit. Run Grid Bubbles from its button.");
+    return;
+  }
+  ui.announce("Reading the grids.");       // also makes the announcer before the first result
+  boot();
+}());

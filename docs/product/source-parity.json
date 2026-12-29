@@ -919,6 +919,64 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R18",
+      "title": "Grid Bubbles",
+      "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/Grid Bubbles.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/Grid Bubbles.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/grid_bubbles/script.py.tmpl",
+            "formwork_engine/templates/grid_bubbles/reader.py.tmpl",
+            "formwork_engine/templates/grid_bubbles/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/Grid Bubbles.pushbutton/grid_bubbles_core.py",
+          "targets": [
+            "formwork_engine/templates/grid_bubbles/rules.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/Grid Bubbles.pushbutton/grid_bubbles_ui.html",
+          "targets": [
+            "formwork_engine/templates/grid_bubbles/tool.html.tmpl",
+            "formwork_engine/templates/grid_bubbles/tool.css.tmpl",
+            "formwork_engine/templates/grid_bubbles/tool.js.tmpl",
+            "formwork_engine/templates/grid_bubbles/plan.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/Grid Bubbles.pushbutton/gb-motion.js",
+          "targets": [
+            "formwork_engine/templates/grid_bubbles/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/Grid Bubbles.pushbutton/gb-motion.css",
+          "targets": [
+            "formwork_engine/templates/grid_bubbles/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/Grid Bubbles.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/grid_bubbles/spec.md.tmpl",
+            "formwork_engine/templates/grid_bubbles/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "docs/toolbar/tools/grid-bubbles.md",
+          "targets": [
+            "formwork_engine/templates/grid_bubbles/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

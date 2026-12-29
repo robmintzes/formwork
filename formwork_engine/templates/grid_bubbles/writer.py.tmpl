@@ -1,0 +1,173 @@
+# -*- coding: utf-8 -*-
+"""Grid Bubbles: the run. The only place that changes the project.
+
+Every view gets a transaction of its own, so that one view Revit refuses costs nothing in the others, and a group makes the
+run one step to undo. In a view, every grid that moves gets a part of its own: a head goes to 2D only together with the move
+it is for, and a grid whose move Revit refuses keeps both of its ends as they were.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+
+from {{ package }}.changes import COMMITTED, STARTED, Refused, Unsure, one_by_one, refused
+from {{ package }}.compat import eid
+from {{ package }}.log import log
+import {{ ns }}_bubbles_reader as reader
+import {{ ns }}_bubbles_rules as rules
+
+__author__ = {{ author_literal }}
+
+UNDO = "Grid Bubbles"
+COUNTS = "on", "off", "moved", "to_2d"
+
+
+def in_part(doc, work):
+    """What ``work`` returns, inside a transaction. When it raises, nothing it did is kept."""
+    part = DB.SubTransaction(doc)
+    try:
+        if part.Start() != STARTED:
+            raise Refused("Revit did not start the change.")
+        made = work()
+        if part.Commit() != COMMITTED:
+            raise Refused("Revit did not keep the change.")
+        return made
+    finally:
+        try:
+            if part.HasStarted() and not part.HasEnded() and part.RollBack() != DB.TransactionStatus.RolledBack:
+                raise Unsure("Revit did not confirm that it took a grid back. Look at the project, and undo what should not be there.")
+        finally:
+            part.Dispose()
+
+
+# -- one view ----------------------------------------------------------------------------------
+
+class ViewRun(object):
+    """One view's part of a run. ``counts`` is what was done, and ``problems`` [(grid's name, why not)]."""
+
+    def __init__(self, doc, view, scan, plan, lines, grids):
+        self.doc, self.view, self.plan, self.lines, self.grids = doc, view, plan, lines, grids
+        self.frame, self.rows = reader.Frame(view), dict((row["grid_id"], row) for row in scan["grids"])
+        self.counts, self.problems = dict((name, 0) for name in COUNTS), []
+
+    def _name(self, grid):
+        return self.rows[grid]["name"] or "Grid " + grid
+
+    def run(self):
+        """Do it, and return this, or None when nothing was changed."""
+        moving = {}
+        for op in self.plan["ops"]:
+            if op["bubble"] is not None:
+                self._bubble(op)
+            if op["align_t"] is not None:
+                moving.setdefault(op["grid_id"], []).append(op)
+        for grid in sorted(moving, key=lambda grid: reader.natural(self._name(grid))):
+            try:
+                done = in_part(self.doc, lambda: self._move(grid, moving[grid]))
+            except Unsure:
+                raise
+            except Refused as reason:
+                self.problems.append((self._name(grid), u"{}".format(reason)))
+                continue
+            self.counts["moved"] += done[0]
+            self.counts["to_2d"] += done[1]
+        return self if any(self.counts.values()) else None
+
+    def _bubble(self, op):
+        grid, end = self.grids[op["grid_id"]], reader.ENDS[op["end"]]
+        change = grid.ShowBubbleInView if op["bubble"] else grid.HideBubbleInView
+        _, reason = refused(lambda: change(end, self.view))
+        if reason is None:
+            self.counts["on" if op["bubble"] else "off"] += 1
+        else:
+            self.problems.append((self._name(op["grid_id"]), u"Revit would not change its bubble ({}).".format(reason.rstrip("."))))
+
+    def _move(self, key, ops):
+        """(how many of a grid's heads moved, how many of them went to 2D). Raises Refused."""
+        done, reason = refused(lambda: self._try_to_move(self.grids[key], self.rows[key], ops))
+        if reason is not None:
+            raise Refused(u"Revit would not move it ({}).".format(reason.rstrip(".")))
+        return done
+
+    def _try_to_move(self, grid, row, ops):
+        switched = [op["end"] for op in ops if op["convert_2d"]]
+        for end in switched:
+            grid.SetDatumExtentType(reader.ENDS[end], self.view, reader.IN_VIEW)
+        if switched:
+            self.doc.Regenerate()
+        curves = reader.curves_in(grid, reader.IN_VIEW, self.view)
+        if not reader.is_line(curves):
+            raise Refused("In 2D it isn't one straight line in this view.")
+        line = curves[0]
+        start, way = line.GetEndPoint(0), line.GetEndPoint(1) - line.GetEndPoint(0)
+        ends = [row["end0"], row["end1"]]
+        decided = rules.grid_write_plan(
+            self.frame.xy(start), self.frame.xy(start + way), [{"end": op["end"], "band": op["band"], "switched": op["end"] in switched} for op in ops],
+            [row["geometry"]["p0"], row["geometry"]["p1"]], [end["extent"] for end in ends], self.lines)
+        if "refused" in decided:
+            raise Refused(decided["refused"][0].upper() + decided["refused"][1:] + ".")
+        new = DB.Line.CreateBound(*[start + way * at for at in decided["t"]])
+        if not grid.IsCurveValidInView(reader.IN_VIEW, self.view, new):
+            raise Refused("Revit would not move this head.")
+        grid.SetCurveInView(reader.IN_VIEW, self.view, new)
+        for end in decided["revert"]:       # a 3D end that stays where it is stays 3D, too
+            grid.SetDatumExtentType(reader.ENDS[end], self.view, reader.MODEL)
+        return len(decided["moved"]), len([end for end in switched if end not in decided["revert"]])
+
+
+# -- all of them -------------------------------------------------------------------------------
+
+def run(doc, plan):
+    """Carry out a plan.Plan whose scans were read just now. Returns {"status": "success", "partial" or "failed", "summary",
+    "views": [{"id", "name", "said": what was done, "problems": [{"grid", "reason"}], "failed": bool}], "warnings"}."""
+    if not any(each["ops"] for each in plan.views.values()):
+        return {"status": "success", "summary": "There was nothing left to change", "views": [], "warnings": []}
+    grids = dict(("{}".format(reader.eid_int(grid.Id)), grid) for grid in reader.grids_of(doc))
+    scans, warnings = [scan for scan in plan.scans if plan.views[scan["view"]]["ops"]], []
+    try:
+        parts = [ViewRun(doc, doc.GetElement(eid(scan["view"])), scan, plan.views[scan["view"]], plan.lines[scan["view"]], grids) for scan in scans]
+        done = one_by_one(doc, UNDO, [part.run for part in parts], warnings)
+    except Unsure as reason:
+        return _failed("The change may be partly there", u"{}".format(reason))
+    except Refused as reason:
+        return _failed("Nothing was changed", u"{}".format(reason))
+    except Exception as error:
+        log(u"Grid Bubbles: failed: {}", error)
+        return _failed("Nothing was changed", u"Revit stopped the change: {}".format(error))
+    return report([(scan, part, reason) for scan, part, (_, reason) in zip(scans, parts, done)], warnings)
+
+
+def _failed(summary, reason):
+    return {"status": "failed", "summary": summary, "views": [], "warnings": [reason]}
+
+
+def _count(number, one, many=None):
+    return "{} {}".format(number, one if number == 1 else many or one + "s")
+
+
+def in_words(counts):
+    said = []
+    if counts["on"]:
+        said.append(_count(counts["on"], "bubble") + " on")
+    if counts["off"]:
+        said.append(_count(counts["off"], "bubble") + " off")
+    if counts["moved"]:
+        said.append(_count(counts["moved"], "head") + " moved" + (" ({} to 2D)".format(counts["to_2d"]) if counts["to_2d"] else ""))
+    return said
+
+
+def report(done, warnings):
+    """What is in the project now. ``done`` is [(scan, its ViewRun, why Revit took it back or None)]."""
+    total, views, worked = dict((name, 0) for name in COUNTS), [], 0
+    for scan, part, reason in done:
+        if reason is None:
+            worked += any(part.counts.values())
+            for name in COUNTS:
+                total[name] += part.counts[name]
+        problems = [{"grid": name, "reason": why} for name, why in part.problems] if reason is None else [{"grid": "", "reason": reason}]
+        views.append({"id": scan["view"], "name": scan["name"], "said": in_words(part.counts) if reason is None else [], "problems": problems,
+                      "failed": reason is not None})
+    said = in_words(total)
+    trouble = any(view["problems"] for view in views)
+    return {"status": "failed" if not said else "partial" if trouble else "success",
+            "summary": "{}, in {}".format(", ".join(said), _count(worked, "view")) if said else "Nothing was changed",
+            "views": views, "warnings": [u"Revit warns: {}".format(text) for text in warnings]}

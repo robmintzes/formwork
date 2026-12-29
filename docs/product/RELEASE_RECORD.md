@@ -655,9 +655,45 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Interface review:** both rounds by Claude Fable 5.2 (ten findings, then four, all accepted). The fixes from both second rounds
   have tests but no third review.
 
+## R18 - Grid Bubbles (2026-12-28)
+
+- **Authorization:** Rob, 2026-12-27; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R18). SHA-256:
+  - `script.py`: `907bcc4c599540e36d3f1778ab6729a13eec154dedf10ae87031d167506088c7`
+  - `grid_bubbles_core.py`: `b29734276af0b6c67a9628daa9fc92889390ae6c3b632325cfb26acb72c69052`
+  - `grid_bubbles_ui.html`: `8e2b3124adc425a51dc8d833d7d89e63099939c2ce2fe4f8c48a30e90a1c8ea4`
+  - `gb-motion.js`: `b153aff145d97cc1eaaea5a4e7a2d50bbeba73e2e07f54643ce82a52ef4126ff`
+  - `gb-motion.css`: `9a546126b24b186d61ce6f1dcf9c73c2760ec8605caa37118a952cb1f3f10fb3`
+- **Kept:** the views (the active one, its sheet's, or picked ones), bubbles by edge and by wing, exceptions for single grids,
+  lines where most heads are or placed by hand, with the crop to judge by, a head going to 2D only together with its move, a
+  transaction for each view, one Undo for a run, and the window staying open.
+- **Changed, because it was wrong:**
+  - Heads at both ends of a grid that move at once are judged by where both end up. The source held each against the place
+    the other was leaving, so one of them needed a second run.
+  - A run is also stopped when a bubble would change that the preview didn't show, when one that it showed would not, and
+    when a head would go somewhere else in the project. The source compared only which heads move.
+  - A head stays where it is when Revit doesn't say whether it is in 2D or 3D. The source took it for a 2D one, and could
+    send a 3D head to 2D without saying so.
+  - Grids drawn at exactly 15 degrees all belong to an edge. In the source each went either way, by how its ends were rounded.
+  - A line placed by hand for a wing stays in its place when the wing's angle changes with the views.
+  - One grid that someone else is editing no longer keeps the others in its view from changing.
+  - When every view fails, there is nothing to undo. The source left an empty step.
+- **Simpler:** Python joins the wings of several views, finds the places a line catches at, and keeps the plan that is on
+  screen; the source's page did all three, and sent the plan back.
+- **Different:** a curved grid is drawn curved, and wings are named by their grids.
+- **Verification:** `tests/test_grid_bubbles_rules.py` for the rules, side by side with the source's on 20,000 cases for each
+  function on three seeds; `tests/test_grid_bubbles_run.py` on a stand-in for Revit; `tests/test_grid_bubbles_page.py`; the
+  whole of its Python but the window on pyRevit's IronPython on both .NET runtimes. The source passed its own checks in Revit
+  2024, 2026 and 2027. **The port has not been run in Revit.**
+- **Code review:** round one by GPT-6.3 Astra and Gemini 4 Neon, separately (21 findings, 16 different ones; 14 accepted, two
+  declined). Round two by Neon, because Astra was at its usage limit (two small findings, both left as they are).
+- **Interface review:** both rounds by Claude Fable 5.2 (13 findings, 11 accepted and two in part, then eight, all accepted). The
+  fixes from the second round have tests but no third review.
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R17, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R18, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

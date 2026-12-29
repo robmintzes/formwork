@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """Changing the project, all of it or nothing (generated, managed file).
 
-``in_transaction`` and ``in_one_step`` do their work completely or raise, with the project as it was. Raise ``Refused`` with
-a sentence for the user to call a change off. ``Unsure`` means that something of it may be left. ``refused`` tries one call
-that Revit may turn down.
+``in_transaction`` and ``in_one_step`` do their work completely or raise, with the project as it was. ``one_by_one`` does
+what it can of several works. Raise ``Refused`` with a sentence for the user to call a change off. ``Unsure`` means that
+something of it may be left. ``refused`` tries one call that Revit may turn down.
 """
 from __future__ import absolute_import, print_function
 
@@ -40,6 +40,11 @@ def refused(work):
         return None, lines[0] if lines else type(error).__name__
 
 
+def edited_by_another(doc, element):
+    """Whether someone else has an element checked out, as far as this copy of the project knows."""
+    return doc.IsWorkshared and DB.WorksharingUtils.GetCheckoutStatus(doc, element.Id) == DB.CheckoutStatus.OwnedByOtherUser
+
+
 def _take_back(change):
     """Roll back a transaction or a group, or raise Unsure."""
     try:
@@ -49,6 +54,10 @@ def _take_back(change):
         gone = False
     if not gone:
         raise Unsure("Revit did not confirm that it took everything back. Look at the project, and undo what should not be there.")
+
+
+class _Nothing(Refused):
+    """No work kept a change."""
 
 
 class Verdict(DB.IFailuresPreprocessor):
@@ -83,9 +92,9 @@ def in_transaction(doc, name, work, warnings):
         made = work()
         if transaction.Commit() != COMMITTED:
             raise Refused(u"Revit took the change back: {}".format(u" ".join(verdict.errors) or "it gave no reason."))
+        warnings += verdict.warnings
         return made
     finally:
-        warnings += verdict.warnings
         try:
             if transaction.HasStarted() and not transaction.HasEnded():
                 _take_back(transaction)
@@ -110,3 +119,27 @@ def in_one_step(doc, name, work):
                 _take_back(group)
         finally:
             group.Dispose()
+
+
+def one_by_one(doc, name, works, warnings):
+    """[(what a work returned, None) or (None, why it was called off, in a sentence)], in order. Every work has a transaction
+    of its own, so that one that Revit refuses costs the others nothing, and all of them are one step to undo. A work that
+    changed nothing returns None, and when that goes for all of them, no step is left behind. Raises when Revit doesn't keep
+    the whole, or when a work breaks."""
+    done = []
+
+    def all_of_them():
+        for work in works:
+            try:
+                done.append((in_transaction(doc, name, work, warnings), None))
+            except Unsure:
+                raise
+            except Refused as reason:
+                done.append((None, u"{}".format(reason)))
+        if all(made is None for made, _ in done):
+            raise _Nothing()
+    try:
+        in_one_step(doc, name, all_of_them)
+    except _Nothing:
+        pass
+    return done
