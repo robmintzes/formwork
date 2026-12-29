@@ -1,0 +1,40 @@
+# -*- coding: utf-8 -*-
+"""Spline to Arcs: which splines can be replaced, and what goes with one."""
+from __future__ import absolute_import, print_function
+
+from pyrevit import DB
+
+from {{ package }}.line_elements import attached_to, in_words, kind_of, out_of_reach
+
+__author__ = {{ author_literal }}
+
+
+def is_spline(element):
+    return isinstance(element, DB.CurveElement) and isinstance(element.GeometryCurve, (DB.NurbSpline, DB.HermiteSpline))
+
+
+def problem_with(doc, element):
+    """Why this spline can't be replaced, in a sentence or two, or None."""
+    if not is_spline(element) or kind_of(element) is None:
+        return "Pick a spline drawn as a detail, model or symbolic line."
+    if element.GeometryCurve.IsClosed:
+        return "This spline is closed. Split it once, then run the tool on the open one."
+    if kind_of(element) == "model" and element.IsReferenceLine:
+        return "This is a reference line, and other geometry in the family may depend on it. Pick a model, symbolic or detail spline."
+    if element.Pinned:
+        return "This spline is pinned. Unpin it, then run the tool again."
+    if element.GroupId != DB.ElementId.InvalidElementId:
+        return "This spline is in a group or an array. Ungroup it, then run the tool again."
+    reason = out_of_reach(doc, element)
+    if reason:
+        return u"This spline is " + reason
+    if doc.IsFamilyDocument:
+        others = attached_to(doc, element)["others"]
+        if others:
+            return u"Other parts of this family depend on this spline, and replacing it would delete them: {}.".format(others)
+    return None
+
+
+def losses(doc, element):
+    """What goes with the spline, in words, or ""."""
+    return in_words(attached_to(doc, element))

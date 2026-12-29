@@ -1,0 +1,626 @@
+# -*- coding: utf-8 -*-
+"""Spline to Arcs: the wall geometry for the Walls step, without Revit.
+
+Where each wall goes when it is built on a converted arc: the arc moved to the
+wall's centerline by the chosen location line, the neighboring centerlines met
+at every joint, the walls that cannot be built, and stations measured along
+the centerline (where Array Along Path measures by default). Also the checks
+made before and after the walls are built, and the result log's lines. The
+page's wallPlan mirrors plan_walls for drawing, so the two must agree.
+
+Every point is a plain (x, y) pair in feet, in plan seen from above. `side` is
+LEFT or RIGHT: the wall's exterior side, looking along the chain from its
+start. `location_ft` (l) is the signed distance from the wall's center to its
+chosen location line, positive toward the exterior.
+"""
+
+from __future__ import absolute_import, division, print_function
+
+import math
+
+import {{ ns }}_arcs_profile as profile
+
+__author__ = {{ author_literal }}
+
+# WallLocationLine values (Autodesk.Revit.DB.WallLocationLine).
+LOC_WALL_CENTER = 0
+LOC_CORE_CENTER = 1
+LOC_FINISH_EXTERIOR = 2
+LOC_FINISH_INTERIOR = 3
+LOC_CORE_EXTERIOR = 4
+LOC_CORE_INTERIOR = 5
+
+# Revit's own names, in Revit's order (the Location Line list on the Wall tool).
+LOCATION_LINE_NAMES = [
+    "Wall Centerline", "Core Centerline", "Finish Face: Exterior",
+    "Finish Face: Interior", "Core Face: Exterior", "Core Face: Interior"]
+
+LEFT = 1
+RIGHT = -1
+
+FACE_CHECK_TOL_FT = 1.0 / 192  # 1/16 in: the chosen line must lie on its arc
+MEET_SNAP_FT = 1e-6  # moved ends this close already meet
+MAX_HEIGHT_FT = 30000.0  # Wall.Create's height limit
+_TWO_PI = 2.0 * math.pi
+
+
+# ----------------------------------------------------------------------------
+# location_line_distance and exterior_sign are Array Along Path's rules, so both
+# tools read a wall's location line the same way.
+# ----------------------------------------------------------------------------
+
+def location_line_distance(loc_line, offsets, width):
+    """Signed distance from a wall's center to its location line, positive
+    toward the exterior.
+
+    offsets -- {WallLocationLine value: CompoundStructure.
+               GetOffsetForLocationLine(value)} or None.
+    Revit's sign convention for those offsets is not documented, so it is
+    calibrated: the finish face exterior lies half the width toward the
+    exterior by definition, and its offset's sign says which way positive
+    points."""
+    half = float(width) / 2.0
+    fallback = {LOC_WALL_CENTER: 0.0, LOC_CORE_CENTER: 0.0,
+                LOC_FINISH_EXTERIOR: half, LOC_FINISH_INTERIOR: -half,
+                LOC_CORE_EXTERIOR: half, LOC_CORE_INTERIOR: -half}
+    if offsets:
+        reference = offsets.get(LOC_FINISH_EXTERIOR)
+        value = offsets.get(loc_line)
+        if reference and abs(reference) > 1e-9 and value is not None:
+            return float(value) if reference > 0 else -float(value)
+    return fallback.get(loc_line, 0.0)
+
+
+def _left3(t):
+    return (-t[1], t[0], 0.0)
+
+
+def _unit3(v):
+    n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) ** 0.5
+    if n < 1e-12:
+        return (0.0, 0.0, 0.0)
+    return (v[0] / n, v[1] / n, v[2] / n)
+
+
+def exterior_sign(orientation, start_tangent):
+    """+1 when the wall's exterior is to the left of its own direction at its
+    start, -1 when to the right. `orientation` is Wall.Orientation."""
+    left = _left3(_unit3(start_tangent))
+    dot = orientation[0] * left[0] + orientation[1] * left[1]
+    return -1 if dot < 0 else 1
+
+
+def location_offsets(offsets, width):
+    """The signed center-to-location-line distance for each of the six
+    location lines, in WallLocationLine order: what the page gets per type."""
+    return [location_line_distance(value, offsets, width) for value in range(6)]
+
+
+# ----------------------------------------------------------------------------
+# Plane geometry
+# ----------------------------------------------------------------------------
+
+def _sub(p, q):
+    return (p[0] - q[0], p[1] - q[1])
+
+
+def _dot(p, q):
+    return p[0] * q[0] + p[1] * q[1]
+
+
+def _cross(p, q):
+    return p[0] * q[1] - p[1] * q[0]
+
+
+def _dist(p, q):
+    return math.hypot(p[0] - q[0], p[1] - q[1])
+
+
+def _mid(p, q):
+    return ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0)
+
+
+def _unit(v):
+    n = math.hypot(v[0], v[1])
+    if n < 1e-12:
+        return (0.0, 0.0)
+    return (v[0] / n, v[1] / n)
+
+
+def _left(t):
+    return (-t[1], t[0])
+
+
+def _norm(angle):
+    angle = math.fmod(angle, _TWO_PI)
+    return angle + _TWO_PI if angle < 0.0 else angle
+
+
+def _on_circle(center, radius, angle):
+    return (center[0] + radius * math.cos(angle), center[1] + radius * math.sin(angle))
+
+
+def _carrier(row, width, l, side, short_ft):
+    """The row's centerline carrier and its moved ends, or a broken carrier
+    when the centerline radius is at or below the short-curve tolerance."""
+    a, m, b = row["a"], row["m"], row["b"]
+    circle = profile.circle_through(a, m, b) if row["kind"] == "arc" else None
+    if circle is None:
+        d = _unit(_sub(b, a))
+        n = _left(d)
+        shift = (-l * side * n[0], -l * side * n[1])
+        start = (a[0] + shift[0], a[1] + shift[1])
+        end = (b[0] + shift[0], b[1] + shift[1])
+        return {"kind": "line", "d": d, "start": start, "end": end, "broken": False,
+                "t_start": d, "t_end": d}
+    cx, cy, r, ccw = circle
+    center = (cx, cy)
+    inward = side if ccw else -side
+    r_c = r + l * inward
+    half = width / 2.0
+    lowest = min(r_c, r_c - half * inward, r_c + half * inward)
+    turn = 1.0 if ccw else -1.0
+    angle_a = math.atan2(a[1] - cy, a[0] - cx)
+    angle_b = math.atan2(b[1] - cy, b[0] - cx)
+    sweep0 = _norm(angle_b - angle_a) if ccw else _norm(angle_a - angle_b)
+    radial_a = (math.cos(angle_a), math.sin(angle_a))
+    radial_b = (math.cos(angle_b), math.sin(angle_b))
+    carrier = {"kind": "arc", "c": center, "r0": r, "r": r_c, "ccw": ccw, "turn": turn,
+               "sweep0": sweep0, "lowest": lowest,
+               "t_start": (-radial_a[1] * turn, radial_a[0] * turn),
+               "t_end": (-radial_b[1] * turn, radial_b[0] * turn)}
+    if lowest <= short_ft:
+        carrier.update({"broken": True, "start": a, "end": b})
+    else:
+        carrier.update({"broken": False, "start": _on_circle(center, r_c, angle_a),
+                        "end": _on_circle(center, r_c, angle_b)})
+    return carrier
+
+
+def _line_line(p1, d1, p2, d2):
+    den = _cross(d1, d2)
+    if abs(den) < 1e-12:
+        return []
+    t = _cross(_sub(p2, p1), d2) / den
+    return [(p1[0] + t * d1[0], p1[1] + t * d1[1])]
+
+
+def _line_circle(p, d, center, radius):
+    f = _sub(p, center)
+    half_b = _dot(f, d)
+    c = _dot(f, f) - radius * radius
+    disc = half_b * half_b - c
+    if disc < 0.0:
+        if disc < -1e-12 * max(1.0, radius * radius):
+            return []
+        disc = 0.0
+    root = math.sqrt(disc)
+    return [(p[0] + t * d[0], p[1] + t * d[1]) for t in (-half_b - root, -half_b + root)]
+
+
+def _circle_circle(c1, r1, c2, r2):
+    d = _dist(c1, c2)
+    if d < 1e-12:
+        return []
+    along = (d * d + r1 * r1 - r2 * r2) / (2.0 * d)
+    h2 = r1 * r1 - along * along
+    if h2 < 0.0:
+        if h2 < -1e-12 * max(1.0, r1 * r1):
+            return []
+        h2 = 0.0
+    h = math.sqrt(h2)
+    u = ((c2[0] - c1[0]) / d, (c2[1] - c1[1]) / d)
+    base = (c1[0] + along * u[0], c1[1] + along * u[1])
+    return [(base[0] - h * u[1], base[1] + h * u[0]), (base[0] + h * u[1], base[1] - h * u[0])]
+
+
+def _intersections(first, second):
+    if first["kind"] == "line" and second["kind"] == "line":
+        return _line_line(first["start"], first["d"], second["start"], second["d"])
+    if first["kind"] == "line":
+        return _line_circle(first["start"], first["d"], second["c"], second["r"])
+    if second["kind"] == "line":
+        return _line_circle(second["start"], second["d"], first["c"], first["r"])
+    return _circle_circle(first["c"], first["r"], second["c"], second["r"])
+
+
+def _meet(first, second, joint, width):
+    """Where two neighboring centerlines meet: their moved ends when those
+    already touch, else the carriers' intersection nearest the moved ends.
+    None when there is none within the wall's width of the joint."""
+    e, s = first["end"], second["start"]
+    if _dist(e, s) <= MEET_SNAP_FT:
+        return _mid(e, s)
+    reference = _mid(e, s)
+    best = None
+    for point in _intersections(first, second):
+        if best is None or _dist(point, reference) < _dist(best, reference):
+            best = point
+    if best is None or _dist(best, joint) > width:
+        return None
+    return best
+
+
+def _kink_deg(first, second):
+    cosine = _dot(first["t_end"], second["t_start"])
+    return math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
+
+
+def _shape(carrier, start, end):
+    """(a, m, b, radius_ft, signed length) of a wall from its met ends."""
+    if carrier["kind"] == "line":
+        length = _dot(_sub(end, start), carrier["d"])
+        return start, _mid(start, end), end, None, length
+    c, r, turn = carrier["c"], carrier["r"], carrier["turn"]
+    angle_a = math.atan2(start[1] - c[1], start[0] - c[0])
+    angle_b = math.atan2(end[1] - c[1], end[0] - c[0])
+    sweep = _norm(angle_b - angle_a) if turn > 0 else _norm(angle_a - angle_b)
+    if abs((sweep - _TWO_PI) - carrier["sweep0"]) < abs(sweep - carrier["sweep0"]):
+        sweep -= _TWO_PI
+    middle = _on_circle(c, r, angle_a + turn * sweep / 2.0)
+    return start, middle, end, r, sweep * r
+
+
+def plan_walls(rows, width_ft, location_ft, side, short_ft):
+    """The walls built on a fitted chain, with their neighbors met at every joint.
+
+    rows -- [{"kind": "arc"|"line"|"invalid", "a", "m", "b"}] in chain order.
+    width_ft -- the wall type's width; location_ft -- l; side -- LEFT or RIGHT;
+    short_ft -- Revit's short-curve tolerance.
+
+    Returns {"walls": [{"index", "kind", "a", "m", "b", "radius_ft",
+    "length_ft", "station_start_ft", "station_end_ft"}], "joints": [{"index",
+    "point", "station_ft"}], "problems": [...], "length_ft", "shortest_ft"}.
+    a, m, b are the met centerline's start, middle, and end. Problems, in this
+    order: "too_tight" per wall (radius_ft, reach_ft), "cannot_meet" per joint
+    (kink_deg), "too_short" per wall (length_ft). Any "invalid" row returns
+    only "invalid_segment" problems: a fit with a failed segment plans no walls.
+    """
+    empty = {"walls": [], "joints": [], "problems": [], "length_ft": 0.0, "shortest_ft": None}
+    invalid = [{"code": "invalid_segment", "index": i} for i, row in enumerate(rows)
+               if row.get("kind") not in ("arc", "line")
+               or row.get("a") is None or row.get("b") is None
+               or (row.get("kind") == "arc" and row.get("m") is None)]
+    if invalid:
+        empty["problems"] = invalid
+        return empty
+    if not rows:
+        return empty
+    # Plan relative to the chain's start: in project coordinates thousands of
+    # feet out, a near-tangent joint's circle intersection loses its digits and
+    # a 0.0003 deg kink reads as too sharp to meet.
+    ox, oy = float(rows[0]["a"][0]), float(rows[0]["a"][1])
+
+    def there(p):
+        return None if p is None else (float(p[0]) - ox, float(p[1]) - oy)
+
+    def back(p):
+        return None if p is None else (p[0] + ox, p[1] + oy)
+
+    local = [{"kind": row["kind"], "a": there(row["a"]), "m": there(row.get("m")), "b": there(row["b"])}
+             for row in rows]
+    plan = _plan_local(local, width_ft, location_ft, side, short_ft)
+    for wall in plan["walls"]:
+        wall["a"], wall["m"], wall["b"] = back(wall["a"]), back(wall["m"]), back(wall["b"])
+    for joint in plan["joints"]:
+        joint["point"] = back(joint["point"])
+    return plan
+
+
+def _plan_local(rows, width_ft, location_ft, side, short_ft):
+    """plan_walls on rows already moved near the origin."""
+    width = float(width_ft)
+    l = float(location_ft)
+    carriers = [_carrier(row, width, l, side, float(short_ft)) for row in rows]
+    problems = []
+    for i, carrier in enumerate(carriers):
+        if carrier["kind"] == "arc" and carrier["broken"]:
+            problems.append({"code": "too_tight", "index": i, "radius_ft": carrier["r0"],
+                             "reach_ft": carrier["r0"] - carrier["lowest"]})
+
+    starts = [carrier["start"] for carrier in carriers]
+    ends = [carrier["end"] for carrier in carriers]
+    met = []
+    for j in range(len(rows) - 1):
+        first, second = carriers[j], carriers[j + 1]
+        if first["broken"] or second["broken"]:
+            met.append(None)
+            continue
+        joint = _mid(rows[j]["b"], rows[j + 1]["a"])
+        point = _meet(first, second, joint, width)
+        if point is None:
+            problems.append({"code": "cannot_meet", "index": j, "kink_deg": _kink_deg(first, second)})
+            met.append(None)
+            continue
+        ends[j] = point
+        starts[j + 1] = point
+        met.append(point)
+
+    walls = []
+    station = 0.0
+    for i, carrier in enumerate(carriers):
+        if carrier["broken"]:
+            row = rows[i]
+            a, m, b = row["a"], row["m"], row["b"]
+            radius = carrier["r"]
+            length = carrier["sweep0"] * max(carrier["r"], 0.0)
+        else:
+            a, m, b, radius, length = _shape(carrier, starts[i], ends[i])
+            if length <= float(short_ft):
+                problems.append({"code": "too_short", "index": i, "length_ft": max(length, 0.0)})
+        length = max(length, 0.0)
+        walls.append({"index": i, "kind": carrier["kind"], "a": a, "m": m, "b": b,
+                      "radius_ft": radius, "length_ft": length,
+                      "station_start_ft": station, "station_end_ft": station + length})
+        station += length
+
+    joints = []
+    for j in range(len(rows) - 1):
+        point = met[j] if met[j] is not None else _mid(walls[j]["b"], walls[j + 1]["a"])
+        joints.append({"index": j, "point": point, "station_ft": walls[j]["station_end_ft"]})
+
+    return {"walls": walls, "joints": joints, "problems": problems, "length_ft": station,
+            "shortest_ft": min([wall["length_ft"] for wall in walls])}
+
+
+def wall_face_segments(segments, wall_plan, width_ft, side, face_key):
+    """The dimension planner's segments as the built walls' chosen face.
+
+    segments -- [{"index", "kind", "radius_ft", "length_ft"}] as fitted;
+    wall_plan -- plan_walls' result; face_key -- "exterior" or "interior".
+
+    With Delete the arcs on, the dimensions measure a wall's side face, not
+    the arc the wall was built on, so the planner has to filter and group by
+    the face's radius and length. The exterior lies on `side` of travel
+    (_carrier), and the left of a counterclockwise arc is its center, so a
+    counterclockwise wall with its exterior on the left has its exterior on
+    the smaller radius: 9.75 ft exterior and 10.25 ft interior about a 10 ft
+    centerline, 6 in wide. face_r * sweep leaves the miters out; at a joint
+    Revit measures the mitered edge.
+
+    A segment without a wall in the plan comes back as it was. One whose wall
+    is straight, or whose face has no radius left, comes back as a line: no
+    curved face, nothing to dimension.
+    """
+    by_index = {}
+    for wall in wall_plan.get("walls") or []:
+        by_index[wall["index"]] = wall
+    face_sign = -1 if face_key == "interior" else 1
+    out = []
+    for segment in segments:
+        wall = by_index.get(segment.get("index"))
+        if segment.get("kind") != "arc" or wall is None:
+            out.append(dict(segment))
+            continue
+        circle = None
+        radius = wall.get("radius_ft")
+        if wall.get("kind") == "arc" and radius is not None and radius > 0.0:
+            circle = profile.circle_through(wall["a"], wall["m"], wall["b"])
+        face_r = None
+        if circle is not None:
+            turn = 1 if circle[3] else -1
+            face_r = radius - turn * side * face_sign * (float(width_ft) / 2.0)
+        if face_r is None or face_r <= 0.0:
+            straight = dict(segment)
+            straight.update({"kind": "line", "radius_ft": None})
+            out.append(straight)
+            continue
+        out.append({"index": segment["index"], "kind": "arc", "radius_ft": face_r,
+                    "length_ft": wall["length_ft"] / radius * face_r, "bend_sign": turn})
+    return out
+
+
+# ----------------------------------------------------------------------------
+# Checks around the build
+# ----------------------------------------------------------------------------
+
+def top_problem(base_elevation_ft, base_offset_ft, top_mode, height_ft, top_elevation_ft, top_offset_ft):
+    """None when the top is buildable, else {"code": "height"} (an unconnected
+    height outside Wall.Create's 0 to 30000 ft) or {"code": "top_below_base"}
+    (the top level plus its offset not above the base level plus its offset)."""
+    if top_mode == "level":
+        top = float(top_elevation_ft) + float(top_offset_ft)
+        base = float(base_elevation_ft) + float(base_offset_ft)
+        if top - base <= 1e-9:
+            return {"code": "top_below_base"}
+        return None
+    height = float(height_ft)
+    if not (0.0 < height <= MAX_HEIGHT_FT):
+        return {"code": "height"}
+    return None
+
+
+def chain_tangent_at(point_xy, start_xy, start_tangent_xy, end_xy, end_tangent_xy):
+    """The chain's direction at whichever end of a wall's curve `point_xy` is.
+
+    Wall.Orientation is the exterior normal at the wall's own start. If Revit
+    stores the wall's curve reversed, that start is the chain's end there, so
+    the flip compares against the chain's tangent at that point."""
+    to_start = _dist(point_xy, start_xy)
+    to_end = _dist(point_xy, end_xy)
+    return start_tangent_xy if to_start <= to_end else end_tangent_xy
+
+
+def flip_needed(orientation_xy, start_tangent_xy, side):
+    """True when a built wall's exterior is not on the chosen side of travel.
+    orientation_xy is Wall.Orientation; start_tangent_xy the wall's direction
+    at its start, both in plan."""
+    orientation = (orientation_xy[0], orientation_xy[1], 0.0)
+    tangent = (start_tangent_xy[0], start_tangent_xy[1], 0.0)
+    return exterior_sign(orientation, tangent) != side
+
+
+def face_check(exterior_offset_ft, interior_offset_ft, width_ft, location_ft):
+    """None when a built wall's chosen location line lies on its arc.
+
+    The offsets are measured from a point on the arc along the chosen exterior
+    direction to the wall's exterior and interior side faces; they should be
+    w/2 - l and -(w/2 + l). Returns {"code": "face_off_arc", "distance_ft"}
+    (the larger miss) beyond 1/16 in, or {"code": "faces_unreadable"} when a
+    face could not be measured."""
+    if exterior_offset_ft is None or interior_offset_ft is None:
+        return {"code": "faces_unreadable"}
+    half = float(width_ft) / 2.0
+    l = float(location_ft)
+    miss = max(abs(float(exterior_offset_ft) - (half - l)),
+               abs(float(interior_offset_ft) + (half + l)))
+    if miss > FACE_CHECK_TOL_FT:
+        return {"code": "face_off_arc", "distance_ft": miss}
+    return None
+
+
+def problem_text(problem, units_key, short_ft):
+    """One plain sentence for a plan, top, or face-check problem, lengths in
+    the page unit. The page's wallProblemText says the same things."""
+    fmt = lambda feet: profile.format_length(feet, units_key)  # noqa: E731
+    code = problem.get("code")
+    index = int(problem.get("index", 0)) + 1
+    if code == "too_tight":
+        return "Wall %d: the arc's radius is %s, but the wall reaches %s toward its center." % (
+            index, fmt(problem["radius_ft"]), fmt(problem["reach_ft"]))
+    if code == "cannot_meet":
+        return u"Joint %d: the arcs turn %.1f\u00b0, too sharp for these walls to meet." % (
+            index, problem["kink_deg"])
+    if code == "too_short":
+        return "Wall %d: trimmed to %s on its centerline where it meets its neighbors." % (
+            index, fmt(problem["length_ft"]))
+    if code == "invalid_segment":
+        return "Piece %d is outside the limits, so no wall can be built on it." % index
+    if code == "height":
+        return u"The unconnected height must be more than 0 and at most %s." % fmt(MAX_HEIGHT_FT)
+    if code == "top_below_base":
+        return "The top level plus its offset must be above the base level plus its offset."
+    if code == "face_off_arc":
+        name = LOCATION_LINE_NAMES[int(problem.get("location_line", LOC_WALL_CENTER))]
+        return "Wall %d: its %s is %s off its arc." % (index, name, fmt(problem["distance_ft"]))
+    if code == "faces_unreadable":
+        return ("Wall %d: its side faces could not be measured, so its placement "
+                "could not be checked." % index)
+    return "Wall %d: %s" % (index, code)
+
+
+# ----------------------------------------------------------------------------
+# The page's payload. Every refusal is a ValueError that names the field.
+# ----------------------------------------------------------------------------
+
+def _request_float(raw, key):
+    value = raw.get(key)
+    # None is refused before float(): IronPython 2.7 raises SystemError for
+    # float(None), which no caller of these requests would take for a bad field.
+    if value is None or isinstance(value, bool):
+        raise ValueError("%s is not a number" % key)
+    try:
+        number = float(value)
+    except Exception:           # IronPython has more kinds for this than Python
+        raise ValueError("%s is not a number" % key)
+    if number != number or number in (float("inf"), float("-inf")):
+        raise ValueError("%s is not a finite number" % key)
+    return number
+
+
+def _request_int(raw, key, low=None, high=None):
+    number = _request_float(raw, key)
+    if number != int(number) or (low is not None and number < low) or (high is not None and number > high):
+        raise ValueError("%s is out of range" % key)
+    return int(number)
+
+
+def _side(raw):
+    exterior = raw.get("exterior")
+    if exterior not in ("left", "right"):
+        raise ValueError("exterior must be left or right")
+    return LEFT if exterior == "left" else RIGHT
+
+
+def wall_dimensions_request(raw):
+    """placement_request, or None when the dimensions stay on the arcs (walls
+    off, or the arcs kept)."""
+    return placement_request(raw) if isinstance(raw, dict) and raw.get("delete_arcs") else None
+
+
+def placement_request(raw):
+    """What decides where the walls go in plan, from the page's walls payload:
+    {"type_id", "location_line", "side"}. None when walls are off. Raises
+    ValueError naming the first bad field. The heights and levels are not
+    read: a half-typed height does not move a wall in plan."""
+    if not isinstance(raw, dict) or not raw.get("enabled"):
+        return None
+    return {"type_id": _request_int(raw, "type_id"),
+            "location_line": _request_int(raw, "location_line", 0, 5),
+            "side": _side(raw)}
+
+
+def walls_request(raw):
+    """The page's walls payload for the build, checked and typed; None when
+    walls are off. Raises ValueError naming the first bad field."""
+    if not isinstance(raw, dict) or not raw.get("enabled"):
+        return None
+    side = _side(raw)
+    top_mode = raw.get("top_mode")
+    if top_mode not in ("unconnected", "level"):
+        raise ValueError("top_mode must be unconnected or level")
+    request = {
+        "type_id": _request_int(raw, "type_id"),
+        "location_line": _request_int(raw, "location_line", 0, 5),
+        "exterior": raw["exterior"],
+        "side": side,
+        "base_level_id": _request_int(raw, "base_level_id"),
+        "base_offset_ft": _request_float(raw, "base_offset_ft"),
+        "top_mode": top_mode,
+        "height_ft": _request_float(raw, "height_ft"),
+        "top_level_id": _request_int(raw, "top_level_id") if top_mode == "level" else None,
+        "top_offset_ft": _request_float(raw, "top_offset_ft"),
+        "join": bool(raw.get("join", True)),
+        "delete_arcs": bool(raw.get("delete_arcs", False)),
+    }
+    return request
+
+
+# ----------------------------------------------------------------------------
+# Defaults and the result log
+# ----------------------------------------------------------------------------
+
+def default_walls(units_key):
+    """First-use walls settings in wire units (feet): Revit's Wall-tool
+    defaults, with a 10' 0" or 3000 mm unconnected height."""
+    metric = units_key != "ft" and units_key in profile.UNIT_FORMAT
+    return {"location_line": LOC_WALL_CENTER, "exterior": "left", "base_offset_ft": 0.0,
+            "top_mode": "unconnected", "height_ft": 3000.0 / 304.8 if metric else 10.0,
+            "top_offset_ft": 0.0, "join": True, "delete_arcs": False}
+
+
+def walls_log_lines(request, type_name, width_ft, level_names, plan, units_key, warnings):
+    """The result log's walls lines, lengths in the page unit.
+
+    request -- the walls payload; level_names -- {"base": name, "top": name or
+    None}; warnings -- Revit warning texts absorbed at commit."""
+    fmt = lambda feet: profile.format_length(feet, units_key)  # noqa: E731
+    loc = int(request.get("location_line", LOC_WALL_CENTER))
+    lines = [
+        u"Wall type: %s, %s wide." % (type_name, fmt(width_ft)),
+        "Location line: %s, on the arcs." % LOCATION_LINE_NAMES[loc],
+        "Exterior: %s of the line, looking along the arcs from the start."
+        % ("right" if request.get("exterior") == "right" else "left"),
+        u"Base: %s, offset %s." % (level_names.get("base"), fmt(request.get("base_offset_ft", 0.0))),
+    ]
+    if request.get("top_mode") == "level":
+        lines.append(u"Top: up to %s, offset %s." % (level_names.get("top"),
+                                                     fmt(request.get("top_offset_ft", 0.0))))
+    else:
+        lines.append("Top: Unconnected, %s high." % fmt(request.get("height_ft", 0.0)))
+    if request.get("join", True):
+        lines.append("Joins: the walls join at the joints.")
+    else:
+        lines.append("Joins: off; the walls do not join at their ends.")
+    if request.get("delete_arcs"):
+        lines.append("Arcs: deleted after the walls were built and checked.")
+    else:
+        lines.append("Arcs: kept.")
+    if plan.get("shortest_ft") is not None:
+        lines.append("Shortest wall, on its centerline: %s." % fmt(plan["shortest_ft"]))
+    lines.append("Measured along the walls' centerlines:")
+    lines.append(profile.joint_stations_line([j["station_ft"] for j in plan.get("joints", [])],
+                                             units_key))
+    for text in warnings or []:
+        lines.append(u"Revit warning: %s" % text)
+    return lines

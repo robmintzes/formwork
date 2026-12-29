@@ -1,0 +1,164 @@
+# -*- coding: utf-8 -*-
+r"""Spline to Arcs: the per-user preference store.
+
+Remembers the four fit settings, the seven preview layer toggles, and the Walls
+step's placement settings between launches, in
+%LOCALAPPDATA%\{{ ns }}\spline-to-arcs.json. Values are kept in the page's wire
+units (inches, degrees, feet), so a setting means the same in a metric and an
+imperial project. What decides what a run makes or deletes is not remembered:
+dimensions, Build walls, and Delete the arcs. Neither is what belongs to one
+spline: the base level, and the exterior side, which goes by the way the spline
+was drawn. Wall types and levels are kept by name; a name missing from a project
+falls back to the default on the page.
+
+A damaged, cut short, oversize, or newer file must never be the reason the tool
+will not open, so anything this build cannot read reads as "no preferences" and
+the defaults apply. A remembered value outside today's range is dropped rather
+than clamped into a value the user never chose.
+"""
+
+from __future__ import absolute_import, division, print_function
+
+import io
+import json
+import os
+
+__author__ = {{ author_literal }}
+
+#: Per-user, per-machine. Nothing here is a project deliverable or a shared standard.
+PREFERENCES_FILE = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+                                "{{ ns }}", "spline-to-arcs.json")
+STORE_LIMIT = 64 * 1024
+VERSION = 1
+LAYER_KEYS = ("legend", "analysis", "source", "joints", "comb", "strip", "walls")
+
+# The ranges the tool clamps fit settings to.
+_RANGES = {
+    "tolerance_in": (0.05, 6.0),
+    "min_length_in": (1.0, 120.0),
+    "max_angle_deg": (0.0, 45.0),
+}
+
+# The Walls step's remembered numbers, in feet.
+_WALL_RANGES = {
+    "base_offset_ft": (-100.0, 100.0),
+    "height_ft": (0.1, 1000.0),
+    "top_offset_ft": (-100.0, 100.0),
+}
+_WALL_CHOICES = {
+    "top_mode": ("unconnected", "level"),
+}
+_WALL_NAMES = ("type_name", "top_level_name")
+_WALL_FLAGS = ("join",)
+_NAME_LIMIT = 256
+
+try:
+    _STRING_TYPES = (basestring,)  # noqa: F821 - IronPython 2.7
+except NameError:
+    _STRING_TYPES = (str,)
+
+
+def _number(value, low, high):
+    """value as a float inside [low, high], else None. Booleans and strings are not numbers here."""
+    if isinstance(value, bool) or isinstance(value, _STRING_TYPES) or value is None:
+        return None
+    try:
+        number = float(value)
+    except Exception:
+        return None
+    if number != number or number < low or number > high:
+        return None
+    return number
+
+
+def _normalize_walls(raw):
+    """The Walls step's remembered settings this build understands."""
+    kept = {}
+    if not isinstance(raw, dict):
+        return kept
+    for key in _WALL_NAMES:
+        value = raw.get(key)
+        if isinstance(value, _STRING_TYPES) and 0 < len(value) <= _NAME_LIMIT:
+            kept[key] = value
+    location = _number(raw.get("location_line"), 0.0, 5.0)
+    if location is not None and location == int(location):
+        kept["location_line"] = int(location)
+    for key, choices in _WALL_CHOICES.items():
+        if raw.get(key) in choices:
+            kept[key] = raw[key]
+    for key, (low, high) in _WALL_RANGES.items():
+        number = _number(raw.get(key), low, high)
+        if number is not None:
+            kept[key] = number
+    for key in _WALL_FLAGS:
+        if isinstance(raw.get(key), bool):
+            kept[key] = raw[key]
+    return kept
+
+
+def normalize_preferences(raw):
+    """Only the keys and values this build understands; anything else is dropped."""
+    kept = {}
+    if not isinstance(raw, dict):
+        return kept
+    for key, (low, high) in _RANGES.items():
+        number = _number(raw.get(key), low, high)
+        if number is not None:
+            kept[key] = number
+    if isinstance(raw.get("enforce_tangency"), bool):
+        kept["enforce_tangency"] = raw["enforce_tangency"]
+    layers = raw.get("layers")
+    if isinstance(layers, dict):
+        flags = {}
+        for key in LAYER_KEYS:
+            if isinstance(layers.get(key), bool):
+                flags[key] = layers[key]
+        if flags:
+            kept["layers"] = flags
+    walls = _normalize_walls(raw.get("walls"))
+    if walls:
+        kept["walls"] = walls
+    return kept
+
+
+def read_preferences(path=PREFERENCES_FILE):
+    """The remembered preferences, normalized; {} when there are none this build can read."""
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > STORE_LIMIT:
+            return {}
+        stream = io.open(path, "r", encoding="utf-8")
+        try:
+            data = json.loads(stream.read())
+        finally:
+            stream.close()
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    version = _number(data.get("version", VERSION), 0.0, float("inf"))
+    if version is None or version > VERSION:
+        return {}
+    return normalize_preferences(data)
+
+
+def write_preferences(raw, path=PREFERENCES_FILE):
+    """Normalize and save the preferences; return what was saved."""
+    kept = normalize_preferences(raw)
+    folder = os.path.dirname(path)
+    if folder and not os.path.isdir(folder):
+        try:
+            os.makedirs(folder)
+        except OSError:
+            if not os.path.isdir(folder):
+                raise
+    data = {"version": VERSION}
+    data.update(kept)
+    # Not ensure_ascii: on pyRevit's IronPython 2.7 it raises UnicodeDecodeError
+    # for a name such as a German wall type's, so the file is UTF-8 instead.
+    text = u"" + json.dumps(data, sort_keys=True, ensure_ascii=False)
+    stream = io.open(path, "w", encoding="utf-8")
+    try:
+        stream.write(text)
+    finally:
+        stream.close()
+    return kept

@@ -422,6 +422,65 @@ result = {"text": dumps({
 }).encode("unicode_escape")}
 """
 
+# The shared transactions, with real .NET errors in the place of Revit's: what a user reads is one sentence.
+CHANGES_SCRIPT = r"""import sys, types, System
+
+sys.path[:0] = [case["lib"], case["support"]]
+import revit_curves
+found = revit_curves.modules(revit_curves.project()[0])
+kinds = found["Autodesk.Revit.Exceptions"]
+kinds.ArgumentException, kinds.InvalidOperationException = System.ArgumentException, System.InvalidOperationException
+kinds.RegenerationFailedException = System.ObjectDisposedException
+for name in ("CorruptModelException", "ModificationForbiddenException", "ModificationOutsideTransactionException"):
+    setattr(kinds, name, System.ObjectDisposedException)
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+from bimxbert_web.changes import refused
+
+def failing(kind, *words):
+    def fail():
+        raise kind(*words)
+    return fail
+said = [refused(failing(System.ArgumentException, "The curve is too short.", "curve"))[1],
+        refused(failing(System.InvalidOperationException, "Not now."))[1], refused(lambda: 7)[0]]
+try:
+    refused(failing(System.ObjectDisposedException, "document"))
+except Exception:
+    said.append("raised")
+result = {"said": said}
+"""
+
+# Spline to Arcs' whole Python but the window, on the stand-in Revit: division, .NET lists, a class that Revit
+# would call back, and names that aren't ASCII.
+SPLINE_SCRIPT = r"""import sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_curves
+doc, source = revit_curves.project()
+found = revit_curves.modules(doc)
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_arcs_annotate as annotate
+import bimxbert_arcs_build as build
+import bimxbert_arcs_fitter as fitter
+import bimxbert_arcs_lines as lines
+import bimxbert_arcs_profile as profile
+import bimxbert_arcs_run as runner
+from bimxbert_web.bridge import dumps
+
+plane = fitter.Plane(source, doc.ActiveView)
+fit = fitter.Fitter(source.GeometryCurve, fitter.settings_from({"tolerance_in": u"0.5"}), "mm").fit()
+offered = build.for_page(doc, source, plane, "mm")
+walls = dict(offered["defaults"], enabled=True, delete_arcs=True, type_id=offered["types"][1]["id"], base_level_id=offered["default_level_id"])
+dimensions = {"place_dimensions": True, "arc_length": True, "wall_face": u"interior"}
+plan = runner.plan(doc, source, plane, fit, {"walls": walls, "dimensions": dimensions}, "mm")
+page = dumps({"segments": fitter.segments_for_page(fit, plane, profile.chain_layout(fit.rows(plane.xy))),
+              "bends": fitter.bends_for_page(source.GeometryCurve, plane), "walls": build.drawing(doc, plane, fit, walls, None)})
+done = runner.run(doc, plan)
+result = {"text": dumps({"status": done["status"], "summary": done["summary"], "log": done["log"], "events": doc.events[-4:], "page": len(page) > 5000,
+                         "left": [type(element).__name__ for element in doc.all() if type(element).__name__ in ("DetailCurve", "Wall")]}).encode("unicode_escape")}
+"""
+
 COMPILE_SCRIPT = """\
 import sys
 
@@ -761,7 +820,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -837,6 +896,35 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_renumber_along_path_on_netcore(self) -> None:
         self._renumber_run(ironpython.NETCORE)
+
+    def _spline_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Elements.panel/SplineToArcs.pushbutton"))
+        case = {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)}
+        result, details = self._run(runtime, SPLINE_SCRIPT, case)
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual((found["status"], found["summary"]), ("success", "The spline is now 8 walls and 14 dimensions"), details)
+        self.assertIn('Wall type: Möbel - 6", 152 mm wide.', found["log"], details)
+        self.assertEqual(found["left"], ["Wall"] * 8, details)
+        self.assertTrue(found["page"], details)
+        self.assertEqual(found["events"], ["commit Spline to Arcs", "start Dimension the walls", "commit Dimension the walls",
+                                           "one step: Spline to Arcs"], details)
+
+    def test_a_refusal_is_one_sentence(self) -> None:
+        for runtime in (ironpython.NETFX, ironpython.NETCORE):
+            with self.subTest(runtime=runtime):
+                self._engine(runtime)
+                self._prepare_workspace()
+                result, details = self._run(runtime, CHANGES_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support")})
+                self.assertEqual(result["said"][0].split(" (")[0], "The curve is too short.", details)
+                self.assertEqual(result["said"][1:], ["Not now.", 7, "raised"], details)
+
+    def test_spline_to_arcs_on_netfx(self) -> None:
+        self._spline_run(ironpython.NETFX)
+
+    def test_spline_to_arcs_on_netcore(self) -> None:
+        self._spline_run(ironpython.NETCORE)
 
     def test_array_along_path_on_netfx(self) -> None:
         self._array_modules(ironpython.NETFX)

@@ -731,6 +731,109 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R16",
+      "title": "Spline to Arcs",
+      "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/spline_to_arcs/script.py.tmpl",
+            "formwork_engine/templates/spline_to_arcs/fitter.py.tmpl",
+            "formwork_engine/templates/spline_to_arcs/build.py.tmpl",
+            "formwork_engine/templates/spline_to_arcs/annotate.py.tmpl",
+            "formwork_engine/templates/spline_to_arcs/run.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/family_lines.py",
+          "targets": [
+            "formwork_engine/templates/spline_to_arcs/lines.py.tmpl",
+            "formwork_engine/templates/web_host/line_elements.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/revit_errors.py",
+          "targets": [
+            "formwork_engine/templates/web_host/changes.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/fit_profile.py",
+          "targets": [
+            "formwork_engine/templates/spline_to_arcs/profile.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/sta_walls.py",
+          "targets": [
+            "formwork_engine/templates/spline_to_arcs/walls.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/dimension_plan.py",
+          "targets": [
+            "formwork_engine/templates/spline_to_arcs/dimensions.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/sta_settings.py",
+          "targets": [
+            "formwork_engine/templates/spline_to_arcs/preferences.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/preview_frame.py",
+          "targets": [
+            "formwork_engine/templates/web_host/preview_frame.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/spline_to_arcs_ui.html",
+          "targets": [
+            "formwork_engine/templates/spline_to_arcs/tool.html.tmpl",
+            "formwork_engine/templates/spline_to_arcs/tool.css.tmpl",
+            "formwork_engine/templates/spline_to_arcs/tool.js.tmpl",
+            "formwork_engine/templates/spline_to_arcs/fit-preview.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/sta-motion.js",
+          "targets": [
+            "formwork_engine/templates/spline_to_arcs/fit-preview.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/sta-motion.css",
+          "targets": [
+            "formwork_engine/templates/spline_to_arcs/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/spline_to_arcs/spec.md.tmpl",
+            "formwork_engine/templates/spline_to_arcs/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/Spline to Arcs.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/spline_to_arcs/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "docs/toolbar/tools/spline-to-arcs.md",
+          "targets": [
+            "formwork_engine/templates/spline_to_arcs/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

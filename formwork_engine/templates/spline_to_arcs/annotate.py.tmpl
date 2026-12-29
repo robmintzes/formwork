@@ -1,0 +1,251 @@
+# -*- coding: utf-8 -*-
+"""Spline to Arcs: radius and arc length dimensions, on the new arcs or on the walls that stand where they were.
+
+Revit has both kinds in projects from 2025 on. A dimension that Revit turns down is a note, and never costs the
+conversion. A curved wall is dimensioned on one of its faces: its centerline has nothing to refer to.
+"""
+from __future__ import absolute_import, division, print_function
+import math
+
+from pyrevit import DB
+from System.Collections.Generic import List
+
+from {{ package }}.changes import refused
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+import {{ ns }}_arcs_build as build
+
+__author__ = {{ author_literal }}
+
+AVAILABLE = hasattr(DB, "RadialDimension") and hasattr(DB, "ArcLengthDimension")
+TOO_OLD = "Dimensions need Revit 2025 or later. Arcs and walls work in this version."
+IN_FAMILY = "This tool places dimensions in projects only. Add them to the arcs with Revit's own tools."
+INCHES = 12.0
+SAME_FACE = 1.0 / 192.0         # feet: 1/16 inch, how close an edge has to be to the face it belongs to
+SAME_HEIGHT = 1e-4
+LEAST_RADIUS = 0.25             # feet, of the arc that a dimension's text sits on
+TYPICAL = "TYP"
+
+
+def why_not(doc):
+    return IN_FAMILY if doc.IsFamilyDocument else "" if AVAILABLE else TOO_OLD
+
+
+def types(doc, style):
+    """[{"id", "name"}] of the project's dimension types of one style, by name."""
+    found = [{"id": eid_int(each.Id), "name": build.name_of(each)}
+             for each in DB.FilteredElementCollector(doc).OfClass(DB.DimensionType) if each.StyleType == style]
+    return sorted((entry for entry in found if entry["name"]), key=lambda entry: entry["name"].lower())
+
+
+def for_page(doc):
+    """What the page's dimensions step offers."""
+    reason = why_not(doc)
+    return {"available": not reason, "reason": reason,
+            "radial_types": [] if reason else types(doc, DB.DimensionStyleType.Radial),
+            "arc_length_types": [] if reason else types(doc, DB.DimensionStyleType.ArcLength)}
+
+
+# -- what to measure ---------------------------------------------------------------------------
+
+class Target(object):
+    """What one dimension refers to. ``radial`` is the reference for its radius. ``find`` looks for what its length needs
+    once that is asked for: (the arc itself, the reference to it, references to its two ends), or None. ``outward`` says on
+    which side the text goes."""
+
+    def __init__(self, label, radial, find, outward=True):
+        self.label, self.radial, self.find, self.outward = label, radial, find, outward
+
+
+def of_line(index, line):
+    curve = line.GeometryCurve
+
+    def find():
+        ends = _ends(curve)
+        return None if ends is None else (curve, curve.Reference, ends)
+    return Target("Piece {}".format(index + 1), curve.Reference, find)
+
+
+def of_wall(index, wall, face, view):
+    """The wall's exterior or interior face, and that face's lowest edge."""
+    middle = wall.Location.Curve
+    round_faces = {} if not isinstance(middle, DB.Arc) else dict(
+        (side, _round_face(wall, side, middle.Center)) for side in ("exterior", "interior"))
+    nothing = None, None, 0
+    reference, radius, count = round_faces.get(face, nothing)
+    other = round_faces.get("interior" if face == "exterior" else "exterior", nothing)[1]
+
+    def find():
+        if count > 1:                   # each would measure only a part
+            return None
+        edge, ends = _lowest_edge(wall, view, reference, middle.Center, radius, other)
+        return None if edge is None else (edge.AsCurve(), reference, ends)
+    return Target("Wall {}".format(index + 1), reference, find, outward=other is None or radius is None or radius > other)
+
+
+def _ends(curve):
+    """References to both ends of a curve or an edge, or None. The curve that Edge.AsCurve returns has none."""
+    ends = [refused(lambda: curve.GetEndPointReference(end))[0] for end in (0, 1)]
+    return None if None in ends else List[DB.Reference](ends)
+
+
+def _round_face(wall, side, center):
+    """(reference, radius, how many there are) for the largest cylindrical face on one side of a wall, or (None, None, 0)."""
+    best, count = (None, None, 0.0), 0
+    for reference, face in build.side_faces(wall, getattr(DB.ShellLayerType, side.capitalize())):
+        if not isinstance(face, DB.CylindricalFace):
+            continue
+        count += 1
+        if face.Area > best[2]:
+            box = face.GetBoundingBox()
+            point = face.Evaluate(DB.UV((box.Min.U + box.Max.U) / 2.0, (box.Min.V + box.Max.V) / 2.0))
+            best = reference, math.hypot(point.X - center.X, point.Y - center.Y), face.Area
+    return best[0], best[1], count
+
+
+def _lowest_edge(wall, view, reference, center, radius, other):
+    """(the face's lowest edge, references to its ends), or (None, None).
+
+    The whole wall says how long that edge is. The one that the view shows is used when it is as long: the view may cut the
+    wall, and a piece would pass for all of it."""
+    whole = _lowest_in(_solids(wall, None), reference, center, radius, other)
+    if whole[0] is None:
+        return whole
+    shown = _lowest_in(_solids(wall, view), reference, center, radius, other)
+    as_long = shown[0] is not None and abs(shown[0].AsCurve().Length - whole[0].AsCurve().Length) <= SAME_FACE
+    return shown if as_long else whole
+
+
+def _solids(wall, view):
+    """The wall's solids, as a view shows them or whole. None when Revit gives no geometry."""
+    options = DB.Options()
+    options.ComputeReferences = True
+    if view is not None:
+        options.View = view
+    geometry, _ = refused(lambda: wall.get_Geometry(options))
+    if geometry is None:
+        return []
+    return [item for item in geometry if isinstance(item, DB.Solid) and (refused(lambda: item.Volume)[0] or 0) > 1e-9]
+
+
+def _lowest_in(solids, reference, center, radius, other):
+    """The face's lowest edge in this geometry, with its ends. A level where the face has more than one edge gives none: each
+    would measure only a part."""
+    of_face = [edge for solid in solids for face in solid.Faces if _same(face.Reference, reference) for loop in face.EdgeLoops for edge in loop]
+    for edges in (of_face, [edge for solid in solids for edge in solid.Edges]):
+        rounds = sorted(_edges_at(edges, center, radius, other), key=lambda pair: pair[0])
+        while rounds:
+            height = rounds[0][0]
+            level = _different([edge for z, edge in rounds if z - height <= SAME_HEIGHT])
+            if len(level) > 1:
+                return None, None
+            ends = _ends(level[0])
+            if ends is not None:
+                return level[0], ends
+            rounds = [pair for pair in rounds if pair[0] - height > SAME_HEIGHT]
+    return None, None
+
+
+def _edges_at(edges, center, radius, other):
+    """[(height, edge)] of the level arcs around the wall's own center that are on the face with this radius."""
+    found = []
+    for edge in edges:
+        arc = edge.AsCurve()
+        if isinstance(arc, DB.Arc) and abs(arc.Normal.Z) > 0.99 and math.hypot(arc.Center.X - center.X, arc.Center.Y - center.Y) <= SAME_FACE:
+            miss = abs(arc.Radius - radius)
+            if miss <= SAME_FACE and (other is None or miss < abs(arc.Radius - other)):
+                found.append((arc.GetEndPoint(0).Z, edge))
+    return found
+
+
+def _different(edges):
+    kept = []
+    for edge in edges:
+        if not any(edge is other or _same(edge.Reference, other.Reference) for other in kept):
+            kept.append(edge)
+    return kept
+
+
+def _same(first, second):
+    return first is not None and second is not None and bool(first.EqualTo(second))
+
+
+# -- placing them ------------------------------------------------------------------------------
+
+def _beside(arc, away, outward):
+    """The arc that the dimension's text sits on: around the same center, ``away`` from the one it measures."""
+    radius = arc.Radius + (away if outward else -away)
+    if radius < LEAST_RADIUS:
+        return arc
+    return DB.Arc.Create(arc.Center, radius, arc.GetEndParameter(0), arc.GetEndParameter(1), arc.XDirection, arc.YDirection)
+
+
+def _first_that_works(tries):
+    """(what the first of these makes, None), or (None, why Revit turned down the last)."""
+    reason = "Revit returned nothing"
+    for make in tries:
+        made, why = refused(make)
+        if made is not None:
+            return made, None
+        reason = why or reason
+    return None, reason
+
+
+class Placed(object):
+    def __init__(self):
+        self.dimensions, self.notes = [], []
+
+    def add(self, what, target, tries, wanted, typical=False):
+        """``tries`` are the ways to make it, best first. ``wanted`` is the dimension type, or None for the project's default.
+        ``typical`` is for one that stands for its neighbors too."""
+        made, reason = _first_that_works(tries)
+        if made is None:
+            self.notes.append(u"{}: Revit made no {} dimension ({}).".format(target.label, what, reason))
+            return
+        self.dimensions.append(made)
+
+        def give(name, value):
+            return refused(lambda: setattr(made, name, value))[1]
+        reason = give("DimensionType", wanted) if wanted is not None else None
+        if reason is not None:
+            self.notes.append(u"{}: the {} dimension kept the project's default type ({}).".format(target.label, what, reason))
+        reason = give("Suffix", TYPICAL) if typical else None
+        if reason is not None:
+            self.notes.append(u"{}: the {} dimension stands for more than one arc and could not be marked {} ({}).".format(
+                target.label, what, TYPICAL, reason))
+
+
+def place(doc, view, plan, settings, target_of):
+    """A dimension for every entry in the plan. ``target_of(index)`` finds what to measure."""
+    placed, targets = Placed(), {}
+    for what, entries, key in (("radius", plan["radial"], "radial_type_id"), ("arc length", plan["arc_length"], "arc_length_type_id")):
+        chosen = doc.GetElement(eid(settings[key])) if settings.get(key) else None
+        wanted = chosen if isinstance(chosen, DB.DimensionType) else None
+        for entry in entries:
+            if entry["index"] not in targets:
+                targets[entry["index"]] = refused(lambda: target_of(entry["index"]))
+            target, reason = targets[entry["index"]]
+            if target is None:
+                placed.notes.append(u"Dimension {}: Revit gives nothing to measure ({}).".format(entry["index"] + 1, reason))
+                continue
+            if target.radial is None:
+                placed.notes.append("{}: Revit gives no round face to measure.".format(target.label))
+            elif what == "radius":
+                placed.add(what, target, [lambda: DB.RadialDimension.Create(doc, view, target.radial, False)], wanted, entry.get("typical"))
+            else:
+                _place_length(doc, view, placed, target, settings["arc_length_offset_in"] / INCHES, wanted)
+    log("Spline to Arcs: {} dimensions placed, {} notes", len(placed.dimensions), len(placed.notes))
+    return placed
+
+
+def _place_length(doc, view, placed, target, away, wanted):
+    found, reason = refused(target.find)
+    if found is None:
+        placed.notes.append(u"{}: Revit gives no single edge with two ends to measure the arc length on{}.".format(
+            target.label, u" ({})".format(reason) if reason else ""))
+        return
+    arc, along, ends = found
+    # Autodesk doesn't say which arc this wants. Revit takes the one the text sits on, and where it doesn't, the measured one.
+    placed.add("arc length", target, [
+        lambda: DB.ArcLengthDimension.Create(doc, view, _beside(arc, away, target.outward), along, ends),
+        lambda: DB.ArcLengthDimension.Create(doc, view, arc, along, ends)], wanted)

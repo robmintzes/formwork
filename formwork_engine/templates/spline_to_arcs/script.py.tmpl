@@ -1,0 +1,249 @@
+# -*- coding: utf-8 -*-
+"""Spline to Arcs: replace a spline with arcs that follow it closely.
+
+Generated, managed file. The user picks one spline before the window opens. The window sends settings and draws what
+Python makes of them; nothing is written until it has closed.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+from pyrevit import DB, forms, revit
+from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+from System.Collections.Generic import List
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.changes import refused
+from {{ package }}.compat import eid_int
+from {{ package }}.line_elements import edited_option, kind_of
+from {{ package }}.log import log
+from {{ ui_package }}.selection_guide import SelectionGuide
+import {{ ns }}_arcs_annotate as annotate
+import {{ ns }}_arcs_build as build
+import {{ ns }}_arcs_dimensions as dimensions
+import {{ ns }}_arcs_fitter as fitter
+import {{ ns }}_arcs_lines as lines
+import {{ ns }}_arcs_preferences as preferences
+import {{ ns }}_arcs_profile as profile
+import {{ ns }}_arcs_run as runner
+
+__author__ = {{ author_literal }}
+__title__ = "Spline to Arcs"
+TITLE = "Spline to Arcs"
+HERE = os.path.dirname(os.path.abspath(__file__))
+CHANGED = "The project changed while the window was open, so nothing was changed. Run the tool again to see it as it is now."
+PICK_NOWHERE = "Revit can't pick elements in this view. Open the view the spline is drawn in and try again."
+
+
+# -- picking -----------------------------------------------------------------------------------
+
+class SplineFilter(ISelectionFilter):
+    def AllowElement(self, element):
+        return lines.is_spline(element)
+
+    def AllowReference(self, reference, point):
+        return False
+
+
+def pick(doc, uidoc):
+    """The spline that is selected already, or the one the user picks. None after Escape."""
+    selected = [doc.GetElement(key) for key in uidoc.Selection.GetElementIds()]
+    if len(selected) == 1 and lines.is_spline(selected[0]):
+        return selected[0]
+    try:
+        with SelectionGuide(TITLE, steps=1, uidoc=uidoc) as guide:
+            guide.step(1, "Select the spline to replace")
+            return doc.GetElement(uidoc.Selection.PickObject(ObjectType.Element, SplineFilter(), "Select the spline to replace").ElementId)
+    except OperationCanceledException:
+        return None
+
+
+def unit_of(doc):
+    """The unit the page shows: "ft" for feet and inches, "mm", "cm" or "m"."""
+    return profile.length_unit_key(doc.GetUnits().GetFormatOptions(DB.SpecTypeId.Length).GetUnitTypeId().TypeId,
+                                   doc.DisplayUnitSystem == DB.DisplayUnit.METRIC)
+
+
+# -- the window --------------------------------------------------------------------------------
+
+class SplineToArcsWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape answers an open question first
+
+    def __init__(self, doc, source):
+        self.doc, self.source, self.curve = doc, source, source.GeometryCurve
+        view = doc.GetElement(source.OwnerViewId) if kind_of(source) == "detail" else doc.ActiveView
+        self.plane, self.unit = fitter.Plane(source, view), unit_of(doc)
+        self.shape, self.option = fitter.fingerprint(self.curve), edited_option(doc)
+        self.fit = None             # the last one, for as long as its settings stay the same
+        self.plan = None            # what the last model showed, when it can run
+        self.revision = 0           # which model that was
+        self.pending = None         # the plan to carry out once this window has closed
+        self.changed = False        # the project has changed since the spline was read
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1240, 800
+        self.MinWidth, self.MinHeight = 390, 560
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged, while the window is open."""
+        if args.GetDocument().Equals(self.doc):
+            self.changed = True
+
+    @expose
+    def init_data(self):
+        """What the page starts with. The page then asks for its first ``preview``.
+
+        source       {"kind": "detail", "model" or "symbolic", "curve": "Hermite" or "NURBS", "id", "losses": what Revit deletes
+                     along with the spline, in words, or "", "points": [[x, y]] in feet, "bends": {"inflections": [{"u", "point"}],
+                     "peaks": [{"u", "point", "radius_ft", "tightest"}]}}
+        unit         "ft", "mm", "cm" or "m". Settings travel in inches, degrees and feet whatever it is
+        remembered   what ``remember`` kept of the fit settings, "layers" and "walls", as far as it still makes sense
+        fit          the default fit settings, {"tolerance_in", "min_length_in", "enforce_tangency", "max_angle_deg"}
+        dimensions   {"available", "reason", "radial_types", "arc_length_types": [{"id", "name"}], "defaults"}
+        walls        {"available", "reason", "types": [{"id", "name", "width_ft", "location_ft"}], "levels": [{"id", "name",
+                     "elevation_ft"}], "default_type_id", "default_level_id", "plan_mirrored", "short_curve_ft", "defaults"}
+        """
+        defaults = dimensions.normalize_settings({})
+        defaults.update(arc_length_offset_in=profile.default_arc_length_offset_in(self.unit), max_radius_ft=profile.default_max_radius_ft(self.unit))
+        return {
+            "source": {"kind": kind_of(self.source), "curve": "Hermite" if isinstance(self.curve, DB.HermiteSpline) else "NURBS",
+                       "id": eid_int(self.source.Id), "losses": lines.losses(self.doc, self.source),
+                       "points": fitter.spline_for_page(self.curve, self.plane), "bends": fitter.bends_for_page(self.curve, self.plane)},
+            "unit": self.unit, "remembered": preferences.read_preferences(), "fit": profile.default_settings(self.unit),
+            "dimensions": dict(annotate.for_page(self.doc), defaults=defaults),
+            "walls": build.for_page(self.doc, self.source, self.plane, self.unit)}
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Spline to Arcs client error: {}", message or "(no message)")
+        if stack:
+            log("Spline to Arcs client stack: {}", stack)
+        return {"logged": True}
+
+    @expose
+    def remember(self, chosen=None):
+        """Keep the fit settings, the layers and the wall settings for the next run."""
+        try:
+            preferences.write_preferences(chosen or {})
+        except (IOError, OSError) as error:         # not worth stopping for
+            log("Spline to Arcs could not keep its settings: {}", error)
+            return {"kept": False}
+        return {"kept": True}
+
+    @expose
+    def preview(self, fit=None, dimensions=None, walls=None):
+        """What these settings would make. ``dimensions`` and ``walls`` are as their defaults, with "place_dimensions" and
+        "enabled" to turn them on, and for walls "type_id", "base_level_id" and "top_level_id". The model:
+
+        revision        the number to send to ``execute``
+        valid           whether the fit is within its limits, "message" why not, and "diagnosis" {"summary", "primary_segment",
+                        "issues": [{"kind": "deviation" or "tangency", "segment_index", "title", "detail", "actions"}]}
+        settings        the fit settings as they were understood
+        segments        [{"index", "kind": "arc", "line" or "invalid", "points", "a", "m", "b", "station_start_ft", "station_end_ft",
+                        "profile", "radius_ft", "length_ft", "deviation_in", "joint_angle_deg", "invalid", "invalid_deviation",
+                        "invalid_tangency", "max_deviation_point"}], points in feet as the page draws them
+        joints, ends    from profile.chain_layout, with "chain_length_ft"
+        metrics         fitter.Fit.metrics
+        dimension_plan  dimensions.plan_dimensions: which segments get which dimension, and how many are skipped for what reason
+        walls           None, or {"walls": [{"index", "kind", "a", "m", "b", "length_ft"}] on their centerlines, "broken": the
+                        indexes of those that can't be built, "width_ft", "side": 1 when the exterior is on the left as the
+                        page draws it and -1 when it is on the right, "shortest_ft", "arcs_go": whether the arcs are deleted
+                        again, "problems": [sentence], "field": the wall setting to look at for these, or None}
+        can_run         whether ``execute`` can take it
+        """
+        if self.pending is not None:
+            raise ValueError("This run has already been started.")
+        self.plan, self.revision = None, self.revision + 1          # nothing can run until there is a new model
+        settings = fitter.settings_from(fit)
+        if self.fit is None or self.fit.settings != settings:
+            self.fit = fitter.Fitter(self.curve, settings, self.unit).fit()
+        made = self.fit
+        layout = profile.chain_layout(made.rows(self.plane.xy))
+        choice, problem, plan = {"dimensions": dimensions, "walls": walls}, None, None
+        if made.valid:
+            try:
+                plan = runner.plan(self.doc, self.source, self.plane, made, choice, self.unit)
+            except build.Problems as error:
+                problem = error
+        self.plan = plan
+        return {
+            "revision": self.revision, "valid": made.valid, "message": made.message, "diagnosis": made.diagnosis, "settings": settings,
+            "segments": fitter.segments_for_page(made, self.plane, layout), "joints": layout["joints"], "ends": layout["ends"],
+            "chain_length_ft": layout["chain_length_ft"], "metrics": made.metrics(),
+            "dimension_plan": runner.dimension_plan(self.doc, made, choice)[0],
+            "walls": build.drawing(self.doc, self.plane, made, walls, problem), "can_run": plan is not None}
+
+    @expose
+    def execute(self, revision=None):
+        """Keep what the model with this revision showed; it is made once this window has closed. {"accepted": True}.
+        Raises unless it was the last model, and one that can run, so that nothing runs that was not on screen."""
+        if self.pending is not None:
+            raise ValueError("This run has already been started.")
+        if self.plan is None or revision != self.revision:
+            raise ValueError("The preview has changed. Look at it again, then press the button.")
+        self.pending = self.plan
+        return {"accepted": True}
+
+
+# -- the command -------------------------------------------------------------------------------
+
+def show_result(result):
+    try:
+        from {{ ui_package }}.result_dialog import ResultDialog
+        ResultDialog.show_result(result, TITLE, eyebrow="Elements / Geometry", usage="one-time")
+    except ImportError:
+        forms.alert(result["summary"] + "\n\n" + "\n".join(result["log"]), title=TITLE)
+
+
+def is_as_it_was(doc, window):
+    return (not window.changed and doc.IsValidObject and revit.doc is not None and revit.doc.Equals(doc) and not doc.IsReadOnly
+            and not doc.IsModifiable and window.option == edited_option(doc) and window.source.IsValidObject and fitter.fingerprint(window.source.GeometryCurve) == window.shape)
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None:
+        print("Spline to Arcs requires an open project or family.")
+        return
+    if doc.IsReadOnly or doc.IsModifiable:
+        forms.alert("Open an editable project or family with no active transaction.", title=TITLE)
+        return
+    try:
+        source = pick(doc, uidoc)
+    except InvalidOperationException as error:
+        log("Spline to Arcs: picking failed: {}", error)
+        forms.alert(PICK_NOWHERE, title=TITLE)
+        return
+    if source is None:
+        return
+    problem = lines.problem_with(doc, source)
+    if problem:
+        forms.alert(problem, title=TITLE)
+        return
+    try:
+        window = SplineToArcsWindow(doc, source)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+        return
+    if window.pending is None:
+        return
+    if not is_as_it_was(doc, window):
+        forms.alert(CHANGED, title=TITLE)
+        return
+    result = runner.run(doc, window.pending)
+    if result["select"]:                # ready for the next tool, such as Array Along Path
+        _, reason = refused(lambda: uidoc.Selection.SetElementIds(List[DB.ElementId](result["select"])))
+        if reason is not None:
+            log("Spline to Arcs: the new elements are not selected: {}", reason)
+    show_result(result)
+
+
+if __name__ == "__main__":
+    main()
