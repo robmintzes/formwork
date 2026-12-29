@@ -305,8 +305,12 @@ def _own_points(element):
     found = []
     for each in element.get_Geometry(DB.Options()) or []:
         if isinstance(each, DB.GeometryInstance):
-            box = each.GetSymbolGeometry().GetBoundingBox()
-            found += _corners(box, each.Transform) if box is not None else []
+            inside = each.GetSymbolGeometry()
+            box = inside.GetBoundingBox() if inside is not None else None
+            if box is not None:
+                found += _corners(box, each.Transform)
+            elif list(inside or ()):
+                return []
         elif isinstance(each, DB.Solid):
             found += [plain(point) for edge in each.Edges for point in edge.Tessellate()]
         elif isinstance(each, DB.Mesh):
@@ -328,18 +332,18 @@ def _closer(element, box, frame, transform):
     return found, True
 
 
-def ink_of(tag, view, frame, drawn):
-    """(the box of a tag in the plane of its view, whether it is no larger than the tag), or (None, True) for one that shows nothing. ``drawn`` is
-    what its family draws, as a drawing.Turned, or None."""
+def ink_of(tag, view, frame, drawn, position):
+    """(the box of a tag in the plane of its view, whether the side of it that faces the element at this position is close to the tag), or (None, True) for one
+    that shows nothing. ``drawn`` is what its family draws, as a drawing.Turned, or None."""
     box, there, head = box_of(tag, frame, None, view)[0], tag.get_BoundingBox(view), tag.TagHeadPosition
     if box is None or not placement.is_turned(frame[1]):
         return box, True
     paper = view.Scale / 12.0
     measured = [side / paper for side in placement.shifted(placement.extents(_corners(there)), (head.X, head.Y), (0, 0))]
-    found = drawn.box(measured) if drawn is not None else None
+    found, is_close = drawn.box(measured, position) if drawn is not None else (None, False)
     if found is None:
         return box, False
-    return placement.shifted([side * paper for side in found], (0, 0), placement.in_plane(plain(head), frame)), True
+    return placement.shifted([side * paper for side in found], (0, 0), placement.in_plane(plain(head), frame)), is_close
 
 
 def _outlines(area):
@@ -352,8 +356,9 @@ def _outlines(area):
     return found
 
 
-def _point_inside(row, element, box, height, frame, link, crop):
-    """None when the middle of a room, space or area is in it, else the point that Revit has for it. When the crop hides that, another one."""
+def _spot(row, element, box, height, frame, link, crop):
+    """(whether something of a room, space or area is seen, where its tag goes: None for the middle of this box, else a point in it that the crop
+    shows, and the one that Revit has for it before any other)"""
     middle = placement.in_model(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), frame)
     if link is not None:
         middle = plain(link.GetTotalTransform().Inverse.OfPoint(DB.XYZ(*middle)))
@@ -361,15 +366,17 @@ def _point_inside(row, element, box, height, frame, link, crop):
         inside = placement.is_inside(middle[:2], _outlines(element))
     else:
         inside = getattr(element, "IsPointInRoom" if row["creator"] == "room" else "IsPointInSpace")(DB.XYZ(middle[0], middle[1], height))
-    def there(point):
-        return placement.in_plane(plain(link.GetTotalTransform().OfPoint(point) if link is not None else point), frame)
-    if inside:
-        return None
+    if inside:                      # and seen, as the middle of the part of its box that the crop shows
+        return True, None
     point = getattr(element.Location, "Point", None)
-    own = there(point) if point is not None else None
-    if crop is None or own is not None and placement.is_inside(own, crop):
-        return own
-    return placement.spot_in(box, [[there(DB.XYZ(x, y, 0)) for x, y in outline] for outline in _outlines(element)], crop) or own
+
+    def in_view(point):
+        return placement.in_plane(plain(link.GetTotalTransform().OfPoint(point) if link is not None else point), frame)
+    own = in_view(point) if point is not None else None
+    if own is None or crop is not None and not placement.is_inside(own, crop):
+        room = [[in_view(DB.XYZ(x, y, 0)) for x, y in outline] for outline in _outlines(element)]
+        own = placement.spot_in(room, crop) if crop is not None else placement.spot_in(room)
+    return own is not None or crop is None, own
 
 
 class _View(object):
@@ -405,7 +412,8 @@ class _View(object):
             box, exact = _closer(element, box, self.frame, transform) if placement.is_turned(right) else (box, True)
             counts = self.counts.setdefault(host, tally.new_counts())
             key = (HERE if link is None else eid_int(link.Id), eid_int(element.Id))
-            if self.crop is not None and not placement.meets(box, self.crop):       # the collector finds them all the same
+            seen = placement.seen_part(box, self.crop) if self.crop is not None else box
+            if seen is None:                # the collector finds them all the same
                 counts["outside"] += 1
             elif self.heights is not None and _is_under(row, element, self.heights, transform[0][2] if transform else 0.0, self.kind != "CeilingPlan"):
                 counts["under"] += 1
@@ -414,9 +422,11 @@ class _View(object):
             elif host in self.hidden:
                 counts["hidden"] += 1
             else:
-                box = placement.seen_part(box, self.crop) if self.crop is not None else box
-                inside = _point_inside(row, element, box, height, self.frame, link, self.crop) if categories.is_spatial(row) else None
-                self.items.append({"host": host, "element": key, "box": box, "exact": exact, "inside": inside})
+                is_seen, inside = _spot(row, element, seen, height, self.frame, link, self.crop) if categories.is_spatial(row) else (True, None)
+                if is_seen:
+                    self.items.append({"host": host, "element": key, "box": seen, "exact": exact, "inside": inside})
+                else:                       # some of the box around it is
+                    counts["outside"] += 1
 
     def take_link(self, link):
         model = link.GetLinkDocument()

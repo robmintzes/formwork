@@ -188,7 +188,7 @@ def tag_view(doc, view, record, chosen, types, tags, shapes):
         there = []
         for tag, item in made:
             rule = chosen[item["host"]]
-            ink, exact = reader.ink_of(tag, view, frame, drawn.get(item["host"]))
+            ink, exact = reader.ink_of(tag, view, frame, drawn.get(item["host"]), rule["position"])
             place, reason = _one(doc, lambda: _place(tag, view, item, rule, frame, scale, crop, ink))
             if place is None:
                 drop(tag, item, reason)

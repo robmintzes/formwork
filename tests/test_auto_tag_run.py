@@ -18,6 +18,7 @@ PROFILE = profile("bimxbert")
 ROOMS, DOORS, FURNITURE, CASEWORK, COLUMNS, LIGHTS, WALLS, AREAS = (
     "OST_Rooms", "OST_Doors", "OST_Furniture", "OST_Casework", "OST_StructuralColumns", "OST_LightingFixtures", "OST_Walls", "OST_Areas")
 EIGHTH = 1 / 96
+LOOSE = "In this rotated view, some tags of Furniture can be further away than the offset."
 
 
 class ToolCase(unittest.TestCase):
@@ -466,11 +467,13 @@ class PlacementTests(ToolCase):
                         self.assertEqual(self.tag()["made"], 1)
                         [tag] = self.tags()
                         self.assertEqual((tag.leader, tag.kind._name), (leader, "Mark and description"))
-                        gaps = self.gaps(tag, doc.desks[1])
+                        gaps, most = self.gaps(tag, doc.desks[1]), 0
                         for letter in position:         # the text of this one is longer than the sample of the family
                             over = gaps[sides[letter]] - 0.25 / 12 * 48
-                            self.assertTrue(-1e-9 < over < (0.05 if turned else 1e-9), ("a quarter of an inch on paper", over))
-                        self.assertEqual(self.state["result"]["views"][0]["notes"], [])
+                            self.assertTrue(-1e-9 < over < (0.5 if turned else 1e-9), ("a quarter of an inch on paper", over))
+                            most = max(most, over)
+                        # In the turned view its description can have two lines, by the size of the tag's box. That matters above and below.
+                        self.assertEqual(self.state["result"]["views"][0]["notes"], [LOOSE] if most > 0.05 / 12 * 48 + 1e-6 else [])
                         if len(position) == 1:          # and level with the middle of the element
                             left, bottom, right, top = doc.desks[1].box
                             middle = rt.XYZ((left + right) / 2, (bottom + top) / 2) - plan.Origin
@@ -503,9 +506,15 @@ class PlacementTests(ToolCase):
             odd.more = [piece]
             [gap], notes = self.turned(doc, odd)
             self.assertEqual((len(notes), gap > 1), (0 if exact else 1, not exact), notes)
+        # A family with something in it that has no box can stick out, and an empty one can't.
+        for inside, exact in ((("a line",), False), ((), True)):
+            odd = rt.Thing(doc, "OST_Furniture", "Odd desk", (-10, -1, 10, 1), way=rt.turn(30, 60, 0))
+            odd.more = [rt.GeometryInstance(odd.box, 0, odd.way)]
+            odd.more[0].inside = rt.SymbolGeometry(None, inside=inside)
+            self.assertEqual(len(self.turned(doc, odd)[1]), 0 if exact else 1, inside)
         nothing = rt.Thing(doc, "OST_Furniture", "No geometry", (-10, -1, 10, 1), way=rt.turn(30, 60, 30))
         nothing.get_Geometry = lambda options: None
-        self.assertEqual(self.turned(doc, desk, nothing)[1], ["In this rotated view, some tags of Furniture can be further away than the offset."])
+        self.assertEqual(self.turned(doc, desk, nothing)[1], [LOOSE])
 
     def test_rooms_in_a_turned_plan(self):
         doc = support.project()
@@ -530,7 +539,7 @@ class PlacementTests(ToolCase):
         doc.open_family = "Furniture Tag"
         [gap], notes = self.turned(doc, doc.desks[1])
         self.assertGreater(gap, 0.5)
-        self.assertEqual(notes, ["In this rotated view, some tags of Furniture can be further away than the offset."])
+        self.assertEqual(notes, [LOOSE])
         doc.open_family = None
         self.assertEqual(self.turned(doc, doc.desks[1])[1], [])
         [family] = [each for each in doc.all() if isinstance(each, rt.TagFamily) and each._name == "Pill"]
@@ -545,8 +554,8 @@ class PlacementTests(ToolCase):
     def test_a_tag_that_reads_up_in_a_turned_view(self):
         doc = support.project()
         [gap], notes = self.turned(doc, doc.desks[1], degrees=40, turned=True, type=["Furniture Tag", "Mark and description"])
-        self.assertEqual(notes, [])
-        self.assertTrue(0.5 <= gap < 0.6, gap)
+        self.assertEqual(notes, [LOOSE], "its text can have more lines there")
+        self.assertTrue(0.5 <= gap < 1.6, gap)
 
     def test_something_in_a_turned_link(self):
         """The view is straight and the link isn't, so its walls are turned in the view, and its box isn't theirs."""
@@ -593,7 +602,42 @@ class PlacementTests(ToolCase):
         doc.ActiveView = rt.ViewPlan(doc, "Next to nothing", shows=[doc.lobby], crop=[[(11.9, 11.5), (41, 11.5), (41, 35), (11.9, 35)]])
         self.go("find")
         self.tag()
-        self.assertEqual((self.tags()[0].head.X, self.tags()[0].head.Y), (6, 8), "its own point, when so little is seen of it")
+        [tag] = self.tags()
+        self.assertTrue(11.9 < tag.head.X < 40 and 11.5 < tag.head.Y < 12, "where the little that is seen of it is")
+        doc.ActiveView = rt.ViewPlan(doc, "The office beside it", shows=[doc.lobby], crop=[[(14, 14), (41, 14), (41, 35), (14, 35)]])
+        self.go("find")
+        self.assertEqual(self.counts("to_tag", "outside")[ROOMS], (0, 1), "some of the box around the L is seen, and nothing of the L")
+
+    def test_the_middle_of_a_room_that_a_crop_hides(self):
+        doc = support.project()
+        room = rt.Room(doc, "Hall", [(0, 0), (20, 0), (20, 20), (0, 20)], (10, 10))
+        doc.ActiveView = rt.ViewPlan(doc, "C", shows=[room], crop=[[(-5, -5), (30, -5), (30, 4), (-2, 4), (-2, 14), (30, 14), (30, 30), (-5, 30)]])
+        self.start(doc, on=[ROOMS])
+        self.tag()
+        self.assertEqual((self.tags()[0].head.X, self.tags()[0].head.Y), (10, 17), "in the larger of the two parts that show")
+
+    def test_a_room_without_a_point_of_its_own(self):
+        doc = support.project()
+        doc.lobby.Location = rt.plain()
+        doc.ActiveView = rt.ViewPlan(doc, "L", shows=[doc.lobby])
+        self.start(doc, on=[ROOMS])
+        self.tag()
+        [tag] = self.tags()
+        self.assertTrue(doc.lobby.has(rt.XYZ(tag.head.X, tag.head.Y, 1)), "and not in the office next door")
+
+    def test_a_text_with_a_line_break_in_a_turned_plan(self):
+        """Its lines are short, and nothing in Revit's box says so. The tag is never on its element, and the report says that it can be too far."""
+        doc = support.project()
+        half, high = 0.12, 0.1          # two short lines above the pill
+        pill = [point for point in doc.kinds.described.outline if point[1] < 0.149]
+        doc.kinds.described.outline = pill + [(-half, 0.2 - high), (half, 0.2 - high), (half, 0.2 + high), (-half, 0.2 + high)]
+        plan = doc.ActiveView = rt.ViewPlan(doc, "Turned", shows=[doc.desks[1]], turned=40)
+        self.start(doc, on=[FURNITURE])
+        self.rule(FURNITURE, type=["Furniture Tag", "Mark and description"], position="S")
+        notes = self.tag()["views"][0]["notes"]
+        [tag] = self.tags()
+        self.assertGreaterEqual(self.gaps(tag, doc.desks[1])[1], EIGHTH * plan.Scale - 1e-9)
+        self.assertEqual(notes, [LOOSE])
 
     def test_a_tag_keeps_its_height(self):
         doc = support.project()
