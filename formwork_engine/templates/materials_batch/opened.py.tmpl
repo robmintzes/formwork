@@ -227,7 +227,7 @@ class Open(object):
         marks, names = done["marks"], done["names"]
         moved = library.rekeyed_rows(self.library, names, marks)
         skipped = set([each["key"] for each in done["skipped"]])
-        self.owed = dict([(moved.get(key, key), name) for key, name in self.owed.items() if key in skipped | self.waiting()])           # the library was left as it is there
+        self.owed = dict([(key, name) for key, name in self.owed.items() if key in skipped | self.waiting()])           # the library was left as it is there
         if self.mode == graphics.MODE_STANDARD:          # the standard has taken their place
             covered = self.covered() - skipped
             self.looks = dict([(key, changes) for key, changes in self.looks.items() if key not in covered])

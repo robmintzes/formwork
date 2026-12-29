@@ -1144,6 +1144,42 @@ class LibraryTests(ToolCase):
             self.call("edit_name", "WD-20", "Walnut")
             self.assertEqual(self.apply()["warnings"], [])
 
+    def owes(self):
+        """Revit has CP-20, and the library still says CP-01."""
+        self.open(TWO)
+        self.call("edit_mark", "CP-01", "CP-20")
+        self.doc.made[1].locked = True
+        self.call("edit_mark", "WD-02", "WD-20")
+        self.script.excel.fails = {number: RuntimeError("No.") for number in (2, 3)}
+        self.assertEqual(self.apply()["status"], "library")
+
+    def test_a_row_that_cannot_be_applied_is_no_reason_to_write_the_library(self):
+        self.owes()
+        self.call("edit_name", "CP-01", "Carpet {tile}")
+        before = Path(self.path).read_bytes()
+        done = self.apply()
+        self.assertEqual((done["status"], done["applied"], Path(self.path).read_bytes()), ("failed", [], before), "Revit refuses the other one again")
+        self.assertEqual(done["warnings"], ["Only the project has this yet: CP-01 Carpet tile is CP-20 Carpet tile now."])
+
+    def test_a_row_that_somebody_deletes_in_excel_is_no_longer_owed(self):
+        self.owes()
+        sheets = workbooks.sheets_of(self.module["source"], self.path)
+        sheets["Materials"] = [line for line in sheets["Materials"] if line[0] != "CP-01"]
+        workbooks.save(self.path, [(name, lines, "veryHidden") if name.startswith("_") else (name, lines) for name, lines in sheets.items()])
+        self.call("reload")
+        self.call("edit_mark", "WD-02", "WD-20")
+        done = self.apply()
+        self.assertEqual((done["status"], done["warnings"], sorted(self.in_library())), ("failed", [], ["WD-02"]))
+
+    def test_what_another_add_in_took_back_is_not_in_the_project(self):
+        self.open(TWO)
+        self.call("edit_mark", "WD-02", "WD-20")
+        self.call("edit_mark", "CP-01", "CP-20")
+        self.doc.meddles = lambda material: material.values.update(ALL_MODEL_MARK="WD-02") if material.values["ALL_MODEL_MARK"] == "WD-20" else None
+        self.script.excel.fails = {number: RuntimeError("No.") for number in (2, 3)}
+        done = self.apply()
+        self.assertEqual((done["status"], [each for each in done["warnings"] if each.startswith("Only")]), ("library", ["Only the project has this yet: CP-01 Carpet tile is CP-20 Carpet tile now."]))
+
     def test_the_folder_of_the_library_is_listed_once(self):
         """It can be large, and on a slow network, and the window looks at it each time it gets the focus."""
         self.open(TWO)
