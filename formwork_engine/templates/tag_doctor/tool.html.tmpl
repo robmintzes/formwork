@@ -54,22 +54,26 @@
           <button class="ws-tool td-link" id="btn-dismiss" type="button">Close report</button>
         </div>
       </section>
-      <p class="td-about" id="about-first" hidden>Tag Doctor goes through the tags and says which ones will print wrong, and why. Nothing in the project changes until you press a button that changes it.</p>
+      <p class="td-about" id="about-first" hidden>Tag Doctor goes through the tags and says which ones will print wrong, and why.</p>
       <section class="td-progress" id="progress" aria-labelledby="progress-words" hidden>
         <p class="td-progress__words" id="progress-words"></p>
         <div class="td-bar" id="progress-bar" role="progressbar" aria-labelledby="progress-words" aria-valuemin="0" aria-valuemax="100"><span class="td-bar__fill" id="progress-fill"></span></div>
         <p class="td-progress__left" id="progress-left"></p>
         <button class="btn btn--secondary" id="btn-stop" type="button">Stop</button>
+        <p class="td-quiet" id="lock-note" hidden>Go to and the buttons work again when the reading ends.</p>
       </section>
       <div class="td-found" id="found">
         <div class="td-headline" id="headline-block" hidden>
           <h2 id="headline" tabindex="-1"></h2>
           <p class="td-quiet" id="headline-quiet"></p>
+          <p class="td-scope" id="headline-scope" hidden></p>
         </div>
         <section class="td-reading" id="reading-box" aria-labelledby="reading-words" hidden>
           <p id="reading-words"></p>
+          <p id="reading-how"></p>
           <label class="ws-check" id="more-row"><input type="checkbox" id="more"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span id="more-words"></span></label>
           <button class="btn btn--secondary" id="btn-read" type="button"></button>
+          <p class="td-quiet">After a change in the project they have to be read again.</p>
         </section>
         <div class="td-tools" id="list-tools" hidden>
           <p class="td-quiet" id="sheet-hint" hidden>The buttons that change tags are under “By problem”.</p>

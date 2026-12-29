@@ -129,8 +129,14 @@ def note_on_reattach(host):
     host.doc.never_again = True
 
 
+def put_right(host):
+    """The tag that is out of date prints right again before anybody refreshes it."""
+    host.doc.old.keeps = None
+
+
 CONTROLS = {function.__name__: function for function in
-            (slowly, fail, mend, changed, open_view, fill_marks, working_problem, mute, remove_tag, borrow, renumber, another_project, warn, unsure, note_on_reattach)}
+            (slowly, fail, mend, changed, open_view, fill_marks, working_problem, mute, remove_tag, borrow, renumber, another_project, warn, unsure, note_on_reattach,
+             put_right)}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -227,6 +233,8 @@ const fold = c => c.querySelector(".td-fold");
 const tags = c => c.querySelectorAll(".td-tag");
 const says = t => [t.querySelector(".td-tag__where").textContent, t.querySelector(".td-tag__says").textContent,
   t.querySelector(".td-tag__what") ? t.querySelector(".td-tag__what").textContent : ""];
+// Opens a list, and waits until its button takes a press.
+const openList = async title => { tap(fold(card(title))); await wait(500); };
 const go = (t, at) => t.querySelectorAll(".td-tag__go button")[at || 0];
 const box = t => t.querySelector("input");
 const reportLines = () => $("result-list").querySelectorAll("li").map(li => li.textContent);
@@ -242,7 +250,7 @@ async function look() {
   await served("go_on");
   await serve("results");
 }
-const DEMO_WRONG = "10 tags will print wrong";
+const DEMO_WRONG = "At least 10 tags will print wrong";
 async function readSheets() {
   tap($("btn-read"));
   await serve("read_start");
@@ -446,7 +454,7 @@ for (const id of ["step-show", "progress", "headline-block", "reading-box", "lis
 assert.equal(label(), "Look for tags"); assert.ok(!locked(primary())); assert.ok(!locked($("btn-close")));
 assert.equal(note(), "Looks at the tags in the views on sheets. Nothing in the project changes.");
 assert.equal(state(), "Not looked at yet");
-assert.equal($("short-note").textContent, "Nothing in the project changes.");
+assert.equal($("short-note").textContent, "Looks at the tags in the views on sheets.");
 assert.equal(spoken.filter(w => w.startsWith("Ready.")).length, 1);
 nothingWaits("start");
 ''')
@@ -506,10 +514,10 @@ assert.equal(unanswered("go_on").length, 1, "again and again");
 await served("go_on");
 await serve("results");
 assert.ok(!shown("progress")); assert.ok(!$("control-rail").inert);
-assert.equal(words("headline"), DEMO_WRONG); assert.equal($("headline-quiet").textContent, "21 tags looked at");
+assert.equal(words("headline"), DEMO_WRONG); assert.equal($("headline-quiet").textContent, "21 tags looked at in the views on sheets");
 assert.equal(label(), "Look again"); assert.equal(state(), "Nothing changed yet");
-assert.equal(spoken.filter(w => w.startsWith("10 tags will print wrong. 21 tags looked at.")).length, 1);
-assert.match(spoken[spoken.length - 1], /5 material tags aren't read yet/);
+assert.equal(spoken.filter(w => w.startsWith("At least 10 tags will print wrong. 21 tags looked at in the views on sheets.")).length, 1);
+assert.match(spoken[spoken.length - 1], /5 material tags can't be checked/);
 assert.ok(!spoken.some(w => /1 of 21/.test(w)), "not every step is said");
 ''')
 
@@ -560,7 +568,7 @@ tap(primary());
 for (const each of ["start", "go_on", "results"]) { if (!unanswered(each).length) break; await serve(each); }
 assert.ok(!shown("progress")); assert.equal(label(), "Try again"); assert.ok(problem()); assert.ok(!locked(primary()));
 assert.equal(words("preview-problem"), "The tags could not be looked at. Revit is busy with this project. Finish what you are doing there, then try again.");
-assert.equal(note(), "Revit is busy with this project. Finish what you are doing there, then try again. Press Try again.");
+assert.equal(note(), "Revit is busy with this project. Finish what you are doing there, then try again.");
 assert.equal(state(), "Not looked at");
 await control("mend", METHOD);
 await look();
@@ -568,7 +576,7 @@ assert.equal(words("headline"), DEMO_WRONG); assert.ok(!shown("preview-problem")
 '''.replace("METHOD", json.dumps(method)))
 
     def test_no_tags_none_wrong_and_no_view_with_any(self):
-        for query, headline, quiet in (("fine", "No tag will print wrong", "2 tags looked at"), ("none", "No tags to look at", "There are none in the views on sheets.")):
+        for query, headline, quiet in (("fine", "No tag will print wrong", "2 tags looked at in the views on sheets"), ("none", "No tags to look at", "There are none in the views on sheets.")):
             with self.subTest(query=query):
                 self.run_page(r'''
 await open();
@@ -591,8 +599,8 @@ assert.equal(words("headline"), "No tags to look at"); assert.match($("headline-
         self.run_page(r'''
 await open();
 await look();
-assert.equal($("headline-quiet").textContent, "1,261 tags looked at");
-assert.match(words("headline"), /^\d{3} tags will print wrong$/);
+assert.equal($("headline-quiet").textContent, "1,261 tags looked at in the views on sheets");
+assert.match(words("headline"), /^At least \d{3} tags will print wrong$/);
 ''', "many")
 
 
@@ -603,7 +611,7 @@ class ShowTests(NodeCase):
 await open();
 await look();
 assert.ok(shown("step-show"));
-assert.deepEqual(listed(), ["Everything", "Lost what they were on3", "Print “?” or nothing3", "Print “?” for a part1", "Room or area problem3",
+assert.deepEqual(listed(), ["Everything", "Lost what they were on3", "Print “?” or nothing3", "Part of the tag prints “?”1", "Room or area problem3",
   "Typed where a tag belongs2", "Not shown in their view2"]);
 const heading = $("show-list").querySelector("p");
 assert.equal(heading.textContent, "Worth a look");
@@ -647,19 +655,27 @@ assert.equal(tags(cards()[3]).length, 1);
 assert.equal(tags(cards()[3])[0].querySelectorAll("button").length, 1, "not on a sheet: only Go to");
 assert.equal(says(tags(cards()[3])[0])[0], "Level 1 - Working");
 tap($("group-problem"));
-assert.ok(!shown("sheet-hint")); assert.ok(act(card(LOST)));
+assert.ok(!shown("sheet-hint")); assert.ok(fold(card(LOST)));
 ''')
 
-    def test_the_same_fix_on_cards_in_a_row_is_said_once(self):
+    def test_one_heading_for_each_finding_and_a_fix_that_all_share_stands_once(self):
         self.run_page(r'''
 await open();
 await look();
-const shared = $("cards").querySelectorAll(".td-shared").map(s => s.textContent);
+const groups = $("cards").querySelectorAll(".td-finding");
+const heads = groups.map(g => g.querySelector(".td-finding__name").textContent);
+assert.deepEqual(heads, ["Lost what they were on", "Print “?” or nothing", "Part of the tag prints “?”", "Room or area problem", "Typed where a tag belongs",
+  "Not shown in their view"]);
+assert.equal(groups.reduce((sum, g) => sum + g.querySelectorAll(".td-card").length, 0), 12);
+assert.ok(!$("cards").querySelector(".td-card__finding"), "the name is not said again on each card");
+assert.ok(!/For the next/.test($("cards").textContent));
+const shared = $("cards").querySelectorAll(".td-finding__fix").map(s => s.textContent);
 assert.equal(shared.length, 2, shared);
-assert.match(shared[0], /^For the next 2: Tag the material instead\./);
-assert.match(shared[1], /^For the next 2: Delete it in Revit if nobody needs it/);
+assert.match(shared[0], /^Tag the material instead\./);
+assert.match(shared[1], /^Delete it in Revit if nobody needs it/);
 assert.ok(!card(TYPED).querySelector(".td-card__fix")); assert.ok(!card("Hide in View").querySelector(".td-card__fix"));
 assert.equal(card(EMPTY).querySelector(".td-card__fix").textContent, "Fill in the Mark of each. If the tag doesn't show that, refresh it.");
+for (const c of cards()) assert.equal((c.textContent.match(/\d+ (tag|note)/g) || []).length, 1, "the number once: " + c.textContent);
 ''')
 
 
@@ -670,17 +686,15 @@ class CauseTests(NodeCase):
 await open();
 await look();
 const c = card(LOST);
-assert.equal(c.querySelector(".td-card__finding").textContent, "Lost what they were on");
-assert.equal(c.querySelector(".td-card__count").textContent, "2 tags");
 assert.equal(c.querySelector(".td-card__title").textContent, "What they were on is gone.");
+assert.equal(c.querySelector(".td-card__can").textContent, "Show the tags to delete them.");
 assert.equal(fold(c).textContent, "Show 2 tags"); assert.equal(fold(c).getAttribute("aria-expanded"), "false");
 assert.equal(tags(c).length, 0);
 assert.ok(!act(card(ROOM)), "no button where there is nothing to press");
 tap(fold(c));
 assert.equal(fold(card(LOST)).textContent, "Hide 2 tags"); assert.equal(fold(card(LOST)).getAttribute("aria-expanded"), "true");
 assert.equal(tags(card(LOST)).length, 2);
-assert.equal(document.activeElement, fold(card(LOST)), "the control keeps the keyboard");
-assert.equal(card(TYPED).querySelector(".td-card__count").textContent, "1 note");
+assert.equal(document.activeElement, box(tags(card(LOST))[0]), "the keyboard goes to the first box");
 assert.equal(fold(card(TYPED)).textContent, "Show 1 note");
 tap(fold(card(LOST)));
 assert.equal(tags(card(LOST)).length, 0);
@@ -711,7 +725,7 @@ assert.match(says(tags(card("Revit doesn't say what they print."))[0])[1], /^Not
 await readSheets();
 tap(fold(card("The material Default Wall has no Mark.")));
 assert.match(says(tags(card("The material Default Wall has no Mark."))[0])[1], /^Prints “\?\?”|^Prints “\?”|^Prints nothing/);
-const covered = cards().find(c => c.querySelector(".td-card__finding").textContent === "Covered by a text note");
+const covered = $("cards").querySelectorAll(".td-finding").find(g => g.querySelector(".td-finding__name").textContent === "Covered by a text note").querySelector(".td-card");
 tap(fold(covered));
 assert.match(says(tags(covered)[0])[2], /^The note says “MT-29”\./);
 ''')
@@ -731,22 +745,26 @@ assert.equal(says(tags(cards()[0])[0])[0], "Level 9");
 assert.equal(tags(cards()[0])[0].querySelectorAll("button").length, 1);
 ''')
 
-    def test_more_than_thirty_come_in_steps_and_the_button_says_so(self):
+    def test_more_than_thirty_come_in_steps_and_the_keyboard_goes_to_the_first_new_row(self):
         self.run_page(r'''
 await open();
 await look();
-const all = () => cards().find(c => parseInt(c.querySelector(".td-card__count").textContent.replace(/,/g, ""), 10) > 60);
-const total = parseInt(all().querySelector(".td-card__count").textContent, 10);
+const size = c => parseInt(fold(c).textContent.replace(/\D/g, ""), 10);
+const title = titles()[cards().findIndex(c => size(c) > 60)];
+const all = () => card(title);
+const total = size(all());
 tap(fold(all()));
 assert.equal(tags(all()).length, 30);
 const more = () => all().querySelector(".td-more");
 assert.equal(more().textContent, "Show 30 more");
 tap(more());
 assert.equal(tags(all()).length, 60);
-assert.equal(document.activeElement, more(), "the keyboard stays with it");
+const row = tags(all())[30];
+assert.ok(row.contains(document.activeElement), "the first new row");
+assert.equal(row.scrolled.block, "nearest");
 while (more()) tap(more());
 assert.equal(tags(all()).length, total);
-assert.equal(document.activeElement.tagName, "button");
+assert.ok(tags(all())[tags(all()).length - 1 - (total - 1) % 30].contains(document.activeElement));
 tap($("group-sheet"));
 const sheet = () => cards().find(c => c.textContent.includes("A-110"));
 assert.ok(tags(sheet()).length <= 30);
@@ -758,10 +776,10 @@ await open();
 const rows = Array.from({length: 45}, (_, i) => ({id: "t" + i, tag: "T", prints: "?", on: "", view: "Plan", sheet: "A-101", sheet_name: "Level 1", what: ""}));
 tap(primary()); await serve("start"); await served("go_on");
 await answer(waiting("results"), {revision: 1, changed: false, checked: 45, wrong: 45, fine: 0, reading: null, counts: {lost: 45},
-  causes: [{id: "d", finding: "lost", title: "Gone.", fix: "", action: "delete", rows}]});
-assert.equal(act(cards()[0]).textContent, "Look at these 45 to delete them");
-tap(act(cards()[0]));
-assert.equal(act(cards()[0]).textContent, "Delete 45 tags");
+  causes: [{id: "d", finding: "lost", title: "Gone.", fix: "", action: "delete", views: 1, time: "less than a minute", rows}]});
+assert.ok(!act(cards()[0]));
+tap(fold(cards()[0]));
+assert.equal(act(cards()[0]).textContent, "Delete them");
 assert.equal(hint(cards()[0]), "30 of them are listed. The button includes them all.");
 tap(cards()[0].querySelector(".td-more"));
 assert.equal(hint(cards()[0]), "");
@@ -810,8 +828,10 @@ class ReadTests(NodeCase):
         self.run_page(r'''
 await open();
 await look();
-assert.equal(words("reading-words"), "5 material tags aren't read yet. Revit works out what they print when it draws their sheets.");
-assert.equal($("btn-read").textContent, "Read 1 sheet (less than a minute)");
+assert.equal(words("reading-words"), "5 material tags can't be checked until Revit has opened their sheet.");
+assert.equal($("reading-how").textContent, "Tag Doctor opens the sheet and goes back to your view. You can stop it.");
+assert.equal($("btn-read").textContent, "Open 1 sheet (less than a minute)");
+assert.match($("reading-box").textContent, /After a change in the project they have to be read again\./);
 assert.ok(!shown("more-row"));
 ''')
 
@@ -823,7 +843,7 @@ await look();
 assert.ok(shown("more-row"));
 assert.equal($("more-words").textContent, "Also 1 view that isn't on a sheet");
 tap($("more"));
-assert.equal($("btn-read").textContent, "Read 1 sheet and 1 view (less than a minute)");
+assert.equal($("btn-read").textContent, "Open 1 sheet and 1 view (less than a minute)");
 tap($("btn-read"));
 assert.equal(last("read_start").kwargs.everything, true);
 ''')
@@ -834,9 +854,9 @@ await open();
 await control("open_view", "working");
 tap(scope("active"));
 await look();
-assert.equal(words("headline"), "No tag will print wrong");
-assert.equal(words("reading-words"), "1 material tag isn't read yet. Revit works out what it prints when it draws its view.");
-assert.equal($("btn-read").textContent, "Read 1 view (less than a minute)");
+assert.equal(words("headline"), "No tag will print wrong so far");
+assert.equal(words("reading-words"), "1 material tag can't be checked until Revit has opened its view.");
+assert.equal($("btn-read").textContent, "Open 1 view (less than a minute)");
 assert.ok(!shown("more-row"));
 tap($("btn-read"));
 assert.equal(last("read_start").kwargs.everything, true);
@@ -846,11 +866,11 @@ assert.equal(last("read_start").kwargs.everything, true);
         self.run_page(r'''
 await open();
 await look();
-assert.match(words("headline"), /^10 tags will print wrong$/);
+assert.equal(words("headline"), DEMO_WRONG);
 tap($("btn-read"));
 assert.equal(last("read_start").kwargs.everything, false);
 assert.ok(shown("progress")); assert.equal(document.activeElement, $("btn-stop")); assert.equal(state(), "Reading sheets…");
-assert.ok($("control-rail").inert); assert.ok($("found").inert); assert.ok(locked(primary())); assert.ok(!locked($("btn-close")));
+assert.ok($("step-where").inert); assert.ok(!$("control-rail").inert); assert.ok(!$("found").inert); assert.ok(locked(primary())); assert.ok(!locked($("btn-close")));
 assert.ok(!shown("reading-box"));
 await serve("read_start");
 await serve("open_next");
@@ -1008,35 +1028,36 @@ class ActTests(NodeCase):
 await open();
 await look();
 const c = card(STALE);
-assert.equal(act(c).textContent, "Refresh 1 tag");
+assert.equal(act(c).textContent, "Refresh it");
 tap(act(c));
 assert.deepEqual(last("act").kwargs, {action: "refresh", ids: last("act").kwargs.ids, revision: 1});
 assert.equal(last("act").kwargs.ids.length, 1);
 assert.ok($("control-rail").inert); assert.ok($("found").inert); assert.ok(locked($("btn-close"))); assert.ok(locked(primary()));
 assert.equal(document.activeElement, $("headline"));
-assert.equal(note(), "Revit is refreshing 1 tag…"); assert.equal(state(), "Changing tags…");
+assert.equal(note(), "Revit is refreshing 1 tag in 1 view. This can't be stopped."); assert.equal(state(), "Changing tags…");
 escape(); nothingWaits("close_window");
 await serve("act");
 await serve("results");
-assert.ok(shown("result")); assert.equal($("result-title").textContent, "Refreshed 1 tag");
+assert.ok(shown("result")); assert.equal($("result-title").textContent, "Refreshed 1 tag. It prints right now.");
 assert.equal($("result-where").textContent, "On sheet A-101. One Undo takes it all back.");
 assert.equal(document.activeElement, $("result"));
-assert.equal(words("headline"), "9 tags will print wrong");
+assert.equal(words("headline"), "At least 9 tags will print wrong");
 assert.ok(!cards().some(x => x.textContent.includes(STALE)));
 assert.equal(state(), "Tags refreshed"); assert.ok(!shown("btn-goto"));
-assert.match(spoken[spoken.length - 1], /^Refreshed 1 tag\. On sheet A-101\. One Undo takes it all back\.$/);
+assert.equal(spoken[spoken.length - 1], "Refreshed 1 tag. It prints right now. On sheet A-101. One Undo takes it all back.");
 assert.ok(!locked($("btn-close")));
 ''')
 
-    def test_delete_shows_what_it_would_delete_first(self):
+    def test_delete_is_only_there_once_the_tags_are_listed(self):
         self.run_page(r'''
 await open();
 await look();
-assert.equal(act(card(LOST)).textContent, "Look at these 2 to delete them");
-assert.equal(act(card(NEAR)).textContent, "Look at this one to reattach it");
-tap(act(card(LOST)));
+assert.ok(!act(card(LOST))); assert.ok(!act(card(NEAR)));
+assert.equal(card(NEAR).querySelector(".td-card__can").textContent, "Show the tag to reattach it.");
+tap(fold(card(LOST)));
 nothingWaits("act");
-assert.equal(act(card(LOST)).textContent, "Delete 2 tags");
+assert.equal(act(card(LOST)).textContent, "Delete them");
+assert.ok(!card(LOST).querySelector(".td-card__can"));
 assert.equal(tags(card(LOST)).length, 2);
 assert.equal(document.activeElement, box(tags(card(LOST))[0]), "never left on the button that deletes");
 assert.ok(box(tags(card(LOST))[0]).checked); assert.ok(box(tags(card(LOST))[1]).checked);
@@ -1054,13 +1075,14 @@ assert.equal($("result-where").textContent, "On sheets A-101 and A-102. One Undo
 assert.ok(!cards().some(x => x.textContent.includes(LOST)));
 ''')
 
-    def test_a_closed_cause_that_was_opened_again_looks_again(self):
+    def test_a_cause_that_is_closed_again_has_no_button(self):
         self.run_page(r'''
 await open();
 await look();
-tap(act(card(LOST)));
 tap(fold(card(LOST)));
-assert.equal(act(card(LOST)).textContent, "Look at these 2 to delete them");
+tap(fold(card(LOST)));
+assert.ok(!act(card(LOST)));
+assert.equal(card(LOST).querySelector(".td-card__can").textContent, "Show the tags to delete them.");
 ''')
 
     def test_a_second_press_of_a_double_click_does_nothing(self):
@@ -1085,7 +1107,7 @@ assert.ok(event.defaultPrevented);
         self.run_page(r'''
 await open();
 await look();
-tap(act(card(LOST)));
+tap(fold(card(LOST)));
 tap(box(tags(card(LOST))[0]));
 assert.equal(act(card(LOST)).textContent, "Delete 1 tag"); assert.ok(!locked(act(card(LOST))));
 tap(box(tags(card(LOST))[1]));
@@ -1097,11 +1119,12 @@ assert.equal(spoken[spoken.length - 1], "Choose at least one tag.");
 tap(box(tags(card(LOST))[1]));
 tap(fold(card(LOST))); tap(fold(card(LOST)));
 assert.ok(!box(tags(card(LOST))[0]).checked, "what was left out stays left out");
+await wait(500);
 tap(act(card(LOST)));
 assert.equal(last("act").kwargs.ids.length, 1);
 await serve("act"); await serve("results");
 assert.equal($("result-title").textContent, "Deleted 1 tag");
-assert.equal(card(LOST).querySelector(".td-card__count").textContent, "1 tag");
+assert.equal(fold(card(LOST)).textContent, "Hide 1 tag");
 assert.equal(act(card(LOST)).textContent, "Delete tags", "still open, and still left out");
 ''')
 
@@ -1110,12 +1133,13 @@ assert.equal(act(card(LOST)).textContent, "Delete tags", "still open, and still 
 await control("borrow");
 await open();
 await look();
-tap(act(card(LOST))); await wait(500);
+await openList(LOST);
+$("result-title").rect = {top: -100, bottom: -70};       // out of the pane
 tap(act(card(LOST)));
 await serve("act"); await serve("results");
 assert.equal($("result-title").textContent, "Deleted 1 of 2 tags");
 assert.deepEqual(reportHeads(), ["Left as they were"]);
-assert.deepEqual(reportLines(), ["Door Tag : MarkSomeone else is editing it."]);
+assert.deepEqual(reportLines(), ["A-102 · Level 2 - FinishesSomeone else is editing it."]);
 assert.equal(note().slice(0, 45), "1 tag stays as it is. The report says why. Lo");
 assert.ok(shown("btn-goto"));
 assert.equal(state(), "Not all deleted");
@@ -1127,7 +1151,7 @@ assert.equal(spoken[spoken.length - 1], "1 tag selected in Revit.");
 tap($("btn-goto")); assert.equal(document.activeElement, $("result"));
 tap($("btn-copy"));
 await flush();
-assert.match(copied[0], /^Tag Doctor\nDeleted 1 of 2 tags\nOn sheets A-101 and A-102\. One Undo takes it all back\.\nLeft as they were\n- Door Tag : Mark\. Someone else is editing it\.$/);
+assert.match(copied[0], /^Tag Doctor\nDeleted 1 of 2 tags\nOn sheets A-101 and A-102\. One Undo takes it all back\.\nLeft as they were\n- A-102 · Level 2 - Finishes\. Someone else is editing it\.$/);
 assert.equal($("btn-copy").textContent, "Copied");
 ''')
 
@@ -1136,19 +1160,19 @@ assert.equal($("btn-copy").textContent, "Copied");
 await control("note_on_reattach");
 await open();
 await look();
-tap(act(card(NEAR))); await wait(500);
+await openList(NEAR);
 tap(act(card(NEAR)));
 await serve("act"); await serve("results");
 assert.equal($("result-title").textContent, "Reattached 1 tag");
 assert.deepEqual(reportHeads(), ["Worth knowing"]);
-assert.deepEqual(reportLines(), ["Door Tag : MarkAnother tag like it is in its place."]);
+assert.deepEqual(reportLines(), ["A-101 · Level 1 - FinishesAnother tag like it is in its place."]);
 ''')
 
     def test_reasons_over_several_say_they(self):
         self.run_page(r'''
 await open();
 await look();
-tap(act(card(LOST))); await wait(500);
+await openList(LOST);
 tap(act(card(LOST)));
 await answer(waiting("act"), {status: "failed", summary: "Nothing was deleted", warnings: [], rows: [
   {id: "a", name: "Door Tag : Mark", reason: "Someone else is editing it.", note: ""},
@@ -1178,7 +1202,7 @@ assert.match(note(), /^1 tag stays as it is\. The report says why\. /);
 await control("unsure");
 await open();
 await look();
-tap(act(card(LOST))); await wait(500);
+await openList(LOST);
 tap(act(card(LOST)));
 await serve("act"); await serve("results");
 assert.equal($("result-title").textContent, "The change may be partly there");
@@ -1190,7 +1214,7 @@ assert.match(reportLines()[0], /did not confirm/);
 await control("warn");
 await open();
 await look();
-tap(act(card(LOST))); await wait(500);
+await openList(LOST);
 tap(act(card(LOST)));
 await serve("act"); await serve("results");
 assert.deepEqual(reportHeads(), ["Revit also says"]);
@@ -1245,6 +1269,7 @@ assert.ok(!shown("result")); assert.equal(document.activeElement, $("headline"))
 await open();
 await look();
 tap(fold(card(EMPTY))); tap(fold(card(STALE)));
+await wait(500);
 tap(act(card(STALE)));
 await serve("act"); await serve("results");
 assert.equal(fold(card(EMPTY)).getAttribute("aria-expanded"), "true");
@@ -1264,8 +1289,8 @@ tap(show_("place"));
 tap($("btn-copy-list"));
 await flush();
 const lines = copied[0].split("\n");
-assert.deepEqual(lines.slice(0, 3), ["Tag Doctor: Harbor Library", "10 tags will print wrong", "Only: Room or area problem"]);
-assert.match(lines[3], /^5 material tags aren't read yet/);
+assert.deepEqual(lines.slice(0, 3), ["Tag Doctor: Harbor Library", "At least 10 tags will print wrong", "Only: Room or area problem"]);
+assert.match(lines[3], /^5 material tags can't be checked/);
 assert.deepEqual(lines.slice(4, 6), ["", "A-101 Level 1"]);
 assert.equal(lines[6], "- Room 102 Office isn't placed. Level 1 - Finishes. Prints “Office102”. On Room 102 Office.");
 assert.equal(lines.length, 9);
@@ -1333,6 +1358,7 @@ await open();
 await look();
 tap(act(card(STALE)));
 await serve("act"); await serve("results");
+await wait(1000);
 tap($("btn-copy"));
 escape();
 assert.ok(!shown("result")); nothingWaits("close_window");
@@ -1341,6 +1367,8 @@ tap(box(tags(card(LOST))[0]));
 escape();
 assert.equal(fold(card(LOST)).getAttribute("aria-expanded"), "false");
 assert.equal(document.activeElement, fold(card(LOST)));
+escape();
+nothingWaits("close_window");
 escape();
 assert.equal(sent("close_window").length, 1);
 ''')
@@ -1456,6 +1484,304 @@ await control("changed");
 await serve("results");
 assert.deepEqual(scrolls, [60]);
 ''')
+
+
+# ---------------------------------------------------------------- what the interface review found, by its number there
+@unittest.skipUnless(NODE, "Node required")
+class ReviewTests(NodeCase):
+    def test_01_only_show_opens_and_no_button_that_changes_anything_comes_to_that_spot(self):
+        self.run_page(r'''
+await open();
+await look();
+for (const c of cards()) assert.equal(c.querySelectorAll(".td-fold").length, 1);
+assert.ok(!$("cards").querySelectorAll(".td-act").some(a => /Look at/.test(a.textContent)));
+tap(fold(card(LOST)), {detail: 1});
+const c = card(LOST), parts = c.children.map(p => p.className.split(" ").pop());
+assert.ok(parts.indexOf("td-act") > parts.indexOf("td-tags"), "below the tags: " + parts);
+assert.equal(c.scrolled.block, "start", "the top of the card comes to the top");
+assert.equal(document.activeElement, box(tags(c)[0]));
+assert.equal(box(tags(c)[0]).scrolled.block, "nearest");
+tap(fold(card(LOST)), {detail: 2});
+assert.equal(fold(card(LOST)).getAttribute("aria-expanded"), "true", "the second press of a double click does nothing");
+nothingWaits("act");
+''')
+        for name in PROFILES:
+            with self.subTest(profile=name):
+                self.assertRegex(rendered(name)["tool.css"], r"\.td \.td-card \.btn \{ align-self: flex-end;")
+
+    def test_02_a_refresh_that_did_not_help_says_so(self):
+        self.run_page(r'''
+await open();
+await look();
+tap(act(card(EMPTY)));
+await serve("act");
+await serve("results");
+assert.equal($("result-title").textContent, "Refreshed 2 tags. Both still print “?”.");
+assert.equal($("result-where").textContent, "On sheet A-101. The refresh didn't help, so a value that they show is empty. " +
+  "Fill it in, or look at the label in the tag's family. One Undo takes it all back.");
+assert.equal(state(), "Refreshed, still wrong");
+assert.equal(spoken[spoken.length - 1], $("result-title").textContent + " " + $("result-where").textContent);
+''')
+
+    def test_02_one_of_them_and_material_tags_that_have_to_be_read_again(self):
+        self.run_page(r'''
+await open();
+await look();
+const still = async (keep, unread) => {
+  tap(act(card(EMPTY)));
+  await serve("act");
+  const message = waiting("results"), list = (await python(message)).result;
+  const cause = list.causes.find(c => c.title.includes("has no Mark (Doors)"));
+  cause.rows = cause.rows.slice(0, keep);
+  list.counts.unread += unread;
+  await answer(message, list);
+};
+await still(1, 0);
+assert.equal($("result-title").textContent, "Refreshed 2 tags. 1 of them still prints “?”.");
+await still(0, 1);
+assert.equal($("result-title").textContent, "Refreshed 1 tag");
+assert.equal($("result-where").textContent, "On sheet A-101. Read its sheet again to see what it prints now. One Undo takes it all back.");
+assert.equal(state(), "Tags refreshed");
+const way = $("result-list").querySelector("button");
+assert.equal(way.textContent, "Go to the sheets to read");
+tap(way);
+assert.equal(document.activeElement, $("btn-read"));
+assert.equal($("reading-box").scrolled.block, "nearest");
+''')
+
+    def test_03_a_refresh_says_what_it_does_and_one_of_many_views_is_looked_at_first(self):
+        self.run_page(r'''
+await open();
+const rows = n => Array.from({length: n}, (_, i) => ({id: n + "-" + i, tag: "T", prints: "?", on: "", view: "Plan " + (i % 40), sheet: "A-101", sheet_name: "Level 1", what: ""}));
+const cause = (id, number, views, time) => ({id, finding: "nothing", title: id, fix: "", action: "refresh", views, time, rows: rows(number)});
+tap(primary()); await serve("start"); await served("go_on");
+await answer(waiting("results"), {revision: 1, changed: false, checked: 90, wrong: 90, fine: 0, reading: null, counts: {nothing: 90},
+  causes: [cause("Many", 82, 40, "about 10 minutes"), cause("Few", 3, 2, "less than a minute"), cause("Alone", 1, 1, "less than a minute")]});
+const can = title => card(title).querySelector(".td-card__can").textContent;
+assert.equal(can("Many"), "Refresh moves each tag a little and back, so that Revit works out its text again. Revit opens their 40 views for that " +
+  "(about 10 minutes), and it can't be stopped. One Undo takes it back. Show the tags to refresh them.");
+assert.equal(can("Few"), "Refresh moves each tag a little and back, so that Revit works out its text again. Revit opens their 2 views for that, " +
+  "and it can't be stopped. One Undo takes it back.");
+assert.match(can("Alone"), /^Refresh moves the tag a little .* Revit opens its view for that, and it can't be stopped\./);
+assert.ok(!act(card("Many")), "more than ten views: looked at first");
+assert.ok(act(card("Few")), "one press");
+tap(fold(card("Many")));
+await wait(500);
+tap(act(card("Many")));
+assert.equal(note(), "Revit is refreshing 82 tags in 40 views. This can't be stopped.");
+assert.equal(last("act").kwargs.ids.length, 82);
+''')
+
+    def test_04_escape_is_asked_twice_before_the_list_goes(self):
+        self.run_page(r'''
+await open();
+await look();
+const said = "Press Escape again to close. The list and what was read will be gone.";
+escape();
+assert.notEqual(note(), said, "an Escape right after a loop does nothing"); nothingWaits("close_window");
+await wait(999); escape(); assert.notEqual(note(), said);
+await wait(1);
+escape();
+assert.equal(note(), said); assert.equal($("short-note").textContent, said); assert.equal(spoken[spoken.length - 1], said);
+nothingWaits("close_window");
+tap($("group-sheet"));
+assert.notEqual(note(), said, "anything else takes it back");
+escape(); nothingWaits("close_window");
+windowEvent("keydown", {key: "Escape", repeat: true, cancelable: true}); nothingWaits("close_window");
+escape();
+assert.equal(sent("close_window").length, 1);
+''')
+
+    def test_05_while_it_reads_the_list_can_be_gone_through_and_what_calls_revit_is_locked(self):
+        self.run_page(r'''
+await open();
+await look();
+tap(fold(card(EMPTY)));
+tap($("btn-read"));
+await serve("read_start");
+assert.ok(!$("found").inert); assert.ok(!$("step-show").inert); assert.ok($("step-where").inert);
+assert.ok(shown("lock-note")); assert.equal($("lock-note").textContent, "Go to and the buttons work again when the reading ends.");
+const t = tags(card(EMPTY))[0];
+for (const each of [go(t), go(t, 1), act(card(EMPTY))]) { assert.ok(locked(each), each.textContent); assert.match(each.getAttribute("aria-describedby"), /lock-note/); }
+tap(go(t)); tap(act(card(EMPTY))); nothingWaits("go_to"); nothingWaits("act");
+tap(fold(card(LOST))); assert.equal(tags(card(LOST)).length, 2);
+assert.ok(locked(go(tags(card(LOST))[0])), "what opens meanwhile is locked, too");
+tap(show_("lost")); assert.equal(cards().length, 2);
+tap($("group-sheet")); assert.ok(locked(go(tags(cards()[0])[0])));
+tap(show_("all")); tap($("group-problem"));
+await serve("open_next");
+await wait(300);
+const reply = await serve("read_open");
+if (reply.result.blank) { await wait(1500); await serve("read_open"); }
+await serve("open_next"); await serve("read_stop"); await serve("results");
+assert.ok(!shown("lock-note")); assert.ok(!locked(go(tags(card(EMPTY))[0]))); assert.ok(!$("step-where").inert);
+tap(act(card(EMPTY)));
+assert.ok($("control-rail").inert); assert.ok($("found").inert); assert.ok($("result").inert);
+''')
+        for name in PROFILES:
+            css = rendered(name)["tool.css"]
+            with self.subTest(profile=name):
+                self.assertIn(".td [inert], .td [inert] * { color: var(--muted); cursor: default; }", css)
+                self.assertIn('.td .td-link[aria-disabled="true"]', css)
+
+    def test_06_what_was_left_out_stays_out_after_looking_again(self):
+        self.run_page(r'''
+await open();
+await look();
+tap(fold(card(LOST)));
+tap(box(tags(card(LOST))[0]));
+await look();
+tap(fold(card(LOST)));
+assert.deepEqual(tags(card(LOST)).map(t => box(t).checked), [false, true]);
+assert.equal(act(card(LOST)).textContent, "Delete 1 tag");
+''')
+
+    def test_07_somebody_who_fixed_it_meanwhile_is_not_a_failure(self):
+        self.run_page(r'''
+await open();
+await look();
+await control("put_right");
+tap(act(card(STALE)));
+await serve("act"); await serve("results");
+assert.equal($("result-title").textContent, "Nothing left to refresh");
+assert.equal(state(), "Nothing left to refresh");
+assert.ok(!problem()); assert.ok(!/stays as it is|report says/.test(note()), note());
+assert.match(reportLines()[0], /It changed after the window listed it/);
+''')
+
+    def test_07_go_to_the_report_is_only_there_while_it_is_out_of_sight(self):
+        self.run_page(r'''
+await open();
+await look();
+tap(act(card(STALE)));
+await serve("act");
+const message = waiting("results");
+$("sheet").rect = {top: 100, bottom: 600};
+$("result-title").rect = {top: 110, bottom: 130};
+await answer(message, (await python(message)).result);
+assert.match(note(), /^1 tag stays as it is\./);
+assert.ok(!shown("btn-goto"), "the report is in view");
+$("result-title").rect = {top: -300, bottom: -280};
+dispatch($("sheet"), "scroll");
+assert.ok(shown("btn-goto"));
+''', "refuses")
+
+    def test_08_the_headline_says_at_least_and_where_and_for_which_scope(self):
+        self.run_page(r'''
+await open();
+await look();
+assert.equal(words("headline"), "At least 170 tags will print wrong");
+assert.equal($("headline-quiet").textContent, "1,261 tags looked at in the views on sheets");
+assert.ok(!shown("headline-scope"));
+tap(scope("all"));
+assert.equal(words("headline-scope"), "The list is for the views on sheets. Look again to see the whole project.");
+tap(scope("sheets"));
+assert.ok(!shown("headline-scope"));
+''', "many")
+
+    def test_09_the_words(self):
+        self.run_page(r'''
+await open();
+const screen = $("main-body").textContent + note();
+assert.equal(screen.split("Nothing in the project changes").length - 1, 1, "once on the first screen");
+await look();
+assert.equal(words("reading-words"), "245 material tags can't be checked until Revit has opened their sheets.");
+assert.equal($("reading-how").textContent, "Tag Doctor opens one sheet after the other and goes back to your view. You can stop it.");
+assert.equal($("btn-read").textContent, "Open 41 sheets (about 10 minutes)");
+tap(fold(card(LOST)));
+assert.equal(spoken[spoken.length - 1], "2 tags listed. Delete is below the tags.");
+tap($("btn-read"));
+await serve("read_start"); await serve("open_next");
+tap($("btn-stop"));
+await wait(300);
+const reply = await serve("read_open");
+if (reply.result.blank) { await wait(1500); await serve("read_open"); }
+await serve("read_stop"); await serve("results");
+assert.match($("btn-read").textContent, /^Open the other 40 sheets \(about \d+ minutes\)$/);
+for (const each of spoken.concat(note())) assert.ok(!/\.\s*\./.test(each), each);
+''', "many")
+        self.run_page(r'''
+await control("fail", "init_data", "Revit is busy with this project. Finish what you are doing there, then try again.");
+await serve("init_data");
+assert.equal(note(), "Revit is busy with this project. Finish what you are doing there, then try again.");
+''')
+        self.run_page(r'''
+await open();
+await control("open_view", "legend");
+tap(scope("active"));
+await look();
+for (const each of spoken) assert.ok(!/\.\./.test(each), each);
+''')
+
+    def test_10_by_sheet_the_fix_stands_under_the_sentence_once_for_each_cause(self):
+        self.run_page(r'''
+await open();
+await look();
+tap($("group-sheet"));
+const blocks = cards()[0].querySelectorAll(".td-group");
+assert.ok(blocks.length > 3);
+for (const each of blocks) {
+  const fixes = each.querySelectorAll(".td-group__fix");
+  assert.ok(fixes.length <= 1);
+  if (fixes.length) assert.equal(each.children.indexOf(fixes[0]), 1, "under the sentence");
+}
+const empty = blocks.find(b => /no Mark \(Doors\)/.test(b.textContent));
+assert.equal(empty.querySelector(".td-group__fix").textContent, "Fill in the Mark of each. If the tag doesn't show that, refresh it.");
+''')
+
+    def test_11_less_on_a_card(self):
+        self.run_page(r'''
+await open();
+await look();
+tap(fold(card(EMPTY)));
+const c = card(EMPTY);
+assert.equal(c.querySelector(".td-fold").textContent, "Hide 2 tags");
+assert.equal(act(c).textContent, "Refresh them");
+assert.ok(!c.querySelector(".td-card__count")); assert.ok(!c.querySelector(".td-card__finding"));
+assert.equal($("cards").querySelectorAll(".td-finding__name").length, 6);
+''')
+
+    def test_12_after_more_the_keyboard_is_on_the_first_new_row(self):
+        self.run_page(r'''
+await open();
+await look();
+tap(fold(card("has no Mark (Doors)")));
+const again = () => card("has no Mark (Doors)");
+tap(again().querySelector(".td-more"));
+assert.ok(tags(again())[30].contains(document.activeElement));
+assert.equal(tags(again())[30].scrolled.block, "nearest");
+''', "many")
+
+    def test_13_what_a_screen_reader_hears(self):
+        self.run_page(r'''
+await open();
+await look();
+tap(fold(card(LOST)));
+const list = card(LOST).querySelector(".td-tags");
+assert.equal(list.getAttribute("aria-label"), "Checked tags are deleted. Uncheck a tag to leave it out.");
+assert.equal(card(LOST).querySelector(".td-card__how").textContent, "Uncheck a tag to leave it out.");
+tap(box(tags(card(LOST))[0])); tap(box(tags(card(LOST))[1]));
+assert.ok(act(card(LOST)).getAttribute("aria-describedby").split(" ").includes(card(LOST).querySelector(".td-card__hint").id));
+await wait(500);
+const before = spoken.length;
+tap(act(card(LOST))); tap(act(card(LOST))); tap(act(card(LOST)));
+const heard = spoken.slice(before);
+assert.equal(heard.length, 3);
+assert.notEqual(heard[0], heard[1]); assert.notEqual(heard[1], heard[2]);
+assert.deepEqual(heard.map(w => w.trim()), Array(3).fill("Choose at least one tag."));
+tap($("btn-read"));
+assert.equal(spoken[spoken.length - 1], "Reading 41 sheets, about 10 minutes. Stop or Escape ends it after the sheet that is open.");
+''', "many")
+
+    def test_14_unavailable_has_no_edge_and_a_secondary_button_has_one_that_shows(self):
+        for name in PROFILES:
+            tokens, css = profile(name).tokens, rendered(name)["tool.css"]
+            with self.subTest(profile=name):
+                self.assertIn(".td .btn--secondary { border-color: var(--line-strong); }", css)
+                self.assertRegex(css, r'\n\.td \.btn\[aria-disabled="true"\] \{ border-color: transparent;')
+                self.assertIn('.td .btn--primary[aria-disabled="true"]::before { content: none; }', css)
+                for surface in ("card", "default"):
+                    self.assertGreaterEqual(contrast_ratio(tokens.color("color.line.strong"), tokens.color("color.surface." + surface)), 3, surface)
 
 
 if __name__ == "__main__":
