@@ -481,6 +481,37 @@ result = {"text": dumps({"status": done["status"], "summary": done["summary"], "
                          "left": [type(element).__name__ for element in doc.all() if type(element).__name__ in ("DetailCurve", "Wall")]}).encode("unicode_escape")}
 """
 
+# Segment Slicer's whole Python but the window, on the stand-in Revit: division, sorting, dicts, and names that aren't ASCII.
+SLICER_SCRIPT = r"""import sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_curves
+from revit_curves import Arc, DetailCurve, Dimension, Line, Thing, XYZ
+doc = revit_curves.Document()
+doc.ActiveView = view = revit_curves.ViewPlan(doc, "Level 1")
+found = revit_curves.modules(doc)
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_slice_review as reviews
+import bimxbert_slice_run as runner
+from bimxbert_web.bridge import dumps
+
+def draw(*ends):
+    return DetailCurve(doc, Line(XYZ(*ends[:2]), XYZ(*ends[2:])), view=view)
+box = [draw(0, 0, 10, 0), draw(10, 0, 10, 10), draw(10, 10, 0, 10), draw(0, 10, 0, 0)]
+targets = [draw(-5, 5, 15, 5), DetailCurve(doc, Arc(XYZ(10, 5), 3, 0.5, 5.5, XYZ(1), XYZ(0, 1)), view=view), draw(1, 1, 3, 1)]
+targets[2].attached = [Thing(doc, "Tag", u"OST_M\u00f6bel")]
+draw(15, 5, 20, 5)
+selection = reviews.Selection(doc, view, targets, box[:3])
+open_one = reviews.Review(selection, reviews.settings_from({"mode": u"inside"})).for_page()
+review = reviews.Review(selection, reviews.settings_from({"mode": u"inside", "add_targets": True, "add_cutters": True}))
+page = review.for_page()
+done = runner.run(doc, review)
+result = {"text": dumps({"open": open_one["boundary"]["reason"], "states": [segment["state"] for segment in page["segments"]],
+                         "why": page["unchanged"][0]["reason"], "summary": done["summary"], "events": doc.events[0::4],
+                         "left": len([each for each in doc.all() if type(each) is DetailCurve])}).encode("unicode_escape")}
+"""
+
 COMPILE_SCRIPT = """\
 import sys
 
@@ -820,7 +851,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -925,6 +956,25 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_spline_to_arcs_on_netcore(self) -> None:
         self._spline_run(ironpython.NETCORE)
+
+    def _slicer_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Elements.panel/SegmentSlicer.pushbutton"))
+        case = {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)}
+        result, details = self._run(runtime, SLICER_SCRIPT, case)
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual(found["states"], ["keep", "delete", "keep", "keep", "delete", "keep", "same", "same"], details)
+        self.assertIn("a gap, a branch", found["open"], details)
+        self.assertEqual(found["why"], "Revit would delete what is attached: Möbel (1).", details)
+        self.assertEqual(found["summary"], "Sliced 2 curves, drew 4 new segments and deleted 2 segments inside the boundary", details)
+        self.assertEqual((found["events"], found["left"]), (["start Segment Slicer", "one step: Segment Slicer"], 10), details)
+
+    def test_segment_slicer_on_netfx(self) -> None:
+        self._slicer_run(ironpython.NETFX)
+
+    def test_segment_slicer_on_netcore(self) -> None:
+        self._slicer_run(ironpython.NETCORE)
 
     def test_array_along_path_on_netfx(self) -> None:
         self._array_modules(ironpython.NETFX)

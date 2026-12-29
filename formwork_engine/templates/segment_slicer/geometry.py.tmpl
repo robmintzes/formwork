@@ -1,0 +1,370 @@
+# -*- coding: utf-8 -*-
+"""Segment Slicer: the plane geometry, without Revit.
+
+It follows chains of curves that touch end to end, puts the cutting curves in
+order as one closed loop, and says on which side of that loop a piece lies. The
+answer decides which lines get deleted, so anything unclear is refused.
+
+A curve is a dict. Coordinates are [x, y] in feet on one plane.
+
+    {"type": "line", "a": [x, y], "b": [x, y]}
+    {"type": "conic", "center": [x, y], "x": [x, y], "y": [x, y],
+     "start": t, "end": t}
+        A circle or ellipse arc: center + x * cos(t) + y * sin(t), for t from
+        start to end in radians. x and y are the semi-axis vectors, at right
+        angles. end may be less than start, and either may be past a full turn.
+    {"type": "polyline", "points": [...]}
+        Any other curve, for the drawing only. Nothing here reads one.
+
+Other keys are carried along untouched.
+"""
+
+from __future__ import absolute_import, division, print_function
+
+import itertools
+import math
+
+__author__ = {{ author_literal }}
+
+TOLERANCE = 0.001  # ft: ends this close meet, and a point this close is on the boundary
+_TAU = 2.0 * math.pi
+
+
+def distance(a, b):
+    return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+
+
+def at(curve, t):
+    """The point at t: 0 to 1 along a line, the angle in radians on a conic."""
+    if curve['type'] == 'line':
+        return [curve['a'][i] + t * (curve['b'][i] - curve['a'][i]) for i in range(2)]
+    return [curve['center'][i] + curve['x'][i] * math.cos(t)
+            + curve['y'][i] * math.sin(t) for i in range(2)]
+
+
+def ends(curve):
+    """The curve's start and end points."""
+    return (curve['a'], curve['b']) if curve['type'] == 'line' else (
+        at(curve, curve['start']), at(curve, curve['end']))
+
+
+def reversed_curve(curve):
+    """A copy that runs the other way."""
+    result = dict(curve)
+    if curve['type'] == 'line':
+        result['a'], result['b'] = curve['b'], curve['a']
+    else:
+        result['start'], result['end'] = curve['end'], curve['start']
+    return result
+
+
+def _nodes(rows, tolerance):
+    """Join the ends that meet into shared vertices.
+
+    rows -- [{"ends": (point, point)}], points of any dimension. Returns the
+    vertex points, each row's (start vertex, end vertex), the rows at each
+    vertex, and the unclear vertices: those with two ends farther apart than
+    the tolerance, joined only by others in between. The answer does not depend
+    on the order of the rows. Buckets keep a large set from comparing every pair.
+    """
+    points = [point for row in rows for point in row['ends']]
+    buckets, first = {}, list(range(len(points)))
+
+    def root(index):
+        while first[index] != index:
+            first[index] = index = first[first[index]]
+        return index
+
+    for index, point in enumerate(points):
+        key = [int(math.floor(value / tolerance)) for value in point]
+        for offset in itertools.product((-1, 0, 1), repeat=len(key)):
+            for other in buckets.get(tuple(k + d for k, d in zip(key, offset)), ()):
+                if distance(point, points[other]) <= tolerance:
+                    low, high = sorted((root(index), root(other)))
+                    first[high] = low
+        buckets.setdefault(tuple(key), []).append(index)
+
+    together = {}
+    for index in range(len(points)):
+        together.setdefault(root(index), []).append(points[index])
+    order = sorted(together)
+    number = dict((index, vertex) for vertex, index in enumerate(order))
+    unclear = set(number[index] for index, near in together.items()
+                  if any(distance(one, other) > tolerance for one, other in itertools.combinations(near, 2)))
+    edges = [(number[root(2 * row)], number[root(2 * row + 1)]) for row in range(len(rows))]
+    adjacency = dict((vertex, []) for vertex in range(len(order)))
+    for row, pair in enumerate(edges):
+        for vertex in pair:
+            adjacency[vertex].append(row)
+    return [points[index] for index in order], edges, adjacency, unclear
+
+
+def expand_chains(rows, seed_ids, tolerance=TOLERANCE):
+    """The picked curves and every curve joined to them end to end.
+
+    rows -- [{"id", "scope", "ends"}]. Only curves of one scope connect. A chain
+    stops where more than two curves meet, since which one continues it is the
+    user's choice. Returns (ids, the number of places a chain stopped).
+    """
+    selected = set(seed_ids)
+    branches = 0
+    scopes = {}
+    for row in rows:
+        if row.get('ends'):
+            scopes.setdefault(row['scope'], []).append(row)
+    for scoped in scopes.values():
+        if not any(row['id'] in selected for row in scoped):
+            continue
+        edges, adjacency = _nodes(scoped, tolerance)[1:3]
+        pending = [i for i, row in enumerate(scoped) if row['id'] in selected]
+        visited = set()
+        stopped = set()
+        while pending:
+            index = pending.pop()
+            if index in visited:
+                continue
+            visited.add(index)
+            selected.add(scoped[index]['id'])
+            for vertex in edges[index]:
+                adjacent = adjacency[vertex]
+                if len(adjacent) > 2:           # and so wherever it is unclear which ends meet
+                    stopped.add(vertex)
+                    continue
+                pending.extend(i for i in adjacent if i not in visited)
+        branches += len(stopped)
+    return selected, branches
+
+
+def order_boundary(curves, tolerance=TOLERANCE):
+    """The curves as one closed loop, in order and all running the same way.
+
+    Raises ValueError for a gap, a branch, or more than one loop. A full circle
+    or ellipse is a loop by itself. Whether the loop crosses or overlaps itself
+    is not checked here: the caller does that with Revit's intersections.
+    """
+    if not curves:
+        raise ValueError('Select cutting curves that form one closed boundary.')
+    separate = 'The cutting curves form more than one boundary. Only one works, without holes.'
+    if any(c['type'] == 'conic' and abs(abs(c['end'] - c['start']) - _TAU) < 1e-8 for c in curves):
+        if len(curves) != 1:
+            raise ValueError(separate)
+        return curves[:]
+    unused, edges, adjacency, unclear = _nodes([{'ends': ends(c)} for c in curves], tolerance)
+    if unclear:
+        raise ValueError('Some ends of the cutting curves are too close together to tell which of them connect.')
+    if any(a == b for a, b in edges):
+        raise ValueError('A cutting curve is too short, or both of its ends are at one point.')
+    if any(len(adjacent) != 2 for adjacent in adjacency.values()):
+        raise ValueError('Delete inside and Delete outside need cutting curves that meet end to end in one closed loop. '
+                         'These have a gap, a branch, or curves that cross instead of ending at a corner.')
+    # Two curves at every vertex, so a walk can only stop back where it began.
+    ordered, used, current = [], set(), edges[0][0]
+    while len(used) < len(curves):
+        available = [i for i in adjacency[current] if i not in used]
+        if not available:
+            raise ValueError(separate)
+        index = available[0]
+        a, b = edges[index]
+        ordered.append(curves[index] if current == a else reversed_curve(curves[index]))
+        current = b if current == a else a
+        used.add(index)
+    return ordered
+
+
+def coincident_overlap(first, second, tolerance=1e-7):
+    """True when two curves run along each other for some length.
+
+    Curves that only share an end do not.
+    """
+    if first['type'] != second['type']:
+        return False
+    if first['type'] == 'line':
+        a, b, c, d = first['a'], first['b'], second['a'], second['b']
+        vector = [b[i] - a[i] for i in range(2)]
+        length = distance(a, b)
+        if length <= tolerance:
+            return True
+
+        def scalar(point):
+            return sum((point[i] - a[i]) * vector[i] for i in range(2)) / length
+
+        if any(abs(vector[0] * (p[1] - a[1]) - vector[1] * (p[0] - a[0])) / length > tolerance for p in (c, d)):
+            return False
+        low, high = sorted((scalar(c), scalar(d)))
+        return min(length, high) - max(0.0, low) > tolerance
+    if first['type'] != 'conic' or distance(first['center'], second['center']) > tolerance:
+        return False
+    ax, ay = first['x'], first['y']
+    determinant = ax[0] * ay[1] - ax[1] * ay[0]
+
+    def local(vector):
+        return [(vector[0] * ay[1] - vector[1] * ay[0]) / determinant,
+                (ax[0] * vector[1] - ax[1] * vector[0]) / determinant]
+
+    # In the first curve's own axes, the same ellipse has two unit axes at right angles.
+    x, y = local(second['x']), local(second['y'])
+    epsilon = tolerance / min(distance(ax, [0, 0]), distance(ay, [0, 0]))
+    if (abs(distance(x, [0, 0]) - 1) > epsilon or abs(distance(y, [0, 0]) - 1) > epsilon
+            or abs(sum(a * b for a, b in zip(x, y))) > epsilon):
+        return False
+    phase = math.atan2(x[1], x[0])
+    sign = 1 if x[0] * y[1] - x[1] * y[0] > 0 else -1
+    low, high = sorted((first['start'], first['end']))
+    start, end = sorted((phase + sign * second['start'], phase + sign * second['end']))
+    turns = int(math.floor((low - start) / _TAU))
+    return any(min(high, end + offset * _TAU) - max(low, start + offset * _TAU) > epsilon
+               for offset in range(turns - 1, turns + 3))
+
+
+def _point_segment_distance(point, a, b):
+    vector = [b[i] - a[i] for i in range(2)]
+    length2 = sum(value * value for value in vector)
+    t = 0.0 if not length2 else max(0.0, min(1.0, sum((point[i] - a[i]) * vector[i] for i in range(2)) / length2))
+    return distance(point, [a[i] + t * vector[i] for i in range(2)])
+
+
+def _arc_within(point, curve, tolerance):
+    """True when some of the arc is within tolerance of the point. Halves the
+    arc until a part is close enough or every part is clearly too far."""
+    speed = max(distance(curve['x'], [0, 0]), distance(curve['y'], [0, 0]))  # ft per radian, at most
+    parts = [(curve['start'], curve['end'])]
+    while parts:
+        first, last = parts.pop()
+        middle = (first + last) / 2.0
+        gap = distance(point, at(curve, middle))
+        reach = speed * abs(last - first) / 2.0
+        if gap - reach > tolerance:
+            continue
+        if gap <= tolerance or reach <= tolerance * 0.001:
+            return True
+        parts.extend(((first, middle), (middle, last)))
+    return False
+
+
+def _near(point, curve, tolerance):
+    """True when the point is within tolerance of the curve. On a flat ellipse
+    the band is wider than that, never narrower."""
+    a, b = ends(curve)
+    if distance(point, a) <= tolerance or distance(point, b) <= tolerance:
+        return True
+    if curve['type'] == 'line':
+        return _point_segment_distance(point, a, b) <= tolerance
+    ax, ay = curve['x'], curve['y']
+    det = ax[0] * ay[1] - ax[1] * ay[0]
+    if abs(det) < 1e-14:
+        raise ValueError('A cutting curve is an arc or ellipse seen edge-on in this plane.')
+    dx, dy = point[0] - curve['center'][0], point[1] - curve['center'][1]
+    u = (dx * ay[1] - dy * ay[0]) / det
+    v = (ax[0] * dy - ax[1] * dx) / det
+    # In the ellipse's own axes it is the unit circle. Off that circle by this much, scaled by the
+    # short axis, is never more than the true distance.
+    if abs(math.sqrt(u * u + v * v) - 1.0) * min(distance(ax, [0, 0]), distance(ay, [0, 0])) > tolerance:
+        return False
+    angle = math.atan2(v, u)
+    low, high = sorted((curve['start'], curve['end']))
+    turns = math.ceil((low - angle - 1e-10) / _TAU)
+    # Near an arc's end on a flat ellipse, the closest point of the arc can be at another angle.
+    return angle + turns * _TAU <= high + 1e-10 or _arc_within(point, curve, tolerance)
+
+
+def _segment_crossings(point, a, b):
+    """1 when the ray from the point toward +x crosses the segment, else 0. An
+    end level with the point counts as below it, so a shared end counts once."""
+    px, py = point
+    if (a[1] > py) == (b[1] > py):
+        return 0
+    return 1 if a[0] + (py - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) > px else 0
+
+
+def _arc_crossings(point, curve):
+    """How often the ray from the point toward +x crosses an arc, by the rule for
+    segments: the arc is taken in parts that only rise or only fall."""
+    px, py = point
+    cy = curve['center'][1]
+    # The arc's y is cy + height * cos(t - phase), so it turns at phase plus whole half turns.
+    height = math.hypot(curve['x'][1], curve['y'][1])
+    phase = math.atan2(curve['y'][1], curve['x'][1])
+    low, high = sorted((curve['start'], curve['end']))
+    stops = [(low, at(curve, low)[1])]
+    for half in range(int(math.floor((low - phase) / math.pi)) + 1, int(math.ceil((high - phase) / math.pi))):
+        stops.append((phase + half * math.pi, cy - height if half % 2 else cy + height))
+    stops.append((high, at(curve, high)[1]))
+    crossings = 0
+    for (first, y0), (last, y1) in zip(stops, stops[1:]):
+        if (y0 > py) == (y1 > py):
+            continue
+        half = int(math.floor(((first + last) / 2.0 - phase) / math.pi))
+        rise = math.acos(max(-1.0, min(1.0, (py - cy) / height)))
+        t = phase + ((half + 1) * math.pi - rise if half % 2 else half * math.pi + rise)
+        if at(curve, t)[0] > px:
+            crossings += 1
+    return crossings
+
+
+def location(point, boundary, tolerance=TOLERANCE):
+    """'inside', 'outside', or 'boundary' for a point and a closed loop of lines
+    and conics.
+
+    A point within tolerance of the loop is 'boundary', so it never chooses what
+    to delete. Otherwise a ray from it crosses the loop an odd number of times
+    when it is inside.
+    """
+    if any(_near(point, curve, tolerance) for curve in boundary):
+        return 'boundary'
+    # Ends that meet are rarely the very same numbers, and a ray passing between them would count
+    # one crossing too many or too few. A short link from each end to one point per vertex closes
+    # the loop exactly. No link comes near the point, which is clear of every end.
+    vertices, edges = _nodes([{'ends': ends(c)} for c in boundary], tolerance)[:2]
+    crossings = 0
+    for curve, (first, last) in zip(boundary, edges):
+        a, b = ends(curve)
+        crossings += _segment_crossings(point, vertices[first], a) + _segment_crossings(point, b, vertices[last])
+        crossings += (_segment_crossings(point, a, b) if curve['type'] == 'line'
+                      else _arc_crossings(point, curve))
+    return 'inside' if crossings % 2 else 'outside'
+
+
+def _without_ends(curve, reach):
+    """A conic without the stretches that stay within reach of its two ends, or None when that is all of it."""
+    low, high = sorted((curve['start'], curve['end']))
+    speed = max(distance(curve['x'], [0, 0]), distance(curve['y'], [0, 0]))     # ft per radian, at most
+    first, last = at(curve, low), at(curve, high)
+    while low < high and distance(at(curve, low), first) < reach:
+        low += max(reach - distance(at(curve, low), first), reach * 0.05) / speed
+    while low < high and distance(at(curve, high), last) < reach:
+        high -= max(reach - distance(at(curve, high), last), reach * 0.05) / speed
+    return dict(curve, start=low, end=high) if low < high else None
+
+
+def _passes(point, curve, tolerance):
+    """True when the curve comes within tolerance of the point anywhere but next
+    to its own ends. A flat ellipse can start there, leave, and come back."""
+    if curve['type'] == 'line':
+        return _near(point, curve, tolerance) and all(distance(point, end) > tolerance for end in ends(curve))
+    middle = _without_ends(curve, 2.0 * tolerance) if _near(point, curve, tolerance) else None
+    return middle is not None and _near(point, middle, tolerance)
+
+
+def classify_piece(curve, boundary, tolerance=TOLERANCE):
+    """'inside' or 'outside' for a piece of a curve to slice.
+
+    The piece must already be cut wherever it crosses the boundary: it is judged
+    by three points along it. Raises ValueError when they disagree, when one is
+    on the boundary, or when the piece passes through a gap at a corner, where
+    there was nothing to cut it.
+    """
+    refusal = ('A curve is too close to the boundary to tell which side it is on. '
+               'Move it, or use Pick again and leave it out.')
+    if curve['type'] == 'line':
+        first, last = 0.0, 1.0
+    else:
+        first, last = curve['start'], curve['end']
+    states = set(location(at(curve, first + fraction * (last - first)), boundary, tolerance)
+                 for fraction in (0.2, 0.5, 0.8))
+    if len(states) != 1 or 'boundary' in states:
+        raise ValueError(refusal)
+    corners = [end for c in boundary for end in ends(c)]
+    for corner in corners:
+        if any(1e-9 < distance(corner, other) <= tolerance for other in corners) and _passes(corner, curve, tolerance):
+            raise ValueError(refusal)
+    return states.pop()

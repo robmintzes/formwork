@@ -1,0 +1,64 @@
+# -*- coding: utf-8 -*-
+"""Segment Slicer: cutting one Revit curve into segments, in memory. Nothing here writes.
+
+A curve is cut everywhere or not at all: when one of its cuts can't be made, it stays whole and says why.
+"""
+from __future__ import absolute_import, division, print_function
+
+from {{ package }}.changes import Refused, refused
+import {{ ns }}_slice_curves as curves
+import {{ ns }}_slice_geometry as geometry
+
+__author__ = {{ author_literal }}
+
+
+def places(curve, cutters):
+    """The parameters at which these curves cut it, in order. Its own ends don't count, and neither does a stretch where the
+    two run along each other. Raises Refused."""
+    found = []
+    for cutter in cutters:
+        met, reason = refused(lambda: curves.meet(curve, cutter))
+        if met is None:
+            raise Refused(u"Revit could not work out the crossings ({}).".format(reason))
+        found += [parameter for parameter, _ in met[0]]
+    return _apart(curve, found)
+
+
+def _apart(curve, found):
+    """The same places in order, each once, without the curve's own ends."""
+    kept = []
+    if not curve.IsClosed:
+        low, high = curve.GetEndParameter(0), curve.GetEndParameter(1)
+        for parameter in sorted(found):
+            if (low < parameter < high and not curves.one_place(curve, kept[-1] if kept else low, parameter)
+                    and not curves.one_place(curve, parameter, high)):
+                kept.append(parameter)
+        return kept
+    if not curve.IsCyclic:
+        raise Refused("A closed spline. Split it once by hand first.")
+    for parameter in sorted(parameter % curve.Period for parameter in found):
+        if not kept or not curves.one_place(curve, kept[-1], parameter):
+            kept.append(parameter)
+    if len(kept) > 1 and curves.one_place(curve, kept[-1], kept[0] + curve.Period):
+        kept.pop()                  # just before a full turn, and just after it
+    return kept
+
+
+def segments(curve, at, shortest):
+    """The curve cut at these places, in order along it. Raises Refused when a segment would be too short for Revit."""
+    if not at:
+        return [curve]
+    if curve.IsClosed:
+        if len(at) < 2:
+            raise Refused("Closed, and cut in only one place. It takes two cuts to split a closed curve.")
+        bounds = at + [at[0] + curve.Period]
+    else:
+        bounds = [curve.GetEndParameter(0)] + at + [curve.GetEndParameter(1)]
+    found = []
+    for start, end in zip(bounds, bounds[1:]):
+        segment = curve.Clone()
+        _, reason = refused(lambda: segment.MakeBound(start, end))
+        if reason is not None or segment.Length <= shortest:
+            raise Refused("One segment would be too short for Revit.")
+        found.append(segment)
+    return found

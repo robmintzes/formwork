@@ -1,0 +1,245 @@
+# -*- coding: utf-8 -*-
+"""Segment Slicer: reading curves from the project. Nothing here writes.
+
+``Frame`` is the plane that the cutting curves are on, drawn the way the view shows it. ``flat`` puts a curve on that plane
+as one of the dicts that geometry.py and the page work with.
+"""
+from __future__ import absolute_import, division, print_function
+import math
+
+from pyrevit import DB
+
+from {{ package }}.changes import Refused, refused
+from {{ package }}.compat import eid_int
+from {{ package }}.line_elements import attached_to, in_words, kind_of, out_of_reach
+from {{ package }}.preview_frame import view_axes
+import {{ ns }}_slice_geometry as geometry
+
+__author__ = {{ author_literal }}
+
+ON_PLANE = 1e-7                 # feet
+SAME_DIRECTION = 1e-8
+LEAST_SHOWN = 0.05              # of a line's length, or of a curve's breadth, on the plane of the drawing
+PLAIN = (DB.CurveElementType.ModelCurve, DB.CurveElementType.DetailCurve, DB.CurveElementType.SymbolicCurve, DB.CurveElementType.ReferenceLine)
+
+
+def is_curve(element):
+    return isinstance(element, DB.CurveElement) and kind_of(element) is not None
+
+
+def why_unchanged(doc, element):
+    """Why this curve can't be replaced, or None. The window says it of one curve or of many."""
+    category = element.Category
+    if element.CurveElementType not in PLAIN or (category is not None and category.BuiltInCategory == DB.BuiltInCategory.OST_SketchLines):
+        return "Sketch lines, room and area boundaries and other special lines can't be sliced."
+    if element.Pinned:
+        return "Pinned. Unpin first."
+    if element.GroupId != DB.ElementId.InvalidElementId:
+        return "In a group or an array. Ungroup first."
+    reason = out_of_reach(doc, element)
+    if reason:
+        return reason[0].upper() + reason[1:]
+    if element.SupportsTangentLocks and (element.HasTangentLocks(0) or element.HasTangentLocks(1)):
+        return "Locked at one end to stay tangent to a neighbor. Unlock first."
+    hanging = in_words(attached_to(doc, element))
+    if hanging:
+        return u"Revit would delete what is attached: {}.".format(hanging)
+    return None
+
+
+# -- the plane ---------------------------------------------------------------------------------
+
+def _plane_of(doc, element):
+    """(origin, x, y, normal) of the plane a curve is drawn on, or None. The origin is on the curve: numbers stay small, and a
+    plan view's own origin says nothing."""
+    curve, sketch, view = element.GeometryCurve, element.SketchPlane, doc.GetElement(element.OwnerViewId)
+    origin = curve.GetEndPoint(0) if curve.IsBound else curve.Center
+    if sketch is not None:
+        plane = sketch.GetPlane()
+        return origin, plane.XVec, plane.YVec, plane.Normal
+    return None if view is None else (origin, view.RightDirection, view.UpDirection, view.ViewDirection)
+
+
+def _same_plane(first, second):
+    """Whether two planes are one, whatever their origins and axes."""
+    between = second[0] - first[0]
+    return (first[3].CrossProduct(second[3]).GetLength() <= SAME_DIRECTION
+            and max(abs(between.DotProduct(first[3])), abs(between.DotProduct(second[3]))) <= ON_PLANE)
+
+
+class Frame(object):
+    """The plane of one curve. Its x and y are the view's when the view looks straight at it."""
+
+    def __init__(self, doc, element, view):
+        plane = _plane_of(doc, element)
+        if plane is None:
+            raise Refused("Revit no longer has the plane that the cutting curves are drawn on.")
+        self.origin, self.x, self.y, self.normal = plane
+        ways, _ = refused(lambda: [(way.X, way.Y, way.Z) for way in (view.RightDirection, view.UpDirection, self.normal)])
+        axes = None if ways is None else view_axes(*ways)       # a schedule, for one, has no directions
+        if axes is not None:
+            self.x, self.y = DB.XYZ(*axes[0]), DB.XYZ(*axes[1])
+
+    def way(self, vector):
+        return [vector.DotProduct(self.x), vector.DotProduct(self.y)]
+
+    def point(self, point):
+        return self.way(point - self.origin)
+
+    def height(self, point):
+        return (point - self.origin).DotProduct(self.normal)
+
+    def shows(self, doc, element):
+        """False when a curve would lie on itself in the drawing: a line that stands upright on the plane, or nearly so, and any
+        other curve whose own plane does."""
+        curve = element.GeometryCurve
+        if isinstance(curve, DB.Line):
+            drawn = flat(curve, self)
+            return geometry.distance(drawn["a"], drawn["b"]) > LEAST_SHOWN * curve.Length
+        plane = _plane_of(doc, element)
+        return plane is None or abs(plane[3].DotProduct(self.normal)) > LEAST_SHOWN
+
+
+def flat(curve, frame):
+    """A curve on the frame's plane. Lines, arcs and ellipses are exact; anything else is a polyline, to draw only, and
+    without any points when Revit won't give them. ``off`` is how far it leaves the plane, in feet."""
+    if isinstance(curve, DB.Line) and curve.IsBound:
+        ends = [curve.GetEndPoint(end) for end in (0, 1)]
+        return {"type": "line", "a": frame.point(ends[0]), "b": frame.point(ends[1]), "off": max(abs(frame.height(point)) for point in ends)}
+    if isinstance(curve, (DB.Arc, DB.Ellipse)):
+        radii = (curve.Radius, curve.Radius) if isinstance(curve, DB.Arc) else (curve.RadiusX, curve.RadiusY)
+        x, y = curve.XDirection * radii[0], curve.YDirection * radii[1]
+        start, end = (curve.GetEndParameter(0), curve.GetEndParameter(1)) if curve.IsBound else (0.0, 2 * math.pi)
+        return {"type": "conic", "center": frame.point(curve.Center), "x": frame.way(x), "y": frame.way(y), "start": start, "end": end,
+                "off": abs(frame.height(curve.Center)) + math.hypot(x.DotProduct(frame.normal), y.DotProduct(frame.normal))}
+    points = refused(lambda: list(curve.Tessellate()))[0] or []
+    return {"type": "polyline", "points": [frame.point(point) for point in points],
+            "off": max(abs(frame.height(point)) for point in points) if points else float("inf")}
+
+
+# -- curves that touch end to end --------------------------------------------------------------
+
+def in_view(doc, view):
+    """The curves that a view shows, as Revit collects them: some may be outside its crop."""
+    return [element for element in DB.FilteredElementCollector(doc, view.Id).OfClass(DB.CurveElement) if is_curve(element)]
+
+
+def _scope_of(element):
+    """What two curves have to share to be connected, before their planes: the kind, the category, and the view or the design
+    option."""
+    kind = kind_of(element)
+    home = element.OwnerViewId if kind == "detail" else None if element.DesignOption is None else element.DesignOption.Id
+    return kind, None if element.Category is None else eid_int(element.Category.Id), None if home is None else eid_int(home)
+
+
+def connected(doc, picked, others):
+    """(the picked curves and those of ``others`` that go on from them end to end, at how many places it stopped because more
+    than two curves meet). Only curves of one kind and category count, in one view, or on one plane and in one design option."""
+    seeds = [eid_int(element.Id) for element in picked]
+    elements = dict((eid_int(element.Id), element) for element in others + picked)
+    groups, rows, planes = [], [], {}       # [(what they share, their plane when they have no view)]
+
+    def plane_of(element):
+        key = eid_int(element.SketchPlane.Id) if element.SketchPlane is not None else None
+        if key is None or key not in planes:
+            planes[key] = _plane_of(doc, element)
+        return planes[key]
+
+    def add(key, is_seed):
+        element, scope = elements[key], _scope_of(elements[key])
+        if not is_seed and all(scope != other for other, _ in groups):
+            return                          # most curves in a full view: no need to read their geometry
+        curve = element.GeometryCurve
+        if curve is None or not curve.IsBound or curve.IsClosed:
+            return
+        plane = None if scope[0] == "detail" else plane_of(element)
+        if plane is None and scope[0] != "detail":
+            return
+        at = [index for index, (other, on) in enumerate(groups) if other == scope and (plane is None or _same_plane(plane, on))]
+        if not at:
+            at = [len(groups)]
+            groups.append((scope, plane))
+        ends = [curve.GetEndPoint(end) for end in (0, 1)]
+        rows.append({"id": key, "scope": at[0], "ends": [[point.X, point.Y, point.Z] for point in ends]})
+    for key in seeds:
+        add(key, True)
+    for key in sorted(set(elements) - set(seeds)):
+        refused(lambda: add(key, False))    # a curve that Revit can't read is not a neighbor
+    found, stopped = geometry.expand_chains(rows, seeds)
+    return [elements[key] for key in seeds + sorted(set(found) - set(seeds))], stopped
+
+
+# -- where two curves meet ---------------------------------------------------------------------
+
+def one_place(curve, first, second):
+    """Whether two parameters are one place along the curve. It isn't enough that the two points are close: a curve can come
+    back to where it was."""
+    points = [curve.Evaluate(first + (second - first) * index / 8.0, False) for index in range(9)]
+    return all(point.DistanceTo(points[0]) <= geometry.TOLERANCE for point in points)
+
+
+def _within(curve, parameter):
+    """An arc's parameters repeat with every turn. This is the one between its ends, if there is one."""
+    if not (curve.IsBound and curve.IsCyclic):
+        return parameter
+    low, high = curve.GetEndParameter(0), curve.GetEndParameter(1)
+    return parameter if low - 1e-9 <= parameter <= high + 1e-9 else low + (parameter - low) % curve.Period
+
+
+def meet(first, second):
+    """([(parameter on the first curve, parameter on the second)] where they meet, whether they run along each other). Raises
+    when Revit can't work it out. A shared end or a touch counts."""
+    if hasattr(DB, "CurveIntersectResult"):         # from 2026 on. 2027 no longer has the other way
+        found, along = _overlaps(first, first.Intersect(second, DB.CurveIntersectResultOption.Detailed))
+    else:
+        import clr
+        box = clr.StrongBox[DB.IntersectionResultArray]()
+        relation = first.Intersect(second, box)
+        points = [] if box.Value is None or relation == DB.SetComparisonResult.Equal else list(box.Value)
+        found = [(each.UVPoint.U, each.UVPoint.V) for each in points]
+        along = not found and relation != DB.SetComparisonResult.Disjoint
+    if any(value - value != 0 for pair in found for value in pair):         # neither endless nor "not a number"
+        raise Refused("Revit could not work out the crossings.")
+    return [(_within(first, one), _within(second, two)) for one, two in found], along
+
+
+def _overlaps(first, result):
+    """The same from what Revit gives from 2026 on: single points, and stretches with a start and an end. A stretch without
+    any length is where two curves touch end to end."""
+    if result.Result in (DB.SetComparisonResult.Equal, DB.SetComparisonResult.Disjoint):
+        return [], result.Result == DB.SetComparisonResult.Equal
+    found, along, start = [], False, None
+    for each in result.GetOverlaps():
+        if each.Type == DB.CurveOverlapPointType.IntervalStart:
+            start = each.FirstParameter
+            continue
+        if each.Type == DB.CurveOverlapPointType.IntervalEnd:
+            end = each.FirstParameter
+            if first.IsCyclic and end < start - 1e-9:           # the stretch goes past the end of a turn
+                end += first.Period
+            if not one_place(first, start, end):
+                along = True
+                continue
+        found.append((each.FirstParameter, each.SecondParameter))
+    return found, along
+
+
+def crossing_problem(elements, drawn):
+    """Why cutting curves that form one loop still aren't a simple boundary, in a sentence, or None. ``drawn`` has them on the
+    plane."""
+    def ends_at(curve, parameter):
+        ends = [curve.GetEndParameter(end) for end in (0, 1)]
+        return [curve.Evaluate(end, False) for end in ends if one_place(curve, end, parameter)]
+
+    def share_a_corner(one, two, at_one, at_two):
+        """Two curves may meet where an end of one is joined to an end of the other, and nowhere else."""
+        return any(a.DistanceTo(b) <= geometry.TOLERANCE for a in ends_at(one, at_one) for b in ends_at(two, at_two))
+    for index, first in enumerate(elements):
+        for other in range(index + 1, len(elements)):
+            one, two = first.GeometryCurve, elements[other].GeometryCurve
+            found, along = meet(one, two)
+            if along or geometry.coincident_overlap(drawn[index], drawn[other]):
+                return "Some cutting curves run along each other, so they are not one simple boundary."
+            if not all(share_a_corner(one, two, at_one, at_two) for at_one, at_two in found):
+                return "The cutting curves cross each other, so they are not one simple boundary."
+    return None

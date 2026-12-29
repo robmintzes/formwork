@@ -1,0 +1,81 @@
+# -*- coding: utf-8 -*-
+"""Segment Slicer: the run. The only place that changes the project, all of it or nothing.
+
+The lines are looked at once more after Revit has committed them, because updaters run then too. A group around the
+transaction takes it back when one of them has changed.
+"""
+from __future__ import absolute_import, print_function
+
+from {{ package }}.changes import Refused, Unsure, in_one_step, in_transaction
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+
+__author__ = {{ author_literal }}
+
+UNDO = "Segment Slicer"
+
+
+def failed(reason, summary="Nothing was changed"):
+    return {"status": "failed", "summary": summary, "counts": {"ok": 0, "warn": 0, "fail": 1}, "items": [], "log": [reason]}
+
+
+def run(doc, review):
+    """Carry out what the review shows. Returns a result for the result dialog."""
+    made, warnings = [], []
+
+    def slice_them():
+        for target, kept in review.changes:
+            for segment in kept:
+                made.append((target.id, target.replacement.draw(segment)))
+            if target.replacement.unlinked:
+                raise Refused(u"{0} of ID {1} is driven by the family parameter {2}, and Revit would not let it drive the new lines.".format(
+                    target.replacement.unlinked[0][0], target.id, target.replacement.unlinked[0][1]))
+            target.replacement.delete_source()
+
+    def and_look():
+        in_transaction(doc, UNDO, slice_them, warnings)
+        for target, _ in review.changes:
+            target.replacement.check()
+    try:
+        in_one_step(doc, UNDO, and_look)
+    except Unsure as reason:
+        return failed(u"{}".format(reason), "The change may be partly there")
+    except Refused as reason:
+        log(u"Segment Slicer: refused: {}", reason)
+        return failed(u"{}".format(reason))
+    except Exception as error:
+        log(u"Segment Slicer: failed: {}", error)
+        return failed(u"Revit stopped the change: {}".format(error))
+    return report(review, made, warnings)
+
+
+def count(number, one, many=None):
+    return "{} {}".format(number, one if number == 1 else many or one + "s")
+
+
+def report(review, made, warnings):
+    """What is in the project now."""
+    notes = []
+    for target, _ in review.changes:
+        notes += [note for note in target.replacement.notes if note not in notes]
+    sliced = len([target for target, _ in review.changes if len(target.segments) > 1])      # as the page counts them
+    done = ["sliced " + count(sliced, "curve")] if sliced else []
+    if sliced and made:
+        done.append("drew " + count(len(made), "new segment"))
+    if review.deleted:
+        done.append("deleted {} {} the boundary".format(count(review.deleted, "segment"), review.mode))
+    summary = " and ".join(([", ".join(done[:-1])] if len(done) > 1 else []) + done[-1:])
+    summary = summary[:1].upper() + summary[1:]
+    said = notes + [u"Revit warns: {}".format(text) for text in warnings]
+    said += ["Cuts: {}.".format(review.cut_count), "New segments: {}.".format(len(made))]
+    gone = review.counts()["gone"]
+    if gone:
+        said.append("Curves deleted completely: {}.".format(gone))
+    for why, ids in review.reasons():
+        named = " ({} {})".format("ID" if len(ids) == 1 else "IDs", ", ".join(str(key) for key in ids)) if len(ids) <= 20 else ""
+        said.append(u"{}: {}".format(count(len(ids), "curve stays as it is", "curves stay as they are"), why) + named)
+    said.append("One Undo takes it all back.")
+    items = [{"id": eid_int(line.Id), "label": "Segment of ID {}".format(key), "status": "ok"} for key, line in made]
+    left = len([1 for target, _ in review.unchanged if target.why])        # nothing is wrong with one that nothing crosses
+    return {"status": "partial" if notes or left else "success", "summary": summary,
+            "counts": {"ok": len(review.changes), "warn": len(notes) + len(warnings) + left, "fail": 0}, "items": items, "log": said}

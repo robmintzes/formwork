@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""A stand-in for the part of Revit that Spline to Arcs uses: splines, arcs, walls with faces, and dimensions on both.
+"""A stand-in for the part of Revit that Spline to Arcs and Segment Slicer use: lines, arcs, ellipses and splines, where they
+meet, walls with faces, and dimensions.
 
 It runs the tool's real Python in tests, in the browser preview and on pyRevit's IronPython. It is not evidence
 about Revit. Where Autodesk's documentation or the source tool's runs in Revit say what happens, it does the same: no arc
@@ -9,6 +10,7 @@ error at commit goes to the failures preprocessor. Everything else is a choice.
 
 Runs on CPython 3 and IronPython 2.7: ASCII source, no f-strings, no annotations.
 """
+import copy
 import math
 
 try:
@@ -51,7 +53,40 @@ class UV(object):
 # -- curves ------------------------------------------------------------------------------------
 
 class Curve(object):
-    IsBound, IsClosed, owner = True, False, None
+    IsBound, IsClosed, IsCyclic, owner = True, False, False, None
+
+    def Clone(self):
+        made = copy.copy(self)
+        made.owner = None
+        return made
+
+    def Project(self, point):
+        """The nearest point: searched for, and then closed in on."""
+        low, high = self.GetEndParameter(0), self.GetEndParameter(1)
+        step = (high - low) / 200.0
+
+        def away(raw):
+            return self.Evaluate(min(high, max(low, raw)), False).DistanceTo(point)
+        best = min((low + step * index for index in range(201)), key=away)
+        while step > 1e-13 * max(1.0, abs(high)):
+            best, step = min((best, best - step, best + step), key=away), step * 0.6
+        best = min(high, max(low, best))
+        return plain(Parameter=best, XYZPoint=self.Evaluate(best, False), Distance=away(best))
+
+    def Intersect(self, other, how):
+        """Until 2025 ``how`` is a box for the points, and from 2026 on it says how much to work out."""
+        points, stretches = meeting(self, other)
+        same = bool(stretches) and abs(self.Length - other.Length) < 1e-9 and [raw for raw, _ in stretches[0]] == [
+            self.GetEndParameter(0), self.GetEndParameter(1)]
+        relation = "Equal" if same else "Overlap" if points else "Subset" if stretches else "Disjoint"
+        if hasattr(how, "Value"):
+            how.Value = [plain(XYZPoint=point, UVPoint=UV(raw, other.Project(point).Parameter)) for raw, point in points] or None if not same else None
+            return relation
+        found = [plain(Type="Intersection", FirstParameter=raw, SecondParameter=other.Project(point).Parameter, Point=point) for raw, point in points]
+        for start, end in stretches:
+            found += [plain(Type=kind, FirstParameter=raw, SecondParameter=other.Project(point).Parameter, Point=point)
+                      for kind, (raw, point) in (("IntervalStart", start), ("IntervalEnd", end))]
+        return plain(Result=relation, GetOverlaps=staticmethod(lambda: found))
 
     def GetEndPoint(self, end):
         return self.Evaluate(self.GetEndParameter(end), False)
@@ -98,6 +133,9 @@ class Line(Curve):
     def GetEndParameter(self, end):
         return self.Length * end
 
+    def MakeBound(self, start, end):
+        self.__init__(self.Evaluate(start, False), self.Evaluate(end, False))
+
     def Evaluate(self, raw, normalized):
         return self.start + (self.end - self.start) * (raw / self.Length)
 
@@ -111,10 +149,56 @@ class Line(Curve):
         return (self.start + way * part).DistanceTo(point)
 
 
-class Arc(Curve):
+class Round(Curve):
+    """What arcs and ellipses share."""
+    IsCyclic, Period = True, 2 * math.pi
+
+    def __init__(self, center, start, end, x, y):
+        self.Center, self.XDirection, self.YDirection, self.Normal = center, x, y, x.CrossProduct(y)
+        self.MakeBound(start, end)
+
+    @property
+    def IsClosed(self):
+        return self.angles[1] - self.angles[0] > 2 * math.pi - 1e-9
+
+    @property
+    def IsBound(self):              # Revit draws a circle as an arc without ends
+        return not self.IsClosed
+
+    def GetEndPoint(self, end):
+        if not self.IsBound:
+            raise InvalidOperationException("The input curve is not bound.")
+        return Curve.GetEndPoint(self, end)
+
+    def GetEndParameter(self, end):
+        return self.angles[end]
+
+
+class Ellipse(Round):
+    def __init__(self, center, across, up, start, end, x, y):
+        self.RadiusX, self.RadiusY = across, up
+        Round.__init__(self, center, start, end, x, y)
+
+    def MakeBound(self, start, end):
+        self.angles = start, end
+        points = [self.Evaluate(start + (end - start) * index / 400.0, False) for index in range(401)]
+        self.Length = sum(a.DistanceTo(b) for a, b in zip(points, points[1:]))
+
+    def Evaluate(self, raw, normalized):
+        return self.Center + self.XDirection * (self.RadiusX * math.cos(raw)) + self.YDirection * (self.RadiusY * math.sin(raw))
+
+    def ComputeDerivatives(self, parameter, normalized):
+        return plain(Origin=self.Evaluate(parameter, False), BasisX=self.YDirection * (self.RadiusY * math.cos(parameter)) - self.XDirection * (
+            self.RadiusX * math.sin(parameter)))
+
+
+class Arc(Round):
     def __init__(self, center, radius, start, end, x, y):
-        self.Center, self.Radius, self.XDirection, self.YDirection = center, radius, x, y
-        self.angles, self.Normal, self.Length = (start, end), x.CrossProduct(y), radius * (end - start)
+        self.Radius = radius
+        Round.__init__(self, center, start, end, x, y)
+
+    def MakeBound(self, start, end):
+        self.angles, self.Length = (start, end), self.Radius * (end - start)
 
     @staticmethod
     def Create(*given):
@@ -137,9 +221,6 @@ class Arc(Curve):
         """From the arc's own start, counterclockwise about its normal, in [0, 2 pi)."""
         way = point - self.Center
         return math.atan2(way.DotProduct(self.YDirection), way.DotProduct(self.XDirection)) % (2 * math.pi)
-
-    def GetEndParameter(self, end):
-        return self.angles[end]
 
     def Evaluate(self, raw, normalized):
         return self.Center + (self.XDirection * math.cos(raw) + self.YDirection * math.sin(raw)) * self.Radius
@@ -184,6 +265,23 @@ class NurbSpline(Curve):
     def _slopes(self, points):
         return [(b - a) * ((len(points) - 1) / 3.0) for a, b in zip(points, points[1:])]
 
+    def MakeBound(self, start, end):
+        """The same curve between these two, by de Casteljau's rule."""
+        def cut(points, part):
+            left, right = [], []
+            while points:
+                left.append(points[0])
+                right.insert(0, points[-1])
+                points = [a * (1.0 - part) + b * part for a, b in zip(points, points[1:])]
+            return left, right
+        rest = cut(self.points, start / 3.0)[1] if start > 0 else self.points
+        NurbSpline.__init__(self, *(cut(rest, (end - start) / (3.0 - start))[0] if end < 3.0 else rest))
+
+    @property
+    def Length(self):
+        points = [self.Evaluate(index * 3.0 / 400.0, False) for index in range(401)]
+        return sum(a.DistanceTo(b) for a, b in zip(points, points[1:]))
+
     def Evaluate(self, raw, normalized):
         return self._at(self.points, raw / 3.0)
 
@@ -194,6 +292,71 @@ class NurbSpline(Curve):
 
 class HermiteSpline(NurbSpline):
     pass
+
+
+# -- where two curves meet ---------------------------------------------------------------------
+
+def meeting(first, second):
+    """([(parameter on the first, point)], [(start, end)] of stretches where they run along each other, the same way)."""
+    if isinstance(first, Line) and isinstance(second, Line):
+        way, other = (first.end - first.start).Normalize(), (second.end - second.start).Normalize()
+        if way.CrossProduct(other).GetLength() < 1e-9:
+            if (second.start - first.start).CrossProduct(way).GetLength() > 1e-9:
+                return [], []
+            low, high = sorted((point - first.start).DotProduct(way) for point in (second.start, second.end))
+            return _stretch(first, max(0.0, low), min(first.Length, high))
+    if type(first) is Arc and type(second) is Arc and first.Center.DistanceTo(second.Center) < 1e-9 and abs(first.Radius - second.Radius) < 1e-9:
+        points, stretches = [], []
+        low = first._angle(second.Evaluate(second.angles[0 if first.Normal.DotProduct(second.Normal) > 0 else 1], False))
+        for turn in (-1, 0, 1):
+            start = low + turn * 2 * math.pi
+            more = _stretch(first, max(first.angles[0], start), min(first.angles[1], start + second.angles[1] - second.angles[0]))
+            points, stretches = points + more[0], stretches + more[1]
+        return points, stretches
+    return _crossings(first, second), []
+
+
+def _stretch(curve, start, end):
+    if end - start < -1e-9:
+        return [], []
+    ends = (start, curve.Evaluate(start, False)), (end, curve.Evaluate(end, False))
+    return ([ends[0]], []) if end - start < 1e-9 else ([], [ends])
+
+
+def _crossings(first, second, pieces=48):
+    """Newton's method from every place where two short chords come close."""
+    def chords(curve):
+        low, high = curve.GetEndParameter(0), curve.GetEndParameter(1)
+        raws = [low + (high - low) * index / float(pieces) for index in range(pieces + 1)]
+        points = [curve.Evaluate(raw, False) for raw in raws]
+        return [((a + b) / 2.0, (p + q) * 0.5, p.DistanceTo(q)) for a, b, p, q in zip(raws, raws[1:], points, points[1:])]
+    found, others = [], chords(second)
+    for raw, middle, size in chords(first):
+        for other, across, length in others:
+            if middle.DistanceTo(across) < 0.6 * (size + length):
+                met = _close_in(first, second, raw, other)
+                if met is not None and all(met[1].DistanceTo(point) > 1e-7 for _, point in found):
+                    found.append(met)
+    return sorted(found, key=lambda each: each[0])
+
+
+def _close_in(first, second, raw, other):
+    spans = [(curve.GetEndParameter(0), curve.GetEndParameter(1)) for curve in (first, second)]
+    for _ in range(60):
+        gap = first.Evaluate(raw, False) - second.Evaluate(other, False)
+        if gap.GetLength() < 1e-12:
+            break
+        one = first.ComputeDerivatives(raw, False).BasisX
+        two = second.ComputeDerivatives(other, False).BasisX
+        a, b, c = one.DotProduct(one), -one.DotProduct(two), two.DotProduct(two)
+        e, f, whole = -one.DotProduct(gap), two.DotProduct(gap), a * c - b * b
+        if whole < 1e-14 * a * c:
+            break
+        raw, other = raw + (e * c - b * f) / whole, other + (a * f - b * e) / whole
+        raw, other = [min(high + 0.01, max(low - 0.01, value)) for value, (low, high) in zip((raw, other), spans)]
+    raw, other = [min(high, max(low, value)) for value, (low, high) in zip((raw, other), spans)]
+    point = first.Evaluate(raw, False)
+    return (raw, point) if point.DistanceTo(second.Evaluate(other, False)) < 1e-8 else None
 
 
 # -- lines in the project ----------------------------------------------------------------------
@@ -212,6 +375,10 @@ class CurveElement(Element):
         for parameter in self.settings.values():
             parameter.AsInteger = lambda parameter=parameter: parameter.value
         self.Subcategory, self.IsDrawnInForeground, self.ReferenceType, self.visibility = None, False, "NotAReference", "as drawn"
+        self.CurveElementType, self.SupportsTangentLocks, self.tangent_locks = type(self).__name__, True, (False, False)
+
+    def HasTangentLocks(self, end):
+        return self.tangent_locks[end]
 
     def GetDependentElements(self, wanted):
         return [self.Id] + [element.Id for element in self.attached]
@@ -236,7 +403,8 @@ class DetailCurve(CurveElement):
 
 
 class ModelCurve(CurveElement):
-    pass
+    def ChangeToReferenceLine(self):
+        self.IsReferenceLine, self.CurveElementType = True, "ReferenceLine"
 
 
 class SymbolicCurve(CurveElement):
@@ -271,7 +439,8 @@ class SketchPlane(Element):
 class ViewPlan(Element):
     def __init__(self, doc, name, level=None, right=None, up=None):
         Element.__init__(self, doc, name)
-        self.GenLevel, self.RightDirection, self.UpDirection = level, right or XYZ(1), up or XYZ(0, 1)
+        self.GenLevel, self.RightDirection, self.UpDirection, self.Origin = level, right or XYZ(1), up or XYZ(0, 1), XYZ()
+        self.ViewDirection = self.RightDirection.CrossProduct(self.UpDirection)
 
 
 # -- walls -------------------------------------------------------------------------------------
@@ -598,28 +767,41 @@ class Transaction(revit_views.Transaction):
 
 
 class Collector(object):
-    def __init__(self, doc):
-        self.doc = doc
+    """Of the project, or of a view. ``out_of_view`` on an element keeps it out of every view."""
+
+    def __init__(self, doc, view_id=None):
+        self.elements = [element for element in doc.all() if view_id is None or not getattr(element, "out_of_view", False)]
 
     def OfClass(self, kind):
-        return [element for element in self.doc.all() if isinstance(element, kind)]
+        return [element for element in self.elements if isinstance(element, kind)]
 
 
-def modules(doc, alerts=None, dimensions=True):
+class Box(object):
+    """clr.StrongBox, for what a method gives back beside its result."""
+
+    def __init__(self):
+        self.Value = None
+
+
+def modules(doc, alerts=None, dimensions=True, overlaps=True):
     """{name: module} for sys.modules: the Revit API, and pyrevit with this document active. ``dimensions`` is False for a
-    Revit before 2025."""
+    Revit before 2025, and ``overlaps`` for one before 2026."""
     found = revit_families.modules(doc, alerts)
     db = found["Autodesk.Revit.DB"]
-    for kind in (Line, Arc, NurbSpline, HermiteSpline, CurveElement, DetailCurve, ModelCurve, SymbolicCurve, Dimension, SketchPlane, Level,
+    for kind in (Line, Arc, Ellipse, NurbSpline, HermiteSpline, CurveElement, DetailCurve, ModelCurve, SymbolicCurve, Dimension, SketchPlane, Level,
                  WallType, Wall, CylindricalFace, PlanarFace, Solid, DimensionType, Reference, Transaction, UV):
         setattr(db, kind.__name__, kind)
     db.CheckoutStatus, db.WorksharingUtils = Names(), plain(GetCheckoutStatus=staticmethod(
         lambda doc, key: "OwnedByOtherUser" if key in doc.borrowed else "NotOwned"))
     db.Element, db.DesignOption = Element, plain(GetActiveDesignOptionId=staticmethod(lambda doc: doc.edited_option))
+    if overlaps:
+        db.CurveIntersectResult, db.CurveIntersectResultOption, db.CurveOverlapPointType = object, Names(), Names()
+    else:
+        db.IntersectionResultArray, found["clr"].StrongBox = object, revit_views.Generic(Box)
     if dimensions:
         db.RadialDimension, db.ArcLengthDimension = RadialDimension, ArcLengthDimension
     for name in ("BuiltInCategory", "BuiltInParameter", "WallLocationLine", "WallKind", "ShellLayerType", "DimensionStyleType",
-                 "ElementTypeGroup", "DisplayUnit", "FailureSeverity", "FailureProcessingResult"):
+                 "CurveElementType", "SetComparisonResult", "ElementTypeGroup", "DisplayUnit", "FailureSeverity", "FailureProcessingResult"):
         setattr(db, name, Names())
     db.SpecTypeId, db.IFailuresPreprocessor, db.FilteredElementCollector = plain(Length="length"), object, Collector
     db.Options = type("Options", (object,), {})
