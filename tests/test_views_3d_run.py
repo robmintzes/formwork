@@ -101,6 +101,13 @@ class ReadTests(ToolCase):
             self.assertEqual(self.window.init_data()["levels"], ["View Category", "View SubCategory"], "asked of a view that is shown")
         self.doc.leaves_out = lambda view: True
         self.assertEqual(self.window.init_data()["levels"], ["View Category", "View SubCategory"], "or of any")
+        self.doc.leaves_out = lambda view: False
+        with mock.patch.object(revit.BrowserOrganization, "GetFolderItems", autospec=True, side_effect=self._only("Working")):
+            self.assertEqual(self.window.init_data()["levels"], ["View Category", "View SubCategory"], "one that is in no folder can't tell")
+        real, self.doc.leaves_out = revit.BrowserOrganization.GetFolderItems, lambda view: view.Name != "Working"
+        with mock.patch.object(revit.BrowserOrganization, "GetFolderItems",
+                               lambda organization, key: real(organization, key)[:2 if self.doc.GetElement(key).Name == "Working" else 1]):
+            self.assertEqual(self.window.init_data()["levels"], ["View Category", "View SubCategory"], "one that is shown knows better")
 
     def _only(self, name):
         real = revit.BrowserOrganization.GetFolderItems
@@ -135,7 +142,10 @@ class ReadTests(ToolCase):
             self.window.init_data()
             for prefix in ("3D WORKSET - ", "3D WORKSET -", "3D WORKSET - "):
                 self.rows(prefix=prefix)
-        self.assertLessEqual(len(asked), 3)
+        self.assertEqual(len(asked), 2, "one to learn how it is sorted, and the one that is there")
+        self.doc.views()[-1].texts = {"View Category": "Moved"}
+        self.window.project_changed(None, types.SimpleNamespace(GetDocument=lambda: self.doc))
+        self.assertEqual(self.rows()["Links"]["where"], "Views (Coordination) > Moved > ??? > 3D View")
 
     def test_the_view_template_is_there_until_the_view_has_its_settings(self):
         seen, real = [], revit.Document.Regenerate
@@ -300,6 +310,14 @@ class WorksetTests(ToolCase):
         self.assertEqual(self.reasons(self.window.events[-1][1]), [("Architecture", ""), ("Links", "It is no longer there."), ("Möbel", "The 3D view type is no longer there.")])
         self.assertEqual(len(self.new()), 1)
 
+    def test_a_text_of_the_views_that_goes_in_the_middle(self):
+        self.apply("Links", "Architecture")
+        self.go_on(2)
+        self.doc.elements.pop(self.doc.sorted_by[1].Id.Value)
+        self.doc.sorted_by = self.doc.sorted_by[:1]
+        self.go_on()
+        self.assertEqual(self.reasons(self.window.events[-1][1]), [("Architecture", ""), ("Links", "Revit would not set View SubCategory of the view.")])
+
     def test_a_workset_that_gets_another_name_in_the_middle(self):
         self.apply("Links", "Architecture")
         self.go_on(2)
@@ -463,7 +481,8 @@ class ScopeBoxTests(ToolCase):
     def test_one_that_changes_in_the_middle(self):
         for change, reason in ((lambda box: self.doc.elements.pop(box.Id.Value), "It is no longer there."),
                                (lambda box: setattr(box, "turned", 0.1), "It was moved, turned or given another size."),
-                               (lambda box: setattr(box, "_name", "Hall"), "It is called Hall now.")):
+                               (lambda box: setattr(box, "_name", "Hall"), "It is called Hall now."),
+                               (lambda box: setattr(box, "get_Geometry", lambda options: None), "Revit does not say where it is.")):
             self.use(revit.project())
             self.apply("Core", "Lobby")
             self.go_on(2)

@@ -38,6 +38,8 @@ class Document(revit_links.Document):
 
     def GetElement(self, key):
         """By its id, or by its unique id."""
+        if key is None:
+            raise BadArgument("A non-optional argument was null")
         if hasattr(key, "Value"):
             return self.elements.get(key.Value)
         found = [element for element in self.elements.values() if element.UniqueId == key]
