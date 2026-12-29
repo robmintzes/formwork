@@ -14,9 +14,9 @@ from formwork_engine import CONFIG_SCHEMA_VERSION, __version__
 from formwork_engine.diagnostics import Diagnostics, did_you_mean
 from formwork_engine.paths import check_relative_path, is_reserved_name
 
-SURFACES = ("pyrevit-sample", "wpf-specimen", "html-guide", "governance", "mcp-bridge", "ui-kit", "web-host", "array-along-path", "spline-to-arcs", "segment-slicer", "inplace-to-loadable", "copy-filters", "renumber-along-path", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "3d-by-workset", "3d-by-scope-box", "material-legend", "legend-labels", "type-mark-sync", "materials-batch", "auto-tag", "pattern-studio", "reload-pyrevit", "revit-addin", "python-app", "web-app")
+SURFACES = ("pyrevit-sample", "wpf-specimen", "html-guide", "governance", "mcp-bridge", "ui-kit", "web-host", "array-along-path", "spline-to-arcs", "segment-slicer", "inplace-to-loadable", "copy-filters", "renumber-along-path", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "3d-by-workset", "3d-by-scope-box", "material-legend", "legend-labels", "type-mark-sync", "materials-batch", "auto-tag", "pattern-studio", "bim-help", "reload-pyrevit", "revit-addin", "python-app", "web-app")
 # Surfaces that only make sense inside another surface's output.
-SURFACE_REQUIRES = {"mcp-bridge": ("pyrevit-sample",), "ui-kit": ("pyrevit-sample",), "web-host": ("pyrevit-sample",), "array-along-path": ("pyrevit-sample", "web-host", "ui-kit"), "spline-to-arcs": ("pyrevit-sample", "web-host", "ui-kit"), "segment-slicer": ("pyrevit-sample", "web-host", "ui-kit"), "inplace-to-loadable": ("pyrevit-sample", "web-host", "ui-kit"), "copy-filters": ("pyrevit-sample", "web-host", "ui-kit"), "renumber-along-path": ("pyrevit-sample", "web-host", "ui-kit"), "grid-bubbles": ("pyrevit-sample", "web-host", "ui-kit"), "crop-adjust": ("pyrevit-sample", "web-host", "ui-kit"), "copy-scope-boxes": ("pyrevit-sample", "web-host", "ui-kit"), "3d-by-workset": ("pyrevit-sample", "web-host", "ui-kit"), "3d-by-scope-box": ("pyrevit-sample", "web-host", "ui-kit"), "material-legend": ("pyrevit-sample", "web-host", "ui-kit"), "legend-labels": ("pyrevit-sample", "web-host", "ui-kit"), "type-mark-sync": ("pyrevit-sample", "web-host", "ui-kit"), "materials-batch": ("pyrevit-sample", "web-host", "ui-kit"), "auto-tag": ("pyrevit-sample", "web-host", "ui-kit"), "pattern-studio": ("pyrevit-sample", "web-host", "ui-kit"), "reload-pyrevit": ("pyrevit-sample",)}
+SURFACE_REQUIRES = {"mcp-bridge": ("pyrevit-sample",), "ui-kit": ("pyrevit-sample",), "web-host": ("pyrevit-sample",), "array-along-path": ("pyrevit-sample", "web-host", "ui-kit"), "spline-to-arcs": ("pyrevit-sample", "web-host", "ui-kit"), "segment-slicer": ("pyrevit-sample", "web-host", "ui-kit"), "inplace-to-loadable": ("pyrevit-sample", "web-host", "ui-kit"), "copy-filters": ("pyrevit-sample", "web-host", "ui-kit"), "renumber-along-path": ("pyrevit-sample", "web-host", "ui-kit"), "grid-bubbles": ("pyrevit-sample", "web-host", "ui-kit"), "crop-adjust": ("pyrevit-sample", "web-host", "ui-kit"), "copy-scope-boxes": ("pyrevit-sample", "web-host", "ui-kit"), "3d-by-workset": ("pyrevit-sample", "web-host", "ui-kit"), "3d-by-scope-box": ("pyrevit-sample", "web-host", "ui-kit"), "material-legend": ("pyrevit-sample", "web-host", "ui-kit"), "legend-labels": ("pyrevit-sample", "web-host", "ui-kit"), "type-mark-sync": ("pyrevit-sample", "web-host", "ui-kit"), "materials-batch": ("pyrevit-sample", "web-host", "ui-kit"), "auto-tag": ("pyrevit-sample", "web-host", "ui-kit"), "pattern-studio": ("pyrevit-sample", "web-host", "ui-kit"), "bim-help": ("pyrevit-sample", "ui-kit"), "reload-pyrevit": ("pyrevit-sample",)}
 ASSET_SLOTS = ("wordmark", "symbol")
 ASSET_VARIANTS = ("light", "inverse")
 ASSET_FORMATS = ("svg", "png")
@@ -41,6 +41,7 @@ EXTENSION_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,39}$")
 FOLDER_TITLE = re.compile(r"^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$")
 BRANCH_COMPONENT = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 HTTPS_URL = re.compile(r"^https://[^\s<>\"'`]+$")
+EMAIL = re.compile(r"^[^\s<>\"'`@,;:?&%]+@[^\s<>\"'`@,;:?&%/]+\.[^\s<>\"'`@,;:?&%/.]+$")
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -53,6 +54,8 @@ class Identity:
     support_url: str
     documentation_url: str | None
     tagline: str | None = None
+    help_email: str | None = None
+    suggestions_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -313,14 +316,16 @@ def _identity(r: _Reader, value: Any) -> Identity | None:
     author = r.text(obj, "author", p, max_length=80)
     logo_alt = r.text(obj, "logo_alt", p, max_length=80)
     tagline = r.text(obj, "tagline", p, max_length=60, required=False)
-    links = r.obj(obj.get("links", {}), p + "/links", ("support",), ("documentation",)) or {}
+    links = r.obj(obj.get("links", {}), p + "/links", ("support",), ("documentation", "help_email", "suggestions")) or {}
     support = r.text(links, "support", p + "/links", max_length=300, pattern=HTTPS_URL, rule="an https:// URL")
     documentation = r.text(
         links, "documentation", p + "/links", max_length=300, pattern=HTTPS_URL, rule="an https:// URL", required=False
     )
+    help_email = r.text(links, "help_email", p + "/links", max_length=200, pattern=EMAIL, rule="an email address", required=False)
+    suggestions = r.text(links, "suggestions", p + "/links", max_length=300, pattern=HTTPS_URL, rule="an https:// URL", required=False)
     if None in (display_name, short_name, author, logo_alt, support):
         return None
-    return Identity(display_name, short_name, author, logo_alt, support, documentation, tagline)  # type: ignore[arg-type]
+    return Identity(display_name, short_name, author, logo_alt, support, documentation, tagline, help_email, suggestions)  # type: ignore[arg-type]
 
 
 def _folder_title(r: _Reader, obj: dict[str, Any], key: str, pointer: str) -> str | None:

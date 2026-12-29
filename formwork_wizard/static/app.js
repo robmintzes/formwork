@@ -505,6 +505,8 @@ function renderIdentity(root) {
     { label: 'Tagline (optional)', path: ['identity', 'tagline'], optional: true, maxlength: 60, help: 'A short line above each tool\'s name. Leave blank to omit.' },
     { label: 'Support link', path: ['identity', 'links', 'support'], mono: true, placeholder: 'Must start with https', help: 'Required. Used as the tool help link and in the guide footer. https only.' },
     { label: 'Documentation link (optional)', path: ['identity', 'links', 'documentation'], optional: true, mono: true, placeholder: 'Must start with https', help: 'Optional. Leave blank to omit. https only.' },
+    { label: 'Help email (optional)', path: ['identity', 'links', 'help_email'], optional: true, mono: true, maxlength: 200, placeholder: 'bim.help@yourfirm.com', help: 'Who answers questions about Revit. BIM Help starts a mail to this address.' },
+    { label: 'Suggestions link (optional)', path: ['identity', 'links', 'suggestions'], optional: true, mono: true, placeholder: 'Must start with https', help: 'A form or page for ideas. BIM Help opens it. https only.' },
   ];
   for (const spec of fields) root.append(firmField(spec).root);
   navRow(root);
@@ -1012,6 +1014,7 @@ const SURFACES = [
   ['materials-batch', 'Materials Batch', 'Keeps the materials of a project in step with an Excel file: names, marks, patterns and colors. Needs Excel on the computer. Requires the web tool host and the tool UI kit.'],
   ['auto-tag', 'Auto Tag', 'Puts tags on what has none, in one plan or in every plan on the sheets, with a tag type and a place for each category. Requires the web tool host and the tool UI kit.'],
   ['pattern-studio', 'Pattern Studio', 'Draws, checks and creates Revit fill patterns. Uses the pattern engine from pyRevit, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
+  ['bim-help', 'BIM Help', 'Starts a mail to your Revit support with the names of the project and the view in it, or opens your support page or a form for ideas. Requires the tool UI kit.'],
   ['reload-pyrevit', 'Reload', 'Reloads pyRevit so changed tools appear. Adapted from pyRevit, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the pyRevit sample.'],
   ['revit-addin', 'Revit add-in starter', 'C# add-in project (Revit 2025-2027) with a ribbon button and a read-only command that uses the same theme. Builds with the .NET SDK; no NuGet packages.'],
   ['python-app', 'Python report app', 'Stdlib-only Python command line that turns a CSV or JSON table into a branded offline HTML report. No install step.'],

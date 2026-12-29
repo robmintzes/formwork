@@ -100,6 +100,7 @@ none has had its live Revit check.
 | `auto-tag` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `legend-labels` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `pattern-studio` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
+| `bim-help` | Support | `pyrevit-sample`, `ui-kit` | MIT |
 | `reload-pyrevit` | Support | `pyrevit-sample` | GPL-3.0-only |
 
 ---
@@ -140,6 +141,8 @@ otherwise silently fall back to defaults.
 | `tagline` | optional, 1-60 chars | the line above a tool's name in its window; nothing shows without it |
 | `links.support` | `https://` URL | `bundle.yaml help_url`, guide footer |
 | `links.documentation` | optional `https://` URL | guide footer |
+| `links.help_email` | optional, an email address, up to 200 chars | BIM Help starts a mail to it |
+| `links.suggestions` | optional `https://` URL | BIM Help opens it for ideas |
 
 Display identity changes regenerate visible text only. They never change paths,
 identifiers, or persistence keys.

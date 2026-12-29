@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-bim-help] {{ tab_display }} help
+
+## [TB-{{ tab_id }}-bim-help-support] Support Panel
+
+```yaml
+tools:
+  - id: bim-help
+    display_name: BIM Help
+    type: PushButton
+    category: support
+    risk: Low
+    requires_confirmation: false
+    lifecycle_stage: sandbox
+    description: Start a mail to the firm's Revit support with the names of the project and the view in it, open the support page, or open the form for suggestions. Never touches the model.
+    source_path: {{ button_path }}
+```

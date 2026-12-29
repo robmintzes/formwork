@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from formwork_engine.adapters import (
-    array_along_path, auto_tag, copy_filters, copy_scope_boxes, crop_adjust, grid_bubbles, inplace_to_loadable, legend_labels, material_legend, materials_batch,
+    array_along_path, auto_tag, bim_help, copy_filters, copy_scope_boxes, crop_adjust, grid_bubbles, inplace_to_loadable, legend_labels, material_legend, materials_batch,
     pattern_studio, reload_pyrevit, renumber_along_path, segment_slicer, spline_to_arcs, type_mark_sync, views_3d)
 from formwork_engine.adapters.tool_port import ToolPort
 
 TOOLS: tuple[ToolPort, ...] = (
     array_along_path.TOOL, spline_to_arcs.TOOL, segment_slicer.TOOL, inplace_to_loadable.TOOL, copy_filters.TOOL, renumber_along_path.TOOL, grid_bubbles.TOOL,
     crop_adjust.TOOL, copy_scope_boxes.TOOL, views_3d.WORKSET, views_3d.SCOPE_BOX, material_legend.TOOL, type_mark_sync.TOOL, materials_batch.TOOL, auto_tag.TOOL,
-    legend_labels.TOOL, pattern_studio.TOOL, reload_pyrevit.TOOL)
+    legend_labels.TOOL, pattern_studio.TOOL, bim_help.TOOL, reload_pyrevit.TOOL)
