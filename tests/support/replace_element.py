@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import types
 
 from formwork_engine.adapters import layout, web_host
@@ -76,3 +77,71 @@ def loaded(profile: Profile, doc, alerts: list | None = None, selected=(), picks
             for name in set(sys.modules) - set(before):
                 del sys.modules[name]
             sys.modules.update(before)
+
+
+def furnish(doc) -> list:
+    """Many more types to choose from, and sixty more elements of twelve of them."""
+    names = ("Accent Table", "Armoire", "Banquette", "Bar Stool", "Bench", "Bookcase", "Bunk Bed", "Chaise", "Credenza", "Daybed", "Dining Table", "Dresser", "Lounge Chair", "Nightstand",
+             "Ottoman", "Side Table", "Sofa", "Sofa Table with a drop leaf and drawers on both sides", "Stacking Chair", "Vanity")
+    kinds = []
+    for place, category in enumerate(("Furniture", "Casework", "Specialty Equipment", "Plumbing Fixtures", "Generic Models")):
+        for name in names[place:]:
+            family = revit_replace.Family(doc, f"{name} {category.split()[0]}", doc.kind_of(category), asks=[revit_replace.Asked("Finish")] if place % 2 == 0 else [])
+            kinds += [revit_replace.FamilySymbol(doc, family, f"Type {number + 1}", f"{category[:3].upper()}-{place * 30 + number + 10}" if number else "") for number in range(4)]
+    picked = [revit_replace.FamilyInstance(doc, kinds[number % 12 * 5], (number * 5, 40, 0), doc.levels[0], number / 10, Mark=str(100 + number), Finish="Oak") for number in range(60)]
+    for number, element in enumerate(picked):
+        if number % 4 == 0:
+            revit_replace.IndependentTag(doc, doc.tag_kinds["Mark" if number % 8 else "Type Mark, any"], doc.views[0].Id, [element], revit_replace.XYZ(number * 5, 45, 0))
+        if number % 9 == 0:
+            revit_replace.Dimension(doc, [element])
+        element.is_pinned = number % 13 == 0
+        element.GroupId = revit_replace.ElementId(9) if number % 17 == 1 else revit_replace.NONE
+    return picked
+
+
+class PreviewHost:
+    """The tool behind the browser preview. It opens on three chairs of one type, of which one is pinned, one mirrored and dimensioned, and two have tags, and on a door in a wall.
+    ``?one`` has one chair; ``?many`` sixty elements of twelve types, some in a group, with four hundred types to choose from; ``?left`` elements that can't be replaced; ``?refuses``
+    a Revit that refuses every other one; ``?fails`` one that refuses all; ``?loses`` one that doesn't keep the Mark. A type that is chosen for the first time takes a moment to be
+    tried out. Every fourth ``apply`` finds that somebody has dimensioned one meanwhile."""
+
+    def __init__(self, profile: Profile, query: str = ""):
+        self.doc = doc = revit_replace.project()
+        self.asked, self.tried = 0, set()
+        picked = doc.chairs[:1] if query == "one" else furnish(doc) if query == "many" else doc.chairs + [doc.door]
+        if query == "left":
+            doc.chairs[0].GroupId, doc.chairs[1].AssemblyInstanceId = revit_replace.ElementId(9), revit_replace.ElementId(9)
+        if query == "loses":
+            doc.refuses_values = ("Mark",)
+        self._loaded = loaded(profile, doc)
+        self.script = script = self._loaded.__enter__()
+        script.ReplaceElementWindow.thumbnail = script.expose(lambda window, type="": "" if doc.GetElement(type).Id.Value % 3 == 0 else PICTURE)
+        if query in ("refuses", "fails"):
+            real = script.writer._delete
+
+            def delete(document, element, listed, kept):
+                if query == "fails" or element.Id.Value % 2:
+                    raise script.writer.Refused("The element can't be deleted.")
+                real(document, element, listed, kept)
+            script.writer._delete = delete
+        self.window = script.ReplaceElementWindow(script.uidoc, picked)
+        self.bridge = importlib.import_module(layout.web_host_package(profile.config.technical) + ".bridge").Bridge(self.window)
+
+    def close(self) -> None:
+        self._loaded.__exit__(None, None, None)
+
+    def message(self, text: str) -> list[dict]:
+        asked = json.loads(text)
+        if asked.get("method") == "preview":
+            kind = ((asked.get("kwargs") or {}).get("state") or {}).get("type")
+            if kind and kind not in self.tried:
+                self.tried.add(kind)
+                time.sleep(0.8)
+        if asked.get("method") == "apply":
+            self.asked += 1
+            if self.asked % 4 == 0 and self.window.plan:
+                revit_replace.Dimension(self.doc, [self.doc.GetElement(self.window.plan["rows"][0]["id"])])
+        return [json.loads(self.bridge.dispatch_json(text))]
+
+    def step(self) -> list[dict]:
+        return []
