@@ -108,6 +108,11 @@ class ReadTests(ToolCase):
         self.assertEqual(self.state, {"names": [], "with_names": False, "position": "Bottom Left", "style": self.style("3/32\" Arial"), "styles": None, "remove_old": True})
         self.assertEqual(self.preview()["primary"], {"label": "Write labels", "enabled": False, "why": "Choose at least one parameter."})
 
+    def test_it_reads_the_project_again_when_it_is_asked(self):
+        self.part(GLASS).kind.say("Manufacturer", "Oldcastle")
+        self.assertEqual([each["filled"] for each in self.init["parameters"] if each["name"] == "Manufacturer"], [0])
+        self.assertEqual([each["filled"] for each in self.call("init_data")["parameters"] if each["name"] == "Manufacturer"], [1])
+
     def test_the_components_as_somebody_reads_the_legend(self):
         self.preview("Type Mark")
         self.assertEqual([(row["label"], row["detail"], row["lines"][0]["text"]) for row in self.model["rows"]], [
@@ -280,6 +285,24 @@ class AgainTests(ToolCase):
         self.assertEqual(set(self.doc.GetElement(note.GetTypeId())._name for note in self.notes()), {"1/8\" Arial Bold"})
         self.assertEqual(sorted(note.Id.Value for note in self.notes()), sorted(ids))
 
+    def test_from_above_to_below(self):
+        for corner in (False, True):
+            self.open(revit.project())
+            self.doc.bottom_corner = corner
+            self.write("Type Mark", "Width", position="Top Left")
+            self.note("D2").bold = "D2"
+            self.write(position="Bottom Left")
+            note = self.note("D2")
+            self.assertEqual((self.top(note), note.VerticalAlignment, note.bold), ((10, round(20 - GAP, 6)), "Top", "D2"), "and what is bold in it stays")
+
+    def test_a_line_that_somebody_deleted(self):
+        styles = {"Type Mark": self.style("1/8\" Arial Bold"), "Width": self.style("3/32\" Arial")}
+        self.write("Type Mark", "Width", styles=styles)
+        width = [note for note in self.notes() if note.lines() == ["3'-0\""] and 9 < note._coord.X < 14][0]
+        self.doc.elements.pop(width.Id.Value)
+        self.assertEqual(self.write(), "1 label updated")
+        self.assertEqual(len(self.notes()), 10)
+
     def test_a_label_follows_its_component(self):
         self.write("Type Mark")
         self.part(GLASS).drag(2, -1)
@@ -317,6 +340,8 @@ class AgainTests(ToolCase):
         note.drag(2, 0)                 # its place is another corner of the same text now
         self.assertEqual(self.write(), "1 label updated")
         self.assertEqual((note.HorizontalAlignment, self.top(note)), ("Left", (10, round(20 - GAP, 6))))
+        note.__dict__["_HorizontalAlignment"] = "Center"
+        self.assertEqual(self.write(), "1 label updated", "also when its place is still the same")
 
     def test_a_pinned_note_stays(self):
         self.write("Type Mark")
@@ -366,6 +391,7 @@ class AgainTests(ToolCase):
         window, gone = self.note("W1"), self.note("D3")
         self.doc.elements.pop(self.part(DOUBLE).Id.Value)
         self.changed()
+        self.assertEqual(self.preview(names=[])["old"], [], "nothing is chosen, so nothing is old")
         self.preview("Description", remove_old=False)
         self.assertEqual([(each["text"], each["why"], each["goes"]) for each in self.model["old"]],
                          [("D3 Tür, zweiflügelig", "Its component is gone.", False), ("W1 —", "Its component has nothing to say now.", False)])
@@ -375,8 +401,6 @@ class AgainTests(ToolCase):
         self.assertEqual(self.write(), "2 old labels removed")
         self.assertEqual([note.lines()[0] for note in self.notes()], ["Painted, flush", "Narrow stile", "Painted, flush"])
         self.assertIn(self.doc.note.Id.Value, self.doc.elements, "and nothing of somebody's own")
-        self.preview(names=[])
-        self.assertEqual((self.model["old"], self.model["primary"]["enabled"]), ([], False), "without a parameter nothing is old")
 
     def test_a_type_that_cannot_be_read_costs_no_label(self):
         self.write("Type Mark")
@@ -425,6 +449,16 @@ class CopyTests(ToolCase):
         self.write()
         self.assertEqual((label.lines(), len(self.notes())), (["W1"], 6))
         self.assertEqual(self.note("D2").Id.Value in self.doc.elements, True)
+
+    def test_a_copied_label_goes_with_the_component_beside_it(self):
+        """Also when the label that it was copied from is gone, and one of the components has no place."""
+        self.write("Type Mark")
+        revit.copy_of(self.part(GLASS), self.view, 30, -10)
+        label = revit.copy_of(self.note("D2"), self.view, 30, -10)
+        self.doc.elements.pop(self.note("D2").Id.Value)
+        self.part(DOUBLE).box = None
+        self.assertEqual(self.write(), "1 label added, 1 updated")
+        self.assertEqual(self.top(label)[0], 40)
 
     def test_a_copy_that_is_somebodys_own_text(self):
         self.write("Type Mark")
@@ -518,12 +552,33 @@ class RefusalTests(ToolCase):
                 done = self.apply("Type Mark")["done"]
         self.assertEqual((done["status"], done["summary"], done["problems"][0]["why"]), ("failed", "The change may be partly there", "Look at the project."))
 
+    def test_one_label_that_cannot_be_taken_back_calls_off_all_of_them(self):
+        changes = sys.modules[layout.web_host_package(PROFILE.config.technical) + ".changes"]
+        real, self.doc.stuck = changes._take_back, {self.doc.last_id + 1}
+
+        def unsure(change):
+            real(change)
+            if isinstance(change, changes.DB.SubTransaction):
+                raise changes.Unsure("Look at the project.")
+        with mock.patch.object(changes, "_take_back", side_effect=unsure):
+            done = self.apply("Type Mark", position="Top Left")["done"]
+        self.assertEqual((done["summary"], self.notes()), ("The change may be partly there", []))
+
     def test_another_add_in_changes_a_label_at_commit(self):
         def meanwhile(name):
             self.note("D2")._text = "other"
         self.doc.at_commit = meanwhile
         done = self.apply("Type Mark")["done"]
-        self.assertEqual((done["status"], done["problems"]), ("partial", [{"name": "Single Glass : 36\" x 96\"", "why": "Revit or another add-in changed this label afterward. Look at it."}]))
+        problem = {"name": "Single Glass : 36\" x 96\"", "why": "Revit or another add-in changed this label afterward. Look at it."}
+        self.assertEqual((done["status"], done["problems"]), ("partial", [problem]))
+
+        def another_style(name):
+            for note in self.notes():
+                if 9 < note._coord.X < 14 and note._coord.Y > 15:
+                    note.kind = named(self.doc, "1/16\" Arial").Id
+        self.doc.at_commit = another_style
+        styles = {"Type Mark": self.style("1/8\" Arial Bold"), "Width": self.style("3/32\" Arial")}
+        self.assertEqual(self.apply("Type Mark", "Width", styles=styles)["done"]["problems"], [problem], "once, though both of its lines are others")
 
     def test_a_run_does_what_the_window_showed(self):
         self.write("Type Mark")

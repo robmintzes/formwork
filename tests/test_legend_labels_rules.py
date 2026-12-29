@@ -58,8 +58,8 @@ class PlaceTests(RuleCase):
                 self.assertAlmostEqual(bottoms[-1] if position.startswith("Top") else tops[0], 0)
 
     def test_the_order_that_somebody_reads_in(self):
-        # Doors on one floor line with other heights, a second row, and one without a place.
-        boxes = [(20, 0, 23, 7), None, (0, 0, 3, 8), (10, 0, 13, 7.5), (5, -12, 8, -5), (0, -12, 3, -4), (30, 5, 33, 6)]
+        # Doors with other heights and one that hangs a little lower, a second row, and one without a place.
+        boxes = [(20, -1, 23, 7), None, (0, 0, 3, 8), (10, 0, 13, 7.5), (5, -12, 8, -5), (0, -12, 3, -4), (30, 5, 33, 6)]
         self.assertEqual(self.rules.reading_order(boxes), [2, 3, 0, 6, 5, 4, 1])
         self.assertEqual(self.rules.reading_order([]), [])
 

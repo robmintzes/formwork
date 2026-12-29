@@ -44,6 +44,9 @@ class TextNoteType(revit_legends.TextNoteType):
 
 
 class TextNote(revit_legends.TextNote):
+    """``bold`` is what somebody has made bold in it. That is lost when the text is set."""
+    bold = ""
+
     @staticmethod
     def Create(doc, view, point, text, options):
         doc.must_be_open()
@@ -86,7 +89,7 @@ class TextNote(revit_legends.TextNote):
         self._change()
         if not value:
             raise BadArgument("The text is empty.")
-        self._text, self.measured = self.Document.notes_come_out or value, False
+        self._text, self.measured, self.bold = self.Document.notes_come_out or value, False, ""
 
     def _down(self):
         """How far the corner that ``Coord`` is about is under the top."""
@@ -119,7 +122,8 @@ def text_options(kind):
 
 
 class FamilyType(revit_legends.ElementType):
-    """A door type and the like. ``says`` is [(name, value)]: a text, None without a value, or (what Revit shows,) for a number."""
+    """A door type and the like. ``says`` is [(name, value)]: a text, None without a value, or (what Revit shows,) for a number, which
+    says "0.00" without one."""
 
     def __init__(self, doc, family, name, says):
         revit_legends.ElementType.__init__(self, doc, "{0} : {1}".format(family, name))
@@ -133,8 +137,8 @@ class FamilyType(revit_legends.ElementType):
         if name in self.broken:
             return plain(Definition=plain(Name=name))           # everything else about it fails
         number = isinstance(value, tuple)
-        return plain(Definition=plain(Name=name), HasValue=value is not None, StorageType="Double" if number else "String",
-                     AsString=staticmethod(lambda: None if number else value), AsValueString=staticmethod(lambda: value[0] if number else value))
+        return plain(Definition=plain(Name=name), HasValue=value is not None and value != (None,), StorageType="Double" if number else "String",
+                     AsString=staticmethod(lambda: None if number else value), AsValueString=staticmethod(lambda: (value[0] or "0.00") if number else value))
 
     def say(self, name, value):
         self.says = [(each, value if each == name else was) for each, was in self.says]

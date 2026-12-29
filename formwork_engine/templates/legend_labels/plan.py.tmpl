@@ -63,11 +63,10 @@ def by_hand(note, component):
     with its note, doesn't count."""
     record = note["record"]
     before, start = tuple(record["by_hand"]), _start(component, record)
-    expected = start[0] + record["at"][0] - record["anchor"][0], start[1] + record["at"][1] - record["anchor"][1]
-    if note["align"] != rules.alignment(record["position"]):
-        return before                       # its place is another corner of it now
-    if rules.near(note["place"], record["at"]) or rules.near(note["place"], expected):
+    # Aligned otherwise, its place is another corner of it.
+    if note["align"] != rules.alignment(record["position"]) or rules.near(note["place"], record["at"]):
         return before
+    expected = start[0] + record["at"][0] - record["anchor"][0], start[1] + record["at"][1] - record["anchor"][1]
     return before[0] + note["place"][0] - expected[0], before[1] + note["place"][1] - expected[1]
 
 
@@ -106,7 +105,7 @@ def owners(snapshot):
 
 def _is_as_wanted(note, part, component, chosen, scale):
     record, position = note["record"], chosen["position"]
-    return (note["own"] and rules.tidy(note["text"]) == part["text"] and note["style"] == part["style"] and record["position"] == position
+    return (note["own"] and rules.tidy(note["text"]) == part["text"] and note["style"] == part["style"]
             and note["align"] == rules.alignment(position) and rules.near(record["anchor"], rules.anchor(component["box"], position, scale))
             and rules.near(note["place"], record["at"]))
 
@@ -191,7 +190,7 @@ def _primary(counts, chosen):
 def surprises(shown, now):
     """[{"name", "what"}]: what a run would do now that the window didn't show."""
     def says(row):
-        return row["status"], [(line["text"], line["style"]) for line in row["lines"]], row["edited"], row["moved"], row["pinned"], sorted(row["drop"])
+        return row["status"], [(line["text"], line["style"]) for line in row["lines"]], row["edited"], sorted(row["drop"])
     before, found = dict((row["uid"], row) for row in shown["rows"]), []
     for row in now["rows"]:
         then = before.pop(row["uid"], None)
