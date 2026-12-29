@@ -1,0 +1,147 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""3D by Workset and 3D by Scope Box: reading the project. Nothing here writes. ``read`` gives what rules.py describes."""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+
+from {{ package }}.log import log
+from {{ package }}.words import natural
+import {{ ns }}_views3d_rules as rules
+
+__author__ = {{ author_literal }}
+
+# The kinds of view that the Project Browser has under Views.
+IN_VIEWS = "FloorPlan", "CeilingPlan", "EngineeringPlan", "AreaPlan", "Elevation", "Section", "Detail", "ThreeD", "DraftingView", "Rendering", "Walkthrough"
+
+
+def name_of(element):
+    """A type's Name can't be read from the element itself in IronPython."""
+    return DB.Element.Name.GetValue(element) or ""
+
+
+def is_valid_name(name):
+    return bool(name) and DB.NamingUtils.IsValidName(name)
+
+
+# -- what gets a view --------------------------------------------------------------------------
+
+def user_worksets(doc):
+    return list(DB.FilteredWorksetCollector(doc).OfKind(DB.WorksetKind.UserWorkset)) if doc.IsWorkshared else []
+
+
+def scope_boxes(doc):
+    return list(DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_VolumeOfInterest).WhereElementIsNotElementType())
+
+
+def workset_id(workset):
+    return u"{}".format(workset.UniqueId)
+
+
+def _plain(point):
+    return point.X, point.Y, point.Z
+
+
+def _scope_box(doc, box):
+    found, why = None, ""
+    try:
+        edges = [(_plain(line.GetEndPoint(0)), _plain(line.GetEndPoint(1))) for line in box.get_Geometry(DB.Options()) or [] if isinstance(line, DB.Line)]
+        found = rules.box_of(edges)
+    except ValueError as error:
+        why = u"{}".format(error)
+    except Exception as error:              # one that can't be read costs the others nothing
+        log(u"3D by Scope Box: {} can't be read: {}", box.UniqueId, error)
+        why = "Revit does not say where it is."
+    detail = u" x ".join(DB.UnitFormatUtils.Format(doc.GetUnits(), DB.SpecTypeId.Length, side, False) for side in rules.size_of(found)) if found else ""
+    return {"id": box.UniqueId, "name": box.Name, "detail": detail, "why": why, "box": found}
+
+
+def sources(doc, tool):
+    if rules.KINDS[tool]["kind"] == "box":
+        found = [_scope_box(doc, box) for box in scope_boxes(doc)]
+    else:
+        found = [{"id": workset_id(workset), "name": workset.Name, "detail": "Open" if workset.IsOpen else "Closed", "why": "", "box": None}
+                 for workset in user_worksets(doc)]
+    return sorted(found, key=lambda source: natural(source["name"]))
+
+
+# -- view types --------------------------------------------------------------------------------
+
+def _types(doc):
+    usual, found = doc.GetDefaultElementTypeId(DB.ElementTypeGroup.ViewType3D), []
+    for kind in DB.FilteredElementCollector(doc).OfClass(DB.ViewFamilyType):
+        if kind.ViewFamily == DB.ViewFamily.ThreeDimensional:
+            template = doc.GetElement(kind.DefaultTemplateId)
+            found.append({"id": kind.UniqueId, "name": name_of(kind), "template": template.Name if template is not None else "", "usual": kind.Id == usual})
+    return sorted(found, key=lambda kind: natural(kind["name"]))
+
+
+# -- the Project Browser -----------------------------------------------------------------------
+
+def _organization(doc):
+    return DB.BrowserOrganization.GetCurrentBrowserOrganizationForViews(doc)
+
+
+def _items(organization, view):
+    """[(id of a parameter, name of a folder)], from the top, of the folders that a view is in."""
+    found = []
+    for folder in list(organization.GetFolderItems(view.Id)):
+        try:
+            found.append((folder.ElementId, folder.Name or rules.NOTHING))
+        finally:
+            folder.Dispose()
+    return found
+
+
+def where_is(doc, view):
+    """(where a view is in the Project Browser, what there is to say about that, or "")."""
+    try:
+        organization = _organization(doc)
+        path = u" > ".join([u"Views ({})".format(name_of(organization))] + [name for _, name in _items(organization, view)])
+        return path, "" if organization.AreFiltersSatisfied(view.Id) else "The Project Browser leaves this view out now, because of its filter."
+    except Exception as error:              # the view is there all the same
+        log(u"3D views: where {} is can't be read: {}", view.Id, error)
+        return "", "Revit does not say where it is in the Project Browser."
+
+
+def text_of_view(doc, view, level):
+    """A view's parameter for one of ``levels``, or None when it has none that takes text."""
+    element = doc.GetElement(level["id"])
+    parameter = view.get_Parameter(element.GetDefinition()) if isinstance(element, DB.ParameterElement) else None
+    return parameter if parameter is not None and parameter.StorageType == DB.StorageType.String else None
+
+
+def _levels(doc, view):
+    """The texts that sort the Project Browser now. What Revit has itself, such as a view's type or phase, isn't one: a view's folder follows from it."""
+    found = []
+    for key, _ in _items(_organization(doc), view):
+        element = doc.GetElement(key)
+        level = {"id": element.UniqueId, "name": element.GetDefinition().Name} if isinstance(element, DB.ParameterElement) else None
+        if level is not None and level not in found and text_of_view(doc, view, level) is not None:      # it can be there twice, by its first letters and whole
+            found.append(level)
+    return found
+
+
+def _folders(doc):
+    """("levels", "folders") as ``project`` has them, or ([], []) when Revit doesn't say."""
+    try:
+        views = [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View) if not view.IsTemplate and "{}".format(view.ViewType) in IN_VIEWS]
+        views.sort(key=lambda view: not isinstance(view, DB.View3D))
+        levels = _levels(doc, views[0]) if views else []
+        texts = [([text_of_view(doc, view, level) for level in levels], isinstance(view, DB.View3D)) for view in views] if levels else []
+        return levels, rules.folders_of([([(text.AsString() or "") if text is not None else "" for text in each], is_3d) for each, is_3d in texts])
+    except Exception as error:              # the views can be made without it
+        log(u"3D views: the Project Browser can't be read: {}", error)
+        return [], []
+
+
+# -- all of it ---------------------------------------------------------------------------------
+
+def views_3d(doc):
+    return [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View3D) if not view.IsTemplate]
+
+
+def read(doc, tool):
+    levels, folders = _folders(doc)
+    return {"title": doc.Title, "sources": sources(doc, tool), "types": _types(doc), "levels": levels, "folders": folders,
+            "there": dict((rules.same_name(view.Name), where_is(doc, view)[0]) for view in views_3d(doc))}

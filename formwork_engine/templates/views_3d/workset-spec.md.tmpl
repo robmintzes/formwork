@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+# [TB-{{ tab_id }}-3d-by-workset] {{ tab_display }} 3D by workset tools
+
+## [TB-{{ tab_id }}-3d-by-workset-views] Views Panel
+
+```yaml
+tools:
+  - id: 3d-by-workset
+    display_name: 3D by Workset
+    type: PushButton
+    category: views
+    risk: Low
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Make a 3D view for each checked workset, in which only that workset is turned on. Makes new views only; it changes no view, template, workset or element that is there. One undoable step for each view.
+    source_path: {{ button_path }}
+```

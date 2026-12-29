@@ -70,6 +70,7 @@ class ToolPort:
     live_gate: str
     origin: Origin | None = None
     bundle_lines: tuple[str, ...] = ()   # more of pyRevit's bundle.yaml, such as "context: zero-doc"
+    documents: tuple[str, str] = ("spec.md", "doc.md")      # their templates: two tools can share a folder, and not these
 
     def button_dir(self, profile: Profile) -> str:
         return "{}/{}.panel/{}.pushbutton".format(layout.tab_dir(profile.config.technical), self.panel, self.bundle)
@@ -85,6 +86,8 @@ def template_values(profile: Profile, tool: ToolPort) -> dict[str, str]:
         "package": layout.web_host_package(technical),
         "ui_package": layout.ui_kit_package(technical),
         "ns": technical.namespace,
+        "tool_id": tool.surface,
+        "tool_title": tool.title,
         "tool_host": tool_host,
         "assets_host": assets_host,
         "logo_alt": html(identity.logo_alt),
@@ -127,7 +130,7 @@ def render_tool(profile: Profile, tool: ToolPort) -> RenderResult:
         result.files.append(text_file(folder + "/NOTICE.txt", tool.origin.notice(tool.title), tool.surface))
     for dark in (False, True):
         result.files.append(binary_file(folder + ("/icon.dark.png" if dark else "/icon.png"), tool.icon(profile, dark), tool.surface))
-    result.files.append(text_file("docs/toolbar/spec.d/{}.md".format(tool.surface), render_template(tool, "spec.md", values), tool.surface))
-    result.files.append(text_file("docs/toolbar/tools/{}.md".format(tool.surface), render_template(tool, "doc.md", values), tool.surface))
+    result.files.append(text_file("docs/toolbar/spec.d/{}.md".format(tool.surface), render_template(tool, tool.documents[0], values), tool.surface))
+    result.files.append(text_file("docs/toolbar/tools/{}.md".format(tool.surface), render_template(tool, tool.documents[1], values), tool.surface))
     result.diagnostics.append(Diagnostic(tool.surface + ".live-gate", "info", folder, tool.live_gate))
     return result

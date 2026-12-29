@@ -1,0 +1,102 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""3D by Workset and 3D by Scope Box: making a view. The only place that changes the project.
+
+A view gets a transaction of its own. It stays only when it has its name, its folder and what it is there to show. No other view, no
+template, no workset and no scope box is changed.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+
+from {{ package }}.changes import Refused, Unsure, in_transaction, refused
+from {{ package }}.log import log
+import {{ ns }}_views3d_reader as reader
+import {{ ns }}_views3d_rules as rules
+
+__author__ = {{ author_literal }}
+
+NONE = DB.ElementId.InvalidElementId
+
+
+def _section_box(box):
+    place = DB.Transform.Identity
+    place.Origin, place.BasisX, place.BasisY, place.BasisZ = DB.XYZ(*box["origin"]), DB.XYZ(*box["x"]), DB.XYZ(*box["y"]), DB.XYZ(0, 0, 1)
+    made = DB.BoundingBoxXYZ()
+    made.Transform, made.Min, made.Max = place, DB.XYZ(*box["low"]), DB.XYZ(*box["high"])
+    return made
+
+
+def _put_in_folder(doc, view, plan):
+    for level, value in zip(plan["levels"], plan["folder"]["values"]):
+        text = reader.text_of_view(doc, view, level)
+        if text is None or (text.AsString() or "") != value and (text.IsReadOnly or not text.Set(value)):
+            raise Refused(u"Revit would not set {} of the view.".format(level["name"]))
+
+
+def _show_one_workset(doc, view, key):
+    worksets = reader.user_worksets(doc)
+    if key not in [reader.workset_id(workset) for workset in worksets]:
+        raise Refused("This workset is no longer there.")
+    for workset in worksets:
+        view.SetWorksetVisibility(workset.Id, DB.WorksetVisibility.Visible if reader.workset_id(workset) == key else DB.WorksetVisibility.Hidden)
+
+
+def _check(doc, view, plan, row):
+    """Raise when the view isn't what it was made to be."""
+    if view.Name != row["name"]:
+        raise Refused(u"Revit called the view {}.".format(view.Name))
+    if view.ViewTemplateId != NONE:
+        raise Refused("Revit would not take the view template off the view.")
+    if plan["folder"]:
+        for level, value in zip(plan["levels"], plan["folder"]["values"]):
+            if (reader.text_of_view(doc, view, level).AsString() or "") != value:
+                raise Refused(u"Revit did not keep {} of the view.".format(level["name"]))
+    if row["box"]:
+        if not view.IsSectionBoxActive:
+            raise Refused("Revit did not turn the section box on.")
+    else:
+        for workset in reader.user_worksets(doc):
+            if (view.GetWorksetVisibility(workset.Id) == DB.WorksetVisibility.Visible) != (reader.workset_id(workset) == row["id"]):
+                raise Refused(u"Revit did not keep whether the workset {} is seen.".format(workset.Name))
+
+
+def _create(doc, plan, row):
+    kind = doc.GetElement(plan["type"]["id"])
+    if kind is None:
+        raise Refused("The 3D view type is no longer there.")
+    view = DB.View3D.CreateIsometric(doc, kind.Id)
+    view.ViewTemplateId = NONE              # it keeps the template's settings. With the template on it, the template would say what it shows
+    view.Name = row["name"]
+    if plan["folder"]:
+        _put_in_folder(doc, view, plan)
+    if row["box"]:
+        view.SetSectionBox(_section_box(row["box"]))
+        view.IsSectionBoxActive = True
+    else:
+        _show_one_workset(doc, view, row["id"])
+    doc.Regenerate()
+    _check(doc, view, plan, row)
+    return view
+
+
+def make(doc, tool, plan, row):
+    """Make the view of one row of a plan. Returns {"id", "source", "name", "reason": why there is no view, or "", "where": it is in the Project Browser,
+    "note": what else there is to say, or ""}. Raises changes.Unsure when something of a view that Revit refused may be left."""
+    def work():
+        made, reason = refused(lambda: _create(doc, plan, row))
+        if made is None:
+            raise Refused(u"Revit would not make it ({}).".format((reason or "it gave no reason").rstrip(".")))
+        return made
+    done, warnings = {"id": row["id"], "source": row["source"], "name": row["name"], "reason": "", "where": "", "note": ""}, []
+    try:
+        view = in_transaction(doc, u"{}: {}".format(rules.KINDS[tool]["title"], row["name"]), work, warnings)
+    except Unsure:
+        raise
+    except Refused as reason:
+        return dict(done, reason=u"{}".format(reason))
+    except Exception as error:              # with nothing of this view left, the others can go on
+        log(u"{}: {} failed: {}", rules.KINDS[tool]["title"], row["name"], error)
+        return dict(done, reason=u"Revit stopped the change: {}".format(error))
+    where, note = reader.where_is(doc, view)
+    return dict(done, where=where, note=u" ".join([note] * bool(note) + [u"Revit warns: {}".format(text) for text in warnings]))

@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+# [TB-{{ tab_id }}-3d-by-scope-box] {{ tab_display }} 3D by scope box tools
+
+## [TB-{{ tab_id }}-3d-by-scope-box-views] Views Panel
+
+```yaml
+tools:
+  - id: 3d-by-scope-box
+    display_name: 3D by Scope Box
+    type: PushButton
+    category: views
+    risk: Low
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Make a 3D view for each checked scope box, with a section box in the same place. Makes new views only; it changes no view, template, scope box or element that is there. One undoable step for each view.
+    source_path: {{ button_path }}
+```
