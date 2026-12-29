@@ -1182,6 +1182,101 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R23",
+      "title": "Materials Batch",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/materials_batch/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/controller.py",
+          "targets": [
+            "formwork_engine/templates/materials_batch/control.py.tmpl",
+            "formwork_engine/templates/materials_batch/opened.py.tmpl",
+            "formwork_engine/templates/materials_batch/importing.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/recent_libraries.py",
+          "targets": [
+            "formwork_engine/templates/materials_batch/control.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/apply_run.py",
+          "targets": [
+            "formwork_engine/templates/materials_batch/run.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/material_source.py",
+          "targets": [
+            "formwork_engine/templates/materials_batch/source.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/graphics_resolver.py",
+          "targets": [
+            "formwork_engine/templates/materials_batch/graphics.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/reconcile.py",
+          "targets": [
+            "formwork_engine/templates/materials_batch/review.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/library_workbook.py",
+          "targets": [
+            "formwork_engine/templates/materials_batch/library.py.tmpl",
+            "formwork_engine/templates/materials_batch/excel.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/revit_materials.py",
+          "targets": [
+            "formwork_engine/templates/materials_batch/reader.py.tmpl",
+            "formwork_engine/templates/materials_batch/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/RG_TYP_PATTERN_MAPPING.xlsm",
+          "targets": [
+            "formwork_engine/templates/materials_batch/standards.csv.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/materials_batch.html",
+          "targets": [
+            "formwork_engine/templates/materials_batch/tool.html.tmpl",
+            "formwork_engine/templates/materials_batch/tool.css.tmpl",
+            "formwork_engine/templates/materials_batch/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/materials_batch_swatch.js",
+          "targets": [
+            "formwork_engine/templates/materials_batch/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Materials Batch.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/materials_batch/spec.md.tmpl",
+            "formwork_engine/templates/materials_batch/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

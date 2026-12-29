@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-materials-batch] {{ tab_display }} Materials Batch
+
+## [TB-{{ tab_id }}-materials-batch-materials] Materials Panel
+
+```yaml
+tools:
+  - id: materials-batch
+    display_name: Materials Batch
+    type: PushButton
+    category: materials
+    risk: High
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Keep the materials of a project in step with a material library, an Excel file with a row for each material. Creates, renames and changes materials, renames or deletes those that the library no longer has, and writes the graphics it applied back into the file.
+    source_path: {{ button_path }}
+```

@@ -1,0 +1,493 @@
+# -*- coding: utf-8 -*-
+"""Materials Batch: what the window has open, and what it may do with it. ``Control.state`` is all that the page gets to know.
+
+Revit, Excel's session, the clock and what is remembered come in through ``outside`` (script.py's Outside), so that everything here
+can be tested without them.
+"""
+from __future__ import absolute_import, division, print_function
+import os
+
+from {{ package }}.log import log
+from {{ package }}.words import counted
+import {{ ns }}_materials_excel as excel
+import {{ ns }}_materials_graphics as graphics
+import {{ ns }}_materials_importing as importing
+import {{ ns }}_materials_library as library
+import {{ ns }}_materials_opened as opened
+import {{ ns }}_materials_review as review
+import {{ ns }}_materials_run as runs
+import {{ ns }}_materials_source as source
+
+__author__ = {{ author_literal }}
+
+VERSION = "1"               # of what is written into a library
+MOST_REMEMBERED = 50        # projects
+MOST_COLORS = 16
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+EXAMPLE = ("TL-03", "Porcelain tile")
+NO_STANDARDS = "Your firm has not set up standard graphics for its finish codes yet. Whoever takes care of your toolbar can set them up."
+Refusal = opened.Refusal
+
+
+def short_date(stamp):
+    """"Oct 3" for "2026-10-03 14:05", or ""."""
+    try:
+        _, month, day = stamp.split(" ")[0].split("-")
+        return "{} {}".format(MONTHS[int(month) - 1], int(day))
+    except (ValueError, IndexError):
+        return ""
+
+
+def _is_there(path):
+    """Whether a file is there. A drive that isn't connected can raise."""
+    try:
+        return os.path.isfile(path)
+    except Exception:
+        return False
+
+
+class Control(object):
+    def __init__(self, outside):
+        self.outside, self.open, self.session, self.importing = outside, None, None, None
+        self.error = self.opening = ""
+        self.notices, self.skipped, self.by_itself, self.revision = [], {}, False, 0
+        self.blocked, self.again = "", False        # why the library can't be written now, and whether trying again can help
+        self.project_is_old, self.shapes_sent = False, False
+        self.standards, self.standards_version, self.standards_problem = {}, "", ""
+        try:
+            self.standards = graphics.load_standards(outside.standards)
+            self.standards_version = graphics.standards_version(outside.standards)
+        except Exception as error:
+            log(u"Materials Batch: the standards can't be read: {}", error)
+            self.standards_problem = u"Your firm's standard graphics can't be read. {}".format(runs.sentence(error))
+
+    # -- opening a library
+
+    def begin(self):
+        """The first state. When this project had a library the last time, it only names it, so that the page is there before the file and
+        the project are read, which can take a moment. ``open_remembered`` does that."""
+        self.shapes_sent = False
+        if self.open is None and self.importing is None:
+            path = self._remembered()
+            if path and _is_there(path):
+                self.opening = path
+            elif path:
+                self.error = u"The library of this project is no longer there: {}.".format(path)
+        return self.state()
+
+    def open_remembered(self):
+        path, self.opening = self.opening, ""
+        if path and self.open is None:
+            try:
+                self.show(path)
+                self.by_itself = True
+            except Refusal as reason:
+                self.error = u"{}".format(reason)
+        return self.state()
+
+    def choose(self, path, kind, discard=False):
+        """Go on with a file that the user picked: open it when it is a library, else look at what an import of it would be. ``kind`` is
+        "table", or "spec_export" for one from a specification program."""
+        if not discard:
+            self._no_edits()
+        self.importing = None
+        if library.is_working_file(path):
+            raise Refusal(u"{} is a working file of this tool. Choose the library itself.".format(library.display_name(path)))
+        if kind == "table" and not path.lower().endswith(".csv") and library.inspect_import(path)["has_tool_columns"]:
+            self.show(path)
+        else:
+            self.importing = importing.Import(self, path, kind)
+        return self.state()
+
+    def edits(self):
+        """The keys of the rows with something that isn't in the library yet, also what only the project has."""
+        return sorted(set(self.open.edited()) | set(self.open.carried))
+
+    def _no_edits(self):
+        if self.open is not None and (self.open.edited() or self.open.carried):
+            raise Refusal("Apply or discard your edits first." if self.open.edited() else "The library doesn't have what is in the project yet. Apply it first.")
+
+    def read(self, path):
+        """The library at ``path``, against the project as it is now. Raises a Refusal, with what is open as it was."""
+        name = library.display_name(path)
+        try:
+            found = library.read_library(path)
+        except Exception as error:
+            log(u"Materials Batch: {} can't be read: {}", path, error)
+            raise Refusal(u"{} can't be opened. {}".format(name, runs.sentence(error)))
+        return opened.Open(found, self._project(), self.standards)
+
+    def _project(self):
+        self.project_is_old = False
+        try:
+            return self.outside.project()
+        except Exception as error:
+            log(u"Materials Batch: the project can't be read: {}", error)
+            raise Refusal(u"The project's materials can't be read. {}".format(runs.sentence(error)))
+
+    def project_now(self):
+        return self.open.project if self.open is not None else self._project()
+
+    def show(self, path):
+        """Open a library, and remember it for this project."""
+        self.take(self.read(path))
+        self._remember(path)
+
+    def take(self, read):
+        self.open, self.error, self.by_itself, self.shapes_sent, self.skipped = read, "", False, False, {}
+        self.look_at_file()
+
+    def reload(self):
+        """Read the library and the project again. The page asks before this throws edits away."""
+        if self.open is not None:
+            before = self.open
+            read = self.read(before.library["path"])
+            before.forget_edits()
+            read.take_over(before)
+            self.take(read)
+        return self.state()
+
+    # -- what is remembered
+
+    def _remembered(self):
+        key = self.outside.key()
+        return dict([tuple(each) for each in self.outside.remembered().get("libraries") or []]).get(key, "") if key else ""
+
+    def _remember(self, path):
+        kept, key = self.outside.remembered(), self.outside.key()
+        others = [each for each in kept.get("libraries") or [] if each[0] != key]
+        self.outside.remember({"last_folder": os.path.dirname(path), "libraries": ([[key, path]] if key else []) + others[:MOST_REMEMBERED - 1]})
+
+    def start_folder(self):
+        """Where a file dialog opens: beside the project, else where the last library was."""
+        return self.outside.folder() or self.outside.remembered().get("last_folder") or ""
+
+    # -- the file, and the Excel that writes it
+
+    def look_at_file(self, thorough=True):
+        """Whether the library can be written now. Without ``thorough``, the hidden Excel isn't asked anything: when it hangs, so would Revit."""
+        path, self.blocked, self.again = self.open.library["path"], "", False
+        try:
+            self.blocked = runs.leftover_text(path)
+            if not self.blocked:
+                changed, reason = library.has_changed(self.open.library)
+                if changed:
+                    self.blocked = reason
+                else:
+                    free, reason = library.is_writable(path)
+                    self.blocked, self.again = "" if free else reason, not free
+        except Exception as error:
+            self.blocked, self.again = u"{} can't be read. {}".format(library.display_name(path), runs.sentence(error)), True
+        if thorough:
+            self._give_back_excel()
+
+    def _give_back_excel(self):
+        """A file that the user opens in Excel can land in the hidden one. Then that one is the user's from now on."""
+        if self.session is None or self.session.closed:
+            return
+        try:
+            names = [library.display_name(each) for each in self.session.foreign_workbooks()]
+        except Exception as error:
+            log(u"Materials Batch: Excel does not say what is open: {}", error)
+            names = ["A file"]
+        if names:
+            log(u"Materials Batch: Excel is the user's now: {}", self.session.hand_over())
+            self.session = None
+            self.notices.append(u"{} opened in the Excel that this tool uses in the background, so that Excel is visible now.".format(runs.in_a_row(names)))
+
+    def imported(self):
+        if self.importing is None:
+            raise Refusal("There is no import anymore. Choose the file again.")
+        return self.importing
+
+    def excel(self):
+        """The hidden Excel. One that is closed, or that couldn't close a file, is replaced, and so is one that the user has a file in."""
+        self._give_back_excel()
+        if self.session is None or self.session.closed or self.session.poisoned:
+            self.session = self.outside.new_session()
+        return self.session
+
+    def _end_excel(self):
+        done = excel.end_session(self.session)
+        if done["action"] != "none":
+            log(u"Materials Batch: Excel {} {}", done["action"], done["detail"])
+        self.session = None
+
+    def about_format(self, name):
+        """Excel wrote the values, and perhaps not all of the formatting."""
+        problems, self.session.dress_problems = list(self.session.dress_problems), []
+        if problems:
+            log(u"Materials Batch: formatting: {}", u"; ".join(problems))
+            self.notices.append(u"{} is saved and its values are right, but some of its formatting is missing.".format(name))
+
+    def open_in_excel(self):
+        if self.open is None:
+            raise Refusal("Open a library first.")
+        if self.session is not None:
+            self._end_excel()               # or the file might open in the hidden one
+        self.outside.start(self.open.library["path"])
+        return self.state()
+
+    def look_again(self, thorough=False):
+        """The window has the focus again, or the user wants to try again."""
+        if self.open is not None:
+            if self.project_is_old:
+                self._read_project()
+            self.look_at_file(thorough)
+        return self.state()
+
+    def _read_project(self):
+        before = self.open
+        self.open = opened.Open(before.library, self._project(), self.standards)
+        self.open.mode = before.mode
+        self.open.take_over(before)
+        self.shapes_sent = False
+
+    def close(self):
+        """The window is closing. Edits that were not applied are gone, and the page has asked about them."""
+        if self.open is not None and self.edits():
+            log(u"Materials Batch: closed with edits that were not applied: {}", u", ".join(self.edits()))
+        self._end_excel()
+
+    # -- what the user does
+
+    def change(self, work):
+        """Carry out ``work(what is open)``, an edit. What it returns are sentences about what it couldn't do."""
+        if self.open is None:
+            raise Refusal("Open a library first.")
+        self.notices += list(work(self.open) or [])
+        self.skipped = {}
+        return self.state()
+
+    def set_mode(self, mode, confirmed=False):
+        if self.open is None:
+            raise Refusal("Open a library first.")
+        if mode not in graphics.MODES:
+            raise Refusal("There is no such choice.")
+        if mode == graphics.MODE_STANDARD:
+            if not self.standards:
+                raise Refusal(self.standards_problem or NO_STANDARDS)
+            custom = self.open.custom_rows()
+            if custom and self.open.mode != mode and not confirmed:
+                return self.state(confirm=custom)
+        return self.change(lambda now: now.set_mode(mode))
+
+    def to_standard(self, keys, confirmed=False):
+        custom = self.open.custom_rows(keys) if self.open is not None and self.open.mode == graphics.MODE_CUSTOM else []
+        if custom and not confirmed:
+            return self.state(confirm=custom)
+        return self.change(lambda now: now.to_standard(keys))
+
+    def context(self, project):
+        return {"now": self.outside.now(), "model_title": self.outside.title(), "tool_version": VERSION, "standard_version": self.standards_version,
+                "lists": library.pattern_lists(project["pattern_shapes"])}
+
+    def look(self, read):
+        """What a run goes by."""
+        return {"library": read.library, "rows": read.rows, "resolutions": read.resolutions, "mode": read.mode, "naming": read.naming,
+                "context": self.context(read.project), "undo": self._undo(read)}
+
+    def new_metadata(self, project):
+        """What a library says of itself before its first run."""
+        return runs.build_metadata(graphics.MODE_STANDARD if self.standards else graphics.MODE_CUSTOM, None, self.context(project), applied=False)
+
+    def apply(self, revision):
+        """Carry out what the state with this revision showed. The state after it has "done" or "changed"."""
+        shown = self.open
+        if shown is None or revision != self.revision:
+            raise Refusal("The list has changed. Look at it again, then press the button.")
+        self.look_at_file()
+        if self.blocked:
+            return self.state()
+        self._read_project()
+        found = opened.surprises(shown.rows, self.open.rows)
+        if found:
+            return self.state(changed=found)
+        now = self.open
+        if not self._primary()[1]:
+            raise Refusal("There is nothing to apply.")
+        names = dict([(row["key"], row) for row in now.rows])
+        values = dict([(key, graphics.effective_values(each, now.mode)) for key, each in now.resolutions.items()])
+        comments = dict([(row["key"], row["comments"]) for row in now.library["rows"]])
+        log(u"Materials Batch: {} rows, {}", len([row for row in now.rows if row["action"] in review.RUN_ACTIONS]), now.mode)
+        try:
+            done = runs.Run(self.look(now), self.excel, now.marks_to_write(), now.names_to_write()).apply(
+                lambda rows: self.outside.run(rows, comments, values, now.project["patterns"]))
+        finally:
+            self.project_is_old = True
+        log(u"Materials Batch: {}: {}", done["status"], done["message"])
+        report = self._report(done, names)
+        if done["status"] == "ok":
+            self.about_format(library.display_name(now.library["path"]))
+        now.after_run(done)
+        self._after(now, done)
+        return self.state(done=report)
+
+    def _after(self, now, done):
+        """Read the library and the project again after a run."""
+        if done["status"] in ("ok", "swap_failed"):
+            now.choices = {}                # carried out, or reported
+        try:
+            if done["status"] == "ok":
+                read = self.read(now.library["path"])
+                read.mode = now.mode
+                read.take_over(now)
+                by_itself = self.by_itself
+                self.take(read)
+                self.by_itself = by_itself
+            else:
+                self._read_project()
+                self.look_at_file()
+        except Refusal as reason:           # what was done is done, and the report has to say so
+            self.notices.append(u"{} Press Read again before you go on.".format(reason))
+            self.blocked, self.again = "Press Read again to see the project as it is now.", False
+        self.skipped = dict([(each["key"], each["reason"]) for each in done["skipped"]])
+
+    def _report(self, done, names):
+        """What the page shows of a run:
+
+        status      "success", "partial", "failed", "library": the project has changed and the library hasn't, or "unsure": Revit didn't confirm
+                    that the project is as it was
+        summary     a few words
+        message     sentences about the library, or ""
+        applied     [{"name", "what"}], skipped [{"name", "reason"}], warnings [sentence]
+        held        how many rows of the library were left out because they can't be applied, as the list says
+        undo        whether Revit can take it back
+        undo_note   what to do in the library after an Undo, in sentences, or "" when there is nothing"""
+        applied = [{"name": names[key]["material_name"], "what": self._did(names[key])} for key in done["applied"]]
+        skipped = [{"name": names[each["key"]]["material_name"], "reason": each["reason"]} for each in done["skipped"]]
+        status = {"ok": "partial" if skipped else "success", "swap_failed": "library", "unsure": "unsure"}.get(done["status"], "failed")
+        if status == "partial" and not applied:
+            status = "failed"
+        if status == "success" and done["altered"]:
+            status = "partial"
+        warnings = [u"{}: {}".format(names[each["key"]]["material_name"], each["reason"]) for each in done["altered"]] + done["warnings"]
+        summary = u"{} changed in the project".format(counted(len(applied), "material")) if applied else "Nothing in the project was changed"
+        if done["status"] == "ok" and applied:
+            summary += u". {} is saved".format(library.display_name(self.open.library["path"]))
+        if status == "unsure":
+            summary = "The change may be partly there"
+        if done["status"] == "ok" and not applied and not skipped:
+            summary = u"{} is saved".format(library.display_name(self.open.library["path"]))
+        held = len([row for row in names.values() if row["action"] == review.ACTION_ATTENTION and not row["not_in_file"]])
+        return {"status": status, "summary": summary, "message": done["message"], "applied": applied, "skipped": skipped, "held": held, "warnings": warnings,
+                "undo": done["undo"], "undo_note": self._undo_note(done, names)}
+
+    def _undo_note(self, done, names):
+        """A row is found by its Mark, or by its Name when it has none. An Undo gives the material the old one back, but not the row."""
+        fields = dict([(key, dict([(each["field"], each["model"]) for each in names[key]["diffs"]])) for key in done["applied"]])
+        changed = [key for key in done["applied"] if fields[key].get("Mark") or "Name" in fields[key] and not names[key]["mark"]
+                   and names[key]["name"] != self._name_before(key)]
+        if not changed or not done["undo"] or done["status"] != "ok":
+            return ""
+        return u"If you undo this in Revit, give {} the old Mark or Name back in the library, too. Otherwise the tool makes {} again.".format(
+            runs.in_a_row([names[key]["mark"] or names[key]["name"] for key in changed]), "this material" if len(changed) == 1 else "these materials")
+
+    def _name_before(self, key):
+        """What the library called a row before this run."""
+        return self.open.by_key().get(key, {}).get("name")
+
+    def _did(self, row):
+        """What a run did with a row, in a sentence."""
+        if row["action"] == review.ACTION_CREATE:
+            return "New."
+        if row["action"] == review.ACTION_DELETE:
+            return "Deleted."
+        if row["action"] == review.ACTION_RETIRE:
+            return u"Now called {}.".format(review.retired_name(row["model_name"]))
+        was = [u"It was called {}.".format(each["model"]) for each in row["diffs"] if each["field"] == "Name"]
+        other = [each["label"] for each in row["diffs"] if each["field"] != "Name"]
+        return u" ".join(was + ([u"Changed: {}.".format(u", ".join(other))] if other else []))
+
+    # -- what the page gets
+
+    def _situation(self):
+        """What the library is to the project, in a sentence."""
+        rows = [row for row in self.open.rows if not row["not_in_file"]]
+        there = [row for row in rows if row["material_id"] is not None or row["ambiguous"]]
+        since = short_date(self.open.library["metadata"].get("last_applied") or "")
+        return u" ".join([u"{} in the library, {} of them in the project.".format(counted(len(rows), "material"), len(there) or "none")]
+                         + ([u"Last applied on {}.".format(since)] if since else []))
+
+    def _primary(self):
+        """(the button's label, whether it can be pressed, [what a press does])"""
+        counts = dict([(action, len([row for row in self.open.rows if row["action"] == action])) for action in review.RUN_ACTIONS])
+        total, edits = sum(counts.values()), self.open.edits_to_write()
+        said = [u"{} {}".format(counts[action], word) for action, word in (
+            (review.ACTION_CREATE, "new"), (review.ACTION_UPDATE, "changed"), (review.ACTION_RETIRE, "retired"), (review.ACTION_DELETE, "deleted")) if counts[action]]
+        if total:
+            return "Apply to {}".format(counted(total, "material")), not self.blocked, said
+        if edits:
+            return "Save {} to the library".format(counted(edits, "edit")), not self.blocked, []
+        return "Apply", False, []
+
+    def _undo(self, read):
+        """Whether Revit will be able to take the run back."""
+        return self.outside.can_undo([row["material_id"] for row in read.rows if row["action"] in review.RUN_ACTIONS and row["material_id"] is not None])
+
+    def _colors(self):
+        """The first colors that the library uses, for the page to offer."""
+        colors = []
+        for row in self.open.library["rows"]:
+            values = graphics.effective_values(self.open.resolutions[row["key"]], self.open.mode) or {}
+            for rgb in [source.parse_color(values.get(field) or "")[0] for field in graphics.COLOR_FIELDS]:
+                if rgb is not None and "{},{},{}".format(*rgb) not in colors:
+                    colors.append("{},{},{}".format(*rgb))
+        return colors[:MOST_COLORS]
+
+    def _row(self, row, rows, owners):
+        """A row for the page. See ``state``."""
+        now, key, values = self.open, row["key"], self.open.values_of(row)
+        there, look = rows.get(key), now.resolutions.get(key, {})
+        custom = look.get("state") in graphics.CUSTOM_STATES
+        problems = [{"text": each["text"], "blocking": each["blocking"]} for each in row["attention"]]
+        if row["not_in_file"]:
+            where = "project"
+        elif now.mode == graphics.MODE_NONE:
+            where = "unchanged"
+        elif now.mode == graphics.MODE_CUSTOM and custom:
+            where = "custom"
+        else:
+            where = "none" if look["standard_values"] is None else "standard"
+        note = row["note"] if row["not_in_file"] else ""
+        if now.mode == graphics.MODE_STANDARD and custom:
+            note = ("It has graphics of its own in the library. " + (
+                "The standard has none for it, so they stay there and in the project." if look["standard_values"] is None else "The standard replaces them when you apply."))
+        elif where == "custom" and look["state"] == graphics.STATE_EDITED_IN_EXCEL:
+            note = "Its graphics were changed in Excel."
+        return {"key": key, "mark": row["mark"], "name": row["name"], "status": row["action"], "becomes": row["material_name"], "is": row["model_name"],
+                "leftover": row["not_in_file"], "can_delete": bool(row["purge_eligible"]), "retired_name": review.retired_name(row["model_name"]) if row["not_in_file"] else "",
+                "was_mark": there["mark"] if there and key in now.marks else None, "was_name": there["name"] if there and key in now.names else None,
+                "look_edited": key in now.looks or key in now.reverts, "graphics": where, "note": note, "problems": problems, "skipped": self.skipped.get(key, ""),
+                "changes": [{"what": each["label"], "from": each["model"], "to": each["library"]} for each in row["diffs"]],
+                "owner": owners.get(row["material_id"], ""),
+                "layers": dict([(name, {"pattern": values.get(pattern, ""), "color": values.get(color, "")}) for name, (pattern, color) in opened.LAYERS.items()]),
+                "shading": {"color": values.get("ShadingColor", ""), "render": values.get("ShadingUseRenderAppearance", "") == "Yes",
+                            "transparency": values.get("ShadingTransparency", "")}}
+
+    def state(self, confirm=None, changed=None, done=None):
+        """All that the page shows. script.py says what is in it."""
+        self.revision += 1
+        notices, self.notices = self.notices, []
+        if self.open is not None:
+            notices, self.open.notices = notices + self.open.notices, []
+        state = {"revision": self.revision, "title": self.outside.title(), "opening": library.display_name(self.opening) if self.opening else "", "error": self.error,
+                 "notices": notices, "importing": self.importing.for_page() if self.importing else None,
+                 "standards": {"there": bool(self.standards), "why": "" if self.standards else self.standards_problem or NO_STANDARDS},
+                 "confirm": confirm, "changed": changed, "done": done, "library": None}
+        if self.open is None:
+            return state
+        now = self.open
+        rows, owners = now.by_key(), dict([(each["id"], each["owner"]) for each in now.project["materials"] if each["owner"]])
+        shapes = now.project["pattern_shapes"]
+        label, enabled, does = self._primary()
+        first = now.rows_now()[0] if now.library["rows"] else {"mark": EXAMPLE[0], "name": EXAMPLE[1]}
+        state.update({
+            "library": {"name": library.display_name(now.library["path"]), "path": now.library["path"], "situation": self._situation(), "by_itself": self.by_itself,
+                        "has_names": "Name" in now.library["header_mapping"].values(), "warnings": now.library["warnings"] + now.project["warnings"]},
+            "naming": now.naming, "example": review.combined_name(first["mark"], first["name"], now.naming), "mode": now.mode,
+            "rows": [self._row(row, rows, owners) for row in now.rows], "colors": self._colors(), "can_delete": now.project["can_delete"],
+            "patterns": None if self.shapes_sent else dict(library.pattern_groups(shapes), shapes=shapes),
+            "edits": self.edits(), "blocked": self.blocked, "again": self.again, "primary": {"label": label, "enabled": enabled}, "does": does, "undo": self._undo(now)})
+        self.shapes_sent = True
+        return state

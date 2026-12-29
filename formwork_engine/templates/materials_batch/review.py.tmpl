@@ -1,0 +1,792 @@
+# -*- coding: utf-8 -*-
+"""Materials Batch: compare the library with the project.
+
+No pyRevit or Autodesk imports. The project's materials arrive as plain dicts:
+
+    {"id": 123, "name": "_TL-03_Porcelain Tile", "mark": "TL-03", "comments": "", "graphics": {field: text},
+     "purge_eligible": None}
+
+Graphics text follows the library's conventions: pattern names end with " [Model]" or " [Drafting]", "None" means no
+pattern, colors are "R,G,B", ShadingUseRenderAppearance is "Yes" or "No", and transparency is a whole number from 0
+to 100.
+"""
+from __future__ import absolute_import, division, print_function
+
+import re
+
+from {{ package }}.words import counted
+
+import {{ ns }}_materials_graphics as graphics
+import {{ ns }}_materials_source as source
+
+__author__ = {{ author_literal }}
+
+ACTION_CREATE = "create"
+ACTION_UPDATE = "update"
+ACTION_UP_TO_DATE = "up_to_date"
+ACTION_KEEP = "keep"
+ACTION_RETIRE = "retire"
+ACTION_DELETE = "delete"
+ACTION_ATTENTION = "attention"
+RUN_ACTIONS = (ACTION_CREATE, ACTION_UPDATE, ACTION_RETIRE, ACTION_DELETE)
+
+DEPRECATION_PREFIX = "ZZ_"
+DEPRECATION_SUFFIX = "_DEPRECATED"
+
+# Characters Revit refuses in a material name (Material.Create and Element.Name throw ArgumentException;
+# NamingUtils.IsValidName checks for these).
+PROHIBITED_NAME_CHARS = u"\\:{}[]|;<>?`~"
+
+DEFAULT_NAMING = {
+    "prefix": "_",
+    "separator": "_",
+    "include_mark": True,
+    "include_item_name": True,
+    "item_name_case": "source",
+}
+# As the window calls them. The columns of a library have shorter names (graphics.COLUMN_HEADERS).
+FIELD_LABELS = {
+    "SurfaceFgPattern": "Surface foreground pattern", "SurfaceFgColor": "Surface foreground color",
+    "SurfaceBgPattern": "Surface background pattern", "SurfaceBgColor": "Surface background color",
+    "CutFgPattern": "Cut foreground pattern", "CutFgColor": "Cut foreground color",
+    "CutBgPattern": "Cut background pattern", "CutBgColor": "Cut background color",
+    "ShadingColor": "Shading color", "ShadingUseRenderAppearance": "Shading uses the render appearance", "ShadingTransparency": "Transparency",
+}
+_SUFFIX = re.compile(r"\s*\[(Model|Drafting)\]\s*$", re.IGNORECASE)
+
+
+def normalize_naming(naming):
+    result = dict(DEFAULT_NAMING)
+    result.update(naming or {})
+    return result
+
+
+def _apply_case(name, item_name_case):
+    mode = (item_name_case or "source").strip().lower()
+    if mode in ("upper", "uppercase", "all_caps", "all caps"):
+        return name.upper()
+    if mode in ("title", "title_case", "title case"):
+        return name.title()
+    return name
+
+
+def _name_parts(mark, name, naming):
+    """The row's own pieces of the material name, before the prefix and separators."""
+    parts = []
+    if naming["include_mark"] and mark:
+        parts.append(mark)
+    if naming["include_item_name"] and name:
+        parts.append(_apply_case(name, naming["item_name_case"]))
+    if not parts:
+        parts.append(mark or name or "Unnamed")
+    return parts
+
+
+def combined_name(mark, name, naming):
+    """The material name for a Mark and a Name under a naming. Revit takes off the spaces around it."""
+    naming = normalize_naming(naming)
+    return "{0}{1}".format(naming["prefix"], naming["separator"].join(_name_parts(mark, name, naming))).strip()
+
+
+def retired_name(name):
+    """The name that Retire gives a material: "_CP-02_Carpet" -> "ZZ_CP-02_Carpet_DEPRECATED"."""
+    return DEPRECATION_PREFIX + name.lstrip("_") + DEPRECATION_SUFFIX
+
+
+def prohibited_chars(name):
+    """The characters in name that Revit refuses, each once, in order of appearance."""
+    found = []
+    for char in name or "":
+        if char in PROHIBITED_NAME_CHARS and char not in found:
+            found.append(char)
+    return found
+
+
+def refused_name_text(mark, name, naming):
+    """The reason for a material name that Revit would refuse, or "" when it is allowed.
+
+    The advice says where to change it: the row's Mark or Name, the Prefix or Separator under Names, or both.
+    """
+    naming = normalize_naming(naming)
+    found = prohibited_chars(combined_name(mark, name, naming))
+    if not found:
+        return ""
+    parts = _name_parts(mark, name, naming)
+    own = u"".join(parts)
+    added = naming["prefix"] + (naming["separator"] if len(parts) > 1 else u"")
+    from_row = any(char in own for char in found)
+    from_naming = any(char in added for char in found)
+    if from_row and from_naming:
+        fix = "Change it here or in the Excel file, and change the Prefix or Separator under Names."
+    elif from_row:
+        fix = "Change it here or in the Excel file."
+    else:
+        fix = "Change the Prefix or Separator under Names."
+    listed = u", ".join(u'"{0}"'.format(char) for char in found)
+    return u"The name has {0}, which Revit does not allow in material names. {1}".format(listed, fix)
+
+
+def retired_name_taken_text(name):
+    """Why a material cannot be retired: its retired name is already in the project."""
+    return (u"The project already has a material named {0}, so this one can't be retired. "
+            u"Rename or delete that material first.").format(name)
+
+
+def split_pattern(value):
+    value = source.text(value)
+    if value.lower() == graphics.NONE_TOKEN.lower():
+        return "", "none"
+    match = _SUFFIX.search(value)
+    target = match.group(1).lower() if match else ""
+    return _SUFFIX.sub("", value).strip().lower(), target
+
+
+def display_pattern(value):
+    return _SUFFIX.sub("", source.text(value)).strip()
+
+
+def truthy(value):
+    return source.text(value).lower() in ("true", "yes", "1", "render")
+
+
+def field_matches(field, library_text, model_text):
+    if field in graphics.PATTERN_FIELDS:
+        lib_name, lib_target = split_pattern(library_text)
+        model_name, model_target = split_pattern(model_text)
+        if "none" in (lib_target, model_target):
+            return lib_target == model_target
+        return lib_name == model_name and (not lib_target or lib_target == model_target)
+    if field in graphics.COLOR_FIELDS:
+        wanted = source.parse_color(source.text(library_text))[0]
+        return wanted is not None and wanted == source.parse_color(source.text(model_text))[0]
+    if field == "ShadingUseRenderAppearance":
+        return truthy(library_text) == truthy(model_text)
+    if field == "ShadingTransparency":
+        try:
+            return int(float(library_text)) == int(float(model_text))
+        except Exception:
+            return False
+    return source.text(library_text) == source.text(model_text)
+
+
+def graphics_diffs(values, model_graphics):
+    """The fields where the library's values differ from the project's. A blank library value is not compared."""
+    model_graphics = model_graphics or {}
+    uses_render = truthy((values or {}).get("ShadingUseRenderAppearance"))
+    diffs = []
+    for field in graphics.GRAPHICS_FIELDS:
+        wanted = source.text((values or {}).get(field))
+        if not wanted:
+            continue
+        if field == "ShadingColor" and uses_render:
+            continue
+        current = source.text(model_graphics.get(field))
+        if not field_matches(field, wanted, current):
+            diffs.append({
+                "field": field,
+                "label": FIELD_LABELS[field],
+                "model": current,
+                "library": wanted,
+            })
+    return diffs
+
+
+_DRAFTING_ONLY_LEADS = {"SurfaceBgPattern": "Surface background", "CutFgPattern": "Cut", "CutBgPattern": "Cut"}
+
+
+def drafting_only_problem(field, shown, label):
+    """The message for a model pattern in a field that takes drafting patterns only."""
+    return u"{0} patterns must be drafting patterns: '{1}' ({2}).".format(
+        _DRAFTING_ONLY_LEADS[field], shown, label)
+
+
+def value_problems(values, pattern_index):
+    """What stops a row's values from being applied to this project."""
+    values = values or {}
+    pattern_index = pattern_index or {}
+    problems = []
+    for field in graphics.PATTERN_FIELDS:
+        value = source.text(values.get(field))
+        if not value:
+            continue
+        name, target = split_pattern(value)
+        if target == "none":
+            continue
+        label = FIELD_LABELS[field]
+        shown = display_pattern(value)
+        available = pattern_index.get(name) or set()
+        if not available:
+            problems.append("Pattern '{0}' is not in this project ({1}).".format(shown, label))
+        elif field in graphics.DRAFTING_ONLY_FIELDS and (target == "model" or "drafting" not in available):
+            problems.append(drafting_only_problem(field, shown, label))
+        elif target and target not in available:
+            problems.append("Pattern '{0}' is not a {1} pattern in this project ({2}).".format(shown, target, label))
+    for field in graphics.COLOR_FIELDS:
+        value = source.text(values.get(field))
+        if value and source.parse_color(value)[0] is None:
+            problems.append("{0}: {1}".format(FIELD_LABELS[field], source.parse_color(value)[1]))
+    transparency = source.text(values.get("ShadingTransparency"))
+    if transparency:
+        try:
+            ok = 0 <= int(float(transparency)) <= 100
+        except Exception:
+            ok = False
+        if not ok:
+            problems.append("Transparency must be 0 to 100: '{0}'.".format(transparency))
+    return problems
+
+
+_PLACEHOLDER_NAME = re.compile(r"^_?([A-Z0-9_-]+-XX)(?:[_\s-]|$)")
+
+
+def _is_retired(name):
+    return name.startswith(DEPRECATION_PREFIX) or name.endswith(DEPRECATION_SUFFIX)
+
+
+def _new_row(key, mark, name, material_name, row_number):
+    return {
+        "key": key, "mark": mark, "name": name, "material_name": material_name,
+        "row_number": row_number, "action": "", "material_id": None, "diffs": [],
+        "material_uid": None, "attention": [], "graphics_state": "", "note": "", "not_in_file": False,
+        "replaced_by": "", "purge_eligible": None, "name_mark": "", "model_name": "",
+        "shares_mark": "", "ambiguous": False,
+    }
+
+
+def _placeholder_signature(material, finish_codes):
+    mark = source.text(material.get("mark")).upper()
+    parsed = source.parse_material_mark(mark, finish_codes)
+    if parsed["is_placeholder"]:
+        return parsed["scope_prefix"], parsed["finish_code"]
+    match = _PLACEHOLDER_NAME.match(source.text(material.get("name")).upper())
+    if match:
+        parsed = source.parse_material_mark(match.group(1), finish_codes)
+        if parsed["is_placeholder"]:
+            return parsed["scope_prefix"], parsed["finish_code"]
+    return None, None
+
+
+def _live_placeholders(model_materials, finish_codes):
+    """{(prefix, finish code): [the live placeholders of it]}. Made once for a review: a project can have thousands of materials."""
+    found = {}
+    for material in model_materials:
+        if not _is_retired(source.text(material.get("name"))):
+            signature = _placeholder_signature(material, finish_codes)
+            if signature[1]:
+                found.setdefault(signature, []).append(material)
+    return found
+
+
+def _placeholders_for(numbered_mark, placeholders, finish_codes):
+    """The placeholders that a numbered Mark replaces: those with its prefix first, then those without one."""
+    for candidate in source.placeholder_mark_candidates(numbered_mark, finish_codes):
+        parsed = source.parse_material_mark(candidate, finish_codes)
+        found = placeholders.get((parsed["scope_prefix"], parsed["finish_code"]))
+        if found:
+            return found
+    return []
+
+
+def _unmarked_names(match_name, naming, load_namings, loaded_mark_less):
+    """The names of unmarked materials that a row falls back to, best first.
+
+    The name it gets under the current naming comes first. A row that was loaded without a Mark also gets the names it
+    had under the namings the library was named with, newest first, so that a naming change renames its material and
+    doesn't create a second one.
+    """
+    names = [combined_name("", match_name, naming)]
+    if loaded_mark_less:
+        for earlier in load_namings:
+            name = combined_name("", match_name, earlier)
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def _full_names(marks, name, match_name, naming, load_namings):
+    """The names, best first, that a material whose Mark was cleared in Revit may still have.
+
+    For each of marks (the row's Mark now, then the Mark it was loaded with when that differs), the name with that
+    Mark under the current naming, then under the namings the library was named with, newest first, each from the
+    Name and then from the Name it was loaded with. Clearing a Mark in Revit leaves the material's name as the tool
+    wrote it, so that name still proves which row it belongs to.
+    """
+    names = []
+    for mark in marks:
+        for each_naming in [naming] + list(load_namings):
+            for each_name in (name, match_name):
+                candidate = combined_name(mark, each_name, each_naming)
+                if each_name and candidate not in names:
+                    names.append(candidate)
+    return names
+
+
+def owner_text(owner, mark, taken_by_another_row):
+    """Why a row cannot have its material name: owner, another material in the project, has it.
+
+    "" when owner has the row's own Mark: the message about a shared or held Mark already says why.
+    """
+    owner_name = source.text(owner.get("name"))
+    owner_mark = source.text(owner.get("mark"))
+    if owner_mark:
+        if owner_mark.upper() == source.text(mark).upper():
+            return ""
+        return (u"{0} has Mark {1} in the project. Change that Mark in Revit, or change this row's Mark here or in "
+                u"the Excel file.").format(owner_name, owner_mark)
+    if taken_by_another_row:
+        return u"{0} is already used by another row's material.".format(owner_name)
+    return u"The project already has a material named {0}.".format(owner_name)
+
+
+ALSO_HAS_MARK_NOTE = "Also has Mark {0}."
+SHARES_MARK_NOTE = "Shares Mark {0}."
+_SHARED_MARK_FIX = u"Retire one under Leftovers or change its Mark in Revit."
+
+
+def _and_join(names):
+    """Names in a sentence: A and B; A, B and C."""
+    if len(names) <= 2:
+        return u" and ".join(names)
+    return u", ".join(names[:-1]) + u" and " + names[-1]
+
+
+def shared_mark_text(match_mark, materials, mark):
+    """Why a row cannot apply when several materials hold the Mark it was loaded with and no name says which is its own.
+
+    It names the materials. mark is the row's Mark now, and an edited one says what the tool cannot do.
+    """
+    listed = _and_join([source.text(m.get("name")) for m in materials])
+    number = counted(len(materials), "material")
+    if source.text(mark).upper() == source.text(match_mark).upper():
+        return u"{0} in the project have Mark {1}: {2}. {3}".format(number, match_mark, listed, _SHARED_MARK_FIX)
+    if source.text(mark):
+        which = u"which one gets Mark {0}".format(mark)
+    else:
+        which = u"which one's Mark to clear"
+    return u"{0} in the project have Mark {1} ({2}), so the tool can't tell {3}. {4}".format(
+        number, match_mark, listed, which, _SHARED_MARK_FIX)
+
+
+def _pick_by_name(materials, match_mark, name, match_name, namings):
+    """The one material, of several that hold match_mark, named exactly as the row expects, or None.
+
+    The expected names are the row's names with match_mark, naming by naming: the current naming first, then the
+    namings the library was named with, newest first. The first naming that picks exactly one material decides.
+    Revit refuses two materials with one name, so a naming picks two only when the row's Name and its load-time Name
+    name different materials.
+    """
+    for each_naming in namings:
+        names = _full_names([match_mark], name, match_name, each_naming, [])
+        picked = [m for m in materials if source.text(m.get("name")) in names]
+        if len(picked) == 1:
+            return picked[0]
+    return None
+
+
+def build_review(library_rows, resolutions, model_materials, mode,
+                 naming=None, pattern_index=None, finish_codes=None, load_namings=None, has_standards=True,
+                 pinned=None):
+    """The review rows in library order, then the project's leftovers.
+
+    ``pinned`` is {row key: a material's uid}: which material a row is, when that was found before its Mark or its Name was edited. An
+    edit never makes a row another material's.
+
+    resolutions is {row key: resolution}, from graphics.resolve_library. A review row's "key" is its library row's
+    identity (its "key", else source.row_key): its Mark, or name:<name> for a row without one. pattern_index is
+    {lower-case pattern name: set of "model"/"drafting"}; None means no patterns, which blocks every row whose values
+    name a pattern.
+
+    Which material is a row's:
+
+    - The one with its "match_mark", the Mark it was loaded with (its Mark when absent).
+    - With none, a row with a Name matches a material with no Mark that has the name the row would get without its
+      Mark, so that adding a Mark later updates the same material. That name is built from "match_name", the Name the
+      row was loaded with (its Name when absent), so a Name edited in the tool keeps the row on its material and the
+      Update renames it. A Name changed in Excel is a new row. A row loaded without a Mark whose load-time material
+      name is exactly an unmarked material's name keeps that material whatever the row order; other rows fall back
+      only to unmarked materials that no row has taken, each by one row only.
+    - Before that fallback, and after the exact Mark match, a row whose Mark (its Mark now, edited or not) no
+      material holds also matches an unmarked material named exactly the name it gets with that Mark, under the
+      current naming, then the load-time and earlier namings, then the same with the Mark it was loaded with when
+      that was edited in the tool. Someone cleared the Mark in Revit; the Update puts it back, or sets the new one.
+      It takes only what the Mark-less rows left.
+
+    A material name that another material has blocks the row.
+
+    A shared Mark: when several live materials hold the row's "match_mark", the row matches the one named exactly as it
+    expects (its names with match_mark, current naming first, then the load-time and earlier namings), and each other
+    holder is a leftover noted "Also has Mark ST-99". When no naming picks exactly one, the row can't apply
+    ("ambiguous", one reason that names the materials) and every holder is a leftover noted "Shares Mark ST-99". A
+    retired material (renamed ZZ_..._DEPRECATED; its Mark stays) holds the row's Mark only when its name is the retired
+    form of a name the row expects with that Mark, from its Name and its load-time Name, under the current, load-time
+    or an earlier naming: it is the row's own, brought back when it alone holds the Mark, and one of the holders of a
+    tie beside a live one. Any other retired material is ignored for matching, so retiring one of two ends the tie, and
+    a row that reuses a retired material's Mark is new.
+
+    load_namings lists the namings that the library's materials were named with, newest first: the naming saved in the
+    library, then its earlier ones. A row loaded without a Mark also matches the unmarked material named under each,
+    after an exact match under the current naming, so that a naming change renames the material even when an earlier
+    run did not. Marked rows match by Mark and ignore them.
+
+    A row's attention lists the reasons that block it first, then the warnings, so that the reason under a row that
+    can't apply is the block.
+    """
+    naming = normalize_naming(naming)
+    load_namings = list(load_namings or [])
+    by_mark = {}            # {upper-case Mark: the live (not retired) materials with it}
+    retired_by_mark = {}    # {upper-case Mark: the retired materials with it}
+    by_name = {}
+    by_unmarked = {}
+    for material in model_materials:
+        mark = source.text(material.get("mark")).upper()
+        name = source.text(material.get("name"))
+        if mark:
+            (retired_by_mark if _is_retired(name) else by_mark).setdefault(mark, []).append(material)
+        else:
+            by_unmarked[name] = material
+        by_name[name.lower()] = material        # Revit takes no two that differ only in this
+
+    def holders(match_mark, name, match_name):
+        # The materials a row matches by its load-time Mark. Retire renames a material and leaves its Mark, so a
+        # retired material counts only when it was this row's own: its name is the retired form of a name the row
+        # expects with match_mark. Any other retired material is ignored, so that a row which reuses a retired
+        # material's Mark never renames it, and retiring one of two materials that share a Mark ends the tie.
+        mark = source.text(match_mark).upper()
+        if not mark:
+            return []
+        own = set(retired_name(each) for each in _full_names([match_mark], name, match_name, naming, load_namings))
+        return list(by_mark.get(mark) or []) + [
+            m for m in retired_by_mark.get(mark) or [] if source.text(m.get("name")) in own]
+
+    def any_holders(mark):
+        # Every material with mark, retired or not: a Mark typed in the tool must be on no other one.
+        mark = source.text(mark).upper()
+        return (by_mark.get(mark) or []) + (retired_by_mark.get(mark) or []) if mark else []
+
+    shares = {}             # {material id: (the row's Mark, note)}: the other holders of a row's Mark
+    rows = []
+    library_marks = set()
+    names_taken = {}        # {lower-case material name: the row number that takes it first}
+    # Each unmarked material that a Mark-less row names exactly is reserved for that row. Exact names under the current
+    # naming are reserved before any earlier naming's, then each earlier naming's newest first, and each row reserves
+    # one material at most. Then a Marked row whose Mark no material holds reserves an unmarked material named exactly
+    # its name with its Mark (its Mark was cleared in Revit), current naming first, then with the Mark it was loaded
+    # with when edited in the tool, from what the Mark-less rows left. A material is reserved for one row only.
+    reserved = {}           # {unmarked material id: the key of the row it belongs to}
+    by_key = {}             # {row key: the unmarked material reserved for it}
+
+    def reserve(candidates):
+        for pick in range(max([len(names) for _key, names in candidates] or [0])):
+            for each_key, names in candidates:
+                if each_key in by_key or pick >= len(names):
+                    continue
+                unmarked = by_unmarked.get(names[pick])
+                if unmarked is not None and unmarked["id"] not in reserved:
+                    reserved[unmarked["id"]] = each_key
+                    by_key[each_key] = unmarked
+
+    by_uid = dict([(material["uid"], material) for material in model_materials if material.get("uid")])
+    pins, claimed = {}, {}              # {row key: its material}, {material id: the key of the row that it belongs to}
+    for each_key, uid in sorted((pinned or {}).items()):
+        if uid in by_uid and by_uid[uid]["id"] not in claimed:
+            pins[each_key] = by_uid[uid]
+            claimed[by_uid[uid]["id"]] = each_key
+    numbers = dict([(lib.get("key"), lib.get("row_number")) for lib in library_rows])
+
+    mark_less = []
+    marked = []
+    for lib in library_rows:
+        mark, name = source.text(lib.get("mark")), source.text(lib.get("name"))
+        key = lib.get("key") or source.row_key(mark, name)
+        if key in pins:
+            continue
+        match_mark = source.text(lib.get("match_mark", mark))
+        match_name = source.text(lib.get("match_name", name))
+        if not match_mark and match_name:
+            mark_less.append((key, _unmarked_names(match_name, naming, load_namings, True)))
+        # A Marked row takes an unmarked material when nothing holds its Mark: for the load-time Mark that is what
+        # matching sees (holders, so a retired material named for another row does not stop it); a Mark edited in the
+        # tool must be on no material at all.
+        edited = mark.upper() != match_mark.upper()
+        if mark and not holders(match_mark, name, match_name) and not (edited and any_holders(mark)):
+            marks = [mark] + ([match_mark] if match_mark and match_mark.upper() != mark.upper() else [])
+            marked.append((key, _full_names(marks, name, match_name, naming, load_namings)))
+    reserve(mark_less)
+    reserve(marked)
+    for lib in library_rows:
+        mark = source.text(lib.get("mark"))
+        name = source.text(lib.get("name"))
+        key = lib.get("key") or source.row_key(mark, name)
+        match_mark = source.text(lib.get("match_mark", mark))
+        match_name = source.text(lib.get("match_name", name))
+        for each in (mark, match_mark):
+            if each:
+                library_marks.add(each.upper())
+        resolution = resolutions.get(key) or {}
+        expected = combined_name(mark, name, naming)
+        row = _new_row(key, mark, name, expected, lib.get("row_number"))
+        row["graphics_state"] = resolution.get("state", "")
+        row["note"] = resolution.get("note", "")
+        values = graphics.effective_values(resolution, mode) if resolution else None
+        attention = []
+        # Values are blank for lack of a standard: a row without one in any graphics mode, or any row in Standard
+        # mode (custom or edited too). A row without a Mark gets no such note; its own warning says enough. In a firm that
+        # has no standards at all, nobody has to hear that of every material.
+        if has_standards and mark and values is not None and resolution.get("standard_values") is None and (
+                mode == graphics.MODE_STANDARD or resolution.get("state") == graphics.STATE_NO_STANDARD):
+            attention.append({"text": graphics.no_standard_note(mark, finish_codes), "blocking": False})
+        for problem in value_problems(values, pattern_index) if values else []:
+            attention.append({"text": problem, "blocking": True})
+        matches = holders(match_mark, name, match_name)
+        if key in pins:
+            for other in matches:
+                if other["id"] != pins[key]["id"]:
+                    shares.setdefault(other["id"], (match_mark, ALSO_HAS_MARK_NOTE.format(match_mark)))
+            matches = [pins[key]]
+        elif [m for m in matches if m["id"] in claimed]:
+            row_of = [claimed[m["id"]] for m in matches if m["id"] in claimed][0]
+            matches = [m for m in matches if m["id"] not in claimed]
+            if not matches:
+                attention.append({"text": "The material with Mark {0} belongs to row {1}.".format(match_mark, numbers.get(row_of)), "blocking": True})
+        if len(matches) > 1:
+            # Several materials hold the row's Mark: the one named as the row expects is its own, and every other holder
+            # is a leftover. With no such name, every holder is.
+            pick = _pick_by_name(matches, match_mark, name, match_name, [naming] + load_namings)
+            for other in matches:
+                if pick is None:
+                    shares.setdefault(other["id"], (match_mark, SHARES_MARK_NOTE.format(match_mark)))
+                elif other["id"] != pick["id"]:
+                    shares.setdefault(other["id"], (match_mark, ALSO_HAS_MARK_NOTE.format(match_mark)))
+            if pick is not None:
+                matches = [pick]
+        mine = by_key.get(key)
+        if not matches and mine is not None and mine["id"] not in claimed:
+            matches = [mine]
+        if not matches and match_name:
+            # The name without the Mark, from what no row reserved or matched.
+            for candidate in _unmarked_names(match_name, naming, load_namings, not match_mark):
+                unmarked = by_unmarked.get(candidate)
+                if (unmarked is not None and unmarked["id"] not in claimed
+                        and reserved.get(unmarked["id"], key) == key):
+                    matches = [unmarked]
+                    break
+        if len(matches) == 1:
+            claimed.setdefault(matches[0]["id"], key)
+        if len(matches) > 1:
+            # No name broke the tie: one reason that names the materials.
+            row["ambiguous"] = True
+            attention.append({"text": shared_mark_text(match_mark, matches, mark), "blocking": True})
+        # A Mark that the row was not loaded with, one added to a row loaded without a Mark included, must not be on
+        # another material; the row's own matched material is not "another".
+        taken_by = []
+        if mark and mark.upper() != match_mark.upper():
+            own = matches[0]["id"] if len(matches) == 1 else None
+            taken_by = [m for m in any_holders(mark) if m["id"] != own]
+            if taken_by:
+                attention.append({"text": "Another material in the project already has Mark {0}.".format(mark),
+                                  "blocking": True})
+        first = names_taken.get(expected.lower())
+        if first is not None:
+            attention.append({"text": "Row {0} would get the same material name as row {1}.".format(
+                lib.get("row_number"), first), "blocking": True})
+        else:
+            names_taken[expected.lower()] = lib.get("row_number")
+        owner = by_name.get(expected.lower())
+        # A Mark that another material holds is the one reason given: fixing it comes first.
+        if owner is not None and not taken_by and (len(matches) != 1 or owner["id"] != matches[0]["id"]):
+            others = [each for each in (reserved.get(owner["id"]), claimed.get(owner["id"]))
+                      if each is not None and each != key]
+            reason = owner_text(owner, mark, bool(others))
+            if reason:
+                attention.append({"text": reason, "blocking": True})
+        # Create and rename write the name, and Revit refuses some characters in it.
+        writes_name = not (len(matches) == 1 and source.text(matches[0].get("name")) == expected)
+        refused = refused_name_text(mark, name, naming) if writes_name else ""
+        if refused:
+            attention.append({"text": refused, "blocking": True})
+        if not mark:
+            attention.append({"text": "No Mark. Add one here or in the Excel file.", "blocking": False})
+        if not name:
+            attention.append({"text": "No Name. Add one here or in the Excel file.", "blocking": False})
+        # Blocking reasons first, then warnings, each in the order found (a stable sort).
+        attention.sort(key=lambda item: not item["blocking"])
+        row["attention"] = attention
+        if len(matches) == 1:
+            row["material_id"], row["material_uid"] = matches[0]["id"], matches[0].get("uid")
+            row["model_name"] = source.text(matches[0].get("name"))   # what Revit calls it now
+        if any(item["blocking"] for item in attention):
+            row["action"] = ACTION_ATTENTION
+        elif not matches:
+            row["action"] = ACTION_CREATE
+        else:
+            material = matches[0]
+            diffs = []
+            if source.text(material.get("name")) != expected:
+                diffs.append({"field": "Name", "label": "Name",
+                              "model": source.text(material.get("name")), "library": expected})
+            # Marks match without case, as matching does; a difference of case only is no change.
+            if source.text(material.get("mark")).upper() != mark.upper():
+                diffs.append({"field": "Mark", "label": "Mark",
+                              "model": source.text(material.get("mark")), "library": mark})
+            comments = source.text(lib.get("comments"))
+            if comments and comments != source.text(material.get("comments")):
+                diffs.append({"field": "Comments", "label": "Comments",
+                              "model": source.text(material.get("comments")), "library": comments})
+            if values:
+                diffs.extend(graphics_diffs(values, material.get("graphics")))
+            row["diffs"] = diffs
+            row["action"] = ACTION_UPDATE if diffs else ACTION_UP_TO_DATE
+        rows.append(row)
+    matched = set(row["material_id"] for row in rows if row["material_id"] is not None)
+    rows.extend(_not_in_file_rows(library_rows, library_marks, model_materials, finish_codes,
+                                  [naming] + load_namings, matched, shares))
+    return rows
+
+
+NO_MARK_NOTE = "No Mark in Revit. The name says {0}."
+
+
+def mark_from_name(name, namings, finish_codes=None):
+    """The Mark that an unmarked material's name carries in the tool's shape, or "".
+
+    The shape is prefix + Mark + separator + name under one of namings. It is read only where it is certain: Include
+    Mark and Include Name on, and a separator that is not empty and cannot sit inside a Mark (no letters, digits or
+    hyphens); the part before the first separator must be a whole Mark (a recognized finish code and a numbered or XX
+    item, no spaces) and a name must follow. A hand-made name ("Concrete - Polished") has no such Mark.
+    """
+    name = source.text(name)
+    for naming in namings:
+        naming = normalize_naming(naming)
+        separator = naming["separator"] or ""
+        if not (naming["include_mark"] and naming["include_item_name"]) or not separator:
+            continue
+        if any(char.isalnum() or char == "-" for char in separator):
+            continue
+        prefix = naming["prefix"] or ""
+        if not name.startswith(prefix) or separator not in name[len(prefix):]:
+            continue
+        mark, rest = name[len(prefix):].split(separator, 1)
+        if not mark or not rest.strip() or re.search(r"\s", mark):
+            continue
+        parsed = source.parse_material_mark(mark, finish_codes)
+        if parsed["finish_code"] and (parsed["is_numbered"] or parsed["is_placeholder"]):
+            return mark
+    return ""
+
+
+def _not_in_file_rows(library_rows, library_marks, model_materials, finish_codes, namings=None, matched=None,
+                      shares=None):
+    """The leftovers: materials in the library's scope that no library row covers.
+
+    A material with a Mark is listed when its Mark is in no library row and in scope, or when it is a placeholder
+    that a library Mark replaces. A material without a Mark is listed only when no row matched it and its name carries
+    a Mark in the tool's shape under one of namings (mark_from_name), in scope: its Mark was cleared in Revit. Its
+    "mark" is "" (what Revit has). The Mark that the name carries is "name_mark", shown only and never written, and the
+    note says so (NO_MARK_NOTE).
+
+    shares is {material id: (the row's Mark, note)}: materials that hold a row's load-time Mark that another material
+    also holds, and that no row matched. Each is listed with its own Mark, the row's Mark in "shares_mark" and the
+    note, whatever its scope. A retired material is never listed, and each material is listed once.
+    """
+    matched = matched or set()
+    shares = shares or {}
+    scope = source.deprecation_scope([r.get("mark") for r in library_rows], finish_codes)
+    replaced_by, placeholders = {}, _live_placeholders(model_materials, finish_codes)
+    for lib in library_rows:
+        mark = source.text(lib.get("mark"))
+        if not source.parse_material_mark(mark, finish_codes)["is_numbered"]:
+            continue
+        for material in _placeholders_for(mark, placeholders, finish_codes):
+            replaced_by.setdefault(material["id"], mark)
+    names = set([source.text(m.get("name")).lower() for m in model_materials])
+    rows = []
+    for material in model_materials:
+        name = source.text(material.get("name"))
+        mark = source.text(material.get("mark"))
+        if _is_retired(name) or material["id"] in matched:
+            continue
+        shared = shares.get(material["id"])
+        placeholder = False
+        # The unique id: a choice to delete must never pass to another material that gets the same number.
+        key = "model:{0}".format(material.get("uid") or material["id"])
+        if shared:
+            row = _new_row(key, mark, name, name, None)
+            row["shares_mark"], row["note"] = shared
+        elif mark and mark.upper() in library_marks:
+            continue
+        else:
+            placeholder = material["id"] in replaced_by
+            from_name = ""
+            if not mark and not placeholder:
+                from_name = mark_from_name(name, namings or [], finish_codes)
+            if from_name and source.mark_is_in_deprecation_scope(from_name, scope, finish_codes):
+                row = _new_row(key, "", name, name, None)
+                row["name_mark"] = from_name
+                row["note"] = NO_MARK_NOTE.format(from_name)
+            elif not placeholder and not (mark and source.mark_is_in_deprecation_scope(mark, scope, finish_codes)):
+                continue
+            else:
+                row = _new_row(key, mark, name, name, None)
+        row["action"] = ACTION_KEEP
+        row["material_id"], row["material_uid"] = material["id"], material.get("uid")
+        row["model_name"] = name
+        row["not_in_file"] = True
+        row["purge_eligible"] = material.get("purge_eligible")
+        # Retire renames to retired_name(name); "" when that name is free.
+        row["retire_blocked"] = retired_name_taken_text(retired_name(name)) if retired_name(name).lower() in names else ""
+        if placeholder:
+            row["replaced_by"] = replaced_by[material["id"]]
+            row["note"] = "Replaced by {0}.".format(row["replaced_by"])
+        rows.append(row)
+    return rows
+
+
+def selection_action(row, action):
+    """Whether a person can choose action for one review row: (ok, reason)."""
+    if action not in (ACTION_KEEP, ACTION_RETIRE, ACTION_DELETE):
+        return False, "Unknown action '{0}'.".format(action)
+    if not row.get("not_in_file"):
+        return False, "Only a leftover can be kept, retired, or deleted."
+    if action == ACTION_DELETE and row.get("purge_eligible") is not True:
+        return False, "Revit doesn't report this material as unused, so it can't be deleted. Retire it instead."
+    return True, ""
+
+
+def apply_choices(rows, choices):
+    """Lay a person's Retire and Delete choices over fresh review rows.
+
+    Returns (new rows, the choices still valid). A choice is dropped when its row is gone (retired, deleted, or back
+    in the file) or is no longer eligible (Delete needs Revit to report the material unused). A Retire whose retired
+    name is already in the project is kept as a choice but its row can't apply, so it is never applied until the name
+    is free.
+    """
+    kept = {}
+    out = []
+    for row in rows:
+        choice = (choices or {}).get(row.get("key"))
+        if choice and choice != ACTION_KEEP and selection_action(row, choice)[0]:
+            row = dict(row)
+            row["action"] = choice
+            kept[row["key"]] = choice
+            if choice == ACTION_RETIRE and row.get("retire_blocked"):
+                row["attention"] = list(row.get("attention") or []) + [
+                    {"text": row["retire_blocked"], "blocking": True}]
+                row["action"] = ACTION_ATTENTION
+        out.append(row)
+    return out, kept
+
+
+def chip_counts(rows):
+    """The filter counts. "attention" counts rows with attention items or with a reason for being skipped in the last
+    run (the page's rows carry "skipped"; review rows do not)."""
+    def count(action):
+        return sum(1 for r in rows if r.get("action") == action)
+    return {
+        "all": len(rows),
+        "changes": sum(1 for r in rows if r.get("action") in RUN_ACTIONS),
+        "create": count(ACTION_CREATE),
+        "update": count(ACTION_UPDATE),
+        "up_to_date": count(ACTION_UP_TO_DATE),
+        "not_in_file": sum(1 for r in rows if r.get("not_in_file")),
+        "attention": sum(1 for r in rows if r.get("attention") or r.get("skipped")),
+    }

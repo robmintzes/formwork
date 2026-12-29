@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 from pathlib import Path
@@ -603,6 +604,258 @@ result = {"text": dumps({"letters": "".join(letters), "page": page, "model": pla
                          "name": kind._name, "code": code._name, "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
+# Materials Batch's whole Python but the window, on the stand-in Revit and with the real Excel.
+MATERIALS_WINDOW_SCRIPT = r"""import os, sys, traceback
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+os.environ["LOCALAPPDATA"] = case["folder"] + "\\local"
+import revit_materials
+doc = revit_materials.project()
+found = revit_materials.modules(doc)
+found["Autodesk.Revit.DB"].ElementId = revit_materials.ElementId
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_materials_control as control
+import bimxbert_materials_excel as excel
+import bimxbert_materials_library as library
+import bimxbert_materials_reader as reader
+import bimxbert_materials_writer as writer
+from bimxbert_web import remembered
+from bimxbert_web.bridge import dumps
+
+class Outside(object):
+    standards = os.path.join(case["tool"], "standards.csv")
+    def title(self): return doc.Title
+    def project(self): return reader.project(doc)
+    def run(self, rows, comments, values, patterns): return writer.run(doc, rows, comments, values, patterns)
+    def can_undo(self, numbers): return not reader.to_borrow(doc, numbers)
+    def key(self): return reader.key_of(doc)
+    def folder(self): return reader.folder_of(doc)
+    def now(self): return "2026-12-28 09:30"
+    def new_session(self): return excel.ExcelSession()
+    def remembered(self): return remembered.read("materials-batch")
+    def remember(self, more): remembered.write("materials-batch", dict(remembered.read("materials-batch"), **more))
+
+result, said = {}, {}
+window = control.Control(Outside())
+try:
+    state = window.choose(os.path.join(case["folder"], "Liste.csv"), "table")
+    window.importing.save()
+    assert window.importing.saved, window.importing.failure
+    said["saved"], said["pid"] = len(window.importing.saved), window.session.pid
+    window.importing = None
+    state = window.state()
+    path = state["library"]["path"]
+    state = window.apply(state["revision"])
+    said["first"], said["again"] = [state["done"]["status"], len(state["done"]["applied"]), state["done"]["skipped"]], state["primary"]["label"]
+    # Another run, in which Revit refuses the new Mark of one material and takes a leftover's new name.
+    board = [each for each in doc.all() if getattr(each, "_name", "") == u"_M\u00d6-01_M\u00f6belplatte"][0]
+    board.locked = True
+    state = window.change(lambda now: now.edit_mark(u"M\u00d6-01", u"M\u00d6-09"))
+    carpet = [row for row in state["rows"] if row["leftover"] and row["mark"] == "CP-01"][0]
+    state = window.change(lambda now: now.choose([carpet["key"]], "retire"))
+    state = window.apply(state["revision"])
+    said["second"] = [state["done"]["status"], [each["name"] for each in state["done"]["applied"]], [[each["name"], "Mark" if "Mark" in each["reason"] else each["reason"]] for each in state["done"]["skipped"]]]
+    said["library"], said["edits"] = [row["mark"] for row in library.read_library(path)["rows"]], state["edits"]
+    board.locked = False
+    state = window.apply(state["revision"])
+    said["third"] = [state["done"]["status"], state["done"]["undo"]]
+    said["materials"] = [[each.values["ALL_MODEL_MARK"], each._name] for each in doc.all() if getattr(each, "_name", "").startswith((u"_M\u00d6", "_Fuge"))]
+    state = window.change(lambda now: now.edit_name("WD-02", "Walnut, oiled"))
+    doc.made[1]._Transparency = 12
+    doc.made[1].values = dict(doc.made[1].values, ALL_MODEL_INSTANCE_COMMENTS="x")
+    state = window.apply(state["revision"])
+    said["surprise"] = [each["name"].split(",")[0] for each in state["changed"]]
+    said["events"] = len([event for event in doc.events if event.startswith("one step")])
+except Exception:
+    result["error"] = traceback.format_exc()
+finally:
+    session = window.session
+    window.close()
+    said["session"] = "closed" if session is None or session.closed else "open"
+result["text"] = dumps(said).encode("unicode_escape")
+"""
+
+# Materials Batch's library on the engines: .NET's File with its locks, and, where Excel is installed, a hidden Excel of its own.
+# The session is ended with its default, which shows the window instead of closing it if someone opened a file in it meanwhile.
+MATERIALS_SCRIPT = r"""import io
+import os
+import sys
+import traceback
+import clr
+from System.IO import File, FileAccess, FileAttributes, FileMode, FileShare, FileStream
+from System.Threading import Thread, ThreadStart, ApartmentState
+
+sys.path[:0] = [case["lib"], case["tool"]]
+os.environ["LOCALAPPDATA"] = case["folder"]
+result = {}
+
+def at(name):
+    return os.path.join(case["folder"], name)
+
+def write(path, content):
+    with open(path, "wb") as stream:
+        stream.write(content)
+
+def read(path):
+    with open(path, "rb") as stream:
+        return stream.read()
+
+def held(path):     # as Excel holds an open file: others may read it, nobody may replace it
+    return FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)
+
+def files(library, found):
+    import bimxbert_materials_graphics as graphics
+    lib = library.read_library(case["plain"])
+    found["read"] = [[row["key"], row["name"]] for row in lib["rows"]]
+    found["free"] = library.is_writable(case["plain"])[0]       # reading left no handle open
+    plan = library.plan_writes(lib, {"XX-01": ("Standard", graphics.blank_values())}, {"name:white oak": u"Gr\u00fcn"})
+    found["plan"] = [len(plan["new_columns"]), sorted(plan["snapshot"]), library.has_changed(lib)[0]]
+    found["check"] = library.inspect_import(case["csv"])["count"]
+
+    temp = at(u"Old.materialsbatch-new.xlsx")
+    write(temp, b"x")
+    library.put_away(temp)
+    try:
+        library.put_away(case["plain"])
+        found["refused"] = False
+    except ValueError:
+        found["refused"] = not os.path.exists(temp) and os.path.exists(case["plain"])
+
+    dest = at(u"Swap \u00e4.xlsx")
+    write(dest, b"old")
+    def swap(content, meanwhile=None):
+        write(library.temp_path_for(dest), content)
+        read_before = {"path": dest, "fingerprint": library.fingerprint(dest)}
+        if meanwhile:
+            write(dest, meanwhile)
+        return library.swap_in(library.temp_path_for(dest), read_before)
+    found["swap"] = [swap(b"new"), read(dest) == b"new"]
+    stream = held(dest)
+    try:
+        found["held"] = [[swap(b"newer"), swap(b"newest")], library.is_writable(dest)]
+    finally:
+        stream.Close()
+    found["conflict"] = [swap(b"ours", b"theirs"), str(read(dest)), str(read(at(u"Swap \u00e4.conflict.xlsx")))]
+    first, second = library.Lease(dest), library.Lease(dest)
+    first.take()
+    try:
+        second.take()
+        found["lease"] = "taken twice"
+    except ValueError as reason:
+        found["lease"] = u"{}".format(reason)
+    first.release()
+    second.take()
+    second.release()
+    found["lock"] = os.path.exists(dest + ".materialsbatch-lock")
+    found["kept"] = [[os.path.basename(path), str(read(path))] for path in library.leftover_files(dest)]
+    File.SetAttributes(dest, FileAttributes.ReadOnly)
+    found["read_only"] = library.is_writable(dest)[1]
+    File.SetAttributes(dest, FileAttributes.Normal)
+
+def write_new(library, excel, session, lib, plan, metadata, temp=None):
+    origin, temp = library.origin_path_for(lib["path"]), temp or library.temp_path_for(lib["path"])
+    assert library.take_copy(lib, origin)
+    excel.write_version(lib, plan, metadata, origin, temp, session)
+    library.put_away(origin)
+    return temp
+
+def saved(library, excel, session, lib, plan, metadata, found):
+    temp = write_new(library, excel, session, lib, plan, metadata)
+    found["writes"].append([library.swap_in(temp, lib), session.dress_problems])
+    return library.read_library(lib["path"])
+
+def shown(lib):
+    return [[row["mark"], row["name"], row["marker"], row["cells"]["SurfaceFgColor"]] for row in lib["rows"]]
+
+def make_plain(excel, session, path):
+    # A workbook of the user's own, with formulas and a second sheet, made by Excel.
+    get, call, put = excel._com_get, excel._com_call, excel._com_set
+    books = get(session.app(), "Workbooks")
+    wb = call(books, "Add")
+    sheets = get(wb, "Worksheets")
+    first = get(sheets, "Item", 1)
+    put(first, "Name", "Materials")
+    for address, value in (("A1", "Mark"), ("B1", "Name"), ("C1", "Cost"), ("A2", "XX-01"), ("B2", u"Eiche \u00e4"), ("C2", "=2*3")):
+        excel._set_range_property(first, address, "Formula", value, session)
+    second = excel._tool_sheet(sheets, "Notes", session)
+    excel._set_range_property(second, "A1", "Formula", "=Materials!C2+1", session)
+    call(wb, "SaveAs", path, 51)
+    call(wb, "Close", False)
+    excel._release_all([books, wb, sheets, first, second], session)
+    excel._collect()
+
+def hidden_excel(library, excel, found):
+    import bimxbert_materials_graphics as graphics
+    lists = library.pattern_lists({"Sand [Drafting]": {}})
+    values = dict(graphics.blank_values(), SurfaceFgPattern="Sand", SurfaceFgColor="10,20,30", ShadingTransparency="5")
+    session = excel.ExcelSession()
+    try:
+        path = at(u"Library \u00e4.xlsx")
+        excel.import_table(case["csv"], library.temp_path_for(path), session, lists, {"mode": "custom"})
+        library.publish(library.temp_path_for(path), path, None)
+        found["pid"], found["new_problems"] = session.pid, session.dress_problems
+        lib = library.read_library(path)
+        found["new"] = shown(lib)
+        found["writes"] = []
+
+        writes = dict((row["key"], ("Standard", values)) for row in lib["rows"])
+        plan = library.plan_writes(lib, writes, {"XX-01": u"M\u00f6bel neu"}, {"XX-02": "0012"})
+        lib = saved(library, excel, session, lib, dict(plan, lists=lists), {"mode": "custom", "prefix": "_ "}, found)
+        found["first"] = [shown(lib), lib["metadata"]["prefix"], sorted(lib["snapshot"])]
+        writes = {"XX-01": ("Custom", dict(values, SurfaceFgColor="200,1,1"))}
+        plan = library.plan_writes(lib, writes, {"0012": u"1/2"}, {"0012": "XX-02"})
+        lib = saved(library, excel, session, lib, dict(plan, lists=lists), {"mode": "custom"}, found)
+        found["second"] = shown(lib)
+
+        # The second temp takes a Mark edit back out while the first one is still there.
+        first = write_new(library, excel, session, lib, library.plan_writes(lib, {}, mark_edits={"XX-01": "XX-09"}), {})
+        again = write_new(library, excel, session, lib, library.plan_writes(lib, {}, {"XX-01": "Kept"}), {}, library.second_temp_path_for(path))
+        found["two_temps"] = [os.path.exists(first), os.path.exists(again), library.remove_quietly(first), library.swap_in(again, lib)[0]]
+        lib = library.read_library(path)
+        found["taken_back"] = shown(lib)
+
+        stream = held(path)
+        try:
+            temp = write_new(library, excel, session, lib, library.plan_writes(lib, {}, {"XX-01": "While open"}), {})
+            outcome, message = library.swap_in(temp, lib)
+            left = library.leftover_files(path)
+            found["locked"] = [outcome, message, [os.path.basename(each) for each in left], library.is_writable(path)[1]]
+        finally:
+            stream.Close()
+        found["unchanged"] = [shown(library.read_library(path))[0][1], shown(library.read_library(left[0]))[0][1]]
+
+        origin = at("Plain.source.xlsx")
+        make_plain(excel, session, origin)
+        adopted = at("Adopted.xlsx")
+        File.Copy(origin, adopted)
+        lib = library.read_library(adopted)
+        plan = library.plan_writes(lib, {"XX-01": ("Standard", values)})
+        lib = saved(library, excel, session, lib, dict(plan, lists=lists), {"mode": "standard"}, found)
+        found["adopted"] = shown(lib)
+    finally:
+        outcome = excel.end_session(session)
+        found["ended"] = [outcome["action"], session.exit_path]
+
+def body():
+    try:
+        import bimxbert_materials_library as library
+        import bimxbert_materials_excel as excel
+        from bimxbert_web.bridge import dumps
+        found = {}
+        files(library, found)
+        if case["excel"]:
+            hidden_excel(library, excel, found)
+        result["text"] = dumps(found).encode("unicode_escape")
+    except Exception:
+        result["error"] = traceback.format_exc()
+
+thread = Thread(ThreadStart(body))
+thread.SetApartmentState(ApartmentState.STA)    # as Revit's thread is
+thread.Start()
+thread.Join()
+"""
+
 # The shared transactions, with real .NET errors in the place of Revit's: what a user reads is one sentence.
 CHANGES_SCRIPT = r"""import sys, types, System
 
@@ -819,6 +1072,33 @@ def _webview2_installed() -> bool:
             except FileNotFoundError:
                 pass
     return False
+
+
+def _small_xlsx(path: Path, rows: list) -> str:
+    """One sheet of text cells, as little of an .xlsx as the tool's reader needs."""
+    cells = "".join('<row r="{}">{}</row>'.format(number, "".join(
+        '<c r="{}{}" t="inlineStr"><is><t>{}</t></is></c>'.format("ABC"[column], number, value) for column, value in enumerate(row) if value))
+        for number, row in enumerate(rows, 1))
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("xl/worksheets/sheet1.xml", '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                         "<sheetData>{}</sheetData></worksheet>".format(cells))
+    return str(path)
+
+
+def _excel_registered() -> bool:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "Excel.Application\\CLSID"):
+            return True
+    except FileNotFoundError:
+        return False
+
+
+def _excel_processes() -> set[int]:
+    listed = subprocess.run(["tasklist", "/FI", "IMAGENAME eq EXCEL.EXE", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                            check=True, timeout=30, creationflags=ironpython.NO_WINDOW)
+    return {int(row[1]) for row in csv.reader(listed.stdout.splitlines()) if len(row) > 1}
 
 
 class IronPythonWebHostTests(unittest.TestCase):
@@ -1060,7 +1340,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "material-legend", "type-mark-sync"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "material-legend", "type-mark-sync", "materials-batch"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -1217,6 +1497,99 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_type_mark_sync_on_netcore(self) -> None:
         self._marks_run(ironpython.NETCORE)
+
+    def _materials_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Materials.panel/MaterialsBatch.pushbutton"))
+        registered = _excel_registered()
+        before = _excel_processes() if registered else set()
+        with tempfile.TemporaryDirectory(prefix="formwork-materials-") as folder:
+            source = Path(folder, "materials.csv")
+            source.write_bytes("Mark,Name,Comments\r\nXX-01,M\u00f6bel,first\r\nXX-02,Oak,\r\n".encode("utf-8-sig"))
+            plain = _small_xlsx(Path(folder, "Plain.xlsx"), [["Mark", "Name"], ["XX-01", "M\u00f6bel"], ["", "White Oak"]])
+            result, details = self._run(runtime, MATERIALS_SCRIPT, {
+                "lib": str(self.lib), "tool": str(tool), "folder": folder, "csv": str(source), "plain": plain, "excel": registered})
+            self.assertNotIn("error", result, details)
+            found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+            names = sorted(path.name for path in Path(folder).iterdir())
+            adopted = {}
+            if registered:
+                with zipfile.ZipFile(Path(folder, "Adopted.xlsx")) as workbook:
+                    adopted = {name: workbook.read(name).decode("utf-8") for name in workbook.namelist() if name.startswith("xl/")}
+        self.assertEqual([name for name in names if ".materialsbatch-" in name], [], details)
+        self.assertEqual(found["read"], [["XX-01", "M\u00f6bel"], ["name:white oak", "White Oak"]], details)
+        self.assertEqual((found["free"], found["plan"], found["check"], found["refused"]), (True, [12, ["XX-01"], False], 2, True), details)
+        self.assertEqual(found["swap"], [["done", ""], True], details)
+        messages, lock = found["held"]
+        self.assertEqual([outcome for outcome, _ in messages], ["failed", "failed"], details)
+        self.assertIn("The new version is beside it: Swap \u00e4.pending.2.xlsx.", messages[1][1], details)
+        self.assertEqual((found["conflict"][0][0], found["conflict"][1:]), ("conflict", ["theirs", "ours"]), details)
+        self.assertIn("Someone is writing into Swap \u00e4.xlsx just now", found["lease"], details)
+        self.assertFalse(found["lock"], details)
+        self.assertEqual(lock, [False, "Close Swap \u00e4.xlsx in Excel, then try again. The tool writes into it."], details)
+        self.assertEqual(found["kept"], [["Swap \u00e4.pending.xlsx", "newer"], ["Swap \u00e4.pending.2.xlsx", "newest"], ["Swap \u00e4.conflict.xlsx", "ours"]], details)
+        self.assertIn("is read-only.", found["read_only"], details)
+        if not registered:
+            return
+
+        # Only the Excel that the script started is looked at: one that was running before is nobody's business here.
+        self.assertNotIn(found["pid"], before, details)
+        self.assertNotIn(found["pid"], _excel_processes(), details)
+        self.assertEqual(found["ended"], ["closed", "exited"], details)
+        self.assertEqual((found["new_problems"], found["writes"]), ([], [[["done", ""], []]] * 3), details)
+        self.assertEqual(found["new"], [["XX-01", "M\u00f6bel", "", ""], ["XX-02", "Oak", "", ""]], details)
+        self.assertEqual(found["first"], [[["XX-01", "M\u00f6bel neu", "Standard", "10,20,30"], ["0012", "Oak", "Standard", "10,20,30"]],
+                                          "_ ", ["0012", "XX-01"]], details)
+        self.assertEqual(found["second"], [["XX-01", "M\u00f6bel neu", "Custom", "200,1,1"], ["XX-02", "1/2", "Standard", "10,20,30"]], details)
+        self.assertEqual(found["two_temps"], [True, True, [], "done"], details)
+        self.assertEqual([row[:2] for row in found["taken_back"]], [["XX-01", "Kept"], ["XX-02", "1/2"]], details)
+        outcome, message, left, asked = found["locked"]
+        self.assertEqual((outcome, left), ("failed", ["Library \u00e4.pending.xlsx"]), details)
+        self.assertIn("could not be replaced", message, details)
+        self.assertTrue(asked.startswith("Close Library \u00e4.xlsx in Excel"), details)
+        self.assertEqual(found["unchanged"], ["Kept", "While open"], details)
+        self.assertEqual(found["adopted"], [["XX-01", "Eiche \u00e4", "Standard", "10,20,30"]], details)
+        self.assertIn('name="Notes"', adopted["xl/workbook.xml"], details)
+        formulas = "".join(content for name, content in adopted.items() if name.startswith("xl/worksheets/"))
+        self.assertIn("<f>2*3</f>", formulas, details)
+        self.assertIn("<f>Materials!C2+1</f>", formulas, details)
+
+    def _materials_window_run(self, runtime: str) -> None:
+        """What the window does, on the stand-in Revit and with the real Excel: a CSV becomes a library, and two runs change both."""
+        self._engine(runtime)
+        if not _excel_registered():
+            self.skipTest("Excel is not installed.")
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Materials.panel/MaterialsBatch.pushbutton"))
+        before = _excel_processes()
+        with tempfile.TemporaryDirectory(prefix="formwork-materials-") as folder:
+            Path(folder, "Liste.csv").write_bytes("Mark,Name,Comments\r\nMÖ-01,Möbelplatte,\r\nWD-02,Walnut,geölt\r\n,Fuge,\r\n".encode("utf-8-sig"))
+            result, details = self._run(runtime, MATERIALS_WINDOW_SCRIPT, {
+                "lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool), "folder": folder})
+            self.assertNotIn("error", result, details)
+            names = sorted(path.name for path in Path(folder).iterdir() if path.is_file())
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertNotIn(found["pid"], _excel_processes() - before, details)
+        self.assertEqual(names, ["Liste.csv", "Liste.xlsx"], details)
+        self.assertEqual((found["saved"], found["first"], found["again"]), (4, ["success", 3, []], "Apply"), details)
+        self.assertEqual(found["second"], ["partial", ["_CP-01_Carpet tile"], [["_MÖ-09_Möbelplatte", "Mark"]]], details)
+        self.assertEqual((found["library"], found["edits"]), (["MÖ-01", "WD-02", ""], ["MÖ-01"]), details)
+        self.assertEqual(found["third"], ["success", True], details)
+        self.assertEqual(found["materials"], [["MÖ-09", "_MÖ-09_Möbelplatte"], ["", "_Fuge"]], details)
+        self.assertEqual((found["events"], found["surprise"], found["session"]), (3, ["WD-02 Walnut"], "closed"), details)
+
+    def test_the_window_of_materials_batch_on_netfx(self) -> None:
+        self._materials_window_run(ironpython.NETFX)
+
+    def test_the_window_of_materials_batch_on_netcore(self) -> None:
+        self._materials_window_run(ironpython.NETCORE)
+
+    def test_materials_batch_on_netfx(self) -> None:
+        self._materials_run(ironpython.NETFX)
+
+    def test_materials_batch_on_netcore(self) -> None:
+        self._materials_run(ironpython.NETCORE)
 
     def _crops_run(self, runtime: str) -> None:
         self._engine(runtime)

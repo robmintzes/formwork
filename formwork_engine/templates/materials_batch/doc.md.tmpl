@@ -1,0 +1,119 @@
+# Materials Batch
+
+On the ribbon: **{{ tab_display }} / {{ panel_display }} / Materials Batch**.
+
+Keeps the materials of a project in step with a material library: an Excel file with a row for each material. The library
+wins. The tool shows what each material would become, and one press changes the project and the library together. It needs Excel
+on the computer.
+
+## Use it
+
+1. Click the button, then **Open or import a library**. An Excel file that has the tool's columns opens at once. For anything else,
+   the tool says what it found and what saving it does. A CSV becomes a new Excel file beside it, and stays as it is. For an export
+   of the program that you write specifications with, choose **Import from a specification program**: it takes each material's Mark, name
+   and comments from that.
+2. Under **Names**, choose how materials are called in Revit, such as `_TL-03_Porcelain tile`.
+3. Under **Graphics**, choose where patterns and colors come from: **The firm's standard**; **Custom**, which is the library's own; or
+   **Leave as they are**, which changes only names, Marks and Comments.
+4. Look through the list. **To check** has the materials that can't be applied and those that need a look, each with the reason.
+5. Change a Mark or a Name in the list if you like. With **Custom**, check materials to change their patterns, colors and shading.
+6. Press the button at the bottom right. The window stays open for the next change.
+
+The library opens by itself the next time you use the tool in this project. **Open in Excel** opens it there. **Read again** reads the
+library and the project again, when you have changed one of them. **Another library** opens another one for this project.
+Edits that you haven't applied are lost with both, and the window asks first.
+
+## Which material a row is
+
+A row belongs to the material in the project that has its **Mark**. The name doesn't matter, but for these:
+
+- **A row without a Mark** belongs to the material without a Mark that is called as the row's Name says.
+- **Somebody cleared the Mark in Revit:** the name still has it, so the tool finds the material, and puts the Mark back.
+- **Two materials have the Mark:** the one that is called as the library says is the row's. The other is a leftover. When neither is,
+  the row can't be applied until you have retired one or changed its Mark in Revit.
+- **A Mark or a Name changed in this window** never makes a row another material's. **A Mark changed in Excel** makes a new material, and the
+  old one becomes a leftover, because the tool can't tell it from a new row.
+
+## Leftovers
+
+Materials in the project whose Mark isn't in the library. The tool only lists those that go with it: when all your Marks start with
+`L2-`, a `TL-05` from another part of the project is none. Nothing happens to a leftover unless you check it and choose:
+
+- **Retire** renames it to `ZZ_TL-05_Old tile_DEPRECATED`. Everything that uses it keeps it.
+- **Delete** is only there for a material that nothing in the project uses. Revit 2023 and older can't say that.
+
+## Graphics in the library
+
+You can write a material's patterns and colors in Excel, too. The library has a column for each, from Surface FG Pattern (the foreground)
+to Transparency.
+
+- **Patterns** are written as they are called in Revit, with ` [Model]` or ` [Drafting]` behind the name when there are two with that name, or
+  `None`. The cells have a list to choose from.
+- **Colors** are written as `205,172,125`: red, green and blue.
+- **An empty cell** leaves the project as it is.
+- **The Graphics column** says whose they are: `Standard` when they came from your firm's standard, and `Custom` when they are the material's
+  own. When you change patterns or colors in Excel, the tool sees that and takes them for the material's own.
+
+**Your firm's standard** gives each finish code its patterns and colors: every `TL`, for example, a tile pattern in gray. Whoever takes care of
+your toolbar sets it up, as described under For developers. The tool knows the usual finish codes, those in your standard, and those
+that a library uses itself.
+
+## What to know
+
+- **The library is your file.** The tool adds its columns at the right of yours, and hidden sheets for what it needs to remember. Your
+  own columns, formulas and sheets stay, and so do columns of yours that happen to have the same names. It writes with Excel in the
+  background, into a copy that only takes the place of the library once it is complete. A Mark or a Name that is a formula
+  can only be changed in Excel.
+- **Close the library in Excel** before you apply. Reading it works while it is open.
+- **Somebody changed it since you opened it:** nothing is written until you press **Read again**. Edits that you haven't applied are lost
+  then, so write them down first.
+- **Undo** in Revit takes back one press of the button in one step, but not the library. If you had changed Marks in the window, or Names
+  of rows without a Mark, change them back in the library, too, because materials are found by them. The report says which. In a
+  workshared project, Revit may not be able to undo.
+- **What Revit doesn't take** isn't written into the library either. The row stays as it is there, and your edits stay in the window, with the
+  reason.
+- **Workshared projects:** the tool borrows the materials from the central model first. One that somebody else is editing stays as it
+  is, and so does one that is newer in the central model, until you use Reload Latest in Revit.
+- **If the project changed** in a way that would do something else than you saw, nothing is written, and the window says what is
+  different.
+- **A file with `.pending` in its name** beside the library is the newer version, which could not take its place. One with `.conflict`
+  is what you applied while somebody else saved the library. One with `.materialsbatch` is what was left when applying was cut off. The
+  window says what to do with them, and writes nothing until they are gone.
+- **Two people with the same library:** only one at a time can apply. When both have it open, the second one has to press **Read
+  again** first. The tool can't put two people's changes together.
+
+## For developers
+
+Generated by the `materials-batch` surface. High risk, because it deletes materials and writes to a user's workbook; sandbox until
+the live check below.
+
+**The firm's standard** is one file, `standards.csv` in the tool's folder, and it is empty until your firm fills it:
+
+1. Copy `{{ button_path }}/standards.csv` to `firm/overrides/{{ button_path }}/standards.csv` in your workspace.
+2. Add a row for each finish code. A key like `L2:TL` is only for Marks that start with `L2-`.
+3. Write patterns with ` [Model]` or ` [Drafting]` behind the name, or `None`. Write colors as `205,172,125`, and whether shading uses the render
+   appearance as `Yes` or `No`. An empty cell leaves the project as it is.
+4. Render the workspace again.
+
+Without Revit: `{{ ns }}_materials_source.py` reads tables and Marks, `_graphics.py` knows where patterns and colors come from, `_review.py`
+decides which material a row is and what is different, `_library.py` reads the library, plans what is written and swaps files,
+`_opened.py` has the edits, `_importing.py` the import, `_run.py` the order of a run, and `_control.py` what the window may do.
+`_excel.py` is the only one that uses Excel, in a process of its own that ends with Revit at the latest. `_reader.py` reads the project,
+and `_writer.py` is the only one that changes it: a transaction group with one transaction for the library's rows, in which each
+is a part of its own, and one for the leftovers.
+
+**The order of a run:** the library is reserved for this run and copied; Excel makes the new version from the copy, beside the library; Revit
+runs; if it skipped rows, Excel makes a second version without them, from the same copy; the new version takes the old one's place,
+and the old one is kept until it is sure that nobody has saved another meanwhile. Every new version is read back before anything goes
+by it. The library may be ahead of the project, because it wins the next time. When it can't be written after Revit has changed the
+project, the window keeps the edits and which material each row is, and asks before it closes.
+
+**Live check before production:** a library from a CSV, from a plain workbook with formulas and a second sheet, and from a real export;
+new, changed, renamed and up to date materials, against Manage > Materials; each pattern and color, solid fill, a pattern that is
+there as a model and as a drafting one, shading with and without the render appearance; the standard, and back to it; a Mark
+changed in the window and one changed in Excel; a Mark cleared in Revit; two materials with one Mark; retired and deleted
+leftovers; a material that something starts to use while the window is open; a painted face, a group and a design option that use one; Undo, and what the list says afterward; the library open in
+Excel, read-only, on a network drive, and changed during a run; a file that the user opens in Excel while the window is open;
+Excel gone from the task list after closing; a computer without Excel; a workshared project: a material that another user has, one
+that is newer in the central model, a run while somebody synchronizes, and whether Undo is still there after borrowing; Revit 2023
+or older without Delete; six hundred materials; light and dark icons.
