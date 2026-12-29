@@ -40,7 +40,7 @@ last is there again the next time.
   is rotated can be further away than you expect. When the crop cuts an element off, only what is left of it counts, and of that the largest
   rectangle when the crop is split or isn't one itself.
 - **When a part of a split crop was moved**, nobody has measured yet where Revit then has its elements and tags. The report names such views: look at
-  their tags.
+  their tags. What is in the part that was moved can also count as outside the crop, and then it gets no tag.
 - **A room, a space or an area** gets its tag in the middle. When the middle isn't in the room, as in an L, or the crop hides it, it goes where the room has
   its own point, at the crossing of its two lines, and where the crop hides that, to a place in the room that is seen, away from its edges. Outside the
   room, a tag always has a leader, because Revit warns about every one without. The leader ends in the room, not at its edge.
