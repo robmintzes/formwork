@@ -9,31 +9,39 @@ covered with a text note. It says why in a sentence, and helps to fix it.
 
 1. **Choose where to look:** the views on sheets, the view or sheet that is open, or the whole project. Press **Look for tags**.
 2. **Read the sheets, if the tool asks.** Revit only works out what a material tag prints when it draws the view, so nobody can tell before that. The tool opens the sheets one after the other,
-   reads them, closes them again and goes back to your view. It says about how long that takes, and you can stop it.
-3. **Go through the causes.** Tags with the same problem are together, with one sentence and one fix. Open a cause to see its tags. **Go to** shows one in its view.
-4. **Fix them.** Most are fixed in Revit, by filling in a value. For some there is a button: **Refresh**, **Reattach** or **Delete**. Then look again.
+   reads them, closes them again and goes back to your view, at about 15 seconds a sheet. **Stop** or Escape ends that after the sheet that is open, and what was read stays read until something in
+   the project changes.
+3. **Go through the causes.** Tags with the same problem are together, with one sentence and one fix. Open a cause to see its tags. **Go to** shows one in its view, and **On the sheet** on its sheet.
+   Under **What to show** you can look at one kind of problem alone, or at everything sheet by sheet. **Copy list** copies what is shown, for a mail.
+4. **Fix them.** Most are fixed in Revit, by filling in a value. For some there is a button: **Refresh**, **Reattach** or **Delete**. The last two show their tags first; uncheck one to leave it out.
+   A report says what was done, and which tags were left as they were and why, and can select those in Revit. Then look again.
 
 ## What it finds
 
 - **Covered by a text note:** the tag prints "?" or nothing, or its room has a problem, and a note lies over it. The sheet looks right until something changes.
 - **Lost what they were on:** the element was deleted, or a link was reloaded in which it is another one now.
 - **Print "?" or nothing:** a value that such a tag usually shows is empty: Mark, Type Mark, Keynote, the Mark of a material, the name or number of a room. The cause names it.
-- **Print "?" for a part:** the same for one of several values, such as a material's Description.
+- **Part of the tag prints "?":** the same for one of several values, such as a material's Description.
 - **Room or area problem:** the room isn't placed, isn't enclosed, or shares its walls with another one, or the tag is outside its room.
 
 These print wrong. The others are worth a look:
 
 - **Typed where a tag belongs:** a text note that says the Mark of a material, alone or with a few words. It stays as it is when the material changes. Only marks with a digit in them count.
 - **Not shown in their view:** hidden, outside the annotation crop, or turned off.
-- **Can't be judged:** the tag is on something in a link that isn't loaded, or in a link inside a link; or it is on nothing while a workset is closed, here or in a link, or while Revit doesn't say that
-  its element is gone. Load the links and open the worksets to find out: until then no such tag is called lost.
+- **Can't be judged,** because the element could be there without Revit showing it to a tool:
+  - the tag is on something in a link that isn't loaded, or in a link inside a link;
+  - the tag is on nothing, and a workset is closed, here or in a link;
+  - the tag is on nothing, and Revit doesn't say that its element is gone.
+
+  Load the links and open the worksets to find out. Until then no such tag is called lost.
 
 ## What to know
 
-- **Refresh** moves a tag a little, has Revit draw it, and moves it back. That is for tags that print "?" though the values are filled in. When a tag or its leader isn't back in its place, everything is
+- **Refresh** moves a tag a little, has Revit draw its view, and moves it back. That is for tags that print "?" though the values are filled in. It can't be stopped, and takes about as long as
+  reading the same sheets. When a tag or its leader isn't back in its place, everything is
   taken back. A material tag has to be read again afterwards.
-- **Reattach** is offered when a tag without a leader lost its element, and just one element of the kind that it is for stands within an inch on paper, without a tag of its own. The line names the
-  element: look at it, because it may have been on another. The tag stays the tag that it was. When Revit doesn't allow that, another one like it is made, but not for a tag that is pinned or
+- **Reattach** is offered when a tag without a leader lost its element, and just one element of the kind that it is for stands within an inch on paper, without a tag of its own. The row of the tag
+  names the element. Check it first: the tag may have belonged to another. The tag stays the tag that it was. When Revit doesn't allow that, another one like it is made, but not for a tag that is pinned or
   hidden. In Revit 2022 and 2023 it is only offered in projects without links, because
   those can't say what a view shows of a link.
 - **Delete** is only offered for tags that lost everything they were on.

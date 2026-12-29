@@ -167,7 +167,8 @@ class TagDoctorWindow(WebToolWindow):
 
     @expose
     def results(self):
-        """The list: {"revision", "causes": [{"id", "finding", "title", "fix", "action": "refresh", "reattach", "delete" or "", "rows": [{"id", "tag", "prints": what it says, or None when nobody
+        """The list: {"revision", "causes": [{"id", "finding", "title", "fix", "action": "refresh", "reattach", "delete" or "", "views": in how many views they are, "time": about how
+        long it takes to open those, "rows": [{"id", "tag", "prints": what it says, or None when nobody
         knows, "on", "view", "sheet", "sheet_name", "what"}]}], "counts": {finding: how many}, "wrong": how many print wrong, "fine", "checked", "changed": whether the project has changed since,
         "reading": what can still be read by opening sheets, or None: {"tags", "sheets", "time": in words, "more": tags in views that are on no sheet, "views": how many of those, "time_all"}}."""
         self._at_home()
@@ -271,7 +272,7 @@ class TagDoctorWindow(WebToolWindow):
         self.read_stop()
         self.project, before = reader.Project(self.doc, self.uidoc, self.read, self.undrawn), self.changed
         log("Tag Doctor: {} {}", action, len(ids))
-        done = writer.act(self.doc, self.uidoc, action, [{"id": key, "name": rows[key]["tag"], "facts": self.tags[key]} for key in ids], self._again)
+        done = writer.act(self.doc, self.uidoc, action, [{"id": key, "name": self._place(rows[key]), "facts": self.tags[key]} for key in ids], self._again)
         if action == rules.REFRESH:             # Revit may have drawn them last while they were out of their place
             self.undrawn.update(ids)
         self.project = reader.Project(self.doc, self.uidoc, self.read, self.undrawn)
@@ -286,6 +287,11 @@ class TagDoctorWindow(WebToolWindow):
         # Its own changes are in the list. When Revit isn't sure what is left of them, nobody knows what else is.
         self.changed = before or done["summary"] == writer.UNSURE
         return done
+
+    @staticmethod
+    def _place(row):
+        """Where a tag is, as the list says it."""
+        return u"{} · {}".format(row["sheet"], row["view"]) if row["sheet"] else row["view"]
 
     def _again(self, tag):
         """What fits a tag now, and what there is to say of it: (its action, reader.look's facts, or None when no view shows it)."""

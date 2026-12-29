@@ -18,6 +18,7 @@ PROFILE = profile("bimxbert")
 STALE = "The values that such a tag usually shows are filled in, so these may only be out of date."
 OR_OLD = " If they show something else, they may only be out of date."
 SEVERAL = "What they point at has several materials, and no Mark here: "
+CHANGED = "It changed after the window listed it, so it was left alone. The list is new now: a tag that is no longer in it prints right."
 CLOSED = "What they were on is gone, or on a workset that is closed. Open all worksets to find out."
 NEAR = "What they were on is gone, and just one element without a tag stands beside each."
 
@@ -111,6 +112,7 @@ class LookTests(ToolCase):
         self.assertEqual(model["reading"], {"tags": 5, "sheets": 1, "time": "less than a minute", "more": 0, "views": 0, "time_all": "less than a minute"})
         self.assertEqual(self.cause_of(model, doc.beside)[2:], ("reattach", "Beside it: Single Flush : 30 x 84, Mark 106"))
         self.assertEqual(self.doc.events, [], "nothing is changed")
+        self.assertEqual([(cause["views"], cause["time"]) for cause in model["causes"][:2]], [(2, "less than a minute"), (1, "less than a minute")])
 
     def test_where_it_looks(self):
         doc = self.doc
@@ -785,6 +787,7 @@ class ActTests(ToolCase):
         doc.refuses = {"delete": [doc.lost[0].Id]}
         self.assertEqual(self.everything(), before)
         done = self.act("delete", *doc.lost)
+        self.assertEqual([row["name"] for row in done["rows"]], ["A-101 · Level 1 - Finishes"], "as the list calls it")
         self.assertEqual((done["summary"], [row["reason"] for row in done["rows"]], doc.lost[1] in doc.all()), ("Deleted 1 of 2 tags", ["Revit refused: ElementId cannot be deleted."], False))
         with mock.patch.object(IndependentTag, "AddReferences", lambda tag, references: None), mock.patch.object(IndependentTag, "Create", lambda *args: revit.IndependentTag(doc, doc.kinds["DoorTags"], doc.views["first"], [], (60, 1, 0), (MARK,))):
             self.assertEqual([row["reason"] for row in self.act("reattach", doc.beside)["rows"]], ["Revit did not put it on that element, and on nothing else."])
@@ -822,7 +825,7 @@ class ActTests(ToolCase):
 
     def test_each_tag_is_looked_at_again(self):
         doc = self.doc
-        changed = "It isn't as the window showed it any more. Look at the new list."
+        changed = CHANGED
         for change, action, tag, reason in (
                 (lambda: doc.elements.pop(doc.lost[0].Id.Value), "delete", doc.lost[0], "It is no longer there."), (lambda: setattr(doc.lost[1], "on", [Reference(doc.doors[0])]), "delete", doc.lost[1], changed),
                 (lambda: setattr(doc.old, "keeps", None), "refresh", doc.old, changed), (lambda: Thing(doc, doc.door_kind, (61, 0), **{MARK: "9"}), "reattach", doc.beside, changed)):
@@ -837,14 +840,14 @@ class ActTests(ToolCase):
         for change in (lambda tag: setattr(tag, "head", XYZ(201, 50, 0)), lambda tag: setattr(tag, "HasLeader", True), lambda tag: setattr(tag, "kind", doc.kinds["FurnitureTags"].Id)):
             model = self.look()
             change(doc.lost[0])
-            self.assertEqual([row["reason"] for row in self.act("delete", doc.lost[0], model=model)["rows"]], ["It isn't as the window showed it any more. Look at the new list."])
+            self.assertEqual([row["reason"] for row in self.act("delete", doc.lost[0], model=model)["rows"]], [CHANGED])
             self.assertIn(doc.lost[0], doc.all())
 
     def test_another_element_beside_it(self):
         doc, model = self.doc, self.look()
         doc.free.at = (400, 0)
         Thing(doc, doc.door_kind, (61, 0), **{MARK: "9"})
-        self.assertEqual([row["reason"] for row in self.window.act("reattach", [doc.beside.UniqueId], model["revision"])["rows"]], ["It isn't as the window showed it any more. Look at the new list."])
+        self.assertEqual([row["reason"] for row in self.window.act("reattach", [doc.beside.UniqueId], model["revision"])["rows"]], [CHANGED])
 
     def test_what_somebody_else_has(self):
         doc = self.doc

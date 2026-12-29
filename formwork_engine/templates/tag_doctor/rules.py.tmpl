@@ -26,7 +26,7 @@ __author__ = {{ author_literal }}
 
 LOST, PLACE, NOTHING, PART, COVERED, HIDDEN, TYPED, UNREAD, UNKNOWN = "lost", "place", "nothing", "part", "covered", "hidden", "typed", "unread", "unknown"
 # In the order that they are listed, and what the page calls them. The first five make a sheet print wrong.
-FINDINGS = ((COVERED, "Covered by a text note"), (LOST, "Lost what they were on"), (NOTHING, u"Print “?” or nothing"), (PART, u"Print “?” for a part"),
+FINDINGS = ((COVERED, "Covered by a text note"), (LOST, "Lost what they were on"), (NOTHING, u"Print “?” or nothing"), (PART, u"Part of the tag prints “?”"),
             (PLACE, "Room or area problem"), (TYPED, "Typed where a tag belongs"), (HIDDEN, "Not shown in their view"), (UNKNOWN, "Can't be judged"))
 WRONG = COVERED, LOST, NOTHING, PART, PLACE
 REFRESH, REATTACH, DELETE = "refresh", "reattach", "delete"
@@ -108,8 +108,8 @@ def _lost(tag):
         return _finding(LOST, ("some",), "They were on several elements, and some are gone.", "In Revit, select the tag and choose Add/Remove Host.")
     if tag["near"]:
         return _finding(LOST, ("near",), "What they were on is gone, and just one element without a tag stands beside each.",
-                        "Reattach puts each on the element that its line names. Look at them first: it may have been on another.", REATTACH, u"Beside it: {}".format(tag["near"]["name"]))
-    return _finding(LOST, ("all",), "What they were on is gone.", "If the element is still there, tag it again. A link that was reloaded can have it under a new number. Delete the ones that nobody needs.",
+                        "Reattach puts each tag on the element named in its row below. Check each first: the tag may have belonged to another.", REATTACH, u"Beside it: {}".format(tag["near"]["name"]))
+    return _finding(LOST, ("all",), "What they were on is gone.", "If the element is still there (a reloaded link can cause this), tag it again. Delete the tags that nobody needs.",
                     DELETE)
 
 
@@ -227,14 +227,14 @@ def build(tags, notes, views, marks):
 
 
 def causes_of(rows):
-    """[{"id", "finding", "title", "fix", "action", "rows": the tags, by sheet and view}], those that print wrong first, and the biggest first among equals. Tags that aren't read yet have no
+    """[{"id", "finding", "title", "fix", "action", "views": in how many views they are, "time": about how long it takes to open those, in words, "rows": the tags, by sheet and view}], those that print wrong first, and the biggest first among equals. Tags that aren't read yet have no
     cause: the page offers to read them."""
     found, order = {}, [finding for finding, _ in FINDINGS]
     for row in rows:
         if row["finding"] != UNREAD:
             found.setdefault(row["cause"], []).append(row)
     made = [{"id": u" | ".join(cause), "finding": same[0]["finding"], "title": same[0]["title"], "fix": same[0]["fix"], "action": same[0]["action"],
-             "rows": sorted(same, key=lambda row: (not row["sheet"], natural(row["sheet"]), natural(row["view"]), natural(row["tag"]), row["id"]))} for cause, same in found.items()]
+             "views": len(set(row["view_id"] for row in same)), "time": how_long(len(set(row["view_id"] for row in same))), "rows": sorted(same, key=lambda row: (not row["sheet"], natural(row["sheet"]), natural(row["view"]), natural(row["tag"]), row["id"]))} for cause, same in found.items()]
     return sorted(made, key=lambda cause: (order.index(cause["finding"]), -len(cause["rows"]), cause["title"]))
 
 
