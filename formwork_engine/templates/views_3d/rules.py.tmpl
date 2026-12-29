@@ -136,14 +136,20 @@ def to_keep(plan):
 
 # -- the plan ----------------------------------------------------------------------------------
 
+def _wrong_with(name, is_valid):
+    """Why Revit won't take a name, in a sentence, or ""."""
+    if is_valid(name):
+        return ""
+    return u"Revit names can't have any of these: {}".format(u" ".join(PROHIBITED)) if any(letter in PROHIBITED for letter in name) else "Revit does not take this name."
+
+
 def _row(project, source, name, twice, is_valid, words):
     """What becomes of one source."""
     row = {"id": source["id"], "source": source["name"], "name": name, "box": source["box"], "status": "wrong", "why": source["why"], "where": ""}
     if source["why"]:
         return row
-    if not is_valid(name):
-        return dict(row, why=u"Revit names can't have any of these: {}".format(u" ".join(PROHIBITED)) if any(letter in PROHIBITED for letter in name)
-                    else "Revit does not take this name.")
+    if _wrong_with(name, is_valid):
+        return dict(row, why=_wrong_with(name, is_valid))
     if twice:
         return dict(row, why="Another {} would give its view the same name.".format(words["one"]))
     if same_name(name) in project["there"]:
@@ -160,10 +166,11 @@ def build(project, tool, state, is_valid):
         make      the rows of the views that would be made: those that are checked and new
         type      the one of the views, or None
         folder    the one they go to, or None when that is left to Revit. levels: as in ``project``
+        prefix_why  why Revit won't take a name with this text before it, or "". It is the ``why`` of the rows, then, too
         counts    {"checked": how many views would be made, "new", "there", "wrong"}
         primary   {"label", "enabled", "why": why not, in a sentence}"""
     words, prefix = KINDS[tool], text_of(state.get("prefix"))
-    names = [(prefix + source["name"]).strip() for source in project["sources"]]
+    names, prefix_why = [(prefix + source["name"]).strip() for source in project["sources"]], _wrong_with((prefix + "A").strip(), is_valid)
     keys = [same_name(name) for name in names]
     rows = [_row(project, source, name, keys.count(same_name(name)) > 1, is_valid, words) for source, name in zip(project["sources"], names)]
     checked = state.get("checked") if isinstance(state.get("checked"), list) else []
@@ -178,9 +185,9 @@ def build(project, tool, state, is_valid):
         why = "This folder is no longer in the Project Browser. Choose another one."
     elif not make:
         why = "Check the {} that get a view.".format(words["many"]) if counts["new"] else "Each of them has a view with this name." if counts["there"] \
-            and not counts["wrong"] else "None of them can get a view with this name."
+            and not counts["wrong"] else "None of them can get a view with this name." if prefix_why else "None of them can get a view. The list says why."
     return {"rows": rows, "make": make, "type": types[0] if types else None, "folder": folders[0] if folders else None, "levels": project["levels"],
-            "counts": dict(counts, checked=len(make)),
+            "prefix_why": prefix_why, "counts": dict(counts, checked=len(make)),
             "primary": {"label": "Create {}".format(counted(len(make), "view")) if make else "Create views", "enabled": not why, "why": why}}
 
 
@@ -213,8 +220,8 @@ def report(plan, done, ending="", why=""):
     """What the page says after a run. ``done`` is [{"id", "source", "name", "reason": why there is no view, or "", "where", "note"}] of what was tried,
     ``ending`` "stopped" by the user, "unsure" when Revit didn't confirm that a view is gone, "broken" when the run couldn't go on, or "", and ``why`` a
     sentence for the last two. Returns {"status": "success", "partial", "failed", "stopped" or "unsure", "summary", "why", "rows": done, "left":
-    [the names of the views that nobody has tried]}."""
-    made, left = [row for row in done if not row["reason"]], [row["name"] for row in plan["make"][len(done):]]
+    [{"id", "name"}] of the views that nobody has tried}."""
+    made, left = [row for row in done if not row["reason"]], [{"id": row["id"], "name": row["name"]} for row in plan["make"][len(done):]]
     whole = len(plan["make"])
     status = ending if ending in ("stopped", "unsure") else "success" if len(made) == whole else "partial" if made else "failed"
     summary = "No view was made" if not made else "Made {}".format(counted(len(made), "view")) if len(made) == whole else "Made {} of {}".format(

@@ -124,18 +124,8 @@
   // What preview takes.
   function settings() { return { checked: checkedIds(), prefix: S.prefix, type: S.type, folder: S.folder }; }
 
-  // A prefix that Revit won't take gives every name that could be read the same reason. A reason that a source has of its own, such as a
-  // scope box without a size, comes with no detail. Names that are the same as others are a reason of their own too.
-  function prefixWhy() {
-    var readable = sources().filter(function (each) { return each.detail && S.rows[each.id]; });
-    if (!readable.length) return "";
-    var why = S.rows[readable[0].id].why, seen = Object.create(null);
-    var all = readable.every(function (each) { var row = S.rows[each.id]; return row.status === "wrong" && row.why === why; });
-    if (!all) return "";
-    Object.keys(S.rows).forEach(function (id) { var key = S.rows[id].name.toLowerCase(); seen[key] = (seen[key] || 0) + 1; });
-    var alone = readable.some(function (each) { return seen[S.rows[each.id].name.toLowerCase()] === 1; });
-    return alone ? why : "";
-  }
+  // Why Revit won't take a name with this text before it. That is said once, at the text, and not on the rows.
+  function prefixWhy() { return S.model ? S.model.prefix_why : ""; }
   // The sentence that two rows or more would say, said once above the list.
   function sharedOf(status, part, fault) {
     var found = sources().filter(function (each) {
@@ -203,7 +193,7 @@
       if (shared.there) said.tag = "has a view";
       else said.why = "Has a view with this name" + (row.where ? ", in " + row.where : "") + ".";
     } else if (row.status === "wrong" && row.why !== fault) {
-      if (shared.wrong && row.why === shared.wrong.words) said.tag = "can’t get one";
+      if (shared.wrong && row.why === shared.wrong.words) said.tag = "can't get one";
       else said.why = row.why;
     }
     return said;
@@ -234,7 +224,7 @@
     show($("list"), shown.length > 0);
     var lines = [];
     if (shared.there) lines.push(shared.there.number + " have a view with their name already, in " + shared.there.words + ".");
-    if (shared.wrong) lines.push(shared.wrong.number + " can’t get a view. " + sentence(shared.wrong.words));
+    if (shared.wrong) lines.push(shared.wrong.number + " can't get a view. " + sentence(shared.wrong.words));
     text($("shared"), lines.join(" "));
     show($("shared"), lines.length > 0);
     var checked = shown.filter(function (each) { return makeable(each.id) && S.checked[each.id]; }).length;
@@ -255,7 +245,7 @@
       parts.push(checked.length + " checked");
       if (all.length - there - wrong) parts.push((all.length - there - wrong) + " new");
       if (there) parts.push(there + (there === 1 ? " has a view" : " have a view"));
-      if (wrong && !fault) parts.push(wrong + " can’t get one");
+      if (wrong && !fault) parts.push(wrong + " can't get one");
     }
     if (words().length) parts.push(shown.length + " found");
     else if (S.filter !== "all") parts.push(shown.length + " shown");
@@ -445,7 +435,7 @@
     var type = $("type");
     if (type.value !== S.type) type.value = S.type;
     var kind = typeOf();
-    var note = kind && kind.template ? "The views start with the settings of the view template " + kind.template + ". It doesn’t stay on them." : "";
+    var note = kind && kind.template ? "The views start with the settings of the view template " + kind.template + ". It doesn't stay on them." : "";
     text($("type-note"), note);
     show($("type-note"), !!note);
     var none = !S.data.types.length ? "This project has no 3D view type. Make one in Revit first." : "";
@@ -455,7 +445,7 @@
     var folder = $("folder");
     if (folder.value !== S.folder) folder.value = S.folder;
     var levels = S.data.levels, about = "";
-    if (!levels.length) about = "The Project Browser isn’t sorted by a text of the views, so Revit decides where they go.";
+    if (!levels.length) about = "The Project Browser isn't sorted by a text of the views, so Revit decides where they go.";
     else if (S.folder) about = "Sets " + listOf(levels) + ".";
     else about = "Sets no " + levels.join(" or ") + ", so the views may be listed under ???.";
     text($("folder-note"), about);
@@ -487,7 +477,7 @@
     }
     if (S.reading) return { words: S.data ? "Reading the project again…" : "Reading the project…" };
     if (S.failure) {
-      var what = S.failed === "read" ? "The project can’t be read: " : "The list can’t be checked: ";
+      var what = S.failed === "read" ? "The project can't be read: " : "The list can't be checked: ";
       return { words: what + sentence(S.failure) + " Press Try again.", problem: true };
     }
     if (!S.data) return { words: "Reading the project…" };
@@ -511,7 +501,7 @@
     if (S.after) return S.after;
     if (S.answered !== S.seq || !S.model) return null;
     if (!makes().length) return "Nothing checked";
-    return S.model.primary.enabled ? "Nothing made yet" : "Can’t create yet";
+    return S.model.primary.enabled ? "Nothing made yet" : "Can't create yet";
   }
   function paintFoot() {
     var note = footNote(), button = $("btn-apply");
@@ -842,10 +832,8 @@
     made.forEach(function (id) { delete S.checked[id]; });
     S.refused = Object.create(null);
     done.rows.forEach(function (row) { if (row.reason) S.refused[row.id] = true; });
-    var left = Object.create(null);
-    done.left.forEach(function (name) { left[name] = true; });
     S.left = Object.create(null);
-    sources().forEach(function (source) { if (S.checked[source.id] && left[viewName(source)]) S.left[source.id] = true; });
+    done.left.forEach(function (each) { if (S.checked[each.id]) S.left[each.id] = true; });
     if (S.closeAfter) { shut(); return; }
     var clean = showDone(done);
     S.stay = Object.create(null);
@@ -953,7 +941,7 @@
       blocks.push({ heading: group.names.length === 1 ? group.names[0] : count(group.names.length, "view"),
         lines: group.names.length === 1 ? [group.words] : [group.words].concat(group.names.join(", ")) });
     });
-    if (done.left.length) blocks.push({ heading: "Not tried yet", lines: [done.left.join(", ")] });
+    if (done.left.length) blocks.push({ heading: "Not tried yet", lines: [done.left.map(function (each) { return each.name; }).join(", ")] });
     blocks = blocks.concat(placesOf(made));
     var more = made.length ? ["Made:"].concat(made.map(function (row) { return row.name + (row.where ? " (" + row.where + ")" : ""); })) : [];
     showReport(title, status === "unsure" ? "danger" : "", blocks, more);
@@ -991,7 +979,7 @@
   function askToClose() {
     if (S.asking) return;
     S.asking = true;
-    ui.ask({ title: "Close without creating?", body: "You checked " + count(makes().length, one(), many()) + ". The checks aren’t kept.",
+    ui.ask({ title: "Close without creating?", body: "You checked " + count(makes().length, one(), many()) + ". The checks aren't kept.",
       confirm: "Close", cancel: "Keep working" }).then(function (yes) {
       S.asking = false;
       if (yes) shut();

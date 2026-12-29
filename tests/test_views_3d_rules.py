@@ -144,6 +144,14 @@ class PlanTests(RulesCase):
         for prefix, name in (("", "Walls"), ("  ", "Walls"), ("3D ", "3D Walls"), ("3D", "3DWalls"), (None, "Walls"), (7, "Walls")):
             self.assertEqual(self.build(self.project("Walls"), prefix=prefix)["rows"][0]["name"], name)
 
+    def test_whether_it_is_the_text_before_the_name(self):
+        letters = "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~"
+        for prefix, why in (("3D - ", ""), ("", ""), ("  ", ""), (None, ""), ("a:", letters), (" : ", letters)):
+            plan = self.build(self.project("Walls", "b:"), prefix=prefix)
+            self.assertEqual((plan["prefix_why"], [row["why"] for row in plan["rows"]]), (why, [why, letters]))
+        plan = self.rules.build(self.project("Walls"), BOXES, {"prefix": "x"}, lambda name: name.startswith("3"))
+        self.assertEqual((plan["prefix_why"], plan["rows"][0]["why"]), ("Revit does not take this name.",) * 2)
+
     def test_the_button_and_why_it_cannot_be_pressed(self):
         two = self.project("A", "B")
         self.assertEqual(self.build(two, checked=["a", "b"])["primary"], {"label": "Create 2 views", "enabled": True, "why": ""})
@@ -156,7 +164,7 @@ class PlanTests(RulesCase):
                 (dict(two, there={"3d - a": "", "3d - b": ""}), {"checked": ["a"]}, "Each of them has a view with this name."),
                 (dict(two, there={"3d - a": ""}), {"checked": ["a"]}, "Check the worksets that get a view."),
                 (two, {"checked": ["a"], "prefix": "a:"}, "None of them can get a view with this name."),
-                (dict(self.project("A", "b:"), there={"3d - a": ""}), {}, "None of them can get a view with this name.")):
+                (dict(self.project("A", "b:"), there={"3d - a": ""}), {}, "None of them can get a view. The list says why.")):
             with self.subTest(why=why, state=state):
                 self.assertEqual(self.build(project, **state)["primary"], {"label": "Create views" if state.get("checked") != ["a"] or "folder" not in state and "type" not in state
                                                                            and project["types"] else "Create 1 view", "enabled": False, "why": why})
@@ -200,7 +208,9 @@ class ReportTests(RulesCase):
                 (rows[:1] + bad[1:2], "unsure", "unsure", "Made 1 of 3 views", ["3D - C"]), (rows[:2], "broken", "partial", "Made 2 of 3 views", ["3D - C"]),
                 ([], "broken", "failed", "No view was made", ["3D - A", "3D - B", "3D - C"])):
             with self.subTest(ending=ending, summary=summary):
-                self.assertEqual(self.rules.report(plan, done, ending, "Why."), {"status": status, "summary": summary, "why": "Why.", "rows": done, "left": left})
+                found = self.rules.report(plan, done, ending, "Why.")
+                self.assertEqual(dict(found, left=[each["name"] for each in found["left"]]), {"status": status, "summary": summary, "why": "Why.", "rows": done, "left": left})
+                self.assertEqual([each["id"] for each in found["left"]], [name[-1].lower() for name in left])
         one = self.build(self.project("A"), checked=["a"])
         self.assertEqual(self.rules.report(one, rows[:1])["summary"], "Made 1 view")
 

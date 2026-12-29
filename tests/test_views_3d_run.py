@@ -182,8 +182,8 @@ class WorksetTests(ToolCase):
         self.assertEqual(self.window.stop(), {"stopping": True})
         self.go_on()
         report = self.window.events[-1][1]
-        self.assertEqual((report["status"], report["summary"], report["left"], list(self.new())),
-                         ("stopped", "Made 1 of 3 views", ["3D WORKSET - Links", "3D WORKSET - Möbel"], ["3D WORKSET - Architecture"]))
+        self.assertEqual((report["status"], report["summary"], report["left"], list(self.new())), ("stopped", "Made 1 of 3 views", [
+            {"id": "workset-5", "name": "3D WORKSET - Links"}, {"id": "workset-4", "name": "3D WORKSET - Möbel"}], ["3D WORKSET - Architecture"]))
         self.assertEqual(self.run_("Links", "Möbel")["status"], "success", "the next run isn't stopped")
 
     def test_a_page_that_is_gone(self):
@@ -254,7 +254,7 @@ class WorksetTests(ToolCase):
         with mock.patch.object(db.Transaction, "RollBack", lambda transaction: "Pending"):
             report = self.run_("Links", "Architecture", "Möbel")
         self.doc.IsModifiable = False
-        self.assertEqual((report["status"], report["summary"], report["left"]), ("unsure", "Made 1 of 3 views", ["3D WORKSET - Möbel"]))
+        self.assertEqual((report["status"], report["summary"], [each["name"] for each in report["left"]]), ("unsure", "Made 1 of 3 views", ["3D WORKSET - Möbel"]))
         self.assertIn("Revit did not confirm", report["why"])
         self.assertEqual(self.reasons(report), [("Architecture", ""), ("Links", "Something of this view may be left.")])
 

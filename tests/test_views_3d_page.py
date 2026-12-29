@@ -482,7 +482,7 @@ assert.equal($("prefix").value, "3D WORKSET - ");
 assert.equal(words("example"), "Example: 3D WORKSET - Architecture");
 assert.deepEqual(options("type"), ["02 - 3D View Coordination", "3D View", "Presentation 3D"]);
 assert.equal($("type").value, value("type", "02 - 3D View Coordination"));
-assert.equal(words("type-note"), "The views start with the settings of the view template 3D Coordination. It doesn’t stay on them.");
+assert.equal(words("type-note"), "The views start with the settings of the view template 3D Coordination. It doesn't stay on them.");
 assert.equal(options("folder")[0], "Leave it to Revit");
 assert.deepEqual(groups(), [
   ["Folders with 3D views", ["02-Presentation / 02-Presentation 3D", "03-Coordination / ???", "03-Coordination / 03-Coordination 3D"]],
@@ -513,7 +513,7 @@ assert.equal(document.body.getAttribute("data-kind"), "box");
         self.run_page(r'''
 await open();
 assert.ok(!shown("folder"));
-assert.equal(words("folder-note"), "The Project Browser isn’t sorted by a text of the views, so Revit decides where they go.");
+assert.equal(words("folder-note"), "The Project Browser isn't sorted by a text of the views, so Revit decides where they go.");
 assert.deepEqual(options("type"), ["3D View"]);
 assert.ok(!shown("type-note"), "a type without a view template says nothing");
 await checkShown();
@@ -569,7 +569,7 @@ window.ToolMotion.toggle(); await flush();
 await fail("init_data", "Revit is busy with this project.");
 assert.equal(label(), "Try again");
 assert.ok(!locked(run())); assert.ok(problem());
-assert.equal(note(), "The project can’t be read: Revit is busy with this project. Press Try again.");
+assert.equal(note(), "The project can't be read: Revit is busy with this project. Press Try again.");
 assert.equal(state(), "Project not read");
 assert.ok(reported()[0].includes("init_data failed"));
 tap(run()); await settle();
@@ -762,8 +762,8 @@ await control("add_box", "LEVEL 1");
 await open();
 assert.ok(!shown("prefix-problem"));
 assert.equal(why("Level 1"), "");
-assert.equal(tag("Level 1"), "can’t get one");
-assert.equal(words("shared"), "3 can’t get a view. Another scope box would give its view the same name.");
+assert.equal(tag("Level 1"), "can't get one");
+assert.equal(words("shared"), "3 can't get a view. Another scope box would give its view the same name.");
 assert.ok(usable("Core"));
 ''', tool="box")
 
@@ -896,7 +896,7 @@ assert.ok(words("notice").includes("The 3D view type you chose is gone."));
 await open(); await check("Architecture");
 tap(box("Interiors")); await fail("preview", "Another project is active in Revit.");
 assert.equal(label(), "Try again"); assert.ok(!locked(run()));
-assert.equal(note(), "The list can’t be checked: Another project is active in Revit. Press Try again.");
+assert.equal(note(), "The list can't be checked: Another project is active in Revit. Press Try again.");
 assert.equal(words("list-problem"), "The list is not current.");
 assert.equal(state(), "List not current"); assert.ok(problem());
 tap(run()); await settle();

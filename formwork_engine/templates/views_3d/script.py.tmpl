@@ -97,12 +97,12 @@ class Views3DWindow(WebToolWindow):
 
     @expose
     def preview(self, state=None):
-        """What the page's state would do: {"revision": the number to send to ``apply``, "rows", "counts", "primary"}, as rules.build describes them,
+        """What the page's state would do: {"revision": the number to send to ``apply``, "rows", "prefix_why", "counts", "primary"}, as rules.build describes them,
         without each row's "box", and "old": whether what ``init_data`` said is no longer so. Ask for it again then."""
         self._idle()
         self.plan, self.revision, self.state = None, self.revision + 1, dict(state or {})       # nothing can run until there is a new plan
         self.plan = plan = rules.build(self._read(), TOOL, self.state, reader.is_valid_name)
-        return {"revision": self.revision, "counts": plan["counts"], "primary": plan["primary"], "old": self._listed() != self.listed,
+        return {"revision": self.revision, "prefix_why": plan["prefix_why"], "counts": plan["counts"], "primary": plan["primary"], "old": self._listed() != self.listed,
                 "rows": [dict((key, value) for key, value in row.items() if key != "box") for row in plan["rows"]]}
 
     @expose
