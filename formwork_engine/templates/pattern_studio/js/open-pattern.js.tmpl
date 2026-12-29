@@ -1,0 +1,901 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - open-pattern.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+"use strict";
+
+/* =========================================================================
+   Opening existing patterns
+   =========================================================================
+   A project pattern (from Revit) or a .pat file (read in the page) is
+   rebuilt into an editable cell by decompile.js, or refused with a reason.
+   A pattern Pattern Studio saved reopens from its stored drawing instead,
+   shapes intact. After opening, the primary action updates the pattern in
+   place while the name and target still match; an unedited drawing is
+   written back from its original grids, so a rename-only save is exact. */
+
+var FEET_PER_UNIT = {"in": 1 / 12, mm: 1 / 304.8};
+
+PR.opened = null;
+
+/* One path to the host: Revit when hosted, a small simulation otherwise so
+   the dialog can be reviewed and tested in a browser. */
+PR.callHost = function (verb, args) {
+  if (hosted) return window.{{ ns }}.call(verb, args || {});
+  var handler = PR.simulatedHost[verb];
+  if (!handler) return Promise.reject(new Error("No browser simulation for " + verb));
+  try { return Promise.resolve(handler.call(PR.simulatedHost, args || {})); } catch (error) { return Promise.reject(error); }
+};
+
+/* Browser simulation: three patterns in internal feet, as get_pattern sends
+   them. A brick, a drafting diagonal, and a random texture that refuses. */
+PR.simulatedHost = {
+  _patterns: [
+    {id: 9001, name: "Brick 8x4", target: "model", host_orientation: "ToHost",
+     grids: [{angle: 0, origin: {u: 0, v: 0}, shift: 0, offset: 4 / 12, dashes: []},
+             {angle: Math.PI / 2, origin: {u: 0, v: 0}, shift: 4 / 12, offset: 4 / 12, dashes: [4 / 12, -4 / 12]}]},
+    {id: 9002, name: "Diagonal 1/8", target: "drafting", host_orientation: "ToView",
+     grids: [{angle: Math.PI / 4, origin: {u: 0, v: 0}, shift: 0, offset: 0.125 / 12, dashes: []}]},
+    {id: 9003, name: "Random Sand", target: "drafting", host_orientation: "ToView",
+     grids: [{angle: 0.3, origin: {u: 0, v: 0}, shift: 0.01, offset: 0.05, dashes: [0.002, -0.031]},
+             {angle: 1.9, origin: {u: 0, v: 0}, shift: 0.013, offset: 0.041, dashes: [0.002, -0.027]}]}
+  ],
+  list_patterns: function () {
+    return this._patterns.map(function (p) {
+      return {id: p.id, name: p.name, target: p.target, has_studio_drawing: false};
+    });
+  },
+  get_pattern: function (args) {
+    var p = this._patterns.filter(function (x) { return x.id === args.id; })[0];
+    if (!p) throw new Error("No such pattern");
+    return {id: p.id, name: p.name, target: p.target, host_orientation: p.host_orientation,
+            grids: copy(p.grids), studio: null,
+            usage: {region_types: 1, materials: 2, template_overrides: 0},
+            guide_view: p.id === 9001 ? {id: 501, name: "Brick 8x4 guide"} : null};
+  },
+  export_pat: function () {
+    return {path: null, message: "Export runs inside Revit."};
+  },
+  // Keeps what the page would save, so a browser review (and the tests) can
+  // see it.
+  savedDocuments: [],
+  save_pattern_file: function (args) {
+    this.savedDocuments.push(args.document);
+    return {path: null, message: "Saving runs inside Revit."};
+  }
+};
+
+function gridsToUnits(gridsFeet, unit) {
+  var f = 1 / FEET_PER_UNIT[unit];
+  return gridsFeet.map(function (g) {
+    return {angle: g.angle, origin: {u: g.origin.u * f, v: g.origin.v * f},
+            shift: g.shift * f, offset: g.offset * f,
+            dashes: (g.dashes || []).map(function (v) { return v * f; })};
+  });
+}
+
+function gridsToFeet(gridsUnits, unit) {
+  var f = FEET_PER_UNIT[unit];
+  return gridsUnits.map(function (g) {
+    return {angle: g.angle, origin: {u: g.origin.u * f, v: g.origin.v * f},
+            shift: g.shift * f, offset: g.offset * f,
+            dashes: (g.dashes || []).map(function (v) { return v * f; })};
+  });
+}
+
+/* Rebuild grids (in the working unit) into an editable cell. */
+PR.rebuildGrids = function (grids, unit, target) {
+  var maxFeet = target === "drafting" ? 10 : 100;
+  return PSDecompile.decompile(grids, {
+    lineLimit: 1200,
+    maxCell: maxFeet / FEET_PER_UNIT[unit],
+    dotLength: unit === "mm" ? 0.2 : 1 / 128,
+    dotLabel: unit === "mm" ? "0.2 mm" : "1/128\""
+  });
+};
+
+PR.drawingSignature = function () {
+  return JSON.stringify({shapes: S.shapes, cell: S.cell, unit: S.unit, stagger: S.tileStagger || 0});
+};
+
+PR.openedUnchanged = function () {
+  return !!(PR.opened && PR.opened.signature === PR.drawingSignature());
+};
+
+/* Updating in place: a pattern opened from the project, or linework from the
+   guide view Pattern Studio made for a pattern that still exists. */
+PR.isUpdatingOpened = function () {
+  if (!PR.opened) return false;
+  var linked = PR.opened.source === "project" ||
+    (PR.opened.source === "guide" && PR.opened.id !== null && PR.opened.id !== undefined);
+  return !!(linked && $("pattern-name").value.trim() === PR.opened.name &&
+            currentTarget() === PR.opened.target);
+};
+
+PR.syncPrimaryLabel = function () {
+  var updating = PR.isUpdatingOpened();
+  var verb = updating ? "Update" : "Create";
+  $("create-pattern").textContent = verb + " pattern";
+  $("create-pattern").setAttribute("data-card-title", verb + " pattern");
+  // What the Update reaches, from get_pattern, said once under the button.
+  var note = updating && PR.opened.usage ? PR.usageNote(PR.opened.usage) : "";
+  $("create-note").textContent = note;
+  $("create-note").hidden = !note;
+  // Whether Update redraws the guide view depends on this too.
+  if (typeof syncOutputs === "function") syncOutputs();
+};
+
+/* "Also changes 1 filled region type and 2 materials that use it." */
+PR.usageNote = function (usage) {
+  var parts = [];
+  [["region_types", "filled region type", "filled region types"], ["materials", "material", "materials"],
+   ["template_overrides", "view-template filter override", "view-template filter overrides"]].forEach(function (k) {
+    var n = usage[k[0]] || 0;
+    if (n) parts.push(n + " " + (n === 1 ? k[1] : k[2]));
+  });
+  if (!parts.length) return "Nothing this tool can count uses it.";
+  var listed = parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0];
+  var total = (usage.region_types || 0) + (usage.materials || 0) + (usage.template_overrides || 0);
+  return "Also changes " + listed + " that " + (total === 1 ? "uses" : "use") + " it.";
+};
+
+/* Load a rebuilt (or stored) drawing into the editor. info: {name, target,
+   unit, source: "project"|"file", id, orientation, gridsFeet, studio, rebuilt} */
+PR.loadOpened = function (info) {
+  return PR.reseed(function () {
+    if (info.unit && info.unit !== S.unit) {
+      S.unit = info.unit;
+      S.grid = S.unit === "mm" ? 25 : 1;
+      $("units").value = S.unit;
+    }
+    if (info.studio) {
+      S.shapes = copy(info.studio.shapes || []);
+      S.dims = copy(info.studio.dims || []);
+      S.cell = copy(info.studio.cell);
+      S.tileStagger = info.studio.stagger || 0;
+    } else {
+      S.shapes = info.rebuilt.lines.map(function (l) {
+        return {id: nextId(), type: "line", a: {x: l.a.x, y: l.a.y}, b: {x: l.b.x, y: l.b.y}};
+      });
+      S.cell = {width: info.rebuilt.cell.width, height: info.rebuilt.cell.height};
+      S.tileStagger = 0;
+    }
+    // Opened as a Model pattern: the whole drawing, its cell, and its
+    // dimensions times the view-scale factor, in this one step.
+    var asModel = info.asModel && info.asModel.factor > 0 ? info.asModel : null;
+    var scaleNote = "";
+    if (asModel) {
+      var scaled = scaleDrawingXY(S.shapes, S.dims || [], asModel.factor, asModel.factor);
+      S.shapes = scaled.shapes;
+      S.dims = scaled.dims;
+      S.cell = {width: S.cell.width * asModel.factor, height: S.cell.height * asModel.factor};
+      scaleNote = scaleDrawingNote(scaled);
+    }
+    var target = asModel ? "model" : info.target;
+    PR.syncRowOffset();
+    S.selectedIds = [];
+    $("pattern-name").value = asModel ? asModel.name : info.name;
+    var radio = document.querySelector('input[name="target"][value="' + target + '"]');
+    if (radio) radio.checked = true;
+    syncInputs();
+    PR.setSourceSummary((info.source === "file" ? "Opened from file: " : "Opened from project: ") +
+      info.name + " (" + info.target + (info.unitsAssumed ? ", inches assumed" : "") + ")" +
+      (asModel ? ", scaled " + fmt(asModel.factor) + "× as a Model pattern" : ""));
+    if (asModel) PR.fitGridToCell(); else PR.adaptGridToCell();
+    syncInputs();
+    // A scaled copy is a new Model pattern: nothing links it to the Drafting
+    // pattern, so Create makes a new one instead of overwriting the original.
+    PR.opened = asModel ? null : {source: info.source, id: info.id, name: info.name, target: info.target,
+                 orientation: info.orientation || null, gridsFeet: info.gridsFeet, usage: info.usage || null,
+                 guideView: info.guideView || null, signature: PR.drawingSignature()};
+    // The link goes into this step, so undoing past the Open unlinks it.
+    commitHistory();
+    PR.markClean();
+    PR.tickGuideOutputs(PR.opened ? PR.opened.guideView : null);
+    fitCamera();
+    render();
+    var notes = (info.rebuilt && info.rebuilt.notes) || [];
+    if (info.staleNote) notes = [info.staleNote].concat(notes);
+    if (asModel) {
+      notes = notes.concat(["Scaled " + fmt(asModel.factor) + "× to a " + formatLength(S.cell.width, S.unit) +
+        " × " + formatLength(S.cell.height, S.unit) + " Model cell. Create makes the new Model pattern “" +
+        asModel.name + "”; the Drafting pattern is unchanged."]);
+      if (scaleNote) notes.push(scaleNote);
+    }
+    showValidation([(info.studio && info.fileName ? "Opened the drawing saved in " + info.fileName + "." :
+      info.studio ? "Opened the drawing Pattern Studio saved." :
+      "Rebuilt " + S.shapes.length + " line" + (S.shapes.length === 1 ? "" : "s") + " from the pattern.")].concat(notes));
+    PR.syncPrimaryLabel();
+  });
+};
+
+/* ---- the dialog ---------------------------------------------------------- */
+
+PR.patternDialog = {items: [], selected: null, source: "project", fileInfo: null, converting: false};
+
+/* A caption in the preview's corner: how wide the picture is, scaled when
+   the pattern is about to open or convert as a Model pattern. */
+function previewCaption(svgNode, text) {
+  if (!text) return;
+  var label = svg("text", {x: 6, y: 174, "class": "pr-pattern-preview__caption"}, svgNode);
+  label.textContent = text;
+}
+
+function previewInto(svgNode, rebuilt, caption) {
+  clear(svgNode);
+  svgNode.removeAttribute("data-preview");
+  if (!rebuilt || rebuilt.error) return;
+  svgNode.setAttribute("data-preview", "cell");
+  var W = rebuilt.cell.width, H = rebuilt.cell.height;
+  var vw = 240, vh = 180, pad = 8;
+  var k = Math.min((vw - 2 * pad) / (3 * W), (vh - 2 * pad) / (3 * H));
+  var ox = (vw - 3 * W * k) / 2, oy = (vh + 3 * H * k) / 2;
+  var drawn = 0;
+  for (var ix = 0; ix < 3; ix++) {
+    for (var iy = 0; iy < 3; iy++) {
+      for (var i = 0; i < rebuilt.lines.length && drawn < 4000; i++, drawn++) {
+        var l = rebuilt.lines[i];
+        svg("line", {x1: ox + (l.a.x + ix * W) * k, y1: oy - (l.a.y + iy * H) * k,
+                     x2: ox + (l.b.x + ix * W) * k, y2: oy - (l.b.y + iy * H) * k,
+                     "class": "pr-pattern-preview__line"}, svgNode);
+      }
+    }
+  }
+  svg("rect", {x: ox + W * k, y: oy - 2 * H * k, width: W * k, height: H * k, "class": "pr-pattern-preview__cell"}, svgNode);
+  previewCaption(svgNode, caption);
+}
+
+/* A pattern with no editable cell (sand, concrete, anything that doesn't
+   repeat on a small rectangle) still has its lines: the grids are drawn
+   straight into the preview over a window a few line spacings wide,
+   clipped to the box. A dense pattern is shown over a smaller window
+   instead of slowly: at most RAW_PREVIEW_CAP segments, and every attempt is
+   bounded by emitSegments' own limits, so even sand never stalls the
+   dialog. Returns {width, height, lines} in the grids' unit, or null. */
+var RAW_PREVIEW_CAP = 2500;
+
+function rawPreviewData(grids) {
+  if (!Array.isArray(grids) || !grids.length) return null;
+  var normalized = [];
+  var spacing = 0;
+  grids.forEach(function (g) {
+    if (!g || !g.origin) return;
+    var nums = [g.angle, g.origin.u, g.origin.v, g.shift, g.offset];
+    if (!nums.every(function (v) { return typeof v === "number" && isFinite(v); })) return;
+    var n = PSDecompile.normalizeGrid(g);
+    if (!(n.offset > 0)) return;
+    normalized.push(n);
+    spacing = Math.max(spacing, n.offset, n.period || 0);
+  });
+  if (!normalized.length || !(spacing > 0)) return null;
+  var side = spacing * 8;
+  for (var attempt = 0; attempt < 10; attempt++) {
+    var box = {minX: 0, minY: 0, maxX: side * 4 / 3, maxY: side};
+    var res = PSDecompile.emitSegments(normalized, box,
+      {limit: RAW_PREVIEW_CAP / 20, dotLength: side * 0.006, minLength: side * 1.0e-6});
+    if (!res.error && res.segments.length <= RAW_PREVIEW_CAP) {
+      return {width: box.maxX, height: box.maxY, lines: res.segments};
+    }
+    side /= 2;
+  }
+  return null;
+}
+
+/* The raw preview of one selected pattern, worked out once: the dialog asks
+   for it on every factor keystroke. */
+function rawPreviewFor(info) {
+  if (!info) return null;
+  if (info._rawPreview === undefined) {
+    Object.defineProperty(info, "_rawPreview", {value: rawPreviewData(info.gridsFeet), enumerable: false});
+  }
+  return info._rawPreview;
+}
+
+function previewRawInto(svgNode, data, caption) {
+  clear(svgNode);
+  svgNode.removeAttribute("data-preview");
+  if (!data) return;
+  svgNode.setAttribute("data-preview", "raw");
+  var vw = 240, vh = 180;
+  var k = Math.min(vw / data.width, vh / data.height);
+  data.lines.forEach(function (l) {
+    svg("line", {x1: l.a.x * k, y1: vh - l.a.y * k, x2: l.b.x * k, y2: vh - l.b.y * k,
+                 "class": "pr-pattern-preview__line"}, svgNode);
+  });
+  previewCaption(svgNode, caption);
+}
+
+/* ---- opening or converting a Drafting pattern as a Model pattern ---------
+   A drafting pattern is drawn at paper size; a model pattern at full size.
+   The factor is the view scale the drafting pattern was meant for: at
+   1/4" = 1'-0" one paper inch is 48 inches of model. */
+PR.patternModelFactor = function () {
+  var choice = $("pattern-model-scale").value;
+  if (choice !== "custom") return Number(choice);
+  var f = parseFloat(String($("pattern-model-factor").value).replace(/[x×\s]+$/i, ""));
+  return isFinite(f) && f > 0 ? f : null;
+};
+
+/* Every length in a grid, times k; angles stay. A grid read from Revit
+   carries its raw segments as well as its signed dashes, and both scale. */
+PR.scaleGridsFeet = function (grids, k) {
+  return (grids || []).map(function (g) {
+    var out = {angle: g.angle, origin: {u: g.origin.u * k, v: g.origin.v * k},
+               shift: g.shift * k, offset: g.offset * k,
+               dashes: (g.dashes || []).map(function (v) { return v * k; })};
+    if (Array.isArray(g.segments)) out.segments = g.segments.map(function (v) { return v * k; });
+    return out;
+  });
+};
+
+/* What the selected pattern allows: "open" (it opens to an editable cell,
+   so it can open scaled), "convert" (it has grids but no editable cell, so
+   it converts straight from its grids), or null. Only drafting patterns. */
+function modelChoice(info) {
+  if (!info || info.target !== "drafting") return null;
+  if (info.studio || (info.rebuilt && !info.rebuilt.error)) return "open";
+  if (info.errors && info.errors.length) return null;
+  return rawPreviewFor(info) ? "convert" : null;
+}
+
+function spacingRange(gridsFeet, k, unit) {
+  var lo = Infinity, hi = 0;
+  (gridsFeet || []).forEach(function (g) {
+    var v = Math.abs(g.offset) * k / FEET_PER_UNIT[unit];
+    if (v > 0) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  });
+  if (!(hi > 0)) return "";
+  return Math.abs(hi - lo) <= hi * 1.0e-9 ? formatLength(hi, unit)
+    : formatLength(lo, unit) + " to " + formatLength(hi, unit);
+}
+
+/* The preview, the readout, and the buttons for the selection and the
+   model choice as they stand. */
+PR.syncPatternModel = function () {
+  var d = PR.patternDialog;
+  var info = d.selected && d.selected.info;
+  var choice = modelChoice(info);
+  if (choice !== "convert") d.converting = false;
+  var asModel = choice === "open" && $("pattern-as-model").checked;
+  var active = asModel || (choice === "convert" && d.converting);
+  $("pattern-model").hidden = !(choice === "open" || active);
+  $("pattern-as-model-row").hidden = choice !== "open";
+  $("pattern-model-body").hidden = !active;
+  $("pattern-model-region-row").hidden = choice !== "convert";
+  $("pattern-model-factor-row").hidden = $("pattern-model-scale").value !== "custom";
+  var convert = $("pattern-convert");
+  convert.hidden = choice !== "convert";
+  convert.textContent = d.converting ? "Convert to Model" : "Convert to Model…";
+  convert.classList.toggle("btn--primary", d.converting);
+  convert.classList.toggle("btn--secondary", !d.converting);
+  // The primary action stays last: while converting, Open has nothing to do.
+  $("pattern-open").hidden = d.converting;
+  $("pattern-open").textContent = asModel ? "Open as Model" : "Open";
+  var k = PR.patternModelFactor();
+  var readout = "";
+  if (active && !k) {
+    readout = "Type a factor greater than zero.";
+    $("pattern-model-factor").setAttribute("aria-invalid", "true");
+  } else {
+    $("pattern-model-factor").removeAttribute("aria-invalid");
+  }
+  if (active && k && choice === "open") {
+    var cell = info.studio ? info.studio.cell : info.rebuilt.cell;
+    var u = info.unit;
+    readout = "Repeat " + formatLength(cell.width, u) + " × " + formatLength(cell.height, u) + " becomes " +
+      formatLength(cell.width * k, u) + " × " + formatLength(cell.height * k, u) + ". Create makes a new Model pattern; the Drafting pattern stays as it is.";
+  } else if (active && k && choice === "convert") {
+    var unit = info.unit || S.unit;
+    readout = "Line spacing " + spacingRange(info.gridsFeet, 1, unit) + " becomes " +
+      spacingRange(info.gridsFeet, k, unit) + ". Converts straight from the pattern's lines, so no guide view is made; the Drafting pattern stays as it is.";
+  }
+  $("pattern-model-readout").textContent = readout;
+  // The preview, captioned with the width it shows, scaled while a model
+  // choice is active.
+  if (!info) return;
+  var f = active && k ? k : 1;
+  if (info.studio) {
+    var data = studioPreviewData(info.studio);
+    previewInto($("pattern-preview"), data, data ? previewWidthCaption(data.cell.width * 3, info.unit, f) : "");
+  } else if (info.rebuilt && !info.rebuilt.error) {
+    previewInto($("pattern-preview"), info.rebuilt, previewWidthCaption(info.rebuilt.cell.width * 3, info.unit, f));
+  } else if (!(info.errors && info.errors.length)) {
+    var raw = rawPreviewFor(info);
+    var rawUnit = info.unit || S.unit;
+    previewRawInto($("pattern-preview"), raw, raw ? previewWidthCaption(raw.width / FEET_PER_UNIT[rawUnit], rawUnit, f) : "");
+  } else {
+    previewInto($("pattern-preview"), null);
+  }
+};
+
+/* The preview's width is a viewing window, not a measured size, so it is
+   rounded: whole inches from a foot up, sixteenths below; whole mm. */
+function previewWidthCaption(width, unit, factor) {
+  var v = width * factor;
+  if (!(v > 0)) return "";
+  if (unit === "mm") v = Math.max(1, Math.round(v));
+  else v = v >= 12 ? Math.round(v) : Math.max(1 / 16, Math.round(v * 16) / 16);
+  return formatLength(v, unit) + " across";
+}
+
+/* Convert a drafting pattern that has no editable cell straight to a Model
+   pattern: every grid's lengths times the factor, angles kept, sent through
+   the same validate and execute as Create, as a new pattern. The page's own
+   drawing isn't touched or sent. */
+PR.convertSelectedToModel = function () {
+  var d = PR.patternDialog;
+  var info = d.selected && d.selected.info;
+  if (modelChoice(info) !== "convert") return Promise.resolve(false);
+  if (!d.converting) {
+    d.converting = true;
+    if (!$("pattern-model-name").value.trim()) $("pattern-model-name").value = info.name + " (Model)";
+    PR.syncPatternModel();
+    $("pattern-model-scale").focus();
+    return Promise.resolve(false);
+  }
+  var k = PR.patternModelFactor();
+  var name = $("pattern-model-name").value.trim();
+  if (!k) { $("pattern-status").textContent = "Type a factor greater than zero."; return Promise.resolve(false); }
+  if (!name) { $("pattern-status").textContent = "Name the new Model pattern."; return Promise.resolve(false); }
+  if (S.busy) return Promise.resolve(false);
+  // Inside Revit the run closes Pattern Studio, as Create does.
+  var count = S.shapes.length;
+  if (!hosted || !count || PR.drawingClean()) return PR.sendConversion(info, k, name);
+  return PR.ask("Convert “" + info.name + "” to a Model pattern?",
+    "Pattern Studio closes to make it, and the drawing on the canvas (" + plural(count, "shape", "shapes") + ") will be lost.",
+    "Convert to Model", "Keep editing").then(function (yes) { return yes ? PR.sendConversion(info, k, name) : false; });
+};
+
+PR.sendConversion = function (info, k, name) {
+  var data = PR.rawConversionPayload(info, k, name, $("pattern-model-region").checked);
+  PR.lastConversionPayload = data;
+  PR.closePatternDialog();
+  PR.setSessionState("validating");
+  var validation = hosted
+    ? window.{{ ns }}.call("validate", {payload: data})
+    : Promise.resolve({valid: true, errors: [], warnings: []});
+  return validation.then(function (result) {
+    if (!result.valid) {
+      PR.setSessionState("failed");
+      showValidation(result.errors && result.errors.length ? result.errors : ["Revit refused the pattern."], "error");
+      return false;
+    }
+    var warnings = (result.warnings || []).slice();
+    if (warnings.length) {
+      PR.setSessionState("editing");
+      PR.showWarningDialog(warnings, false, name, function () { runExecute(data); });
+      return true;
+    }
+    runExecute(data);
+    return true;
+  }).catch(function (error) {
+    PR.setSessionState("failed");
+    reportClientError("validate failed: " + error.message, error.pythonTraceback);
+    showValidation(["Revit couldn't check the pattern: " + error.message], "error");
+    return false;
+  });
+};
+
+/* The payload for a raw-grid conversion: no lines, the scaled grids as the
+   pattern's grids, a nominal cell (the widest line spacing) so the payload
+   keeps its shape, no drawing to store, and no guide view. */
+PR.rawConversionPayload = function (info, k, name, regionType) {
+  var unit = S.unit;
+  var grids = PR.scaleGridsFeet(info.gridsFeet, k);
+  var widest = 0;
+  grids.forEach(function (g) { widest = Math.max(widest, Math.abs(g.offset)); });
+  var side = widest / FEET_PER_UNIT[unit];
+  return {
+    name: name, target: "model", unit: unit,
+    cell: {width: side, height: side}, authored_cell: {width: side, height: side}, stagger_rows: 1,
+    source_pattern_id: null, host_orientation: null,
+    original_grids: grids, raw_grid_conversion: true,
+    studio_drawing: null, lines: [], guide_shapes: null, shape_kinds: {},
+    source_view_id: null, source_picked_ids: [],
+    create_region_type: !!regionType, create_guide_view: false,
+    seam_issue_count: 0, ignored_line_count: 0, trimmed_line_count: 0
+  };
+};
+
+function renderPatternList() {
+  var d = PR.patternDialog;
+  var list = $("pattern-list");
+  // Re-rendering removes the focused row; put focus back on the selection
+  // so the keyboard stays in the dialog instead of falling to the drawing.
+  var hadFocus = list.contains(document.activeElement);
+  clear(list);
+  var q = $("pattern-search").value.trim().toLowerCase();
+  var filter = (document.querySelector('input[name="pattern-filter"]:checked') || {}).value || "all";
+  var shown = d.items.filter(function (it) {
+    return (filter === "all" || it.target === filter) && (!q || it.name.toLowerCase().indexOf(q) >= 0);
+  });
+  shown.forEach(function (it) {
+    var li = document.createElement("li");
+    li.setAttribute("role", "presentation");
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pr-pattern-row";
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", d.selected && d.selected.key === it.key ? "true" : "false");
+    // The list is one tab stop, on the selected row; the arrows move inside it.
+    btn.tabIndex = d.selected && d.selected.key === it.key ? 0 : -1;
+    btn.dataset.key = it.key;
+    btn.innerHTML = '<span class="pr-pattern-row__name"></span><span class="pr-pattern-row__tag"></span>';
+    btn.querySelector(".pr-pattern-row__name").textContent = it.name;
+    btn.querySelector(".pr-pattern-row__tag").textContent = it.unreadable ? "can't open"
+      : it.target + (it.has_studio_drawing ? " · studio" : "");
+    btn.addEventListener("click", function () { PR.selectPatternRow(it); });
+    btn.addEventListener("dblclick", function () { PR.selectPatternRow(it).then(PR.openSelectedPattern); });
+    li.appendChild(btn);
+    list.appendChild(li);
+  });
+  if (!shown.length) {
+    var empty = document.createElement("li");
+    empty.className = "pr-pattern-empty";
+    empty.textContent = d.items.length ? "No patterns match." : "No fill patterns in this project.";
+    list.appendChild(empty);
+  }
+  var chosen = list.querySelector('[aria-selected="true"]');
+  var firstRow = !chosen && shown.length && list.querySelector(".pr-pattern-row");
+  if (firstRow) firstRow.tabIndex = 0;
+  if (chosen && (hadFocus || document.activeElement === document.body)) {
+    chosen.focus();
+    if (chosen.scrollIntoView) chosen.scrollIntoView({block: "nearest"});
+  }
+}
+
+/* Keys while the dialog is open. The list is a listbox: Up, Down, Home, and
+   End move the selection (from the search field too), Enter opens it. Every
+   key is the dialog's; none reaches the drawing behind it. */
+PR.patternDialogKey = function (event) {
+  var d = PR.patternDialog;
+  var rows = Array.prototype.slice.call(document.querySelectorAll("#pattern-list .pr-pattern-row"));
+  var moves = {ArrowDown: 1, ArrowUp: -1, Home: "first", End: "last"};
+  var tgt = event.target;
+  // The model fields and pane splitter keep their own arrow/Home/End/Enter keys.
+  var inModelPanel = !!(tgt && tgt.closest && tgt.closest("#pattern-model"));
+  var onResizer = tgt === $("pattern-resizer");
+  if (onResizer) return;
+  if (moves[event.key] !== undefined && !inModelPanel &&
+      !(tgt === $("pattern-search") && (event.key === "Home" || event.key === "End"))) {
+    event.preventDefault();
+    if (!rows.length) return;
+    var at = -1;
+    rows.forEach(function (row, i) { if (d.selected && row.dataset.key === d.selected.key) at = i; });
+    var move = moves[event.key];
+    var next = move === "first" ? 0 : (move === "last" ? rows.length - 1
+      : (at < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, at + move))));
+    var key = rows[next].dataset.key;
+    var item = d.items.filter(function (it) { return it.key === key; })[0];
+    if (item && (!d.selected || d.selected.key !== key)) PR.selectPatternRow(item);
+    return;
+  }
+  if (event.key !== "Enter") return;
+  // Enter on a row that isn't selected presses it, and on a button presses that button.
+  var row = tgt && tgt.closest ? tgt.closest(".pr-pattern-row") : null;
+  if (row ? !d.selected || row.dataset.key !== d.selected.key : tgt && tgt.closest && tgt.closest("button, select")) return;
+  event.preventDefault();
+  PR.openSelectedPattern();
+};
+
+/* What loadOpened needs for one project pattern, from get_pattern. */
+function projectPatternInfo(id) {
+  return PR.callHost("get_pattern", {id: id}).then(function (res) {
+    var studio = res.studio && res.studio.fingerprint_ok ? res.studio.drawing : null;
+    // A stored drawing opens in the unit it was drawn in: its shapes and
+    // cell are numbers in that unit.
+    var drawnIn = studio && FEET_PER_UNIT[studio.unit] ? studio.unit : S.unit;
+    return {name: res.name, target: res.target, unit: drawnIn, source: "project", id: res.id,
+            orientation: res.host_orientation, gridsFeet: res.grids, usage: res.usage,
+            guideView: res.guide_view || null, studio: studio,
+            staleNote: res.studio && !res.studio.fingerprint_ok
+              ? "This pattern was changed outside Pattern Studio; rebuilt from its lines." : null};
+  });
+}
+
+/* Open one project pattern straight into the editor (the review card's Open
+   saved drawing). Resolves true when it opened. */
+PR.openProjectPatternById = function (id) {
+  return projectPatternInfo(id).then(function (info) {
+    if (!info.studio) {
+      info.rebuilt = PR.rebuildGrids(gridsToUnits(info.gridsFeet, info.unit), info.unit, info.target);
+      if (info.rebuilt.error) {
+        showValidation([info.rebuilt.error], "error");
+        return false;
+      }
+    }
+    return PR.loadOpened(info);
+  }).catch(function (error) {
+    showValidation(["Couldn't read that pattern: " + error.message], "error");
+    return false;
+  });
+};
+
+function studioPreviewData(studio) {
+  if (!studio || !studio.cell || !Array.isArray(studio.shapes)) return null;
+  var W = studio.cell.width, H = studio.cell.height;
+  if (!(W > 0) || !(H > 0)) return null;
+  var base = [];
+  studio.shapes.forEach(function (sh) {
+    shapeToLines(sh).forEach(function (l) {
+      var clipped = clipLineToBox(l, 0, 0, W, H);
+      if (clipped) base.push(clipped);
+    });
+  });
+  var rows = 1;
+  if (studio.stagger > 0) {
+    var r = Math.round(1 / studio.stagger);
+    if (r === 2 || r === 3) rows = r;
+  }
+  if (rows === 1) return {cell: {width: W, height: H}, lines: base};
+  var out = base.slice();
+  for (var row = 1; row < rows; row++) {
+    var shiftX = row * W / rows;
+    [shiftX, shiftX - W].forEach(function (dx) {
+      base.forEach(function (l) {
+        var moved = {id: l.id, shapeId: l.shapeId,
+          a: {x: l.a.x + dx, y: l.a.y + row * H},
+          b: {x: l.b.x + dx, y: l.b.y + row * H}};
+        var clipped = clipLineToBox(moved, 0, row * H, W, (row + 1) * H);
+        if (clipped) out.push(clipped);
+      });
+    });
+  }
+  return {cell: {width: W, height: H * rows}, lines: out};
+}
+
+PR.selectPatternRow = function (item) {
+  var d = PR.patternDialog;
+  d.selected = {key: item.key, item: item, info: null};
+  d.converting = false;
+  $("pattern-open").disabled = true;
+  $("pattern-status").textContent = "Reading…";
+  renderPatternList();
+  PR.syncPatternModel();
+  var unit = item.units || S.unit;
+  var load = d.source === "project"
+    ? projectPatternInfo(item.id)
+    : Promise.resolve({name: item.name, target: item.target, unit: unit, source: "file", id: null,
+                       orientation: null, gridsFeet: gridsToFeet(item.grids, unit), studio: null,
+                       unitsAssumed: !!item.unitsAssumed, errors: item.errors || []});
+  return load.then(function (info) {
+    if (!d.selected || d.selected.key !== item.key) return;
+    if (!info.studio) {
+      info.rebuilt = item.unreadable
+        ? {error: "The file reader found no line it could read in this pattern" +
+                  (info.errors && info.errors.length ? " (" + info.errors[0].replace(/\.$/, "") + ")" : "") +
+                  ", so it can't be opened."}
+        : info.errors && info.errors.length
+        ? {error: "This pattern has a line the file reader couldn't read (" + info.errors[0].replace(/\.$/, "") +
+                  "), so it wasn't opened: it would open with that line family missing."}
+        : PR.rebuildGrids(gridsToUnits(info.gridsFeet, info.unit), info.unit, info.target);
+    }
+    d.selected.info = info;
+    var bits = [];
+    if (info.unitsAssumed) bits.push("The file doesn't name its units; inches are assumed.");
+    if (info.studio) {
+      bits.push("Saved by Pattern Studio; opens exactly as drawn.");
+    } else if (info.rebuilt.error) {
+      bits.push(info.rebuilt.error);
+      if (modelChoice(info) === "convert") {
+        bits.push("The preview shows its lines as Revit draws them. Convert to Model makes a Model pattern from them.");
+      } else if (!(info.errors && info.errors.length) && rawPreviewFor(info)) {
+        bits.push("The preview shows its lines as Revit draws them.");
+      }
+    } else {
+      bits.push("Repeat " + formatLength(info.rebuilt.cell.width, info.unit) + " × " +
+        formatLength(info.rebuilt.cell.height, info.unit) + ", " + plural(info.rebuilt.lines.length, "line", "lines") + ".");
+    }
+    if (info.usage) {
+      bits.push("Used by " + info.usage.region_types + " filled region type" + (info.usage.region_types === 1 ? "" : "s") +
+        " and " + info.usage.materials + " material" + (info.usage.materials === 1 ? "" : "s") + ".");
+    }
+    $("pattern-status").textContent = bits.join(" ");
+    $("pattern-model-name").value = info.target === "drafting" ? info.name + " (Model)" : "";
+    $("pattern-open").disabled = !(info.studio || (info.rebuilt && !info.rebuilt.error));
+    PR.syncPatternModel();
+  }).catch(function (error) {
+    $("pattern-status").textContent = "Couldn't read that pattern: " + error.message;
+  });
+};
+
+PR.openSelectedPattern = function () {
+  var d = PR.patternDialog;
+  if (!d.selected || !d.selected.info) return;
+  var info = d.selected.info;
+  if (!info.studio && (!info.rebuilt || info.rebuilt.error)) return;
+  if (modelChoice(info) === "open" && $("pattern-as-model").checked) {
+    var k = PR.patternModelFactor();
+    if (!k) {
+      $("pattern-status").textContent = "Type a factor greater than zero.";
+      $("pattern-model-factor").focus();
+      return;
+    }
+    var name = $("pattern-model-name").value.trim() || info.name + " (Model)";
+    info = Object.assign({}, info, {asModel: {factor: k, name: name}});
+  }
+  PR.closePatternDialog();
+  PR.loadOpened(info);
+};
+
+PR.showPatternDialog = function (source, items, title) {
+  var d = PR.patternDialog;
+  d.source = source;
+  d.items = items.map(function (it, i) { it.key = source + ":" + (it.id !== undefined && it.id !== null ? it.id : i); return it; });
+  d.selected = null;
+  d.converting = false;
+  $("pattern-modal-title").textContent = title;
+  $("pattern-search").value = "";
+  var all = document.querySelector('input[name="pattern-filter"][value="all"]');
+  if (all) all.checked = true;
+  $("pattern-status").textContent = items.length ? "Select a pattern to preview it." : "";
+  $("pattern-open").disabled = true;
+  $("pattern-as-model").checked = false;
+  $("pattern-model-name").value = "";
+  previewInto($("pattern-preview"), null);
+  PR.syncPatternModel();
+  renderPatternList();
+  $("pattern-modal").classList.add("is-open");
+  PR.ensurePatternResizer();
+  PR.openDialog("pattern-modal", {focus: $("pattern-search"), fallback: $("start-another"),
+    onEscape: function () { PR.closePatternDialog(); }});
+  $("pattern-search").focus();
+  if (items.length === 1) PR.selectPatternRow(d.items[0]);
+};
+
+PR.patternResizerWired = false;
+PR.ensurePatternResizer = function () {
+  if (PR.patternResizerWired) return;
+  PR.patternResizerWired = true;
+  var patternResizer = $("pattern-resizer");
+  var patternBody = $("pattern-body");
+  var patternSide = $("pattern-side");
+  if (patternResizer && patternBody && patternSide && window.{{ ns }}ui && {{ ns }}ui.wireResizablePane &&
+      {{ ns }}ui.wireResizablePane.edges && {{ ns }}ui.wireResizablePane.edges.indexOf("end") >= 0) {
+    {{ ns }}ui.wireResizablePane(patternResizer, {
+      layout: patternBody,
+      pane: patternSide,
+      property: "--pr-pattern-side-width",
+      storageKey: "{{ ns }}.patternStudio.open-dialog-side-width",
+      initial: 240,
+      min: 200,
+      max: 380,
+      mainMin: 180,
+      edge: "end"
+    });
+  } else if (patternResizer) {
+    patternResizer.style.visibility = "hidden";
+    patternResizer.tabIndex = -1;
+  }
+};
+
+PR.closePatternDialog = function () {
+  $("pattern-modal").classList.remove("is-open");
+  PR.patternDialog.selected = null;
+  PR.closeDialog("pattern-modal");
+};
+
+PR.patternDialogOpen = function () {
+  return $("pattern-modal").classList.contains("is-open");
+};
+
+PR.openProjectPattern = function () {
+  $("live-message").textContent = "Reading the project's patterns…";
+  return PR.callHost("list_patterns", {}).then(function (items) {
+    $("live-message").textContent = "";
+    PR.showPatternDialog("project", items || [], "Open a project pattern");
+  }).catch(function (error) {
+    showValidation(["Couldn't read the project's patterns: " + error.message], "error");
+  });
+};
+
+/* Every pattern in the file is listed. One with no line the reader could
+   read is listed too, marked, and says why it can't open, rather than
+   vanishing. */
+PR.openPatText = function (text, fileName) {
+  var patterns = PSDecompile.parsePat(text);
+  if (!patterns.length) {
+    showValidation([(fileName || "That file") + " has no fill patterns."], "error");
+    return;
+  }
+  var items = patterns.map(function (p) {
+    return {id: null, name: p.name, target: p.type || "drafting", units: p.units || "in",
+            unitsAssumed: !p.units, grids: p.grids, errors: p.errors || [], has_studio_drawing: false,
+            unreadable: !p.grids.length};
+  });
+  var unreadable = items.filter(function (it) { return it.unreadable; }).length;
+  var noUnits = patterns.some(function (p) { return !p.units; });
+  PR.showPatternDialog("file", items, "Open from " + (fileName || ".pat file"));
+  // With one pattern its row is already being read and says this itself.
+  if (items.length > 1) {
+    var notes = [];
+    if (unreadable) {
+      notes.push(unreadable + (unreadable === 1 ? " pattern" : " patterns") + " in this file can't be opened; " +
+        (unreadable === 1 ? "it's" : "they're") + " marked.");
+    }
+    if (noUnits) notes.push("The file doesn't name its units; inches are assumed.");
+    if (notes.length) $("pattern-status").textContent = notes.join(" ");
+  }
+};
+
+/* A Pattern Studio file (.fwpattern) holds one pattern, so it opens straight
+   into the editor, after the usual replace question, linked to nothing: the
+   button says Create, and a same-named pattern in the model gets the
+   existing replace warning. A file that can't open is refused whole,
+   before anything is cleared. */
+PR.openPatternFileText = function (text, fileName) {
+  var res = PSPatternFile.read(text, fileName);
+  if (res.error) {
+    if (PR.patternDialogOpen()) $("pattern-status").textContent = res.error;
+    else showValidation([res.error], "error");
+    return false;
+  }
+  if (PR.patternDialogOpen()) PR.closePatternDialog();
+  return PR.loadOpened(res.info);
+};
+
+PR.exportPat = function () {
+  var data = payload();
+  data.name = $("pattern-name").value.trim() || "Pattern";
+  PR.callHost("export_pat", {payload: data}).then(function (res) {
+    if (res && res.path) showValidation(["Exported " + res.path + "."]);
+    else if (res && res.message) showValidation([res.message]);
+  }).catch(function (error) {
+    showValidation(["Export failed: " + error.message], "error");
+  });
+};
+
+/* Save pattern file: the whole pattern, drawing and all, to a .fwpattern
+   file to share or open in another model. The host shows the save dialog
+   and writes it. Allowed while the repeat check marks problems, so
+   unfinished work can be sent to someone. */
+PR.savePatternFile = function () {
+  if (!S.shapes.length) return Promise.resolve(null);
+  var savedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  var doc = PSPatternFile.build(payload(), savedAt);
+  return PR.callHost("save_pattern_file", {document: doc}).then(function (res) {
+    if (res && res.path) showValidation(["Saved " + res.path + "."]);
+    else if (res && res.message) showValidation([res.message]);
+    return res;
+  }).catch(function (error) {
+    showValidation(["Couldn't save the pattern file: " + error.message], "error");
+    return null;
+  });
+};
+
+PR.openPatternInit = function () {
+  $("start-pat-file").addEventListener("click", function () { $("pat-file-input").click(); });
+  $("pat-file-input").addEventListener("change", function () {
+    var file = this.files && this.files[0];
+    if (!file) return;
+    var reader = new FileReader();
+    var name = file.name;
+    if (PSPatternFile.isPatternFileName(name)) {
+      reader.onload = function () { PR.openPatternFileText(String(reader.result || ""), name); };
+      reader.readAsText(file, "utf-8");
+    } else {
+      reader.onload = function () { PR.openPatText(String(reader.result || ""), name); };
+      reader.readAsText(file, "windows-1252");
+    }
+    this.value = "";
+  });
+  $("export-pat").addEventListener("click", PR.exportPat);
+  $("save-pattern-file").addEventListener("click", PR.savePatternFile);
+  $("pattern-cancel").addEventListener("click", PR.closePatternDialog);
+  $("pattern-open").addEventListener("click", PR.openSelectedPattern);
+  $("pattern-convert").addEventListener("click", function () { PR.convertSelectedToModel(); });
+  $("pattern-as-model").addEventListener("change", PR.syncPatternModel);
+  $("pattern-model-scale").addEventListener("change", function () {
+    PR.syncPatternModel();
+    if (this.value === "custom") $("pattern-model-factor").focus();
+  });
+  $("pattern-model-factor").addEventListener("input", PR.syncPatternModel);
+  $("pattern-search").addEventListener("input", renderPatternList);
+  document.querySelectorAll('input[name="pattern-filter"]').forEach(function (node) {
+    node.addEventListener("change", renderPatternList);
+  });
+  $("pattern-name").addEventListener("input", PR.syncPrimaryLabel);
+  document.querySelectorAll('input[name="target"]').forEach(function (node) {
+    node.addEventListener("change", PR.syncPrimaryLabel);
+  });
+};

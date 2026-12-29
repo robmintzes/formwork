@@ -45,6 +45,17 @@ paths, so generated workspace validators check the actual ribbon mapping.
 It creates copies along lines or walls in a single undoable transaction after a live HTML preview;
 live Revit verification is required before production use.
 
+## Generated tool registration: Pattern Studio
+
+The opt-in `pattern-studio` surface registers `pattern-studio` (Pattern Studio, PushButton,
+materials, Medium risk, sandbox) in the generated firm's **Materials** panel. It requires
+`web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/pattern_studio/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Materials.panel/PatternStudio.pushbutton`. It creates or
+updates a fill pattern, its filled region type and a guide view in one undoable transaction group, after
+its window closes. Its engine is pyRevit's, and the tool is under GPL-3.0-only
+([ADR 0011](../decisions/0011-tools-under-gpl.md)); live Revit verification is required before production use.
+
 ## Generated tool registration: Reload
 
 The opt-in `reload-pyrevit` surface registers `reload-pyrevit` (Reload, PushButton,

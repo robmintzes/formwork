@@ -1,0 +1,934 @@
+"use strict";
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - pattern-types.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules.
+
+   The copy of the pattern engine's rules here (revitTurns) is adapted from
+   pyRevit's Make Pattern, copyright (c) Ehsan Iran-Nejad and the pyRevit
+   contributors, <https://github.com/pyrevitlabs/pyRevit>.
+
+   The pattern-type library: every type the picker offers, as data (its
+   name, category, and fields) and a pure builder. A builder takes the
+   dialog's values in a unit and returns {cell, segs, stagger}; it never
+   touches S, so the picker's swatches and the dialog's live preview draw
+   from the same geometry that Apply puts on the canvas.
+
+   Two rules hold for every builder here:
+
+   - Seam-clean. Geometry is built as a motif that repeats on the cell's
+     lattice, tiled over the neighboring cells, and clipped to the cell, so
+     whatever leaves one edge comes back in across the opposite one.
+   - Revit-exact angles. Revit's fill grids repeat a line only when its
+     direction is a whole-number step across the cell: along an axis, or
+     along (u W, v H) for small whole u and v (the pattern engine's safe angles).
+     Curves are therefore polylines whose vertices sit on a fine grid of the
+     cell, and the arcs use points that lie exactly on the circle (the
+     3-4-5 and 7-24-25 triangles), so no line gets rotated at Create. */
+
+var PatternTypes = (function () {
+  var SQRT2 = Math.SQRT2, SQRT3 = Math.sqrt(3);
+
+  function seg(ax, ay, bx, by) { return {a: {x: ax, y: ay}, b: {x: bx, y: by}}; }
+
+  function polyline(points, closed, out) {
+    out = out || [];
+    var n = points.length;
+    for (var i = 0; i < n - 1; i++) out.push(seg(points[i][0], points[i][1], points[i + 1][0], points[i + 1][1]));
+    if (closed && n > 2) out.push(seg(points[n - 1][0], points[n - 1][1], points[0][0], points[0][1]));
+    return out;
+  }
+
+  function mapPoints(points, fn) { return points.map(function (p) { return fn(p[0], p[1]); }); }
+
+  /* Liang-Barsky clip of a-b to [0, W] x [0, H]. Null when nothing of the
+     segment is inside.
+
+     The ends are always points of the segment itself (a + t (b - a)), never
+     a coordinate pulled onto an edge on its own: that would turn the line by
+     a hair, and the pattern engine turns, and Create warns about, any line more than
+     1e-9 rad off a safe angle. Only a segment running along an axis, within
+     eps of an edge, is moved onto the edge, which moves both its ends the
+     same way and keeps its direction. */
+  function clipToCell(ax, ay, bx, by, W, H, eps) {
+    var dx = bx - ax, dy = by - ay;
+    if (Math.abs(dx) <= eps) { var x = snapEdge(ax, W, eps); ax = x; bx = x; dx = 0; }
+    if (Math.abs(dy) <= eps) { var y = snapEdge(ay, H, eps); ay = y; by = y; dy = 0; }
+    var p = [-dx, dx, -dy, dy];
+    var q = [ax, W - ax, ay, H - ay];
+    var t0 = 0, t1 = 1;
+    for (var i = 0; i < 4; i++) {
+      if (p[i] === 0) {
+        if (q[i] < 0) return null;
+      } else {
+        var r = q[i] / p[i];
+        if (p[i] < 0) { if (r > t0) t0 = r; } else if (r < t1) t1 = r;
+        if (t0 > t1) return null;
+      }
+    }
+    return seg(ax + t0 * dx, ay + t0 * dy, ax + t1 * dx, ay + t1 * dy);
+  }
+
+  function snapEdge(v, size, eps) {
+    if (Math.abs(v) <= eps) return 0;
+    if (Math.abs(v - size) <= eps) return size;
+    return v;
+  }
+
+  /* Join pieces that lie on one line and touch or overlap, so a joint the
+     tiling cut into pieces goes to Revit as one line; drop the copies on the
+     right and top edges, which repeat the left and bottom ones. */
+  function mergeCollinear(segs, W, H) {
+    var scale = Math.max(W, H);
+    var eps = 1.0e-9 * scale, angTol = 1.0e-7, offTol = 1.0e-7 * scale;
+    var items = [];
+    segs.forEach(function (s) {
+      var a = s.a, b = s.b;
+      var alongRight = Math.abs(a.x - W) < eps && Math.abs(b.x - W) < eps;
+      var alongTop = Math.abs(a.y - H) < eps && Math.abs(b.y - H) < eps;
+      if (alongRight || alongTop) return;
+      var dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+      if (len < 1.0e-7 * scale) return;
+      if (dy < 0 || (Math.abs(dy) < 1.0e-12 * scale && dx < 0)) { var t = a; a = b; b = t; dx = -dx; dy = -dy; }
+      var ux = dx / len, uy = dy / len;
+      var theta = Math.atan2(uy, ux);
+      if (theta >= Math.PI - angTol) { var t2 = a; a = b; b = t2; ux = -ux; uy = -uy; theta = 0; }
+      items.push({a: a, b: b, ux: ux, uy: uy, theta: theta});
+    });
+    items.sort(function (m, n) { return m.theta - n.theta; });
+    var out = [];
+    var i = 0;
+    while (i < items.length) {
+      var j = i;
+      while (j + 1 < items.length && items[j + 1].theta - items[i].theta < angTol) j++;
+      var group = items.slice(i, j + 1);
+      var ux = group[0].ux, uy = group[0].uy;
+      group.forEach(function (it) {
+        it.off = -uy * it.a.x + ux * it.a.y;
+        it.t0 = ux * it.a.x + uy * it.a.y;
+        it.t1 = ux * it.b.x + uy * it.b.y;
+        if (it.t0 > it.t1) { var tt = it.t0; it.t0 = it.t1; it.t1 = tt; var pa = it.a; it.a = it.b; it.b = pa; }
+      });
+      group.sort(function (m, n) { return m.off - n.off; });
+      var k = 0;
+      while (k < group.length) {
+        var l = k;
+        while (l + 1 < group.length && group[l + 1].off - group[k].off < offTol) l++;
+        var line = group.slice(k, l + 1).sort(function (m, n) { return m.t0 - n.t0; });
+        var cur = {a: line[0].a, b: line[0].b, t0: line[0].t0, t1: line[0].t1};
+        for (var m = 1; m < line.length; m++) {
+          if (line[m].t0 <= cur.t1 + offTol) {
+            if (line[m].t1 > cur.t1) { cur.t1 = line[m].t1; cur.b = line[m].b; }
+          } else {
+            out.push(seg(cur.a.x, cur.a.y, cur.b.x, cur.b.y));
+            cur = {a: line[m].a, b: line[m].b, t0: line[m].t0, t1: line[m].t1};
+          }
+        }
+        out.push(seg(cur.a.x, cur.a.y, cur.b.x, cur.b.y));
+        k = l + 1;
+      }
+      i = j + 1;
+    }
+    return out;
+  }
+
+  /* The motif repeated on the lattice (W, 0), (0, H), clipped to the cell
+     and merged. The motif may sit anywhere; enough copies are made to cover
+     the cell. */
+  /* Copies of the motif tile() may make; every builder's motif spans a few
+     cells, so only a degenerate size reaches this. */
+  var TILE_MAX_COPIES = 10000;
+  function tile(motif, W, H) {
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    motif.forEach(function (s) {
+      minX = Math.min(minX, s.a.x, s.b.x); maxX = Math.max(maxX, s.a.x, s.b.x);
+      minY = Math.min(minY, s.a.y, s.b.y); maxY = Math.max(maxY, s.a.y, s.b.y);
+    });
+    var eps = 1.0e-9 * Math.max(W, H);
+    var i0 = Math.floor(-maxX / W) - 1, i1 = Math.ceil((W - minX) / W) + 1;
+    var j0 = Math.floor(-maxY / H) - 1, j1 = Math.ceil((H - minY) / H) + 1;
+    var copies = (i1 - i0 + 1) * (j1 - j0 + 1);
+    if (!isFinite(copies) || copies > TILE_MAX_COPIES) {
+      throw new RangeError("These sizes repeat the pattern too many times to build.");
+    }
+    var pieces = [];
+    for (var i = i0; i <= i1; i++) {
+      for (var j = j0; j <= j1; j++) {
+        var dx = i * W, dy = j * H;
+        for (var k = 0; k < motif.length; k++) {
+          var s = motif[k];
+          var c = clipToCell(s.a.x + dx, s.a.y + dy, s.b.x + dx, s.b.y + dy, W, H, eps);
+          if (c) pieces.push(c);
+        }
+      }
+    }
+    return mergeCollinear(pieces, W, H);
+  }
+
+  function result(W, H, segs) { return {cell: {width: W, height: H}, segs: segs, stagger: 0}; }
+
+  /* First crossing of the ray o + t d (t > 0) with a polyline, or null. */
+  function rayHit(o, d, pts) {
+    var best = null;
+    for (var i = 0; i < pts.length - 1; i++) {
+      var ax = pts[i][0], ay = pts[i][1], ex = pts[i + 1][0] - ax, ey = pts[i + 1][1] - ay;
+      var den = d.x * ey - d.y * ex;
+      if (Math.abs(den) < 1.0e-12) continue;
+      var wx = ax - o.x, wy = ay - o.y;
+      var t = (wx * ey - wy * ex) / den;
+      var u = (wx * d.y - wy * d.x) / den;
+      if (t > 1.0e-9 && u >= -1.0e-9 && u <= 1 + 1.0e-9 && (best === null || t < best)) best = t;
+    }
+    return best;
+  }
+
+  /* An upper half-circle about (cx, cy) through points exactly on it:
+     radius 25 uses the 7-24-25 and 3-4-5 triangles, radius 5k the 3-4-5. */
+  var ARC25 = [[25, 0], [24, 7], [20, 15], [15, 20], [7, 24], [0, 25]];
+  var ARC5 = [[5, 0], [4, 3], [3, 4], [0, 5]];
+  function halfCircle(quarter, scale, cx, cy, unitLen) {
+    var right = quarter.map(function (p) { return [p[0] * scale, p[1] * scale]; });
+    var left = right.slice(0, -1).reverse().map(function (p) { return [-p[0], p[1]]; });
+    return right.concat(left).map(function (p) { return [cx + p[0] * unitLen, cy + p[1] * unitLen]; });
+  }
+
+  /* ---------------------------------------------------------------------
+     Builders. p holds the dialog's values in `unit`. Each returns
+     {cell, segs, stagger}.
+     --------------------------------------------------------------------- */
+
+  function squareGrid(p) {
+    var W = p.w, H = p.h;
+    return result(W, H, tile([seg(0, H / 2, W, H / 2), seg(W / 2, 0, W / 2, H)], W, H));
+  }
+
+  /* One family of parallel lines `spacing` apart at `angle`: the cell is the
+     one whose diagonal is the line, so the line's direction is always the
+     cell's (1, 1) step and the spacing is exact. */
+  function diagonalLines(p) {
+    var s = p.spacing, deg = ((p.angle % 180) + 180) % 180;
+    if (Math.abs(deg) < 1.0e-9) return result(s, s, [seg(0, s / 2, s, s / 2)]);
+    if (Math.abs(deg - 90) < 1.0e-9) return result(s, s, [seg(s / 2, 0, s / 2, s)]);
+    var t = deg * Math.PI / 180;
+    var W = s / Math.abs(Math.sin(t)), H = s / Math.abs(Math.cos(t));
+    return result(W, H, deg < 90 ? [seg(0, 0, W, H)] : [seg(W, 0, 0, H)]);
+  }
+
+  /* A square grid of spacing s turned to a slope rise:run = p:q. Such a grid
+     repeats on an axis-aligned square of side s * sqrt(p^2 + q^2), and its
+     two directions are that square's (q, p) and (-p, q) steps. */
+  var SLOPES = {"1:1": [1, 1], "1:2": [1, 2], "2:1": [2, 1], "1:3": [1, 3], "3:1": [3, 1], "3:4": [3, 4], "4:3": [4, 3]};
+  function diagonalGrid(p) {
+    var pq = SLOPES[p.slope] || SLOPES["1:1"];
+    var rise = pq[0], run = pq[1];
+    var side = p.spacing * Math.hypot(rise, run);
+    var motif = [seg(0, 0, run * side, rise * side), seg(0, 0, -rise * side, run * side)];
+    return result(side, side, tile(motif, side, side));
+  }
+
+  function diamond(p) {
+    var W = p.w, H = p.h;
+    var segs = [seg(0, H / 2, W / 2, H), seg(W / 2, H, W, H / 2), seg(W, H / 2, W / 2, 0), seg(W / 2, 0, 0, H / 2)];
+    if (p.cross !== false) segs.push(seg(0, 0, W, H), seg(0, H, W, 0));
+    return result(W, H, segs);
+  }
+
+  /* Equilateral triangles of side a: lines across at 0 and a sqrt(3)/2, and
+     the cell's two diagonals, which run at 60 and 120 degrees. */
+  function isometricGrid(p) {
+    var W = p.side, H = p.side * SQRT3;
+    return result(W, H, tile([seg(0, 0, W, 0), seg(0, H / 2, W, H / 2), seg(0, 0, W, H), seg(W, 0, 0, H)], W, H));
+  }
+
+  function hexPoints(cx, cy, R) {
+    var w = SQRT3 * R / 2;
+    return [[cx, cy - R], [cx + w, cy - R / 2], [cx + w, cy + R / 2], [cx, cy + R], [cx - w, cy + R / 2], [cx - w, cy - R / 2]];
+  }
+
+  /* Hexagons point up, each split into three rhombi by spokes to its bottom
+     and upper corners: a cube seen from above, its top face a flat diamond. */
+  function tumblingBlock(p) {
+    var R = p.size, w = SQRT3 * R / 2;
+    var W = 2 * w, H = 3 * R;
+    var motif = [];
+    [[w, R], [0, 2.5 * R]].forEach(function (c) {
+      polyline(hexPoints(c[0], c[1], R), true, motif);
+      motif.push(seg(c[0], c[1], c[0], c[1] - R));
+      motif.push(seg(c[0], c[1], c[0] - w, c[1] + R / 2));
+      motif.push(seg(c[0], c[1], c[0] + w, c[1] + R / 2));
+    });
+    return result(W, H, tile(motif, W, H));
+  }
+
+  /* Bricks: every joint one line; a brick and its joint take L + J. */
+  function flemishBond(p) {
+    var S = p.length + p.joint, c = p.height + p.joint;
+    var W = 1.5 * S, H = 2 * c;
+    // Course 0: stretcher, header. Course 1 shifts half a repeat, which sets
+    // each header on the middle of the stretcher below it.
+    var motif = [seg(0, 0, W, 0), seg(0, c, W, c),
+      seg(0, 0, 0, c), seg(S, 0, S, c),
+      seg(0.25 * S, c, 0.25 * S, H), seg(0.75 * S, c, 0.75 * S, H)];
+    return result(W, H, tile(motif, W, H));
+  }
+
+  function englishBond(p) {
+    var S = p.length + p.joint, c = p.height + p.joint;
+    var W = S, H = 2 * c;
+    // A stretcher course, then a header course offset a quarter brick.
+    var motif = [seg(0, 0, W, 0), seg(0, c, W, c), seg(0, 0, 0, c),
+      seg(0.25 * S, c, 0.25 * S, H), seg(0.75 * S, c, 0.75 * S, H)];
+    return result(W, H, tile(motif, W, H));
+  }
+
+  /* Octagons s across the flats; the corners cut at 45 degrees leave a
+     square dot of side d where four octagons meet. */
+  function octagonDot(p) {
+    var s = p.size, c = p.dot / SQRT2;
+    var motif = [seg(c, 0, s - c, 0), seg(0, c, 0, s - c),
+      seg(c, 0, 0, c), seg(s - c, 0, s, c), seg(s, s - c, s - c, s), seg(0, s - c, c, s)];
+    return result(s, s, tile(motif, s, s));
+  }
+
+  /* Four a x b tiles turning around an (a - b) square; the block of side
+     a + b repeats on a square grid. */
+  function pinwheel(p) {
+    var a = p.length, b = p.width, n = a + b;
+    var motif = [seg(0, 0, n, 0), seg(0, 0, 0, n),
+      seg(0, b, a, b), seg(a, 0, a, a), seg(b, a, n, a), seg(b, b, b, n)];
+    return result(n, n, tile(motif, n, n));
+  }
+
+  /* Rows of half-circle scales, each row half a scale over and up. */
+  function fishScale(p) {
+    var W = p.width, g = W / 50;
+    var motif = [];
+    [[0, 0], [25, 25]].forEach(function (c) {
+      polyline(halfCircle(ARC25, 1, c[0] * g, c[1] * g, g), false, motif);
+    });
+    return result(W, W, tile(motif, W, W));
+  }
+
+  /* Fish-scale rows, each scale a fan: a hub closed by its base, a middle
+     ring, and rays from the hub to the scale's edge. The fans sit 5 units
+     up the cell so the middle ring's ends, which stop in the open, never
+     land on a cell edge (where the repeat check would ask what continues
+     them on the far side). */
+  var FAN_RAYS = [[0, 1], [1, 1], [-1, 1], [1, 2], [-1, 2], [2, 1], [-2, 1]];
+  function artDecoFan(p) {
+    var W = p.width, g = W / 50;
+    var motif = [];
+    [[0, 5], [25, 30]].forEach(function (c) {
+      var cx = c[0] * g, cy = c[1] * g;
+      var outer = halfCircle(ARC25, 1, cx, cy, g);
+      var middle = halfCircle(ARC5, 3, cx, cy, g);
+      var hub = halfCircle(ARC5, 1, cx, cy, g);
+      polyline(outer, false, motif);
+      polyline(middle, false, motif);
+      polyline(hub, false, motif);
+      motif.push(seg(cx - 5 * g, cy, cx + 5 * g, cy));
+      FAN_RAYS.forEach(function (r) {
+        var len = Math.hypot(r[0], r[1]);
+        var d = {x: r[0] / len, y: r[1] / len}, o = {x: cx, y: cy};
+        var t0 = rayHit(o, d, hub), t1 = rayHit(o, d, outer);
+        if (t0 !== null && t1 !== null && t1 > t0) {
+          motif.push(seg(cx + d.x * t0, cy + d.y * t0, cx + d.x * t1, cy + d.y * t1));
+        }
+      });
+    });
+    return result(W, W, tile(motif, W, W));
+  }
+
+  /* An ogee lattice: a diamond grid with every edge an S-curve, the same
+     curve on every edge of one direction, so the tiles still fit. Vertices
+     sit on a 32 x 32 grid of the cell. */
+  var OGEE = [[0, 16], [1, 19], [2, 21], [3, 22], [5, 23], [11, 25], [13, 26], [14, 27], [15, 29], [16, 32]];
+  function arabesque(p) {
+    var W = p.w, H = p.h, gx = W / 32, gy = H / 32;
+    var curves = [
+      mapPoints(OGEE, function (x, y) { return [x, y]; }),
+      mapPoints(OGEE, function (x, y) { return [32 - x, y]; }),
+      mapPoints(OGEE, function (x, y) { return [x + 16, y - 16]; }),
+      mapPoints(OGEE, function (x, y) { return [16 - x, y - 16]; })
+    ];
+    var motif = [];
+    curves.forEach(function (c) { polyline(mapPoints(c, function (x, y) { return [x * gx, y * gy]; }), false, motif); });
+    return result(W, H, tile(motif, W, H));
+  }
+
+  /* A meander on a grid of u, framed by a rule: up, over, down, back, and
+     out along its foot into the next key. */
+  var KEY = [[0, 1], [0, 4], [3, 4], [3, 2], [1, 2], [1, 1], [4, 1]];
+  function greekKey(p) {
+    var u = p.unit, W = 4 * u, H = 5 * u;
+    var motif = [seg(0, 0, W, 0)];
+    polyline(mapPoints(KEY, function (x, y) { return [x * u, y * u]; }), false, motif);
+    return result(W, H, tile(motif, W, H));
+  }
+
+  /* Eight-pointed stars, a square and a square turned 45 degrees, on a
+     checkerboard; the spaces between them are the crosses. Star tips meet on
+     the diagonals. Side of the cell: 4s, where s is the star's half-width. */
+  function starPoints(cx, cy, s) {
+    var r = s * SQRT2, k = s * (SQRT2 - 1);
+    return [[r, 0], [s, k], [s, s], [k, s], [0, r], [-k, s], [-s, s], [-s, k],
+            [-r, 0], [-s, -k], [-s, -s], [-k, -s], [0, -r], [k, -s], [s, -s], [s, -k]]
+      .map(function (q) { return [cx + q[0], cy + q[1]]; });
+  }
+  function starCross(p) {
+    var W = p.size, s = W / 4;
+    var motif = [];
+    polyline(starPoints(0, 0, s), true, motif);
+    polyline(starPoints(2 * s, 2 * s, s), true, motif);
+    return result(W, W, tile(motif, W, W));
+  }
+
+  /* Opus Romano: one 2 x 3, one 2 x 2, one 2 x 1, and one 1 x 1 stone, in
+     modules of m, repeated on the lattice (4m, m), (-m, 3m). That lattice's
+     smallest square is 13m on a side, holding 13 sets; the longest straight
+     joint runs 5m and no four stones meet at a point. */
+  var ASHLAR_SET = [[0, 0, 2, 3], [2, 0, 2, 2], [2, 2, 2, 1], [4, 0, 1, 1]];
+  function modularAshlar(p) {
+    var m = p.module, W = 13 * m;
+    var motif = [];
+    for (var k = 0; k < 13; k++) {
+      var ox = (4 * k) % 13, oy = k;
+      ASHLAR_SET.forEach(function (r) {
+        var x0 = (ox + r[0]) * m, y0 = (oy + r[1]) * m, x1 = x0 + r[2] * m, y1 = y0 + r[3] * m;
+        polyline([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], true, motif);
+      });
+    }
+    return result(W, W, tile(motif, W, W));
+  }
+
+  /* Courses of different heights, each with its own head joints, set so no
+     joint lines up with the one in the course next to it. */
+  var LEDGE_COURSES = [[1, [0, 0.55]], [0.5, [0.18, 0.42, 0.8]], [0.75, [0.3, 0.68]], [0.375, [0.1, 0.48, 0.9]]];
+  function ledgestone(p) {
+    var L = p.length, h = p.height, y = 0;
+    var motif = [];
+    LEDGE_COURSES.forEach(function (course) {
+      var top = y + course[0] * h;
+      motif.push(seg(0, y, L, y));
+      course[1].forEach(function (f) { motif.push(seg(f * L, y, f * L, top)); });
+      y = top;
+    });
+    return result(L, y, tile(motif, L, y));
+  }
+
+  /* Planks of one length, each course's joint stepped by a fraction of a
+     plank that never lands next to the last one. */
+  function staggerStep(n) {
+    var best = 1;
+    for (var m = 1; m < n; m++) {
+      var g = (function (a, b) { while (b) { var t = a % b; a = b; b = t; } return a; })(m, n);
+      if (g === 1 && Math.abs(m / n - 0.382) < Math.abs(best / n - 0.382)) best = m;
+    }
+    return best;
+  }
+  function staggeredPlank(p) {
+    var L = p.length, w = p.width, n = Math.round(p.courses), step = staggerStep(n);
+    var motif = [];
+    for (var k = 0; k < n; k++) {
+      var x = ((k * step) % n) / n * L;
+      motif.push(seg(0, k * w, L, k * w), seg(x, k * w, x, (k + 1) * w));
+    }
+    return result(L, n * w, tile(motif, L, n * w));
+  }
+
+  function boardBatten(p) {
+    var B = p.board, b = p.batten, n = B + b;
+    var motif = p.direction === "horizontal" ? [seg(0, 0, n, 0), seg(0, b, n, b)] : [seg(0, 0, 0, n), seg(b, 0, b, n)];
+    return result(n, n, tile(motif, n, n));
+  }
+
+  /* Chevron: planks mitered to vertical seams, the columns leaning
+     alternately up and down at 45 degrees. A plank of length L and width w
+     makes a column L / sqrt(2) wide and repeats every w sqrt(2) up. */
+  function chevron(p) {
+    var L = p.length, w = p.width, c = L / SQRT2, W = 2 * c, H = w * SQRT2;
+    var motif = [seg(0, 0, 0, H), seg(c, 0, c, H), seg(0, 0, c, c), seg(c, c, W, 0)];
+    return result(W, H, tile(motif, W, H));
+  }
+
+  /* The steps the chevron's 45 degree lines take across its cell: (1, k/u)
+     needs L / w to be the simple ratio k / u. Null when no small one is. */
+  function simpleRatio(value) {
+    for (var u = 1; u <= 16; u++) {
+      var k = Math.round(value * u);
+      if (k >= 1 && k <= 16 && Math.abs(k / u - value) <= 1.0e-6 * value) return [k, u];
+    }
+    return null;
+  }
+
+  /* Versailles: a square panel, a frame inset f, and inside it strips t wide
+     on both diagonals, woven: at each crossing one strip passes over, in a
+     checkerboard. */
+  function versailles(p) {
+    var P = p.panel, f = p.frame, t = p.strip, S = P - 2 * f;
+    var h = t / SQRT2; // half a strip's width, measured along x - y or x + y
+    var motif = [seg(0, 0, P, 0), seg(0, 0, 0, P),
+      seg(f, f, P - f, f), seg(P - f, f, P - f, P - f), seg(P - f, P - f, f, P - f), seg(f, P - f, f, f)];
+    var ups = [-S / 2, 0, S / 2], downs = [S / 2, S, 1.5 * S];
+    // Clip the field's lines to its square, in field coordinates (a, b).
+    function fieldPiece(a0, b0, a1, b1) {
+      var c = clipToCell(a0, b0, a1, b1, S, S, 1.0e-9 * S);
+      if (c && Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y) > 1.0e-7 * S) motif.push(seg(c.a.x + f, c.a.y + f, c.b.x + f, c.b.y + f));
+    }
+    // A +45 edge a - b = k, cut where the strips it passes under cross it.
+    ups.forEach(function (cu, i) {
+      [cu - h, cu + h].forEach(function (k) {
+        var gaps = [];
+        downs.forEach(function (cd, j) {
+          if ((i + j) % 2 === 1) gaps.push([cd - h, cd + h]); // a + b range where it is under
+        });
+        cutDiagonal(k, gaps, 1);
+      });
+    });
+    downs.forEach(function (cd, j) {
+      [cd - h, cd + h].forEach(function (k) {
+        var gaps = [];
+        ups.forEach(function (cu, i) {
+          if ((i + j) % 2 === 0) gaps.push([cu - h, cu + h]); // a - b range where it is under
+        });
+        cutDiagonal(k, gaps, -1);
+      });
+    });
+    // dir 1: the line a - b = k, parameter s = a + b. dir -1: a + b = k,
+    // parameter s = a - b. Each kept range of s becomes one piece.
+    function cutDiagonal(k, gaps, dir) {
+      var lo = -2 * S, hi = 4 * S;
+      gaps.sort(function (m, n) { return m[0] - n[0]; });
+      var start = lo;
+      gaps.concat([[hi, hi]]).forEach(function (gap) {
+        if (gap[0] > start) {
+          if (dir === 1) fieldPiece((start + k) / 2, (start - k) / 2, (gap[0] + k) / 2, (gap[0] - k) / 2);
+          else fieldPiece((k + start) / 2, (k - start) / 2, (k + gap[0]) / 2, (k - gap[0]) / 2);
+        }
+        start = Math.max(start, gap[1]);
+      });
+    }
+    return result(P, P, tile(motif, P, P));
+  }
+
+  /* ---------------------------------------------------------------------
+     The pre-existing types, unchanged in shape; generators.js builds these
+     (buildRunningBond and the rest) so Apply, a test calling applyX, and
+     the preview all agree.
+     --------------------------------------------------------------------- */
+
+  function dflt(inch, mm) { return {"in": inch, mm: mm}; }
+
+  var CATEGORIES = [
+    {id: "masonry", name: "Masonry & tile"},
+    {id: "wood", name: "Wood & parquet"},
+    {id: "stone", name: "Stone & pavers"},
+    {id: "geometric", name: "Geometric"},
+    {id: "ornate", name: "Ornate"}
+  ];
+
+  /* fields: kind length | number | select | check. Lengths default per unit.
+     Field ids are the dialog's input ids; existing types keep theirs. */
+  var TYPES = [
+    {id: "running-bond", name: "Running bond", cat: "masonry", legacy: true,
+     fields: [{id: "gen-l", kind: "length", label: "Brick length", key: "length", def: dflt(8, 200)},
+              {id: "gen-h", kind: "length", label: "Brick height", key: "height", def: dflt(2.25, 65)},
+              {id: "gen-j", kind: "length", label: "Joint width", key: "joint", def: dflt(0.375, 6), zero: true},
+              {id: "gen-stagger", kind: "select", label: "Bond", key: "stagger", numeric: true, def: "0.5",
+               options: [["0.5", "Half (running bond)"], ["0.3333", "Third"], ["0", "Stack"]]}],
+     card: "Brick courses, each offset by a half or a third."},
+    {id: "subway", name: "Subway tile", cat: "masonry", legacy: true,
+     fields: [{id: "gen-l", kind: "length", label: "Tile length", key: "length", def: dflt(6, 150)},
+              {id: "gen-h", kind: "length", label: "Tile height", key: "height", def: dflt(3, 75)},
+              {id: "gen-j", kind: "length", label: "Joint width", key: "joint", def: dflt(0.375, 6), zero: true},
+              {id: "gen-stagger", kind: "select", label: "Bond", key: "stagger", numeric: true, def: "0.5",
+               options: [["0.5", "Half (running bond)"], ["0.3333", "Third"], ["0", "Stack"]]}],
+     card: "Tile courses, each offset by a half or a third."},
+    {id: "basketweave", name: "Basketweave", cat: "masonry", legacy: true,
+     fields: [{id: "gen-l", kind: "length", label: "Plank length (two planks make a block)", key: "length", def: dflt(8, 200)}],
+     card: "Pairs of planks, alternating across and up."},
+    {id: "hexagon", name: "Honeycomb", cat: "masonry", legacy: true,
+     fields: [{id: "gen-r", kind: "length", label: "Size (center to a corner)", key: "radius", def: dflt(4, 100)}],
+     card: "Hexagons, pointing up."},
+    {id: "flemish-bond", name: "Flemish bond", cat: "masonry", build: flemishBond,
+     fields: [{id: "gen-l", kind: "length", label: "Brick length", key: "length", def: dflt(8, 215)},
+              {id: "gen-h", kind: "length", label: "Brick height", key: "height", def: dflt(2.25, 65)},
+              {id: "gen-j", kind: "length", label: "Joint width", key: "joint", def: dflt(0.375, 10), zero: true}],
+     card: "A stretcher and a header in every course, each header centered on the stretcher below.",
+     synonyms: ["brick", "header", "stretcher"]},
+    {id: "english-bond", name: "English bond", cat: "masonry", build: englishBond,
+     fields: [{id: "gen-l", kind: "length", label: "Brick length", key: "length", def: dflt(8, 215)},
+              {id: "gen-h", kind: "length", label: "Brick height", key: "height", def: dflt(2.25, 65)},
+              {id: "gen-j", kind: "length", label: "Joint width", key: "joint", def: dflt(0.375, 10), zero: true}],
+     card: "A course of stretchers, then a course of headers.",
+     synonyms: ["brick", "header", "stretcher"]},
+    {id: "octagon-dot", name: "Octagon & dot", cat: "masonry", build: octagonDot,
+     fields: [{id: "gen-s", kind: "length", label: "Octagon size (across the flats)", key: "size", def: dflt(6, 150)},
+              {id: "gen-d", kind: "length", label: "Dot size", key: "dot", def: dflt(1.5, 40)}],
+     problem: function (p) { return p.dot / SQRT2 >= p.size / 2 ? "Dot size must be less than the octagon size ÷ 1.41." : null; },
+     card: "Octagons with a small square dot where four meet.", synonyms: ["tile", "mosaic", "floor"]},
+    {id: "pinwheel", name: "Pinwheel", cat: "masonry", build: pinwheel,
+     fields: [{id: "gen-l", kind: "length", label: "Tile length", key: "length", def: dflt(8, 200)},
+              {id: "gen-w", kind: "length", label: "Tile width", key: "width", def: dflt(4, 100)}],
+     problem: function (p) { return p.width >= p.length ? "Tile width must be less than its length." : null; },
+     card: "Four tiles turning around a square.", synonyms: ["hopscotch", "tile", "pavers"]},
+    {id: "fish-scale", name: "Fish scale", cat: "masonry", build: fishScale,
+     fields: [{id: "gen-w", kind: "length", label: "Scale width", key: "width", def: dflt(6, 150)}],
+     card: "Rows of half-round scales, each row half a scale over.", synonyms: ["scallop", "mermaid", "shingle", "tile"]},
+    {id: "herringbone", name: "Herringbone", cat: "wood", legacy: true,
+     fields: [{id: "gen-l", kind: "length", label: "Plank length", key: "length", def: dflt(12, 300)},
+              {id: "gen-w", kind: "length", label: "Plank width", key: "width", def: dflt(3, 75)},
+              {id: "gen-angle", kind: "select", label: "Angle", key: "angle", numeric: true, def: "45",
+               options: [["45", "45°, on the diagonal"], ["90", "90°, square to the cell"]]},
+              {id: "gen-planks", kind: "select", label: "Planks", key: "planks", def: "single",
+               options: [["single", "Single"], ["double", "Double"]]}],
+     card: "Planks at right angles, end to side."},
+    {id: "chevron", name: "Chevron", cat: "wood", build: chevron,
+     fields: [{id: "gen-l", kind: "length", label: "Plank length", key: "length", def: dflt(12, 300)},
+              {id: "gen-w", kind: "length", label: "Plank width", key: "width", def: dflt(3, 75)}],
+     problem: function (p) {
+       return simpleRatio(p.length / p.width) ? null :
+         "Use a plank length and width in a simple ratio, such as 12 × 3: otherwise Revit can't repeat the 45° joints exactly.";
+     },
+     card: "Planks mitered to vertical seams, columns leaning alternately up and down.", synonyms: ["parquet", "zigzag", "floor"]},
+    {id: "versailles", name: "Versailles parquet", cat: "wood", build: versailles,
+     fields: [{id: "gen-p", kind: "length", label: "Panel size", key: "panel", def: dflt(36, 900)},
+              {id: "gen-f", kind: "length", label: "Frame width", key: "frame", def: dflt(3, 75)},
+              {id: "gen-t", kind: "length", label: "Strip width", key: "strip", def: dflt(2, 50)}],
+     problem: function (p) {
+       if (2 * p.frame >= p.panel) return "Frame width must be less than half the panel size.";
+       if (p.strip * 4 >= p.panel - 2 * p.frame) return "Strip width must be less than a quarter of the space inside the frame.";
+       return null;
+     },
+     card: "A framed square panel with woven diagonal strips.", synonyms: ["parquet", "panel", "floor", "french"]},
+    {id: "staggered-plank", name: "Staggered plank", cat: "wood", build: staggeredPlank,
+     fields: [{id: "gen-l", kind: "length", label: "Plank length", key: "length", def: dflt(36, 900)},
+              {id: "gen-w", kind: "length", label: "Plank width", key: "width", def: dflt(6, 150)},
+              {id: "gen-n", kind: "number", label: "Courses before it repeats", key: "courses", def: 5, min: 2, max: 12, step: 1}],
+     card: "Plank courses with their end joints stepped irregularly.", synonyms: ["floor", "wood", "boards", "random"]},
+    {id: "board-batten", name: "Board & batten", cat: "wood", build: boardBatten,
+     fields: [{id: "gen-b", kind: "length", label: "Board width", key: "board", def: dflt(10, 250)},
+              {id: "gen-bt", kind: "length", label: "Batten width", key: "batten", def: dflt(2, 50)},
+              {id: "gen-dir", kind: "select", label: "Run", key: "direction", def: "vertical",
+               options: [["vertical", "Vertical"], ["horizontal", "Horizontal"]]}],
+     problem: function (p) { return p.batten >= p.board ? "Batten width must be less than the board width." : null; },
+     card: "Wide boards with a narrow batten over every joint.", synonyms: ["siding", "cladding", "reveal", "wall"]},
+    {id: "ashlar", name: "Modular ashlar", cat: "stone", build: modularAshlar,
+     fields: [{id: "gen-m", kind: "length", label: "Module (the smallest stone)", key: "module", def: dflt(8, 200)}],
+     card: "Opus Romano: four stone sizes interlocking, with no long straight joints.",
+     synonyms: ["opus romano", "french pattern", "versailles", "pavers", "stone", "travertine"]},
+    {id: "ledgestone", name: "Ledgestone", cat: "stone", build: ledgestone,
+     fields: [{id: "gen-l", kind: "length", label: "Repeat length", key: "length", def: dflt(36, 900)},
+              {id: "gen-h", kind: "length", label: "Tallest course", key: "height", def: dflt(4, 100)}],
+     card: "Stacked stone courses of different heights, the joints staggered.", synonyms: ["stacked stone", "stone", "veneer", "wall"]},
+    {id: "diamond", name: "Diamond", cat: "geometric", legacy: true,
+     fields: [{id: "gen-w", kind: "length", label: "Width", key: "width", def: dflt(6, 150)},
+              {id: "gen-h", kind: "length", label: "Height", key: "height", def: dflt(6, 150)},
+              {id: "gen-diamond-x", kind: "check", label: "Cross each diamond", key: "cross", def: true}],
+     card: "Diamonds, with or without a cross through each."},
+    {id: "square-grid", name: "Square grid", cat: "geometric", build: squareGrid,
+     fields: [{id: "gen-w", kind: "length", label: "Width", key: "w", def: dflt(12, 300)},
+              {id: "gen-h", kind: "length", label: "Height", key: "h", def: dflt(12, 300)}],
+     card: "Lines across and up, at the spacings you set.", synonyms: ["grid", "tile", "rectangular"]},
+    {id: "diagonal-grid", name: "Diagonal grid", cat: "geometric", build: diagonalGrid,
+     fields: [{id: "gen-spacing", kind: "length", label: "Spacing", key: "spacing", def: dflt(6, 150)},
+              {id: "gen-slope", kind: "select", label: "Angle", key: "slope", def: "1:1",
+               options: [["1:1", "45°"], ["1:2", "26.57° (1 in 2)"], ["2:1", "63.43° (2 in 1)"],
+                         ["1:3", "18.43° (1 in 3)"], ["3:1", "71.57° (3 in 1)"],
+                         ["3:4", "36.87° (3 in 4)"], ["4:3", "53.13° (4 in 3)"]]}],
+     card: "A square grid turned to an angle whose slope Revit repeats exactly.", synonyms: ["crosshatch", "lattice", "trellis"]},
+    {id: "diagonal-lines", name: "Diagonal lines", cat: "geometric", build: diagonalLines,
+     fields: [{id: "gen-spacing", kind: "length", label: "Spacing", key: "spacing", def: dflt(6, 150)},
+              {id: "gen-angle-deg", kind: "number", label: "Angle (°)", key: "angle", def: 45, min: 0, max: 180, step: 5}],
+     problem: function (p) {
+       var deg = ((p.angle % 180) + 180) % 180;
+       if (deg === 0 || deg === 90) return null;
+       var off = Math.min(deg, Math.abs(90 - deg), 180 - deg);
+       return off < 5 ? "Use 0° or 90°, or an angle at least 5° away from them: closer, the repeat cell grows past 11 times the spacing." : null;
+     },
+     card: "Parallel lines at any angle.", synonyms: ["stripes", "lines", "slant"]},
+    {id: "isometric-grid", name: "Isometric grid", cat: "geometric", build: isometricGrid,
+     fields: [{id: "gen-a", kind: "length", label: "Triangle side", key: "side", def: dflt(6, 150)}],
+     card: "Equilateral triangles: lines at 0°, 60°, and 120°.", synonyms: ["triangle", "60", "lattice"]},
+    {id: "tumbling-block", name: "Tumbling block", cat: "geometric", build: tumblingBlock,
+     fields: [{id: "gen-r", kind: "length", label: "Block edge", key: "size", def: dflt(4, 100)}],
+     card: "Hexagons split into three diamonds: stacked cubes.", synonyms: ["cube", "rhombille", "3d", "baby block"]},
+    {id: "art-deco-fan", name: "Art Deco fan", cat: "ornate", build: artDecoFan,
+     fields: [{id: "gen-w", kind: "length", label: "Fan width", key: "width", def: dflt(12, 300)}],
+     card: "Rows of sunburst fans, each nested between two below.", synonyms: ["fan", "sunburst", "scallop", "deco", "shell"]},
+    {id: "star-cross", name: "Moroccan star & cross", cat: "ornate", build: starCross,
+     fields: [{id: "gen-s", kind: "length", label: "Repeat size", key: "size", def: dflt(8, 200)}],
+     card: "Zellige: eight-pointed stars with crosses between them.", synonyms: ["zellige", "moroccan", "star", "cross", "tile"]},
+    {id: "arabesque", name: "Arabesque", cat: "ornate", build: arabesque,
+     fields: [{id: "gen-w", kind: "length", label: "Width", key: "w", def: dflt(8, 200)},
+              {id: "gen-h", kind: "length", label: "Height", key: "h", def: dflt(12, 300)}],
+     card: "Lantern-shaped tiles, every edge an S-curve.", synonyms: ["lantern", "ogee", "moroccan", "tile"]},
+    {id: "greek-key", name: "Greek key", cat: "ornate", build: greekKey,
+     fields: [{id: "gen-u", kind: "length", label: "Key unit", key: "unit", def: dflt(1, 25)}],
+     card: "A square meander in framed rows.", synonyms: ["meander", "fret", "border", "key"]}
+  ];
+
+  var byId = {};
+  TYPES.forEach(function (t) { byId[t.id] = t; });
+
+  /* ---------------------------------------------------------------------
+     Drawing a result: the swatch on a picker card and the dialog preview
+     share this. Segments go into one path, y up.
+     --------------------------------------------------------------------- */
+
+  function fmt(v) { return (Math.round(v * 100) / 100).toString(); }
+
+  /* Segments one path may hold. A window that would need more (a cell far
+     longer than it is wide, a plank a hair thin) is not drawn: building its
+     string froze the page for seconds and then threw "Invalid string
+     length". */
+  var PATH_MAX_SEGMENTS = 200000;
+
+  /* Every copy of the cell's lines that reaches the window [x0, x0 + w] x
+     [y0, y0 + h], as one path's d, scaled by k and flipped so y runs up.
+     Null when that is more than maxSegs segments, counted before any is
+     made. */
+  function tiledPath(res, x0, y0, w, h, k, maxSegs) {
+    var W = res.cell.width, H = res.cell.height, st = res.stagger || 0;
+    var parts = [];
+    var j0 = Math.floor(y0 / H) - 1, j1 = Math.ceil((y0 + h) / H);
+    var copies = (j1 - j0 + 1) * (Math.ceil(w / W) + 3);
+    if (!isFinite(copies) || copies * Math.max(1, res.segs.length) > (maxSegs || PATH_MAX_SEGMENTS)) return null;
+    for (var j = j0; j <= j1; j++) {
+      var shift = j * st * W;
+      var i0 = Math.floor((x0 - shift) / W) - 1, i1 = Math.ceil((x0 + w - shift) / W);
+      for (var i = i0; i <= i1; i++) {
+        var dx = i * W + shift, dy = j * H;
+        res.segs.forEach(function (s) {
+          var ax = s.a.x + dx, ay = s.a.y + dy, bx = s.b.x + dx, by = s.b.y + dy;
+          if (Math.max(ax, bx) < x0 || Math.min(ax, bx) > x0 + w || Math.max(ay, by) < y0 || Math.min(ay, by) > y0 + h) return;
+          parts.push("M" + fmt((ax - x0) * k) + " " + fmt((y0 + h - ay) * k) + "L" + fmt((bx - x0) * k) + " " + fmt((y0 + h - by) * k));
+        });
+      }
+    }
+    return parts.join("");
+  }
+
+  var SVG_NS = SVGNS;   // state.js reads it from the canvas
+  function el(name, attrs, parent) {
+    var node = document.createElementNS(SVG_NS, name);
+    Object.keys(attrs).forEach(function (key) { node.setAttribute(key, attrs[key]); });
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+
+  /* A card swatch: about a repeat and a half of the type at its defaults,
+     three for a cell of a line or two (a grid, a stripe), fewer for one
+     that holds many stones, in a square. */
+  function swatchSvg(type) {
+    var res = build(type, defaultParams(type, "in"), "in");
+    var W = res.cell.width, H = res.cell.height;
+    var span = Math.max(W, H) * (res.segs.length < 4 ? 3 : 1.5);
+    if (type.id === "ashlar") span = W * 0.5;
+    if (type.id === "versailles") span = W * 1.1;
+    var k = 100 / span;
+    var svg = el("svg", {"class": "pr-swatch", viewBox: "0 0 100 100", preserveAspectRatio: "xMidYMid slice",
+      "aria-hidden": "true", focusable: "false"});
+    el("path", {"class": "pr-swatch__lines", d: tiledPath(res, -W * 0.25, -H * 0.25, span, span, k) || ""}, svg);
+    return svg;
+  }
+
+  /* The dialog's preview: the cell, outlined, in the middle of a square
+     window three cells across its longer side, so it shows at least the
+     eight cells around it and fills its square frame edge to edge (a
+     window the cell's shape left the frame letterboxed).
+
+     A cell more than PREVIEW_MAX_ASPECT times as long as it is wide gets a
+     window that many of its short sides across, so the window shows the
+     middle of the cell, not thousands of copies of it. Returns
+     {drawn, partial}: drawn is false when even that is more lines than a
+     preview draws, and the frame is left empty. */
+  var PREVIEW_SIZE = 300, PREVIEW_MAX_ASPECT = 8;
+  function drawPreview(svg, res) {
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    svg.setAttribute("viewBox", "0 0 " + PREVIEW_SIZE + " " + PREVIEW_SIZE);
+    var W = res.cell.width, H = res.cell.height;
+    var span = Math.max(3 * W, 3 * H), partial = false;
+    if (Math.max(W, H) > PREVIEW_MAX_ASPECT * Math.min(W, H)) {
+      span = 3 * PREVIEW_MAX_ASPECT * Math.min(W, H);
+      partial = true;
+    }
+    var k = PREVIEW_SIZE / span;
+    var x0 = W / 2 - span / 2, y0 = H / 2 - span / 2;
+    var d = tiledPath(res, x0, y0, span, span, k);
+    if (d === null) return {drawn: false, partial: partial};
+    el("path", {"class": "pr-gen-preview__lines", d: d}, svg);
+    // The cell itself: x from 0 to W and y from 0 to H in pattern terms (y
+    // runs up, so its top edge is at y0 + span - H on screen). Its row has
+    // no offset; the rows above and below carry any row offset.
+    el("rect", {"class": "pr-gen-preview__cell", x: fmt(-x0 * k), y: fmt((y0 + span - H) * k),
+      width: fmt(W * k), height: fmt(H * k)}, svg);
+    return {drawn: true, partial: partial};
+  }
+
+  function defaultParams(type, unit) {
+    var p = {};
+    type.fields.forEach(function (f) {
+      if (f.kind === "length") p[f.key] = f.def[unit];
+      else if (f.kind === "select") p[f.key] = f.numeric ? Number(f.def) : f.def;
+      else p[f.key] = f.def;
+    });
+    return p;
+  }
+
+  /* Builds a type. The existing types live in generators.js (their apply
+     functions predate this file); PatternTypes.legacy holds their builders
+     once generators.js has registered them. */
+  var legacy = {};
+  function build(type, p, unit) {
+    if (type.build) return type.build(p, unit);
+    return legacy[type.id](p, unit);
+  }
+
+  /* ---------------------------------------------------------------------
+     What Revit's engine does with a built pattern, before Apply.
+
+     The pattern engine (pyRevit's) repeats a line only at one of
+     its safe angles, and turns any other line onto the nearest one. Its
+     safe angles are not simply "whole-number steps of up to 16": the
+     multipliers it tries are limited by the cell's size against a domain
+     (100 ft for Model, 10 ft for Drafting), steps whose ratio v / u rounds
+     to two decimals the same as one already found are skipped (so 16:15
+     goes, because 15:14 also rounds to 1.07), and the list stops at 250.
+     These functions are a line-for-line port of _PatternDomain,
+     _PatternSafeGrid, and _PatternLine's angle, in feet as Create sends
+     them, so the dialog refuses exactly what Create would turn.
+     A change to the engine's rules has to be made here too.
+     --------------------------------------------------------------------- */
+  var TO_FEET = {"in": 1 / 12, mm: 1 / 304.8};
+  var PM_ZERO_TOL = 5e-6, PM_HALF_PI = Math.PI / 2, PM_MAX_TURN = 1.0e-9;
+  var PM_DOMAIN = {model: 100, drafting: 10};
+  /* Sizes the engine keeps. A cell side under the engine's smallest drafting
+     repeat (0.002") reads as zero (0.001 mm stopped the engine with a
+     division by zero), and a line under twice the zero tolerance loses its
+     length (100 mm octagons with a 70.71 mm dot made 0.001 mm lines). */
+  var MIN_CELL_FT = 0.002 / 12, MIN_LINE_FT = 2 * PM_ZERO_TOL;
+
+  function pmRound(x) { return Math.abs(x) > PM_ZERO_TOL ? x : 0; }
+  // Revit's (1, 0).AngleTo(d), for a direction that never points down.
+  function pmAngle(du, dv) { var a = Math.atan2(dv, du); return a < 0 ? a + 2 * Math.PI : a; }
+  // A _PatternLine's angle: its ends rounded and ordered so v rises, and
+  // its direction rounded again.
+  function pmLineAngle(au, av, bu, bv) {
+    au = pmRound(au); av = pmRound(av); bu = pmRound(bu); bv = pmRound(bv);
+    if (av > bv) { var tu = au, tv = av; au = bu; av = bv; bu = tu; bv = tv; }
+    return pmAngle(pmRound(bu - au), pmRound(bv - av));
+  }
+  // Python's round(x, 2): half to even on the double's exact value. Of the
+  // ratios v / u with u, v up to 16, only odd k / 8 land exactly on a half.
+  function pyRound2(x) {
+    var r = x * 100, f = Math.floor(r);
+    if (r - f === 0.5) return (f % 2 === 0 ? f : f + 1) / 100;
+    return Math.round(r) / 100;
+  }
+
+  // _PatternSafeGrid.shift; a grid is valid when this is neither null nor 0.
+  function pmShift(bu, bv, diagAngle, ut, vt, flipped) {
+    var axis = pmLineAngle(0, 0, bu * ut, bv * vt);
+    var dir, ang, U, V, du, dv;
+    if (axis <= diagAngle) {
+      dir = flipped ? 1 : -1; ang = axis; U = ut; V = vt; du = bu; dv = bv;
+    } else {
+      dir = flipped ? -1 : 1; ang = flipped ? axis - PM_HALF_PI : PM_HALF_PI - axis;
+      U = vt; V = ut; du = bv; dv = bu;
+    }
+    if (ang === 0) return 0;
+    if (U === 1 && V === 1) return Math.abs(du * Math.cos(ang));
+    var offset = Math.abs(du * Math.sin(ang) / V) * dir;
+    var ou = pmRound(Math.abs(offset * Math.sin(ang))), ov = pmRound(-Math.abs(offset * Math.cos(ang)));
+    var s = [pmRound(ou), pmRound(ov)];
+    var e = [pmRound(pmRound(du * U) + ou), pmRound(pmRound(dv * V) + ov)];
+    var a = s[1] <= e[1] ? s : e, b = s[1] <= e[1] ? e : s;
+    var maxU = Math.min(U, 32), maxV = Math.min(V, 32);
+    for (var um = 0; um < maxU; um++) {
+      for (var vm = 0; vm < maxV; vm++) {
+        var cu = pmRound(du * um), cv = pmRound(dv * vm);
+        if (Math.abs((a[0] - cu) * (b[1] - cv) - (a[1] - cv) * (b[0] - cu)) <= PM_ZERO_TOL) {
+          return Math.hypot(cu - a[0], cv - a[1]);
+        }
+      }
+    }
+    return null;
+  }
+
+  // _PatternDomain._calculate_safe_angles, without expansion (Create never
+  // allows it): the grid angles, in radians.
+  var safeAngleCache = {};
+  function pmSafeAngles(bu, bv, model) {
+    var key = bu + ":" + bv + ":" + (model ? "m" : "d");
+    if (safeAngleCache[key]) return safeAngleCache[key];
+    var diag = pmLineAngle(0, 0, bu, bv);
+    var gridAngle = function (ut, vt, flipped) {
+      var a = pmLineAngle(0, 0, bu * ut, bv * vt);
+      return flipped ? Math.PI - a : a;
+    };
+    var angles = [gridAngle(1, 0, false), gridAngle(1, 0, true), gridAngle(1, 1, false), gridAngle(1, 1, true),
+      gridAngle(0, 1, false)];
+    var seen = {"1": true};
+    var domain = model ? PM_DOMAIN.model : PM_DOMAIN.drafting;
+    var maxU = Math.min(Math.floor(domain / (2 * Math.max(bu, PM_ZERO_TOL))) + 1, 16);
+    var maxV = Math.min(Math.floor(domain / (2 * Math.max(bv, PM_ZERO_TOL))) + 1, 16);
+    for (var u = 1; u <= maxU && angles.length < 250; u++) {
+      for (var v = 1; v <= maxV && angles.length < 250; v++) {
+        var ratio = String(pyRound2(v / u));
+        if (seen[ratio]) continue;
+        if (pmShift(bu, bv, diag, u, v, false) && pmShift(bu, bv, diag, u, v, true)) {
+          angles.push(gridAngle(u, v, false), gridAngle(u, v, true));
+          seen[ratio] = true;
+        }
+      }
+    }
+    // One entry per cell size typed; started over rather than grown forever.
+    if (Object.keys(safeAngleCache).length >= 200) safeAngleCache = {};
+    safeAngleCache[key] = angles;
+    return angles;
+  }
+
+  /* The lines Create would turn, as {turned, worst (radians), lines}, for a
+     built result in `unit` and a target of "model" or "drafting". */
+  function revitTurns(res, unit, target) {
+    var f = TO_FEET[unit] || TO_FEET["in"];
+    var angles = pmSafeAngles(pmRound(res.cell.width * f), pmRound(res.cell.height * f), target !== "drafting");
+    var turned = 0, worst = 0;
+    res.segs.forEach(function (s) {
+      var angle = pmLineAngle(s.a.x * f, s.a.y * f, s.b.x * f, s.b.y * f);
+      var best = Infinity;
+      for (var k = 0; k < angles.length; k++) best = Math.min(best, Math.abs(angles[k] - angle));
+      if (best > PM_MAX_TURN) { turned++; worst = Math.max(worst, best); }
+    });
+    return {turned: turned, worst: worst, lines: res.segs.length};
+  }
+
+  /* A result too small (or not finite) for the engine: {kind: "cell" |
+     "line", size (in `unit`), min (in `unit`)}, or null. */
+  function revitSizeProblem(res, unit) {
+    var f = TO_FEET[unit] || TO_FEET["in"];
+    var W = res.cell.width, H = res.cell.height;
+    if (!isFinite(W) || !isFinite(H) || !(Math.min(W, H) * f >= MIN_CELL_FT)) {
+      return {kind: "cell", size: Math.min(W, H), min: MIN_CELL_FT / f};
+    }
+    var shortest = Infinity;
+    for (var i = 0; i < res.segs.length; i++) {
+      var s = res.segs[i];
+      var len = Math.hypot(s.b.x - s.a.x, s.b.y - s.a.y);
+      if (!isFinite(len)) return {kind: "line", size: NaN, min: MIN_LINE_FT / f};
+      if (len < shortest) shortest = len;
+    }
+    if (res.segs.length && !(shortest * f >= MIN_LINE_FT)) return {kind: "line", size: shortest, min: MIN_LINE_FT / f};
+    return null;
+  }
+
+  return {
+    TYPES: TYPES, CATEGORIES: CATEGORIES, byId: byId, legacy: legacy,
+    build: build, defaultParams: defaultParams, swatchSvg: swatchSvg, drawPreview: drawPreview,
+    tile: tile, mergeCollinear: mergeCollinear, simpleRatio: simpleRatio, seg: seg,
+    revitTurns: revitTurns, revitSizeProblem: revitSizeProblem, TO_FEET: TO_FEET
+  };
+})();
+
+window.PatternTypes = PatternTypes;

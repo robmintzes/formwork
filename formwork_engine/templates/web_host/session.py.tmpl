@@ -15,7 +15,7 @@ deliver a second message, however thoroughly the message loop is pumped.
 Pumping flushes OUTBOUND progress events only; it can never receive a cancel.
 (https://learn.microsoft.com/microsoft-edge/webview2/concepts/threading-model)
 
-So ``run_chunked`` honours ``cancel`` only for a caller that returns to the
+So ``run_chunked`` honors ``cancel`` only for a caller that returns to the
 message loop between chunks. A tool whose whole run sits inside one ``execute``
 call cannot be canceled by construction; such a tool should step itself with
 ``Dispatcher.BeginInvoke`` and publish its result as an event instead.

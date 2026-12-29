@@ -1,0 +1,356 @@
+"use strict";
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - import-source.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+
+/* =========================================================================
+   Linework from Revit arrives through a review card.
+   A source dict from Python (pick_source) is shown here first; nothing
+   reaches the drawing until the user accepts it.
+   ========================================================================= */
+
+PR.pendingSource = null;
+
+var IMPORT_TYPE_NAMES = [["line", "line"], ["circle", "circle"], ["arc", "arc"],
+                         ["spline", "spline"], ["polyline", "polyline"]];
+
+function importPlural(count, word) {
+  return count + " " + (count === 1 || /s$/.test(word) ? word : word + "s");
+}
+
+function importCountsText(counts) {
+  var parts = [];
+  IMPORT_TYPE_NAMES.forEach(function (pair) {
+    var n = counts[pair[0]] || 0;
+    if (n) parts.push(importPlural(n, pair[1]));
+  });
+  var text = parts.join(" · ");
+  if ((counts.circle || 0) + (counts.arc || 0) > 0) text += " — circles and arcs stay circles and arcs";
+  return text;
+}
+
+function importSkippedText(skipped) {
+  var parts = Object.keys(skipped || {}).map(function (kind) {
+    return importPlural(skipped[kind], kind);
+  });
+  return parts.length ? parts.join(", ") : "Nothing";
+}
+
+/* A view scale as people say it: 1/8" = 1'-0" when it is a whole fraction of
+   an inch per foot, otherwise 1:N. */
+PR.scaleLabel = function (scale) {
+  var inches = 12 / scale;
+  var text = formatLength(inches, "in");
+  if (/[≈.]/.test(text)) return "1:" + scale;
+  return text + " = 1'-0\"";
+};
+
+function importNode(tag, className, text) {
+  var node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function importFact(list, key, label, value, note) {
+  var dt = importNode("dt", "", label);
+  var dd = importNode("dd");
+  dt.dataset.factLabel = key;
+  dd.dataset.fact = key;
+  if (value) dd.appendChild(value);
+  if (note) dd.appendChild(importNode("small", "", note));
+  list.appendChild(dt);
+  list.appendChild(dd);
+  return dd;
+}
+
+/* The preview: the cell, the planes running past it, and the shapes, in a
+   viewBox that always holds the whole cell with a margin. */
+function importPreview(source) {
+  var cell = source.cell;
+  var minX = 0, minY = 0, maxX = cell.width, maxY = cell.height;
+  var lines = [];
+  source.shapes.forEach(function (shape) {
+    shapeToLines(shape).forEach(function (l) {
+      lines.push(l);
+      minX = Math.min(minX, l.a.x, l.b.x); maxX = Math.max(maxX, l.a.x, l.b.x);
+      minY = Math.min(minY, l.a.y, l.b.y); maxY = Math.max(maxY, l.a.y, l.b.y);
+    });
+  });
+  var span = Math.max(maxX - minX, maxY - minY) || 1;
+  var margin = span * 0.12;
+  var x0 = minX - margin, y0 = minY - margin;
+  var w = maxX - minX + 2 * margin, h = maxY - minY + 2 * margin;
+  // SVG's y runs down; world y runs up. Every y below is negated.
+  var root = document.createElementNS(SVGNS, "svg");
+  root.setAttribute("viewBox", [x0, -(y0 + h), w, h].join(" "));
+  root.setAttribute("preserveAspectRatio", "xMidYMid meet");
+  root.setAttribute("aria-hidden", "true");
+  var thin = {"vector-effect": "non-scaling-stroke"};
+  function attrs(base) { return Object.assign({}, thin, base); }
+  svg("rect", attrs({"class": "pr-import__cell", x: 0, y: -cell.height,
+                     width: cell.width, height: cell.height}), root);
+  if (source.planes) {
+    var reach = margin * 0.85;
+    source.planes.x.forEach(function (x) {
+      svg("line", attrs({"class": "pr-import__plane", x1: x, y1: -(minY - reach), x2: x, y2: -(maxY + reach)}), root);
+    });
+    source.planes.y.forEach(function (y) {
+      svg("line", attrs({"class": "pr-import__plane", x1: minX - reach, y1: -y, x2: maxX + reach, y2: -y}), root);
+    });
+  }
+  lines.forEach(function (l) {
+    svg("line", attrs({"class": "pr-import__shape", x1: l.a.x, y1: -l.a.y, x2: l.b.x, y2: -l.b.y}), root);
+  });
+  return root;
+}
+
+function importButton(action, label, primary) {
+  var button = importNode("button", primary ? "btn btn--primary ws-btn ws-btn--primary" : "btn btn--secondary ws-btn", label);
+  button.type = "button";
+  button.dataset.action = action;
+  if (primary) {
+    var hint = importNode("span", "pr-kbd", "Enter");
+    hint.setAttribute("aria-hidden", "true");
+    button.appendChild(hint);
+  }
+  return button;
+}
+
+function renderImportCard(source) {
+  var card = $("import-card");
+  clear(card);
+  var preview = importNode("div", "pr-import__preview");
+  preview.appendChild(importPreview(source));
+  card.appendChild(preview);
+
+  var body = importNode("div", "pr-import__body");
+  var total = source.shapes.length;
+  body.appendChild(importNode("h3", "pr-import__title", importPlural(total, "shape") + ", kept as drawn"));
+  body.appendChild(importNode("p", "pr-import__counts", importCountsText(source.counts || {})));
+  var facts = importNode("dl", "pr-import__facts");
+
+  var fromPlanes = source.cell_source !== "bounds";
+  var flag = importNode("span", "pr-flag", fromPlanes ? "✓ From planes" : "▲ Check the cell");
+  flag.dataset.kind = fromPlanes ? "ok" : "warn";
+  var cellValue = importNode("span");
+  cellValue.appendChild(flag);
+  cellValue.appendChild(document.createTextNode(
+    " " + formatLength(source.cell.width, "in") + " × " + formatLength(source.cell.height, "in")));
+  var where = source.cell_source === "selected-planes"
+    ? "The four reference planes you selected."
+    : source.cell_source === "view-planes"
+      ? "The four reference planes in " + source.view.name + "."
+      : source.cell_note;
+  importFact(facts, "cell", "Cell", cellValue, where);
+
+  if (source.guide) {
+    var guide = source.guide;
+    var linked = guide.pattern_id !== null && guide.pattern_id !== undefined;
+    var note = linked
+      ? "Create will update this pattern."
+      : "That pattern is gone, so Create will make a new one.";
+    if (linked && guide.has_drawing) {
+      note += " Using these lines replaces its saved drawing; Open saved drawing keeps its circles and row offset.";
+    }
+    importFact(facts, "pattern", "Pattern", importNode("span", "", guide.pattern_name + " · " + guide.target), note);
+  }
+  if (source.view && source.view.scale && source.view.scale !== 1) {
+    importFact(facts, "scale", "Drawn at", importNode("span", "", PR.scaleLabel(source.view.scale)),
+               "A drafting pattern prints at paper size; see the check after you choose Drafting.");
+  }
+  if (source.off_plane) {
+    importFact(facts, "projected", "Projected", importNode("span", "", "Some linework"),
+               "It wasn't in the view's plane and was flattened onto it.");
+  }
+  importFact(facts, "skipped", "Skipped", importNode("span", "", importSkippedText(source.skipped)));
+  body.appendChild(facts);
+  card.appendChild(body);
+
+  var actions = importNode("div", "pr-import__actions");
+  actions.appendChild(importButton("cancel", "Cancel"));
+  actions.appendChild(importButton("pick-again", "Pick again in Revit"));
+  var planes = importButton("pick-planes", "Pick planes in Revit");
+  planes.hidden = fromPlanes;
+  actions.appendChild(planes);
+  var saved = importButton("open-saved", "Open saved drawing");
+  saved.hidden = !(source.guide && source.guide.has_drawing &&
+                   source.guide.pattern_id !== null && source.guide.pattern_id !== undefined);
+  actions.appendChild(saved);
+  actions.appendChild(importButton("accept", fromPlanes ? "Use this selection" : "Use these lines", true));
+  card.appendChild(actions);
+}
+
+/* Show a source for review; null clears it. Never touches the drawing. */
+PR.receiveSource = function (source) {
+  PR.pendingSource = source && source.shapes && source.shapes.length ? source : null;
+  if (PR.pendingSource) renderImportCard(PR.pendingSource);
+  else clear($("import-card"));
+  PR.syncStartState();
+};
+
+PR.showImportCard = function (source) { PR.receiveSource(source); };
+
+PR.closeImportCard = function () { PR.receiveSource(null); };
+
+/* Use the reviewed linework: it replaces the drawing (PR.reseed asks first
+   when there is one), sets the cell, and, from a guide view, names the
+   pattern so the button reads Update pattern. Resolves true when accepted. */
+PR.acceptImport = function () {
+  var source = PR.pendingSource;
+  if (!source) return Promise.resolve(false);
+  // The source is in inches; a session working in millimeters converts it.
+  var factor = FEET_PER_UNIT["in"] / FEET_PER_UNIT[S.unit];
+  return PR.reseed(function () {
+    S.shapes = source.shapes.map(function (shape) {
+      return factor === 1 ? copy(shape) : scaleShape(shape, {x: 0, y: 0}, factor);
+    });
+    S.cell = {width: source.cell.width * factor, height: source.cell.height * factor};
+    S.selectedIds = [];
+    PR.adaptGridToCell();
+    if (source.guide) {
+      $("pattern-name").value = source.guide.pattern_name;
+      var radio = document.querySelector('input[name="target"][value="' + source.guide.target + '"]');
+      if (radio) radio.checked = true;
+    }
+    syncInputs();
+    PR.setSourceSummary("From Revit · " + importPlural(source.shapes.length, "shape"));
+  }, function () {
+    PR.finishImport(source);
+  });
+};
+
+/* What follows the accepted linework into the drawing. */
+PR.finishImport = function (source) {
+  // Lines drawn in a view at 1/8" = 1'-0" are model sizes; as a drafting
+  // pattern they would print 8 times larger. Remember the imported cell, so
+  // the check holds only while the cell is still that size.
+  var scale = source.view && source.view.scale;
+  PR.importScale = scale && scale !== 1
+    ? {scale: scale, unit: S.unit, cell: {width: S.cell.width, height: S.cell.height}} : null;
+  // reseed cleared PR.opened; a guide view links the drawing to its pattern
+  // for Update, but never to its grids (the view holds compiled lines).
+  if (source.guide) {
+    PR.opened = {source: "guide", id: source.guide.pattern_id, name: source.guide.pattern_name,
+                 target: source.guide.target, orientation: null,
+                 guideView: source.view ? {id: source.view.id, name: source.view.name} : null};
+  }
+  // The view the linework came from and the lines picked there: when Create
+  // refreshes that same view as the guide, the drawing replaces those lines.
+  // Only an accepted source sets them; a pick backed out of never does.
+  PR.importSource = source.view && source.view.id !== undefined && source.view.id !== null
+    ? {viewId: source.view.id, pickedIds: (source.picked_ids || []).slice()} : null;
+  // Kept with the import's step, so undoing past it drops the link too.
+  PR.recordLinkInHistory();
+  PR.markClean();
+  // Picked from a guide view: the Update redraws that view's lines.
+  if (PR.opened && PR.opened.guideView) PR.tickGuideOutputs(PR.opened.guideView);
+  PR.closeImportCard();
+  syncCreateLabel();
+  syncOutputs();
+  PR.renderScalePreview();
+};
+
+PR.importScale = null;
+PR.importSource = null;
+
+/* The drafting-scale check for analyze(), or null: a drafting target, lines
+   from a view not at full size, and the cell still the size they came in. */
+PR.importScaleIssue = function () {
+  var info = PR.importScale;
+  if (!info || currentTarget() !== "drafting" || S.unit !== info.unit) return null;
+  var tolerance = 1e-9 * Math.max(1, info.cell.width, info.cell.height);
+  if (!near(S.cell.width, info.cell.width, tolerance) || !near(S.cell.height, info.cell.height, tolerance)) return null;
+  return {fatal: false, kind: "scale", x: S.cell.width / 2, y: S.cell.height / 2,
+          text: "Drawn in a " + PR.scaleLabel(info.scale) + " view. As a drafting pattern, this cell prints at " +
+            "its model size, " + info.scale + " times larger than it looked on the sheet."};
+};
+
+/* Scale the drawing and the cell to paper size: one undoable change. */
+PR.useImportPaperSize = function () {
+  var info = PR.importScale;
+  if (!info) return;
+  var k = 1 / info.scale;
+  var origin = {x: 0, y: 0};
+  S.shapes = S.shapes.map(function (shape) { return scaleShape(shape, origin, k); });
+  S.cell = {width: S.cell.width * k, height: S.cell.height * k};
+  syncInputs();
+  commitHistory();
+  fitCamera();
+  render();
+  $("live-message").textContent = "Scaled to paper size (1/" + info.scale + ").";
+};
+
+/* Pick linework in Revit (or only the planes, step "planes"); a result goes
+   to the card, a cancel leaves everything as it was. */
+PR.pickFromRevit = function (step) {
+  return PR.callHost("pick_source", step ? {step: step} : {}).then(function (result) {
+    if (!result || result.canceled) {
+      if (result && result.message) $("live-message").textContent = result.message;
+      return null;
+    }
+    PR.receiveSource(result);
+    // Focus would stay on the button that started the pick, and Enter would
+    // press it again; the card's primary takes it, so Enter accepts.
+    var accept = $("import-card").querySelector('[data-action="accept"]');
+    if (accept) accept.focus();
+    return result;
+  }).catch(function (error) {
+    reportClientError("pick_source failed: " + error.message, error.pythonTraceback);
+    $("live-message").textContent = "Picking in Revit failed. Try picking again.";
+    return null;
+  });
+};
+
+/* Browser simulation: a guide view's selection (2 lines, a roundel, and four
+   quarter arcs at the corners of an 8" x 4" cell). */
+PR.simulatedSource = function (step) {
+  var r = 1.25;
+  function quarter(id, cx, cy, a0) {
+    var a1 = a0 + Math.PI / 2, am = a0 + Math.PI / 4;
+    return {id: id, type: "arc",
+            p1: {x: cx + r * Math.cos(a0), y: cy + r * Math.sin(a0)},
+            p2: {x: cx + r * Math.cos(a1), y: cy + r * Math.sin(a1)},
+            p3: {x: cx + r * Math.cos(am), y: cy + r * Math.sin(am)}};
+  }
+  return {
+    shapes: [
+      {id: "import-1", type: "line", a: {x: 0, y: 0}, b: {x: 8, y: 0}},
+      {id: "import-2", type: "line", a: {x: 0, y: 0}, b: {x: 0, y: 4}},
+      {id: "import-3", type: "circle", center: {x: 4, y: 2}, radius: r},
+      quarter("import-4", 0, 0, 0), quarter("import-5", 8, 0, Math.PI / 2),
+      quarter("import-6", 8, 4, Math.PI), quarter("import-7", 0, 4, 1.5 * Math.PI)
+    ],
+    cell: {width: 8, height: 4},
+    cell_source: step === "planes" ? "selected-planes" : "view-planes",
+    cell_note: null,
+    planes: {x: [0, 8], y: [0, 4]},
+    counts: {line: 2, circle: 1, arc: 4, spline: 0, polyline: 0},
+    skipped: {"dimension": 2, "filled region": 1},
+    off_plane: false,
+    view: {id: 7001, name: "CUSTOM PATTERN + GUIDE (Brick and roundel)", scale: 1, drafting: true},
+    guide: {pattern_name: "Brick and roundel", target: "model", pattern_id: 7, has_drawing: true}
+  };
+};
+
+PR.simulatedHost.pick_source = function (args) {
+  return PR.simulatedSource(args && args.step);
+};
+
+$("import-card").addEventListener("click", function (event) {
+  var button = event.target.closest("[data-action]");
+  if (!button || button.disabled) return;
+  var action = button.dataset.action;
+  var source = PR.pendingSource;
+  if (action === "accept") PR.acceptImport();
+  else if (action === "cancel") PR.closeImportCard();
+  else if (action === "pick-again") PR.pickFromRevit();
+  else if (action === "pick-planes") PR.pickFromRevit("planes");
+  else if (action === "open-saved" && source && source.guide) {
+    PR.openProjectPatternById(source.guide.pattern_id).then(function (opened) {
+      if (opened) PR.closeImportCard();
+    });
+  }
+});
+

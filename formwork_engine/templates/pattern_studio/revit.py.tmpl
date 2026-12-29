@@ -1,0 +1,986 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Pattern Studio: reading the model, and drawing the guide view (generated, managed file).
+
+script.py opens the window and decides what to write. The functions here that change the
+model say so, and each expects to run inside a transaction or opens its own.
+"""
+from __future__ import absolute_import, print_function
+import json
+import math
+
+from System.Collections.Generic import List
+from Autodesk.Revit.DB import (
+    Arc, BuiltInParameter, CurveElement, CurveLoop, DetailCurve, Dimension, Element, ElementId,
+    ElementOwnerViewFilter, ElementTransformUtils, FilledRegion, FilledRegionType, FillPatternElement,
+    FillPatternTarget, FilteredElementCollector, IndependentTag, Line, ModelUpdatesStatus, ReferencePlane, TextNote,
+    Transaction, TransactionStatus, View, ViewDrafting, ViewDuplicateOption, ViewFamily, ViewFamilyType,
+    ViewSheet, WorksharingUtils, XYZ,
+)
+
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+import {{ ns }}_pattern_guide_view as guide_view
+import {{ ns }}_pattern_library as library
+import {{ ns }}_pattern_pattern_file as pattern_file
+import {{ ns }}_pattern_source_import as source_import
+import {{ ns }}_pattern_storage as storage
+
+__author__ = {{ author_literal }}
+# A drafting view of this name, if the project has one, is what each guide view is copied
+# from, reference planes and dimensions included. Without one, guide views are plain.
+GUIDE_VIEW_ANCHOR = "CUSTOM PATTERN + GUIDE"
+PLAIN_VIEW_NOTE = ("This project has no drafting view named '{}' to copy, so the guide view is a plain one, "
+                   "without reference planes or dimensions.").format(GUIDE_VIEW_ANCHOR)
+# A view template controls scale when it includes any of these.
+GUIDE_SCALE_PARAMETERS = (
+    BuiltInParameter.VIEW_SCALE_PULLDOWN_IMPERIAL,
+    BuiltInParameter.VIEW_SCALE_PULLDOWN_METRIC,
+    BuiltInParameter.VIEW_SCALE,
+)
+# Plane moves smaller than this are skipped; plane spacing must match the cell
+# to within PLANE_CHECK_TOLERANCE after the move (both in feet).
+PLANE_MOVE_TOLERANCE = 1.0e-9
+PLANE_CHECK_TOLERANCE = 1.0e-6
+# Curve classes the import types; anything else becomes one polyline.
+TYPED_CURVES = ("Line", "Arc", "Ellipse", "HermiteSpline", "NurbSpline")
+# Revit samples per sampled curve (source_import keeps the fewest its polyline
+# needs): 129 on a bound curve (ends included), 128 around a closed one.
+CURVE_SAMPLES = 128
+# The spread of depths along the view direction above which the selection
+# was projected onto the view plane (feet).
+OFF_PLANE_TOLERANCE = 0.001
+
+
+def final_answer(transaction):
+    """Ask for a modal failure dialog, so Commit answers for good. A pending answer would leave
+    the transaction group unable to close."""
+    options = transaction.GetFailureHandlingOptions()
+    options.SetForcedModalHandling(True)
+    transaction.SetFailureHandlingOptions(options)
+
+
+def _target(model_pattern):
+    return FillPatternTarget.Model if model_pattern else FillPatternTarget.Drafting
+
+
+def _element_name(element):
+    """The element's name, read through Element.Name.
+
+    Under pyRevit's IronPython, ElementType (a FilledRegionType here) hides
+    Element.Name with an ambiguous getter and setter, so ``element.Name`` raises
+    AttributeError. Swallowed, that made every same-named filled region type
+    look absent, and a second Create failed on Duplicate. ``Element.Name.__get__``
+    reads it on every element.
+    """
+    try:
+        return Element.Name.__get__(element) or ""
+    except Exception:
+        try:
+            return element.Name or ""
+        except Exception:
+            return ""
+
+
+# -- importing linework -------------------------------------------------------
+def _point_on_view(point, view):
+    """Project a model point into the active view's right/up coordinate frame."""
+    relative = point - view.Origin
+    return (relative.DotProduct(view.RightDirection),
+            relative.DotProduct(view.UpDirection),
+            relative.DotProduct(view.ViewDirection))
+
+
+def _curve_kind(curve):
+    try:
+        name = curve.GetType().Name
+    except Exception:
+        name = type(curve).__name__
+    return name if name in TYPED_CURVES else "Other"
+
+
+def _curve_facts(curve, view):
+    """The plain facts source_import.shape_from_facts types a curve from.
+
+    Returns (facts, depths): points are (x, y) in the view's frame (feet);
+    depths are every point's distance along the view direction, for the
+    off-plane check.
+    """
+    depths = []
+
+    def flat(point):
+        x, y, z = _point_on_view(point, view)
+        depths.append(z)
+        return (x, y)
+
+    kind = _curve_kind(curve)
+    facts = {"kind": kind}
+    if kind == "Line":
+        facts["a"] = flat(curve.GetEndPoint(0))
+        facts["b"] = flat(curve.GetEndPoint(1))
+        return facts, depths
+    if kind == "Other":
+        facts["tessellated"] = [flat(point) for point in curve.Tessellate()]
+        return facts, depths
+
+    bound = bool(curve.IsBound)
+    facts["bound"] = bound
+    if kind == "HermiteSpline":
+        facts["control_points"] = [flat(point) for point in curve.ControlPoints]
+        facts["periodic"] = bool(curve.IsPeriodic)
+        return facts, depths
+
+    normal = getattr(curve, "Normal", None) if kind in ("Arc", "Ellipse") else None
+    facts["parallel"] = abs(normal.DotProduct(view.ViewDirection)) if normal is not None else 1.0
+    if kind == "Arc" and facts["parallel"] >= 1.0 - source_import.PARALLEL_TOLERANCE:
+        facts["center"] = flat(curve.Center)
+        facts["radius"] = float(curve.Radius)
+        if bound:
+            facts["start"] = flat(curve.GetEndPoint(0))
+            facts["end"] = flat(curve.GetEndPoint(1))
+            facts["mid"] = flat(curve.Evaluate(0.5, True))
+        return facts, depths
+
+    # Normalized evaluation is valid only on a bound curve (Curve.Evaluate
+    # throws ArgumentOutOfRangeException otherwise), so a closed curve is
+    # sampled over its period.
+    if bound:
+        facts["samples"] = [flat(curve.Evaluate(k / float(CURVE_SAMPLES), True))
+                            for k in range(CURVE_SAMPLES + 1)]
+    elif curve.IsCyclic:
+        period = float(curve.Period)
+        facts["samples"] = [flat(curve.Evaluate(k * period / CURVE_SAMPLES, False))
+                            for k in range(CURVE_SAMPLES)]
+    else:
+        facts["samples"] = [flat(point) for point in curve.Tessellate()]
+    return facts, depths
+
+
+def _plane_view_facts(planes, view):
+    """(key, normal x, normal y, point x, point y) in the view's frame.
+
+    ``planes`` is a list of (key, ReferencePlane). The point is the midpoint
+    of the plane's two ends.
+    """
+    facts = []
+    for key, plane in planes:
+        normal = plane.Normal
+        bx, by, _bz = _point_on_view(plane.BubbleEnd, view)
+        fx, fy, _fz = _point_on_view(plane.FreeEnd, view)
+        facts.append((key, normal.DotProduct(view.RightDirection),
+                      normal.DotProduct(view.UpDirection),
+                      (bx + fx) / 2.0, (by + fy) / 2.0))
+    return facts
+
+
+def _skip_kind(element):
+    """How the review card names an element the import doesn't use."""
+    if isinstance(element, FilledRegion):
+        return "filled region"  # its category reads as Detail Items
+    if isinstance(element, Dimension):
+        return "dimension"
+    if isinstance(element, TextNote):
+        return "text note"
+    category = getattr(element, "Category", None)
+    name = getattr(category, "Name", None) if category is not None else None
+    return name.strip().lower() if name else "other"
+
+
+def _guide_link(doc, mark):
+    """The guide view's pattern: name, target, its id if it still exists, and
+    whether it carries a stored Studio drawing."""
+    name = mark["pattern_name"]
+    target = mark["target"]
+    pattern = FillPatternElement.GetFillPatternElementByName(doc, _target(target == "model"), name)
+    has_drawing = False
+    if pattern is not None:
+        try:
+            has_drawing = storage.read_drawing(storage.drawing_schema(), pattern) is not None
+        except Exception as error:
+            log("Pattern Studio import: stored drawing unreadable: {}", error)
+    return {"pattern_name": name, "target": target,
+            "pattern_id": int(eid_int(pattern.Id)) if pattern is not None else None,
+            "has_drawing": has_drawing}
+
+
+def _read_source(doc, view, elements):
+    """The source dict for the page's review card, or None when no linework is usable."""
+    curve_facts = []
+    depths = []
+    selected = []
+    skipped = {}
+    for element in elements:
+        if isinstance(element, ReferencePlane):
+            selected.append((int(eid_int(element.Id)), element))
+            continue
+        curve = None
+        if isinstance(element, CurveElement):
+            try:
+                curve = element.GeometryCurve
+            except Exception:
+                curve = None
+        if curve is None:
+            kind = _skip_kind(element)
+            skipped[kind] = skipped.get(kind, 0) + 1
+            continue
+        facts, curve_depths = _curve_facts(curve, view)
+        curve_facts.append(facts)
+        depths.extend(curve_depths)
+
+    view_planes = [(key, plane) for key, plane in _guide_planes(doc, view).items()]
+    mark = None
+    try:
+        mark = storage.read_guide_mark(storage.guide_view_schema(), view)
+    except Exception as error:
+        log("Pattern Studio import: guide mark unreadable: {}", error)
+    dimension_keys = set()
+    if mark is not None:
+        for dimension in _owned(doc, view, Dimension):
+            dimension_keys |= _referenced_keys(dimension)
+    view_info = {"id": int(eid_int(view.Id)), "name": _element_name(view), "scale": int(view.Scale),
+                 "drafting": isinstance(view, ViewDrafting)}
+    off_plane = bool(depths) and (max(depths) - min(depths)) > OFF_PLANE_TOLERANCE
+    return source_import.build_source(
+        curve_facts, _plane_view_facts(selected, view), _plane_view_facts(view_planes, view),
+        sorted(dimension_keys), mark is not None,
+        _guide_link(doc, mark) if mark is not None else None,
+        view_info, skipped, off_plane)
+
+
+# -- patterns and region types ------------------------------------------------
+def _edit_blockers(doc, labeled):
+    """Why Revit would refuse to change these elements, as sentences.
+
+    In a workshared model an element someone else owns, or one changed in
+    the central model since this copy loaded, can't be edited; the commit
+    would roll back. labeled: [(element, "The drafting pattern 'Foo'")].
+    Ownership is read from the tooltip info: GetCheckoutStatus has an
+    out-parameter overload of the same arity, which IronPython can pick.
+    """
+    if not getattr(doc, "IsWorkshared", False):
+        return []
+    me = (doc.Application.Username or "").strip().lower()
+    out = []
+    for element, label in labeled:
+        if element is None:
+            continue
+        try:
+            owner = (WorksharingUtils.GetWorksharingTooltipInfo(doc, element.Id).Owner or "").strip()
+        except Exception as error:
+            log("Pattern Studio: reading the owner of {} failed: {}", label, error)
+            owner = ""
+        if owner and owner.lower() != me:
+            out.append("{} is being edited by {}. Ask them to synchronize and relinquish it, "
+                       "then try again.".format(label, owner))
+            continue
+        try:
+            status = WorksharingUtils.GetModelUpdatesStatus(doc, element.Id)
+        except Exception as error:
+            log("Pattern Studio: reading the update status of {} failed: {}", label, error)
+            status = None
+        if status in (ModelUpdatesStatus.UpdatedInCentral, ModelUpdatesStatus.DeletedInCentral):
+            out.append("{} has changed in the central model since this copy was opened. "
+                       "Reload Latest, then try again.".format(label))
+    return out
+
+
+def _updates_opened(payload, existing):
+    """True when this run updates the pattern the page opened."""
+    opened_id = payload.get("source_pattern_id")
+    if opened_id is None:
+        return False
+    try:
+        return eid_int(existing.Id) == int(opened_id)
+    except Exception:
+        return False
+
+
+def edit_blockers(doc, payload, name, is_model, existing):
+    """_edit_blockers for the pattern, the region type and the guide view a run would change."""
+    kind = "model" if is_model else "drafting"
+    labeled = [(existing, "The {} pattern '{}'".format(kind, name))]
+    if payload.get("create_region_type"):
+        region_type, type_name, _ = _region_type_for(doc, name, kind)
+        labeled.append((region_type, "The filled region type '{}'".format(type_name)))
+    if payload.get("create_guide_view"):
+        guide = _marked_guide_view(doc, name, kind)
+        if guide is not None:
+            view = doc.GetElement(eid(guide["id"]))
+            labeled.append((view, "The guide view '{}'".format(guide["name"])))
+            if getattr(doc, "IsWorkshared", False):
+                inside = "Part of the guide view '{}'".format(guide["name"])
+                found = _edit_blockers(doc, [(element, inside) for element in _refreshed_elements(doc, view, payload)])
+                return _edit_blockers(doc, labeled) + found[:1]     # one line's reason is enough
+    return _edit_blockers(doc, labeled)
+
+
+def opened_note(doc, payload, name):
+    """A warning when the pattern being updated was renamed or deleted in Revit after it was
+    opened: the run then creates a pattern instead."""
+    opened_id = payload.get("source_pattern_id")
+    if opened_id is None:
+        return None
+    try:
+        element = doc.GetElement(eid(int(opened_id)))
+    except Exception:
+        element = None
+    if element is None or not isinstance(element, FillPatternElement):
+        return "The pattern you opened is no longer in the project, so this creates '{}' again.".format(name)
+    current = element.GetFillPattern().Name
+    if current != name:
+        return ("The pattern you opened is now named '{}' in the project, so this creates "
+                "a new pattern '{}' instead of updating it.".format(current, name))
+    return None
+
+
+def find_pattern(doc, name, is_model):
+    return FillPatternElement.GetFillPatternElementByName(doc, _target(is_model), name)
+
+
+def usage_note(doc, name, existing):
+    """What updating the existing pattern changes, or None if it could not be counted."""
+    try:
+        return library.usage_sentence(name, library.usage_counts(doc, existing.Id))
+    except Exception as error:
+        log("Pattern Studio: usage count failed: {}", error)
+        return None
+
+
+def pattern_details(doc, pattern_id):
+    """One project pattern for the page: its grids, its stored drawing, and what uses it."""
+    element = doc.GetElement(eid(int(pattern_id)))
+    if element is None or not isinstance(element, FillPatternElement):
+        raise RuntimeError("That fill pattern is no longer in the project.")
+    pattern = element.GetFillPattern()
+    grids = library.pattern_grids(element)
+    studio, stored = None, storage.read_drawing(storage.drawing_schema(), element)
+    if stored is not None:
+        try:
+            studio = {"drawing": json.loads(stored["drawing"]),
+                      "fingerprint_ok": stored["fingerprint"] == library.grids_fingerprint(grids)}
+        except ValueError as error:
+            log("Pattern Studio: the stored drawing is unreadable: {}", error)
+    target = library.target_name(pattern)
+    return {
+        "id": int(eid_int(element.Id)), "name": pattern.Name, "target": target,
+        "host_orientation": library.orientation_name(pattern.HostOrientation),
+        "grids": grids, "studio": studio, "usage": library.usage_counts(doc, element.Id),
+        "guide_view": _marked_guide_view(doc, pattern.Name, target),
+    }
+
+
+def _store_drawing(doc, element, payload):
+    """Store the Studio drawing and a fingerprint of the grids Revit kept.
+
+    Returns a warning string, or None. A failure here never loses the pattern.
+    """
+    drawing = payload.get("studio_drawing")
+    if not drawing:
+        return None
+    try:
+        text = pattern_file.dumps_document(drawing)  # json's own escaping fails on IronPython
+    except Exception as error:
+        return "The drawing could not be stored with the pattern ({}); it will reopen rebuilt.".format(error)
+    if len(text) > storage.DRAWING_MAX_CHARS:
+        return "The drawing is too large to store with the pattern; it will reopen rebuilt from its lines."
+    transaction = Transaction(doc, "Store Pattern Studio Drawing")
+    try:
+        fingerprint = library.grids_fingerprint(library.pattern_grids(element))
+        transaction.Start()
+        storage.write_drawing(storage.drawing_schema(), element, text, fingerprint)
+        final_answer(transaction)
+        status = transaction.Commit()
+        if status != TransactionStatus.Committed:
+            return "The drawing could not be stored with the pattern ({}); it will reopen rebuilt.".format(status)
+    except Exception as error:
+        if transaction.HasStarted() and not transaction.HasEnded():
+            transaction.RollBack()
+        log("Pattern Studio: storing the drawing failed: {}", error)
+        return "The drawing could not be stored with the pattern ({}); it will reopen rebuilt.".format(error)
+    return None
+
+
+def _find_named_view(doc, name, drafting_only=False):
+    """Find an exact, case-insensitive view name without changing the document."""
+    normalized = (name or "").strip().lower()
+    if not normalized:
+        return None
+    for view in FilteredElementCollector(doc).OfClass(View):
+        if drafting_only and (not isinstance(view, ViewDrafting) or view.IsTemplate):
+            continue
+        if _element_name(view).strip().lower() == normalized:
+            return view
+    return None
+
+
+def _find_region_type(doc, name):
+    normalized = (name or "").strip().lower()
+    for region_type in FilteredElementCollector(doc).OfClass(FilledRegionType):
+        if _element_name(region_type).strip().lower() == normalized:
+            return region_type
+    return None
+
+
+def _pattern_target_key(doc, pattern_id):
+    """"model" or "drafting" for the fill pattern ``pattern_id`` names, else None."""
+    if pattern_id is None or pattern_id == ElementId.InvalidElementId:
+        return None
+    pattern = doc.GetElement(pattern_id)
+    if not isinstance(pattern, FillPatternElement):
+        return None
+    target = pattern.GetFillPattern().Target
+    if target == FillPatternTarget.Model:
+        return "model"
+    if target == FillPatternTarget.Drafting:
+        return "drafting"
+    return None
+
+
+def _region_type_for(doc, name, target_key):
+    """The filled region type this pattern uses: (element or None, its name, a note or None).
+
+    Never one that shows a pattern of the other target, because every region of that type
+    would change with it."""
+    def shows(region_type):
+        return None if region_type is None else _pattern_target_key(doc, region_type.ForegroundPatternId)
+    found = _find_region_type(doc, name)
+    type_name, note = guide_view.region_type_plan(name, target_key, shows(found))
+    if note is None:
+        return found, type_name, None
+    first, number = type_name, 2
+    found = _find_region_type(doc, type_name)
+    while shows(found) not in (None, target_key):
+        type_name = "{} {}".format(first, number)
+        number += 1
+        found = _find_region_type(doc, type_name)
+    return found, type_name, note.replace(first, type_name)
+
+
+def _ensure_region_type(doc, name, pattern_id, target_key):
+    """Create or update the filled region type that shows the new pattern.
+
+    It is the same-named type, unless that type already shows a fill pattern of
+    the other target: then this pattern uses "<name> (model)" or
+    "<name> (drafting)" (guide_view.region_type_plan), so model "Foo" and
+    drafting "Foo" never re-point one type between them.
+
+    Returns (region type, "Created" or "Updated", its name, a note or None).
+    """
+    region_type, type_name, note = _region_type_for(doc, name, target_key)
+    action = "Updated"
+    if region_type is None:
+        source = FilteredElementCollector(doc).OfClass(
+            FilledRegionType).FirstElement()
+        if source is None:
+            raise RuntimeError("This project has no filled region type to duplicate.")
+        region_type = source.Duplicate(type_name)
+        action = "Created"
+    region_type.ForegroundPatternId = pattern_id
+    return region_type, action, type_name, note
+
+
+# -- the guide view -------------------------------------------------------------
+# A copy of the project's anchor view, with its detailing: its reference planes are moved
+# to bound one cell (the dimensions on them follow), the drawing goes inside them, and a
+# 3 x 3 sample region sits beside them. Pattern Studio marks the views it makes and
+# refreshes its own on a later run. It all happens in one transaction, so a failure rolls
+# back the whole view and nothing else. The math is in guide_view.
+def _owned(doc, view, element_class):
+    """Elements of one class that belong to the view (its own detailing)."""
+    return list(FilteredElementCollector(doc).OfClass(element_class)
+                .WherePasses(ElementOwnerViewFilter(view.Id)))
+
+
+def _attached(doc, elements):
+    """The dimensions, tags and notes other people hung on these elements. Revit deletes them too."""
+    mine, found = set(eid_int(element.Id) for element in elements), {}
+    for element in elements:
+        for element_id in element.GetDependentElements(None):
+            other = doc.GetElement(element_id)
+            if eid_int(element_id) not in mine and isinstance(other, (Dimension, IndependentTag, TextNote)):
+                found[eid_int(element_id)] = other
+    return list(found.values())
+
+
+def _delete(doc, elements):
+    ids = [element.Id for element in elements]
+    if ids:
+        doc.Delete(List[ElementId](ids))
+    return len(ids)
+
+
+def _guide_planes(doc, view):
+    """The reference planes drawn in the guide view, by integer id.
+
+    Found by owner view and by a view collector, in case the view collector skips
+    one it does not consider visible. Call after a regeneration.
+    """
+    planes = {}
+    for plane in _owned(doc, view, ReferencePlane):
+        planes[eid_int(plane.Id)] = plane
+    for plane in FilteredElementCollector(doc, view.Id).OfClass(ReferencePlane):
+        planes[eid_int(plane.Id)] = plane
+    return planes
+
+
+def _plane_facts(planes):
+    """(key, normal x, normal y, point x, point y) for guide_view."""
+    facts = []
+    for key, plane in planes.items():
+        normal = plane.Normal
+        bubble = plane.BubbleEnd
+        free = plane.FreeEnd
+        facts.append((key, normal.X, normal.Y,
+                      (bubble.X + free.X) / 2.0, (bubble.Y + free.Y) / 2.0))
+    return facts
+
+
+def _referenced_keys(dimension):
+    """Integer ids of the elements a dimension measures between."""
+    return set(eid_int(reference.ElementId) for reference in dimension.References)
+
+
+def _unlock(dimension):
+    """Unlock a dimension so the planes it measures can move.
+
+    Dimension.IsLocked cannot be set on a multi-segment dimension; its segments
+    carry their own locks. Returns what was unlocked, to lock again.
+    """
+    parts = list(dimension.Segments) if dimension.NumberOfSegments > 1 else [dimension]
+    locked = [part for part in parts if part.IsLocked]
+    for part in locked:
+        part.IsLocked = False
+    return locked
+
+
+def _fit_planes(doc, view, cell_width, cell_height, k, refresh, own=None):
+    """Move the right and top planes one cell from the left and bottom ones.
+
+    Returns (x0, y0, action, warning): the cell's (0, 0) in the view, and
+    guide_view.fit_plan's action ("fit", "remove", or "keep") and warning.
+    A plain view has no planes to fit ("none"). On a refresh ``own`` holds the
+    ids of the planes the view was made with; any others are someone else's.
+    Only a fresh copy of the anchor ever loses its planes and dimensions
+    ("remove"). A refreshed view's planes are never deleted: when its planes
+    are not the expected four, even counting only the ones its dimensions
+    measure, they are all left as they are ("keep"). Either way the guide is
+    then drawn at (0, 0).
+    """
+    doc.Regenerate()
+    planes = _guide_planes(doc, view)
+    dimensions = _owned(doc, view, Dimension)
+    if refresh:
+        planes = dict((key, plane) for key, plane in planes.items() if key in (own or ()))
+    if not planes:
+        return 0.0, 0.0, "none", None
+    measured = set()
+    for dimension in dimensions:
+        measured |= _referenced_keys(dimension)
+    plan = guide_view.fit_plan(_plane_facts(planes), measured, refresh)
+    if plan["action"] == "remove":
+        log("Pattern Studio guide view: {} reference plane(s) in the new copy are not the"
+            " expected four; deleting them and {} dimension(s)", len(planes), len(dimensions))
+        _delete(doc, dimensions)
+        _delete(doc, list(planes.values()))
+        return 0.0, 0.0, plan["action"], plan["warning"]
+    if plan["action"] == "keep":
+        log("Pattern Studio guide view: {} reference plane(s) in the refreshed view are not"
+            " the expected four; leaving them and {} dimension(s) as they are",
+            len(planes), len(dimensions))
+        return 0.0, 0.0, plan["action"], plan["warning"]
+
+    box = plan["box"]
+    keys = set([box["left"], box["right"], box["bottom"], box["top"]])
+    # Dimensions between these planes only, and locked again once the planes have moved.
+    unlocked = [dimension for dimension in dimensions if _referenced_keys(dimension) and _referenced_keys(dimension) <= keys]
+    unlocked = [parts for parts in (_unlock(dimension) for dimension in unlocked) if parts]
+    dx, dy = guide_view.plane_moves(box, cell_width, cell_height, k)
+    for key, translation in ((box["right"], XYZ(dx, 0.0, 0.0)),
+                             (box["top"], XYZ(0.0, dy, 0.0))):
+        if abs(translation.X) + abs(translation.Y) <= PLANE_MOVE_TOLERANCE:
+            continue
+        plane = planes[key]
+        if plane.Pinned:
+            plane.Pinned = False
+        ElementTransformUtils.MoveElement(doc, plane.Id, translation)
+    doc.Regenerate()
+
+    # Read the four planes back: the dimensions must read the cell, so a plane
+    # that a constraint held in place is an error, not a guess.
+    moved = guide_view.classify_planes(_plane_facts(dict((key, planes[key]) for key in keys)))
+    if (moved is None
+            or abs((moved["x_right"] - moved["x_left"]) - cell_width * k) > PLANE_CHECK_TOLERANCE
+            or abs((moved["y_top"] - moved["y_bottom"]) - cell_height * k) > PLANE_CHECK_TOLERANCE):
+        raise RuntimeError(
+            "the reference planes did not move to one cell apart; a constraint in the "
+            "anchor view may be holding them")
+    for parts in unlocked:
+        for part in parts:
+            part.IsLocked = True
+    return moved["x_left"], moved["y_bottom"], plan["action"], None
+
+
+def _template_controls_scale(doc, view):
+    template_id = view.ViewTemplateId
+    if template_id is None or template_id == ElementId.InvalidElementId:
+        return False
+    template = doc.GetElement(template_id)
+    if template is None:
+        return False
+    return guide_view.template_controls(
+        [eid_int(parameter_id) for parameter_id in template.GetTemplateParameterIds()],
+        [eid_int(parameter_id)
+         for parameter_id in template.GetNonControlledTemplateParameterIds()],
+        [int(parameter) for parameter in GUIDE_SCALE_PARAMETERS])
+
+
+def _true_size(doc, view, target_key):
+    """Draw a drafting guide at 12" = 1'-0". Returns notes for the result log."""
+    controls = False
+    if target_key == "drafting" and view.Scale != 1:
+        controls = _template_controls_scale(doc, view)
+    plan = guide_view.scale_plan(target_key, view.Scale, controls)
+    notes = []
+    if plan["remove_template"]:
+        # A view keeps its applied settings when its template is removed.
+        view.ViewTemplateId = ElementId.InvalidElementId
+        notes.append(guide_view.TEMPLATE_NOTE)
+    if plan["set_scale"]:
+        view.Scale = 1
+    if target_key == "drafting":
+        # A template that holds the scale in a way the check above misses puts
+        # its scale back on regeneration, and the guide would be drawn 8 times
+        # too big. Read the scale back rather than trust the setter.
+        doc.Regenerate()
+        if view.Scale != 1:
+            raise RuntimeError(guide_view.true_size_error(view.Scale))
+    return notes
+
+
+def _draw_linework(doc, view, line_tuples, x0, y0, k):
+    """Detail lines for the compiled cell, in the default detail line style.
+
+    Returns (the new detail curves, how many segments were too short to draw).
+    """
+    placed, skipped = guide_view.place_segments(
+        line_tuples, x0, y0, k, doc.Application.ShortCurveTolerance)
+    curves = []
+    for start, end in placed:
+        curves.append(doc.Create.NewDetailCurve(view, Line.CreateBound(
+            XYZ(start[0], start[1], 0.0), XYZ(end[0], end[1], 0.0))))
+    return curves, skipped
+
+
+def _draw_shapes(doc, view, placed):
+    """Detail curves for the drawing, as guide_view.place_shapes placed it: lines,
+    three-point arcs, and whole circles, in the default detail line style.
+
+    A whole circle is one closed arc (Revit 2026 stores a detail circle that
+    way); if Revit refuses a closed arc it is drawn as two half arcs.
+    """
+    curves = []
+    refused = 0
+    for shape in placed:
+        if shape[0] == "line":
+            curve = doc.Create.NewDetailCurve(view, Line.CreateBound(
+                XYZ(shape[1][0], shape[1][1], 0.0), XYZ(shape[2][0], shape[2][1], 0.0)))
+        elif shape[0] == "arc":
+            first, last = XYZ(shape[1][0], shape[1][1], 0.0), XYZ(shape[2][0], shape[2][1], 0.0)
+            try:
+                bend = Arc.Create(first, last, XYZ(shape[3][0], shape[3][1], 0.0))
+            except Exception as error:
+                # Revit refuses a radius past 30,000 ft. An arc that flat is a line.
+                log("Pattern Studio guide view: a nearly flat arc drawn as a line ({})", error)
+                bend = Line.CreateBound(first, last)
+            curve = doc.Create.NewDetailCurve(view, bend)
+        else:
+            center = XYZ(shape[1][0], shape[1][1], 0.0)
+            x_axis, y_axis = XYZ(1.0, 0.0, 0.0), XYZ(0.0, 1.0, 0.0)
+            # NewDetailCurve's documentation wants a bound curve and may
+            # return null instead of throwing: either way, two halves.
+            try:
+                curve = doc.Create.NewDetailCurve(view, Arc.Create(
+                    center, shape[2], 0.0, 2.0 * math.pi, x_axis, y_axis))
+            except Exception as error:
+                log("Pattern Studio guide view: a whole circle refused ({})", error)
+                curve = None
+            if curve is None:
+                log("Pattern Studio guide view: a whole circle drawn as two halves")
+                for start in (0.0, math.pi):
+                    half = doc.Create.NewDetailCurve(view, Arc.Create(
+                        center, shape[2], start, start + math.pi, x_axis, y_axis))
+                    if half is None:
+                        refused += 1
+                    else:
+                        curves.append(half)
+                continue
+        if curve is None:
+            refused += 1
+        else:
+            curves.append(curve)
+    return curves, refused
+
+
+def _owned_by(doc, view, element_ids, classes):
+    """The elements among these ids that still exist, are of these classes, and belong to the view."""
+    view_key = eid_int(view.Id)
+    elements = [doc.GetElement(element_id) for element_id in element_ids or ()]
+    return [element for element in elements
+            if element is not None and isinstance(element, classes) and eid_int(element.OwnerViewId) == view_key]
+
+
+def _replace_picked(doc, view, picked_ids):
+    """Delete the linework picked from this view, which the drawing replaces.
+
+    Only detail curves this view owns, and only those that still exist (lines
+    an earlier run drew are already gone). Returns how many were deleted, and
+    how many dimensions, tags and notes went with them.
+    """
+    doomed = _owned_by(doc, view, [eid(key) for key in picked_ids or ()], DetailCurve)
+    attached = len(_attached(doc, doomed))
+    _delete(doc, doomed)
+    return len(doomed), attached
+
+
+def _draw_region(doc, view, region_type_id, x0, y0, view_width, view_height):
+    """One filled region exactly 3 x 3 cells, on whole-cell multiples."""
+    min_x, min_y, max_x, max_y = guide_view.region_rectangle(x0, y0, view_width, view_height)
+    points = [
+        XYZ(min_x, min_y, 0.0),
+        XYZ(max_x, min_y, 0.0),
+        XYZ(max_x, max_y, 0.0),
+        XYZ(min_x, max_y, 0.0),
+    ]
+    boundary = CurveLoop()
+    for index in range(4):
+        boundary.Append(Line.CreateBound(points[index], points[(index + 1) % 4]))
+    loops = List[CurveLoop]()
+    loops.Add(boundary)
+    return FilledRegion.Create(doc, region_type_id, view.Id, loops)
+
+
+def _survey_views(doc, schema):
+    """Facts about every view for guide_view.choose_guide_view.
+
+    Returns (facts, views by integer id). Sheets are left out: a sheet's name
+    is not a view name. Only a drafting view that is not a template can be one
+    of ours.
+    """
+    facts = []
+    views = {}
+    for view in FilteredElementCollector(doc).OfClass(View):
+        if isinstance(view, ViewSheet):
+            continue
+        key = eid_int(view.Id)
+        drafting = isinstance(view, ViewDrafting) and not view.IsTemplate
+        mark = None
+        if schema is not None and drafting:
+            mark = storage.read_guide_mark(schema, view)
+        facts.append({"key": key, "name": _element_name(view),
+                      "drafting": drafting, "mark": mark})
+        views[key] = view
+    return facts, views
+
+
+def _marked_guide_view(doc, pattern_name, target_key):
+    """The drafting view Pattern Studio made for this pattern and target, found
+    by its mark whatever it is called now, as {"id", "name"}; None when there
+    is none. The anchor is never one.
+
+    An opened pattern that has one ticks Guide view in the page, so an Update
+    redraws the view's lines too: they are redrawn only when the run asks for
+    the guide view.
+    A view that can't be read is no guide view: it never stops a pattern
+    opening.
+    """
+    try:
+        schema = storage.guide_view_schema()
+        facts, _views = _survey_views(doc, schema)
+        anchor = _find_named_view(doc, GUIDE_VIEW_ANCHOR, drafting_only=True)
+        choice = guide_view.choose_guide_view(pattern_name, target_key, facts,
+                                       exclude_key=eid_int(anchor.Id) if anchor is not None else None)
+    except Exception as error:
+        log("Pattern Studio get_pattern: the guide view was not read: {}", error)
+        return None
+    if choice.get("action") != "refresh":
+        return None
+    return {"id": int(choice["key"]), "name": choice["name"]}
+
+
+def _duplicate_anchor(doc, anchor, name):
+    """Copy the anchor with its detailing, name it, and drop its instruction notes."""
+    if not anchor.CanViewBeDuplicated(ViewDuplicateOption.WithDetailing):
+        raise RuntimeError(
+            "the '{}' drafting view cannot be duplicated with its detailing"
+            .format(GUIDE_VIEW_ANCHOR))
+    view = doc.GetElement(anchor.Duplicate(ViewDuplicateOption.WithDetailing))
+    view.Name = name
+    # The notes describe the manual workflow this view replaces.
+    _delete(doc, _owned(doc, view, TextNote))
+    return view
+
+
+def _plain_view(doc, name):
+    """A new drafting view, for a project without the anchor view."""
+    for family_type in FilteredElementCollector(doc).OfClass(ViewFamilyType):
+        if family_type.ViewFamily == ViewFamily.Drafting:
+            view = ViewDrafting.Create(doc, family_type.Id)
+            view.Name = name
+            return view
+    raise RuntimeError("this project has no drafting view type")
+
+
+def _clear_guide_drawing(doc, view, drawn_ids):
+    """Delete the detail lines and filled region an earlier run drew in the view.
+
+    Only the ids the view's mark recorded, and of those only the ones that
+    still exist, are a detail line or filled region, and belong to this view.
+    Anything else in the view, such as lines or regions someone added by hand,
+    is never touched. (A view duplicated by hand can carry the original's ids
+    in its mark; the owner check keeps them out.) Returns how many dimensions,
+    tags and notes went with the old lines, because Revit removes those too.
+    """
+    doomed = _owned_by(doc, view, drawn_ids, (DetailCurve, FilledRegion))
+    attached = len(_attached(doc, doomed))
+    _delete(doc, doomed)
+    return attached
+
+
+def _refreshed_elements(doc, view, payload):
+    """What a refresh changes inside its guide view: the lines and region an earlier run drew,
+    the lines the drawing was picked from, whatever is attached to those, and the planes the
+    view was made with and the dimensions between them."""
+    mark = storage.read_guide_mark(storage.guide_view_schema(), view) or {}
+    found = _owned_by(doc, view, mark.get("drawn_ids"), (DetailCurve, FilledRegion))
+    if payload.get("source_view_id") == eid_int(view.Id):
+        found += _owned_by(doc, view, [eid(int(key)) for key in payload.get("source_picked_ids") or ()], DetailCurve)
+    found += _attached(doc, found)
+    planes = set(eid_int(key) for key in mark.get("plane_ids") or ())
+    found += [plane for key, plane in _guide_planes(doc, view).items() if key in planes]
+    return found + [dimension for dimension in _owned(doc, view, Dimension)
+                    if _referenced_keys(dimension) and _referenced_keys(dimension) <= planes]
+
+
+def _build_guide_view(doc, anchor, pattern_name, target_key, region_type_id,
+                      cell_width, cell_height, line_tuples, cell_text,
+                      shapes=None, unit=None, source_view_id=None, replace_ids=()):
+    """Create or refresh the pattern's guide view in its own transaction.
+
+    The view shows the drawing as real curves: ``shapes`` is the page's
+    guide_shapes in ``unit``, drawn on every run, authored and not clipped.
+    ``anchor`` is the view to copy, or None for a plain one.
+    With no shapes (a row offset) it draws the compiled ``line_tuples``.
+    When the view refreshed is the one the drawing was picked from
+    (``source_view_id``), the picked lines (``replace_ids``) are deleted:
+    the drawing replaces them.
+
+    Returns {"id", "name", "log", "warnings"}; "id" and "name" are None when
+    the cell is too small to draw and no view was touched. On any error the
+    transaction is rolled back, so the view is either finished or untouched,
+    and the error is raised for the caller to report; the pattern and region
+    type are kept.
+    """
+    # Every guide view is drawn at true size: a model pattern at any scale
+    # (k = 1), a drafting one at 12" = 1'-0" (_true_size makes k = 1).
+    true_k = guide_view.view_length_multiplier(target_key, 1)
+    if guide_view.region_too_small(cell_width * true_k, cell_height * true_k,
+                            doc.Application.ShortCurveTolerance):
+        log("Pattern Studio guide view: skipped; a 3 x 3 region of a {} x {} ft cell is"
+            " shorter than Revit's shortest line", cell_width, cell_height)
+        return {"id": None, "name": None, "log": [], "warnings": [guide_view.TOO_SMALL_WARNING]}
+
+    warnings = []
+    notes = []
+    schema = None
+    try:
+        schema = storage.guide_view_schema()
+    except Exception as error:
+        # Without the schema no view reads as ours and none can be marked.
+        log("Pattern Studio guide view: guide-view schema unavailable: {}", error)
+
+    facts, views = _survey_views(doc, schema)
+    marks = dict((fact["key"], fact["mark"]) for fact in facts)
+    choice = guide_view.choose_guide_view(pattern_name, target_key, facts,
+                                   exclude_key=eid_int(anchor.Id) if anchor is not None else None)
+    refresh = choice["action"] == "refresh"
+    log("Pattern Studio guide view: {} '{}'", choice["action"], choice["name"])
+
+    transaction = Transaction(doc, "Pattern Studio Guide View")
+    transaction.Start()
+    try:
+        attached = 0
+        if refresh:
+            view = views[choice["key"]]
+            attached = _clear_guide_drawing(doc, view, (marks.get(choice["key"]) or {}).get("drawn_ids"))
+            notes.append(guide_view.refresh_note(_element_name(view)))
+        else:
+            if anchor is not None:
+                view = _duplicate_anchor(doc, anchor, choice["name"])
+            else:
+                view = _plain_view(doc, choice["name"])
+                notes.append(PLAIN_VIEW_NOTE)
+            naming = guide_view.naming_note(choice)
+            if naming:
+                notes.append(naming)
+
+        notes.extend(_true_size(doc, view, target_key))
+        k = guide_view.view_length_multiplier(target_key, view.Scale)
+        own = [eid_int(element_id) for element_id in (marks.get(choice["key"]) or {}).get("plane_ids") or ()] if refresh else None
+        x0, y0, planes, planes_warning = _fit_planes(
+            doc, view, cell_width, cell_height, k, refresh, own)
+        if planes == "none" and anchor is not None and not refresh:
+            warnings.append(guide_view.PLANES_WARNING)
+        # A fresh copy's planes are the template's. Remember them, so a refresh fits no others.
+        plane_ids = [plane.Id for key, plane in _guide_planes(doc, view).items() if own is None or key in own]
+        if planes_warning:
+            warnings.append(planes_warning)
+        replaced = 0
+        if (refresh and source_view_id is not None
+                and int(eid_int(view.Id)) == int(source_view_id)):
+            replaced, more = _replace_picked(doc, view, replace_ids)
+            attached += more
+        if attached:
+            warnings.append("Redrawing the guide view removed {} that someone had attached to its old lines.".format(
+                "1 dimension, tag or note" if attached == 1 else "{} dimensions, tags or notes".format(attached)))
+        if shapes is not None:
+            placed, skipped = guide_view.place_shapes(
+                shapes, unit, x0, y0, k, doc.Application.ShortCurveTolerance)
+            curves, refused = _draw_shapes(doc, view, placed)
+            skipped += refused
+        else:
+            curves, skipped = _draw_linework(doc, view, line_tuples, x0, y0, k)
+        region = _draw_region(doc, view, region_type_id, x0, y0,
+                              cell_width * k, cell_height * k)
+
+        marked = False
+        drawn_ids = [curve.Id for curve in curves] + [region.Id]
+        if schema is not None:
+            try:
+                storage.write_guide_mark(schema, view, pattern_name, target_key, drawn_ids, plane_ids)
+                marked = True
+            except Exception as error:
+                if refresh:
+                    # The old mark would point at lines that are gone, and the next refresh
+                    # would draw over these. Leave the view as it was instead.
+                    raise
+                log("Pattern Studio guide view: mark not written: {}", error)
+        if not marked:
+            warnings.append(guide_view.MARK_WARNING)
+
+        name = _element_name(view)
+        view_key = eid_int(view.Id)
+        final_answer(transaction)
+        status = transaction.Commit()
+        if status != TransactionStatus.Committed:
+            raise RuntimeError(
+                "Revit did not commit the guide view (status {})".format(status))
+    except Exception:
+        if transaction.HasStarted() and not transaction.HasEnded():
+            transaction.RollBack()
+        raise
+
+    log("Pattern Studio guide view: '{}' (id={}) k={} lines={} skipped={} planes={}",
+        name, view_key, k, len(curves), skipped, planes)
+    notes.append(guide_view.guide_summary(name, cell_text, planes == "fit", len(curves), skipped,
+                                   planes_kept=planes == "keep", replaced=replaced))
+    return {"id": view_key, "name": name, "log": notes, "warnings": warnings}

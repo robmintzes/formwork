@@ -6,7 +6,8 @@ Usage:
 
 Inside Revit a tool page loads from two virtual hosts that only the web host maps. This
 serves the same generated files on 127.0.0.1 and rewrites those two host names, and
-nothing else. Every request re-renders from the templates, so a refresh shows an edit.
+nothing else. A refresh shows an edit: the files are generated again whenever a template
+or the profile has changed.
 """
 
 from __future__ import annotations
@@ -61,11 +62,25 @@ def site(profile: Profile, tool: ToolPort) -> dict[str, bytes]:
     return pages
 
 
+def newest_change(profile_name: str) -> float:
+    folders = (ROOT / "formwork_engine" / "templates", ROOT / "profiles" / profile_name)
+    return max(path.stat().st_mtime for folder in folders for path in folder.rglob("*"))
+
+
 def handler(profile_name: str, tool: ToolPort) -> type[BaseHTTPRequestHandler]:
+    made: dict[float, dict[str, bytes]] = {}
+
+    def pages() -> dict[str, bytes]:
+        changed = newest_change(profile_name)
+        if changed not in made:
+            made.clear()
+            made[changed] = site(load(profile_name), tool)
+        return made[changed]
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 - the base class names it
             path = self.path.split("?", 1)[0].lstrip("/") or "tool.html"
-            content = site(load(profile_name), tool).get(path)
+            content = pages().get(path)
             if content is None:
                 self.send_error(404)
                 return

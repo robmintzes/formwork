@@ -321,6 +321,216 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R12",
+      "title": "Pattern Studio",
+      "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/patmaker.py",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/engine.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/pattern_library.py",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/library.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/pattern_studio_storage.py",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/storage.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/pattern_file.py",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/pattern_file.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/source_import.py",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/source_import.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/guide_view_math.py",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/guide_view.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/script.py.tmpl",
+            "formwork_engine/templates/pattern_studio/plan.py.tmpl",
+            "formwork_engine/templates/pattern_studio/revit.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/index.html",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/tool.html.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/style.css",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/ps-motion.css",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/ps-motion.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/tool-motion.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/analyze.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/analyze.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/command-catalog.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/command-catalog.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/commands.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/commands.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/decompile.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/decompile.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/dimension.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/dimension.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/dims.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/dims.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/generators.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/generators.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/geometry.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/geometry.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/import-source.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/import-source.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/main.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/main.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/open-pattern.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/open-pattern.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/pattern-file.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/pattern-file.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/pattern-types.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/pattern-types.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/preview.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/preview.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/render.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/render.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/shell.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/shell.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/state.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/state.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/tools.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/tools.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/transform.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/transform.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/underlay.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/underlay.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Materials.panel/Pattern Studio.pushbutton/ui/js/units.js",
+          "targets": [
+            "formwork_engine/templates/pattern_studio/js/units.js.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

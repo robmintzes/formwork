@@ -1,0 +1,455 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Pattern Studio: draw, check and create Revit fill patterns.
+
+Generated, managed file. The page draws and checks; this script reads the model for it, and
+writes only after the window has closed, in one transaction group. Browser callbacks never
+write. Adapted from Rob Mintzes's Pattern Studio, whose pattern engine comes from pyRevit;
+NOTICE.txt beside this file has the credits.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+from pyrevit import DB, forms, revit
+from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+from {{ ui_package }}.selection_guide import SelectionGuide
+import {{ ns }}_pattern_engine as engine
+import {{ ns }}_pattern_guide_view as guide_view
+import {{ ns }}_pattern_library as library
+import {{ ns }}_pattern_pattern_file as pattern_file
+import {{ ns }}_pattern_plan as plan
+import {{ ns }}_pattern_revit as reader
+import {{ ns }}_pattern_storage as storage
+
+__author__ = {{ author_literal }}
+__title__ = "Pattern Studio"
+TITLE = "Pattern Studio"
+HERE = os.path.dirname(os.path.abspath(__file__))
+UNIT_SCALE = {"in": 12.0, "mm": 304.8}
+PICK_GONE = "The linework you picked is no longer in the project. Pick it again."
+PICK_UNUSABLE = "None of the picked lines could be used: they are too short."
+PICK_OTHER_VIEW = "Go back to the view the linework is in, then pick its planes."
+PICK_NOWHERE = "Revit can't pick lines in this view. Open a plan, section, elevation or drafting view and try again."
+
+
+class ClassFilter(ISelectionFilter):
+    """One Revit class at a time: curves for the linework, then reference planes."""
+
+    def __init__(self, wanted):
+        self.wanted = wanted
+
+    def AllowElement(self, element):
+        return isinstance(element, self.wanted)
+
+    def AllowReference(self, reference, point):
+        return False
+
+
+def linework_ids(elements):
+    return [int(eid_int(element.Id)) for element in elements if element is not None and not isinstance(element, DB.ReferencePlane)]
+
+
+class PatternStudioWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True  # the page holds a drawing: it decides whether Escape or the close box may close
+
+    def __init__(self, doc, uidoc, source, restore=None):
+        self.doc, self.uidoc = doc, uidoc
+        self.source = source          # the launch selection, for the page's review card, or None
+        self.restore = restore        # after a run that failed: {"document", "message"}
+        # The linework (not the planes) behind that card, so planes can be picked for it later.
+        self.picked = source["picked_ids"] if source else []
+        self.picked_view = source["view"]["id"] if source else None
+        # Everything picked for each view. A run may replace these lines and no others.
+        self.replaceable = {source["view"]["id"]: set(source["picked_ids"])} if source else {}
+        self.checked_key = None       # the pattern the last check said this run would replace
+        self.pending = None           # what to write once this window has closed
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1320, 860
+        self.MinWidth, self.MinHeight = 1000, 640
+
+    @expose
+    def init_data(self):
+        return {"source": self.source, "unit": "in", "restore": self.restore,
+                "guide_anchor_found": reader._find_named_view(self.doc, reader.GUIDE_VIEW_ANCHOR, drafting_only=True) is not None}
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Pattern Studio client error: {}", message or "(no message)")
+        if stack:
+            log("Pattern Studio client stack: {}", stack)
+        return {"logged": True}
+
+    # -- reading, while the window is open ------------------------------------
+    @expose
+    def pick_source(self, step=None):
+        """Pick linework in Revit and, if the view's own planes don't bound one repeat, four planes.
+
+        ``step="planes"`` picks only the planes, for the linework picked last. Returns the
+        source for the review card, or {"canceled": True}, with a message when there is a
+        reason to give.
+        """
+        planes_only = step == "planes"
+        elements = []
+        if planes_only:
+            elements = [e for e in (self.doc.GetElement(eid(key)) for key in self.picked) if e is not None]
+            if not elements:
+                return {"canceled": True, "message": PICK_GONE}
+            if int(eid_int(self.uidoc.ActiveView.Id)) != self.picked_view:
+                return {"canceled": True, "message": PICK_OTHER_VIEW}
+        try:
+            source, elements = self._pick_source(planes_only, elements)
+        except InvalidOperationException as error:
+            log("Pattern Studio: picking failed: {}", error)
+            return {"canceled": True, "message": PICK_NOWHERE}
+        if elements is None:
+            return {"canceled": True}
+        if source is None:
+            return {"canceled": True, "message": PICK_UNUSABLE}
+        # Only now is the review card about these lines; a pick that failed leaves the last one.
+        self.picked, self.picked_view = linework_ids(elements), source["view"]["id"]
+        self.replaceable.setdefault(self.picked_view, set()).update(self.picked)
+        # The page sends these back only if it takes the source, so its lines can be replaced.
+        source["picked_ids"] = list(self.picked)
+        return source
+
+    def _pick_source(self, planes_only, elements):
+        """(source, linework), or (None, None) when the user canceled on the linework."""
+        with self.step_aside():
+            with SelectionGuide(TITLE, steps=1 if planes_only else 2, uidoc=self.uidoc) as guide:
+                if not planes_only:
+                    guide.step(1, "Select the linework for one repeat", multi=True)
+                    elements = self._pick(DB.CurveElement, "Select the linework for one repeat; Finish to continue")
+                    if not elements:
+                        return None, None
+                view = self.uidoc.ActiveView
+                source = None if planes_only else reader._read_source(self.doc, view, elements)
+                if planes_only or source is None or source["cell_source"] != "view-planes":
+                    guide.step(1 if planes_only else 2, "Select the four reference planes that bound one repeat", multi=True,
+                               hint="Click Finish (top left) when done / Esc to use the linework's bounds")
+                    planes = self._pick(DB.ReferencePlane, "Select four reference planes; Escape uses the linework's bounds")
+                    source = reader._read_source(self.doc, view, elements + planes)
+        return source, elements
+
+    def _pick(self, wanted, prompt):
+        try:
+            refs = self.uidoc.Selection.PickObjects(ObjectType.Element, ClassFilter(wanted), prompt)
+        except OperationCanceledException:
+            return []
+        return [e for e in (self.doc.GetElement(ref.ElementId) for ref in refs) if e is not None]
+
+    @expose
+    def list_patterns(self):
+        schema = storage.drawing_schema()
+        return library.list_patterns(self.doc, has_drawing=lambda element: storage.read_drawing(schema, element) is not None)
+
+    @expose
+    def get_pattern(self, id=None):
+        return reader.pattern_details(self.doc, id)
+
+    # -- files ----------------------------------------------------------------
+    @expose
+    def export_pat(self, payload=None):
+        errors, _ = plan.check_payload(dict(payload or {}, create_guide_view=False))
+        if errors:
+            raise ValueError(" ".join(errors))
+        name = plan.pattern_name(payload)
+        path = forms.save_file(file_ext="pat", default_name=plan.safe_file_name(name))
+        if not path:
+            return {"path": None, "message": "Export canceled."}
+        lines, _, _, width, height = plan.compile_lines(payload)
+        grids = original_grids(payload)
+        engine.export_pattern(os.path.dirname(path), name, [] if grids else lines, ((0.0, 0.0), (width, height)),
+                              fillgrids=grids, scale=UNIT_SCALE[payload["unit"]],
+                              model_pattern=payload.get("target", "model") == "model", pat_file_path=path)
+        return {"path": path}
+
+    @expose
+    def save_pattern_file(self, document=None):
+        name = plan.pattern_name(document) if isinstance(document, dict) else ""
+        return pattern_file.save_document(
+            document, lambda default: forms.save_file(file_ext=pattern_file.EXTENSION, default_name=default),
+            plan.safe_file_name(name))
+
+    # -- the run ----------------------------------------------------------------
+    def _check(self, payload):
+        away = document_away(self.doc)
+        return {"errors": [away], "warnings": [], "notices": [], "dropped": 0} if away else check_run(self.doc, payload)
+
+    @expose
+    def validate(self, payload=None):
+        """``errors`` stop the run; ``warnings`` are asked about, because they change what Revit
+        gets; ``notices`` only say what an update reaches."""
+        check = self._check(payload)
+        self.checked_key = None if check["errors"] else (plan.pattern_name(payload), pattern_key(self.doc, payload))
+        return {"valid": not check["errors"], "errors": check["errors"], "warnings": check["warnings"], "notices": check["notices"]}
+
+    @expose
+    def execute(self, payload=None, document=None):
+        """Keep the checked pattern; it is written once this window has closed. ``document`` is
+        the drawing as a pattern file, to bring back if Revit refuses the pattern."""
+        if self.pending is not None:
+            raise ValueError("A pattern has already been submitted.")
+        check = self._check(payload)
+        if check["errors"]:
+            raise ValueError(" ".join(check["errors"]))
+        replaces = pattern_key(self.doc, payload)
+        if self.checked_key != (plan.pattern_name(payload), replaces):
+            raise ValueError("The project's patterns changed since they were checked. Press the button again.")
+        picked = set(int(key) for key in payload.get("source_picked_ids") or [])
+        if not picked <= self.replaceable.get(payload.get("source_view_id"), set()):
+            raise ValueError("The drawing names lines that were not picked for it. Import the linework again.")
+        self.pending = dict(check, payload=payload, document=document, replaces=replaces)
+        return {"accepted": True}
+
+
+def document_away(doc):
+    """Why a run can't write to the window's own document now, or None."""
+    if not doc.IsValidObject:
+        return "The document this window was opened from is closed. Use Save pattern file to keep the drawing."
+    if revit.doc is None or not revit.doc.Equals(doc):
+        return "Another document is active in Revit. Go back to '{}', then press the button again.".format(doc.Title)
+    return None
+
+
+def original_grids(payload):
+    """The opened pattern's own grids while its drawing is unedited, so a rename or a save
+    under the same name is exact; else None."""
+    grids = payload.get("original_grids")
+    return [library.dict_to_fill_grid(grid) for grid in grids] if grids else None
+
+
+def pattern_key(doc, payload):
+    """The id of the pattern this run would replace, or None for a new one."""
+    existing = reader.find_pattern(doc, plan.pattern_name(payload), payload.get("target", "model") == "model")
+    return None if existing is None else int(eid_int(existing.Id))
+
+
+def check_run(doc, payload):
+    """{"errors", "warnings", "notices", "dropped"} for a run, from the values sent and from the model."""
+    errors, warnings = plan.check_payload(payload)
+    notices, dropped = [], []
+    found = {"errors": errors, "warnings": warnings, "notices": notices, "dropped": 0}
+    if errors:
+        return found
+    name, is_model = plan.pattern_name(payload), payload.get("target", "model") == "model"
+    if doc.IsFamilyDocument and is_model and payload.get("create_region_type"):
+        errors.append("In a family, a filled region can only show a drafting pattern. Choose Drafting, or clear Filled region type.")
+    if not DB.NamingUtils.IsValidName(name):
+        errors.append("Revit doesn't allow this name. Take out any of these characters: \\ : { } [ ] | ; < > ? ` ~")
+    if payload.get("create_region_type") and DB.FilteredElementCollector(doc).OfClass(DB.FilledRegionType).FirstElement() is None:
+        errors.append("This document has no filled region type to copy. Clear Filled region type.")
+    if errors:
+        return found
+    existing = reader.find_pattern(doc, name, is_model)
+    errors.extend(reader.edit_blockers(doc, payload, name, is_model, existing))
+    note = reader.opened_note(doc, payload, name)
+    if note:
+        warnings.append(note)
+    if existing is not None:
+        usage = reader.usage_note(doc, name, existing)
+        if reader._updates_opened(payload, existing):
+            notices.append(usage or plan.matching_note(is_model))
+        else:
+            # The button says Create, yet the run replaces this pattern in place.
+            warnings.append(" ".join(filter(None, [
+                "A {} pattern named '{}' already exists, so this replaces it.".format(
+                    "model" if is_model else "drafting", name), usage])))
+    if not payload.get("original_grids"):
+        lines, _, _, width, height = plan.compile_lines(payload)
+        corrections, dropped = engine.dry_run(lines, ((0.0, 0.0), (width, height)), model_pattern=is_model)
+        if len(dropped) == len(lines):
+            errors.append("Revit's pattern engine can't repeat any of these lines in this cell. Change the repeat size.")
+        else:
+            warnings.extend(plan.engine_warnings(payload, corrections, dropped))
+    found["dropped"] = len(dropped)
+    return found
+
+
+def not_created(lines, warnings=()):
+    return {"status": "failed", "summary": "Failed - no changes were kept",
+            "counts": {"ok": 0, "warn": len(warnings), "fail": 1}, "items": [], "log": list(warnings) + list(lines)}
+
+
+def in_transaction(doc, name, work):
+    """Run ``work`` in one transaction and return its result; raise unless Revit keeps it."""
+    tx = DB.Transaction(doc, name)
+    if tx.Start() != DB.TransactionStatus.Started:
+        raise RuntimeError("Revit could not start '{}'.".format(name))
+    try:
+        result = work()
+        reader.final_answer(tx)
+        status = tx.Commit()
+    except Exception:
+        if tx.HasStarted() and not tx.HasEnded():
+            tx.RollBack()
+        raise
+    if status != DB.TransactionStatus.Committed:
+        raise RuntimeError("Revit did not keep '{}' (status {}).".format(name, status))
+    return result
+
+
+def create_pattern(doc, pending):
+    """Write the pattern and what goes with it, as one undoable step, and report what was kept.
+
+    Called after the window closes. The pattern, its stored drawing and the filled region type
+    stand or fall together. The guide view has a transaction of its own: if it fails, only the
+    view is rolled back and the result is partial.
+    """
+    payload, warnings = pending["payload"], list(pending["warnings"])
+    name, is_model = plan.pattern_name(payload), payload.get("target", "model") == "model"
+    target = "model" if is_model else "drafting"
+    group = DB.TransactionGroup(doc, "Pattern Studio: " + name)
+    try:
+        if pattern_key(doc, payload) != pending["replaces"]:
+            raise RuntimeError("the project's patterns changed while the window was open")
+        lines, trimmed, ignored, width, height = plan.compile_lines(payload)
+        grids, raw = original_grids(payload), plan.is_raw_grid_conversion(payload)
+        existing = reader.find_pattern(doc, name, is_model)
+        # A pattern that is updated or replaced keeps its own orientation. A copy of an opened
+        # one takes that one's, and a new one aligns with the element.
+        if existing is not None:
+            orientation = existing.GetFillPattern().HostOrientation
+        else:
+            orientation = library.orientation_value(payload.get("host_orientation") or "ToHost")
+        if group.Start() != DB.TransactionStatus.Started:
+            raise RuntimeError("Revit could not start the change.")
+        element = engine.make_pattern(name, [] if grids else lines, ((0.0, 0.0), (width, height)), fillgrids=grids,
+                                      model_pattern=is_model, host_orientation=orientation, doc=doc, existing=existing)
+        note = reader._store_drawing(doc, element, payload)
+        if note:
+            warnings.append(note)
+        items = [{"id": eid_int(element.Id), "label": name}]
+        log_lines, guide, guide_error, region_type, region_action = [], None, None, None, None
+        if payload.get("create_region_type"):
+            region_type, region_action, region_name, region_note = in_transaction(
+                doc, "Filled region type", lambda: reader._ensure_region_type(doc, name, element.Id, target))
+            log_lines.append("{} filled region type '{}'.".format(region_action, region_name))
+            if region_note:
+                log_lines.append(region_note)
+            items.append({"id": eid_int(region_type.Id), "label": region_name + " (filled region type)", "status": "ok"})
+        if payload.get("create_guide_view") and region_type is not None:
+            try:
+                guide = reader._build_guide_view(
+                    doc, reader._find_named_view(doc, reader.GUIDE_VIEW_ANCHOR, drafting_only=True), name, target,
+                    region_type.Id, width, height, lines,
+                    guide_view.format_cell(payload["cell"]["width"], payload["cell"]["height"], payload["unit"]),
+                    shapes=payload.get("guide_shapes"), unit=payload["unit"],
+                    source_view_id=payload.get("source_view_id"),
+                    replace_ids=sorted(set(int(key) for key in payload.get("source_picked_ids") or [])))
+            except Exception as error:
+                guide_error = error
+                log("Pattern Studio: guide view rolled back: {}", error)
+        if group.Assimilate() != DB.TransactionStatus.Committed:
+            raise RuntimeError("Revit did not keep the change.")
+    except Exception as error:
+        if group.HasStarted() and not group.HasEnded():
+            group.RollBack()
+        log("Pattern Studio failed: {}", error)
+        return not_created(["No changes were kept: {}".format(error)], warnings)
+
+    # Everything below only words what was kept.
+    action = "Updated" if existing is not None else "Created"
+    if raw:
+        head = ["Converted from {} scaled line grids of a drafting pattern; no drawing is stored with it.".format(len(grids))]
+    else:
+        head = ["Repeat cell: " + guide_view.format_cell(payload["cell"]["width"], payload["cell"]["height"], payload["unit"]),
+                "Written back from the opened pattern's own line grids." if grids else
+                "Lines: {} drawn, {} used, {} trimmed at the cell's edge, {} outside it.".format(
+                    len(payload["lines"]), len(lines) - pending["dropped"], trimmed, ignored)]
+    log_lines = head + pending["notices"] + log_lines
+    items[0]["status"] = "warn" if warnings else "ok"
+    if guide is not None:
+        log_lines.extend(guide["log"])
+        warnings.extend(guide["warnings"])
+        if guide["id"] is not None:
+            items.append({"id": guide["id"], "label": guide["name"] + " (guide view)", "status": "warn" if guide["warnings"] else "ok"})
+    if guide_error is not None:
+        log_lines.append(guide_view.guide_failure_message(guide_error, action, region_action))
+    log_lines += warnings + ["Undo removes all of this in one step."]
+    return {
+        "status": "partial" if warnings or guide_error is not None else "success",
+        "summary": "{} {} pattern '{}'".format(action, target, name),
+        "counts": {"ok": len([item for item in items if item["status"] == "ok"]),
+                   "warn": len([item for item in items if item["status"] == "warn"]), "fail": 0 if guide_error is None else 1},
+        "items": items, "log": log_lines, "guide_view_id": None if guide is None else guide["id"],
+    }
+
+
+def open_guide_view(uidoc, doc, view_id):
+    view = None if view_id is None else doc.GetElement(eid(view_id))
+    if view is None:
+        return
+    try:
+        uidoc.ActiveView = view
+    except Exception as error:
+        log("Pattern Studio: opening the guide view directly failed ({}); requesting it", error)
+        uidoc.RequestViewChange(view)
+
+
+def show_result(result):
+    try:
+        from {{ ui_package }}.result_dialog import ResultDialog
+        ResultDialog.show_result(result, TITLE, eyebrow="Materials / Patterns", usage="reusable")
+    except ImportError:
+        forms.alert(result["summary"] + "\n\n" + "\n".join(result.get("log", [])), title=TITLE)
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None:
+        print("Pattern Studio requires an open document.")
+        return
+    if doc.IsReadOnly or doc.IsModifiable:
+        forms.alert("Open an editable document with no active transaction.", title=TITLE)
+        return
+    selected = [doc.GetElement(key) for key in uidoc.Selection.GetElementIds()]
+    source = None
+    if selected:
+        try:
+            source = reader._read_source(doc, uidoc.ActiveView, selected)
+        except Exception as error:
+            # The tool still opens; linework can be picked from inside it.
+            log("Pattern Studio: reading the launch selection failed: {}", error)
+        if source is not None:
+            source["picked_ids"] = linework_ids(selected)
+    restore = None
+    while True:
+        try:
+            window = PatternStudioWindow(doc, uidoc, source, restore)
+            window.show()
+        except WebView2HostError as error:
+            forms.alert(str(error), title=TITLE)
+            return
+        if window.pending is None:
+            return
+        if not doc.IsValidObject:
+            forms.alert("The document was closed before the pattern was written, so nothing was created.", title=TITLE)
+            return
+        away = document_away(doc)
+        if away and window.pending["document"]:
+            source, restore = None, {"document": window.pending["document"], "message": away}
+            continue
+        if away:
+            forms.alert(away, title=TITLE)
+            return
+        result = create_pattern(doc, window.pending)
+        try:
+            open_guide_view(uidoc, doc, result.get("guide_view_id"))
+        except Exception as error:
+            log("Pattern Studio: the guide view could not be opened: {}", error)
+        show_result(result)
+        if result["status"] != "failed" or not window.pending["document"]:
+            return
+        # The window closed before Revit refused, so bring the drawing back instead of losing it.
+        source, restore = None, {"document": window.pending["document"], "message": result["log"][-1]}
+
+
+if __name__ == "__main__":
+    main()

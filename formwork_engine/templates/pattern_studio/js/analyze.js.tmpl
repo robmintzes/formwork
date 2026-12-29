@@ -1,0 +1,382 @@
+"use strict";
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - analyze.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+function analyze() {
+  var compiledLines = getAllCompiledLines();
+  var issues = [];
+  var fatal = 0;
+  var tolerance = Math.max(0.001, Math.min(S.cell.width, S.cell.height) * 0.003);
+  var boundary = [];
+  var effectiveLines = [];
+  var trimCount = 0;
+  var ignoredCount = 0;
+
+  compiledLines.forEach(function (line, index) {
+    if (lineLength(line) <= tolerance * 0.1) {
+      issues.push({fatal: true, kind: "geometry", x: line.a.x, y: line.a.y,
+        shapeId: line.shapeId,
+        text: "A line too short to draw."});
+      fatal += 1;
+      return;
+    }
+    var clipped = clipLineToCell(line);
+    if (!clipped) {
+      ignoredCount += 1;
+      issues.push({fatal: false, kind: "ignored",
+        x: (line.a.x + line.b.x) / 2, y: (line.a.y + line.b.y) / 2,
+        shapeId: line.shapeId,
+        text: "Outside the cell: Revit leaves it out."});
+      return;
+    }
+    effectiveLines.push(clipped);
+    if (clipped.trimmedA || clipped.trimmedB) {
+      trimCount += 1;
+      var trimPoint = clipped.trimmedA ? clipped.a : clipped.b;
+      issues.push({fatal: false, kind: "trim", x: trimPoint.x, y: trimPoint.y,
+        shapeId: line.shapeId,
+        text: "Runs past the cell's edge: Revit trims it there."});
+    }
+  });
+
+  var patternCell = getPatternCell();
+  var patternLines = patternCell.rows > 1
+    ? expandStaggerLines(effectiveLines, patternCell.rows)
+    : effectiveLines;
+  patternLines.forEach(function (line) {
+    // A segment lying along a cell edge doesn't cross the seam: the next
+    // cell's matching edge is the same line. Its ends need no partners.
+    var alongX = near(line.a.x, line.b.x, tolerance) &&
+      (near(line.a.x, 0, tolerance) || near(line.a.x, patternCell.width, tolerance));
+    var alongY = near(line.a.y, line.b.y, tolerance) &&
+      (near(line.a.y, 0, tolerance) || near(line.a.y, patternCell.height, tolerance));
+    if (alongX || alongY) return;
+    ["a", "b"].forEach(function (end) {
+      var pt = line[end];
+      var onX = near(pt.x, 0, tolerance) || near(pt.x, patternCell.width, tolerance);
+      var onY = near(pt.y, 0, tolerance) || near(pt.y, patternCell.height, tolerance);
+      if (onX || onY) {
+        boundary.push({p: pt, shapeId: line.shapeId, line: line, onX: onX, onY: onY,
+          wrappedX: onX ? 0 : pt.x,
+          wrappedY: onY ? 0 : pt.y});
+      }
+    });
+  });
+
+  if (S.shapes.length && !effectiveLines.length && !fatal) {
+    issues.push({fatal: true, kind: "geometry", x: S.cell.width / 2, y: S.cell.height / 2,
+      text: "Nothing is inside the repeat cell."});
+    fatal += 1;
+  }
+
+  var pairs = 0;
+  var consumed = {};
+  boundary.forEach(function (entry, index) {
+    if (consumed[index]) return;
+    var group = [];
+    boundary.forEach(function (other, otherIndex) {
+      if (near(entry.wrappedX, other.wrappedX, tolerance) &&
+          near(entry.wrappedY, other.wrappedY, tolerance)) group.push(otherIndex);
+    });
+    group.forEach(function (otherIndex) { consumed[otherIndex] = true; });
+    if (group.length >= 2) {
+      pairs += Math.floor(group.length / 2);
+    } else if (meetsLineAcrossSeam(entry, patternLines, patternCell, tolerance)) {
+      // A T-junction: the joint ends on a line that runs along the matching
+      // edge (a running bond's head joint meeting the next course's bed
+      // joint). The repeat is continuous there; nothing is broken.
+      pairs += 1;
+    } else {
+      issues.push({fatal: false, kind: "seam", x: entry.p.x, y: entry.p.y,
+        shapeId: entry.shapeId,
+        text: "Ends at the cell's edge with nothing on the opposite edge."});
+    }
+  });
+
+  // The count Python checks: the expanded cell under a stagger, the
+  // authored lines otherwise. Over the ceiling, Create can only fail.
+  var sendCount = patternCell.rows > 1 ? patternLines.length : compiledLines.length;
+  if (sendCount > 1200) {
+    issues.push({fatal: true, kind: "limit", x: S.cell.width / 2, y: S.cell.height / 2,
+      text: "Too many lines: Revit holds 1,200, and this would send " + sendCount + "."});
+    fatal += 1;
+  }
+
+  var gap = drawingGap(effectiveLines, tolerance);
+  if (gap) issues.push(gap);
+
+  var scaleIssue = PR.importScaleIssue && PR.importScaleIssue();
+  if (scaleIssue) issues.push(scaleIssue);
+
+  var unique = [];
+  var seen = {};
+  issues.forEach(function (issue) {
+    var key = issue.text + "|" + issue.x.toFixed(4) + "|" + issue.y.toFixed(4);
+    if (!seen[key]) { seen[key] = true; unique.push(issue); }
+  });
+
+  return {
+    issues: unique,
+    pairs: pairs,
+    fatal: fatal,
+    effectiveLines: effectiveLines,
+    patternLines: patternLines,
+    patternCell: patternCell,
+    trimCount: trimCount,
+    ignoredCount: ignoredCount,
+    seamCount: unique.filter(function (issue) { return issue.kind === "seam"; }).length,
+    gap: gap
+  };
+}
+
+/* A drawing that reaches one edge of the cell but stops short of the
+   opposite one, by more than a twentieth of the cell, leaves an empty strip
+   in every repeat: what a widened running bond does, its bed joints ending
+   before the new edge. The seam check sees nothing wrong there, because no
+   line ends on that edge. Returns the issue, or null. */
+var GAP_EDGE_NAMES = {right: "right", left: "left", top: "top", bottom: "bottom"};
+
+function drawingGap(lines, tolerance) {
+  if (!lines.length) return null;
+  var W = S.cell.width, H = S.cell.height;
+  var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  // A line lying along an edge is that axis's two edges at once (the next
+  // repeat's copy of it is the opposite edge), so it says nothing about how
+  // far the rest reaches across: a one-line siding pattern has no gap, and a
+  // widened running bond's edge joint doesn't hide its short bed joints.
+  lines.forEach(function (l) {
+    var onX = near(l.a.x, l.b.x, tolerance) && (near(l.a.x, 0, tolerance) || near(l.a.x, W, tolerance));
+    var onY = near(l.a.y, l.b.y, tolerance) && (near(l.a.y, 0, tolerance) || near(l.a.y, H, tolerance));
+    if (!onX) { minX = Math.min(minX, l.a.x, l.b.x); maxX = Math.max(maxX, l.a.x, l.b.x); }
+    if (!onY) { minY = Math.min(minY, l.a.y, l.b.y); maxY = Math.max(maxY, l.a.y, l.b.y); }
+  });
+  var found = null;
+  var check = function (touches, short, size, edge, at) {
+    if (found || !touches || !(short > Math.max(tolerance, size / 20))) return;
+    found = {fatal: false, kind: "gap", edge: edge, amount: short, x: at.x, y: at.y,
+      text: "The drawing stops " + formatLength(short, S.unit) + " short of the cell's " + GAP_EDGE_NAMES[edge] +
+        " edge, so each repeat leaves an empty strip there."};
+  };
+  check(minX <= tolerance, W - maxX, W, "right", {x: W, y: H / 2});
+  check(maxX >= W - tolerance, minX, W, "left", {x: 0, y: H / 2});
+  check(minY <= tolerance, H - maxY, H, "top", {x: W / 2, y: H});
+  check(maxY >= H - tolerance, minY, H, "bottom", {x: W / 2, y: 0});
+  return found;
+}
+
+/* Does an edge endpoint, wrapped to either matching edge, land on another
+   line? Its image across the seam is the same point on the far edge, so a
+   line through either place closes the joint. */
+function meetsLineAcrossSeam(entry, lines, cell, tolerance) {
+  var xs = entry.onX ? [0, cell.width] : [entry.p.x];
+  var ys = entry.onY ? [0, cell.height] : [entry.p.y];
+  for (var i = 0; i < xs.length; i++) {
+    for (var j = 0; j < ys.length; j++) {
+      var pt = {x: xs[i], y: ys[j]};
+      for (var k = 0; k < lines.length; k++) {
+        if (lines[k] === entry.line) continue;
+        if (pointSegmentDistance(pt, lines[k].a, lines[k].b) <= tolerance) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function pointSegmentDistance(p, a, b) {
+  var dx = b.x - a.x, dy = b.y - a.y;
+  var len2 = dx * dx + dy * dy;
+  var t = len2 > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+function setHoveredIssue(index) {
+  S.hoveredIssue = index;
+  document.querySelectorAll("#issue-list [data-issue-index]").forEach(function (item) {
+    item.classList.toggle("is-active", Number(item.getAttribute("data-issue-index")) === index);
+  });
+  renderCanvasFeedback();
+}
+
+function renderDiagnostics() {
+  var analysis = S.analysis;
+  var status = $("seam-status");
+  var title = $("seam-title");
+  var text = $("seam-copy");
+  var list = $("issue-list");
+  // A rebuild must not drop keyboard focus onto the page body.
+  var active = document.activeElement;
+  var held = active && list.contains(active) ? active.textContent : null;
+  clear(list);
+
+  var limited = analysis.issues.some(function (issue) { return issue.kind === "limit"; });
+  if (!S.shapes.length) {
+    status.dataset.state = "idle";
+    title.textContent = "Nothing drawn yet";
+    text.textContent = "Choose a way to start, or draw inside the blue repeat cell.";
+  } else if (limited) {
+    status.dataset.state = "blocked";
+    title.textContent = "Too many lines for Revit";
+    text.textContent = "A Revit fill pattern holds at most 1,200 lines. Remove some, or use fewer marks.";
+  } else if (analysis.fatal) {
+    status.dataset.state = "blocked";
+    title.textContent = "Can't create yet";
+    text.textContent = "Fix the marked lines first: move them into the blue cell, or remove any too short to draw.";
+  } else if (analysis.seamCount) {
+    status.dataset.state = "warn";
+    title.textContent = "Breaks where it repeats";
+    text.textContent = "Marked line ends meet the cell's edge with nothing on the opposite edge, so the pattern " +
+      "shows a break there each time it repeats.";
+  } else if (analysis.gap) {
+    status.dataset.state = "warn";
+    title.textContent = "Gap where it repeats";
+    text.textContent = "The drawing doesn't reach the cell's " + analysis.gap.edge + " edge. Fit the cell to the " +
+      "drawing, or draw to the edge.";
+  } else if (analysis.ignoredCount) {
+    status.dataset.state = "warn";
+    title.textContent = "Some lines are outside the cell";
+    text.textContent = "Revit leaves out what's outside the blue cell.";
+  } else if (analysis.trimCount) {
+    status.dataset.state = "ready";
+    title.textContent = "Repeats cleanly";
+    text.textContent = analysis.trimCount + " line" + (analysis.trimCount === 1 ? " runs" : "s run") +
+      " past the cell's edge; Revit trims " + (analysis.trimCount === 1 ? "it" : "them") + " there.";
+  } else {
+    status.dataset.state = "ready";
+    title.textContent = "Repeats cleanly";
+    text.textContent = "Every line that reaches the cell's edge carries on across the opposite edge.";
+  }
+
+  // Group identical findings. Six copies of "Geometry outside repeat cell
+  // will be ignored" is not six pieces of information, and it buries the one
+  // finding that differs. Each row still points at its first occurrence so
+  // hover-to-locate keeps working.
+  var groups = [];
+  var byText = {};
+  analysis.issues.forEach(function (issue, index) {
+    var key = issue.text;
+    if (byText[key] === undefined) {
+      byText[key] = groups.length;
+      groups.push({text: key, count: 1, index: index});
+    } else {
+      groups[byText[key]].count += 1;
+    }
+  });
+  var visible = groups.slice(0, 6);
+  var wrapOffered = false;
+  if (!visible.length) {
+    var item = document.createElement("li");
+    item.textContent = S.shapes.length ? "No problems found." : "Nothing to check yet.";
+    list.appendChild(item);
+  } else {
+    visible.forEach(function (group) {
+      var item = document.createElement("li");
+      var label = group.count > 1
+        ? group.text + "  (" + group.count + ")"
+        : group.text;
+      var kind = analysis.issues[group.index].kind;
+      if (kind === "scale" || kind === "gap") {
+        // Not a place on the canvas: a fix, offered as a button.
+        item.textContent = label;
+        var fix = document.createElement("button");
+        fix.type = "button";
+        fix.className = "btn btn--secondary ws-btn pr-issue-fix";
+        fix.textContent = kind === "scale" ? "Use paper size" : "Fit cell to drawing";
+        fix.addEventListener("click", function () {
+          if (kind === "scale") PR.useImportPaperSize();
+          else PR.fitCellToDrawing();
+        });
+        if (kind === "gap") {
+          // Two fixes, side by side: shrink the cell onto the drawing, or
+          // stretch the drawing onto the cell.
+          var fixes = document.createElement("div");
+          fixes.className = "pr-issue-fixes";
+          var fill = document.createElement("button");
+          fill.type = "button";
+          fill.className = "btn btn--secondary ws-btn pr-issue-fix";
+          fill.id = "issue-fill-cell";
+          fill.textContent = "Scale drawing to fill cell";
+          fill.setAttribute("data-card-title", "Scale drawing to fill cell");
+          fill.setAttribute("data-card-body", "Stretches the drawing onto the repeat cell, corner to corner, and keeps the cell's size.");
+          fill.addEventListener("click", function () { PR.scaleDrawingToFillCell(); });
+          fix.setAttribute("data-card-title", "Fit cell to drawing");
+          fix.setAttribute("data-card-body", "Sizes the repeat cell to the drawing and moves the drawing onto it.");
+          fixes.appendChild(fix);
+          fixes.appendChild(fill);
+          item.appendChild(fixes);
+        } else {
+          item.appendChild(fix);
+        }
+        list.appendChild(item);
+        return;
+      }
+      // Point at the first occurrence of this finding, not at a loop index
+      // that no longer exists now that rows are grouped.
+      var at = group.index;
+      // A finding about a shape is a button that goes to it, beside its fix.
+      var go = null;
+      if (analysis.issues[at].shapeId) {
+        go = document.createElement("button");
+        go.type = "button";
+        go.className = "pr-issue-go";
+        go.textContent = label;
+        item.appendChild(go);
+      } else {
+        item.textContent = label;
+      }
+      if ((kind === "trim" || kind === "seam") && !wrapOffered &&
+          PR.hasWrappableOverhang && PR.hasWrappableOverhang()) {
+        wrapOffered = true;
+        var wrapBtn = document.createElement("button");
+        wrapBtn.type = "button";
+        wrapBtn.className = "btn btn--secondary ws-btn pr-issue-fix";
+        wrapBtn.textContent = "Wrap across cell edges";
+        wrapBtn.addEventListener("click", function () { PR.wrapAcrossCellEdges(); });
+        item.appendChild(wrapBtn);
+      }
+      item.setAttribute("data-issue-index", at);
+      item.addEventListener("mouseenter", function () { setHoveredIssue(at); });
+      item.addEventListener("mouseleave", function () { setHoveredIssue(null); });
+      if (go) {
+        go.addEventListener("focus", function () { setHoveredIssue(at); });
+        go.addEventListener("blur", function () { setHoveredIssue(null); });
+        go.addEventListener("click", function () {
+          var linked = S.analysis.issues[at];
+          if (linked && linked.shapeId) {
+            S.selectedIds = [linked.shapeId];
+            setTool("select");
+            setHoveredIssue(at);
+          }
+        });
+      }
+      list.appendChild(item);
+    });
+  }
+
+  if (held !== null) {
+    var buttons = Array.prototype.slice.call(list.querySelectorAll("button"));
+    var again = buttons.filter(function (button) { return button.textContent === held; })[0] || buttons[0];
+    (again || list).focus();
+  }
+
+  if (analysis.patternCell && analysis.patternCell.rows > 1 && S.shapes.length) {
+    text.textContent += " Revit receives a " + formatLength(analysis.patternCell.width, S.unit) +
+      " x " + formatLength(analysis.patternCell.height, S.unit) + " cell with the " +
+      (analysis.patternCell.rows === 2 ? "1/2" : "1/3") + " row offset built in.";
+  }
+
+  // Unavailable, never disabled: the button stays hoverable so its card can
+  // say why.
+  var why = S.busy ? "Revit is still working on the last run."
+    : (!S.shapes.length ? "Draw something first."
+    : (analysis.fatal ? "Fix what the repeat check marks first." : ""));
+  var create = $("create-pattern");
+  create.disabled = false;
+  PR.setUnavailable(create, !!why);
+  create.setAttribute("data-card-unavailable", why || "Not available right now.");
+  PR.syncCommandEnablement();
+  // The narrow window's strip says what the panel it folds would.
+  $("checks-toggle-state").textContent = title.textContent;
+  $("checks-toggle").setAttribute("data-state", status.dataset.state);
+  if (PR.syncModelScaleOffer) PR.syncModelScaleOffer();
+}

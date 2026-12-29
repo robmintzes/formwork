@@ -1,0 +1,678 @@
+"use strict";
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - render.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+/* =========================================================================
+   Canvas SVG Rendering (Underlay, Grid Scoping, Multi-Scale Field, Motifs)
+   ========================================================================= */
+
+function drawUnderlay(parent) {
+  if (!S.underlay.url || !S.underlay.visible) return;
+  var p = worldToScreen({x: S.underlay.x, y: S.underlay.y + S.underlay.height});
+  var w = S.underlay.width * S.cam.scale;
+  var h = S.underlay.height * S.cam.scale;
+  svg("image", {
+    href: S.underlay.url,
+    x: p.x,
+    y: p.y,
+    width: w,
+    height: h,
+    opacity: S.underlay.opacity,
+    "class": "pr-underlay-image",
+    preserveAspectRatio: "none"
+  }, parent);
+  if (S.tool === "select" && !S.underlay.locked) {
+    svg("rect", {
+      x: p.x,
+      y: p.y,
+      width: w,
+      height: h,
+      "class": "pr-underlay-frame",
+      "vector-effect": "non-scaling-stroke"
+    }, parent);
+  }
+}
+
+function drawGrid(parent) {
+  if (!S.gridVisible) return;
+
+  var wrap = $("canvas-wrap");
+  var w = wrap.clientWidth || 800;
+  var h = wrap.clientHeight || 600;
+
+  var minX, maxX, minY, maxY;
+
+  if (S.gridScope === "cell") {
+    minX = 0; maxX = S.cell.width;
+    minY = 0; maxY = S.cell.height;
+  } else if (S.gridScope === "field") {
+    var k = Math.floor(Math.max(1, S.tileMatrix) / 2);
+    minX = -k * S.cell.width;
+    maxX = (k + 1) * S.cell.width;
+    minY = -k * S.cell.height;
+    maxY = (k + 1) * S.cell.height;
+  } else {
+    var minWorld = canvasToWorld(0, h);
+    var maxWorld = canvasToWorld(w, 0);
+    minX = Math.min(minWorld.x, maxWorld.x);
+    maxX = Math.max(minWorld.x, maxWorld.x);
+    minY = Math.min(minWorld.y, maxWorld.y);
+    maxY = Math.max(minWorld.y, maxWorld.y);
+  }
+
+  var step = S.grid > 0 ? S.grid : 1;
+  var pixelsPerStep = step * S.cam.scale;
+  if (pixelsPerStep < 8) {
+    var mul = Math.ceil(8 / pixelsPerStep);
+    step *= mul;
+  }
+
+  var startX = Math.floor(minX / step) * step;
+  var endX = Math.ceil(maxX / step) * step;
+  var startY = Math.floor(minY / step) * step;
+  var endY = Math.ceil(maxY / step) * step;
+
+  var count = 0;
+  var maxLines = 500;
+  for (var x = startX; x <= endX && count < maxLines; x += step, count++) {
+    var isAxis = Math.abs(x) <= step * 0.001;
+    screenLine(parent, {x: x, y: minY}, {x: x, y: maxY}, isAxis ? "pr-axis" : "pr-grid");
+  }
+  count = 0;
+  for (var y = startY; y <= endY && count < maxLines; y += step, count++) {
+    var isAxis = Math.abs(y) <= step * 0.001;
+    screenLine(parent, {x: minX, y: y}, {x: maxX, y: y}, isAxis ? "pr-axis" : "pr-grid");
+  }
+}
+
+function drawCell(parent, ix, iy, main) {
+  var pt = shifted({x: 0, y: S.cell.height}, ix, iy);
+  var p = worldToScreen(pt);
+  svg("rect", {
+    x: p.x, y: p.y,
+    width: S.cell.width * S.cam.scale,
+    height: S.cell.height * S.cam.scale,
+    "class": main ? "pr-cell-main" : "pr-cell-ghost",
+    "vector-effect": "non-scaling-stroke"
+  }, parent);
+}
+
+function drawRepeats(parent) {
+  var matrix = Math.max(1, S.tileMatrix || 3);
+  var items = [];
+  var cells = document.createDocumentFragment();
+  if (matrix > 1) {
+    var k = Math.floor(matrix / 2);
+    for (var ix = -k; ix <= k; ix++) {
+      for (var iy = -k; iy <= k; iy++) {
+        if (ix === 0 && iy === 0) continue;
+        drawCell(cells, ix, iy, false);
+        S.analysis.effectiveLines.forEach(function (line) {
+          var a = worldToScreen(shifted(line.a, ix, iy));
+          var b = worldToScreen(shifted(line.b, ix, iy));
+          items.push({ key: "r:" + ix + ":" + iy + ":" + line.id, cls: "pr-line-ghost",
+                       vals: [a.x, a.y, b.x, b.y] });
+        });
+      }
+    }
+  }
+  syncMotifLines(parent, items);
+  parent.insertBefore(cells, parent.firstChild);
+  motion.setTargets(motifEntries(items), currentReason, "r:");
+}
+
+function drawCenter(parent) {
+  // 1. Persistent motif lines; halos, hits, and the cell rebuild around them.
+  var items = [];
+  var under = document.createDocumentFragment();
+  var over = document.createDocumentFragment();
+  drawCell(under, 0, 0, true);
+  S.shapes.forEach(function (shape) {
+    var isSelected = S.selectedIds.indexOf(shape.id) >= 0;
+    var lines = shapeToLines(shape);
+    var issue = S.hoveredIssue === null ? null : S.analysis.issues[S.hoveredIssue];
+    var isIssue = issue && issue.shapeId === shape.id;
+    var isTrimRef = (S.trimCornerRef && S.trimCornerRef.shapeId === shape.id);
+    var isTrimBoundary = (S.trimBoundaryRef && S.trimBoundaryRef.id === shape.id && !S.trimBoundaryRef.isSegment);
+    var isHover = S.hoverShapeId === shape.id && !isSelected && !isTrimRef && !isTrimBoundary;
+
+    if (isSelected && !isTrimRef && !isTrimBoundary) {
+      lines.forEach(function (l) {
+        screenLine(under, l.a, l.b, "pr-shape-halo");
+      });
+    } else if (isHover) {
+      lines.forEach(function (l) {
+        screenLine(under, l.a, l.b, "pr-shape-hover");
+      });
+    }
+
+    lines.forEach(function (l) {
+      var cls = isTrimBoundary ? "pr-trim-boundary" :
+                (isTrimRef ? "pr-trim-ref" :
+                (isIssue ? "pr-line-issue" :
+                (isSelected ? "pr-shape-selected" : "pr-line-main")));
+      var p1 = worldToScreen(l.a), p2 = worldToScreen(l.b);
+      items.push({ key: "c:" + l.id, cls: cls, vals: [p1.x, p1.y, p2.x, p2.y] });
+
+      if (S.tool === "select") {
+        screenLine(over, l.a, l.b, "pr-hit", {"data-shape-id": shape.id});
+      } else if (S.tool === "trim-corner" || S.tool === "trim-single" || S.tool === "split") {
+        screenLine(over, l.a, l.b, "pr-hit-trim", {"data-shape-id": shape.id});
+      }
+    });
+  });
+  if (S.trimBoundaryRef && S.trimBoundaryRef.isSegment) {
+    screenLine(over, S.trimBoundaryRef.a, S.trimBoundaryRef.b, "pr-trim-boundary");
+  }
+  syncMotifLines(parent, items);
+  parent.insertBefore(under, parent.firstChild);
+  parent.appendChild(over);
+  motion.setTargets(motifEntries(items), currentReason, "c:");
+
+  // 2. Render Selection Bounding Box & Interactive Handles for Selected Shapes
+  if (S.tool === "select" && S.selectedIds.length > 0) {
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    S.shapes.forEach(function (s) {
+      if (S.selectedIds.indexOf(s.id) >= 0) {
+        var b = getShapeBounds(s);
+        minX = Math.min(minX, b.minX);
+        maxX = Math.max(maxX, b.maxX);
+        minY = Math.min(minY, b.minY);
+        maxY = Math.max(maxY, b.maxY);
+      }
+    });
+
+    if (S.selectedIds.length > 1 && isFinite(minX)) {
+      var pTopLeft = worldToScreen({x: minX, y: maxY});
+      var pBotRight = worldToScreen({x: maxX, y: minY});
+      svg("rect", {
+        x: pTopLeft.x - 4,
+        y: pTopLeft.y - 4,
+        width: (pBotRight.x - pTopLeft.x) + 8,
+        height: (pBotRight.y - pTopLeft.y) + 8,
+        "class": "pr-selection-bounds"
+      }, parent);
+    } else if (S.selectedIds.length === 1) {
+      var single = S.shapes.filter(function (s) { return s.id === S.selectedIds[0]; })[0];
+      if (single) {
+        if (single.type === "line") {
+          ["a", "b"].forEach(function (end) {
+            var pt = worldToScreen(single[end]);
+            svg("circle", {cx: pt.x, cy: pt.y, r: 6, "class": "pr-handle-vertex",
+              "data-handle": end, "data-shape-id": single.id}, parent);
+          });
+        } else if (single.type === "rect") {
+          var x0 = Math.min(single.a.x, single.b.x), x1 = Math.max(single.a.x, single.b.x);
+          var y0 = Math.min(single.a.y, single.b.y), y1 = Math.max(single.a.y, single.b.y);
+          var corners = [{x: x0, y: y0, name: "c0"}, {x: x1, y: y0, name: "c1"},
+                         {x: x1, y: y1, name: "c2"}, {x: x0, y: y1, name: "c3"}];
+          corners.forEach(function (c) {
+            var pt = worldToScreen(c);
+            svg("rect", {x: pt.x - 5, y: pt.y - 5, width: 10, height: 10, "class": "pr-handle-corner",
+              "data-handle": c.name, "data-shape-id": single.id}, parent);
+          });
+        } else if (single.type === "circle") {
+          var cp = worldToScreen(single.center);
+          var rp = worldToScreen({x: single.center.x + single.radius, y: single.center.y});
+          svg("circle", {cx: cp.x, cy: cp.y, r: 5, "class": "pr-handle-center",
+            "data-handle": "center", "data-shape-id": single.id}, parent);
+          svg("circle", {cx: rp.x, cy: rp.y, r: 6, "class": "pr-handle-vertex",
+            "data-handle": "radius", "data-shape-id": single.id}, parent);
+        } else if (single.type === "polyline" || single.type === "spline") {
+          (single.points || []).forEach(function (v, vIdx) {
+            var pt = worldToScreen(v);
+            svg("circle", {cx: pt.x, cy: pt.y, r: 5, "class": "pr-handle-vertex",
+              "data-handle": "vertex-" + vIdx, "data-shape-id": single.id}, parent);
+          });
+        } else if (single.type === "polygon") {
+          var gCenter = worldToScreen(single.center);
+          var gRad = worldToScreen(single.radiusPt);
+          svg("circle", {cx: gCenter.x, cy: gCenter.y, r: 5, "class": "pr-handle-center",
+            "data-handle": "center", "data-shape-id": single.id}, parent);
+          svg("circle", {cx: gRad.x, cy: gRad.y, r: 6, "class": "pr-handle-vertex",
+            "data-handle": "radius", "data-shape-id": single.id}, parent);
+        } else if (single.type === "arc") {
+          [single.p1, single.p2, single.p3].forEach(function (apt, aIdx) {
+            var pt = worldToScreen(apt);
+            svg("circle", {cx: pt.x, cy: pt.y, r: 5, "class": "pr-handle-vertex",
+              "data-handle": "arc-" + aIdx, "data-shape-id": single.id}, parent);
+          });
+        }
+      }
+    }
+  }
+}
+
+function drawGuides(parent) {
+  if (S.tool === "select" && !S.selectedIds.length &&
+      S.underlay && S.underlay.url && S.underlay.visible && !S.underlay.locked) {
+    var u = S.underlay;
+    var uCorners = [
+      {pt: {x: u.x, y: u.y}, name: "c0", cur: "pr-underlay-handle--nesw"},
+      {pt: {x: u.x + u.width, y: u.y}, name: "c1", cur: "pr-underlay-handle--nwse"},
+      {pt: {x: u.x + u.width, y: u.y + u.height}, name: "c2", cur: "pr-underlay-handle--nesw"},
+      {pt: {x: u.x, y: u.y + u.height}, name: "c3", cur: "pr-underlay-handle--nwse"}
+    ];
+    uCorners.forEach(function (c) {
+      var cp = worldToScreen(c.pt);
+      svg("rect", {
+        x: cp.x - 5, y: cp.y - 5, width: 10, height: 10,
+        "class": "pr-underlay-handle " + c.cur,
+        "data-underlay-handle": c.name
+      }, parent);
+    });
+  }
+  if (S.tool !== "cell") return;
+  var W = S.cell.width, H = S.cell.height;
+  var leftA = {x: 0, y: -H}, leftB = {x: 0, y: 2 * H};
+  var rightA = {x: W, y: -H}, rightB = {x: W, y: 2 * H};
+  var botA = {x: -W, y: 0}, botB = {x: 2 * W, y: 0};
+  var topA = {x: -W, y: H}, topB = {x: 2 * W, y: H};
+
+  screenLine(parent, leftA, leftB, "pr-guide-line");
+  screenLine(parent, leftA, leftB, "pr-guide-hit pr-guide-cursor-ew", {"data-guide": "left"});
+  screenLine(parent, rightA, rightB, "pr-guide-line");
+  screenLine(parent, rightA, rightB, "pr-guide-hit pr-guide-cursor-ew", {"data-guide": "width"});
+  screenLine(parent, botA, botB, "pr-guide-line");
+  screenLine(parent, botA, botB, "pr-guide-hit pr-guide-hit--height pr-guide-cursor-ns", {"data-guide": "bottom"});
+  screenLine(parent, topA, topB, "pr-guide-line");
+  screenLine(parent, topA, topB, "pr-guide-hit pr-guide-hit--height pr-guide-cursor-ns", {"data-guide": "height"});
+
+  var edgeHandles = [
+    {pt: {x: 0, y: H / 2}, guide: "left", cur: "pr-guide-cursor-ew"},
+    {pt: {x: W, y: H / 2}, guide: "width", cur: "pr-guide-cursor-ew"},
+    {pt: {x: W / 2, y: 0}, guide: "bottom", cur: "pr-guide-cursor-ns"},
+    {pt: {x: W / 2, y: H}, guide: "height", cur: "pr-guide-cursor-ns"}
+  ];
+  edgeHandles.forEach(function (h) {
+    var p = worldToScreen(h.pt);
+    svg("circle", {cx: p.x, cy: p.y, r: 6.5, "class": "pr-guide-handle " + h.cur, "data-guide": h.guide}, parent);
+  });
+
+  var cornerHandles = [
+    {pt: {x: 0, y: 0}, guide: "sw", cur: "pr-guide-cursor-nesw"},
+    {pt: {x: W, y: 0}, guide: "se", cur: "pr-guide-cursor-nwse"},
+    {pt: {x: W, y: H}, guide: "ne", cur: "pr-guide-cursor-nesw"},
+    {pt: {x: 0, y: H}, guide: "nw", cur: "pr-guide-cursor-nwse"}
+  ];
+  cornerHandles.forEach(function (c) {
+    var p = worldToScreen(c.pt);
+    svg("rect", {x: p.x - 5, y: p.y - 5, width: 10, height: 10,
+      "class": "pr-guide-handle pr-guide-handle--corner " + c.cur, "data-guide": c.guide}, parent);
+  });
+}
+
+function drawOverlay(parent) {
+  S.analysis.issues.slice(0, 30).forEach(function (issue, index) {
+    var p = worldToScreen({x: issue.x, y: issue.y});
+    var active = index === S.hoveredIssue;
+    svg("circle", {
+      cx: p.x, cy: p.y, r: active ? 9 : 5,
+      "class": "pr-seam-issue" + (active ? " pr-seam-issue--active" : ""),
+      "data-issue-index": index
+    }, parent);
+  });
+
+  // Draft Previews
+  if (S.draft) {
+    if (S.draft.type === "line") {
+      screenLine(parent, S.draft.a, S.draft.b, "pr-draft");
+    } else if (S.draft.type === "polyline") {
+      for (var i = 0; i < S.polylinePoints.length - 1; i++) {
+        screenLine(parent, S.polylinePoints[i], S.polylinePoints[i + 1], "pr-line-main");
+      }
+      if (S.polylinePoints.length) {
+        screenLine(parent, S.polylinePoints[S.polylinePoints.length - 1], S.draft.current, "pr-draft");
+      }
+    } else if (S.draft.type === "spline") {
+      var fullPts = S.splinePoints.concat([S.draft.current]);
+      var splineLines = catmullRomToLines(fullPts, false, "draft-spline");
+      splineLines.forEach(function (l) { screenLine(parent, l.a, l.b, "pr-draft"); });
+      S.splinePoints.forEach(function (pt) {
+        var sp = worldToScreen(pt);
+        svg("circle", {cx: sp.x, cy: sp.y, r: 4, "class": "pr-handle-vertex"}, parent);
+      });
+    } else if (S.draft.type === "rect") {
+      var rectLines = shapeToLines({type: "rect", a: S.draft.a, b: S.draft.b});
+      rectLines.forEach(function (l) { screenLine(parent, l.a, l.b, "pr-draft"); });
+    } else if (S.draft.type === "circle") {
+      var r = Math.hypot(S.draft.b.x - S.draft.a.x, S.draft.b.y - S.draft.a.y);
+      var cp = worldToScreen(S.draft.a);
+      svg("circle", {cx: cp.x, cy: cp.y, r: r * S.cam.scale, "class": "pr-draft-shape"}, parent);
+    } else if (S.draft.type === "arc") {
+      if (S.arcPoints.length === 1) {
+        screenLine(parent, S.arcPoints[0], S.draft.current, "pr-draft");
+      } else if (S.arcPoints.length === 2) {
+        var arcLines = shapeToLines({type: "arc", p1: S.arcPoints[0], p2: S.arcPoints[1], p3: S.draft.current});
+        arcLines.forEach(function (l) { screenLine(parent, l.a, l.b, "pr-draft"); });
+      }
+    } else if (S.draft.type === "polygon") {
+      var polyLines = shapeToLines({type: "polygon", center: S.draft.a, radiusPt: S.draft.b, sides: S.polygonSides});
+      polyLines.forEach(function (l) { screenLine(parent, l.a, l.b, "pr-draft"); });
+    } else if (S.draft.type === "marquee") {
+      var p1 = worldToScreen(S.draft.a);
+      var p2 = worldToScreen(S.draft.b);
+      svg("rect", {
+        x: Math.min(p1.x, p2.x),
+        y: Math.min(p1.y, p2.y),
+        width: Math.abs(p2.x - p1.x),
+        height: Math.abs(p2.y - p1.y),
+        "class": "pr-marquee",
+        "data-mode": S.draft.b.x >= S.draft.a.x ? "window" : "crossing"
+      }, parent);
+    } else if (S.draft.type === "calibrate" && S.calibratePoints.length) {
+      // The length being picked, end to end; it holds still once both ends
+      // are down and its real length is being typed.
+      var calEnd = S.calibratePoints[1] || S.draft.current;
+      screenLine(parent, S.calibratePoints[0], calEnd, "pr-cal-line");
+      [S.calibratePoints[0], calEnd].forEach(function (pt) {
+        var sp = worldToScreen(pt);
+        svg("circle", {cx: sp.x, cy: sp.y, r: 4, "class": "pr-cal-point"}, parent);
+      });
+    }
+  }
+  if (S.trimPreview && S.trimPreview.length) {
+    S.trimPreview.forEach(function (item) {
+      if (item.kept) screenLine(parent, item.kept.a, item.kept.b, "pr-trim-preview-keep");
+      if (item.extended) screenLine(parent, item.extended.a, item.extended.b, "pr-trim-preview-keep");
+      if (item.removed) screenLine(parent, item.removed.a, item.removed.b, "pr-trim-preview-cut");
+    });
+  }
+  if (S.splitPreview && S.splitPreview.pt) {
+    var sp = worldToScreen(S.splitPreview.pt);
+    var sa = worldToScreen(S.splitPreview.a);
+    var sb = worldToScreen(S.splitPreview.b);
+    var sdx = sb.x - sa.x, sdy = sb.y - sa.y;
+    var slen = Math.hypot(sdx, sdy) || 1;
+    var nx = -sdy / slen, ny = sdx / slen;
+    svg("line", {x1: sp.x - nx * 6, y1: sp.y - ny * 6, x2: sp.x + nx * 6, y2: sp.y + ny * 6,
+      "class": "pr-split-marker"}, parent);
+    svg("circle", {cx: sp.x, cy: sp.y, r: 3.5, "class": "pr-split-marker"}, parent);
+  }
+  if (S.pointer && S.pointer.type === "guide" && PR.drawDimension) {
+    var cellMid = {x: S.cell.width / 2, y: S.cell.height / 2};
+    PR.drawDimension(parent, {x: 0, y: 0}, {x: S.cell.width, y: 0},
+      {kind: "draft", offset: 18, awayFrom: cellMid, label: formatLength(S.cell.width, S.unit)});
+    PR.drawDimension(parent, {x: S.cell.width, y: 0}, {x: S.cell.width, y: S.cell.height},
+      {kind: "draft", offset: 18, awayFrom: cellMid, label: formatLength(S.cell.height, S.unit)});
+  }
+  if (PR.drawDraftDims) PR.drawDraftDims(parent);
+  if (PR.drawPersistentDims) PR.drawPersistentDims(parent);
+  if (PR.drawMeasureOverlay) PR.drawMeasureOverlay(parent);
+}
+
+var SNAP_TAG_LABELS = {
+  endpoint: "Endpoint",
+  midpoint: "Midpoint",
+  intersection: "Intersection",
+  center: "Center",
+  quadrant: "Quadrant",
+  perpendicular: "Perpendicular",
+  edge: "Nearest",
+  "cell-corner": "Cell corner",
+  "cell-edge": "Cell edge",
+  "cell-midpoint": "Cell midpoint",
+  "cell-center": "Cell center",
+  "image-corner": "Image corner",
+  "image-edge": "Image edge"
+};
+
+function drawSnapTag(parent, pt, labelText) {
+  if (!labelText) return;
+  var g = svg("g", {"class": "pr-snap-tag"}, parent);
+  var bg = svg("rect", {rx: 2}, g);
+  var tx = pt.x + 12, ty = pt.y - 12;
+  var txt = svg("text", {x: tx, y: ty, "dominant-baseline": "central"}, g);
+  txt.textContent = labelText;
+  var box = txt.getBBox ? txt.getBBox() : {x: tx, y: ty - 6, width: labelText.length * 6, height: 12};
+  bg.setAttribute("x", box.x - 4);
+  bg.setAttribute("y", box.y - 2);
+  bg.setAttribute("width", Math.max(8, box.width + 8));
+  bg.setAttribute("height", Math.max(10, box.height + 4));
+}
+
+/* Snap markers, one glyph per kind, so the type is readable without the
+   label: square = endpoint, X = intersection, triangle = midpoint,
+   circle = center, diamond = quadrant, short bar = on-edge. */
+function drawSnapMarker(parent) {
+  var snap = S.activeSnap;
+  if (snap) {
+    var pt = worldToScreen(snap);
+    var r = 6;
+    var attrs = {class: "pr-snap-marker", "data-snap-kind": snap.kind};
+    if (snap.kind === "endpoint") {
+      svg("rect", Object.assign({x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2}, attrs), parent);
+    } else if (snap.kind === "intersection") {
+      svg("path", Object.assign({d: "M" + (pt.x - r) + " " + (pt.y - r) + "L" + (pt.x + r) + " " + (pt.y + r) +
+                                    "M" + (pt.x + r) + " " + (pt.y - r) + "L" + (pt.x - r) + " " + (pt.y + r)}, attrs), parent);
+    } else if (snap.kind === "midpoint") {
+      svg("path", Object.assign({d: "M" + pt.x + " " + (pt.y - r) + "L" + (pt.x + r) + " " + (pt.y + r) +
+                                    "L" + (pt.x - r) + " " + (pt.y + r) + "Z"}, attrs), parent);
+    } else if (snap.kind === "center") {
+      svg("circle", Object.assign({cx: pt.x, cy: pt.y, r: r}, attrs), parent);
+    } else if (snap.kind === "quadrant") {
+      svg("path", Object.assign({d: "M" + pt.x + " " + (pt.y - r) + "L" + (pt.x + r) + " " + pt.y +
+                                    "L" + pt.x + " " + (pt.y + r) + "L" + (pt.x - r) + " " + pt.y + "Z"}, attrs), parent);
+    } else if (snap.kind === "perpendicular") {
+      svg("path", Object.assign({d: "M" + (pt.x - r) + " " + (pt.y + r) + "L" + (pt.x + r) + " " + (pt.y + r) +
+                                    "M" + pt.x + " " + (pt.y + r) + "L" + pt.x + " " + (pt.y - r) +
+                                    "M" + pt.x + " " + pt.y + "L" + (pt.x + r * 0.65) + " " + pt.y +
+                                    "L" + (pt.x + r * 0.65) + " " + (pt.y + r)}, attrs), parent);
+    } else {
+      svg("path", Object.assign({d: "M" + (pt.x - r) + " " + (pt.y + r) + "L" + (pt.x + r) + " " + (pt.y + r)}, attrs), parent);
+    }
+    drawSnapTag(parent, pt, SNAP_TAG_LABELS[snap.kind] || snap.kind);
+    return;
+  }
+  if (S.cursorSnap) {
+    var cp = worldToScreen(S.cursorSnap);
+    var kind = S.cursorSnap.kind || "free";
+    var g = svg("g", {"class": "pr-cursor-reticle", "data-snap-kind": kind}, parent);
+    svg("line", {x1: cp.x - 9, y1: cp.y, x2: cp.x - 3, y2: cp.y}, g);
+    svg("line", {x1: cp.x + 3, y1: cp.y, x2: cp.x + 9, y2: cp.y}, g);
+    svg("line", {x1: cp.x, y1: cp.y - 9, x2: cp.x, y2: cp.y - 3}, g);
+    svg("line", {x1: cp.x, y1: cp.y + 3, x2: cp.x, y2: cp.y + 9}, g);
+    svg("circle", {cx: cp.x, cy: cp.y, r: 2.5}, g);
+    if (kind === "cell-corner" || kind === "cell-edge" || kind === "cell-midpoint" || kind === "cell-center" ||
+        kind === "image-corner" || kind === "image-edge") {
+      drawSnapTag(parent, cp, SNAP_TAG_LABELS[kind]);
+    }
+  }
+}
+
+/* ---- motion (bundle-local PSMotion; presentation only) --------------------
+ * Motif lines persist across renders keyed by stable line id; repeat ghosts
+ * key by tile + line id. Vectors are screen-space coords so settled finals
+ * equal the rebuilding renderer exactly. Halos, hits, handles, cells, and
+ * overlays stay ephemeral: they rebuild every render around the persistent
+ * nodes. Authoritative shapes, analysis, and the bridge stay in app state. */
+var PSM = window.PSMotion || null;
+var motion = PSM || PSStaticFallback();
+var nodeByKey = {};
+var currentReason = "direct";
+
+function PSStaticFallback() {
+  var lastEntries = [];
+  var drawFn = null;
+  function drawAll() {
+    for (var i = 0; i < lastEntries.length; i++) {
+      drawFn(lastEntries[i].index, lastEntries[i].vals, true);
+    }
+  }
+  return {
+    config: { animateMax: 150 },
+    math: { wrapDelta: function (d) {
+              var w = ((d % 360) + 540) % 360 - 180;
+              return w === -180 ? 180 : w;
+            },
+            easeOut: function (t) { return t <= 0 ? 0 : (t >= 1 ? 1 : t); } },
+    init: function (opts) {
+      drawFn = opts.draw;
+      document.body.dataset.psMotion = "off";
+      var btn = $("btn-motion"), label = $("motion-label");
+      if (btn) {
+        btn.disabled = true;
+        btn.title = "Motion isn't available here.";
+      }
+      if (label) { label.textContent = "Motion unavailable"; }
+      return this;
+    },
+    configure: function () { return this; },
+    isMotionOn: function () { return false; },
+    getState: function () {
+      return { policy: "off", override: false, osReduced: false,
+               motionOn: false, disposed: false, fallback: true };
+    },
+    debug: function () {
+      return { pendingUpdate: false, activeGeometry: 0, ownedEffects: 0,
+               tracing: false, lastCount: lastEntries.length,
+               rafScheduled: false, fallback: true };
+    },
+    reflectControl: function () {},
+    toggle: function () {},
+    setPolicy: function () {},
+    requestUpdate: function (cb) { if (typeof cb === "function") { cb(); } },
+    cancelQueued: function () {},
+    flushUpdate: function () {},
+    setTargets: function (entries) {
+      lastEntries = entries ? entries.slice() : [];
+      drawAll();
+    },
+    sample: function () { return null; },
+    settle: function () { drawAll(); },
+    snapGeometry: function () {},
+    animateOwned: function () { return null; },
+    cancelOwnedOnNode: function () {},
+    cancelFeedback: function () {},
+    trace: function () { return false; },
+    cancelTrace: function () {},
+    tokens: function () {
+      return { micro: 140, panel: 220, reveal: 320, settleDur: 280,
+               settleEase: "ease-out", easeOut: "ease-out" };
+    },
+    dispose: function () {}
+  };
+}
+
+function onMotionPolicy() { updateTraceButton(); }
+
+/* Motion entry draw: raw screen floats, exactly like screenLine. */
+function drawMotionEntry(key, vals, isFinal) {
+  var node = nodeByKey[key];
+  if (!node || !node.parentNode) { return; }
+  node.setAttribute("x1", vals[0]);
+  node.setAttribute("y1", vals[1]);
+  node.setAttribute("x2", vals[2]);
+  node.setAttribute("y2", vals[3]);
+}
+
+/* Drop layer children that carry no motion key; persistent motif lines stay. */
+function clearEphemeral(layer) {
+  var kids = layer.childNodes;
+  for (var i = kids.length - 1; i >= 0; i--) {
+    var n = kids[i];
+    if (n.nodeType === 1 && !n.hasAttribute("data-ps-key")) { layer.removeChild(n); }
+  }
+}
+
+/* Order-preserving minimal sync of keyed motif lines. A node moves only when
+ * its relative order among keyed siblings changed; ephemeral siblings are
+ * skipped for order but left in place. (Re-appending restarts CSS
+ * transitions, so untouched nodes must stay put.) */
+function syncMotifLines(layer, items) {
+  var seen = {};
+  var lastPlaced = null;
+  var order = 0;
+  items.forEach(function (it) {
+    seen[it.key] = true;
+    var node = nodeByKey[it.key];
+    if (!node || node.parentNode !== layer) {
+      node = svg("line", {"data-ps-key": it.key}, null);
+      nodeByKey[it.key] = node;
+    }
+    if (node.getAttribute("class") !== it.cls) { node.setAttribute("class", it.cls); }
+    node.setAttribute("vector-effect", "non-scaling-stroke");
+    var sib = lastPlaced ? lastPlaced.nextSibling : layer.firstChild;
+    while (sib && (sib.nodeType !== 1 || !sib.hasAttribute("data-ps-key"))) { sib = sib.nextSibling; }
+    if (node !== sib) { layer.insertBefore(node, sib || null); }
+    lastPlaced = node;
+    it.node = node;
+    it.order = order++;
+  });
+  Object.keys(nodeByKey).forEach(function (key) {
+    var node = nodeByKey[key];
+    if (!seen[key] && node.parentNode === layer) {
+      layer.removeChild(node);
+      delete nodeByKey[key];
+    }
+  });
+  return items;
+}
+
+function motifEntries(items) {
+  return items.map(function (it) {
+    return { index: it.key, order: it.order, node: it.node, vals: it.vals.slice() };
+  });
+}
+
+function updateTraceButton() {
+  var b = $("btn-trace");
+  if (!b) { return; }
+  var n = S.analysis.effectiveLines.length;
+  var why = !window.PSMotion ? "Replay isn't available here."
+    : !motion.isMotionOn() ? "Turn Motion on to replay."
+    : S.busy ? "Wait for the run to finish."
+    : !n ? "Draw something first." : "";
+  PR.setUnavailable(b, !!why);
+  // The card says why; a native tooltip as well would cover it.
+  b.removeAttribute("title");
+  if (why) b.setAttribute("data-card-unavailable", why);
+}
+
+function fireTrace() {
+  var b = $("btn-trace");
+  if (!b || b.getAttribute("aria-disabled") === "true") { return; }
+  var segs = S.analysis.effectiveLines.map(function (l) {
+    var a = worldToScreen(l.a), bb = worldToScreen(l.b);
+    return "M " + a.x.toFixed(1) + " " + a.y.toFixed(1) +
+           " L " + bb.x.toFixed(1) + " " + bb.y.toFixed(1);
+  });
+  motion.trace(segs.join(" "));
+}
+
+function renderCanvasFeedback() {
+  currentReason = PR.renderReason || (PR.firstPaint ? "boot" : "direct");
+  PR.renderReason = null;
+  clearEphemeral($("center-layer"));
+  clear($("overlay-layer"));
+  drawCenter($("center-layer"));
+  drawOverlay($("overlay-layer"));
+  drawSnapMarker($("overlay-layer"));
+}
+
+function render(deferScalePreview) {
+  currentReason = PR.renderReason || (PR.firstPaint ? "boot" : "direct");
+  PR.renderReason = null;
+  motion.cancelTrace();
+  S.analysis = analyze();
+  PR.rebuildSnapCandidates();
+  if (S.hoveredIssue !== null && !S.analysis.issues[S.hoveredIssue]) S.hoveredIssue = null;
+  ["underlay-layer", "grid-layer", "guide-layer", "overlay-layer"].forEach(function (id) { clear($(id)); });
+  clearEphemeral($("repeat-layer"));
+  clearEphemeral($("center-layer"));
+  drawUnderlay($("underlay-layer"));
+  drawGrid($("grid-layer"));
+  drawRepeats($("repeat-layer"));
+  drawCenter($("center-layer"));
+  drawGuides($("guide-layer"));
+  drawOverlay($("overlay-layer"));
+  drawSnapMarker($("overlay-layer"));
+  renderDiagnostics();
+  PR.renderStatusBar();
+  updateTraceButton();
+  if (deferScalePreview) PR.scheduleScalePreview();
+  else PR.renderScalePreview();
+  PR.syncStartState();
+  PR.firstPaint = false;
+}

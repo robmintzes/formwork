@@ -1,0 +1,436 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Pure import math for Pattern Studio: no Revit imports.
+
+script.py gathers plain facts from Revit (each curve projected into the view's
+frame, the reference planes, the guide-view mark) and hands them here; this
+module decides which planes set the repeat cell, what page shape each curve
+becomes, and the source dict the page shows on its review card. It runs under
+pyRevit's IronPython 2.7 and under CPython for the offline tests, so keep it
+ASCII-only and free of CPython-only idioms.
+
+Lengths are Revit internal feet until build_source converts them to inches,
+the page's working unit.
+"""
+from __future__ import division
+
+import math
+
+import {{ ns }}_pattern_guide_view as gvm
+
+__author__ = {{ author_literal }}
+
+# A box of planes and the linework overlap when the linework's bounds reach
+# into the box's interior by more than this (feet). Touching edges don't count,
+# except for linework that lies on a plane (no extent across it).
+OVERLAP_TOLERANCE = 1.0e-9
+
+NOTE_NOT_A_BOX = "The selected planes don't bound one box."
+NOTE_NOT_AROUND = "The reference planes in {view} don't surround the linework."
+NOTE_MANY_PLANES = "This view has {count} reference planes; pick the four that bound one repeat."
+NOTE_NO_PLANES = "No reference planes found in {view}, so the cell is only the lines' bounds."
+
+
+# ---------------------------------------------------------------------------
+# The cell ladder
+# ---------------------------------------------------------------------------
+
+def _reaches(low, high, box_low, box_high, tolerance):
+    """True when linework spanning [low, high] on one axis reaches into the box.
+
+    Linework with no extent on this axis (a line lying on a plane, as a guide
+    view draws a one-line pattern on its cell edge) may sit on the box's edge.
+    """
+    if high - low <= tolerance:
+        return box_low - tolerance <= low and high <= box_high + tolerance
+    return low < box_high - tolerance and high > box_low + tolerance
+
+
+def _surrounds(box, drawing_bounds, tolerance=OVERLAP_TOLERANCE):
+    """True when the linework reaches into the box's interior."""
+    min_x, min_y, max_x, max_y = drawing_bounds
+    return (_reaches(min_x, max_x, box["x_left"], box["x_right"], tolerance) and
+            _reaches(min_y, max_y, box["y_bottom"], box["y_top"], tolerance))
+
+
+def _bounds(note):
+    return {"source": "bounds", "box": None, "note": note}
+
+
+def choose_cell(selected_planes, view_planes, dimension_keys, is_marked_guide, view_name,
+                drawing_bounds):
+    """Which planes set the repeat cell, first match wins.
+
+    1. Planes in the selection, when they bound one box.
+    2. Otherwise the view's own planes, when they bound one box; in a view
+       Pattern Studio marked, the planes its dimensions measure are tried too,
+       so an extra plane someone added doesn't disqualify it.
+    3. Otherwise the linework's bounds, with a note saying why.
+
+    A box the linework doesn't reach into is never used. Planes are
+    (key, normal x, normal y, point x, point y) in the view's frame;
+    drawing_bounds is (min x, min y, max x, max y). Returns
+    {"source", "box", "note"}; box is classify_planes' dict.
+    """
+    if selected_planes:
+        box = gvm.classify_planes(selected_planes)
+        if box is None:
+            return _bounds(NOTE_NOT_A_BOX)
+        if not _surrounds(box, drawing_bounds):
+            return _bounds(NOTE_NOT_AROUND.format(view=view_name))
+        return {"source": "selected-planes", "box": box, "note": None}
+
+    if not view_planes:
+        return _bounds(NOTE_NO_PLANES.format(view=view_name))
+    box = gvm.classify_planes(view_planes)
+    if box is None and is_marked_guide:
+        keys = set(dimension_keys)
+        box = gvm.classify_planes([plane for plane in view_planes if plane[0] in keys])
+    if box is None:
+        return _bounds(NOTE_MANY_PLANES.format(count=len(view_planes)))
+    if not _surrounds(box, drawing_bounds):
+        return _bounds(NOTE_NOT_AROUND.format(view=view_name))
+    return {"source": "view-planes", "box": box, "note": None}
+
+
+# ---------------------------------------------------------------------------
+# Page shapes: bounds and transforms
+# ---------------------------------------------------------------------------
+
+def _xy(point):
+    return point["x"], point["y"]
+
+
+def _pt(x, y):
+    return {"x": x, "y": y}
+
+
+def _norm(angle):
+    two_pi = 2.0 * math.pi
+    angle = math.fmod(angle, two_pi)
+    if angle < 0.0:
+        angle += two_pi
+    return angle
+
+
+def arc_center_radius(shape):
+    """(cx, cy, r) of a three-point arc, or None when its points are collinear."""
+    (x1, y1), (x2, y2), (x3, y3) = _xy(shape["p1"]), _xy(shape["p2"]), _xy(shape["p3"])
+    d = 2.0 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+    if abs(d) < 1.0e-12:
+        return None
+    s1, s2, s3 = x1 * x1 + y1 * y1, x2 * x2 + y2 * y2, x3 * x3 + y3 * y3
+    cx = (s1 * (y2 - y3) + s2 * (y3 - y1) + s3 * (y1 - y2)) / d
+    cy = (s1 * (x3 - x2) + s2 * (x1 - x3) + s3 * (x2 - x1)) / d
+    return cx, cy, math.hypot(x1 - cx, y1 - cy)
+
+
+def _arc_contains(shape, center, angle):
+    """True when ``angle`` (about center) lies on the arc's sweep.
+
+    The sweep follows the page (ui/js/geometry.js): it runs from p1 to p2 the
+    way that passes through p3.
+    """
+    cx, cy = center
+    a1 = math.atan2(shape["p1"]["y"] - cy, shape["p1"]["x"] - cx)
+    a2 = math.atan2(shape["p2"]["y"] - cy, shape["p2"]["x"] - cx)
+    a3 = math.atan2(shape["p3"]["y"] - cy, shape["p3"]["x"] - cx)
+    s2 = _norm(a2 - a1)
+    s3 = _norm(a3 - a1)
+    if s3 > s2:  # clockwise from p1 to p2
+        return _norm(a1 - angle) <= 2.0 * math.pi - s2 + 1.0e-12
+    return _norm(angle - a1) <= s2 + 1.0e-12
+
+
+def _shape_points(shape):
+    kind = shape["type"]
+    if kind == "line":
+        return [_xy(shape["a"]), _xy(shape["b"])]
+    if kind == "circle":
+        cx, cy = _xy(shape["center"])
+        r = shape["radius"]
+        return [(cx - r, cy - r), (cx + r, cy + r)]
+    if kind == "arc":
+        points = [_xy(shape["p1"]), _xy(shape["p2"]), _xy(shape["p3"])]
+        found = arc_center_radius(shape)
+        if found is None:
+            return points
+        cx, cy, r = found
+        for quarter in range(4):
+            angle = quarter * math.pi / 2.0
+            if _arc_contains(shape, (cx, cy), angle):
+                points.append((cx + r * math.cos(angle), cy + r * math.sin(angle)))
+        return points
+    return [_xy(point) for point in shape["points"]]
+
+
+def shape_bounds(shape):
+    """(min x, min y, max x, max y) of a page shape.
+
+    Splines report the bounds of their points; the page's Catmull-Rom curve
+    can bulge slightly past them, which is within the bounds fallback's
+    purpose (a starting cell the card flags for checking).
+    """
+    points = _shape_points(shape)
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _map_points(shape, fn):
+    out = dict(shape)
+    for key in ("a", "b", "center", "p1", "p2", "p3"):
+        if key in shape:
+            out[key] = fn(shape[key])
+    if "points" in shape:
+        out["points"] = [fn(point) for point in shape["points"]]
+    return out
+
+
+def translate_shape(shape, dx, dy):
+    """A new shape moved by (dx, dy)."""
+    return _map_points(shape, lambda p: _pt(p["x"] + dx, p["y"] + dy))
+
+
+def scale_shape(shape, k):
+    """A new shape scaled by k about (0, 0), radius included."""
+    out = _map_points(shape, lambda p: _pt(p["x"] * k, p["y"] * k))
+    if "radius" in shape:
+        out["radius"] = shape["radius"] * k
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Sampled curves: one polyline through the fewest of Revit's samples
+# ---------------------------------------------------------------------------
+
+# Feet. A sampled curve's polyline passes this close to every sample (1/256").
+SAMPLE_TOLERANCE_FT = 1.0 / 256.0 / 12.0
+
+
+def _segment_distance(point, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length2 = dx * dx + dy * dy
+    if length2 == 0.0:
+        return math.hypot(point[0] - a[0], point[1] - a[1])
+    t = ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length2
+    t = max(0.0, min(1.0, t))
+    return math.hypot(point[0] - (a[0] + t * dx), point[1] - (a[1] + t * dy))
+
+
+def _simplify(points, tolerance):
+    """Indices of the points an open polyline keeps (Douglas-Peucker), ends included."""
+    keep = set([0, len(points) - 1])
+    stack = [(0, len(points) - 1)]
+    while stack:
+        first, last = stack.pop()
+        worst, index = tolerance, None
+        for i in range(first + 1, last):
+            distance = _segment_distance(points[i], points[first], points[last])
+            if distance > worst:
+                worst, index = distance, i
+        if index is not None:
+            keep.add(index)
+            stack.append((first, index))
+            stack.append((index, last))
+    return sorted(keep)
+
+
+def fit_samples(samples, closed, tolerance):
+    """The fewest of Revit's samples whose polyline passes within tolerance of every one.
+
+    The page draws a spline as 16 lines per span, so a sampled curve imported
+    as a spline cost hundreds of lines and a few of them hit the 1200-line
+    ceiling; a polyline costs one line per kept sample. An open curve keeps
+    its ends; a closed one is split at its first and middle samples and comes
+    back without repeating its first.
+    """
+    count = len(samples)
+    if count <= 2:
+        return list(samples)
+    if not closed:
+        return [samples[i] for i in _simplify(samples, tolerance)]
+    half = count // 2
+    ring = list(samples) + [samples[0]]
+    first = _simplify(ring[:half + 1], tolerance)
+    second = [half + i for i in _simplify(ring[half:], tolerance)]
+    return [samples[i] for i in first[:-1] + second[:-1]]
+
+
+# ---------------------------------------------------------------------------
+# Typing curves
+# ---------------------------------------------------------------------------
+
+# Curves at or below this size are skipped (feet).
+MIN_LENGTH = 1.0e-6
+# A circle or arc stays one when its normal is this close to the view's.
+PARALLEL_TOLERANCE = 1.0e-6
+
+
+def _extent(points):
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    return max(max(xs) - min(xs), max(ys) - min(ys))
+
+
+def _through(shape_id, kind, points, closed):
+    if len(points) < 2 or _extent(points) <= MIN_LENGTH:
+        return None
+    return {"id": shape_id, "type": kind, "closed": bool(closed),
+            "points": [_pt(x, y) for x, y in points]}
+
+
+def shape_from_facts(facts, shape_id):
+    """The page shape for one Revit curve, or None when it is too small to keep.
+
+    ``facts`` are the curve's plain facts in the view's frame (feet):
+    "kind" is the Revit class name, "bound" its IsBound, "parallel" the
+    absolute dot product of its normal with the view direction (1.0 when it
+    has none), and the points the kind needs.
+    """
+    kind = facts["kind"]
+    if kind == "Line":
+        a, b = facts["a"], facts["b"]
+        if math.hypot(b[0] - a[0], b[1] - a[1]) <= MIN_LENGTH:
+            return None
+        return {"id": shape_id, "type": "line", "a": _pt(a[0], a[1]), "b": _pt(b[0], b[1])}
+    if kind == "Arc" and facts.get("parallel", 1.0) >= 1.0 - PARALLEL_TOLERANCE:
+        # A whole circle: unbound, or (NewDetailCurve wants bound curves) a
+        # bound arc swept all the way round, its ends meeting.
+        start, end = facts.get("start"), facts.get("end")
+        whole = not facts["bound"] or (
+            start is not None and math.hypot(end[0] - start[0], end[1] - start[1]) <= MIN_LENGTH)
+        if whole:
+            if facts["radius"] <= MIN_LENGTH:
+                return None
+            center = facts["center"]
+            return {"id": shape_id, "type": "circle", "center": _pt(center[0], center[1]),
+                    "radius": facts["radius"]}
+        start, end, mid = facts["start"], facts["end"], facts["mid"]
+        if _extent([start, end, mid]) <= MIN_LENGTH:
+            return None
+        return {"id": shape_id, "type": "arc", "p1": _pt(start[0], start[1]),
+                "p2": _pt(end[0], end[1]), "p3": _pt(mid[0], mid[1])}
+    if kind in ("Arc", "NurbSpline", "Ellipse"):
+        closed = not facts["bound"]
+        return _through(shape_id, "polyline",
+                        fit_samples(facts["samples"], closed, SAMPLE_TOLERANCE_FT), closed)
+    if kind == "HermiteSpline":
+        return _through(shape_id, "spline", facts["control_points"], facts["periodic"])
+    return _through(shape_id, "polyline", facts["tessellated"], False)
+
+
+def _same(p, q, tolerance):
+    return abs(p["x"] - q["x"]) <= tolerance and abs(p["y"] - q["y"]) <= tolerance
+
+
+def _side(a, b, point):
+    return (b["x"] - a["x"]) * (point["y"] - a["y"]) - (b["y"] - a["y"]) * (point["x"] - a["x"])
+
+
+def _halves_of_one_circle(first, second, tolerance):
+    one = arc_center_radius(first)
+    two = arc_center_radius(second)
+    if one is None or two is None:
+        return None
+    if (abs(one[0] - two[0]) > tolerance or abs(one[1] - two[1]) > tolerance or
+            abs(one[2] - two[2]) > tolerance):
+        return None
+    a, b = first["p1"], first["p2"]
+    shares = ((_same(a, second["p1"], tolerance) and _same(b, second["p2"], tolerance)) or
+              (_same(a, second["p2"], tolerance) and _same(b, second["p1"], tolerance)))
+    if not shares:
+        return None
+    if _side(a, b, first["p3"]) * _side(a, b, second["p3"]) >= 0.0:
+        return None
+    return one
+
+
+INCHES_PER_FOOT = 12.0
+# A cell fit to the linework's bounds is never smaller than this (inches).
+MIN_BOUNDS_IN = 0.25
+SHAPE_TYPES = ("line", "circle", "arc", "spline", "polyline")
+
+
+def _union(bounds):
+    return (min(b[0] for b in bounds), min(b[1] for b in bounds),
+            max(b[2] for b in bounds), max(b[3] for b in bounds))
+
+
+def build_source(curve_facts, selected_planes, view_planes, dimension_keys, is_marked_guide,
+                 guide_mark, view_info, skipped, off_plane):
+    """The source dict the page reviews, or None when no shape survives.
+
+    Types every curve, joins half circles, chooses the cell (choose_cell),
+    moves the shapes so the cell's lower-left corner is (0, 0), and converts
+    feet to inches. ``guide_mark`` ({"pattern_name", "target", "pattern_id",
+    "has_drawing"}) is kept only when planes set the cell, because only then
+    is the linework the guide view's own.
+    """
+    shapes = []
+    for facts in curve_facts:
+        shape = shape_from_facts(facts, "import-%d" % (len(shapes) + 1))
+        if shape is not None:
+            shapes.append(shape)
+    shapes = join_half_arcs(shapes)
+    if not shapes:
+        return None
+
+    drawing = _union([shape_bounds(shape) for shape in shapes])
+    cell = choose_cell(selected_planes, view_planes, dimension_keys, is_marked_guide,
+                       view_info["name"], drawing)
+    if cell["box"] is not None:
+        box = cell["box"]
+        origin = (box["x_left"], box["y_bottom"])
+        width = (box["x_right"] - box["x_left"]) * INCHES_PER_FOOT
+        height = (box["y_top"] - box["y_bottom"]) * INCHES_PER_FOOT
+        planes = {"x": [0.0, width], "y": [0.0, height]}
+        guide = guide_mark
+    else:
+        origin = (drawing[0], drawing[1])
+        width = max((drawing[2] - drawing[0]) * INCHES_PER_FOOT, MIN_BOUNDS_IN)
+        height = max((drawing[3] - drawing[1]) * INCHES_PER_FOOT, MIN_BOUNDS_IN)
+        planes = None
+        guide = None
+
+    placed = [scale_shape(translate_shape(shape, -origin[0], -origin[1]), INCHES_PER_FOOT)
+              for shape in shapes]
+    counts = dict((kind, 0) for kind in SHAPE_TYPES)
+    for shape in placed:
+        counts[shape["type"]] += 1
+    return {
+        "shapes": placed,
+        "cell": {"width": width, "height": height},
+        "cell_source": cell["source"],
+        "cell_note": cell["note"],
+        "planes": planes,
+        "counts": counts,
+        "skipped": dict(skipped),
+        "off_plane": bool(off_plane),
+        "view": dict(view_info),
+        "guide": dict(guide) if guide else None,
+    }
+
+
+def join_half_arcs(shapes, tolerance=1.0e-9):
+    """Shapes with any two arcs that make one whole circle joined into it.
+
+    Two arcs join when their centers and radii agree, they share both
+    endpoints, and they lie on opposite sides of the chord between them. The
+    circle takes the first arc's id and place in the list.
+    """
+    out = list(shapes)
+    i = 0
+    while i < len(out):
+        if out[i]["type"] == "arc":
+            for j in range(i + 1, len(out)):
+                if out[j]["type"] != "arc":
+                    continue
+                found = _halves_of_one_circle(out[i], out[j], tolerance)
+                if found is not None:
+                    out[i] = {"id": out[i]["id"], "type": "circle",
+                              "center": _pt(found[0], found[1]), "radius": found[2]}
+                    del out[j]
+                    break
+        i += 1
+    return out

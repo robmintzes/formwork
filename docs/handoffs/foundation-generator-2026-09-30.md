@@ -56,7 +56,7 @@ is merged; this branch's eventual PR is stacked on both.
    light/dark icons, `help_url`, no-document/family/project contexts. The
    foundation sample and Routes verification use `toolkit verify revit`
    with the human `--routes-reset-confirmed` assertion.
-3. **Unverified host claims to check live:** pyRevit honours `help_url` in
+3. **Unverified host claims to check live:** pyRevit honors `help_url` in
    `bundle.yaml`; `icon.dark.png` at 96x96 displays in dark theme.
 4. **Next engineering:** see the overnight build log below and the backlog.
    Candidates:

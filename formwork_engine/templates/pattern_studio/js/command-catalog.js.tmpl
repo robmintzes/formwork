@@ -1,0 +1,453 @@
+"use strict";
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - command-catalog.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+
+/* =========================================================================
+   The command catalog: one list of every ribbon command (name, code, panel,
+   whether it needs a selection, and what its hover card says). The ribbon's
+   hover cards, the command search, and the "?" reference all read it, and a
+   test checks the ribbon's own labels and codes against it, so they cannot
+   drift apart.
+   button: the element the command lives on. items: a menu's choices.
+   ========================================================================= */
+
+PR.COMMANDS = [
+  {id: "select", label: "Select", code: "V", panel: "Draw", needsSelection: false, button: "tool-select",
+   body: "Click or drag a box to select. Drag to move.", how: "Ctrl-drag copies. Type a distance mid-drag."},
+  {id: "line", label: "Line", code: "L", panel: "Draw", needsSelection: false, button: "tool-line",
+   body: "Draws straight lines.", how: "Click the start, then the end."},
+  {id: "polyline", label: "Polyline", code: "P", panel: "Draw", needsSelection: false, button: "tool-polyline",
+   body: "Draws connected lines.", how: "Enter, double-click, right-click, or Esc finishes."},
+  {id: "spline", label: "Spline", code: "S", panel: "Draw", needsSelection: false, button: "tool-spline",
+   body: "Draws a smooth curve through the points you click.", how: "Enter, double-click, right-click, or Esc finishes."},
+  {id: "rect", label: "Rectangle", code: "R", panel: "Draw", needsSelection: false, button: "tool-rect",
+   body: "Draws a rectangle from two corners."},
+  {id: "circle", label: "Circle", code: "O", panel: "Draw", needsSelection: false, button: "tool-circle",
+   body: "Draws a circle from its center and radius."},
+  {id: "arc", label: "Arc", code: "A", panel: "Draw", needsSelection: false, button: "tool-arc",
+   body: "Draws an arc through three points."},
+  {id: "polygon", label: "Polygon", code: "N", panel: "Draw", needsSelection: false, button: "tool-polygon",
+   body: "Draws a regular polygon from its center and a corner.", how: "Set the number of sides (3 to 12) in its panel."},
+  {id: "fill", label: "Fill", code: "", panel: "Draw", needsSelection: false, button: "fill-menu",
+   body: "Adds a hatch, crosshatch, scatter, or stipple to the cell or the selection.",
+   items: [{id: "hatch", label: "Hatch field"}, {id: "crosshatch-detail", label: "Crosshatch field"},
+           {id: "scatter-detail", label: "Scatter repeat"}, {id: "stipple", label: "Stipple texture"}]},
+  {id: "dimension", label: "Dimension", code: "DI", panel: "Draw", needsSelection: false, button: "tool-dimension",
+   body: "Places a dimension or chained dimension string on the drawing. Revit gets no line for it.",
+   how: "Click parallel lines or points, then click empty space to place. Select a string for EQ, or select a shape and click a value to move it."},
+  {id: "move", label: "Move", code: "MV", panel: "Modify", needsSelection: true, button: "tool-move",
+   body: "Moves the selection by a base point and a destination or a typed distance."},
+  {id: "copy", label: "Copy", code: "CO", panel: "Modify", needsSelection: true, button: "tool-copy",
+   body: "Places a copy at every click or typed distance until Enter, right-click, or Esc.",
+   how: "Ctrl+D duplicates in place."},
+  {id: "array", label: "Array", code: "AR", panel: "Modify", needsSelection: true, button: "tool-array",
+   body: "Copies the selection in columns and rows."},
+  {id: "rotate", label: "Rotate", code: "RO", panel: "Modify", needsSelection: true, button: "tool-rotate",
+   body: "Rotates by a typed angle, 90, -90, or 180, or a drag about the pivot."},
+  {id: "mirror", label: "Mirror", code: "M", panel: "Modify", needsSelection: true, button: "mirror-menu",
+   body: "Mirrors across a picked axis (MM), a drawn axis (DM), or flips left–right (M) or up–down.",
+   items: [{id: "mirror-pick", label: "Pick axis", code: "MM"},
+           {id: "mirror-draw", label: "Draw axis", code: "DM"},
+           {id: "mirror-x", label: "Left–right", code: "M"},
+           {id: "mirror-y", label: "Up–down"}]},
+  {id: "scale", label: "Scale", code: "RE", panel: "Modify", needsSelection: true, button: "tool-scale",
+   body: "Scales by a typed factor about a pivot."},
+  {id: "align", label: "Align", code: "", panel: "Modify", needsSelection: true, button: "align-menu",
+   body: "Aligns or evenly distributes the selection, relative to its bounds or the repeat cell.",
+   how: "Distribute needs three or more shapes. Turn on Relative to repeat cell to align a single shape to the cell.",
+   items: [{id: "align-left", label: "Align left", action: "left"},
+           {id: "align-center-x", label: "Align horizontal center", action: "center-x"},
+           {id: "align-right", label: "Align right", action: "right"},
+           {id: "align-top", label: "Align top", action: "top"},
+           {id: "align-center-y", label: "Align vertical middle", action: "center-y"},
+           {id: "align-bottom", label: "Align bottom", action: "bottom"},
+           {id: "dist-center-x", label: "Distribute centers horizontally", action: "dist-center-x"},
+           {id: "dist-center-y", label: "Distribute centers vertically", action: "dist-center-y"},
+           {id: "dist-gap-x", label: "Distribute equal gaps horizontally", action: "dist-gap-x"},
+           {id: "dist-gap-y", label: "Distribute equal gaps vertically", action: "dist-gap-y"}]},
+  {id: "offset", label: "Offset", code: "OF", panel: "Modify", needsSelection: false, button: "tool-offset",
+   body: "Draws a parallel copy of a shape.", how: "Hover a shape, then click the side to offset toward."},
+  {id: "trim", label: "Trim", code: "TR", panel: "Modify", needsSelection: false, button: "trim-menu",
+   body: "Trim/extend to corner (TR), single (TS), or split (SL). Lines only: explode other shapes first.",
+   items: [{id: "trim-corner", label: "Trim/extend to corner", code: "TR", button: "tool-trim-corner",
+            body: "Trims or extends two lines to meet at a corner."},
+           {id: "trim-single", label: "Trim/extend single", code: "TS", button: "tool-trim-single",
+            body: "Trims or extends one line to a boundary line or straight edge."},
+           {id: "split", label: "Split", code: "SL", button: "tool-split",
+            body: "Splits a line where you click."}]},
+  {id: "explode", label: "Explode", code: "X", panel: "Modify", needsSelection: true, button: "explode",
+   body: "Breaks shapes into separate lines."},
+  {id: "delete", label: "Delete", code: "Del", panel: "Modify", needsSelection: true, button: "delete-line",
+   body: "Deletes the selection."},
+  {id: "undo", label: "Undo", code: "Ctrl+Z", panel: "Edit", needsSelection: false, button: "undo",
+   body: "Undoes the last change.", unavailable: "Nothing to undo."},
+  {id: "redo", label: "Redo", code: "Ctrl+Y", panel: "Edit", needsSelection: false, button: "redo",
+   body: "Redoes what you undid.", unavailable: "Nothing to redo."}
+];
+
+PR.commandById = function (id) {
+  for (var i = 0; i < PR.COMMANDS.length; i += 1) {
+    if (PR.COMMANDS[i].id === id) return PR.COMMANDS[i];
+  }
+  return null;
+};
+
+/* Write each command's hover-card text onto its button (and a menu's split
+   buttons), so the shared hover cards read one source. */
+PR.applyCommandCards = function () {
+  function card(el, entry, needsSelection) {
+    if (!el) return;
+    el.setAttribute("data-card-title", entry.label);
+    if (entry.code) el.setAttribute("data-card-code", entry.code);
+    if (entry.body) el.setAttribute("data-card-body", entry.body);
+    if (entry.how) el.setAttribute("data-card-how", entry.how);
+    var why = entry.unavailable || (needsSelection ? "Select shapes first." : "");
+    if (why) el.setAttribute("data-card-unavailable", why);
+    el.removeAttribute("title");
+  }
+  PR.COMMANDS.forEach(function (entry) {
+    card(document.getElementById(entry.button), entry, entry.needsSelection);
+    (entry.items || []).forEach(function (item) {
+      if (item.button) card(document.getElementById(item.button), item, entry.needsSelection);
+    });
+  });
+};
+
+/* =========================================================================
+   Hover cards beyond the ribbon: the rail's buttons and the view strip's
+   controls. A strip field's card sits on its <label>, so hovering the word
+   or focusing the input both open it. sel: a CSS selector.
+   ========================================================================= */
+
+PR.CARDS = [
+  // The pattern-type picker (each type's card is added from the library
+  // below) and the Source step
+  {sel: "[data-preset=\"blank\"]", title: "Start blank", body: "Starts an empty drawing."},
+  {sel: "#type-filter", title: "Show", body: "Shows every pattern type, or one category of them.",
+   how: "Arrow keys move between categories."},
+  {sel: "#start-pat-file", title: "Open file", body: "Opens a pattern from a .pat file or a Pattern Studio file to edit."},
+  {sel: "#underlay-upload-btn", title: "Choose image", body: "Places an image under the drawing to trace."},
+  {sel: "#underlay-calibrate-btn", title: "Set its scale", body: "Click both ends of a length you know on the image, then type that length.",
+   how: "Snaps to image and cell corners; hold Shift or use Ortho to lock the angle.",
+   unavailable: "Choose an image first."},
+  {sel: "#underlay-fit-btn", title: "Fit to cell", body: "Places the image at the cell origin and scales it proportionally to fit inside the repeat cell.",
+   unavailable: "Choose an image first."},
+  {sel: "#underlay-fill-btn", title: "Fill cell", body: "Places the image at the cell origin and stretches it to match the repeat cell's width and height.",
+   unavailable: "Choose an image first."},
+  {sel: "label:has(> #underlay-lock-aspect)", title: "Keep proportions", body: "Locks the image's width-to-height ratio when typing a size or dragging a corner handle.",
+   how: "Hold Shift while dragging a corner handle to invert."},
+  {sel: "label:has(> #underlay-locked)", title: "Lock", body: "Keeps the image still, so a drag over it draws a selection box instead of moving it."},
+  {sel: "#underlay-clear-btn", title: "Remove image", body: "Removes the trace image.", unavailable: "Choose an image first."},
+  {sel: "#start-another", title: "Start another way", body: "Shows the ways to start over the drawing; choosing one replaces it, after asking."},
+  {sel: "#start-over", title: "Start over", body: "Clears the drawing, after asking."},
+  // Pattern step
+  {sel: "#tool-cell", title: "Drag cell edges", code: "C", body: "Drag any edge or corner handle of the cell to size it, or type Width and Height."},
+  {sel: "#fit-cell", title: "Fit to drawing", code: "⇧F", body: "Sizes the repeat cell to the drawing's bounds."},
+  {sel: "label:has(> #cell-lock-aspect)", title: "Keep proportions", body: "Keeps the cell's width-to-height ratio when Width or Height is typed or a cell edge is dragged."},
+  {sel: "label:has(> #cell-scale-drawing)", title: "Scale drawing with cell", body: "Resizing the cell, typed or dragged, scales the drawing and its dimensions with it, as one undo step.",
+   how: "Stretching unevenly turns circles, arcs, and polygons into polylines, so the pattern stays exactly what you see."},
+  {sel: "[data-model-scale=\"96\"]", title: "Scale 96×", body: "Drawn for 1/8\" = 1'-0\": scales the cell, the drawing, and its dimensions 96 times, as one undo step."},
+  {sel: "[data-model-scale=\"48\"]", title: "Scale 48×", body: "Drawn for 1/4\" = 1'-0\": scales the cell, the drawing, and its dimensions 48 times, as one undo step."},
+  {sel: "[data-model-scale=\"24\"]", title: "Scale 24×", body: "Drawn for 1/2\" = 1'-0\": scales the cell, the drawing, and its dimensions 24 times, as one undo step."},
+  {sel: "[data-model-scale=\"12\"]", title: "Scale 12×", body: "Drawn for 1\" = 1'-0\": scales the cell, the drawing, and its dimensions 12 times, as one undo step."},
+  {sel: "#model-scale-apply", title: "Scale", body: "Scales the cell, the drawing, and its dimensions by the factor typed, as one undo step."},
+  {sel: "#model-scale-keep", title: "Keep size", body: "Leaves the drawing at its size and hides this offer."},
+  {sel: "#pattern-convert", title: "Convert to Model", body: "Makes a new Model pattern from this Drafting pattern's lines, scaled by a view scale. The Drafting pattern stays as it is."},
+  // Output step and actions
+  {sel: "#save-pattern-file", title: "Save pattern file", body: "Saves this pattern and its drawing to a .fwpattern file, to share or to open in another model.",
+   unavailable: "Draw something first."},
+  {sel: "#export-pat", title: "Export .pat", body: "Writes this pattern to an AutoCAD/Revit .pat file."},
+  {sel: "label:has(> #create-region-type)", title: "Filled region type", body: "Create also makes a filled region type that uses the pattern."},
+  {sel: "label:has(> #create-guide-view)", title: "Guide view", body: "Create also makes a drafting view of the pattern's lines; pick them there later to edit the pattern again."},
+  {sel: "#close-tool", title: "Close", body: "Closes Pattern Studio without creating anything."},
+  {sel: "#create-pattern", title: "Create pattern", body: "Creates the fill pattern in Revit, or updates the one you opened."},
+  // View strip
+  {sel: "label:has(> #grid-visible)", title: "Grid", code: "G", body: "Shows the drafting grid."},
+  {sel: "#snaps-menu-toggle", title: "Snaps", body: "Turns each object snap on or off, sets the Ortho angle increment, and toggles the prompt beside the pointer.", how: "SE through SO toggle the snaps from the keyboard."},
+  {sel: "label:has(> #snap-ortho)", title: "Ortho", body: "Constrains angles to 90\u00b0 increments (horizontal or vertical). Change in Snaps.", how: "Hold Shift to invert. Right-click to change the angle."},
+  {sel: "label:has(> #grid-step)", title: "Grid step", body: "The drafting grid's spacing, which grid snaps use."},
+  {sel: "label:has(> #grid-scope)", title: "Grid bounds", body: "Draws the grid in the cell, the field, or the whole canvas."},
+  {sel: "label:has(> #tile-matrix)", title: "Field", body: "How many repeats the canvas shows around the cell."},
+  {sel: "#btn-trace", title: "Replay", body: "Draws the cell's lines again, one by one, as Revit will get them."},
+  {sel: "#fit-view", title: "Fit", code: "F", body: "Zooms to fit the field."},
+  {sel: "#gen-resizer", title: "Preview width", body: "Drag to give the settings or the preview more room.",
+   how: "Arrow keys adjust; Home and End go to the limits; Enter or a double-click resets."}
+];
+
+// One card per pattern type, in the library's own words.
+PatternTypes.TYPES.forEach(function (type) {
+  PR.CARDS.push({sel: "#starters [data-gen=\"" + type.id + "\"]", title: type.name,
+    body: type.card + " Opens its settings beside a live preview; Apply starts the drawing from it."});
+});
+
+PR.applyCards = function () {
+  PR.CARDS.forEach(function (entry) {
+    document.querySelectorAll(entry.sel).forEach(function (el) {
+      var title = entry.title || el.textContent.replace(/\s+/g, " ").trim();
+      el.setAttribute("data-card-title", title);
+      if (entry.code) el.setAttribute("data-card-code", entry.code);
+      if (entry.body) el.setAttribute("data-card-body", entry.body);
+      if (entry.how) el.setAttribute("data-card-how", entry.how);
+      if (entry.unavailable) el.setAttribute("data-card-unavailable", entry.unavailable);
+      el.removeAttribute("title");
+    });
+  });
+};
+
+/* =========================================================================
+   Command search (Ctrl+K). Commands run what their button runs; settings
+   scroll to their control, focus it, and outline it. Nothing here commits
+   to Revit or closes the tool: Close and Create are found, not pressed.
+   ========================================================================= */
+
+var SEARCH_SYNONYMS = {
+  copy: ["duplicate"], rotate: ["turn"], scale: ["resize"], "delete": ["erase", "remove"],
+  undo: ["back"], redo: ["again"], select: ["pick", "marquee"], dimension: ["measure", "dim", "distance"]
+};
+
+/* Every setting the search can find. el: the control's id, or a function
+   returning it; group: the visible element to outline when the control
+   itself is hidden (a segmented radio). */
+PR.SETTINGS = [
+  {label: "Trace image", where: "Trace image", el: "#underlay-upload-btn", synonyms: ["underlay", "picture", "photo"]},
+  {label: "Set image scale", where: "Trace image", el: "#underlay-calibrate-btn", synonyms: ["underlay", "calibrate", "scale image"]},
+  {label: "Fit image to cell", where: "Trace image", el: "#underlay-fit-btn", synonyms: ["underlay", "fit", "scale image"]},
+  {label: "Fill cell with image", where: "Trace image", el: "#underlay-fill-btn", synonyms: ["underlay", "fill", "stretch", "swatch"]},
+  {label: "Image width", where: "Trace image", el: "#underlay-width", synonyms: ["underlay", "size", "scale image"]},
+  {label: "Image height", where: "Trace image", el: "#underlay-height", synonyms: ["underlay", "size", "scale image"]},
+  {label: "Keep image proportions", where: "Trace image", el: "#underlay-lock-aspect", synonyms: ["underlay", "aspect", "ratio", "lock"]},
+  {label: "Image opacity", where: "Trace image", el: "#underlay-opacity", synonyms: ["underlay", "transparency"]},
+  {label: "Show image", where: "Trace image", el: "#underlay-visible", synonyms: ["underlay"]},
+  {label: "Lock image", where: "Trace image", el: "#underlay-locked", synonyms: ["underlay"]},
+  {label: "Remove image", where: "Trace image", el: "#underlay-clear-btn", synonyms: ["underlay"]},
+  {label: "Start another way", where: "Foot of the rail", el: "#start-another", synonyms: ["start", "open", "new"]},
+  {label: "Start over", where: "Foot of the rail", el: "#start-over", synonyms: ["clear", "new", "reset"]},
+  {label: "Pattern name", where: "Top of the rail", el: "#pattern-name", synonyms: ["rename", "title"]},
+  {label: "Model or drafting", where: "Pattern step", el: "input[name=\"target\"]", group: ".pr-targets",
+   synonyms: ["target", "pattern type"]},
+  {label: "Width", where: "Pattern step", el: "#cell-width", synonyms: ["repeat", "tile size", "pattern size", "cell"]},
+  {label: "Height", where: "Pattern step", el: "#cell-height", synonyms: ["repeat", "tile size", "pattern size", "cell"]},
+  {label: "Keep cell proportions", where: "Pattern step", el: "#cell-lock-aspect", synonyms: ["aspect", "ratio", "lock", "cell"]},
+  {label: "Scale drawing with cell", where: "Pattern step", el: "#cell-scale-drawing", synonyms: ["resize", "stretch", "scale", "cell", "drafting to model"]},
+  {label: "Row offset", where: "Pattern step", el: "input[name=\"row-offset\"]", group: ".ws-segmented[aria-label=\"Row offset\"]",
+   synonyms: ["stagger", "running bond offset", "brick offset", "shift"]},
+  {label: "Working units", where: "Pattern step", el: "#units", synonyms: ["inches", "millimeters", "metric"]},
+  {label: "Create filled region type", where: "Above Create", el: "#create-region-type", synonyms: ["filled region"]},
+  {label: "Create guide view", where: "Above Create", el: "#create-guide-view", synonyms: ["drafting view"]},
+  {label: "Save pattern file", where: "Foot of the rail", el: "#save-pattern-file", synonyms: ["save", "share", "file", "fwpattern"]},
+  {label: "Export .pat", where: "Foot of the rail", el: "#export-pat", synonyms: ["save", "pat"]},
+  {label: "Grid", where: "View strip", el: "#grid-visible", synonyms: ["show grid"]},
+  {label: "Snaps", where: "View strip", el: "#snaps-menu-toggle", synonyms: ["snap", "osnap"]},
+  {label: "Ortho", where: "View strip", el: "#snap-ortho", synonyms: ["orthogonal", "horizontal", "vertical"]},
+  {label: "Ortho angle", where: "Snaps menu", el: "#snaps-menu-toggle", synonyms: ["ortho", "angle", "increment", "45", "30", "15", "degrees", "polar"]},
+  {label: "Prompts at the pointer", where: "Snaps menu", el: "#snaps-menu-toggle", synonyms: ["prompt", "hint", "instructions", "cursor", "tooltip"]},
+  {label: "Grid step", where: "View strip", el: "#grid-step", synonyms: ["grid spacing"]},
+  {label: "Grid bounds", where: "View strip", el: "#grid-scope", synonyms: ["grid extent"]},
+  {label: "Field", where: "View strip", el: "#tile-matrix", synonyms: ["repeats", "tiles"]},
+  {label: "Motion", where: "Header", el: "#btn-motion", synonyms: ["animation"]},
+  {label: "Keyboard shortcuts", where: "Header", el: "#shortcuts-open", synonyms: ["?", "help", "keys"]},
+  {label: "Close", where: "Actions", el: "#close-tool", synonyms: ["exit", "quit"]},
+  {label: "Create or update pattern", where: "Actions", el: "#create-pattern", synonyms: ["create", "update", "save", "send"]}
+];
+
+/* Scroll a setting into view (opening its step if folded), focus it, and
+   outline it. A segmented radio outlines its group and focuses its choice. */
+PR.revealSetting = function (setting) {
+  // The start cards cover what is below the header, except what is on them.
+  if (setting.where !== "Header" && !$("start-state").contains(document.querySelector(setting.el)) && !PR.leaveStart()) return;
+  var all = document.querySelectorAll(setting.el);
+  var el = null;
+  for (var i = 0; i < all.length; i += 1) {
+    if (all[i].checked || (!el && all[i].type !== "radio")) el = all[i];
+  }
+  el = el || all[0];
+  if (!el) return;
+  var fold = el.closest("details");
+  while (fold) {
+    fold.open = true;
+    fold = fold.parentElement && fold.parentElement.closest("details");
+  }
+  var group = setting.group ? document.querySelector(setting.group) : null;
+  if (group) {
+    {{ ns }}ui.revealSetting(group);
+    el.focus({preventScroll: true});
+  } else {
+    {{ ns }}ui.revealSetting(el);
+  }
+  // Clear of the rail's fade and its "More below" line, not under them.
+  var target = group || el;
+  var rail = document.querySelector(".pr-rail-content");
+  if (rail && rail.contains(target)) {
+    var r = target.getBoundingClientRect(), rr = rail.getBoundingClientRect();
+    var clearance = 40;
+    if (r.bottom > rr.bottom - clearance) rail.scrollTop += r.bottom - (rr.bottom - clearance);
+    if (PR.syncRailScroll) PR.syncRailScroll();
+  }
+};
+
+PR.searchEntries = function () {
+  var entries = [];
+  function command(label, code, where, run, opts) {
+    opts = opts || {};
+    var entry = {id: opts.id || label, label: label, code: code || "", kind: "command", where: where,
+      synonyms: opts.synonyms || [], run: function () { if (where === "Start" || PR.leaveStart()) run(); }};
+    if (opts.gate) {
+      // Available exactly when the ribbon's own button is.
+      entry.available = function () { return $(opts.gate).getAttribute("aria-disabled") !== "true"; };
+      entry.unavailableText = (opts.why || "Select shapes first.").replace(/\.$/, "");
+    }
+    entries.push(entry);
+  }
+  function click(id) { return function () { $(id).click(); }; }
+  PR.COMMANDS.forEach(function (c) {
+    var syn = SEARCH_SYNONYMS[c.id] || [];
+    if (c.id === "fill") {
+      c.items.forEach(function (item) {
+        command(item.label, "", "Draw ▸ Fill", function () { openGeneratorModal(item.id); },
+                {id: item.id, synonyms: ["fill", "hatch", "texture", "detail"]});
+      });
+    } else if (c.id === "mirror") {
+      command("Mirror left–right", "M", "Modify", function () { mirrorSelected("x"); },
+              {id: "mirror-x", synonyms: ["flip"], gate: "mirror-menu"});
+      command("Mirror up–down", "", "Modify", function () { mirrorSelected("y"); },
+              {id: "mirror-y", synonyms: ["flip"], gate: "mirror-menu"});
+      command("Mirror — Pick axis", "MM", "Modify", function () { PR.startCommand("mirror-pick"); },
+              {id: "mirror-pick", synonyms: ["axis", "reflect"], gate: "mirror-menu"});
+      command("Mirror — Draw axis", "DM", "Modify", function () { PR.startCommand("mirror-draw"); },
+              {id: "mirror-draw", synonyms: ["axis", "reflect"], gate: "mirror-menu"});
+    } else if (c.id === "align") {
+      c.items.forEach(function (item) {
+        var isDist = item.action.indexOf("dist-") === 0;
+        command(item.label, "", "Modify ▸ Align", function () { PR.alignSelected(item.action); },
+                {id: item.id,
+                 synonyms: isDist ? ["distribute", "space evenly", "align", "even"] : ["align", "arrange", "center"],
+                 gate: item.id,
+                 why: isDist ? "Select three or more shapes." : "Select two or more shapes, or use Relative to repeat cell."});
+      });
+      command("Align to cell", "", "Modify ▸ Align", function () {
+        if (PR.setAlignToCell) PR.setAlignToCell(!S.alignToCell);
+      }, {id: "align-to-cell", synonyms: ["align", "artboard", "relative"]});
+    } else if (c.id === "trim") {
+      c.items.forEach(function (item) {
+        command(item.label, item.code, "Modify", function () { setTool(item.id); },
+                {id: item.id, synonyms: ["trim", "extend", "cut"], gate: "trim-menu"});
+      });
+    } else {
+      command(c.label, c.code, c.panel, click(c.button),
+              {id: c.id, synonyms: syn, gate: c.button, why: c.unavailable});
+    }
+  });
+  command("Drag cell edges", "C", "Pattern step", click("tool-cell"), {synonyms: ["cell", "repeat", "edit on canvas", "edit cell"]});
+  command("Fit to drawing", "⇧F", "Pattern step", click("fit-cell"), {synonyms: ["drawing bounds", "cell"]});
+  command("Wrap across cell edges", "", "Repeat check", function () { if (PR.wrapAcrossCellEdges) PR.wrapAcrossCellEdges(); },
+          {id: "wrap-edges", synonyms: ["wrap", "overhang", "seam", "tile", "repeat"]});
+  command("Scale drawing to fill cell", "", "Repeat check", function () { if (PR.scaleDrawingToFillCell) PR.scaleDrawingToFillCell(); },
+          {id: "fill-cell", synonyms: ["stretch", "gap", "fill", "scale", "repeat"]});
+  command("Fit view", "F", "View strip", click("fit-view"), {synonyms: ["zoom", "extents"]});
+  command("Replay", "", "View strip", click("btn-trace"), {synonyms: ["trace", "compiled", "animate"]});
+  [["Endpoint snap", "SE"], ["Midpoint snap", "SM"], ["Center snap", "SC"], ["Intersection snap", "SI"],
+   ["Quadrant snap", "SQ"], ["Perpendicular snap", "SP"], ["Nearest snap", "SN"], ["Grid snap", "SW"], ["Snaps off", "SO"]].forEach(function (s) {
+    command(s[0], s[1], "Snaps", function () { PR.toggleSnapCode(s[1].toLowerCase()); }, {synonyms: ["snap"]});
+  });
+  PR.SETTINGS.forEach(function (setting) {
+    entries.push({id: setting.label, label: setting.label, kind: "setting", where: setting.where,
+      synonyms: setting.synonyms || [], run: function () { PR.revealSetting(setting); }});
+  });
+  // The ways to start that open something rather than reveal a control.
+  command("Pattern types", "", "Start", function () { PR.startPath("generator"); },
+          {id: "pattern-types", synonyms: ["starter", "start from", "preset", "brick", "tile", "parquet", "stone", "ornate", "library"]});
+  command("Open existing pattern", "", "Start", function () { PR.openProjectPattern(); },
+          {id: "open-existing", synonyms: ["project pattern", "open"]});
+  command("Open file", "", "Start", function () { $("pat-file-input").click(); },
+          {id: "open-pat", synonyms: ["pat", "fwpattern", "pattern file", "import"]});
+  command("Pick linework in Revit", "", "Start", function () { PR.pickFromRevit(); },
+          {id: "pick-revit", synonyms: ["selection", "import"]});
+  // Each pattern type by name. Found, the picker opens on it, never applying
+  // it: applying one replaces the drawing.
+  // A category filter in the picker never hides what was found.
+  document.querySelectorAll("#starters [data-gen], #starters [data-preset]").forEach(function (button) {
+    var attr = button.hasAttribute("data-gen") ? "data-gen" : "data-preset";
+    var type = PatternTypes.byId[button.getAttribute(attr)];
+    var category = type && PatternTypes.CATEGORIES.filter(function (c) { return c.id === type.cat; })[0];
+    var setting = {label: button.textContent.replace(/\s+/g, " ").trim(),
+                   el: "#starters [" + attr + "=\"" + button.getAttribute(attr) + "\"]"};
+    entries.push({id: "starter-" + button.getAttribute(attr), label: setting.label, kind: "setting",
+      where: "Pattern types" + (category ? " ▸ " + category.name : ""),
+      synonyms: ["starter", "start from", "preset"].concat(type && type.synonyms ? type.synonyms : []),
+      run: function () {
+        PR.startPath("generator");
+        if (PR.setPickerCategory) PR.setPickerCategory("all");
+        PR.revealSetting(setting);
+      }});
+  });
+  return entries;
+};
+
+/* =========================================================================
+   The "?" reference, built from the catalog so it cannot drift from the
+   ribbon: Draw, Modify, and Edit from PR.COMMANDS, then the cell, view,
+   snap, and selection keys that live outside the ribbon.
+   ========================================================================= */
+
+PR.SHORTCUT_EXTRAS = {
+  Cell: [["C", "Drag cell edges: any edge or corner handle"], ["Shift+F", "Fit the cell to the drawing"]],
+  "View and snaps": [
+    ["G", "Show or hide the grid"], ["U", "Show or hide the trace image"], ["F", "Fit the view to the field"],
+    ["SE", "Endpoint snap"], ["SM", "Midpoint snap"], ["SC", "Center snap"], ["SI", "Intersection snap"],
+    ["SQ", "Quadrant snap"], ["SP", "Perpendicular snap"], ["SN", "Nearest-edge snap"], ["SW", "Grid snap"], ["SO", "All snaps off"],
+    ["Mouse", "Middle-drag pans; wheel zooms; double-middle-click fits"]],
+  Selection: [
+    ["Drag", "Move; hold Ctrl to copy; type a number mid-drag for an exact distance"],
+    ["Box", "Left to right takes what is wholly inside; right to left, what it touches"],
+    ["Arrows", "Nudge one grid step (Shift: ten)"], ["Ctrl+A", "Select all"], ["Ctrl+D", "Duplicate in place"],
+    ["0–9", "Type a length or radius while drawing Line, Polyline, Circle, Polygon, or Rectangle"],
+    ["Backspace", "Remove the last placed point while drawing a polyline or spline"],
+    ["Enter", "Finish a spline, a polyline, or a repeating Copy"],
+    ["Esc", "Finish a spline or polyline, cancel a command, then leave the tool; never closes"],
+    ["Ctrl+K", "Find a command or setting"], ["?", "This reference"]]
+};
+
+PR.shortcutGroups = function () {
+  var groups = {Draw: [], Modify: [], Edit: []};
+  PR.COMMANDS.forEach(function (c) {
+    var rows = groups[c.panel];
+    // A menu's own code is its first choice's (Mirror M, Trim TR); list the choices.
+    if (c.code && !c.items) rows.push([c.code, c.label + (c.how ? " \u2014 " + c.how : "")]);
+    (c.items || []).forEach(function (item) {
+      if (item.code) rows.push([item.code, (c.id === "mirror" ? "Mirror " + item.label.toLowerCase() : item.label)]);
+    });
+  });
+  return [["Draw", groups.Draw], ["Modify", groups.Modify], ["Edit", groups.Edit],
+          ["Cell", PR.SHORTCUT_EXTRAS.Cell], ["View and snaps", PR.SHORTCUT_EXTRAS["View and snaps"]],
+          ["Selection", PR.SHORTCUT_EXTRAS.Selection]];
+};
+
+PR.renderShortcuts = function () {
+  var host = document.getElementById("shortcut-groups");
+  if (!host) return;
+  while (host.firstChild) host.removeChild(host.firstChild);
+  PR.shortcutGroups().forEach(function (group) {
+    var block = document.createElement("section");
+    block.className = "pr-keygroup";
+    var head = document.createElement("div");
+    head.className = "ws-eyebrow";
+    head.textContent = group[0];
+    block.appendChild(head);
+    var list = document.createElement("div");
+    list.className = "pr-keylist";
+    group[1].forEach(function (row) {
+      var key = document.createElement("span");
+      key.className = "pr-key";
+      key.textContent = row[0];
+      var desc = document.createElement("span");
+      desc.className = "pr-keydesc";
+      desc.textContent = row[1];
+      list.appendChild(key);
+      list.appendChild(desc);
+    });
+    block.appendChild(list);
+    host.appendChild(block);
+  });
+};

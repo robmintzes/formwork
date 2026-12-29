@@ -55,16 +55,16 @@ class ToolContractTests(unittest.TestCase):
             kit = {f.path.rsplit("/", 1)[-1] for f in web_host.render(loaded).files if "/assets/" in f.path}
             for surface, tool in preview_tool.TOOLS.items():
                 with self.subTest(profile=name, tool=surface):
-                    files = {f.path.rsplit("/", 1)[-1]: f for f in render_tool(loaded, tool).files}
+                    folder = tool.button_dir(loaded) + "/"
+                    files = {f.path[len(folder):]: f for f in render_tool(loaded, tool).files if f.path.startswith(folder)}
                     page = files["tool.html"].content.decode("utf-8")
                     self.assertNotRegex(page, r"<style|<script>| style=| on\w+=")
                     for target in re.findall(r'(?:src|href)="([^"]+)"', page):
-                        host, _, file = target.rpartition("/")
-                        if host:
-                            self.assertEqual(host, "https://{}-assets.test".format(loaded.config.technical.namespace))
-                            self.assertIn(file, kit)
+                        assets_host = "https://{}-assets.test/".format(loaded.config.technical.namespace)
+                        if target.startswith(assets_host):
+                            self.assertIn(target[len(assets_host):], kit)
                         else:
-                            self.assertIn(file, files)
+                            self.assertIn(target, files)
 
     def test_the_browser_review_page_needs_no_virtual_host(self):
         for surface, tool in preview_tool.TOOLS.items():

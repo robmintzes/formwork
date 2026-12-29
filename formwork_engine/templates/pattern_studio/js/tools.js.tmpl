@@ -1,0 +1,1711 @@
+"use strict";
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - tools.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+/* =========================================================================
+   Tool Mode & Snapping Engine
+   ========================================================================= */
+
+function downThroughPointerEngine(point, event) {
+  toolPointerDown(event);
+}
+
+PR.tools = {
+  select:        {cursor: "default",   wantsSelection: false, onDown: downThroughPointerEngine},
+  line:          {cursor: "crosshair", wantsSelection: false, onDown: downThroughPointerEngine},
+  polyline:      {cursor: "crosshair", wantsSelection: false, onDown: downThroughPointerEngine},
+  spline:        {cursor: "crosshair", wantsSelection: false, onDown: downThroughPointerEngine},
+  rect:          {cursor: "crosshair", wantsSelection: false, onDown: downThroughPointerEngine},
+  circle:        {cursor: "crosshair", wantsSelection: false, onDown: downThroughPointerEngine},
+  arc:           {cursor: "crosshair", wantsSelection: false, onDown: downThroughPointerEngine},
+  polygon:       {cursor: "crosshair", wantsSelection: false, onDown: downThroughPointerEngine},
+  cell:          {cursor: "default",   wantsSelection: false, onDown: downThroughPointerEngine},
+  "trim-corner": {cursor: "crosshair", wantsSelection: true,  onDown: downThroughPointerEngine},
+  "trim-single": {cursor: "crosshair", wantsSelection: true,  onDown: downThroughPointerEngine},
+  split:         {cursor: "crosshair", wantsSelection: true,  onDown: downThroughPointerEngine},
+  calibrate:     {cursor: "crosshair", wantsSelection: false, onDown: downThroughPointerEngine},
+  // Modify commands. commands.js fills in their pointer handlers; they are
+  // registered here so setTool, cursors, and key codes have one registry.
+  move:          {cursor: "crosshair", wantsSelection: true, requiresSelection: true, onDown: function () {}},
+  copy:          {cursor: "crosshair", wantsSelection: true, requiresSelection: true, onDown: function () {}},
+  array:         {cursor: "default",   wantsSelection: true, requiresSelection: true, onDown: function () {}},
+  offset:        {cursor: "crosshair", wantsSelection: false, requiresSelection: false, onDown: function () {}},
+  rotate:        {cursor: "crosshair", wantsSelection: true, requiresSelection: true, onDown: function () {}},
+  "mirror-pick": {cursor: "crosshair", wantsSelection: true, requiresSelection: true, onDown: function () {}},
+  "mirror-draw": {cursor: "crosshair", wantsSelection: true, requiresSelection: true, onDown: function () {}},
+  "fill-pick":   {cursor: "crosshair", wantsSelection: false, requiresSelection: false, onDown: function () {}},
+  scale:         {cursor: "crosshair", wantsSelection: true, requiresSelection: true, onDown: function () {}},
+  // Annotation: dimension.js fills in its handler.
+  dimension:     {cursor: "crosshair", wantsSelection: false, requiresSelection: false, onDown: function () {}}
+};
+
+/* Revit's two-letter Modify codes. */
+PR.COMMAND_CODES = {mv: "move", co: "copy", ar: "array", of: "offset", ro: "rotate",
+  mm: "mirror-pick", dm: "mirror-draw", re: "scale", di: "dimension"};
+PR.COMMAND_VERBS = {move: "move", copy: "copy", array: "array", offset: "offset", rotate: "rotate",
+  "mirror-pick": "mirror", "mirror-draw": "mirror", "fill-pick": "fill", scale: "scale", dimension: "dimension"};
+
+/* Starts a Modify command, or explains why it can't start yet. */
+PR.startCommand = function (name) {
+  var entry = PR.tools[name];
+  if (!entry) return false;
+  if (entry.requiresSelection && !S.selectedIds.length) {
+    setTool("select");
+    $("live-message").textContent = "Select something to " + PR.COMMAND_VERBS[name] + " first.";
+    return false;
+  }
+  setTool(name);
+  return true;
+};
+
+PR.selectAll = function () {
+  S.selectedDimId = null;
+  S.selectedIds = S.shapes.map(function (s) { return s.id; });
+  render();
+};
+
+/* Arrow-key nudges. A run of presses within 600 ms is one undo step, so
+   holding an arrow down never floods the history. */
+PR.nudgeSelection = function (dx, dy) {
+  if (!S.selectedIds.length) return;
+  var selSet = {};
+  S.selectedIds.forEach(function (id) { selSet[id] = true; });
+  S.shapes = S.shapes.map(function (s) { return selSet[s.id] ? translateShape(s, dx, dy) : s; });
+  var now = Date.now();
+  if (PR.lastNudge && now - PR.lastNudge.at < 600 && PR.lastNudge.revision === S.revision &&
+      S.historyIndex > 0) {
+    S.history[S.historyIndex] = stateSnapshot();
+    if (PR.invalidateSnapCandidates) PR.invalidateSnapCandidates();
+    S.revision = (S.revision || 0) + 1;
+    PR.renderReason = "parameter";
+  } else {
+    commitHistory();
+  }
+  PR.lastNudge = {at: now, revision: S.revision};
+  render();
+};
+
+PR.toolIds = function () {
+  return Object.keys(PR.tools);
+};
+
+function setTool(tool) {
+  var entry = PR.tools[tool];
+  if (!entry) return;
+  var previous = S.tool;
+  // Picking any tool finishes a spline or polyline in progress and keeps it,
+  // as clicking Modify does in Revit.
+  PR.finishChain(true);
+  // Leaving a tool ends whatever it had in flight: an entry, a move
+  // session, a command panel. Nothing survives into the next tool.
+  if (PR.abortInteraction) PR.abortInteraction();
+  S.tool = tool;
+  S.draft = null;
+  S.polylinePoints = [];
+  S.splinePoints = [];
+  S.arcPoints = [];
+  S.calibratePoints = [];
+  S.trimCornerRef = null;
+  S.trimBoundaryRef = null;
+  S.cursorSnap = null;
+  S.hoverShapeId = null;
+  S.trimPreview = null;
+  S.splitPreview = null;
+  hideHud();
+
+  PR.toolIds().forEach(function (t) {
+    var btn = $("tool-" + t);
+    if (btn) btn.setAttribute("aria-pressed", t === tool ? "true" : "false");
+  });
+  var trimMenu = $("trim-menu");
+  if (trimMenu) trimMenu.setAttribute("aria-pressed", ["trim-corner", "trim-single", "split"].indexOf(tool) >= 0 ? "true" : "false");
+  var mirrorMenu = $("mirror-menu");
+  if (mirrorMenu) mirrorMenu.setAttribute("aria-pressed", ["mirror-pick", "mirror-draw"].indexOf(tool) >= 0 ? "true" : "false");
+
+  $("canvas-wrap").classList.toggle("pr-mode-draw", ["line", "polyline", "spline", "rect", "circle", "arc", "polygon"].indexOf(tool) >= 0);
+  $("canvas-wrap").classList.toggle("pr-mode-cell", tool === "cell");
+  $("canvas-wrap").classList.toggle("pr-mode-trim", tool === "trim-corner" || tool === "trim-single");
+  $("canvas-wrap").classList.toggle("pr-mode-split", tool === "split");
+  $("canvas-wrap").style.cursor = entry.cursor;
+  // What the tool waits for is the status bar's prompt; messages on the canvas
+  // say what happened, or why not.
+  render();
+  if (PR.enterCommand) PR.enterCommand(tool);
+}
+
+/* =========================================================================
+   Object Snap Engine
+
+   Grid snap and object snap are independent: a drafter routinely wants to
+   draw freely off-grid while still landing exactly on existing geometry.
+
+   Candidates are rebuilt once per render, not per pointer move. snapPoint
+   runs on every mousemove and getAllCompiledLines() re-tessellates the whole
+   drawing -- with a 2000-point stipple that was thousands of segments per
+   mouse movement.
+   ========================================================================= */
+
+/* Ordered by trust. Endpoints outrank everything because unmatched boundary
+   endpoints are what the seam analysis fails on: a midpoint sitting a pixel
+   nearer must never steal an endpoint snap. */
+PR.SNAP_KINDS = ["endpoint", "intersection", "midpoint", "center", "quadrant", "perpendicular", "edge"];
+
+PR.snapCandidates = {pts: [], segs: []};
+PR.snapCandidatesDirty = true;
+
+/* Call whenever the shape set changes. render() runs on every pointer move,
+   so the rebuild must be gated or the tessellation is back in the hot path. */
+PR.invalidateSnapCandidates = function () { PR.snapCandidatesDirty = true; };
+
+function snapEnabled(kind) {
+  if (S.snapsOff || PR.SNAP_KINDS.indexOf(kind) < 0) return false;
+  return !!S.snaps[kind];
+}
+
+PR.anyObjectSnapEnabled = function () {
+  return !S.snapsOff && PR.SNAP_KINDS.some(function (kind) { return !!S.snaps[kind]; });
+};
+
+/* Rebuilt from render(). Cheap for normal drawings; bounded for pathological
+   ones so a dense stipple degrades to endpoints instead of stalling. */
+PR.rebuildSnapCandidates = function (force) {
+  if (!force && !PR.snapCandidatesDirty) return;
+  PR.snapCandidatesDirty = false;
+  var pts = [];
+  var segs = [];
+  var lines = getAllCompiledLines();
+  var MAX_SEGS = 400;
+  var STRAIGHT_TYPES = {line: true, rect: true, polyline: true, polygon: true};
+  var shapeTypeById = {};
+  S.shapes.forEach(function (sh) { shapeTypeById[sh.id] = sh.type; });
+
+  lines.forEach(function (l) {
+    if (STRAIGHT_TYPES[shapeTypeById[l.shapeId]]) {
+      pts.push({x: l.a.x, y: l.a.y, kind: "endpoint", shapeId: l.shapeId});
+      pts.push({x: l.b.x, y: l.b.y, kind: "endpoint", shapeId: l.shapeId});
+    }
+  });
+  if (lines.length <= MAX_SEGS) {
+    lines.forEach(function (l) {
+      segs.push(l);
+      if (STRAIGHT_TYPES[shapeTypeById[l.shapeId]]) {
+        pts.push({x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2, kind: "midpoint", shapeId: l.shapeId});
+      }
+    });
+    // Pairwise intersections. Quadratic, hence the segment cap above.
+    for (var i = 0; i < segs.length; i++) {
+      for (var k = i + 1; k < segs.length; k++) {
+        if (segs[i].shapeId === segs[k].shapeId) continue;
+        var hit = segmentIntersection(segs[i], segs[k]);
+        if (hit) pts.push({x: hit.x, y: hit.y, kind: "intersection",
+                           shapeId: segs[i].shapeId, otherId: segs[k].shapeId});
+      }
+    }
+  }
+  S.shapes.forEach(function (sh) {
+    if (sh.type === "circle") {
+      if (sh.center) {
+        pts.push({x: sh.center.x, y: sh.center.y, kind: "center", shapeId: sh.id});
+        if (sh.radius > 0) {
+          pts.push({x: sh.center.x + sh.radius, y: sh.center.y, kind: "quadrant", shapeId: sh.id});
+          pts.push({x: sh.center.x - sh.radius, y: sh.center.y, kind: "quadrant", shapeId: sh.id});
+          pts.push({x: sh.center.x, y: sh.center.y + sh.radius, kind: "quadrant", shapeId: sh.id});
+          pts.push({x: sh.center.x, y: sh.center.y - sh.radius, kind: "quadrant", shapeId: sh.id});
+        }
+      }
+    } else if (sh.type === "polygon") {
+      if (sh.center) pts.push({x: sh.center.x, y: sh.center.y, kind: "center", shapeId: sh.id});
+    } else if (sh.type === "arc") {
+      pts.push({x: sh.p1.x, y: sh.p1.y, kind: "endpoint", shapeId: sh.id});
+      pts.push({x: sh.p2.x, y: sh.p2.y, kind: "endpoint", shapeId: sh.id});
+      var cc = circumcircle(sh.p1, sh.p2, sh.p3);
+      if (cc) pts.push({x: cc.center.x, y: cc.center.y, kind: "center", shapeId: sh.id});
+      var mid = arcMidpoint(sh.p1, sh.p2, sh.p3);
+      if (mid) pts.push({x: mid.x, y: mid.y, kind: "midpoint", shapeId: sh.id});
+    } else if (sh.type === "spline" && sh.points) {
+      sh.points.forEach(function (pt) { pts.push({x: pt.x, y: pt.y, kind: "endpoint", shapeId: sh.id}); });
+    }
+  });
+  PR.snapCandidates = {pts: pts, segs: segs};
+};
+
+/* True segment-segment intersection.
+
+   lineLineIntersection() returns the INFINITE-line crossing, which is what
+   trim/extend needs and exactly wrong here: it invents snap points wherever
+   two extended lines would meet, including far outside both segments. A
+   tessellated circle chord, extended, will happily report an "intersection"
+   on a line it never touches. CAD calls that an apparent intersection and
+   makes it a separate opt-in snap for this reason. */
+function segmentIntersection(l1, l2) {
+  var x1 = l1.a.x, y1 = l1.a.y, x2 = l1.b.x, y2 = l1.b.y;
+  var x3 = l2.a.x, y3 = l2.a.y, x4 = l2.b.x, y4 = l2.b.y;
+  var denom = (x2 - x1) * (y4 - y3) - (y2 - y1) * (x4 - x3);
+  if (Math.abs(denom) < 1.0e-12) return null;
+  var t = ((x3 - x1) * (y4 - y3) - (y3 - y1) * (x4 - x3)) / denom;
+  var u = ((x3 - x1) * (y2 - y1) - (y3 - y1) * (x2 - x1)) / denom;
+  if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+  return {x: x1 + t * (x2 - x1), y: y1 + t * (y2 - y1)};
+}
+
+/* Nearest point on a segment, for on-edge snapping. */
+function closestPointOnSegment(pt, seg) {
+  var dx = seg.b.x - seg.a.x;
+  var dy = seg.b.y - seg.a.y;
+  var lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1.0e-12) return {x: seg.a.x, y: seg.a.y};
+  var t = ((pt.x - seg.a.x) * dx + (pt.y - seg.a.y) * dy) / lenSq;
+  t = clamp(t, 0, 1);
+  return {x: seg.a.x + t * dx, y: seg.a.y + t * dy};
+}
+
+/* Returns {x, y, kind} or null. Priority beats proximity: a lower-ranked kind
+   never wins over a higher-ranked one that is also in range. */
+PR.findObjectSnap = function (point, exclude, fromPoint) {
+  if (!PR.anyObjectSnapEnabled()) return null;
+  var tol = 12 / S.cam.scale;
+  var cands = PR.snapCandidates;
+  var best = null;
+  // A moving selection must not snap to its own (stale) candidates.
+  var skip = function (c) {
+    return exclude && ((c.shapeId && exclude[c.shapeId]) || (c.otherId && exclude[c.otherId]));
+  };
+
+  PR.SNAP_KINDS.forEach(function (kind) {
+    if (best) return;
+    if (!snapEnabled(kind)) return;
+    if (kind === "edge" || kind === "perpendicular") return;
+    var nearest = null;
+    var nearestDist = tol;
+    cands.pts.forEach(function (c) {
+      if (c.kind !== kind || skip(c)) return;
+      var d = Math.hypot(point.x - c.x, point.y - c.y);
+      if (d < nearestDist) { nearestDist = d; nearest = c; }
+    });
+    if (nearest) best = {x: nearest.x, y: nearest.y, kind: kind};
+  });
+
+  if (!best && fromPoint && snapEnabled("perpendicular")) {
+    var perpDist = tol;
+    cands.segs.forEach(function (seg) {
+      if (skip(seg)) return;
+      var dx = seg.b.x - seg.a.x;
+      var dy = seg.b.y - seg.a.y;
+      var lenSq = dx * dx + dy * dy;
+      if (lenSq <= 1.0e-12) return;
+      var t = ((fromPoint.x - seg.a.x) * dx + (fromPoint.y - seg.a.y) * dy) / lenSq;
+      if (t < -1.0e-6 || t > 1 + 1.0e-6) return;
+      var tc = clamp(t, 0, 1);
+      var foot = {x: seg.a.x + tc * dx, y: seg.a.y + tc * dy};
+      if (Math.hypot(foot.x - fromPoint.x, foot.y - fromPoint.y) <= 1.0e-6) return;
+      var d = Math.hypot(point.x - foot.x, point.y - foot.y);
+      if (d < perpDist) { perpDist = d; best = {x: foot.x, y: foot.y, kind: "perpendicular"}; }
+    });
+  }
+
+  if (!best && snapEnabled("edge")) {
+    var edgeDist = tol;
+    cands.segs.forEach(function (seg) {
+      if (skip(seg)) return;
+      var cp = closestPointOnSegment(point, seg);
+      var d = Math.hypot(point.x - cp.x, point.y - cp.y);
+      if (d < edgeDist) { edgeDist = d; best = {x: cp.x, y: cp.y, kind: "edge"}; }
+    });
+  }
+  return best;
+};
+
+PR.projectOrthoPoint = function (start, point) {
+  var dx = point.x - start.x;
+  var dy = point.y - start.y;
+  var len = Math.hypot(dx, dy);
+  if (len < 1.0e-12) return {x: start.x, y: start.y, angleDeg: 0};
+  var step = (S.orthoAngle >= 1 && S.orthoAngle <= 90) ? S.orthoAngle : 90;
+  var deg = Math.atan2(dy, dx) * 180 / Math.PI;
+  var target = Math.round(deg / step) * step;
+  var rad = target * Math.PI / 180;
+  var ux = Math.cos(rad), uy = Math.sin(rad);
+  if (Math.abs(ux) < 1.0e-12) ux = 0;
+  if (Math.abs(uy) < 1.0e-12) uy = 0;
+  var along = dx * ux + dy * uy;
+  return {
+    x: start.x + along * ux,
+    y: start.y + along * uy,
+    angleDeg: ((target % 360) + 360) % 360
+  };
+};
+
+/* Snap for two-point image calibration: never snaps to the drafting grid
+   (which would pull photo picks onto arbitrary grid lines), but snaps to
+   image corners/edges, repeat cell corners/edges/midpoints/center, and
+   existing shapes, and honors Ortho / Shift with the active Ortho angle. */
+function snapCalibratePoint(point, start, shiftKey) {
+  var p = {x: point.x, y: point.y};
+  S.activeSnap = null;
+  var snapKind = "free";
+
+  if (!S.snapsOff) {
+    var tol = 10 / S.cam.scale;
+    var u = S.underlay;
+    if (u && u.url && u.visible) {
+      var uMinX = u.x, uMaxX = u.x + u.width;
+      var uMinY = u.y, uMaxY = u.y + u.height;
+      var inY = point.y >= uMinY - tol && point.y <= uMaxY + tol;
+      var inX = point.x >= uMinX - tol && point.x <= uMaxX + tol;
+      var iHitX = false, iHitY = false;
+      if (inY && Math.abs(point.x - uMinX) <= tol) { p.x = uMinX; iHitX = true; }
+      else if (inY && Math.abs(point.x - uMaxX) <= tol) { p.x = uMaxX; iHitX = true; }
+      if (inX && Math.abs(point.y - uMinY) <= tol) { p.y = uMinY; iHitY = true; }
+      else if (inX && Math.abs(point.y - uMaxY) <= tol) { p.y = uMaxY; iHitY = true; }
+      if (iHitX && iHitY) snapKind = "image-corner";
+      else if (iHitX || iHitY) snapKind = "image-edge";
+    }
+
+    // Repeat cell edges, corners, midpoints, and center.
+    var cw = S.cell.width, ch = S.cell.height;
+    var cHitX = false, cHitY = false;
+    var cx = p.x, cy = p.y;
+    if (Math.abs(point.x - 0) <= tol) { cx = 0; cHitX = true; }
+    else if (Math.abs(point.x - cw) <= tol) { cx = cw; cHitX = true; }
+    if (Math.abs(point.y - 0) <= tol) { cy = 0; cHitY = true; }
+    else if (Math.abs(point.y - ch) <= tol) { cy = ch; cHitY = true; }
+    if (cHitX && cHitY) { p.x = cx; p.y = cy; snapKind = "cell-corner"; }
+    else if ((cHitX || cHitY) && snapKind !== "image-corner") {
+      if (cHitX) p.x = cx;
+      if (cHitY) p.y = cy;
+      snapKind = "cell-edge";
+    }
+
+    var cellMidDist = tol;
+    if (snapEnabled("midpoint") && snapKind !== "cell-corner" && snapKind !== "image-corner") {
+      [{x: cw / 2, y: 0}, {x: cw / 2, y: ch}, {x: 0, y: ch / 2}, {x: cw, y: ch / 2}].forEach(function (mp) {
+        var md = Math.hypot(point.x - mp.x, point.y - mp.y);
+        if (md <= cellMidDist) { cellMidDist = md; p.x = mp.x; p.y = mp.y; snapKind = "cell-midpoint"; }
+      });
+    }
+    if (snapEnabled("center") && snapKind !== "cell-corner" && snapKind !== "image-corner" && snapKind !== "cell-midpoint") {
+      var cMid = {x: cw / 2, y: ch / 2};
+      if (Math.hypot(point.x - cMid.x, point.y - cMid.y) <= tol) {
+        p.x = cMid.x; p.y = cMid.y; snapKind = "cell-center";
+      }
+    }
+
+    var objectSnap = PR.findObjectSnap(point, null, start);
+    if (objectSnap) {
+      p.x = objectSnap.x;
+      p.y = objectSnap.y;
+      S.activeSnap = objectSnap;
+      snapKind = objectSnap.kind;
+    }
+  }
+
+  var ortho = $("snap-ortho").checked;
+  if (shiftKey) ortho = !ortho;
+  if (start && ortho) {
+    var proj = PR.projectOrthoPoint(start, p);
+    p.x = proj.x;
+    p.y = proj.y;
+    if (S.activeSnap && Math.hypot(p.x - S.activeSnap.x, p.y - S.activeSnap.y) > 1.0e-9) {
+      S.activeSnap = null;
+      snapKind = "free";
+    }
+  }
+  S.lastSnapKind = snapKind;
+  return p;
+}
+
+/* Snap an unlocked image's edges to the repeat cell's edges while dragging. */
+function snapUnderlayOrigin(nx, ny, width, height, bypass) {
+  if (bypass || S.snapsOff) return {x: nx, y: ny};
+  var tol = 10 / S.cam.scale;
+  var cw = S.cell.width, ch = S.cell.height;
+  var bestDx = 0, minXErr = tol + 1;
+  [0 - nx, cw - nx, 0 - (nx + width), cw - (nx + width)].forEach(function (dx) {
+    var err = Math.abs(dx);
+    if (err <= tol && err < minXErr) { minXErr = err; bestDx = dx; }
+  });
+  var bestDy = 0, minYErr = tol + 1;
+  [0 - ny, ch - ny, 0 - (ny + height), ch - (ny + height)].forEach(function (dy) {
+    var err = Math.abs(dy);
+    if (err <= tol && err < minYErr) { minYErr = err; bestDy = dy; }
+  });
+  return {x: nx + bestDx, y: ny + bestDy};
+}
+
+function snapUnderlayCorner(point, bypass) {
+  var p = {x: point.x, y: point.y};
+  if (bypass || S.snapsOff) return p;
+  var tol = 10 / S.cam.scale;
+  if (Math.abs(p.x - 0) <= tol) p.x = 0;
+  else if (Math.abs(p.x - S.cell.width) <= tol) p.x = S.cell.width;
+  if (Math.abs(p.y - 0) <= tol) p.y = 0;
+  else if (Math.abs(p.y - S.cell.height) <= tol) p.y = S.cell.height;
+  return p;
+}
+
+function snapPoint(point, start, shiftKey) {
+  var p = {x: point.x, y: point.y};
+  S.activeSnap = null;
+  var snapKind = "free";
+
+  var gridSnapEnabled = !S.snapsOff && $("snap-grid").checked;
+  if (gridSnapEnabled) {
+    var step = S.grid > 0 ? S.grid : 1;
+    p.x = Math.round(p.x / step) * step;
+    p.y = Math.round(p.y / step) * step;
+    snapKind = "grid";
+  }
+
+  // Cell edges stay magnetic whenever either snap is on -- landing exactly on
+  // a boundary is what makes a pattern tile, so it outranks the grid.
+  if (gridSnapEnabled || PR.anyObjectSnapEnabled()) {
+    var edgeTol = 10 / S.cam.scale;
+    var hitX = false, hitY = false;
+    if (Math.abs(point.x - 0) <= edgeTol) { p.x = 0; hitX = true; }
+    if (Math.abs(point.x - S.cell.width) <= edgeTol) { p.x = S.cell.width; hitX = true; }
+    if (Math.abs(point.y - 0) <= edgeTol) { p.y = 0; hitY = true; }
+    if (Math.abs(point.y - S.cell.height) <= edgeTol) { p.y = S.cell.height; hitY = true; }
+    if (hitX && hitY) snapKind = "cell-corner";
+    else if (hitX || hitY) snapKind = "cell-edge";
+
+    var cellMidDist = edgeTol;
+    if (snapEnabled("midpoint")) {
+      var cw = S.cell.width, ch = S.cell.height;
+      [{x: cw / 2, y: 0}, {x: cw / 2, y: ch}, {x: 0, y: ch / 2}, {x: cw, y: ch / 2}].forEach(function (mp) {
+        var md = Math.hypot(point.x - mp.x, point.y - mp.y);
+        if (md <= cellMidDist) { cellMidDist = md; p.x = mp.x; p.y = mp.y; snapKind = "cell-midpoint"; }
+      });
+    }
+    if (snapEnabled("center") && snapKind !== "cell-corner" && snapKind !== "cell-midpoint") {
+      var cMid = {x: S.cell.width / 2, y: S.cell.height / 2};
+      if (Math.hypot(point.x - cMid.x, point.y - cMid.y) <= edgeTol) {
+        p.x = cMid.x; p.y = cMid.y; snapKind = "cell-center";
+      }
+    }
+  }
+
+  var objectSnap = PR.findObjectSnap(point, null, start);
+  if (objectSnap) {
+    p.x = objectSnap.x;
+    p.y = objectSnap.y;
+    S.activeSnap = objectSnap;
+    snapKind = objectSnap.kind;
+  }
+
+  var ortho = $("snap-ortho").checked;
+  if (shiftKey) ortho = !ortho;
+  if (start && ortho) {
+    var proj = PR.projectOrthoPoint(start, p);
+    p.x = proj.x;
+    p.y = proj.y;
+    // Constraining moved the point off the snapped geometry.
+    if (S.activeSnap && Math.hypot(p.x - S.activeSnap.x, p.y - S.activeSnap.y) > 1.0e-9) {
+      S.activeSnap = null;
+      snapKind = gridSnapEnabled ? "grid" : "free";
+    }
+  }
+  S.lastSnapKind = snapKind;
+  return p;
+}
+
+function snapScalar(value) {
+  if (!S.snapsOff && $("snap-grid").checked) {
+    var step = S.grid > 0 ? S.grid : 1;
+    return Math.round(value / step) * step;
+  }
+  return value;
+}
+
+/* =========================================================================
+   HUD Cursor Readout
+   ========================================================================= */
+
+function updateHud(clientX, clientY, text) {
+  S.statusDetail = text || "";
+  PR.renderStatusBar();
+}
+function hideHud() {
+  S.statusDetail = "";
+  PR.renderStatusBar();
+}
+
+/* =========================================================================
+   Spatial Transformations (Duplicate, Mirror, Rotate, Delete)
+   ========================================================================= */
+
+/* Break the selection into independent line segments.
+
+   The Shape abstraction makes a rect or a spline select and move as one unit,
+   which is right for authoring and wrong the moment you need one edge of it.
+   Explode is the escape hatch: tessellate to the same lines the compiler
+   already produces, then hand each one back as its own shape. */
+function explodeSelected() {
+  if (!S.selectedIds.length) {
+    $("live-message").textContent = "Select shapes to explode.";
+    return 0;
+  }
+  var targets = S.shapes.filter(function (sh) { return S.selectedIds.indexOf(sh.id) >= 0; });
+  var explodable = targets.filter(function (sh) { return sh.type !== "line"; });
+  if (!explodable.length) {
+    $("live-message").textContent = "Lines are already single segments.";
+    return 0;
+  }
+  var kept = S.shapes.filter(function (sh) { return S.selectedIds.indexOf(sh.id) < 0; });
+  var fresh = [];
+  targets.forEach(function (sh) {
+    if (sh.type === "line") { fresh.push(sh); return; }
+    shapeToLines(sh).forEach(function (l, i) {
+      fresh.push({
+        id: nextId() + "-x" + i,
+        type: "line",
+        a: {x: l.a.x, y: l.a.y},
+        b: {x: l.b.x, y: l.b.y}
+      });
+    });
+  });
+  S.shapes = kept.concat(fresh);
+  S.selectedIds = fresh.map(function (sh) { return sh.id; });
+  commitHistory();
+  render();
+  $("live-message").textContent =
+    "Exploded " + plural(explodable.length, "shape", "shapes") + " into " + plural(fresh.length, "segment", "segments") + ".";
+  return fresh.length;
+}
+PR.explodeSelected = explodeSelected;
+
+function deleteSelected() {
+  if (PR.deleteSelectedDim && PR.deleteSelectedDim()) return;
+  if (!S.selectedIds.length) return;
+  var selSet = {};
+  S.selectedIds.forEach(function (id) { selSet[id] = true; });
+  S.shapes = S.shapes.filter(function (s) { return !selSet[s.id]; });
+  S.selectedIds = [];
+  commitHistory();
+  render();
+}
+
+function duplicateSelected() {
+  if (!S.selectedIds.length) return;
+  var selSet = {};
+  S.selectedIds.forEach(function (id) { selSet[id] = true; });
+  var offset = S.grid || 1;
+  var newIds = [];
+
+  S.shapes.slice().forEach(function (s) {
+    if (!selSet[s.id]) return;
+    var cloned = translateShape(s, offset, offset);
+    cloned.id = nextId();
+    S.shapes.push(cloned);
+    newIds.push(cloned.id);
+  });
+
+  S.selectedIds = newIds;
+  commitHistory();
+  render();
+}
+
+function mirrorSelected(axis) {
+  if (!S.selectedIds.length) return;
+  var selSet = {};
+  S.selectedIds.forEach(function (id) { selSet[id] = true; });
+
+  var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  S.shapes.forEach(function (s) {
+    if (selSet[s.id]) {
+      var b = getShapeBounds(s);
+      minX = Math.min(minX, b.minX);
+      maxX = Math.max(maxX, b.maxX);
+      minY = Math.min(minY, b.minY);
+      maxY = Math.max(maxY, b.maxY);
+    }
+  });
+  var midX = (minX + maxX) / 2;
+  var midY = (minY + maxY) / 2;
+
+  var mirrorPt = function (pt) {
+    if (axis === "y") pt.y = 2 * midY - pt.y;
+    else pt.x = 2 * midX - pt.x;
+  };
+
+  S.shapes.forEach(function (s) {
+    if (selSet[s.id]) {
+      if (s.type === "line" || s.type === "rect") {
+        mirrorPt(s.a); mirrorPt(s.b);
+      } else if (s.type === "circle") {
+        mirrorPt(s.center);
+      } else if (s.type === "polygon") {
+        mirrorPt(s.center); mirrorPt(s.radiusPt);
+      } else if (s.type === "polyline" || s.type === "spline") {
+        s.points.forEach(mirrorPt);
+      } else if (s.type === "arc") {
+        mirrorPt(s.p1); mirrorPt(s.p2); mirrorPt(s.p3);
+      }
+    }
+  });
+
+  commitHistory();
+  render();
+}
+
+function rotateSelected(deg) {
+  if (!S.selectedIds.length) return;
+  var bounds = selectionBounds(S.selectedIds);
+  var center = {x: bounds.cx, y: bounds.cy};
+  var selSet = {};
+  S.selectedIds.forEach(function (id) { selSet[id] = true; });
+  S.shapes = S.shapes.map(function (s) {
+    return selSet[s.id] ? rotateShape(s, center, deg || 90) : s;
+  });
+  commitHistory();
+  render();
+}
+
+/* =========================================================================
+   Pointer Events & Shape Creation / Manipulation
+   ========================================================================= */
+
+function toolPointerDown(event) {
+  var target = event.target;
+  var guide = target.getAttribute("data-guide");
+  var shapeId = target.getAttribute("data-shape-id");
+  var handle = target.getAttribute("data-handle");
+  var point = screenToWorld(event.clientX, event.clientY);
+
+  if (guide && S.tool === "cell") {
+    S.pointer = {type: "guide", guide: guide, before: stateSnapshot()};
+    // Keep proportions or Scale drawing with cell: every move is worked
+    // out from the cell, drawing, and camera as they were at the press.
+    var lockAspect = !!($("cell-lock-aspect") && $("cell-lock-aspect").checked);
+    var scaleDrawing = !!($("cell-scale-drawing") && $("cell-scale-drawing").checked);
+    if (lockAspect || scaleDrawing) {
+      S.pointer.scaled = {lock: lockAspect, scale: scaleDrawing,
+        width: S.cell.width, height: S.cell.height, shapes: copy(S.shapes), dims: copy(S.dims || []),
+        underlay: S.underlay ? {x: S.underlay.x, y: S.underlay.y} : null,
+        tx: S.cam.tx, ty: S.cam.ty, left: 0, bottom: 0};
+    }
+    event.preventDefault();
+    return;
+  }
+
+  // Pan Canvas
+  if (CanvasNavigation.isPan(event) || S.spaceDown) {
+    S.pointer = {type: "pan", x: event.clientX, y: event.clientY, tx: S.cam.tx, ty: S.cam.ty};
+    $("canvas-wrap").classList.add("pr-panning");
+    $("canvas-wrap").style.cursor = "grabbing";
+    event.preventDefault();
+    return;
+  }
+
+  // Trim and Split work on lines, except Trim Single can use any straight-edged
+  // shape as the boundary. A click on another shape says so, rather than doing nothing.
+  if ((S.tool === "trim-corner" || S.tool === "trim-single" || S.tool === "split") && event.button === 0 && shapeId) {
+    var picked = S.shapes.filter(function (s) { return s.id === shapeId; })[0];
+    var pickingBoundary = S.tool === "trim-single" && !S.trimBoundaryRef;
+    var straightBoundary = pickingBoundary && picked && ["line", "rect", "polyline", "polygon"].indexOf(picked.type) >= 0;
+    if (picked && picked.type !== "line" && !straightBoundary) {
+      $("live-message").textContent = (S.tool === "split" ? "Split" : "Trim") + " works on lines. Select the " +
+        (SHAPE_NAMES[picked.type] ? SHAPE_NAMES[picked.type][0] : "shape") + " and explode it (X) first.";
+      event.preventDefault();
+      return;
+    }
+  }
+
+  // Revit-Style Trim to Corner (TR)
+  if (S.tool === "trim-corner" && event.button === 0) {
+    if (shapeId) {
+      var clickedShape = S.shapes.filter(function (s) { return s.id === shapeId; })[0];
+      if (clickedShape && clickedShape.type === "line") {
+        if (!S.trimCornerRef) {
+          S.trimCornerRef = {shapeId: shapeId, clickPt: point, shape: clickedShape};
+          S.trimPreview = null;
+          render();
+        } else if (S.trimCornerRef.shapeId !== shapeId) {
+          var line1 = S.trimCornerRef.shape;
+          var line2 = clickedShape;
+          var intPt = lineLineIntersection(line1, line2);
+          if (intPt) {
+            var p1 = previewTrimLine(line1, intPt, S.trimCornerRef.clickPt);
+            var p2 = previewTrimLine(line2, intPt, point);
+            if (!p1 || !p2) {
+              $("live-message").textContent = "Nothing left to keep on that side.";
+            } else {
+              trimLinePreserveClick(line1, intPt, S.trimCornerRef.clickPt);
+              trimLinePreserveClick(line2, intPt, point);
+              $("live-message").textContent = "Trimmed corner.";
+              commitHistory();
+            }
+          } else {
+            $("live-message").textContent = "Lines are parallel and do not meet.";
+          }
+          S.trimCornerRef = null;
+          S.trimPreview = null;
+          render();
+        }
+        event.preventDefault();
+        return;
+      }
+    }
+  }
+
+  // Revit-Style Trim / Extend Single (TS)
+  if (S.tool === "trim-single" && event.button === 0) {
+    if (shapeId) {
+      var sTarget = S.shapes.filter(function (s) { return s.id === shapeId; })[0];
+      if (!S.trimBoundaryRef && sTarget && ["line", "rect", "polyline", "polygon"].indexOf(sTarget.type) >= 0) {
+        if (sTarget.type === "line") {
+          S.trimBoundaryRef = {id: sTarget.id, a: copy(sTarget.a), b: copy(sTarget.b), isSegment: false};
+        } else {
+          var bSegs = shapeToLines(sTarget);
+          var bestSeg = null;
+          var bestDist = Infinity;
+          bSegs.forEach(function (seg) {
+            var cp = closestPointOnSegment(point, seg);
+            var d = Math.hypot(point.x - cp.x, point.y - cp.y);
+            if (d < bestDist) { bestDist = d; bestSeg = seg; }
+          });
+          if (bestSeg) {
+            S.trimBoundaryRef = {id: sTarget.id, a: copy(bestSeg.a), b: copy(bestSeg.b), isSegment: true};
+          }
+        }
+        S.trimPreview = null;
+        render();
+        event.preventDefault();
+        return;
+      } else if (S.trimBoundaryRef && sTarget && sTarget.type === "line" && S.trimBoundaryRef.id !== shapeId) {
+        var bLine = S.trimBoundaryRef;
+        var tLine = sTarget;
+        var pInt = lineLineIntersection(bLine, tLine);
+        if (pInt) {
+          if (!trimLinePreserveClick(tLine, pInt, point)) {
+            $("live-message").textContent = "Nothing left to keep on that side.";
+          } else {
+            $("live-message").textContent = "Line trimmed to the boundary.";
+            commitHistory();
+          }
+        } else {
+          $("live-message").textContent = "Line is parallel to boundary.";
+        }
+        S.trimPreview = null;
+        render();
+        event.preventDefault();
+        return;
+      }
+    }
+  }
+
+  // Revit-Style Split Element (SL)
+  if (S.tool === "split" && event.button === 0) {
+    if (shapeId) {
+      var sToSplit = S.shapes.filter(function (s) { return s.id === shapeId; })[0];
+      if (sToSplit && sToSplit.type === "line") {
+        var splitPt = projectSplitPoint(sToSplit, point, PR.findObjectSnap(point));
+        if (!splitPt) {
+          $("live-message").textContent = "Click further from the line's ends to split it.";
+          event.preventDefault();
+          return;
+        }
+        var lineA = {id: sToSplit.id, type: "line", a: copy(sToSplit.a), b: copy(splitPt)};
+        var lineB = {id: nextId(), type: "line", a: copy(splitPt), b: copy(sToSplit.b)};
+        var idxSplit = S.shapes.indexOf(sToSplit);
+        S.shapes.splice(idxSplit, 1, lineA, lineB);
+        S.selectedIds = [lineB.id];
+        S.splitPreview = null;
+        $("live-message").textContent = "Line split in two.";
+        commitHistory();
+        render();
+        event.preventDefault();
+        return;
+      }
+    }
+  }
+
+  // Calibrate: two points on the image, then the real length typed at the
+  // second (underlay.js). Grid snap is suppressed so photo picks aren't pulled
+  // onto drafting grid lines, while image/cell/shape snaps and Ortho still work.
+  if (S.tool === "calibrate" && event.button === 0) {
+    if (S.calibratePoints.length >= 2) return;
+    var calPt = snapCalibratePoint(point, S.calibratePoints[0] || null, event.shiftKey);
+    if (S.calibratePoints.length === 1 &&
+        Math.hypot(calPt.x - S.calibratePoints[0].x, calPt.y - S.calibratePoints[0].y) * S.cam.scale < 3) return;
+    S.calibratePoints.push(calPt);
+    S.draft = {type: "calibrate", current: calPt};
+    if (S.calibratePoints.length === 1) {
+      render();
+    } else {
+      S.cursorSnap = null;
+      S.activeSnap = null;
+      render();
+      // The click's own focus change would take the field it opens.
+      event.preventDefault();
+      PR.askCalibrationLength(event.clientX, event.clientY);
+    }
+    return;
+  }
+
+  // Select Mode & Shape Manipulation
+  if (S.tool === "select" && event.button === 0) {
+    if (handle && shapeId) {
+      var sObj = S.shapes.filter(function (s) { return s.id === shapeId; })[0];
+      if (sObj) {
+        var pointerInfo = {type: "handle", shapeId: shapeId, handle: handle, original: copy(sObj), before: stateSnapshot()};
+        if (sObj.type === "rect") {
+          var rx0 = Math.min(sObj.a.x, sObj.b.x), rx1 = Math.max(sObj.a.x, sObj.b.x);
+          var ry0 = Math.min(sObj.a.y, sObj.b.y), ry1 = Math.max(sObj.a.y, sObj.b.y);
+          var anchors = {
+            c0: {x: rx1, y: ry1},
+            c1: {x: rx0, y: ry1},
+            c2: {x: rx0, y: ry0},
+            c3: {x: rx1, y: ry0}
+          };
+          pointerInfo.anchor = anchors[handle] || copy(sObj.a);
+        }
+        S.pointer = pointerInfo;
+        event.preventDefault();
+        render();
+        return;
+      }
+    }
+    if (shapeId) {
+      if (event.shiftKey) {
+        var idx = S.selectedIds.indexOf(shapeId);
+        if (idx >= 0) S.selectedIds.splice(idx, 1);
+        else S.selectedIds.push(shapeId);
+      } else if (S.selectedIds.indexOf(shapeId) < 0) {
+        S.selectedIds = [shapeId];
+      }
+      PR.beginMoveSession({ids: S.selectedIds, point: point, mode: "drag",
+                           copy: event.ctrlKey || event.metaKey});
+      S.pointer = {type: "multidrag"};
+      event.preventDefault();
+      render();
+      return;
+    }
+    // Corner resize handles on an unlocked trace image.
+    var underlayHandle = target && target.getAttribute ? target.getAttribute("data-underlay-handle") : null;
+    if (underlayHandle && S.underlay && S.underlay.url && S.underlay.visible && !S.underlay.locked) {
+      var u = S.underlay;
+      var uAnchors = {
+        c0: {x: u.x + u.width, y: u.y + u.height},
+        c1: {x: u.x, y: u.y + u.height},
+        c2: {x: u.x, y: u.y},
+        c3: {x: u.x + u.width, y: u.y}
+      };
+      S.pointer = {
+        type: "underlay-resize",
+        handle: underlayHandle,
+        anchor: uAnchors[underlayHandle] || {x: u.x, y: u.y},
+        aspect: u.width / Math.max(1.0e-6, u.height),
+        clientX: event.clientX,
+        clientY: event.clientY,
+        moved: false
+      };
+      event.preventDefault();
+      return;
+    }
+    // On an unlocked image with no shape under the cursor: the drag moves
+    // the image, as an unpinned image moves in Revit. Lock (Trace image)
+    // turns that off, so the drag draws a selection box instead.
+    if (!event.shiftKey && PR.underlayGrab && PR.underlayGrab(point)) {
+      S.pointer = {type: "underlay", start: point, x: S.underlay.x, y: S.underlay.y,
+                   clientX: event.clientX, clientY: event.clientY, moved: false};
+      event.preventDefault();
+      return;
+    }
+    // Click on empty canvas -> Marquee selection
+    if (!event.shiftKey) S.selectedIds = [];
+    S.draft = {type: "marquee", a: point, b: point};
+    S.pointer = {type: "marquee", start: point, keep: S.selectedIds.slice()};
+    render();
+    return;
+  }
+
+  // Line Mode
+  if (S.tool === "line" && event.button === 0) {
+    var snapped = snapPoint(point, S.draft && S.draft.a, event.shiftKey);
+    if (!S.draft) {
+      S.draft = {type: "line", a: snapped, b: snapped};
+    } else if (Math.hypot(snapped.x - S.draft.a.x, snapped.y - S.draft.a.y) > 1.0e-6) {
+      var newShape = {id: nextId(), type: "line", a: copy(S.draft.a), b: snapped};
+      S.shapes.push(newShape);
+      S.selectedIds = [newShape.id];
+      S.draft = null;
+      commitHistory();
+    }
+    render();
+    return;
+  }
+
+  // Polyline Mode
+  if (S.tool === "polyline" && event.button === 0) {
+    var startRef = S.polylinePoints.length ? S.polylinePoints[S.polylinePoints.length - 1] : null;
+    var snapP = snapPoint(point, startRef, event.shiftKey);
+
+    if (S.polylinePoints.length > 2 && Math.hypot(snapP.x - S.polylinePoints[0].x, snapP.y - S.polylinePoints[0].y) < 12 / S.cam.scale) {
+      var poly = {id: nextId(), type: "polyline", points: S.polylinePoints.slice(), closed: true};
+      S.shapes.push(poly);
+      S.selectedIds = [poly.id];
+      S.polylinePoints = [];
+      S.draft = null;
+      commitHistory();
+      render();
+      return;
+    }
+
+    if (PR.repeatsLastPoint(S.polylinePoints, snapP)) { render(); return; }
+    S.polylinePoints.push(snapP);
+    S.draft = {type: "polyline", current: snapP};
+    render();
+    return;
+  }
+
+  // Spline Mode
+  if (S.tool === "spline" && event.button === 0) {
+    var startSplineRef = S.splinePoints.length ? S.splinePoints[S.splinePoints.length - 1] : null;
+    var snapSplineP = snapPoint(point, startSplineRef, false);
+
+    if (S.splinePoints.length > 2 && Math.hypot(snapSplineP.x - S.splinePoints[0].x, snapSplineP.y - S.splinePoints[0].y) < 14 / S.cam.scale) {
+      var closedSpline = {id: nextId(), type: "spline", points: S.splinePoints.slice(), closed: true};
+      S.shapes.push(closedSpline);
+      S.selectedIds = [closedSpline.id];
+      S.splinePoints = [];
+      S.draft = null;
+      commitHistory();
+      render();
+      return;
+    }
+
+    if (PR.repeatsLastPoint(S.splinePoints, snapSplineP)) { render(); return; }
+    S.splinePoints.push(snapSplineP);
+    S.draft = {type: "spline", current: snapSplineP};
+    render();
+    return;
+  }
+
+  // Rectangle Mode
+  if (S.tool === "rect" && event.button === 0) {
+    var snapR = snapPoint(point, null, false);
+    if (!S.draft) {
+      S.draft = {type: "rect", a: snapR, b: snapR};
+    } else {
+      if (event.shiftKey) {
+        var sqW = Math.abs(snapR.x - S.draft.a.x);
+        var sqH = Math.abs(snapR.y - S.draft.a.y);
+        var sqSide = Math.max(sqW, sqH);
+        snapR = {
+          x: S.draft.a.x + (snapR.x >= S.draft.a.x ? sqSide : -sqSide),
+          y: S.draft.a.y + (snapR.y >= S.draft.a.y ? sqSide : -sqSide)
+        };
+      }
+      if (Math.abs(snapR.x - S.draft.a.x) > 1.0e-6 && Math.abs(snapR.y - S.draft.a.y) > 1.0e-6) {
+        var rectShape = {id: nextId(), type: "rect", a: copy(S.draft.a), b: snapR};
+        S.shapes.push(rectShape);
+        S.selectedIds = [rectShape.id];
+        S.draft = null;
+        commitHistory();
+      } else {
+        $("live-message").textContent = "Click a corner with non-zero width and height.";
+      }
+    }
+    render();
+    return;
+  }
+
+  // Circle Mode
+  if (S.tool === "circle" && event.button === 0) {
+    var snapC = snapPoint(point, null, false);
+    if (!S.draft) {
+      S.draft = {type: "circle", a: snapC, b: snapC};
+    } else {
+      var rad = Math.hypot(snapC.x - S.draft.a.x, snapC.y - S.draft.a.y);
+      if (rad > 1.0e-4) {
+        var circShape = {id: nextId(), type: "circle", center: copy(S.draft.a), radius: rad};
+        S.shapes.push(circShape);
+        S.selectedIds = [circShape.id];
+        commitHistory();
+      }
+      S.draft = null;
+    }
+    render();
+    return;
+  }
+
+  // 3-Point Arc Mode
+  if (S.tool === "arc" && event.button === 0) {
+    var snapA = snapPoint(point, null, false);
+    var dupArc = S.arcPoints.some(function (pt) {
+      return Math.hypot(snapA.x - pt.x, snapA.y - pt.y) < 1.0e-4;
+    });
+    if (dupArc) {
+      $("live-message").textContent = "Pick a point distinct from the earlier arc points.";
+      render();
+      return;
+    }
+    if (S.arcPoints.length === 0) {
+      S.arcPoints.push(snapA);
+      S.draft = {type: "arc", current: snapA};
+    } else if (S.arcPoints.length === 1) {
+      S.arcPoints.push(snapA);
+      S.draft = {type: "arc", current: snapA};
+    } else {
+      var arcShape = {id: nextId(), type: "arc", p1: S.arcPoints[0], p2: S.arcPoints[1], p3: snapA};
+      S.shapes.push(arcShape);
+      S.selectedIds = [arcShape.id];
+      S.arcPoints = [];
+      S.draft = null;
+      commitHistory();
+    }
+    render();
+    return;
+  }
+
+  // Polygon Mode
+  if (S.tool === "polygon" && event.button === 0) {
+    var snapG = snapPoint(point, null, false);
+    if (!S.draft) {
+      S.draft = {type: "polygon", a: snapG, b: snapG};
+    } else {
+      snapG = snapPolygonRadiusPoint(S.draft.a, snapG, event.shiftKey);
+      var polyShape = {id: nextId(), type: "polygon", center: copy(S.draft.a), radiusPt: snapG, sides: S.polygonSides};
+      S.shapes.push(polyShape);
+      S.selectedIds = [polyShape.id];
+      S.draft = null;
+      commitHistory();
+    }
+    render();
+    return;
+  }
+}
+
+function snapPolygonRadiusPoint(center, rawPt, shiftKey) {
+  if (!shiftKey || !center || !rawPt) return rawPt;
+  var dx = rawPt.x - center.x, dy = rawPt.y - center.y;
+  var r = Math.hypot(dx, dy);
+  if (r <= 1.0e-9) return rawPt;
+  var deg = Math.round((Math.atan2(dy, dx) * 180 / Math.PI) / 15) * 15;
+  var rad = deg * Math.PI / 180;
+  var ux = Math.cos(rad), uy = Math.sin(rad);
+  if (Math.abs(ux) < 1.0e-12) ux = 0;
+  if (Math.abs(uy) < 1.0e-12) uy = 0;
+  return {x: center.x + r * ux, y: center.y + r * uy};
+}
+
+function pointerDown(event) {
+  if (S.busy) return;
+  // A click on a dimension stops before here; any other click lets it go.
+  S.selectedDimId = null;
+  var entry = PR.tools[S.tool];
+  if (!entry || !entry.onDown) return;
+  // Commands handle their own clicks, so pan is taken here, first, for all.
+  if (entry.onDown !== downThroughPointerEngine && (CanvasNavigation.isPan(event) || S.spaceDown)) {
+    S.pointer = {type: "pan", x: event.clientX, y: event.clientY, tx: S.cam.tx, ty: S.cam.ty};
+    $("canvas-wrap").classList.add("pr-panning");
+    $("canvas-wrap").style.cursor = "grabbing";
+    event.preventDefault();
+    return;
+  }
+  // A typed value owns the next step: Enter applies it, Escape cancels it.
+  if (PR.entryActive && PR.entryActive() && !(CanvasNavigation.isPan(event) || S.spaceDown)) {
+    $("live-message").textContent = "Press Enter to apply the typed value, or Escape to cancel.";
+    event.preventDefault();
+    return;
+  }
+  entry.onDown(screenToWorld(event.clientX, event.clientY), event);
+}
+
+/* A cell-edge drag with Keep proportions or Scale drawing with cell on.
+   Everything is worked out in the frame of the press (start), where the
+   cell ran (0, 0) to (W0, H0): the dragged edges move there, the ratio is
+   kept if asked, and the drawing is rebuilt from its copy at the press --
+   scaled onto the new cell, or only moved with it -- so a long drag never
+   piles up rounding. A left or bottom edge moves the cell origin; the
+   camera moves with it so the drawing stays still on screen, as the plain
+   drag does. Object snaps are left out while the drawing scales: its
+   points move with the pointer. */
+PR.dragCellScaled = function (point) {
+  var st = S.pointer.scaled;
+  var g = S.pointer.guide;
+  var minCell = S.unit === "mm" ? 0.1 : 1 / 64;
+  var W0 = st.width, H0 = st.height;
+  // The pointer in the press frame, snapped there.
+  var snap = st.scale ? null : PR.findObjectSnap(point);
+  S.activeSnap = snap;
+  var px = snap ? snap.x + st.left : snapScalar(point.x + st.left);
+  var py = snap ? snap.y + st.bottom : snapScalar(point.y + st.bottom);
+  var left = 0, right = W0, bottom = 0, top = H0;
+  var movesX = g === "width" || g === "left" || g.length === 2;
+  var movesY = g === "height" || g === "bottom" || g.length === 2;
+  if (g === "width" || g === "ne" || g === "se") right = Math.max(left + minCell, px);
+  if (g === "left" || g === "nw" || g === "sw") left = Math.min(px, right - minCell);
+  if (g === "height" || g === "ne" || g === "nw") top = Math.max(bottom + minCell, py);
+  if (g === "bottom" || g === "sw" || g === "se") bottom = Math.min(py, top - minCell);
+  if (st.lock && W0 > 0 && H0 > 0) {
+    var ratio = W0 / H0;
+    var w = right - left, h = top - bottom;
+    // A side edge drives the other axis; a corner follows whichever axis
+    // the pointer has moved further, relative to its size.
+    var byWidth = movesX && (!movesY || Math.abs(w / W0 - 1) >= Math.abs(h / H0 - 1));
+    if (byWidth) {
+      h = Math.max(minCell, w / ratio);
+      if (g === "sw" || g === "se" || g === "bottom") bottom = top - h; else top = bottom + h;
+    } else {
+      w = Math.max(minCell, h * ratio);
+      if (g === "nw" || g === "sw" || g === "left") left = right - w; else right = left + w;
+    }
+  }
+  var W = right - left, H = top - bottom;
+  // Scaling about the press origin maps the old cell (0, 0)-(W0, H0) onto
+  // (0, 0)-(W, H), which is the new cell in the new frame; without scaling
+  // the drawing only moves by the origin's shift, as the plain drag does.
+  var moved = st.scale
+    ? scaleDrawingXY(st.shapes, st.dims, W / W0, H / H0)
+    : {shapes: st.shapes.map(function (s) { return translateShape(s, -left, -bottom); }),
+       dims: st.dims.map(function (d) {
+         var nd = copy(d);
+         if (d.at) nd.at = {x: d.at.x - left, y: d.at.y - bottom};
+         return nd;
+       })};
+  S.shapes = moved.shapes;
+  S.dims = moved.dims;
+  S.cell.width = W;
+  S.cell.height = H;
+  if (st.underlay && S.underlay) { S.underlay.x = st.underlay.x - left; S.underlay.y = st.underlay.y - bottom; }
+  st.left = left;
+  st.bottom = bottom;
+  S.cam.tx = st.tx + left * S.cam.scale;
+  S.cam.ty = st.ty - bottom * S.cam.scale;
+  PR.invalidateSnapCandidates();
+  PR.rebuildSnapCandidates();
+};
+
+function pointerMove(event) {
+  var point = screenToWorld(event.clientX, event.clientY);
+  S.cursorPosition = point;
+
+  if (S.pointer) {
+    S.cursorSnap = null;
+    if (S.pointer.type === "guide" && S.pointer.scaled) {
+      PR.dragCellScaled(point);
+      syncInputs();
+      render(true);
+      updateHud(event.clientX, event.clientY, "W: " + formatLength(S.cell.width, S.unit) + "  H: " + formatLength(S.cell.height, S.unit));
+    } else if (S.pointer.type === "guide") {
+      // Guides honor object snap too: sizing the cell to land exactly on a
+      // drawn endpoint is how a motif is made to tile, and grid-only snapping
+      // made that impossible.
+      var guideSnap = PR.findObjectSnap(point);
+      S.activeSnap = guideSnap;
+      var minCell = S.unit === "mm" ? 0.1 : 1 / 64;
+      var g = S.pointer.guide;
+      if (g === "width" || g === "ne" || g === "se") {
+        S.cell.width = Math.max(minCell, guideSnap ? guideSnap.x : snapScalar(point.x));
+      }
+      if (g === "height" || g === "ne" || g === "nw") {
+        S.cell.height = Math.max(minCell, guideSnap ? guideSnap.y : snapScalar(point.y));
+      }
+      if (g === "left" || g === "nw" || g === "sw") {
+        var targetLeft = guideSnap ? guideSnap.x : snapScalar(point.x);
+        var dxLeft = Math.min(targetLeft, S.cell.width - minCell);
+        if (Math.abs(dxLeft) > 1.0e-9) {
+          S.cell.width -= dxLeft;
+          translateShapes(-dxLeft, 0);
+          S.cam.tx += dxLeft * S.cam.scale;
+          PR.invalidateSnapCandidates();
+          PR.rebuildSnapCandidates();
+        }
+      }
+      if (g === "bottom" || g === "sw" || g === "se") {
+        var targetBottom = guideSnap ? guideSnap.y : snapScalar(point.y);
+        var dyBottom = Math.min(targetBottom, S.cell.height - minCell);
+        if (Math.abs(dyBottom) > 1.0e-9) {
+          S.cell.height -= dyBottom;
+          translateShapes(0, -dyBottom);
+          S.cam.ty -= dyBottom * S.cam.scale;
+          PR.invalidateSnapCandidates();
+          PR.rebuildSnapCandidates();
+        }
+      }
+      syncInputs();
+      render(true);
+      updateHud(event.clientX, event.clientY, "W: " + formatLength(S.cell.width, S.unit) + "  H: " + formatLength(S.cell.height, S.unit));
+    } else if (S.pointer.type === "handle") {
+      var activeShape = S.shapes.filter(function (s) { return s.id === S.pointer.shapeId; })[0];
+      if (activeShape) {
+        var h = S.pointer.handle;
+        if (activeShape.type === "line") {
+          activeShape[h] = snapPoint(point, activeShape[h === "a" ? "b" : "a"], event.shiftKey);
+          var lLen = lineLength(activeShape);
+          var lAng = Math.atan2(activeShape.b.y - activeShape.a.y, activeShape.b.x - activeShape.a.x) * 180 / Math.PI;
+          updateHud(event.clientX, event.clientY, "L: " + formatLength(lLen, S.unit) + "  ∠ " + lAng.toFixed(1) + "°");
+        } else if (activeShape.type === "rect") {
+          var spR = snapPoint(point, null, false);
+          if (S.pointer.anchor) {
+            activeShape.a = copy(S.pointer.anchor);
+            activeShape.b = spR;
+          } else {
+            if (h === "c0") { activeShape.a.x = spR.x; activeShape.a.y = spR.y; }
+            else if (h === "c1") { activeShape.b.x = spR.x; activeShape.a.y = spR.y; }
+            else if (h === "c2") { activeShape.b.x = spR.x; activeShape.b.y = spR.y; }
+            else if (h === "c3") { activeShape.a.x = spR.x; activeShape.b.y = spR.y; }
+          }
+          var rw = Math.abs(activeShape.b.x - activeShape.a.x);
+          var rh = Math.abs(activeShape.b.y - activeShape.a.y);
+          updateHud(event.clientX, event.clientY, "W: " + formatLength(rw, S.unit) + "  H: " + formatLength(rh, S.unit));
+        } else if (activeShape.type === "circle") {
+          if (h === "center") {
+            activeShape.center = snapPoint(point, null, false);
+            updateHud(event.clientX, event.clientY, "Center: (" + formatLength(activeShape.center.x, S.unit) + ", " + formatLength(activeShape.center.y, S.unit) + ")");
+          } else if (h === "radius") {
+            var spRad = snapPoint(point, activeShape.center, false);
+            activeShape.radius = Math.hypot(spRad.x - activeShape.center.x, spRad.y - activeShape.center.y);
+            updateHud(event.clientX, event.clientY, "R: " + formatLength(activeShape.radius, S.unit));
+          }
+        } else if (activeShape.type === "polygon") {
+          if (h === "center") {
+            var spG = snapPoint(point, null, false);
+            var gDx = spG.x - activeShape.center.x;
+            var gDy = spG.y - activeShape.center.y;
+            activeShape.center = spG;
+            activeShape.radiusPt.x += gDx;
+            activeShape.radiusPt.y += gDy;
+            updateHud(event.clientX, event.clientY, "Center: (" + formatLength(activeShape.center.x, S.unit) + ", " + formatLength(activeShape.center.y, S.unit) + ")");
+          } else if (h === "radius") {
+            activeShape.radiusPt = snapPolygonRadiusPoint(activeShape.center, snapPoint(point, activeShape.center, false), event && event.shiftKey);
+            var pRad = Math.hypot(activeShape.radiusPt.x - activeShape.center.x, activeShape.radiusPt.y - activeShape.center.y);
+            updateHud(event.clientX, event.clientY, "R: " + formatLength(pRad, S.unit));
+          }
+        } else if (activeShape.type === "polyline" || activeShape.type === "spline") {
+          var vIdx = parseInt(h.replace("vertex-", ""), 10);
+          if (isFinite(vIdx) && activeShape.points[vIdx]) {
+            var refV = (vIdx > 0) ? activeShape.points[vIdx - 1] : (activeShape.points[vIdx + 1] || null);
+            activeShape.points[vIdx] = snapPoint(point, refV, event.shiftKey);
+            updateHud(event.clientX, event.clientY, "Pt " + (vIdx + 1) + ": (" + formatLength(activeShape.points[vIdx].x, S.unit) + ", " + formatLength(activeShape.points[vIdx].y, S.unit) + ")");
+          }
+        } else if (activeShape.type === "arc") {
+          var aIdx = parseInt(h.replace("arc-", ""), 10);
+          var spA = snapPoint(point, null, false);
+          if (aIdx === 0) activeShape.p1 = spA;
+          else if (aIdx === 1) activeShape.p2 = spA;
+          else if (aIdx === 2) activeShape.p3 = spA;
+          updateHud(event.clientX, event.clientY, "Arc Pt " + (aIdx + 1));
+        }
+      }
+      render(true);
+    } else if (S.pointer.type === "multidrag") {
+      PR.updateMoveSession(point, event);
+      render(true);
+    } else if (S.pointer.type === "array-handle") {
+      PR.dragArrayHandle(point, event);
+    } else if (S.pointer.type === "pivot-drag") {
+      PR.dragPivot(point, event);
+    } else if (S.pointer.type === "pan") {
+      S.cam.tx = S.pointer.tx + event.clientX - S.pointer.x;
+      S.cam.ty = S.pointer.ty + event.clientY - S.pointer.y;
+      PR.renderReason = "camera"; motion.snapGeometry();
+      render(true);
+    } else if (S.pointer.type === "marquee") {
+      S.draft.b = point;
+      render(true);
+    } else if (S.pointer.type === "underlay") {
+      var up = S.pointer;
+      if (!up.moved && Math.hypot(event.clientX - up.clientX, event.clientY - up.clientY) < 3) return;
+      up.moved = true;
+      var snappedOrigin = snapUnderlayOrigin(
+        up.x + point.x - up.start.x,
+        up.y + point.y - up.start.y,
+        S.underlay.width,
+        S.underlay.height,
+        event.altKey
+      );
+      S.underlay.x = snappedOrigin.x;
+      S.underlay.y = snappedOrigin.y;
+      updateHud(event.clientX, event.clientY, "Image  Δx " + formatLength(S.underlay.x - up.x, S.unit) +
+        "  Δy " + formatLength(S.underlay.y - up.y, S.unit));
+      render(true);
+    } else if (S.pointer.type === "underlay-resize") {
+      var ur = S.pointer;
+      if (!ur.moved && Math.hypot(event.clientX - ur.clientX, event.clientY - ur.clientY) < 3) return;
+      ur.moved = true;
+      var sc = snapUnderlayCorner(point, event.altKey);
+      var minSpan = 0.05;
+      var h = ur.handle;
+      var signX = (h === "c1" || h === "c2") ? 1 : -1;
+      var signY = (h === "c2" || h === "c3") ? 1 : -1;
+      var rawW = Math.max(minSpan, (sc.x - ur.anchor.x) * signX);
+      var rawH = Math.max(minSpan, (sc.y - ur.anchor.y) * signY);
+      var keepAspect = $("underlay-lock-aspect") ? $("underlay-lock-aspect").checked : true;
+      if (event.shiftKey) keepAspect = !keepAspect;
+      var newW = rawW, newH = rawH;
+      if (keepAspect && ur.aspect > 0) {
+        if (rawW / ur.aspect >= rawH) {
+          newW = rawW;
+          newH = Math.max(minSpan, rawW / ur.aspect);
+        } else {
+          newH = rawH;
+          newW = Math.max(minSpan, rawH * ur.aspect);
+        }
+      }
+      S.underlay.x = signX > 0 ? ur.anchor.x : ur.anchor.x - newW;
+      S.underlay.y = signY > 0 ? ur.anchor.y : ur.anchor.y - newH;
+      S.underlay.width = newW;
+      S.underlay.height = newH;
+      updateHud(event.clientX, event.clientY, "Image  W: " + formatLength(newW, S.unit) +
+        "  H: " + formatLength(newH, S.unit));
+      render(true);
+    }
+  } else if (S.move && S.move.mode === "command") {
+    S.cursorSnap = null;
+    // Move/Copy commands follow the cursor with no button held.
+    PR.updateMoveSession(point, event);
+    render(true);
+  } else if (S.draft) {
+    if (PR.entryActive && PR.entryActive() && PR.entry.opts && PR.entry.opts.draftLocked) return;
+    S.cursorSnap = null;
+    if (S.draft.type === "line") {
+      S.draft.b = snapPoint(point, S.draft.a, event.shiftKey);
+      var curLen = Math.hypot(S.draft.b.x - S.draft.a.x, S.draft.b.y - S.draft.a.y);
+      var curAng = Math.atan2(S.draft.b.y - S.draft.a.y, S.draft.b.x - S.draft.a.x) * 180 / Math.PI;
+      updateHud(event.clientX, event.clientY, "L: " + formatLength(curLen, S.unit) + "  ∠ " + curAng.toFixed(1) + "°");
+    } else if (S.draft.type === "polyline") {
+      var lastPt = S.polylinePoints[S.polylinePoints.length - 1];
+      S.draft.current = snapPoint(point, lastPt, event.shiftKey);
+      var pLen = Math.hypot(S.draft.current.x - lastPt.x, S.draft.current.y - lastPt.y);
+      updateHud(event.clientX, event.clientY, "Segment: " + formatLength(pLen, S.unit) + " (Pt " + (S.polylinePoints.length + 1) + ")");
+    } else if (S.draft.type === "spline") {
+      var lastSplinePt = S.splinePoints[S.splinePoints.length - 1];
+      S.draft.current = snapPoint(point, lastSplinePt, false);
+      updateHud(event.clientX, event.clientY, "Spline Pt " + (S.splinePoints.length + 1) + ": (" + formatLength(S.draft.current.x, S.unit) + ", " + formatLength(S.draft.current.y, S.unit) + ")");
+    } else if (S.draft.type === "rect") {
+      S.draft.b = snapPoint(point, null, false);
+      if (event.shiftKey) {
+        var sqW = Math.abs(S.draft.b.x - S.draft.a.x);
+        var sqH = Math.abs(S.draft.b.y - S.draft.a.y);
+        var sqSide = Math.max(sqW, sqH);
+        S.draft.b = {
+          x: S.draft.a.x + (S.draft.b.x >= S.draft.a.x ? sqSide : -sqSide),
+          y: S.draft.a.y + (S.draft.b.y >= S.draft.a.y ? sqSide : -sqSide)
+        };
+      }
+      var dRw = Math.abs(S.draft.b.x - S.draft.a.x);
+      var dRh = Math.abs(S.draft.b.y - S.draft.a.y);
+      updateHud(event.clientX, event.clientY, "W: " + formatLength(dRw, S.unit) + "  H: " + formatLength(dRh, S.unit));
+    } else if (S.draft.type === "circle") {
+      S.draft.b = snapPoint(point, null, false);
+      var cRad = Math.hypot(S.draft.b.x - S.draft.a.x, S.draft.b.y - S.draft.a.y);
+      updateHud(event.clientX, event.clientY, "R: " + formatLength(cRad, S.unit) + "  D: " + formatLength(cRad * 2, S.unit));
+    } else if (S.draft.type === "arc") {
+      S.draft.current = snapPoint(point, null, false);
+      if (S.arcPoints.length === 1) {
+        var chord = Math.hypot(S.draft.current.x - S.arcPoints[0].x, S.draft.current.y - S.arcPoints[0].y);
+        updateHud(event.clientX, event.clientY, "Chord: " + formatLength(chord, S.unit));
+      } else if (S.arcPoints.length === 2) {
+        var cc = circumcircle(S.arcPoints[0], S.arcPoints[1], S.draft.current);
+        updateHud(event.clientX, event.clientY, cc ? ("R: " + formatLength(cc.radius, S.unit)) : "Straight");
+      }
+    } else if (S.draft.type === "polygon") {
+      S.draft.b = snapPolygonRadiusPoint(S.draft.a, snapPoint(point, null, false), event && event.shiftKey);
+      var gRad = Math.hypot(S.draft.b.x - S.draft.a.x, S.draft.b.y - S.draft.a.y);
+      updateHud(event.clientX, event.clientY, "R: " + formatLength(gRad, S.unit) + " (" + S.polygonSides + " sides)");
+    } else if (S.draft.type === "calibrate") {
+      // Two points picked: the line stays put while its length is typed.
+      if (S.calibratePoints.length !== 1) return;
+      var calCur = snapCalibratePoint(point, S.calibratePoints[0], event.shiftKey);
+      S.draft.current = calCur;
+      S.cursorPosition = calCur;
+      S.cursorSnap = {x: calCur.x, y: calCur.y, kind: S.lastSnapKind};
+      var calLen = Math.hypot(calCur.x - S.calibratePoints[0].x, calCur.y - S.calibratePoints[0].y);
+      var calAng = Math.atan2(calCur.y - S.calibratePoints[0].y, calCur.x - S.calibratePoints[0].x) * 180 / Math.PI;
+      updateHud(event.clientX, event.clientY, "Span: " + formatLength(calLen, S.unit) + "  \u2220 " + calAng.toFixed(1) + "\u00b0");
+    }
+    render(true);
+  } else if (S.tool === "offset" && PR.offsetHover) {
+    S.cursorSnap = null;
+    PR.offsetHover(point);
+  } else if (S.tool === "dimension" && PR.dimHover) {
+    S.cursorSnap = null;
+    PR.dimHover(point);
+  } else if ((S.tool === "mirror-pick" || S.tool === "mirror-draw") && PR.mirrorHover) {
+    PR.mirrorHover(point, event);
+  } else if (S.tool === "fill-pick" && PR.fillPickHover) {
+    PR.fillPickHover(point);
+  } else {
+    hideHud();
+    var wrap = $("canvas-wrap");
+    var insideCanvas = wrap && wrap.contains(event.target);
+    if (!insideCanvas) {
+      if (S.cursorSnap || S.activeSnap || S.hoverShapeId || S.trimPreview || S.splitPreview) {
+        S.cursorSnap = null;
+        S.activeSnap = null;
+        S.hoverShapeId = null;
+        S.trimPreview = null;
+        S.splitPreview = null;
+        renderCanvasFeedback();
+      }
+      return;
+    }
+    if (S.tool === "select") {
+      // Over an unlocked image the cursor says it will move; a shape's own
+      // hit stroke sets its cursor over this.
+      wrap.style.cursor = PR.underlayGrab && PR.underlayGrab(point) ? "move" : "default";
+    }
+    var DRAW_PLACE_TOOLS = ["line", "polyline", "spline", "rect", "circle", "arc", "polygon", "move", "copy", "calibrate"];
+    if (DRAW_PLACE_TOOLS.indexOf(S.tool) >= 0) {
+      var prevCursor = S.cursorSnap;
+      var prevSnap = S.activeSnap;
+      var snapped = S.tool === "calibrate"
+        ? snapCalibratePoint(point, null, event.shiftKey)
+        : snapPoint(point, null, event.shiftKey);
+      S.cursorPosition = snapped;
+      S.cursorSnap = {x: snapped.x, y: snapped.y, kind: S.lastSnapKind};
+      S.hoverShapeId = null;
+      S.trimPreview = null;
+      S.splitPreview = null;
+      var cursorChanged = !prevCursor || prevCursor.x !== S.cursorSnap.x ||
+        prevCursor.y !== S.cursorSnap.y || prevCursor.kind !== S.cursorSnap.kind ||
+        (!!prevSnap !== !!S.activeSnap) ||
+        (prevSnap && S.activeSnap && (prevSnap.x !== S.activeSnap.x || prevSnap.y !== S.activeSnap.y || prevSnap.kind !== S.activeSnap.kind));
+      if (cursorChanged) renderCanvasFeedback();
+      if (S.activeSnap) {
+        updateHud(event.clientX, event.clientY, "Snap: " + S.activeSnap.kind);
+      } else {
+        PR.renderStatusBar();
+      }
+      return;
+    }
+
+    S.cursorSnap = null;
+    if (S.tool === "select" || S.tool === "trim-corner" || S.tool === "trim-single" || S.tool === "split") {
+      var prevHover = S.hoverShapeId;
+      var prevTrim = S.trimPreview ? JSON.stringify(S.trimPreview) : "";
+      var prevSplit = S.splitPreview ? JSON.stringify(S.splitPreview) : "";
+      var prevSnap2 = S.activeSnap;
+      var tgt = event.target;
+      var tgtHandle = tgt && tgt.getAttribute ? tgt.getAttribute("data-handle") : null;
+      var tgtShapeId = (!tgtHandle && tgt && tgt.getAttribute) ? tgt.getAttribute("data-shape-id") : null;
+      S.hoverShapeId = tgtShapeId || null;
+      S.trimPreview = null;
+      S.splitPreview = null;
+      S.activeSnap = null;
+
+      if (S.hoverShapeId && S.tool === "trim-corner" && S.trimCornerRef && S.trimCornerRef.shapeId !== S.hoverShapeId) {
+        var hLine = S.shapes.filter(function (s) { return s.id === S.hoverShapeId; })[0];
+        if (hLine && hLine.type === "line") {
+          var tcInt = lineLineIntersection(S.trimCornerRef.shape, hLine);
+          if (tcInt) {
+            var pA = previewTrimLine(S.trimCornerRef.shape, tcInt, S.trimCornerRef.clickPt);
+            var pB = previewTrimLine(hLine, tcInt, point);
+            if (pA && pB) S.trimPreview = [pA, pB];
+          }
+        }
+      } else if (S.hoverShapeId && S.tool === "trim-single" && S.trimBoundaryRef && S.trimBoundaryRef.id !== S.hoverShapeId) {
+        var tsLine = S.shapes.filter(function (s) { return s.id === S.hoverShapeId; })[0];
+        if (tsLine && tsLine.type === "line") {
+          var tsInt = lineLineIntersection(S.trimBoundaryRef, tsLine);
+          if (tsInt) {
+            var pT = previewTrimLine(tsLine, tsInt, point);
+            if (pT) S.trimPreview = [pT];
+          }
+        }
+      } else if (S.hoverShapeId && S.tool === "split") {
+        var spLine = S.shapes.filter(function (s) { return s.id === S.hoverShapeId; })[0];
+        if (spLine && spLine.type === "line") {
+          var objSnap = PR.findObjectSnap(point);
+          var spPt = projectSplitPoint(spLine, point, objSnap);
+          if (spPt) {
+            S.splitPreview = {shapeId: spLine.id, pt: spPt, a: spLine.a, b: spLine.b};
+            if (objSnap && Math.hypot(objSnap.x - spPt.x, objSnap.y - spPt.y) <= 1.0e-4) {
+              S.activeSnap = objSnap;
+            }
+          }
+        }
+      }
+
+      var nextTrim = S.trimPreview ? JSON.stringify(S.trimPreview) : "";
+      var nextSplit = S.splitPreview ? JSON.stringify(S.splitPreview) : "";
+      var snapDiff = (!!prevSnap2 !== !!S.activeSnap) ||
+        (prevSnap2 && S.activeSnap && (prevSnap2.x !== S.activeSnap.x || prevSnap2.y !== S.activeSnap.y));
+      if (prevHover !== S.hoverShapeId || prevTrim !== nextTrim || prevSplit !== nextSplit || snapDiff) {
+        renderCanvasFeedback();
+      }
+      if (S.activeSnap) {
+        updateHud(event.clientX, event.clientY, "Snap: " + S.activeSnap.kind);
+      }
+      return;
+    }
+
+    // No draft in flight: still preview what a click would snap to.
+    var wasSnap = S.activeSnap;
+    S.activeSnap = (S.tool !== "select" && S.tool !== "cell") ? PR.findObjectSnap(point) : null;
+    var changed = (!!wasSnap !== !!S.activeSnap) ||
+      (wasSnap && S.activeSnap && (wasSnap.x !== S.activeSnap.x || wasSnap.y !== S.activeSnap.y));
+    if (changed) renderCanvasFeedback();
+    if (S.activeSnap) {
+      updateHud(event.clientX, event.clientY, "Snap: " + S.activeSnap.kind);
+    }
+  }
+}
+
+function pointerUp(event) {
+  if (S.pointer && S.pointer.type === "multidrag") {
+    // A typed distance owns the commit; releasing the mouse must not.
+    if (PR.entryActive()) S.pointer = null;
+    else {
+      // Ctrl pressed after the last pointer move still decides copy.
+      if (event && S.move && S.move.mode === "drag") S.move.copy = !!(event.ctrlKey || event.metaKey);
+      PR.endMoveSession(true);
+    }
+  } else if (S.pointer && S.pointer.type === "marquee" && S.draft) {
+    var minX = Math.min(S.draft.a.x, S.draft.b.x);
+    var maxX = Math.max(S.draft.a.x, S.draft.b.x);
+    var minY = Math.min(S.draft.a.y, S.draft.b.y);
+    var maxY = Math.max(S.draft.a.y, S.draft.b.y);
+
+    // Revit's two boxes: dragged left to right, a shape must be wholly
+    // inside; right to left, touching is enough. Shift adds to what was
+    // selected.
+    // "Touching" means the drawn line, not its bounding box.
+    var windowBox = S.draft.b.x >= S.draft.a.x;
+    var box = {minX: minX, maxX: maxX, minY: minY, maxY: maxY};
+    var kept = S.pointer.keep || [];
+    S.selectedIds = kept.slice();
+    S.shapes.forEach(function (s) {
+      var hit;
+      if (windowBox) {
+        var b = getShapeBounds(s);
+        hit = b.minX >= minX && b.maxX <= maxX && b.minY >= minY && b.maxY <= maxY;
+      } else {
+        hit = shapeTouchesBox(s, box);
+      }
+      if (hit && S.selectedIds.indexOf(s.id) < 0) S.selectedIds.push(s.id);
+    });
+    S.draft = null;
+    render(true);
+  } else if (S.pointer && S.pointer.type === "underlay-resize") {
+    if (S.pointer.moved) {
+      syncInputs();
+      commitHistory();
+      $("live-message").textContent = "Image resized to " +
+        formatLength(S.underlay.width, S.unit) + " \u00d7 " + formatLength(S.underlay.height, S.unit) + ".";
+    }
+    render(true);
+  } else if (S.pointer && S.pointer.type === "underlay") {
+    // A drag that moved is one undo step; a plain click on the image is a
+    // click on empty canvas, and clears the selection.
+    if (S.pointer.moved) {
+      commitHistory();
+      $("live-message").textContent = "Image moved. Undo puts it back; Lock in Trace image keeps it still.";
+    } else if (S.selectedIds.length || S.selectedDimId) {
+      S.selectedIds = [];
+      S.selectedDimId = null;
+    }
+    render(true);
+  } else if (S.pointer && S.pointer.type === "array-handle") {
+    // Preview only; Apply commits the array.
+  } else if (S.pointer && S.pointer.type === "pivot-drag") {
+    PR.endPivotDrag();
+  } else if (S.pointer && S.pointer.type !== "pan") {
+    var wasGuide = S.pointer.type === "guide";
+    // A cell dragged small gets a grid step to suit it.
+    if (wasGuide && PR.adaptGridToCell()) syncInputs();
+    S.activeSnap = null;
+    S.pointer = null;
+    commitHistory();
+    render();
+  }
+  S.pointer = null;
+  $("canvas-wrap").classList.remove("pr-panning");
+  var entry = PR.tools[S.tool];
+  $("canvas-wrap").style.cursor = entry ? entry.cursor : "default";
+  hideHud();
+  PR.renderScalePreview();
+}
+
+function commitPolyline() {
+  if (S.polylinePoints.length >= 2) {
+    var poly = {id: nextId(), type: "polyline", points: S.polylinePoints.slice(), closed: false};
+    S.shapes.push(poly);
+    S.selectedIds = [poly.id];
+    commitHistory();
+  }
+  S.polylinePoints = [];
+  S.draft = null;
+  render();
+}
+
+/* A click within 3 px of the last point adds nothing: the second press of a
+   double-click, or a click that would make a zero-length span. */
+PR.repeatsLastPoint = function (points, point) {
+  var last = points[points.length - 1];
+  return !!last && Math.hypot(point.x - last.x, point.y - last.y) * S.cam.scale < 3;
+};
+
+/* Finish a spline or polyline in progress, keeping it when it has two points
+   or more. Returns the kind finished ("Spline", "Polyline"), or null. */
+PR.finishChain = function (keepSelected) {
+  var kind = null;
+  if (S.tool === "spline" && S.splinePoints.length >= 2) { commitSpline(); kind = "Spline"; }
+  else if (S.tool === "polyline" && S.polylinePoints.length >= 2) { commitPolyline(); kind = "Polyline"; }
+  if (kind && !keepSelected) { S.selectedIds = []; render(); }
+  return kind;
+};
+
+function commitSpline() {
+  if (S.splinePoints.length >= 2) {
+    var splineObj = {id: nextId(), type: "spline", points: S.splinePoints.slice(), closed: false};
+    S.shapes.push(splineObj);
+    S.selectedIds = [splineObj.id];
+    commitHistory();
+  }
+  S.splinePoints = [];
+  S.draft = null;
+  render();
+}
+
+/* Remove the most recently placed point while drawing a polyline or spline. */
+PR.undoChainPoint = function () {
+  if (S.tool === "polyline" && S.polylinePoints.length > 0) {
+    S.polylinePoints.pop();
+    if (!S.polylinePoints.length) {
+      S.draft = null;
+      hideHud();
+    } else {
+      var prev = S.polylinePoints[S.polylinePoints.length - 1];
+      S.draft = {
+        type: "polyline",
+        current: S.cursorPosition ? snapPoint(S.cursorPosition, prev, false) : copy(prev)
+      };
+    }
+    $("live-message").textContent = S.polylinePoints.length ? "Removed last polyline point." : "Polyline cleared.";
+    render();
+    return true;
+  }
+  if (S.tool === "spline" && S.splinePoints.length > 0) {
+    S.splinePoints.pop();
+    if (!S.splinePoints.length) {
+      S.draft = null;
+      hideHud();
+    } else {
+      var prevS = S.splinePoints[S.splinePoints.length - 1];
+      S.draft = {
+        type: "spline",
+        current: S.cursorPosition ? snapPoint(S.cursorPosition, prevS, false) : copy(prevS)
+      };
+    }
+    $("live-message").textContent = S.splinePoints.length ? "Removed last spline point." : "Spline cleared.";
+    render();
+    return true;
+  }
+  return false;
+};
+
+function wheel(event) {
+  event.preventDefault();
+  var before = screenToWorld(event.clientX, event.clientY);
+  var factor = CanvasNavigation.wheelFactor(event, S.cam.scale, 0.01, 5000);
+  S.cam.scale = clamp(S.cam.scale * factor, 0.01, 5000);
+  var rect = $("canvas").getBoundingClientRect();
+  S.cam.tx = event.clientX - rect.left - before.x * S.cam.scale;
+  S.cam.ty = event.clientY - rect.top + before.y * S.cam.scale;
+  PR.renderReason = "camera"; motion.snapGeometry();
+  render();
+}

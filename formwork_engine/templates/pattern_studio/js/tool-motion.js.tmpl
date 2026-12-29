@@ -1,0 +1,681 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Pattern Studio's motion: the drawing eases to its new place, and one path can trace the
+ * pattern. Presentation only; shapes, checks and the bridge stay in the page's other files.
+ * Loads before state.js. It answers for the header's motion switch, so motion.js is not loaded.
+ */
+(function () {
+  "use strict";
+
+  /* Explicit constants. Token-driven durations are
+   * read fresh when each effect begins; these never come from tokens. */
+  var CONFIG = {
+    geometryDur: 220,
+    newNodeDur: 140,
+    newNodeStep: 12,
+    newNodeMaxDelay: 120,
+    scatterStep: 30,
+    scatterMaxDelay: 90,
+    scatterRisePx: 4,
+    traceDur: 900,
+    animateMax: 150
+  };
+  var STORE_KEY = "{{ ns }}.patternStudio.motion";
+  var EASE_OUT = "cubic-bezier(0, 0, 0.2, 1)";
+  var FALLBACK_MS = { micro: 140, panel: 220, reveal: 320, settle: 280 };
+  var EMPTY_WRAP = [];
+
+  function readToken(name, fallback) {
+    try {
+      var v = getComputedStyle(document.documentElement).getPropertyValue(name);
+      return (v && v.trim()) || fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+  function readTokenMs(name, fallback) {
+    var m = /^(-?\d*\.?\d+)\s*(ms|s)$/.exec(readToken(name, ""));
+    if (!m) return fallback;
+    return m[2] === "s" ? Number(m[1]) * 1000 : Number(m[1]);
+  }
+
+  /* Shortest signed angle delta in (-180, 180]. */
+  function wrapDelta(deg) {
+    var d = ((deg % 360) + 540) % 360 - 180;
+    return d === -180 ? 180 : d;
+  }
+
+  /* Cubic-bezier easing solver). */
+  function cubicBezier(x1, y1, x2, y2) {
+    function sample(t, a, b) {
+      var u = 1 - t;
+      return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t;
+    }
+    function slope(t, a, b) {
+      var u = 1 - t;
+      return 3 * u * u * a + 6 * u * t * (b - a) + 3 * t * t * (1 - b);
+    }
+    return function (x) {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      var t = x;
+      for (var i = 0; i < 5; i++) {
+        var s = slope(t, x1, x2);
+        if (Math.abs(s) < 1e-6) break;
+        t -= (sample(t, x1, x2) - x) / s;
+        if (t < 0) t = 0; else if (t > 1) t = 1;
+      }
+      return sample(t, y1, y2);
+    };
+  }
+  var easeGeometry = cubicBezier(0, 0, 0.2, 1);
+
+  function linearEasingSupported() {
+    try {
+      var el = document.createElement("div");
+      var a = el.animate([{ opacity: "0" }, { opacity: "1" }],
+        { duration: 1, easing: "linear(0, 1)" });
+      if (a) a.cancel();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function valsEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  var PSMotion = {
+    config: CONFIG,
+    math: { wrapDelta: wrapDelta, easeOut: easeGeometry },
+    _inited: false,
+    _disposed: false,
+    _policy: "system",
+    _override: false,
+    _osReduced: false,
+    _query: null,
+    _queryHandler: null,
+    _useLegacyQueryListener: false,
+    _visibilityHandler: null,
+    _draw: null,
+    _onFrame: null,
+    _onGeometrySettled: null,
+    _onPolicyChange: null,
+    _traceLayer: null,
+    _entries: {},
+    _entryCount: 0,
+    _activeCount: 0,
+    _lastCount: 0,
+    _lastCountNs: {},
+    _pendingUpdate: null,
+    _rafId: 0,
+    _owned: [],
+    _trace: null,
+    _nowFn: null,
+    _linearEasing: null
+  };
+
+  function now() {
+    if (PSMotion._nowFn) return PSMotion._nowFn();
+    if (window.performance && performance.now) return performance.now();
+    return Date.now();
+  }
+  function rafAvailable() {
+    return !!(window.requestAnimationFrame);
+  }
+  function motionOn() {
+    if (PSMotion._policy === "off") return false;
+    return !PSMotion._osReduced || PSMotion._override;
+  }
+
+  function scheduleTick() {
+    if (PSMotion._rafId || PSMotion._disposed || !rafAvailable()) return;
+    PSMotion._rafId = window.requestAnimationFrame(tick);
+  }
+  function cancelTick() {
+    if (PSMotion._rafId && window.cancelAnimationFrame) {
+      window.cancelAnimationFrame(PSMotion._rafId);
+    }
+    PSMotion._rafId = 0;
+  }
+
+  function entryPos(entry, t) {
+    if (!entry.active) return { vals: entry.to.vals, k: 1 };
+    var k = easeGeometry(Math.min((t - entry.start) / entry.dur, 1));
+    var from = entry.from.vals, to = entry.to.vals, wrap = entry.wrap || EMPTY_WRAP;
+    var vals = new Array(to.length);
+    for (var i = 0; i < to.length; i++) {
+      var d = to[i] - from[i];
+      vals[i] = from[i] + (wrap[i] ? wrapDelta(d) : d) * k;
+    }
+    return { vals: vals, k: k };
+  }
+
+  function drawEntry(entry, pos) {
+    PSMotion._draw(entry.index, pos.vals, pos.k >= 1);
+  }
+
+  function tick() {
+    PSMotion._rafId = 0;
+    if (PSMotion._disposed) {
+      PSMotion._pendingUpdate = null;
+      return;
+    }
+    if (PSMotion._pendingUpdate) {
+      var cb = PSMotion._pendingUpdate;
+      PSMotion._pendingUpdate = null;
+      cb();
+      if (PSMotion._disposed) return;
+    }
+    var t = now();
+    var ids = Object.keys(PSMotion._entries);
+    var stillActive = false;
+    for (var i = 0; i < ids.length; i++) {
+      var entry = PSMotion._entries[ids[i]];
+      if (!entry || !entry.active) continue;
+      var pos = entryPos(entry, t);
+      drawEntry(entry, pos);
+      if (pos.k >= 1) {
+        drawEntry(entry, { vals: entry.to.vals, k: 1 });
+        entry.active = false;
+        PSMotion._activeCount--;
+      } else {
+        stillActive = true;
+      }
+    }
+    if (stillActive) {
+      if (PSMotion._onFrame) PSMotion._onFrame();
+      scheduleTick();
+    } else if (PSMotion._onGeometrySettled) {
+      PSMotion._onGeometrySettled();
+    }
+    if (PSMotion._pendingUpdate) scheduleTick();
+  }
+
+  function cancelOwnedOnNode(node, category) {
+    var kept = [];
+    for (var i = 0; i < PSMotion._owned.length; i++) {
+      var rec = PSMotion._owned[i];
+      var matchNode = !node || rec.el === node;
+      var matchCat = !category || rec.category === category;
+      if (matchNode && matchCat) {
+        try { rec.anim.cancel(); } catch (e) { /* finished */ }
+      } else {
+        kept.push(rec);
+      }
+    }
+    PSMotion._owned = kept;
+  }
+
+  function forgetOwned(anim) {
+    PSMotion._owned = PSMotion._owned.filter(function (rec) {
+      return rec.anim !== anim;
+    });
+  }
+
+  /* ---- public API ---- */
+
+  PSMotion.init = function (opts) {
+    if (PSMotion._inited) return PSMotion;
+    PSMotion._inited = true;
+    opts = opts || {};
+    PSMotion._draw = opts.draw;
+    PSMotion._onFrame = opts.onFrame || null;
+    PSMotion._onGeometrySettled = opts.onGeometrySettled || null;
+    PSMotion._onPolicyChange = opts.onPolicyChange || null;
+    PSMotion._traceLayer = opts.traceLayer || null;
+    try {
+      var stored = window.localStorage ? localStorage.getItem(STORE_KEY) : null;
+      if (stored === "off" || stored === "system") PSMotion._policy = stored;
+    } catch (e) { /* storage unavailable: follow system */ }
+    if (window.matchMedia) {
+      PSMotion._query = window.matchMedia("(prefers-reduced-motion: reduce)");
+      PSMotion._osReduced = !!PSMotion._query.matches;
+      var self = PSMotion;
+      PSMotion._queryHandler = function () {
+        self._osReduced = !!self._query.matches;
+        self._override = false;
+        self.reflectControl();
+        if (self._onPolicyChange) self._onPolicyChange(motionOn());
+      };
+      if (PSMotion._query.addEventListener) {
+        PSMotion._query.addEventListener("change", PSMotion._queryHandler);
+      } else if (PSMotion._query.addListener) {
+        PSMotion._useLegacyQueryListener = true;
+        PSMotion._query.addListener(PSMotion._queryHandler);
+      }
+    }
+    PSMotion._visibilityHandler = function () {
+      if (document.hidden) {
+        PSMotion.cancelTrace();
+        PSMotion.cancelOwnedOnNode(null, "fx");
+        PSMotion.settle();
+      }
+    };
+    document.addEventListener("visibilitychange", PSMotion._visibilityHandler);
+    PSMotion.reflectControl();
+    return PSMotion;
+  };
+
+  /* Test hook: override the clock (production uses performance.now). */
+  PSMotion.configure = function (opts) {
+    if (opts && typeof opts.now === "function") PSMotion._nowFn = opts.now;
+    else if (opts && opts.now === null) PSMotion._nowFn = null;
+    return PSMotion;
+  };
+
+  PSMotion.isMotionOn = function () {
+    return !PSMotion._disposed && motionOn();
+  };
+
+  PSMotion.getState = function () {
+    return {
+      policy: PSMotion._policy,
+      override: PSMotion._override,
+      osReduced: PSMotion._osReduced,
+      motionOn: motionOn(),
+      disposed: PSMotion._disposed
+    };
+  };
+
+  PSMotion.debug = function () {
+    return {
+      pendingUpdate: !!PSMotion._pendingUpdate,
+      activeGeometry: PSMotion._activeCount,
+      ownedEffects: PSMotion._owned.length,
+      tracing: !!PSMotion._trace,
+      lastCount: PSMotion._lastCount,
+      rafScheduled: !!PSMotion._rafId
+    };
+  };
+
+  PSMotion.reflectControl = function () {
+    var on = motionOn();
+    document.body.dataset.psMotion = on ? "on" : "off";
+    if (PSMotion._override && on) document.body.dataset.psPreview = "1";
+    else delete document.body.dataset.psPreview;
+    var btn = document.getElementById("btn-motion");
+    var label = document.getElementById("motion-label");
+    if (!btn || !label) return;
+    var text, title;
+    if (PSMotion._policy === "off") {
+      text = "Motion off";
+      title = "Motion is off for this window. Click to turn motion back on.";
+    } else if (PSMotion._osReduced && !PSMotion._override) {
+      text = "Preview motion";
+      title = "Reduced motion is active. Click to explicitly preview animations in this window.";
+    } else {
+      text = "Motion on";
+      title = "Turn motion off for this window.";
+    }
+    label.textContent = text;
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    btn.title = title;
+  };
+
+  /* UI toggle state machine. */
+  PSMotion.toggle = function () {
+    if (PSMotion._disposed) return;
+    if (motionOn()) {
+      PSMotion.setPolicy("off");
+      return;
+    }
+    // Preview-motion clicks enable the window-only override without
+    // persisting anything; only a real policy change is stored.
+    if (PSMotion._policy === "off") PSMotion.setPolicy("system");
+    if (PSMotion._osReduced) {
+      PSMotion._override = true;
+      PSMotion.reflectControl();
+      if (PSMotion._onPolicyChange) PSMotion._onPolicyChange(true);
+    }
+  };
+
+  PSMotion.setPolicy = function (policy) {
+    if (PSMotion._disposed) return;
+    if (policy !== "off" && policy !== "system") return;
+    PSMotion._policy = policy;
+    PSMotion._override = false;
+    try {
+      if (window.localStorage) localStorage.setItem(STORE_KEY, policy);
+    } catch (e) { /* storage unavailable: window-local only */ }
+    var on = motionOn();
+    if (!on) {
+      PSMotion.cancelTrace();
+      PSMotion.cancelOwnedOnNode(null, null);
+      PSMotion.settle();
+    }
+    PSMotion.reflectControl();
+    if (PSMotion._onPolicyChange) PSMotion._onPolicyChange(on);
+  };
+
+  /* Coalesce input into the shared next geometry frame. */
+  PSMotion.requestUpdate = function (callback) {
+    if (PSMotion._disposed || typeof callback !== "function") return;
+    PSMotion._pendingUpdate = callback;
+    if (!rafAvailable()) {
+      PSMotion._pendingUpdate = null;
+      callback();
+      return;
+    }
+    scheduleTick();
+  };
+
+  PSMotion.cancelQueued = function () {
+    PSMotion._pendingUpdate = null;
+  };
+
+  /* Run a pending coalesced update synchronously (camera paths). */
+  PSMotion.flushUpdate = function () {
+    if (PSMotion._disposed || !PSMotion._pendingUpdate) return;
+    var cb = PSMotion._pendingUpdate;
+    PSMotion._pendingUpdate = null;
+    cb();
+  };
+
+  /* Accept renderer-owned nodes + numeric finals keyed by id or ordinal.
+   * vals is a flat numeric vector; wrap optionally flags angle components.
+   * fromVals optionally carries an explicit interpolation base (same
+   * stationing as vals) for renderers whose vertex correspondence changes
+   * per update. order optionally carries the numeric stagger position when
+   * the key itself is not a number. */
+  PSMotion.setTargets = function (entries, reason, ns) {
+    if (PSMotion._disposed) return;
+    var t = now();
+    var on = motionOn();
+    var animate = reason === "parameter" && on && rafAvailable();
+    // Genuinely new nodes fade in on any update except boot (first paint
+    // draws the whole scene immediately); morphs stay parameter-only.
+    var enter = on && rafAvailable() && reason !== "boot";
+    var nextCount = entries ? entries.length : 0;
+    // Namespaced layers (center motif vs repeat ghosts) refresh on
+    // different paths; exits and the animation budget stay per-namespace
+    // so a hover pass cannot wipe the repeat entries.
+    var lastCount = ns ? (PSMotion._lastCountNs[ns] || 0) : PSMotion._lastCount;
+    if (Math.max(lastCount, nextCount) > CONFIG.animateMax) {
+      animate = false;
+      enter = false;
+    }
+    var seen = {};
+    var i, e, old, cur, delay;
+    for (i = 0; i < nextCount; i++) {
+      e = entries[i];
+      seen[e.index] = true;
+      old = PSMotion._entries[e.index];
+      var to = { vals: e.vals.slice() };
+      var wrap = e.wrap || EMPTY_WRAP;
+      if (animate && old) {
+        if (old.node !== e.node) cancelOwnedOnNode(old.node, "geo");
+        cur = entryPos(old, t);
+        if (valsEqual(cur.vals, to.vals) && old.wrap === wrap) {
+          drawEntry(old, { vals: to.vals, k: 1 });
+          old.to = to;
+          old.wrap = wrap;
+          old.node = e.node;
+          if (old.active) {
+            old.active = false;
+            PSMotion._activeCount--;
+          }
+        } else {
+          var base = null;
+          if (e.fromVals && e.fromVals.length === to.vals.length) {
+            base = e.fromVals.slice();
+          } else if (cur.vals.length === to.vals.length) {
+            base = cur.vals;
+          }
+          if (base) {
+            old.from = { vals: base };
+            old.to = to;
+            old.wrap = wrap;
+            old.node = e.node;
+            // Optional per-entry delay staggers a morph (the entry holds its
+            // displayed start until then); renderers that omit it glide at once.
+            old.start = t + (typeof e.delay === "number" && e.delay > 0 ? e.delay : 0);
+            old.dur = CONFIG.geometryDur;
+            if (!old.active) {
+              old.active = true;
+              PSMotion._activeCount++;
+            }
+          } else {
+            // Stationing changed without an explicit base: cannot
+            // interpolate, so draw the final instead of NaN.
+            drawEntry(old, { vals: to.vals, k: 1 });
+            old.to = to;
+            old.wrap = wrap;
+            old.node = e.node;
+            // Release the counter too, or settlement stalls forever.
+            if (old.active) {
+              old.active = false;
+              PSMotion._activeCount--;
+            }
+          }
+        }
+      } else if (enter && !old) {
+        drawEntry({ index: e.index, to: to }, { vals: to.vals, k: 1 });
+        // String entry keys (stable curve ids) cannot stagger arithmetic;
+        // renderers pass an explicit numeric order for those.
+        var order = (typeof e.order === "number") ? e.order
+          : (typeof e.index === "number" ? e.index : 0);
+        delay = Math.min(order * CONFIG.newNodeStep, CONFIG.newNodeMaxDelay);
+        PSMotion.animateOwned(e.node,
+          [{ opacity: "0" }, { opacity: "1" }],
+          { duration: CONFIG.newNodeDur, easing: EASE_OUT,
+            delay: delay, key: "enter", category: "geo" });
+        PSMotion._entries[e.index] =
+          { index: e.index, node: e.node, from: to, to: to, wrap: wrap,
+            start: t, dur: CONFIG.geometryDur, active: false };
+      } else {
+        if (old && old.node !== e.node) cancelOwnedOnNode(old.node, "geo");
+        if (old && old.active) PSMotion._activeCount--;
+        // Same-node redraws (ResizeObserver refits, layer toggles) must not
+        // kill a running entrance: only a replaced node loses its effects.
+        drawEntry({ index: e.index, to: to }, { vals: to.vals, k: 1 });
+        PSMotion._entries[e.index] =
+          { index: e.index, node: e.node, from: to, to: to, wrap: wrap,
+            start: t, dur: CONFIG.geometryDur, active: false };
+      }
+    }
+    var ids = Object.keys(PSMotion._entries);
+    for (i = 0; i < ids.length; i++) {
+      if (!seen[ids[i]] && (!ns || ids[i].indexOf(ns) === 0)) {
+        cancelOwnedOnNode(PSMotion._entries[ids[i]].node, "geo");
+        if (PSMotion._entries[ids[i]].active) PSMotion._activeCount--;
+        delete PSMotion._entries[ids[i]];
+      }
+    }
+    if (ns) { PSMotion._lastCountNs[ns] = nextCount; }
+    else { PSMotion._lastCount = nextCount; }
+    if (animate && PSMotion._activeCount > 0) scheduleTick();
+  };
+
+  PSMotion.sample = function (index) {
+    var entry = PSMotion._entries[index];
+    if (!entry) return null;
+    var pos = entryPos(entry, now());
+    return { vals: pos.vals.slice(), interpolating: entry.active };
+  };
+
+  /* Cancel pending computation + geometry presentation; draw exact targets. */
+  PSMotion.settle = function () {
+    PSMotion._pendingUpdate = null;
+    var ids = Object.keys(PSMotion._entries);
+    for (var i = 0; i < ids.length; i++) {
+      var entry = PSMotion._entries[ids[i]];
+      cancelOwnedOnNode(entry.node, "geo");
+      drawEntry(entry, { vals: entry.to.vals, k: 1 });
+      entry.active = false;
+    }
+    PSMotion._activeCount = 0;
+    if (!PSMotion._pendingUpdate) cancelTick();
+  };
+
+  /* Drop interpolation without drawing (camera updates redraw next). */
+  PSMotion.snapGeometry = function () {
+    var ids = Object.keys(PSMotion._entries);
+    for (var i = 0; i < ids.length; i++) {
+      var entry = PSMotion._entries[ids[i]];
+      cancelOwnedOnNode(entry.node, "geo");
+      entry.from = entry.to;
+      entry.active = false;
+    }
+    PSMotion._activeCount = 0;
+  };
+
+  /* Finite owned WAAPI feedback; immediate no-op when motion is unavailable. */
+  PSMotion.animateOwned = function (el, frames, options) {
+    if (PSMotion._disposed || !el || !el.animate || !motionOn()) return null;
+    options = options || {};
+    var key = options.key || "fx";
+    var category = options.category || "fx";
+    for (var i = PSMotion._owned.length - 1; i >= 0; i--) {
+      var rec = PSMotion._owned[i];
+      if (rec.el === el && rec.key === key) {
+        try { rec.anim.cancel(); } catch (e) { /* finished */ }
+        PSMotion._owned.splice(i, 1);
+      }
+    }
+    var anim;
+    try {
+      anim = el.animate(frames, {
+        duration: options.duration == null ? FALLBACK_MS.panel : options.duration,
+        easing: options.easing || EASE_OUT,
+        delay: options.delay || 0,
+        fill: options.fill || "backwards"
+      });
+    } catch (e) {
+      return null;
+    }
+    PSMotion._owned.push({ el: el, key: key, category: category, anim: anim });
+    if (anim.finished) {
+      anim.finished.then(function () { forgetOwned(anim); },
+        function () { forgetOwned(anim); });
+    } else {
+      window.setTimeout(function () { forgetOwned(anim); },
+        (options.duration || 0) + (options.delay || 0) + 50);
+    }
+    return anim;
+  };
+
+  PSMotion.cancelOwnedOnNode = function (node, category) {
+    cancelOwnedOnNode(node, category);
+  };
+
+  PSMotion.cancelFeedback = function () {
+    cancelOwnedOnNode(null, "fx");
+  };
+
+  /* One-shot path trace overlay; repeated calls replace it. */
+  PSMotion.trace = function (d) {
+    if (PSMotion._disposed || !motionOn() || !PSMotion._traceLayer || !d) return false;
+    PSMotion.cancelTrace();
+    var NS = document.getElementById("canvas").namespaceURI;
+    var overlay;
+    try {
+      overlay = document.createElementNS(NS, "path");
+    } catch (e) {
+      return false;
+    }
+    overlay.setAttribute("d", d);
+    overlay.setAttribute("class", "ps-trace");
+    overlay.setAttribute("aria-hidden", "true");
+    PSMotion._traceLayer.appendChild(overlay);
+    var len;
+    try {
+      len = overlay.getTotalLength();
+    } catch (e) {
+      overlay.remove();
+      return false;
+    }
+    if (!len || !isFinite(len)) {
+      overlay.remove();
+      return false;
+    }
+    overlay.style.strokeDasharray = String(len);
+    overlay.style.strokeDashoffset = String(len);
+    var anim = null;
+    if (overlay.animate) {
+      try {
+        anim = overlay.animate(
+          [{ strokeDashoffset: String(len) }, { strokeDashoffset: "0" }],
+          { duration: CONFIG.traceDur, easing: "linear", fill: "none" });
+      } catch (e) {
+        anim = null;
+      }
+    }
+    PSMotion._trace = { node: overlay, anim: anim };
+    if (anim && anim.finished) {
+      anim.finished.then(function () {
+        if (PSMotion._trace && PSMotion._trace.anim === anim) PSMotion.cancelTrace();
+      }, function () { /* canceled */ });
+    } else {
+      window.setTimeout(function () {
+        if (PSMotion._trace && PSMotion._trace.anim === anim) PSMotion.cancelTrace();
+      }, CONFIG.traceDur + 50);
+    }
+    return true;
+  };
+
+  PSMotion.cancelTrace = function () {
+    if (!PSMotion._trace) return;
+    var rec = PSMotion._trace;
+    PSMotion._trace = null;
+    if (rec.anim) {
+      try { rec.anim.cancel(); } catch (e) { /* finished */ }
+    }
+    if (rec.node && rec.node.remove) rec.node.remove();
+  };
+
+  /* Nominal token reads for control feedback (fresh per effect). */
+  PSMotion.tokens = function () {
+    var preview = PSMotion._override && motionOn();
+    var settleEase;
+    if (preview) {
+      settleEase = EASE_OUT;
+    } else {
+      if (PSMotion._linearEasing === null) {
+        PSMotion._linearEasing = linearEasingSupported();
+      }
+      settleEase = PSMotion._linearEasing
+        ? readToken("--spring-fast", EASE_OUT) : EASE_OUT;
+    }
+    return {
+      micro: readTokenMs("--dur-micro", FALLBACK_MS.micro),
+      panel: readTokenMs("--dur-panel", FALLBACK_MS.panel),
+      reveal: readTokenMs("--dur-reveal", FALLBACK_MS.reveal),
+      settleDur: preview
+        ? FALLBACK_MS.settle
+        : readTokenMs("--dur-spring-fast", FALLBACK_MS.settle),
+      settleEase: settleEase,
+      easeOut: readToken("--ease-out", EASE_OUT) || EASE_OUT
+    };
+  };
+
+  PSMotion.dispose = function () {
+    if (PSMotion._disposed) return;
+    PSMotion._disposed = true;
+    PSMotion._pendingUpdate = null;
+    cancelTick();
+    PSMotion.cancelTrace();
+    cancelOwnedOnNode(null, null);
+    PSMotion._entries = {};
+    PSMotion._activeCount = 0;
+    if (PSMotion._query && PSMotion._queryHandler) {
+      if (PSMotion._useLegacyQueryListener && PSMotion._query.removeListener) {
+        PSMotion._query.removeListener(PSMotion._queryHandler);
+      } else if (PSMotion._query.removeEventListener) {
+        PSMotion._query.removeEventListener("change", PSMotion._queryHandler);
+      }
+    }
+    if (PSMotion._visibilityHandler) {
+      document.removeEventListener("visibilitychange", PSMotion._visibilityHandler);
+    }
+    PSMotion._query = null;
+    PSMotion._queryHandler = null;
+    PSMotion._visibilityHandler = null;
+  };
+
+  window.PSMotion = PSMotion;
+})();

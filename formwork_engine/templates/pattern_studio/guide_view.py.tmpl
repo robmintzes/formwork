@@ -1,0 +1,449 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Pure guide-view math for Pattern Studio: no Revit imports.
+
+script.py gathers plain facts from Revit (plane normals and positions, view
+names and marks, the view scale) and hands them here; this module decides what
+to draw and where. It runs under pyRevit's IronPython 2.7 and under CPython for
+the offline tests, so keep it ASCII-only and free of CPython-only idioms.
+
+Every length is in Revit internal feet. A guide-view length is the pattern
+length times ``k`` (see view_length_multiplier); k is 1 for every view
+Pattern Studio draws, but it stays a named value so the math is explicit.
+"""
+from __future__ import division
+
+import math
+
+__author__ = {{ author_literal }}
+
+# A plane counts as vertical (normal along X) or horizontal (normal along Y)
+# when the other in-view component of its unit normal is at most this. 1e-4 is
+# about 0.006 degrees: hand-drawn template planes pass, a visibly angled one
+# does not.
+AXIS_TOLERANCE = 1.0e-4
+
+# Snap a quotient to the nearest whole number when it is this close, so that
+# floating-point noise on an exact cell multiple does not move the region by a
+# whole cell.
+SNAP_TOLERANCE = 1.0e-9
+
+# How far the "<name> (n)" walk goes before giving up.
+NAME_WALK_LIMIT = 999
+
+PLANES_WARNING = ("The anchor view's reference planes weren't the expected four; "
+                  "the guide was drawn without them.")
+REFRESH_PLANES_WARNING = ("The guide view's reference planes weren't the expected four; "
+                          "they were left as they are and the guide was drawn at the "
+                          "view origin.")
+MARK_WARNING = ("The guide view could not be marked as Pattern Studio's; "
+                "a re-run will treat it as hand-made.")
+TEMPLATE_NOTE = ("Removed the view template from this guide view so it could be "
+                 "drawn at true size.")
+TOO_SMALL_WARNING = ("The repeat cell is too small for Revit to draw a 3 x 3 guide "
+                     "region; the guide view was skipped.")
+
+
+def normalize_name(name):
+    """Revit view and pattern names compare case-insensitively here."""
+    return (name or "").strip().lower()
+
+
+# ---------------------------------------------------------------------------
+# Scale
+# ---------------------------------------------------------------------------
+
+def view_length_multiplier(target, view_scale):
+    """k: the guide-view length of one internal foot of the pattern.
+
+    A model pattern's cell is a model length, so it is the same in any view. A
+    drafting pattern's cell is a paper length, so in a 1:8 view one cell spans
+    8 times its size in model space.
+    """
+    if target == "model":
+        return 1.0
+    if target == "drafting":
+        return float(view_scale)
+    raise ValueError("Unknown pattern target: {}".format(target))
+
+
+def scale_plan(target, current_scale, template_controls_scale):
+    """What to change before drawing, so a drafting guide is at true size."""
+    if target != "drafting" or int(current_scale) == 1:
+        return {"set_scale": False, "remove_template": False}
+    return {"set_scale": True, "remove_template": bool(template_controls_scale)}
+
+
+def true_size_error(scale):
+    """The guide-view error when a drafting guide is not at 12" = 1'-0" after all."""
+    return ("it could not be drawn at true size: Revit kept its scale at 1:{} instead of "
+            "12\" = 1'-0\", so a view template may control the scale".format(int(scale)))
+
+
+def template_controls(template_parameter_ids, non_controlled_ids, parameter_ids):
+    """True when a view template includes any of ``parameter_ids``.
+
+    The template's own lists, as integers: every parameter it can control, and
+    the ones it is set not to control.
+    """
+    controlled = set(template_parameter_ids) - set(non_controlled_ids)
+    for parameter_id in parameter_ids:
+        if parameter_id in controlled:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Reference planes
+# ---------------------------------------------------------------------------
+
+def classify_planes(planes, tolerance=AXIS_TOLERANCE):
+    """Name the anchor's four planes, or return None when they are not four.
+
+    ``planes`` holds (key, normal x, normal y, point x, point y) tuples, the
+    point being any point on the plane in the view. A vertical plane has a
+    normal along +X or -X and is placed by its X; a horizontal plane has a
+    normal along +Y or -Y and is placed by its Y. Exactly two of each are
+    expected; the lower of each pair is left or bottom.
+    """
+    verticals = []
+    horizontals = []
+    for key, normal_x, normal_y, point_x, point_y in planes:
+        length = math.hypot(normal_x, normal_y)
+        if length <= tolerance:
+            return None
+        unit_x = abs(normal_x) / length
+        unit_y = abs(normal_y) / length
+        if unit_y <= tolerance and unit_x >= 1.0 - tolerance:
+            verticals.append((point_x, key))
+        elif unit_x <= tolerance and unit_y >= 1.0 - tolerance:
+            horizontals.append((point_y, key))
+        else:
+            return None
+    if len(verticals) != 2 or len(horizontals) != 2:
+        return None
+    verticals.sort(key=lambda item: item[0])
+    horizontals.sort(key=lambda item: item[0])
+    if verticals[0][0] == verticals[1][0] or horizontals[0][0] == horizontals[1][0]:
+        return None
+    return {
+        "left": verticals[0][1],
+        "right": verticals[1][1],
+        "bottom": horizontals[0][1],
+        "top": horizontals[1][1],
+        "x_left": verticals[0][0],
+        "x_right": verticals[1][0],
+        "y_bottom": horizontals[0][0],
+        "y_top": horizontals[1][0],
+    }
+
+
+def fit_plan(planes, dimension_keys, refresh, tolerance=AXIS_TOLERANCE):
+    """Which four planes to fit, or what to do when there are not four.
+
+    ``planes`` is what classify_planes takes; ``dimension_keys`` are the keys of
+    the planes the view's dimensions reference; ``refresh`` is True for a guide
+    view an earlier run made. Returns {"action", "box", "warning"}:
+
+    - "fit": ``box`` names the four planes to move.
+    - "remove": a fresh copy of the anchor without the expected four. Its
+      planes and dimensions came from the anchor a moment ago, so they are
+      deleted and the guide is drawn at the view origin.
+    - "keep": a refreshed view without the expected four. Someone may have
+      added, deleted, or nudged a plane, so nothing is deleted or moved; the
+      guide is drawn at the view origin. Before giving up, a refresh fits the
+      planes the dimensions reference, so an extra plane (a centerline, say)
+      is ignored.
+    """
+    box = classify_planes(planes, tolerance)
+    if box is None and refresh:
+        keys = set(dimension_keys)
+        box = classify_planes([plane for plane in planes if plane[0] in keys], tolerance)
+    if box is not None:
+        return {"action": "fit", "box": box, "warning": None}
+    if refresh:
+        return {"action": "keep", "box": None, "warning": REFRESH_PLANES_WARNING}
+    return {"action": "remove", "box": None, "warning": PLANES_WARNING}
+
+
+def plane_moves(box, cell_width, cell_height, k):
+    """(dx, dy) that take the right and top planes one cell from left and bottom."""
+    dx = (box["x_left"] + cell_width * k) - box["x_right"]
+    dy = (box["y_bottom"] + cell_height * k) - box["y_top"]
+    return dx, dy
+
+
+# ---------------------------------------------------------------------------
+# The 3 x 3 region
+# ---------------------------------------------------------------------------
+
+def _snap(value):
+    nearest = math.floor(value + 0.5)
+    if abs(value - nearest) <= SNAP_TOLERANCE:
+        return nearest
+    return None
+
+
+def _ceil(value):
+    snapped = _snap(value)
+    return float(snapped) if snapped is not None else float(math.ceil(value))
+
+
+def _round_half_up(value):
+    # Not round(): Python 3 rounds half to even and IronPython 2 rounds half
+    # away from zero, so the same pattern would land in different places.
+    return float(math.floor(value + 0.5))
+
+
+def region_rectangle(x0, y0, view_width, view_height, origin=(0.0, 0.0)):
+    """(min x, min y, max x, max y) of the 3 x 3 sample region.
+
+    Revit anchors a fill pattern to an origin, not to the region, so the region
+    starts on a whole-cell multiple from that origin to show whole cells only.
+    It sits at least one clear cell right of the plane box, roughly centered on
+    it vertically. ``origin`` is the pattern anchor in view coordinates; the
+    view origin is assumed until hosted Revit shows otherwise.
+    """
+    origin_x, origin_y = origin
+    cells_x = _ceil((x0 + 2.0 * view_width - origin_x) / view_width)
+    cells_y = _round_half_up(
+        (y0 + view_height / 2.0 - 1.5 * view_height - origin_y) / view_height)
+    min_x = origin_x + cells_x * view_width
+    min_y = origin_y + cells_y * view_height
+    return (min_x, min_y, min_x + 3.0 * view_width, min_y + 3.0 * view_height)
+
+
+def region_too_small(view_width, view_height, min_length):
+    """True when a side of the 3 x 3 region would be too short for Revit to draw.
+
+    ``min_length`` is Revit's ShortCurveTolerance; a side at or below it makes
+    Line.CreateBound throw, as with the linework in place_segments.
+    """
+    return 3.0 * view_width <= min_length or 3.0 * view_height <= min_length
+
+
+# ---------------------------------------------------------------------------
+# Linework
+# ---------------------------------------------------------------------------
+
+def place_segments(segments, x0, y0, k, min_length):
+    """Move the compiled cell lines to the plane corner, in view length.
+
+    Returns (placed, skipped): the drawable segments and how many were at or
+    below ``min_length`` (Revit's ShortCurveTolerance), which Revit refuses.
+    """
+    placed = []
+    skipped = 0
+    for start, end in segments:
+        a = (x0 + start[0] * k, y0 + start[1] * k)
+        b = (x0 + end[0] * k, y0 + end[1] * k)
+        if math.hypot(b[0] - a[0], b[1] - a[1]) <= min_length:
+            skipped += 1
+            continue
+        placed.append((a, b))
+    return placed, skipped
+
+
+FEET_PER_UNIT = {"in": 1.0 / 12.0, "mm": 1.0 / 304.8}
+
+
+def place_shapes(shapes, unit, x0, y0, k, min_length):
+    """The page's guide_shapes, moved to the plane corner in view length.
+
+    The page sends the drawing as Revit draws it: {"kind": "line", a, b},
+    {"kind": "arc", p1, p2, p3} with ends p1 and p2 and p3 on the arc, and
+    {"kind": "circle", center, radius}, in the page's unit. Returns (placed,
+    skipped): placed holds ("line", a, b), ("arc", end0, end1, on_arc) and
+    ("circle", center, radius) in feet at the cell's (0, 0) = (x0, y0), times
+    k; skipped counts what Revit would refuse: anything at or below
+    ``min_length`` (Revit's ShortCurveTolerance), and an arc whose three
+    points lie on one line.
+    """
+    scale = FEET_PER_UNIT.get(unit, FEET_PER_UNIT["in"]) * k
+
+    def at(p):
+        return (x0 + float(p["x"]) * scale, y0 + float(p["y"]) * scale)
+
+    def length(a, b):
+        return math.hypot(b[0] - a[0], b[1] - a[1])
+
+    placed = []
+    skipped = 0
+    for shape in shapes:
+        kind = shape.get("kind")
+        if kind == "line":
+            a, b = at(shape["a"]), at(shape["b"])
+            if length(a, b) <= min_length:
+                skipped += 1
+                continue
+            placed.append(("line", a, b))
+        elif kind == "arc":
+            a, b, c = at(shape["p1"]), at(shape["p2"]), at(shape["p3"])
+            chord = length(a, b)
+            cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            if (min(chord, length(a, c), length(c, b)) <= min_length
+                    or abs(cross) <= 1.0e-9 * max(chord, length(a, c)) ** 2):
+                skipped += 1
+                continue
+            # Nearly flat (a radius over 1,000 chords bows less than 1/8000
+            # of the chord): a line, not a center miles away.
+            d = 2.0 * cross
+            ux = ((a[0] ** 2 + a[1] ** 2) * (b[1] - c[1]) + (b[0] ** 2 + b[1] ** 2) * (c[1] - a[1])
+                  + (c[0] ** 2 + c[1] ** 2) * (a[1] - b[1])) / d
+            uy = ((a[0] ** 2 + a[1] ** 2) * (c[0] - b[0]) + (b[0] ** 2 + b[1] ** 2) * (a[0] - c[0])
+                  + (c[0] ** 2 + c[1] ** 2) * (b[0] - a[0])) / d
+            if math.hypot(a[0] - ux, a[1] - uy) > 1000.0 * chord:
+                placed.append(("line", a, b))
+                continue
+            placed.append(("arc", a, b, c))
+        elif kind == "circle":
+            radius = float(shape["radius"]) * scale
+            if math.pi * radius <= min_length:
+                skipped += 1
+                continue
+            placed.append(("circle", at(shape["center"]), radius))
+        else:
+            skipped += 1
+    return placed, skipped
+
+
+# ---------------------------------------------------------------------------
+# Which view: the mark first, then the name
+# ---------------------------------------------------------------------------
+
+def _mark_matches(mark, pattern_name, target):
+    return (mark is not None
+            and normalize_name(mark.get("pattern_name")) == normalize_name(pattern_name)
+            and mark.get("target") == target)
+
+
+def choose_guide_view(pattern_name, target, views, exclude_key=None):
+    """Refresh our own view, or pick a free name for a new one.
+
+    ``views`` holds dicts with ``key`` (the element id), ``name``, ``drafting``
+    (a ViewDrafting), and ``mark`` (None, or Pattern Studio's mark as a dict with
+    ``pattern_name`` and ``target``). A drafting view marked for this pattern and
+    target is refreshed whatever it is called now. Otherwise the pattern name is
+    used if no view has it, then "<name> (2)", "<name> (3)", and so on. A view
+    marked for a different pattern or target counts as taken.
+
+    ``exclude_key`` (the anchor view) is never refreshed, even if it carries a
+    mark; its name still counts as taken.
+    """
+    base = (pattern_name or "").strip()
+    ours = [view for view in views
+            if view.get("drafting") and view["key"] != exclude_key
+            and _mark_matches(view.get("mark"), base, target)]
+    if ours:
+        named = [view for view in ours if normalize_name(view["name"]) == normalize_name(base)]
+        pick = sorted(named or ours, key=lambda view: view["key"])[0]
+        return {"action": "refresh", "key": pick["key"], "name": pick["name"],
+                "base": base, "collision": None, "collision_mark": None}
+
+    taken = {}
+    for view in views:
+        taken.setdefault(normalize_name(view["name"]), view)
+
+    collision = None
+    collision_mark = None
+    holder = taken.get(normalize_name(base))
+    if holder is not None:
+        collision_mark = holder.get("mark")
+        collision = "studio" if collision_mark is not None else "hand-made"
+
+    name = base
+    number = 2
+    while normalize_name(name) in taken:
+        if number > NAME_WALK_LIMIT:
+            raise RuntimeError(
+                "No free view name was found between '{0} (2)' and '{0} ({1})'."
+                .format(base, NAME_WALK_LIMIT))
+        name = "{} ({})".format(base, number)
+        number += 1
+    return {"action": "create", "key": None, "name": name, "base": base,
+            "collision": collision, "collision_mark": collision_mark}
+
+
+# ---------------------------------------------------------------------------
+# Result wording
+# ---------------------------------------------------------------------------
+
+def format_cell(width, height, unit):
+    """The cell as the user entered it: 12" x 12" or 305 x 305 mm."""
+    if unit == "in":
+        return '{:.4g}" x {:.4g}"'.format(float(width), float(height))
+    return "{:.4g} x {:.4g} mm".format(float(width), float(height))
+
+
+def region_type_plan(name, target, existing_target):
+    """The filled region type a new pattern uses, and a note when it is renamed.
+
+    ``existing_target`` is the target ("model" or "drafting") of the fill pattern
+    the same-named type shows now, or None when there is no such type or it
+    shows no pattern. A type that already shows the other target's pattern
+    belongs to that pattern: model "Foo" and drafting "Foo" would otherwise
+    take turns re-pointing one type. This pattern then gets "<name> (model)" or
+    "<name> (drafting)" instead, found or created.
+    """
+    base = (name or "").strip()
+    if existing_target is None or existing_target == target:
+        return base, None
+    suffixed = "{} ({})".format(base, target)
+    return suffixed, ("The filled region type '{}' already shows a {} pattern; "
+                      "this {} pattern uses '{}' instead.".format(
+                          base, existing_target, target, suffixed))
+
+
+# The guide view refreshed the very view its linework was imported from: the
+# linework there is the guide's lines, and Studio draws no copy on top.
+
+def guide_summary(view_name, cell_text, planes_ok, drawn, skipped, planes_kept=False,
+                  replaced=0):
+    """One result-log line describing the finished guide view.
+
+    ``planes_ok`` is True when the planes were fitted to the cell. When they
+    were not, ``planes_kept`` says a refresh left them as they were; otherwise
+    a fresh copy's planes were removed. ``replaced`` counts the lines picked
+    from this view that the drawing replaced.
+    """
+    if planes_ok:
+        planes = "dimensions updated"
+    elif planes_kept:
+        planes = "reference planes left as they were"
+    else:
+        planes = "drawn without reference planes"
+    lines = "{} line{} drawn".format(drawn, "" if drawn == 1 else "s")
+    if skipped:
+        lines += " ({} too short to draw)".format(skipped)
+    if replaced:
+        lines += ", replacing the {} line{} picked from this view".format(
+            replaced, "" if replaced == 1 else "s")
+    return "Guide view '{}': cell {} ({}), {}, 3 x 3 region placed.".format(
+        view_name, cell_text, planes, lines)
+
+
+def refresh_note(view_name):
+    return "Refreshed the existing guide view '{}'.".format(view_name)
+
+
+def naming_note(choice):
+    """Why a new guide view did not get the pattern's own name, or None."""
+    if choice.get("action") != "create" or not choice.get("collision"):
+        return None
+    if choice["collision"] == "hand-made":
+        return "A hand-made view is named '{}'; created '{}' instead.".format(
+            choice["base"], choice["name"])
+    mark = choice.get("collision_mark") or {}
+    return ("The view '{}' is Pattern Studio's guide for the {} pattern '{}'; "
+            "created '{}' instead.".format(
+                choice["base"], mark.get("target", ""), mark.get("pattern_name", ""),
+                choice["name"]))
+
+
+def guide_failure_message(error, pattern_action, region_type_action):
+    """The partial-run line when the guide view rolled back on its own."""
+    verb = ("created" if pattern_action == "Created" and region_type_action == "Created"
+            else "saved")
+    text = "{}".format(error).strip().rstrip(".")
+    return ("The pattern and filled region type were {}; the guide view was not: {}."
+            .format(verb, text))

@@ -1,0 +1,191 @@
+"use strict";
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - underlay.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+/* =========================================================================
+   Image underlay, two-point calibration, and placing the image
+   =========================================================================
+   An image arrives at the cell's width, zoomed to fill the view, and the
+   Calibrate command starts: click one end of a length you know, then the
+   other, then type that length where you clicked. The image scales about
+   the first point, so what you picked stays where you picked it. Then it
+   drags into place in Select (unless Lock is on), so one repeat's corner
+   can sit on the cell's corner. */
+
+var UNDERLAY_LOAD_OPACITY = 0.65;
+
+function handleImageFile(file) {
+  if (!file || !file.type.match(/^image\//)) return;
+  var reader = new FileReader();
+  reader.onload = function (e) {
+    var img = new Image();
+    img.onload = function () {
+      var aspect = img.width / (img.height || 1);
+      var w = S.cell.width;
+      var h = w / aspect;
+      S.underlay.url = e.target.result;
+      S.underlay.x = 0;
+      S.underlay.y = 0;
+      S.underlay.width = w;
+      S.underlay.height = h;
+      S.underlay.naturalAspect = aspect;
+      S.underlay.visible = true;
+      S.underlay.locked = false;
+      // Bright enough to pick points on; the Opacity slider fades it for tracing.
+      S.underlay.opacity = Math.max(S.underlay.opacity, UNDERLAY_LOAD_OPACITY);
+      syncInputs();
+      commitHistory();
+      PR.startStateDismissed = true;
+      PR.closeStart();
+      PR.openImageGroup();
+      setTool("calibrate");
+      PR.fitToUnderlay();
+      PR.renderReason = "camera";
+      render();
+      $("live-message").textContent = "Image loaded (" + img.width + " × " + img.height +
+        " px). Click one end of a length you know on it, then the other end.";
+    };
+    img.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+PR.underlayBounds = function () {
+  var u = S.underlay;
+  if (!u || !u.url) return null;
+  return {minX: u.x, minY: u.y, maxX: u.x + u.width, maxY: u.y + u.height};
+};
+
+/* Zoom to the image alone, with a small margin. */
+PR.fitToUnderlay = function () {
+  var b = PR.underlayBounds();
+  if (!b) { fitCamera(); return; }
+  PR.fitCameraToBounds(b, 0.06);
+};
+
+/* True when a Select-mode drag at `point` should move the image: one is
+   shown, it isn't locked, and the point is on it. */
+PR.underlayGrab = function (point) {
+  var u = S.underlay;
+  if (!u || !u.url || !u.visible || u.locked) return false;
+  return point.x >= u.x && point.x <= u.x + u.width && point.y >= u.y && point.y <= u.y + u.height;
+};
+
+/* The second point: the real length is typed right where it was clicked. */
+PR.askCalibrationLength = function (clientX, clientY) {
+  PR.openEntry({
+    clientX: clientX, clientY: clientY - 26, kind: "length", label: "Real length", placeholder: "Length",
+    onCommit: function (value) {
+      if (!(value > 0)) {
+        PR.entry.input.setAttribute("aria-invalid", "true");
+        $("live-message").textContent = "Type a length greater than zero, such as 8\" or 200 mm.";
+        return false;
+      }
+      return applyCalibration(value);
+    },
+    onCancel: function () {
+      S.calibratePoints = [];
+      S.draft = null;
+      render();
+      PR.renderStatusBar();
+    }
+  });
+  PR.renderStatusBar();
+};
+
+/* Scale the image so the two points picked are `targetDist` apart, about the
+   first point. Returns true when it scaled. */
+function applyCalibration(targetDist) {
+  var pt1 = S.calibratePoints[0];
+  var pt2 = S.calibratePoints[1];
+  if (!pt1 || !pt2) return false;
+  var measuredDist = Math.hypot(pt2.x - pt1.x, pt2.y - pt1.y);
+  if (!(isFinite(targetDist) && targetDist > 0) || measuredDist <= 1.0e-9) return false;
+  var ratio = targetDist / measuredDist;
+  var u = S.underlay;
+  u.x = pt1.x + (u.x - pt1.x) * ratio;
+  u.y = pt1.y + (u.y - pt1.y) * ratio;
+  u.width *= ratio;
+  u.height *= ratio;
+  S.calibratePoints = [];
+  S.draft = null;
+  syncInputs();
+  commitHistory();
+  setTool("select");
+  fitCamera();
+  PR.renderReason = "camera";
+  render();
+  $("live-message").textContent = "Image scaled: the length you picked is " + formatLength(targetDist, S.unit) +
+    ". Next, drag the image so a corner of one repeat sits on the blue cell's lower-left corner, then make the " +
+    "cell one repeat wide and tall (Width and Height, or Drag cell edges).";
+  return true;
+}
+
+/* Place the trace image on the cell origin (0, 0) and size it to the cell:
+   fit (fill = false) keeps the image's natural proportions inside the cell;
+   fill (fill = true) stretches to match the cell's exact width and height. */
+PR.fitUnderlayToCell = function (fill) {
+  var u = S.underlay;
+  if (!u || !u.url) return false;
+  var cw = S.cell.width, ch = S.cell.height;
+  u.x = 0;
+  u.y = 0;
+  if (fill) {
+    u.width = cw;
+    u.height = ch;
+  } else {
+    var aspect = (u.naturalAspect && u.naturalAspect > 0)
+      ? u.naturalAspect
+      : (u.width / Math.max(1.0e-6, u.height));
+    if (cw / ch > aspect) {
+      u.height = ch;
+      u.width = ch * aspect;
+    } else {
+      u.width = cw;
+      u.height = cw / aspect;
+    }
+  }
+  u.visible = true;
+  syncInputs();
+  commitHistory();
+  fitCamera();
+  PR.renderReason = "camera";
+  render();
+  $("live-message").textContent = (fill ? "Image filled to cell: " : "Image fitted to cell: ") +
+    formatLength(u.width, S.unit) + " \u00d7 " + formatLength(u.height, S.unit) + ".";
+  return true;
+};
+
+/* Apply a typed Width or Height to the trace image, anchored at its lower-left
+   corner (u.x, u.y), keeping proportions when Keep proportions is checked. */
+PR.applyUnderlayDimension = function (axis) {
+  var u = S.underlay;
+  if (!u || !u.url) return false;
+  var input = $(axis === "height" ? "underlay-height" : "underlay-width");
+  var current = axis === "height" ? u.height : u.width;
+  var value = PR.readLength(input, current);
+  if (value === null) {
+    $("live-message").textContent = "Type a length such as 12\", 1'-6\", or 300 mm.";
+    return false;
+  }
+  if (Math.abs(value - current) <= 1.0e-9) {
+    PR.showLength(input, current);
+    return true;
+  }
+  var lock = $("underlay-lock-aspect") ? $("underlay-lock-aspect").checked : true;
+  var aspect = u.width / Math.max(1.0e-6, u.height);
+  if (axis === "width") {
+    u.width = value;
+    if (lock && aspect > 0) u.height = value / aspect;
+  } else {
+    u.height = value;
+    if (lock && aspect > 0) u.width = value * aspect;
+  }
+  syncInputs();
+  commitHistory();
+  render();
+  $("live-message").textContent = "Image size set to " +
+    formatLength(u.width, S.unit) + " \u00d7 " + formatLength(u.height, S.unit) + ".";
+  return true;
+};

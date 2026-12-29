@@ -40,7 +40,7 @@ US_SPELLING = {
     "localise": "localize", "localised": "localized", "localisation": "localization",
     "authorise": "authorize", "authorised": "authorized", "authorisation": "authorization",
     "neutralise": "neutralize", "neutralised": "neutralized", "neutralisation": "neutralization",
-    "favour": "favor", "favours": "favors", "honour": "honor",
+    "favour": "favor", "favours": "favors", "honour": "honor", "honours": "honors", "honoured": "honored",
     "neighbour": "neighbor", "neighbours": "neighbors",
     "centre": "center", "centred": "centered", "centres": "centers",
     "metre": "meter", "metres": "meters",

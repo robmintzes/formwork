@@ -43,6 +43,11 @@ cancelable ``{{ ns }}:close-request``. A page that takes a request calls
 ``close_window`` to finish. When nothing takes it, the window closes: a page that failed
 to load, or whose script is broken, cannot hold the window open.
 
+Picking in Revit. An exposed method that needs a native pick wraps it in
+``with self.step_aside():``. The window hides, so Revit gets the mouse, and comes back with
+the page as it was, whether the pick finished, was canceled or failed. Put the
+``SelectionGuide`` inside. The page hears nothing until the method returns.
+
 Threading. ``WebMessageReceived`` fires on the window's dispatcher thread, which
 for pyRevit-hosted windows is Revit's main thread, one event at a time. Exposed
 methods may call the Revit API directly. A tool that starts its own worker thread
@@ -71,7 +76,7 @@ clr.AddReference("System.Xaml")
 import System
 from System import TimeSpan, Uri
 from System.Diagnostics import Process
-from System.Windows import Visibility
+from System.Windows import SystemParameters, Visibility
 from System.Windows.Input import Key
 from System.Windows.Threading import Dispatcher, DispatcherFrame, DispatcherTimer
 from pyrevit import forms
@@ -285,6 +290,26 @@ def _log_pair(wpf, core):
 
 def _enum_value(enum_type, name):
     return System.Enum.Parse(enum_type, name)
+
+
+class _StepAside(object):
+    """A class, not a generator: Revit's cancel is a .NET exception, and those do not
+    pass reliably through ``contextlib`` on IronPython."""
+
+    def __init__(self, window):
+        self.window = window
+
+    def __enter__(self):
+        log("Stepping aside for a pick in Revit")
+        # Hidden, not closed or minimized: the page and its work stay as they are.
+        self.window.Visibility = Visibility.Hidden
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if not self.window._disposed:
+            self.window.Visibility = Visibility.Visible
+            self.window.Activate()
+            log("Back from the pick")
+        return False
 
 
 class WebToolWindow(forms.WPFWindow):
@@ -792,6 +817,10 @@ class WebToolWindow(forms.WPFWindow):
             self.WebView.Dispatcher.Invoke(
                 System.Action(lambda: self.WebView.CoreWebView2.PostWebMessageAsJson(json_text)))
 
+    def step_aside(self):
+        """Hide while the user picks in Revit: ``with self.step_aside(): ...``."""
+        return _StepAside(self)
+
     @expose
     def close_window(self):
         """Called by ``window.{{ ns }}.close()``: the tool is finished."""
@@ -813,6 +842,12 @@ class WebToolWindow(forms.WPFWindow):
         log("WARN: show_dialog() is not supported for web tools; using show() instead")
         return self.show()
 
+    def _fit_screen(self):
+        """Keep the window inside the screen: at 125% scaling a laptop has room for about 1536 x 820."""
+        room = SystemParameters.WorkArea
+        self.MinWidth, self.MinHeight = min(self.MinWidth, room.Width), min(self.MinHeight, room.Height)
+        self.Width, self.Height = min(self.Width, room.Width), min(self.Height, room.Height)
+
     def show(self):
         """Show modeless and pump a nested DispatcherFrame until the window closes."""
         log("show() called (modeless + DispatcherFrame)")
@@ -823,6 +858,7 @@ class WebToolWindow(forms.WPFWindow):
 
         self.Closed += on_closed
         try:
+            self._fit_screen()
             self.Show()
             self._start_webview_init()
             Dispatcher.PushFrame(frame)

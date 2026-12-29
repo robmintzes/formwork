@@ -1,0 +1,442 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+   Pattern Studio - decompile.js
+   Part of an ordered classic-script set; load order is fixed in tool.html.
+   The files share one global scope, so they are classic scripts, not modules. */
+"use strict";
+
+/* =========================================================================
+   Fill grids back to an editable cell
+   =========================================================================
+   Revit stores a pattern as fill grids: infinite families of parallel,
+   optionally dashed lines (angle, origin, shift along the line, offset
+   between lines, dash list). A .pat file is the same data in text. Pattern
+   Studio edits a rectangular cell of lines, so opening a pattern means
+   finding a rectangle the pattern repeats on and the segments inside it.
+
+   Pure functions only: no DOM, no S. Lengths are in whatever unit the
+   caller passes in; angles in radians. Exact or refused: every rebuild is
+   checked by re-tiling it over a 3 x 3 window against the original grids,
+   and a mismatch is a refusal, never an approximation. */
+
+var PSDecompile = (function () {
+  var REL_EPS = 1.0e-6;
+
+  /* ---- .pat text -------------------------------------------------------- */
+
+  function parsePat(text) {
+    var patterns = [];
+    var units = null;
+    var current = null;
+    String(text || "").split(/\r?\n/).forEach(function (raw, index) {
+      var line = raw.replace(/^﻿/, "").trim();
+      if (!line) return;
+      var meta = line.match(/^;\s*%\s*(UNITS|TYPE)\s*=\s*([A-Za-z]+)/i);
+      if (meta) {
+        var key = meta[1].toUpperCase(), value = meta[2].toUpperCase();
+        if (key === "UNITS") {
+          var unit = /^MM|^MILLI/.test(value) ? "mm" : (/^INCH/.test(value) ? "in" : null);
+          if (current) current.units = unit; else units = unit;
+        } else if (current) {
+          current.type = value === "MODEL" ? "model" : (value === "DRAFTING" ? "drafting" : null);
+        }
+        return;
+      }
+      if (line.charAt(0) === ";") return;
+      if (line.charAt(0) === "*") {
+        var head = line.slice(1);
+        var comma = head.indexOf(",");
+        current = {
+          name: (comma >= 0 ? head.slice(0, comma) : head).trim(),
+          description: comma >= 0 ? head.slice(comma + 1).trim() : "",
+          type: null, units: units, grids: [], errors: []
+        };
+        patterns.push(current);
+        return;
+      }
+      if (!current) return;
+      // A grid line may end in a ; comment.
+      line = line.replace(/\s*;.*$/, "");
+      if (!line) return;
+      var nums = line.split(/[,\s]+/).filter(function (t) { return t !== ""; }).map(Number);
+      if (nums.length < 5 || nums.some(function (v) { return !isFinite(v); })) {
+        current.errors.push("Line " + (index + 1) + " isn't a valid grid line.");
+        return;
+      }
+      current.grids.push({
+        angle: nums[0] * Math.PI / 180,
+        origin: {u: nums[1], v: nums[2]},
+        shift: nums[3],
+        offset: nums[4],
+        dashes: nums.slice(5)
+      });
+    });
+    patterns.forEach(function (p) { if (!p.units) p.units = units; });
+    return patterns;
+  }
+
+  /* Revit's FillGrid segments alternate dash and space lengths, starting
+     with a dash. Convert them to the signed .pat convention used here
+     (positive = pen down, negative = gap, 0 = dot). A zero dash is a dot; a
+     zero gap is Revit's padding (Hex reads back as [0, gap, dash, 0]) and
+     draws nothing, so it is dropped rather than read as a dot. */
+  function revitSegmentsToDashes(segments) {
+    var out = [];
+    (segments || []).forEach(function (v, i) {
+      if (i % 2) { if (Math.abs(v) > 0) out.push(-Math.abs(v)); }
+      else out.push(Math.abs(v));
+    });
+    return out;
+  }
+
+  /* ---- grid geometry ------------------------------------------------------ */
+
+  /* cos(90 deg) is 6e-17, not 0; that noise is enough to clip a line lying
+     exactly on a cell edge out of existence, so axis directions are exact. */
+  function cleanUnit(v) {
+    if (Math.abs(v) < 1.0e-12) return 0;
+    if (Math.abs(Math.abs(v) - 1) < 1.0e-12) return v < 0 ? -1 : 1;
+    return v;
+  }
+
+  /* A grid as the .pat rule reads it: line k starts at origin + k * (shift
+     * u + offset * n), n is u turned +90 degrees, and offset may be negative. */
+  function rawGrid(g) {
+    var ux = cleanUnit(Math.cos(g.angle)), uy = cleanUnit(Math.sin(g.angle));
+    var dashes = g.dashes || [];
+    var period = 0;
+    dashes.forEach(function (v) { period += Math.abs(v); });
+    var hasPen = dashes.some(function (v) { return v >= 0; });
+    return {u: {x: ux, y: uy}, n: {x: -uy, y: ux}, origin: {x: g.origin.u, y: g.origin.v},
+            offset: g.offset, shift: g.shift, dashes: dashes, period: dashes.length && hasPen ? period : 0,
+            dashed: !!dashes.length && hasPen, angle: g.angle};
+  }
+
+  /* The same lines with a positive offset. Turning n around and negating the
+     offset leaves the step shift * u + offset * n unchanged, so the shift
+     stays as it is (negating it too moved every other line's dashes). */
+  function normalizeGrid(g) {
+    var r = rawGrid(g);
+    if (r.offset < 0) {
+      r.offset = -r.offset;
+      r.n = {x: -r.n.x, y: -r.n.y};
+    }
+    return r;
+  }
+
+  /* How far translation (vx, vy) is from mapping grid g onto itself, as a
+     length: 0 for an exact symmetry. */
+  function symmetryError(g, vx, vy) {
+    var along = vx * g.u.x + vy * g.u.y;
+    var across = vx * g.n.x + vy * g.n.y;
+    if (!(g.offset > 0)) return Infinity;
+    var j = across / g.offset;
+    var err = Math.abs(j - Math.round(j)) * g.offset;
+    if (!g.dashed) return err;
+    var rest = (along - Math.round(j) * g.shift) / g.period;
+    return Math.max(err, Math.abs(rest - Math.round(rest)) * g.period);
+  }
+
+  function axisCandidates(grids, axis, limit, eps) {
+    var out = [];
+    grids.forEach(function (g) {
+      // Component of the axis vector across the lines.
+      var s = axis === "x" ? Math.abs(g.n.x) : Math.abs(g.n.y);
+      if (s > 1.0e-9) {
+        var step = g.offset / s;
+        for (var k = 1; k * step <= limit + eps && k <= 20000; k++) out.push(k * step);
+      } else if (g.dashed) {
+        for (var m = 1; m * g.period <= limit + eps && m <= 20000; m++) out.push(m * g.period);
+      }
+    });
+    out.sort(function (a, b) { return a - b; });
+    return out;
+  }
+
+  /* The smallest translation along the axis that maps every grid onto
+     itself. Every distinct candidate is tested (a near-duplicate that fails
+     must not hide an exact one next to it), and among passing candidates
+     within eps of each other the most exact wins. */
+  function findPeriod(grids, axis, limit, eps) {
+    var candidates = axisCandidates(grids, axis, limit, eps);
+    var tested = 0;
+    var errorAt = function (c) {
+      var vx = axis === "x" ? c : 0, vy = axis === "y" ? c : 0;
+      var worst = 0;
+      for (var gi = 0; gi < grids.length; gi++) {
+        if (grids[gi].offset <= eps) return Infinity;
+        worst = Math.max(worst, symmetryError(grids[gi], vx, vy));
+        if (worst > eps) return worst;
+      }
+      return worst;
+    };
+    var same = eps * 1.0e-6;
+    for (var i = 0; i < candidates.length; i++) {
+      var c = candidates[i];
+      if (i && Math.abs(c - candidates[i - 1]) <= same) continue;
+      tested += 1;
+      var err = errorAt(c);
+      if (err > eps) continue;
+      var best = {value: c, error: err};
+      for (var k = i + 1; k < candidates.length && candidates[k] - c <= eps; k++) {
+        if (Math.abs(candidates[k] - candidates[k - 1]) <= same) continue;
+        var e = errorAt(candidates[k]);
+        if (e < best.error) best = {value: candidates[k], error: e};
+      }
+      return {value: best.value};
+    }
+    return {value: null, constrained: candidates.length > 0, tested: tested};
+  }
+
+  /* ---- segment emission --------------------------------------------------- */
+
+  /* Exact Liang-Barsky, except that a segment parallel to an edge (axis
+     directions are exact, see cleanUnit) may sit up to tol outside it and
+     is snapped onto it, so a line lying on a cell edge survives noise. */
+  function clipToBox(a, b, box, tol) {
+    tol = tol || 0;
+    var dx = b.x - a.x, dy = b.y - a.y;
+    var p = [-dx, dx, -dy, dy];
+    var q = [a.x - box.minX, box.maxX - a.x, a.y - box.minY, box.maxY - a.y];
+    var t0 = 0, t1 = 1;
+    for (var i = 0; i < 4; i++) {
+      if (Math.abs(p[i]) <= 1.0e-12) { if (q[i] < -tol) return null; continue; }
+      var r = q[i] / p[i];
+      if (p[i] < 0) t0 = Math.max(t0, r); else t1 = Math.min(t1, r);
+      if (t0 > t1) return null;
+    }
+    var out = {a: {x: a.x + t0 * dx, y: a.y + t0 * dy}, b: {x: a.x + t1 * dx, y: a.y + t1 * dy}};
+    var clamp = function (v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); };
+    if (Math.abs(dx) <= 1.0e-12) { out.a.x = clamp(out.a.x, box.minX, box.maxX); out.b.x = clamp(out.b.x, box.minX, box.maxX); }
+    if (Math.abs(dy) <= 1.0e-12) { out.a.y = clamp(out.a.y, box.minY, box.maxY); out.b.y = clamp(out.b.y, box.minY, box.maxY); }
+    return out;
+  }
+
+  /* Every pen-down piece of every grid line inside the box. */
+  function emitSegments(grids, box, opts) {
+    opts = opts || {};
+    var limit = opts.limit || 1200;
+    var dot = opts.dotLength || 0;
+    var minLen = opts.minLength || 1.0e-9;
+    var out = [];
+    var corners = [{x: box.minX, y: box.minY}, {x: box.maxX, y: box.minY},
+                   {x: box.minX, y: box.maxY}, {x: box.maxX, y: box.maxY}];
+    for (var gi = 0; gi < grids.length; gi++) {
+      var g = grids[gi];
+      var step = {x: g.shift * g.u.x + g.offset * g.n.x, y: g.shift * g.u.y + g.offset * g.n.y};
+      var on = function (p) { return p.x * g.n.x + p.y * g.n.y; };
+      var alongOf = function (p) { return p.x * g.u.x + p.y * g.u.y; };
+      var tVals = corners.map(on);
+      var o = on(g.origin);
+      // Lines within minLen of the box edge count as on it, the same slack
+      // clipToBox gives an edge-parallel segment. The offset may be negative
+      // (a raw grid), so the k range is taken either way round.
+      var kA = (Math.min.apply(null, tVals) - o) / g.offset;
+      var kB = (Math.max.apply(null, tVals) - o) / g.offset;
+      var slack = minLen / Math.abs(g.offset);
+      var k0 = Math.ceil(Math.min(kA, kB) - slack);
+      var k1 = Math.floor(Math.max(kA, kB) + slack);
+      if (k1 - k0 > limit * 8) return {error: "too many lines"};
+      for (var k = k0; k <= k1; k++) {
+        var base = {x: g.origin.x + k * step.x, y: g.origin.y + k * step.y};
+        var lVals = corners.map(function (c) { return alongOf(c) - alongOf(base); });
+        var lo = Math.min.apply(null, lVals), hi = Math.max.apply(null, lVals);
+        var pieces = [];
+        if (!g.dashed) {
+          pieces.push([lo, hi]);
+        } else {
+          var m0 = Math.floor(lo / g.period) - 1, m1 = Math.ceil(hi / g.period) + 1;
+          if ((m1 - m0) * g.dashes.length > limit * 50) return {error: "too many lines"};
+          for (var m = m0; m <= m1; m++) {
+            var pos = m * g.period;
+            for (var di = 0; di < g.dashes.length; di++) {
+              var v = g.dashes[di];
+              if (v > 0) pieces.push([pos, pos + v]);
+              else if (v === 0 && dot > 0) pieces.push([pos, pos + dot]);
+              pos += Math.abs(v);
+            }
+          }
+        }
+        for (var pi = 0; pi < pieces.length; pi++) {
+          var s0 = Math.max(pieces[pi][0], lo), s1 = Math.min(pieces[pi][1], hi);
+          if (s1 - s0 <= minLen) continue;
+          var a = {x: base.x + s0 * g.u.x, y: base.y + s0 * g.u.y};
+          var b = {x: base.x + s1 * g.u.x, y: base.y + s1 * g.u.y};
+          var clipped = clipToBox(a, b, box, minLen);
+          if (!clipped) continue;
+          if (Math.hypot(clipped.b.x - clipped.a.x, clipped.b.y - clipped.a.y) <= minLen) continue;
+          out.push(clipped);
+          if (out.length > limit * 20) return {error: "too many lines"};
+        }
+      }
+    }
+    return {segments: out};
+  }
+
+  /* Join collinear pieces that touch or overlap, so a dash split by a cell
+     edge and a doubled line both come back as one segment. Lines are
+     clustered by sorting on (angle, offset) with tolerances, not by rounding
+     into buckets: noise straddling a bucket edge would split one line. */
+  function mergeCollinear(segments, eps) {
+    var items = segments.map(function (s) {
+      var dx = s.b.x - s.a.x, dy = s.b.y - s.a.y;
+      var ang = Math.atan2(dy, dx);
+      if (ang < 0) ang += Math.PI;
+      if (ang >= Math.PI - 1.0e-9) ang -= Math.PI;
+      var ux = Math.cos(ang), uy = Math.sin(ang);
+      var t0 = s.a.x * ux + s.a.y * uy, t1 = s.b.x * ux + s.b.y * uy;
+      return {ang: ang, off: -s.a.x * uy + s.a.y * ux, lo: Math.min(t0, t1), hi: Math.max(t0, t1)};
+    });
+    // Two levels: cluster directions first, then offsets within a direction,
+    // so angle noise can't interleave two lines of the same family.
+    items.sort(function (p, q) { return p.ang - q.ang; });
+    var families = [];
+    items.forEach(function (it) {
+      var f = families[families.length - 1];
+      if (f && Math.abs(it.ang - f.ang) <= 1.0e-7) f.items.push(it);
+      else families.push({ang: it.ang, items: [it]});
+    });
+    var groups = [];
+    families.forEach(function (f) {
+      f.items.sort(function (p, q) { return p.off - q.off; });
+      f.items.forEach(function (it) {
+        var g = groups[groups.length - 1];
+        if (g && g.family === f && Math.abs(it.off - g.off) <= eps * 5) g.items.push(it);
+        else groups.push({family: f, ang: f.ang, off: it.off, items: [it]});
+      });
+    });
+    var out = [];
+    // Reconstructed points round away trig noise (cos 90 deg is 6e-17).
+    var tidy = function (v) { return Number(v.toFixed(12)); };
+    groups.forEach(function (g) {
+      var ux = cleanUnit(Math.cos(g.ang)), uy = cleanUnit(Math.sin(g.ang));
+      var px = -g.off * uy, py = g.off * ux;
+      g.items.sort(function (p, q) { return p.lo - q.lo; });
+      var cur = null;
+      var flush = function () {
+        if (cur) {
+          out.push({a: {x: tidy(px + cur[0] * ux), y: tidy(py + cur[0] * uy)},
+                    b: {x: tidy(px + cur[1] * ux), y: tidy(py + cur[1] * uy)}});
+        }
+      };
+      g.items.forEach(function (it) {
+        if (cur && it.lo <= cur[1] + eps) cur[1] = Math.max(cur[1], it.hi);
+        else { flush(); cur = [it.lo, it.hi]; }
+      });
+      flush();
+    });
+    return out;
+  }
+
+  function segKey(s, q) {
+    var a = [Math.round(s.a.x / q), Math.round(s.a.y / q)];
+    var b = [Math.round(s.b.x / q), Math.round(s.b.y / q)];
+    var first = (a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1])) ? [a, b] : [b, a];
+    return first[0].join(",") + ">" + first[1].join(",");
+  }
+
+  /* Half-open cell: a segment lying along the right or top edge is the
+     same line as the one on the left or bottom edge of the next cell. */
+  function dropHighEdges(segments, W, H, eps) {
+    return segments.filter(function (s) {
+      var onRight = Math.abs(s.a.x - W) <= eps && Math.abs(s.b.x - W) <= eps;
+      var onTop = Math.abs(s.a.y - H) <= eps && Math.abs(s.b.y - H) <= eps;
+      return !onRight && !onTop;
+    });
+  }
+
+  /* Does the cell, repeated over a 3 x 3 window, draw exactly what the
+     grids draw? The truth comes from the grids as given (.pat or Revit
+     values, rawGrid), not from the normalized grids the rebuild used, so a
+     misreading in normalizeGrid can't pass its own check. */
+  function verifyTiling(rawGrids, cellSegs, W, H, eps, dotLength) {
+    var window_ = {minX: -W, minY: -H, maxX: 2 * W, maxY: 2 * H};
+    var truth = emitSegments(rawGrids.map(rawGrid), window_,
+                             {limit: 1.0e9, dotLength: dotLength || 0, minLength: eps});
+    if (truth.error) return false;
+    var tiled = [];
+    for (var ix = -2; ix <= 2; ix++) {
+      for (var iy = -2; iy <= 2; iy++) {
+        cellSegs.forEach(function (s) {
+          var c = clipToBox({x: s.a.x + ix * W, y: s.a.y + iy * H}, {x: s.b.x + ix * W, y: s.b.y + iy * H}, window_, eps);
+          if (c && Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y) > eps) tiled.push(c);
+        });
+      }
+    }
+    var a = mergeCollinear(truth.segments, eps);
+    var b = mergeCollinear(tiled, eps);
+    if (a.length !== b.length) return false;
+    var q = Math.max(eps * 100, 1.0e-9);
+    var counts = {};
+    a.forEach(function (s) { var k = segKey(s, q); counts[k] = (counts[k] || 0) + 1; });
+    return b.every(function (s) {
+      var k = segKey(s, q);
+      if (counts[k]) { counts[k] -= 1; return true; }
+      // Rounding can straddle a bucket edge; fall back to a direct match.
+      return a.some(function (t) {
+        var same = Math.hypot(t.a.x - s.a.x, t.a.y - s.a.y) <= q && Math.hypot(t.b.x - s.b.x, t.b.y - s.b.y) <= q;
+        var flip = Math.hypot(t.a.x - s.b.x, t.a.y - s.b.y) <= q && Math.hypot(t.b.x - s.a.x, t.b.y - s.a.y) <= q;
+        return same || flip;
+      });
+    });
+  }
+
+  /* ---- the whole trip ------------------------------------------------------ */
+
+  /* grids: [{angle (rad), origin {u, v}, shift, offset, dashes (signed)}]
+     opts: {maxCell, lineLimit, dotLength}. Returns
+     {cell: {width, height}, lines: [{a, b}], notes: []} or {error}. */
+  function decompile(rawGrids, opts) {
+    opts = opts || {};
+    var lineLimit = opts.lineLimit || 1200;
+    if (!rawGrids || !rawGrids.length) return {error: "This pattern has no line grids (it may be a solid fill)."};
+    var grids = rawGrids.map(normalizeGrid);
+    var scale = 0;
+    grids.forEach(function (g) { scale = Math.max(scale, g.offset, g.period); });
+    if (!(scale > 0)) return {error: "This pattern's lines have no spacing."};
+    if (grids.some(function (g) { return !(g.offset > scale * 1.0e-9); })) {
+      return {error: "One of this pattern's line families has zero spacing."};
+    }
+    var eps = scale * REL_EPS;
+    var limit = Math.min(scale * 100, opts.maxCell || Infinity);
+    var notes = [];
+    var w = findPeriod(grids, "x", limit, eps);
+    var h = findPeriod(grids, "y", limit, eps);
+    if ((w.value === null && w.constrained) || (h.value === null && h.constrained)) {
+      return {error: "This pattern doesn't repeat on a rectangle smaller than 100 times its line spacing, so it can't be opened for editing."};
+    }
+    var W = w.value, H = h.value;
+    var largestOffset = Math.max.apply(null, grids.map(function (g) { return g.offset; }));
+    if (W === null && H === null) { W = largestOffset; H = largestOffset; }
+    else if (W === null) W = H;
+    else if (H === null) H = W;
+    var cell = {minX: 0, minY: 0, maxX: W, maxY: H};
+    var emitted = emitSegments(grids, cell, {limit: lineLimit, dotLength: opts.dotLength || 0, minLength: eps});
+    if (emitted.error) return {error: "Rebuilding this pattern needs more than " + lineLimit + " lines."};
+    var dots = 0;
+    grids.forEach(function (g) { g.dashes.forEach(function (v) { if (v === 0) dots += 1; }); });
+    if (dots && opts.dotLength) notes.push("Dots became short dashes " + opts.dotLabel + " long.");
+    var lines = dropHighEdges(mergeCollinear(emitted.segments, eps), W, H, eps);
+    if (!lines.length) return {error: "Nothing of this pattern falls inside its repeat."};
+    if (lines.length > lineLimit) {
+      return {error: "Rebuilding this pattern needs " + lines.length + " lines; the limit is " + lineLimit + "."};
+    }
+    // The check emits dots at the same length the rebuild used.
+    if (!verifyTiling(rawGrids, lines, W, H, eps, opts.dotLength || 0)) {
+      return {error: "The rebuilt cell didn't reproduce the pattern exactly, so it wasn't opened.",
+              tried: {width: W, height: H, lines: lines.length}};
+    }
+    return {cell: {width: W, height: H}, lines: lines, notes: notes};
+  }
+
+  return {
+    parsePat: parsePat,
+    revitSegmentsToDashes: revitSegmentsToDashes,
+    normalizeGrid: normalizeGrid,
+    emitSegments: emitSegments,
+    mergeCollinear: mergeCollinear,
+    verifyTiling: verifyTiling,
+    decompile: decompile
+  };
+})();
+
+window.PSDecompile = PSDecompile;
