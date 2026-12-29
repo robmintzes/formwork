@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+# [TB-{{ tab_id }}-legend-labels] {{ tab_display }} legend label tools
+
+## [TB-{{ tab_id }}-legend-labels-annotation] Annotation Panel
+
+```yaml
+tools:
+  - id: legend-labels
+    display_name: Legend Labels
+    type: PushButton
+    category: annotation
+    risk: Medium
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Write the values of a type next to each legend component as text notes, after a preview, or bring them up to date in place. Changes and deletes only its own notes. One undoable step.
+    source_path: {{ button_path }}
+```

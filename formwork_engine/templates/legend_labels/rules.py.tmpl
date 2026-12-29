@@ -1,0 +1,136 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Legend Labels: what a label says and where it goes, without Revit.
+
+A legend component is one drawing of a family type in a legend view. Its label is a text note with values of that type, a line for
+each parameter, or a note for each line when the lines have text styles of their own. Points are (x, y) in the view, in feet.
+"""
+from __future__ import absolute_import, division, print_function
+import json
+
+__author__ = {{ author_literal }}
+
+GAP = 0.02                      # feet on the sheet between a component and its label, 0.24"
+SAME_PLACE = 1e-3               # feet
+BLANK = u"—"               # a dash, for a parameter that is there without a value: a gap that somebody can see
+POSITIONS = "Top Left", "Top Center", "Top Right", "Bottom Left", "Bottom Center", "Bottom Right"
+FIRST_POSITION = "Bottom Left"
+RECORD = 1                      # the version of what is kept in a note
+
+
+# -- what a label says -------------------------------------------------------------------------
+
+def tidy(text):
+    """A text as it is compared. Revit gives a note's text with other line breaks than it got, and one more at the end."""
+    text = u"{}".format(text or "")
+    for other in (u"\r\n", u"\r", u"\v"):
+        text = text.replace(other, u"\n")
+    return u"\n".join(line.rstrip() for line in text.split(u"\n")).rstrip()
+
+
+def for_revit(text):
+    """A text as a note takes it: a carriage return starts a new line."""
+    return text.replace(u"\n", u"\r")
+
+
+def one_line(text):
+    return u" ".join(text.split())
+
+
+def values_of(parameters):
+    """{name: value} of a type's [(name, value or None)]. Of two parameters with one name, the one with a value counts."""
+    found = {}
+    for name, value in parameters:
+        value = tidy(value)
+        if name and (name not in found or value and not found[name]):
+            found[name] = value
+    return found
+
+
+def lines_of(names, values, with_names):
+    """([{"name", "text", "blank"}] in this order, [name] of the parameters that the type doesn't have)."""
+    lines, missing = [], []
+    for name in names:
+        if name not in values:
+            missing.append(name)
+            continue
+        text = values[name] or BLANK
+        lines.append({"name": name, "text": u"{} : {}".format(name, text) if with_names else text, "blank": not values[name]})
+    return lines, missing
+
+
+def coverage(components):
+    """[{"name", "present", "filled"}]: on how many of the components' types a parameter is, and on how many it has a value."""
+    found = {}
+    for values in components:
+        for name, value in values.items():
+            each = found.setdefault(name, {"name": name, "present": 0, "filled": 0})
+            each["present"] += 1
+            each["filled"] += 1 if value else 0
+    return sorted(found.values(), key=lambda each: (each["name"].lower(), each["name"]))
+
+
+# -- where it goes -----------------------------------------------------------------------------
+
+def is_above(position):
+    return position.startswith("Top")
+
+
+def alignment(position):
+    """"Left", "Center" or "Right"."""
+    return position.split(" ")[1]
+
+
+def anchor(box, position, scale):
+    """The point at a component where its label starts. ``box`` is (left, bottom, right, top). A label under the component hangs
+    down from it, and one above stands on it."""
+    left, bottom, right, top = box
+    side = alignment(position)
+    return left if side == "Left" else right if side == "Right" else (left + right) / 2, top + GAP * scale if is_above(position) else bottom - GAP * scale
+
+
+def tops(heights, position):
+    """How far above the anchor the top of each note goes. The first is always the top one. ``heights`` are in the view."""
+    found, up = [], sum(heights) if is_above(position) else 0.0
+    for height in heights:
+        found.append(up)
+        up -= height
+    return found
+
+
+def near(one, two):
+    return abs(one[0] - two[0]) <= SAME_PLACE and abs(one[1] - two[1]) <= SAME_PLACE
+
+
+def reading_order(boxes):
+    """The indexes of these boxes as somebody reads a legend: row by row from the top, and each from the left. None goes last."""
+    rows, placed = [], [index for index, box in enumerate(boxes) if box is not None]
+    for index in sorted(placed, key=lambda index: (-boxes[index][3], boxes[index][0])):
+        middle = (boxes[index][1] + boxes[index][3]) / 2
+        if rows and middle >= boxes[rows[-1][0]][1]:        # beside the first of the row: its middle isn't under that one
+            rows[-1].append(index)
+        else:
+            rows.append([index])
+    return [index for row in rows for index in sorted(row, key=lambda index: boxes[index][0])] + [index for index, box in enumerate(boxes) if box is None]
+
+
+# -- what a note keeps -------------------------------------------------------------------------
+
+def dump(record):
+    # Not ensure_ascii: pyRevit's IronPython 2.7 fails on a name like a German door type's.
+    return u"" + json.dumps(dict(record, version=RECORD), sort_keys=True, ensure_ascii=False)
+
+
+def _is_point(value):
+    return isinstance(value, list) and len(value) == 2 and all(isinstance(each, (int, float)) for each in value)
+
+
+def load(text):
+    """What ``dump`` kept, or None for something else, or from a newer version."""
+    try:
+        record = json.loads(text)
+        fine = record["version"] <= RECORD and all(_is_point(record[name]) for name in ("anchor", "at", "by_hand")) and (
+            record["position"] in POSITIONS and record["scale"] > 0 and isinstance(record["text"], type(u"")) and isinstance(record["settings"], dict))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return record if fine else None

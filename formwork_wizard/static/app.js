@@ -1005,6 +1005,7 @@ const SURFACES = [
   ['crop-adjust', 'Bulk Crop Adjust', 'Expands, shrinks or resizes the crops of many views at once. Requires the web tool host and the tool UI kit.'],
   ['copy-scope-boxes', 'Copy Scope Boxes', 'Copies scope boxes from linked models into the project. Requires the web tool host and the tool UI kit.'],
   ['material-legend', 'Material Legend', 'Draws a finish legend with a swatch for each material, and keeps it up to date. Requires the web tool host and the tool UI kit.'],
+  ['legend-labels', 'Legend Labels', 'Writes the values of a type next to each legend component, and keeps them up to date. Adapted from pyChilizer, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['type-mark-sync', 'Type Mark Sync', 'Writes the mark of the finish material into the Type Mark of floor, ceiling and roof types. Requires the web tool host and the tool UI kit.'],
   ['materials-batch', 'Materials Batch', 'Keeps the materials of a project in step with an Excel file: names, marks, patterns and colors. Needs Excel on the computer. Requires the web tool host and the tool UI kit.'],
   ['auto-tag', 'Auto Tag', 'Puts tags on what has none, in one plan or in every plan on the sheets, with a tag type and a place for each category. Requires the web tool host and the tool UI kit.'],

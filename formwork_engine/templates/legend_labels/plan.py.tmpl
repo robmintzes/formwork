@@ -1,0 +1,225 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Legend Labels: from a snapshot of the view and the window's settings to what a run would do, without Revit.
+
+The snapshot, from reader.py:
+
+    {"view", "scale", "styles": [{"uid", "name", "inches"}], "first_style": uid or None,
+     "components": [{"uid", "label", "detail", "box": (left, bottom, right, top) or None, "values": {name: text} or None, "why"}],
+     "notes": [{"id", "uid", "own", "component", "line", "text", "style", "place": (x, y), "align", "pinned", "held", "record"}]}
+
+``values`` is None, with a reason in ``why``, when the type can't be read. A note in it was written by this tool, or is a copy of
+one, and then isn't ``own``. ``held`` is why it can't be changed now, or "". ``line`` is None for a label that is one note.
+
+The window's settings, "state" on the page:
+
+    {"names": [parameter], "with_names", "position", "style": uid, "styles": {parameter: uid} or None, "remove_old"}
+
+With ``styles`` every line is a note of its own, because a note has one text type.
+"""
+from __future__ import absolute_import, division, print_function
+
+from {{ package }}.words import counted
+import {{ ns }}_labels_rules as rules
+
+__author__ = {{ author_literal }}
+
+GONE, SILENT = "Its component is gone.", "Its component has nothing to say now."
+KEPT = "names", "with_names", "position", "style", "styles"         # the settings that a note keeps for the next time
+
+
+# -- the settings ------------------------------------------------------------------------------
+
+def settings(snapshot, state):
+    """A state as it counts: with text styles that are there, and each parameter once."""
+    names, there = [], set(style["uid"] for style in snapshot["styles"])
+    for name in state.get("names") or []:
+        if name not in names:
+            names.append(name)
+    style = state.get("style") if state.get("style") in there else snapshot["first_style"]
+    styles, position = state.get("styles"), state.get("position")
+    if styles is not None:
+        styles = dict((name, styles[name] if styles.get(name) in there else style) for name in names)
+    return {"names": names, "with_names": bool(state.get("with_names")), "position": position if position in rules.POSITIONS else rules.FIRST_POSITION,
+            "style": style, "styles": styles, "remove_old": bool(state.get("remove_old", True))}
+
+
+def first_state(snapshot):
+    """The settings to start with: those of the last run in this view, or no parameters yet."""
+    records = [note["record"] for note in snapshot["notes"]]
+    last = max(records, key=lambda record: record.get("when") or "")["settings"] if records else {}
+    return settings(snapshot, dict(last, remove_old=True))
+
+
+# -- which note belongs to which component -----------------------------------------------------
+
+def _start(component, record):
+    """Where the anchor of a note with this record would be at this component."""
+    return rules.anchor(component["box"], record["position"], record["scale"])
+
+
+def by_hand(note, component):
+    """How far somebody has moved a note away from where this tool put it, as (x, y). Moving the component, alone or together
+    with its note, doesn't count."""
+    record = note["record"]
+    before, start = tuple(record["by_hand"]), _start(component, record)
+    expected = start[0] + record["at"][0] - record["anchor"][0], start[1] + record["at"][1] - record["anchor"][1]
+    if note["align"] != rules.alignment(record["position"]):
+        return before                       # its place is another corner of it now
+    if rules.near(note["place"], record["at"]) or rules.near(note["place"], expected):
+        return before
+    return before[0] + note["place"][0] - expected[0], before[1] + note["place"][1] - expected[1]
+
+
+def _of_a_copy(note, components, found):
+    """The component that a copy of a note belongs to, or None. Revit copies what a note keeps along with it. In a duplicated
+    legend, or beside a copied component, a copy is as far from a component as this tool put it. In a duplicated legend a note
+    that was moved by hand is not, but its component is where the first one was."""
+    record, place = note["record"], note["place"]
+    from_here = place[0] - record["at"][0] + record["anchor"][0], place[1] - record["at"][1] + record["anchor"][1]
+    for start in (from_here, record["anchor"]):
+        for component in components:
+            if component["box"] is not None and rules.near(_start(component, record), start) and all(
+                    other["line"] != note["line"] for other in found[component["uid"]]):
+                return component["uid"]
+    return None
+
+
+def owners(snapshot):
+    """({component's uid: [its notes]}, [notes whose component is gone], how many copies belong to nothing). Such a copy is
+    somebody's own text by now, and stays."""
+    found, gone, strays = dict((component["uid"], []) for component in snapshot["components"]), [], 0
+    for note in snapshot["notes"]:
+        if note["own"]:
+            found.get(note["component"], gone).append(note)
+    for note in snapshot["notes"]:
+        if not note["own"]:
+            owner = _of_a_copy(note, snapshot["components"], found)
+            if owner is None:
+                strays += 1
+            else:
+                found[owner].append(note)
+    return found, gone, strays
+
+
+# -- the plan ----------------------------------------------------------------------------------
+
+def _is_as_wanted(note, part, component, chosen, scale):
+    record, position = note["record"], chosen["position"]
+    return (note["own"] and rules.tidy(note["text"]) == part["text"] and note["style"] == part["style"] and record["position"] == position
+            and note["align"] == rules.alignment(position) and rules.near(record["anchor"], rules.anchor(component["box"], position, scale))
+            and rules.near(note["place"], record["at"]))
+
+
+def _row(component, notes, chosen, scale):
+    """What happens to one component's label. ``status`` is "new", "update", "same", "none" when there is nothing to write, or
+    "held" when it can't be done, with the reason in ``why``. ``parts`` are the notes it takes, and ``drop`` the ids of notes that
+    it had and doesn't take any more."""
+    row = {"uid": component["uid"], "label": component["label"], "detail": component["detail"], "status": "held", "why": component["why"], "lines": [],
+           "missing": [], "parts": [], "drop": [], "silent": [], "edited": False, "moved": False, "pinned": False, "copied": False}
+    if component["values"] is None or component["box"] is None:
+        return row
+    lines, row["missing"] = rules.lines_of(chosen["names"], component["values"], chosen["with_names"])
+    if all(line["blank"] for line in lines):
+        why = "Every one of these parameters is empty." if lines else "Its type has none of these parameters."
+        return dict(row, status="none", why=why if chosen["names"] else "", silent=notes if chosen["names"] else [])
+    if chosen["styles"] is None:
+        styles, parts = [chosen["style"]] * len(lines), [{"line": None, "text": rules.tidy(u"\n".join(line["text"] for line in lines)), "style": chosen["style"]}]
+    else:
+        styles = [chosen["styles"][line["name"]] for line in lines]
+        parts = [{"line": index, "text": line["text"], "style": style} for index, (line, style) in enumerate(zip(lines, styles))]
+    row["lines"] = [{"text": line["text"], "blank": line["blank"], "style": style} for line, style in zip(lines, styles)]
+    left, same = list(notes), True
+    for part in parts:
+        note = ([each for each in left if each["line"] == part["line"]] or [None])[0]
+        if note is None:
+            same = False
+            row["parts"].append(dict(part, note=None, by_hand=[0.0, 0.0]))
+            continue
+        left.remove(note)
+        moved = by_hand(note, component)
+        row["parts"].append(dict(part, note=note["id"], by_hand=list(moved)))
+        same = same and _is_as_wanted(note, part, component, chosen, scale)
+        row["edited"] = row["edited"] or rules.tidy(note["text"]) not in (rules.tidy(note["record"]["text"]), part["text"])
+        row["moved"] = row["moved"] or not rules.near(moved, (0.0, 0.0))
+        row["pinned"], row["copied"] = row["pinned"] or note["pinned"], row["copied"] or not note["own"]
+    row["drop"], held = [note["id"] for note in left], [note["held"] for note in notes if note["held"]]
+    if not notes:
+        return dict(row, status="new", why="")
+    if same and not left:
+        return dict(row, status="same", why="")
+    return dict(row, status="held" if held else "update", why=held[0] if held else "")
+
+
+def _old(note, why, removes):
+    """A note of this tool's that nobody needs any more. It goes only when the user wants that, and Revit lets it."""
+    return {"id": note["id"], "text": rules.one_line(note["text"]), "why": why, "goes": removes and not note["held"], "held": note["held"]}
+
+
+def build(snapshot, state):
+    """{"settings", "rows", "old", "strays", "counts", "primary"}"""
+    chosen = settings(snapshot, state)
+    found, gone, strays = owners(snapshot)
+    rows = [_row(component, found[component["uid"]], chosen, snapshot["scale"]) for component in snapshot["components"]]
+    old = [_old(note, GONE, chosen["remove_old"]) for note in gone] if chosen["names"] else []
+    for row in rows:
+        old += [_old(note, SILENT, chosen["remove_old"]) for note in row.pop("silent")]
+    counts = dict((status, len([row for row in rows if row["status"] == status])) for status in ("new", "update", "same", "none", "held"))
+    counts["old"] = len([each for each in old if each["goes"]])
+    return {"settings": chosen, "rows": rows, "old": old, "strays": strays, "counts": counts, "primary": _primary(counts, chosen)}
+
+
+def _primary(counts, chosen):
+    if chosen["style"] is None:
+        why = "This project has no text style."
+    elif not chosen["names"]:
+        why = "Choose at least one parameter."
+    elif counts["new"] or counts["update"]:
+        verb = "Write" if counts["new"] and counts["update"] else "Add" if counts["new"] else "Update"
+        return {"label": "{} {}".format(verb, counted(counts["new"] + counts["update"], "label")), "enabled": True, "why": ""}
+    elif counts["old"]:
+        return {"label": "Remove {}".format(counted(counts["old"], "old label")), "enabled": True, "why": ""}
+    elif counts["held"]:
+        why = "The labels that are left can't be changed now." if counts["same"] else "None of these labels can be written now."
+    else:
+        why = "Every label is up to date." if counts["same"] else "No component has a value for these parameters."
+    return {"label": "Write labels", "enabled": False, "why": why}
+
+
+# -- what the user has seen --------------------------------------------------------------------
+
+def surprises(shown, now):
+    """[{"name", "what"}]: what a run would do now that the window didn't show."""
+    def says(row):
+        return row["status"], [(line["text"], line["style"]) for line in row["lines"]], row["edited"], row["moved"], row["pinned"], sorted(row["drop"])
+    before, found = dict((row["uid"], row) for row in shown["rows"]), []
+    for row in now["rows"]:
+        then = before.pop(row["uid"], None)
+        if then is None:
+            found.append({"name": row["label"], "what": "It is new in this legend."})
+        elif says(row) != says(then):
+            found.append({"name": row["label"], "what": "Its label has changed, or what goes in it."})
+    found += [{"name": row["label"], "what": "It is gone from this legend."} for row in shown["rows"] if row["uid"] in before]
+    then, going = [set((each["id"], each["text"]) for each in plan["old"] if each["goes"]) for plan in (shown, now)]
+    found += [{"name": text, "what": "This old label would go, too."} for _, text in sorted(going - then)]
+    if shown["settings"] != now["settings"]:
+        found.append({"name": "", "what": "A text style that you chose is gone from the project."})
+    return found
+
+
+# -- after a run -------------------------------------------------------------------------------
+
+def record_for(part, chosen, scale, anchor, at, when):
+    """What a note keeps. ``at`` is its place as Revit gives it, and ``by_hand`` is how much of that is somebody's own doing."""
+    return {"anchor": list(anchor), "at": list(at), "by_hand": list(part["by_hand"]), "position": chosen["position"], "scale": scale,
+            "text": part["text"], "when": when, "settings": dict((name, chosen[name]) for name in KEPT)}
+
+
+def summary(added, updated, removed):
+    """"3 labels added, 1 updated, 2 old ones removed"."""
+    said = ["{} {}".format(number, word) for number, word in ((added, "added"), (updated, "updated"),
+                                                              (removed, "old one removed" if removed == 1 else "old ones removed")) if number]
+    if not said:
+        return "No label was changed"
+    first = said[0].split(" ", 1)
+    return ", ".join(["{} {}".format(counted(int(first[0]), "label" if added or updated else "old label"), first[1] if added or updated else "removed")] + said[1:])
