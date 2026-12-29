@@ -968,7 +968,7 @@
     text($("btn-copy"), "Copy report");
     $("result").scrollIntoView({ block: "nearest" });
   }
-  // One entry for each name and what is said of it. Two drawings of one type have one name, so those are counted.
+  // One entry for each name and what is said of it. Two drawings of one type from one side have one name, so those are counted.
   function byName(found, words, nameless) {
     var rows = [], kept = Object.create(null);
     found.forEach(function (each) {

@@ -25,6 +25,7 @@ import {{ ns }}_labels_rules as rules
 __author__ = {{ author_literal }}
 
 GONE, SILENT = "Its component is gone.", "Its component has nothing to say now."
+PINNED = "Its label is pinned, and another one would take its place. Unpin it first."
 KEPT = "names", "with_names", "position", "style", "styles"         # the settings that a note keeps for the next time
 
 
@@ -103,6 +104,16 @@ def owners(snapshot):
 
 # -- the plan ----------------------------------------------------------------------------------
 
+def name_of(component):
+    """A component's name with the side that it is drawn from: a legend often shows one type from several."""
+    return u"{} ({})".format(component["label"], component["detail"]) if component["detail"] else component["label"]
+
+
+def _is_edited(note, text=None):
+    """Whether somebody has written something in a note that the tool didn't, and that isn't what it would write now."""
+    return rules.tidy(note["text"]) not in (rules.tidy(note["record"]["text"]), text)
+
+
 def _is_as_wanted(note, part, component, chosen, scale):
     record, position = note["record"], chosen["position"]
     return (note["own"] and rules.tidy(note["text"]) == part["text"] and note["style"] == part["style"]
@@ -128,21 +139,23 @@ def _row(component, notes, chosen, scale):
         styles = [chosen["styles"][line["name"]] for line in lines]
         parts = [{"line": index, "text": line["text"], "style": style} for index, (line, style) in enumerate(zip(lines, styles))]
     row["lines"] = [{"text": line["text"], "blank": line["blank"], "style": style} for line, style in zip(lines, styles)]
-    left, same = list(notes), True
+    left, same = sorted(notes, key=lambda note: -1 if note["line"] is None else note["line"]), True
+    beside = by_hand(left[0], component) if left else (0.0, 0.0)        # what takes the place of a note that was moved goes there, too
     for part in parts:
         note = ([each for each in left if each["line"] == part["line"]] or [None])[0]
         if note is None:
             same = False
-            row["parts"].append(dict(part, note=None, by_hand=[0.0, 0.0]))
+            row["parts"].append(dict(part, note=None, by_hand=list(beside)))
             continue
         left.remove(note)
         moved = by_hand(note, component)
         row["parts"].append(dict(part, note=note["id"], by_hand=list(moved)))
         same = same and _is_as_wanted(note, part, component, chosen, scale)
-        row["edited"] = row["edited"] or rules.tidy(note["text"]) not in (rules.tidy(note["record"]["text"]), part["text"])
-        row["moved"] = row["moved"] or not rules.near(moved, (0.0, 0.0))
+        row["edited"] = row["edited"] or _is_edited(note, part["text"])
         row["pinned"], row["copied"] = row["pinned"] or note["pinned"], row["copied"] or not note["own"]
-    row["drop"], held = [note["id"] for note in left], [note["held"] for note in notes if note["held"]]
+    row["edited"] = row["edited"] or any(_is_edited(note) for note in left)
+    row["moved"] = any(not rules.near(part["by_hand"], (0.0, 0.0)) for part in row["parts"])
+    row["drop"], held = [note["id"] for note in left], [note["held"] for note in notes if note["held"]] + [PINNED for note in left if note["pinned"]]
     if not notes:
         return dict(row, status="new", why="")
     if same and not left:
@@ -151,8 +164,9 @@ def _row(component, notes, chosen, scale):
 
 
 def _old(note, why, removes):
-    """A note of this tool's that nobody needs any more. It goes only when the user wants that, and Revit lets it."""
-    return {"id": note["id"], "text": rules.one_line(note["text"]), "why": why, "goes": removes and not note["held"], "held": note["held"]}
+    """A note of this tool's that nobody needs any more. It goes only when the user wants that, Revit lets it, and nobody has pinned it."""
+    held = note["held"] or ("It is pinned. Unpin it first." if note["pinned"] else "")
+    return {"id": note["id"], "text": rules.one_line(note["text"]), "why": why, "goes": removes and not held, "held": held}
 
 
 def build(snapshot, state):
@@ -195,10 +209,10 @@ def surprises(shown, now):
     for row in now["rows"]:
         then = before.pop(row["uid"], None)
         if then is None:
-            found.append({"name": row["label"], "what": "It is new in this legend."})
+            found.append({"name": name_of(row), "what": "It is new in this legend."})
         elif says(row) != says(then):
-            found.append({"name": row["label"], "what": "Its label has changed, or what goes in it."})
-    found += [{"name": row["label"], "what": "It is gone from this legend."} for row in shown["rows"] if row["uid"] in before]
+            found.append({"name": name_of(row), "what": "Its label has changed, or what goes in it."})
+    found += [{"name": name_of(row), "what": "It is gone from this legend."} for row in shown["rows"] if row["uid"] in before]
     then, going = [set((each["id"], each["text"]) for each in plan["old"] if each["goes"]) for plan in (shown, now)]
     found += [{"name": text, "what": "This old label would go, too."} for _, text in sorted(going - then)]
     if shown["settings"] != now["settings"]:

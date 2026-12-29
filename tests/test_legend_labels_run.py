@@ -386,6 +386,32 @@ class AgainTests(ToolCase):
         self.assertEqual(self.write("Type Mark"), "5 labels updated")
         self.assertEqual([note.lines() for note in self.notes()], [["D1"], ["D2"], ["D3"], ["D1"], ["W1"]])
 
+    def test_another_note_takes_the_place_of_one_that_somebody_changed(self):
+        styles = {"Type Mark": self.style("1/8\" Arial Bold"), "Width": self.style("3/32\" Arial")}
+        self.write("Type Mark", "Width")
+        self.note("D2").drag(1, -0.5)
+        self.note("D3")._text = "D3 (existing)"
+        self.note("W1").Pinned = True
+        self.changed()
+        self.preview(styles=styles)
+        self.assertEqual([(row["status"], row["moved"], row["edited"], row["why"]) for row in self.model["rows"]], [
+            ("update", False, False, ""), ("update", True, False, ""), ("update", False, True, ""), ("update", False, False, ""),
+            ("held", False, False, "Its label is pinned, and another one would take its place. Unpin it first.")])
+        self.assertEqual(self.write(), "4 labels updated")
+        self.assertEqual([self.top(note)[0] for note in self.notes() if note.lines()[0] == "D2"], [11], "where somebody had put the first one")
+        self.assertEqual(self.note("W1").lines(), ["W1", "4'-0\""])
+        # And a line more goes where the others are.
+        self.write("Type Mark", "Width", "Height", styles=dict(styles, Height=self.style("3/32\" Arial")))
+        self.assertEqual([self.top(note)[0] for note in self.notes() if note.lines() == ["8'-0\""]], [11])
+
+    def test_an_old_label_that_is_pinned_stays(self):
+        self.write("Type Mark")
+        self.note("D3").Pinned = True
+        self.doc.elements.pop(self.part(DOUBLE).Id.Value)
+        self.changed()
+        self.assertEqual([(each["goes"], each["held"]) for each in self.preview()["old"]], [(False, "It is pinned. Unpin it first.")])
+        self.assertFalse(self.model["primary"]["enabled"])
+
     def test_labels_that_nobody_needs_anymore(self):
         self.write("Type Mark", "Description")
         window, gone = self.note("W1"), self.note("D3")
@@ -456,9 +482,11 @@ class CopyTests(ToolCase):
         revit.copy_of(self.part(GLASS), self.view, 30, -10)
         label = revit.copy_of(self.note("D2"), self.view, 30, -10)
         self.doc.elements.pop(self.note("D2").Id.Value)
+        revit.copy_of(self.note("W1"), self.view, 50, 50)
         self.part(DOUBLE).box = None
         self.assertEqual(self.write(), "1 label added, 1 updated")
-        self.assertEqual(self.top(label)[0], 40)
+        self.assertEqual((self.top(label)[0], sorted(self.top(note)[0] for note in self.notes() if note.lines() == ["D2"])), (40, [10, 40]), "one for each of them")
+        self.assertEqual(self.preview()["strays"], 1)
 
     def test_a_copy_that_is_somebodys_own_text(self):
         self.write("Type Mark")
@@ -511,7 +539,7 @@ class RefusalTests(ToolCase):
         self.doc.stuck.update([glass.Id.Value, gone.Id.Value])
         done = self.apply()["done"]
         self.assertEqual((done["status"], done["summary"]), ("partial", "2 labels updated"))
-        self.assertEqual(done["problems"], [{"name": "Single Glass : 36\" x 96\"", "why": "The text note can't be changed."}, {"name": "D1", "why": "ElementId cannot be deleted."}])
+        self.assertEqual(done["problems"], [{"name": "Single Glass : 36\" x 96\" (Front)", "why": "The text note can't be changed."}, {"name": "D1", "why": "ElementId cannot be deleted."}])
         self.assertEqual((glass.lines(), double.lines(), gone.Id.Value in self.doc.elements), (["D2"], ["X0"], True))
         self.doc.stuck.add(double.Id.Value)
         self.doc.elements.pop(self.part(WINDOW).Id.Value)
@@ -569,7 +597,7 @@ class RefusalTests(ToolCase):
             self.note("D2")._text = "other"
         self.doc.at_commit = meanwhile
         done = self.apply("Type Mark")["done"]
-        problem = {"name": "Single Glass : 36\" x 96\"", "why": "Revit or another add-in changed this label afterward. Look at it."}
+        problem = {"name": "Single Glass : 36\" x 96\" (Front)", "why": "Revit or another add-in changed this label afterward. Look at it."}
         self.assertEqual((done["status"], done["problems"]), ("partial", [problem]))
 
         def another_style(name):
@@ -589,8 +617,8 @@ class RefusalTests(ToolCase):
         self.part(PLAN).drag(1, 0)
         new = revit.LegendComponent(self.doc, self.view, self.part(WINDOW).kind, (50, 0, 54, 5))
         found = self.call("apply", revision=self.model["revision"])["changed"]
-        self.assertEqual(found, [{"name": "Single Glass : 36\" x 96\"", "what": "Its label has changed, or what goes in it."}, {"name": "Fixed : 48\" x 60\"", "what": "It is new in this legend."},
-                                 {"name": "Fixed : 48\" x 60\"", "what": "It is gone from this legend."}, {"name": "W1", "what": "This old label would go, too."}])
+        self.assertEqual(found, [{"name": "Single Glass : 36\" x 96\" (Front)", "what": "Its label has changed, or what goes in it."}, {"name": "Fixed : 48\" x 60\" (Front)", "what": "It is new in this legend."},
+                                 {"name": "Fixed : 48\" x 60\" (Front)", "what": "It is gone from this legend."}, {"name": "W1", "what": "This old label would go, too."}])
         self.assertEqual((self.note("D2").lines(), old.Id.Value in self.doc.elements), (["D2"], True), "nothing is written")
         self.assertIn("The preview has changed", self.refused("apply", revision=self.model["revision"]), "a plan is good for one press")
         self.assertEqual(self.write(), "1 label added, 4 updated, 1 old one removed")
@@ -598,6 +626,18 @@ class RefusalTests(ToolCase):
         self.preview(style=self.style("1/16\" Arial"))
         self.doc.elements.pop(named(self.doc, "1/16\" Arial").Id.Value)
         self.assertIn({"name": "", "what": "A text style that you chose is gone from the project."}, self.call("apply", revision=self.model["revision"])["changed"])
+
+    def test_somebody_edits_or_copies_a_label_that_was_going_to_change(self):
+        self.write("Type Mark")
+        what = {"name": "Single Glass : 36\" x 96\" (Front)", "what": "Its label has changed, or what goes in it."}
+        self.preview(position="Top Left")
+        self.note("D2")._text = "D2 (existing)"
+        self.assertEqual(self.call("apply", revision=self.model["revision"])["changed"], [what], "nobody has said that this would be lost")
+        self.preview()
+        first = self.note("D2 (existing)")
+        twin = revit.copy_of(first, self.view)
+        twin.stored = {key: dict(stored, uid=twin.UniqueId) for key, stored in first.stored.items()}
+        self.assertEqual(self.call("apply", revision=self.model["revision"])["changed"], [what])
 
     def test_only_the_last_preview_can_run(self):
         first = self.preview("Type Mark")["revision"]
