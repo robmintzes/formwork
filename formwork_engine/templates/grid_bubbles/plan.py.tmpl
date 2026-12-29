@@ -166,6 +166,16 @@ class Plan(object):
                     found[view].add((op["grid_id"], op["end"], "move in 2D" if op["convert_2d"] else "move"))
         return found
 
+    def run(self):
+        """All that a run goes by, view by view: what it does, and to what. Two plans with the same one do the same."""
+        found = []
+        for scan in self.scans:
+            ops = self.views[scan["view"]]["ops"]
+            grids = set(op["grid_id"] for op in ops)
+            if ops:
+                found.append([scan["view"], scan["frame"], scan["scale"], ops, self.lines[scan["view"]], [row for row in scan["grids"] if row["grid_id"] in grids]])
+        return found
+
     def outcome(self):
         """{(view's id, grid's id, end): ([x, y, z] of this head in the project, whether its bubble is on)}, after a run."""
         found = {}

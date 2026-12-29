@@ -1,0 +1,22 @@
+# -*- coding: utf-8 -*-
+"""Names in the order people count in, and counted nouns (generated, managed file)."""
+from __future__ import absolute_import, print_function
+
+
+def natural(name):
+    """A name's sorting key, so that 2 comes before 10."""
+    parts, digits = [], ""
+    for letter in name.lower():
+        if letter in "0123456789":
+            digits += letter
+            continue
+        if digits:
+            parts.append((0, int(digits), ""))
+            digits = ""
+        parts.append((1, 0, letter))
+    return parts + [(0, int(digits), "")] if digits else parts
+
+
+def counted(number, one, many=None):
+    """1 view, 3 views."""
+    return "{} {}".format(number, one if number == 1 else many or one + "s")

@@ -691,9 +691,61 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Interface review:** both rounds by Claude Fable 5.2 (13 findings, 11 accepted and two in part, then eight, all accepted). The
   fixes from the second round have tests but no third review.
 
+## R19 - Bulk Crop Adjust (2026-12-28)
+
+- **Authorization:** Rob, 2026-12-27; scoped reuse remains ADR 0005.
+- **Source checkout:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R19). SHA-256:
+  - `script.py`: `e1eb08fd4f352577f481cf4abad740ceddc9427c92892eb9336aba5f8ecf71b9`
+  - `crop_model.py`: `481488c70db91805bb996bcaae0ce1e606b33c92e3ef3cd28813511e03207d40`
+  - `crop_adjust_ui.html`: `81e08bc9ed3b222b2b489128eeff9f94e69bc8a9d9a68b88f6095a218018d2f5`
+- **Kept:** the three changes (expand, shrink, set size), distances on the sheet or in the model and read by Revit, linked or
+  single sides, the annotation crop, coming off a scope box, outlines that aren't rectangles, the reasons for every view that
+  stays, grids and levels behind the crop, the numbers in words, reading back what was written, the last settings, and the
+  window staying open.
+- **Changed, because it could do something else than it showed:**
+  - Only the preview that is on screen can run, and nothing is written when a view's crop, annotation crop, scale, scope box, depth
+    or place on a sheet has changed since, or when the sheet or a selected viewport shows another view. The source planned again
+    when the button was pressed, and wrote whatever came out.
+  - Every crop is read back after Revit has regenerated, and compared as a whole: its corners, the way the view looks, how far
+    it sees, its scale, its scope box and its annotation crop. At the end of the run all of them are read once more, and one that has
+    changed again takes the whole run back. The source looked at the size of a rectangle and the offsets that it had set, and at
+    nothing after moving another outline.
+  - In a view that is turned on its sheet, the sides, the width and the height are those on the sheet, and it is drawn that way. In
+    the source they are those of the view in its own window, so that Top moves the right edge of a view turned clockwise.
+  - An outline that Revit doesn't place in the frame of its crop stays as it is.
+  - A view that would turn when it comes off its scope box stays on it.
+  - Whether Revit can move an outline that isn't a rectangle is known before the run. The source found out during it.
+  - An outline is only moved when every side of it moves by the distance that was asked for. The source went by its area alone.
+  - A view that Revit takes back at commit doesn't take the others along: each has a transaction of its own, in one step to
+    undo. The source had one transaction, and didn't look at how it ended.
+  - A view that someone else is editing, or that is newer in the central model, is left alone, and says so.
+  - Views, sheets, viewports and scope boxes are known by their unique ids while the window is open, because a sync can change the others.
+- **Changed, because it was wrong:** a size or an offset that a view has already is no change. The source counted it as one. A distance
+  that isn't zero is never shown as zero.
+- **Simpler:** the annotation crop's distances are always on the sheet, as Revit keeps them. The source measured them in the model
+  when the crop's were.
+- **Different:** views are picked in the window, by name, sheet or selection, where the source picked viewports on the sheet, or
+  views from a separate list, before its window opened.
+- **Left out:** the example values for opening the page in a browser. The preview server runs the tool's Python.
+- **Shared kit:** `words.py` and `remembered.py` in the web host. Grid Bubbles uses the first, too. `tool-ui.js` keeps a note of the
+  browser about sizes, which comes as an error when a small window is maximized, from stopping a tool's page.
+- **Also in Grid Bubbles:** a press right after coming back from Revit counts when a run would still do the same in every view;
+  a page that breaks during a run says to look at the project; the report of the last run goes when the next one starts.
+- **Verification:** the decisions side by side with the source's on 60,000 cases; `tests/test_crop_adjust_run.py` on a stand-in for
+  Revit; `tests/test_crop_adjust_page.py`; the whole of its Python but the window on pyRevit's IronPython on both .NET runtimes.
+  The source was used in Revit on elevations on a sheet; its own list of checks has no recorded results. **The port has not
+  been run in Revit.**
+- **Code review:** round one by Gemini 4 Neon and Claude Fable 5.2, separately (12 findings, nine different ones; eight accepted,
+  one in part). Round two by Neon (two findings, both accepted). GPT-6.3 Astra was at its usage limit then, and reviewed the tool late,
+  once that was back: 11 findings, nine accepted, one in part, and one that a later branch fixes in the kit. The fixes from that review have
+  tests but no further review.
+- **Interface review:** both rounds by Claude Fable 5.2 (12 findings, all accepted, then six and two suggestions, all accepted). The
+  fixes from the second round have tests but no third review.
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R18, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R19, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

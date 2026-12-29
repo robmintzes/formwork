@@ -12,6 +12,7 @@ from pyrevit import DB
 from {{ package }}.changes import COMMITTED, STARTED, Refused, Unsure, one_by_one, refused
 from {{ package }}.compat import eid
 from {{ package }}.log import log
+from {{ package }}.words import counted, natural
 import {{ ns }}_bubbles_reader as reader
 import {{ ns }}_bubbles_rules as rules
 
@@ -60,7 +61,7 @@ class ViewRun(object):
                 self._bubble(op)
             if op["align_t"] is not None:
                 moving.setdefault(op["grid_id"], []).append(op)
-        for grid in sorted(moving, key=lambda grid: reader.natural(self._name(grid))):
+        for grid in sorted(moving, key=lambda grid: natural(self._name(grid))):
             try:
                 done = in_part(self.doc, lambda: self._move(grid, moving[grid]))
             except Unsure:
@@ -140,18 +141,14 @@ def _failed(summary, reason):
     return {"status": "failed", "summary": summary, "views": [], "warnings": [reason]}
 
 
-def _count(number, one, many=None):
-    return "{} {}".format(number, one if number == 1 else many or one + "s")
-
-
 def in_words(counts):
     said = []
     if counts["on"]:
-        said.append(_count(counts["on"], "bubble") + " on")
+        said.append(counted(counts["on"], "bubble") + " on")
     if counts["off"]:
-        said.append(_count(counts["off"], "bubble") + " off")
+        said.append(counted(counts["off"], "bubble") + " off")
     if counts["moved"]:
-        said.append(_count(counts["moved"], "head") + " moved" + (" ({} to 2D)".format(counts["to_2d"]) if counts["to_2d"] else ""))
+        said.append(counted(counts["moved"], "head") + " moved" + (" ({} to 2D)".format(counts["to_2d"]) if counts["to_2d"] else ""))
     return said
 
 
@@ -169,5 +166,5 @@ def report(done, warnings):
     said = in_words(total)
     trouble = any(view["problems"] for view in views)
     return {"status": "failed" if not said else "partial" if trouble else "success",
-            "summary": "{}, in {}".format(", ".join(said), _count(worked, "view")) if said else "Nothing was changed",
+            "summary": "{}, in {}".format(", ".join(said), counted(worked, "view")) if said else "Nothing was changed",
             "views": views, "warnings": [u"Revit warns: {}".format(text) for text in warnings]}

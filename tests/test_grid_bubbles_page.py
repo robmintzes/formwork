@@ -65,6 +65,14 @@ def move_grid(host, number, top):
     _changed(host)
 
 
+def hide_bubbles(host, name, *numbers):
+    """In one view, of these grids and of no others."""
+    view = next(element for element in host.doc.all() if element.Name == name)
+    for index, grid in enumerate(host.grids[:3]):
+        grid._set(view, bubbles=(False, index not in numbers))
+    _changed(host)
+
+
 def away(host, yes):
     revit = sys.modules["bubbles_script"].revit
     if yes:
@@ -74,7 +82,7 @@ def away(host, yes):
         revit.doc = host.was
 
 
-CONTROLS = {"delete_view": delete_view, "turn_view": turn_view, "move_grid": move_grid, "away": away}
+CONTROLS = {"delete_view": delete_view, "turn_view": turn_view, "move_grid": move_grid, "away": away, "hide_bubbles": hide_bubbles}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -174,7 +182,7 @@ const key = (el, name, more) => { moveFocus(el); keyboard = true;
   return dispatch(el, "keydown", Object.assign({key: name, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false}, more)); };
 function windowEvent(type, props) {
   const event = Object.assign({type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
-    stopPropagation() {}, stopImmediatePropagation() {}}, props);
+    stopPropagation() {}, stopImmediatePropagation() { this.stopped = true; }}, props);
   window.dispatchEvent(event);
   return event;
 }
@@ -1247,6 +1255,55 @@ windowEvent("blur"); await control("move_grid", 1, 60); windowEvent("focus");
 assert.equal(sent("preview").length, before + 1);
 await serve();
 windowEvent("focus"); assert.equal(sent("preview").length, before + 1);
+''')
+
+    def test_a_press_on_coming_back_when_a_view_that_is_not_drawn_has_changed(self):
+        self.run_page(r'''
+await open();
+await control("hide_bubbles", "Level 2", 0);
+await act($("scope-sheet"));
+await act($("btn-all-off"));
+windowEvent("blur"); await control("hide_bubbles", "Level 2", 2); windowEvent("focus"); tap(run());
+await serve("preview");
+assert.equal(sent("apply").length, 0, "as many bubbles as before, and other ones");
+assert.match(note(), /^Check the preview, then press again\./);
+''')
+
+    def test_a_press_on_coming_back_from_revit(self):
+        self.run_page(r'''
+await open();
+await act($("btn-all-off"));
+windowEvent("blur"); windowEvent("focus"); tap(run());
+nothingWaits("apply");
+assert.equal(note(), "Looking at the project again. If nothing has changed there, Revit makes the change.");
+await serve("preview");
+assert.equal(sent("apply").length, 1, "nothing had changed, so one press is enough");
+await serve("apply"); await serve();
+await act($("btn-all-on"));
+windowEvent("blur"); await control("move_grid", 1, 60); windowEvent("focus"); tap(run());
+await serve("preview");
+assert.equal(sent("apply").length, 1, "something else would happen now, so it has to be looked at");
+assert.match(note(), /^Check the preview, then press again\./);
+''')
+
+    def test_a_note_of_the_browser_about_sizes_is_no_error(self):
+        """It comes when a small window is maximized."""
+        self.run_page(r'''
+await open();
+const before = state();
+windowEvent("error", {message: "ResizeObserver loop completed with undelivered notifications."});
+assert.equal(state(), before); assert.ok(!$("main-body").inert);
+windowEvent("error", {message: "boom", error: new Error("boom")});
+assert.equal(state(), "Stopped");
+''')
+
+    def test_a_page_that_breaks_during_the_run(self):
+        self.run_page(r'''
+await open();
+await act($("btn-all-off"));
+tap(run());
+windowEvent("error", {message: "boom", error: new Error("boom")});
+assert.equal(note(), "The page stopped working while Revit was making the change. Look at the project; one Undo takes the change back. Then close this window and run the tool again.");
 ''')
 
     def test_a_view_that_is_gone_is_said_and_dropped(self):

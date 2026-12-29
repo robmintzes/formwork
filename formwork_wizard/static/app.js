@@ -1002,6 +1002,7 @@ const SURFACES = [
   ['copy-filters', 'Copy Filters', 'Copies view filters, with their look, onto view templates. After EF-Tools, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['renumber-along-path', 'Renumber Along Path', 'Numbers viewports or elements in the order of a line you drew, with a preview. Adapted from pyChilizer, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['grid-bubbles', 'Grid Bubbles', 'Shows or hides grid bubbles across many views and lines up the grid heads. Requires the web tool host and the tool UI kit.'],
+  ['crop-adjust', 'Bulk Crop Adjust', 'Expands, shrinks or resizes the crops of many views at once. Requires the web tool host and the tool UI kit.'],
   ['pattern-studio', 'Pattern Studio', 'Draws, checks and creates Revit fill patterns. Uses the pattern engine from pyRevit, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['reload-pyrevit', 'Reload', 'Reloads pyRevit so changed tools appear. Adapted from pyRevit, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the pyRevit sample.'],
   ['revit-addin', 'Revit add-in starter', 'C# add-in project (Revit 2025-2027) with a ribbon button and a read-only command that uses the same theme. Builds with the .NET SDK; no NuGet packages.'],

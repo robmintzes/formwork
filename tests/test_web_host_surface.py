@@ -196,7 +196,7 @@ class PythonModuleTests(WebHostCase):
                 check_outputs(rendered.files, checked)
                 self.assertEqual([d for d in checked.items if d.severity == "error"], [])
                 python = [f for f in rendered.files if f.adapter == "web-host" and f.path.endswith(".py")]
-                self.assertEqual(len(python), 11)
+                self.assertEqual(len(python), 13)
                 for item in python:
                     text = item.content.decode("utf-8")
                     self.assertTrue(text.isascii(), item.path)
@@ -998,10 +998,14 @@ class PageTests(WebHostCase):
             "  querySelectorAll: (s) => s === '.usage[data-usage]' ? [badge] : [],\n"
             "  querySelector: (s) => s === '.tool-header .usage[data-usage]' ? badge : null,\n"
             "  createElement: () => ({ setAttribute() {}, className: '', textContent: '' }), addEventListener() {} };\n"
-            "const win = { document, navigator: {}, console, setTimeout, clearTimeout, Promise };\n"
+            "const heard = [], win = { document, navigator: {}, console, setTimeout, clearTimeout, Promise,\n"
+            "  addEventListener: (type, hear) => heard.push([type, hear]) };\n"
             "win.window = win;\n"
             "vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), Object.assign(win, { document }));\n"
             "const ui = win.quillmoorui;\n"
+            "const kept = message => { let on = true; heard.filter(h => h[0] === 'error').forEach(h => h[1]({ message, preventDefault() {},\n"
+            "  stopImmediatePropagation() { on = false; } })); return on; };\n"
+            "if (kept('ResizeObserver loop completed with undelivered notifications.') || !kept('boom') || !kept(undefined)) throw new Error('errors');\n"
             "ui.setState('waiting', 'x'); const a = attrs['data-state'];\n"
             "ui.setState('bogus'); const b = attrs['data-state'];\n"
             "const action = ui.primaryAction(button, { verb: 'Run audit', object: 'audit' });\n"

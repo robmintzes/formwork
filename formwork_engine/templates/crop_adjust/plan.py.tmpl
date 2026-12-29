@@ -1,0 +1,625 @@
+# -*- coding: utf-8 -*-
+"""Bulk Crop Adjust: what a request does to every view, without Revit.
+
+``decide`` is about one view, ``Plan`` about all of them. Lengths are in feet. A distance on the sheet is its printed size,
+and a view's scale makes it one in the model: 1/2" at 1/8" = 1'-0" is 4 feet. Revit keeps a crop in the model, and the
+offsets of its annotation crop on the sheet.
+
+A viewport can be turned by a quarter on its sheet. Then everything here is as it is on the sheet: the frame, and so the box and
+the outline, and the order of the offsets. Only the reader and the writer know how Revit has it.
+
+What is known about a view, from reader.py:
+
+    {"view": what the page calls it, "unique": its unique id, "name", "kind", "scale",
+     "sheet": number or "", "on": the unique ids of its sheet and its viewport, or None, and "turned": "clockwise",
+              "counterclockwise" or "",
+     "why_not": why its crop can't change at all, in a sentence, or "",
+     "frame": [origin, right, up] of the crop in the project, each [x, y, z],
+     "box": [left, bottom, right, top] in that frame, and "depth": how far it goes back and forth,
+     "shaped": whether the crop is something else than a rectangle, "corners": [[x, y, z]] as Revit gives them then, and
+               "outline": [[x, y]] in that frame, or None when Revit doesn't say where it is,
+     "scope_box": name or "", "scope_id": its unique id or "", and "fixed": whether Revit keeps the view on it,
+     "offsets": [top, bottom, left, right] of the annotation crop, on the sheet, or None, and "why_no_offsets",
+     "primary": name or "", "dependents": how many, "looks_down": whether grids belong behind the crop, or levels,
+     "plan": whether it is a plan of any kind, for which Revit gives a depth that means nothing}
+"""
+from __future__ import absolute_import, division, print_function
+import math
+
+from {{ package }}.words import counted, natural
+
+__author__ = {{ author_literal }}
+
+SIDES = "top", "bottom", "left", "right"
+SIZE = "width", "height"
+MODES = "expand", "shrink", "size"
+MEASURED = "sheet", "model"
+
+NOTHING = 1e-9
+SAME_PLACE = 1e-6               # feet: how exactly a crop has to read back, so a smaller change could not be told from none
+SMALLEST = 0.01                 # feet: a crop that small is a mistake
+LEAST_OFFSET = 1.0 / 96         # feet on the sheet: Revit keeps an annotation crop 1/8" away
+FARTHEST = 100000.0             # feet: Revit has no room for more
+# On the sheet, in feet: nobody moves a side by 4 inches (100 mm) there, or sets a crop to more than 48 inches.
+FAR_SIDE, FAR_SIZE = 100 / 304.8, 4.0
+LONGEST_TEXT = 40
+SCALES = {384: "1/32", 192: "1/16", 128: "3/32", 96: "1/8", 64: "3/16", 48: "1/4", 32: "3/8", 24: "1/2", 16: "3/4", 12: "1", 8: "1 1/2", 4: "3"}
+
+try:
+    TEXT = (basestring,)  # noqa: F821 - IronPython 2.7
+except NameError:
+    TEXT = (str,)
+
+
+# -- words -------------------------------------------------------------------------------------
+
+def _fine(value):
+    """A number that would be rounded to zero, with the first two digits that aren't."""
+    return ("%.*f" % (1 - int(math.floor(math.log10(value))), value)).rstrip("0")
+
+
+def sheet_length(feet, metric):
+    """A printed distance: 1 1/2" or 12.5 mm. Revit would round it like a distance in the model."""
+    if metric:
+        size = round(feet * 304.8, 1)
+        return "{:g} mm".format(size) if size or feet <= NOTHING else _fine(feet * 304.8) + " mm"
+    parts = int(round(feet * 12 * 64))
+    if not parts and feet > NOTHING:
+        return _fine(feet * 12) + "\""
+    whole, over = divmod(parts, 64)
+    size = 64
+    while over and over % 2 == 0:
+        over, size = over // 2, size // 2
+    fraction = "{}/{}".format(over, size) if over else ""
+    if whole >= 12:
+        return "{}'-{}{}\"".format(whole // 12, whole % 12, " " + fraction if fraction else "")
+    return "{}\"".format(" ".join(part for part in (str(whole) if whole or not fraction else "", fraction) if part))
+
+
+def scale_name(scale, metric):
+    if not metric and scale in SCALES:
+        return "{}\" = 1'-0\"".format(SCALES[scale])
+    return "1:{}".format(scale)
+
+
+def _join(names):
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _capital(text):
+    return text[:1].upper() + text[1:]
+
+
+# -- geometry ----------------------------------------------------------------------------------
+
+def corners(box):
+    left, bottom, right, top = box
+    return [[left, bottom], [right, bottom], [right, top], [left, top]]
+
+
+def extents(points):
+    xs, ys = [point[0] for point in points], [point[1] for point in points]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def in_frame(point, frame):
+    """A point of the project, [x, y, z], in a crop's own coordinates. How far in front of it doesn't matter."""
+    way = [point[axis] - frame[0][axis] for axis in (0, 1, 2)]
+    return [sum(way[axis] * direction[axis] for axis in (0, 1, 2)) for direction in frame[1:3]]
+
+
+def in_project(point, frame):
+    origin, right, up = frame
+    return [origin[axis] + point[0] * right[axis] + point[1] * up[axis] for axis in (0, 1, 2)]
+
+
+def turned_point(point, turned):
+    """[x, y] in a crop's own directions, in those of the sheet. Clockwise, the top of the view is at the right."""
+    x, y = point
+    return [y, -x] if turned == "clockwise" else [-y, x] if turned else [x, y]
+
+
+def turned_frame(frame, turned):
+    origin, right, up = frame
+    if not turned:
+        return frame
+    return [origin, up, [-way for way in right]] if turned == "clockwise" else [origin, [-way for way in up], right]
+
+
+def turned_offsets(offsets, turned):
+    """[top, bottom, left, right] of a view, by the sides they have on the sheet."""
+    top, bottom, left, right = offsets
+    return [left, right, bottom, top] if turned == "clockwise" else [right, left, top, bottom] if turned else [top, bottom, left, right]
+
+
+def same_way(one, other):
+    """Whether two frames look the same way. Where their origins are, and how deep, doesn't matter."""
+    return all(abs(a - b) <= 1e-6 for this, that in zip(one[1:3], other[1:3]) for a, b in zip(this, that))
+
+
+def from_frame(points, frame, other):
+    """Points in one crop's own coordinates, in another's."""
+    return [in_frame(in_project(point, frame), other) for point in points]
+
+
+def _bends(points):
+    """A loop without the points that lie on a straight side."""
+    found = []
+    for a, b, c in zip(points[-1:] + points[:-1], points, points[1:] + points[:1]):
+        one, two, whole = [[y - x for x, y in zip(*ends)] for ends in ((a, b), (b, c), (a, c))]
+        aside = sum((one[i] * two[j] - one[j] * two[i]) ** 2 for i in range(len(one)) for j in range(i))
+        if _dot(one, two) <= 0 or aside > SAME_PLACE ** 2 * _dot(whole, whole):        # how far b is from the line from a to c
+            found.append(b)
+    return found
+
+
+def same_loop(one, other):
+    """Whether two outlines are the same, wherever each of them starts and whichever way it runs."""
+    one, other = _bends(one), _bends(other)
+    if len(one) != len(other):
+        return False
+    return any(all(abs(a - b) <= SAME_PLACE for point, place in zip(one, turned[at:] + turned[:at]) for a, b in zip(point, place))
+               for turned in (other, other[::-1]) for at in range(len(one)))
+
+
+def _cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def _dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def depth_in_project(frame, depth):
+    """How far back and forth a crop goes, measured in the project and not from where its frame happens to be."""
+    toward = _cross(frame[1], frame[2])
+    return [_dot(frame[0], toward) + value for value in depth]
+
+
+def normal_of(points):
+    """The direction that a loop of [x, y, z] runs around counterclockwise, or None when it has no area."""
+    total = [0.0, 0.0, 0.0]
+    for a, b in zip(points, points[1:] + points[:1]):
+        total = [value + more for value, more in zip(total, _cross(a, b))]
+    length = math.sqrt(_dot(total, total))
+    return [value / length for value in total] if length > NOTHING else None
+
+
+def moved_out(before, after, normal, by):
+    """Whether one loop is the other with every side moved out by some feet, or in when it's less than zero. A side that is gone,
+    or that has passed the one across from it, is neither. The new loop may start at another side."""
+    one, other = _bends(before), _bends(after)
+    if len(one) != len(other):
+        return False
+    ways = []
+    for points in (one, other):
+        found = []
+        for a, b in zip(points, points[1:] + points[:1]):
+            way = [y - x for x, y in zip(a, b)]
+            length = math.sqrt(_dot(way, way))
+            found.append([value / length for value in way])
+        ways.append(found)
+
+    def fits(index, at):
+        way, place = ways[0][index], (index + at) % len(other)
+        return _dot(way, ways[1][place]) > 0.999 and abs(_dot([y - x for x, y in zip(one[index], other[place])], _cross(way, normal)) - by) <= SAME_PLACE
+    return any(all(fits(index, at) for index in range(len(one))) for at in range(len(one)))
+
+
+def clip(points, box):
+    """The parts of a polyline inside a box, each [[x, y]]."""
+    parts = []
+    for a, b in zip(points, points[1:]):
+        way, enter, leave = [b[0] - a[0], b[1] - a[1]], 0.0, 1.0
+        for axis in (0, 1):
+            low, high = box[axis] - a[axis], box[axis + 2] - a[axis]
+            if abs(way[axis]) < NOTHING:
+                if low > 0 or high < 0:
+                    leave = -1.0
+                continue
+            first, last = sorted((low / way[axis], high / way[axis]))
+            enter, leave = max(enter, first), min(leave, last)
+        if enter >= leave:
+            continue
+        start, end = [[a[axis] + at * way[axis] for axis in (0, 1)] for at in (enter, leave)]
+        if parts and parts[-1][-1] == start:
+            parts[-1].append(end)
+        else:
+            parts.append([start, end])
+    return parts
+
+
+# -- the request -------------------------------------------------------------------------------
+
+def _texts(sent, names):
+    sent = sent if isinstance(sent, dict) else {}
+    return dict((name, sent[name].strip() if isinstance(sent.get(name), TEXT) and len(sent[name]) <= LONGEST_TEXT else "") for name in names)
+
+
+def settings_from(sent):
+    """The page's settings, with only what makes sense, and the first ones for what is missing:
+
+    mode        "expand", "shrink" or "size"
+    measured    "sheet" or "model": where the distances are measured
+    linked      whether the distance for the top goes for every side
+    sides       {side: text}, for expand and shrink
+    size        {"width", "height": text}, for size
+    annotation  whether the offsets of the annotation crop change, too, and "annotation_linked"
+    offsets     {side: text}: added, taken away, or for size the offsets themselves. Always on the sheet, as Revit keeps them
+    detach      whether views come off their scope box"""
+    sent = sent if isinstance(sent, dict) else {}
+    return {"mode": sent["mode"] if sent.get("mode") in MODES else "expand",
+            "measured": sent["measured"] if sent.get("measured") in MEASURED else "sheet",
+            "linked": sent.get("linked") is not False, "sides": _texts(sent.get("sides"), SIDES), "size": _texts(sent.get("size"), SIZE),
+            "annotation": sent.get("annotation") is True, "annotation_linked": sent.get("annotation_linked") is not False,
+            "offsets": _texts(sent.get("offsets"), SIDES), "detach": sent.get("detach") is True}
+
+
+def request_from(settings, read_length, metric=False):
+    """(request, errors). ``read_length`` makes feet of a text, or None. The request has the distances that were typed, in feet:
+    {"mode", "measured", "detach", "crop": {side, "width" or "height": feet}, "offsets": {side: feet}, "asks": whether that is
+    anything at all}. With a mistake in it, it asks for nothing. The errors are {"sides.top": sentence}, by field."""
+    mode, errors = settings["mode"], {}
+
+    def read(group, linked):
+        found = {}
+        for name, text in settings[group].items():
+            if not text or (linked and name != "top"):
+                continue
+            value = read_length(text)
+            if value is None:
+                errors[group + "." + name] = u"\"{}\" is not a length. Try {}.".format(text, "25 mm, 2.5 m or 1/2\"" if metric else "4' 6\", 1/2\" or 25 mm")
+            elif value < 0:
+                errors[group + "." + name] = "Enter zero or more." if mode == "size" else "Enter zero or more. {} moves the sides the other way.".format(
+                    "Shrink" if mode == "expand" else "Expand")
+            elif value > FARTHEST:
+                errors[group + "." + name] = u"{} is too far for Revit.".format(text)
+            elif group == "size" and value <= NOTHING:
+                errors[group + "." + name] = "Enter more than zero."
+            else:
+                for side in SIDES if linked else (name,):
+                    found[side] = value
+        return dict((name, value) for name, value in found.items() if value > NOTHING or mode == "size")
+    crop = read("size", False) if mode == "size" else read("sides", settings["linked"])
+    offsets = read("offsets", settings["annotation_linked"]) if settings["annotation"] else {}
+    if errors:
+        crop, offsets = {}, {}
+    return {"mode": mode, "measured": settings["measured"], "detach": settings["detach"], "crop": crop, "offsets": offsets,
+            "asks": bool(crop or offsets)}, errors
+
+
+# -- one view ----------------------------------------------------------------------------------
+
+class Stays(Exception):
+    """Why a crop, or its annotation crop, stays as it is, in a sentence."""
+
+
+class Locked(Stays):
+    """The crop belongs to a scope box."""
+
+
+TOO_LITTLE = "That is too small to change its crop."
+
+
+def _crop_after(facts, request, reshape):
+    """{"box", "by", "outline"} of the crop after the change, or None when nothing is asked of it. Raises Stays."""
+    given, mode = request["crop"], request["mode"]
+    if not given:
+        return None
+    if facts["scope_box"] and not request["detach"]:
+        raise Locked(u"Scope box {} sets its crop.".format(facts["scope_box"]))
+    if facts["scope_box"] and facts["fixed"]:
+        raise Stays(u"Scope box {} sets its crop, and Revit doesn't let it come off.".format(facts["scope_box"]))
+    factor = facts["scale"] if request["measured"] == "sheet" else 1.0
+    left, bottom, right, top = facts["box"]
+    if facts["shaped"] and not facts["outline"]:
+        raise Stays("Revit doesn't say where the outline of its crop is.")
+    if mode == "size":
+        if facts["shaped"]:
+            raise Stays("Its crop isn't a rectangle and can't be set to a size. Use Expand or Shrink, with the same distance on every side.")
+        if "width" in given:
+            middle, half = (left + right) / 2, given["width"] * factor / 2
+            left, right = middle - half, middle + half
+        if "height" in given:
+            middle, half = (bottom + top) / 2, given["height"] * factor / 2
+            bottom, top = middle - half, middle + half
+    else:
+        out = dict((side, given.get(side, 0.0) * factor * (1 if mode == "expand" else -1)) for side in SIDES)
+        if facts["shaped"]:
+            if max(out.values()) - min(out.values()) > NOTHING:
+                raise Stays("Its crop isn't a rectangle, so it needs the same distance on every side.")
+            if abs(out["top"]) <= SAME_PLACE:
+                raise Stays(TOO_LITTLE)
+            outline, reason = reshape(facts, out["top"])
+            if reason:
+                raise Stays(reason)
+            return {"by": out["top"], "outline": outline, "box": extents(outline)}
+        left, bottom, right, top = left - out["left"], bottom - out["bottom"], right + out["right"], top + out["top"]
+    if right - left < SMALLEST or top - bottom < SMALLEST:
+        raise Stays("That is too small for a crop." if mode == "size" else "Nothing would be left of its crop.")
+    box = [left, bottom, right, top]
+    if max(abs(a - b) for a, b in zip(box, facts["box"])) <= SAME_PLACE:
+        raise Stays("Its crop has that size already." if mode == "size" else TOO_LITTLE)
+    return {"by": None, "outline": None, "box": box}
+
+
+def _offsets_after(facts, request, notes, metric):
+    """The offsets of the annotation crop after the change, or None when nothing is asked of it. Raises Stays."""
+    given, mode = request["offsets"], request["mode"]
+    if not given:
+        return None
+    if facts["why_no_offsets"]:
+        raise Stays(facts["why_no_offsets"])
+    after, raised = [], []
+    for side, now in zip(SIDES, facts["offsets"]):
+        value = now
+        if side in given:
+            by = given[side]
+            value = by if mode == "size" else now + by if mode == "expand" else now - by
+            if value < LEAST_OFFSET - NOTHING:
+                raised.append(side)
+                value = LEAST_OFFSET
+        after.append(value)
+    least = sheet_length(LEAST_OFFSET, metric)
+    if max(abs(a - b) for a, b in zip(after, facts["offsets"])) <= SAME_PLACE:
+        raise Stays("Its annotation crop is as close as Revit allows, {} on the sheet.".format(least) if raised else
+                    "Its annotation crop is like that already.")
+    if raised:
+        notes.append("Annotation crop: {} {} at {}, the least that Revit allows.".format(_join(raised), "stops" if len(raised) == 1 else "stop", least))
+    return after
+
+
+def decide(facts, request, reshape, metric=False):
+    """What becomes of one view:
+
+    state       "changes", "ready" when nothing is asked yet, "locked" when only its scope box is in the way, or "stays"
+    why         why it is locked or stays, in a sentence
+    box         [left, bottom, right, top] of the crop after the change, or None
+    by          for a crop that isn't a rectangle: how far its outline moves out, and "outline": [[x, y]] after that
+    offsets     of the annotation crop after the change, or None
+    detach      whether it comes off its scope box
+    notes       [sentence]
+
+    ``reshape(facts, by)`` is (the outline that Revit makes, None), or (None, why it can't be made)."""
+    found = {"state": "stays", "why": facts["why_not"], "box": None, "by": None, "outline": None, "offsets": None, "detach": False, "notes": []}
+    if facts["turned"]:
+        found["notes"].append("It is turned {} on its sheet. Its sides, its width and its height are those on the sheet.".format(facts["turned"]))
+    if facts["primary"]:
+        found["notes"].append(u"A dependent view of {}.".format(facts["primary"]))
+    if facts["dependents"]:
+        found["notes"].append("Its dependent view keeps its own crop." if facts["dependents"] == 1 else
+                              "Its {} dependent views keep their own crops.".format(facts["dependents"]))
+    if facts["why_not"]:
+        return found
+    if not request["asks"]:
+        locked = facts["scope_box"] and not request["detach"]
+        return dict(found, state="locked" if locked else "ready", why=u"Scope box {} sets its crop.".format(facts["scope_box"]) if locked else "")
+    reasons, crop, offsets = [], None, None
+    try:
+        crop = _crop_after(facts, request, reshape)
+    except Stays as reason:
+        reasons.append(reason)
+    try:
+        offsets = _offsets_after(facts, request, found["notes"], metric)
+    except Stays as reason:
+        reasons.append(reason)
+    said = [u"{}".format(reason) for reason in reasons]
+    if crop is None and offsets is None:
+        return dict(found, state="locked" if isinstance(reasons[0], Locked) else "stays", why=said[0])
+    found["notes"] += said
+    if crop is not None:
+        found.update(crop, detach=bool(facts["scope_box"]))
+    return dict(found, state="changes", offsets=offsets)
+
+
+# -- all of them -------------------------------------------------------------------------------
+
+class Plan(object):
+    """``views`` is what is known about each, ``left_out`` those that the user doesn't want changed, as the page calls them, and
+    ``words`` puts lengths and scales the project's way."""
+
+    def __init__(self, views, request, left_out, reshape, words):
+        self.views, self.request, self.left_out, self.words = views, request, set(left_out), words
+        self.decisions = dict((facts["view"], decide(facts, request, reshape, words.metric)) for facts in views)
+
+    def changing(self):
+        return [facts for facts in self.views if self.decisions[facts["view"]]["state"] == "changes" and facts["view"] not in self.left_out]
+
+    def outline(self, facts, after=True):
+        """[[x, y]] of a crop, now or after the change."""
+        decision = self.decisions[facts["view"]]
+        if after and decision["box"]:
+            return decision["outline"] or corners(decision["box"])
+        return facts["outline"] or corners(facts["box"])
+
+    def for_page(self, shown, behind):
+        """The model that the window's ``preview`` describes, but for what the window adds. ``shown`` is the view to draw, and
+        ``behind`` the grids and levels."""
+        rows, counts = [], {"changes": 0, "left_out": 0, "ready": 0, "locked": 0, "stays": 0}
+        for facts in sorted(self.views, key=lambda facts: (not facts["sheet"], natural(facts["sheet"]), natural(facts["name"]))):
+            decision, left = self.decisions[facts["view"]], facts["view"] in self.left_out
+            counts["left_out" if left and decision["state"] in ("changes", "ready") else decision["state"]] += 1
+            rows.append({"id": facts["view"], "name": facts["name"], "kind": facts["kind"], "sheet": facts["sheet"],
+                         "scale": self.words.scale(facts["scale"]) if facts["scale"] else "", "state": decision["state"], "why": decision["why"],
+                         "left_out": left, "notes": decision["notes"], "scope_box": facts["scope_box"], "now": self._size(facts["box"]),
+                         "after": self._size(decision["box"]), "offsets": decision["offsets"] is not None})
+        known = [facts for facts in self.views if facts["view"] == shown]
+        written = self.words.sheet if self.request["measured"] == "sheet" else self.words.length
+        asked = {"crop": dict((name, written(value)) for name, value in self.request["crop"].items()),
+                 "offsets": dict((side, self.words.sheet(value)) for side, value in self.request["offsets"].items())}
+        return {"can_run": counts["changes"] > 0, "asks": self.request["asks"], "asked": asked, "counts": counts, "views": rows, "measured": self.measured(),
+                "far": self.far(),
+                "cards": self.cards(known[0]) if known else [], "drawing": self.drawing(known[0], behind) if known and known[0]["box"] else None}
+
+    def _size(self, box):
+        """[width, height] in words, or None."""
+        return [self.words.length(box[2] - box[0]), self.words.length(box[3] - box[1])] if box else None
+
+    # -- the drawing ---------------------------------------------------------------------------
+
+    def _annotation(self, facts, outline, offsets):
+        left, bottom, right, top = extents(outline)
+        up, down, to_left, to_right = [offset * facts["scale"] for offset in offsets]
+        return corners([left - to_left, bottom - down, right + to_right, top + up])
+
+    def moves(self, facts):
+        """[(side, how far it moves out)] of the crop's sides that move."""
+        box = self.decisions[facts["view"]]["box"]
+        if box is None:
+            return []
+        out = facts["box"][0] - box[0], facts["box"][1] - box[1], box[2] - facts["box"][2], box[3] - facts["box"][3]
+        by = dict(zip(("left", "bottom", "right", "top"), out))
+        return [(side, by[side]) for side in SIDES if abs(by[side]) > NOTHING]
+
+    def drawing(self, facts, behind):
+        decision = self.decisions[facts["view"]]
+        now, after = self.outline(facts, after=False), self.outline(facts) if decision["box"] else None
+        found = {"view": facts["view"], "name": facts["name"], "now": now, "after": after, "annotation": None, "annotation_after": None, "moves": [],
+                 "offsets": [], "note": "Drawn as a rectangle, because Revit doesn't say where its outline is." if facts["shaped"] and not facts["outline"] else ""}
+        if facts["offsets"]:
+            found["annotation"] = self._annotation(facts, now, facts["offsets"])
+            if decision["state"] == "changes":
+                found["annotation_after"] = self._annotation(facts, after or now, decision["offsets"] or facts["offsets"])
+        if decision["by"] is not None:
+            found["moves"] = [{"side": "all", "by": decision["by"], "text": self._signed(decision["by"], self.words.length)}]
+        else:
+            found["moves"] = [{"side": side, "by": by, "text": self._signed(by, self.words.length)} for side, by in self.moves(facts)]
+        if decision["offsets"]:
+            found["offsets"] = [{"side": side, "by": (new - old) * facts["scale"], "text": self._signed(new - old, self.words.sheet)}
+                                for side, old, new in zip(SIDES, facts["offsets"], decision["offsets"]) if abs(new - old) > NOTHING]
+        left, bottom, right, top = extents([point for loop in (now, after, found["annotation"], found["annotation_after"]) if loop for point in loop])
+        wide, high = (right - left) / 2, (top - bottom) / 2
+        found["behind"] = self._behind(facts, behind, [left - wide, bottom - high, right + wide, top + high])
+        return found
+
+    @staticmethod
+    def _signed(value, words):
+        return ("+" if value > 0 else "-") + words(abs(value))
+
+    @staticmethod
+    def _behind(facts, behind, box):
+        """[{"kind": "grid" or "level", "name", "lines": [[[x, y]]]}] as far as a box goes."""
+        found, frame = [], facts["frame"]
+        if facts["looks_down"]:
+            for grid in behind["grids"]:
+                lines = clip([in_frame(point, frame) for point in grid["points"]], box)
+                if lines:
+                    found.append({"kind": "grid", "name": grid["name"], "lines": lines})
+            return found
+        up = 1 if abs(frame[2][2]) >= abs(frame[1][2]) else 0           # levels are upright in a section that is turned on its sheet
+        for level in behind["levels"]:
+            height = in_frame([frame[0][0], frame[0][1], level["height"]], frame)[up]
+            if box[up] <= height <= box[up + 2]:
+                found.append({"kind": "level", "name": level["name"],
+                              "lines": [[[box[0], height], [box[2], height]] if up else [[height, box[1]], [height, box[3]]]]})
+        return found
+
+    # -- the numbers, in words -----------------------------------------------------------------
+
+    def cards(self, facts):
+        """[{"name", "value", "note"}] for one view: what moves, the width, the height and, when it changes, the annotation crop."""
+        decision = self.decisions[facts["view"]]
+        if decision["state"] != "changes":
+            first = {"name": "This view", "value": "Stays as it is", "note": decision["why"] or "Type a distance to see what moves."}
+        elif decision["box"] is None:
+            first = {"name": "Crop", "value": "Stays as it is", "note": "Only the annotation crop changes."}
+        elif self.request["mode"] == "size":
+            first = {"name": "Crop", "value": "New size", "note": "Its middle stays where it is."}
+        else:
+            first = self._sides_card(facts, decision)
+        found = [first]
+        if facts["box"]:
+            for name, axis, more, less in (("Width", 0, "wider", "narrower"), ("Height", 1, "taller", "lower")):
+                now = facts["box"][axis + 2] - facts["box"][axis]
+                new = decision["box"][axis + 2] - decision["box"][axis] if decision["box"] else now
+                found.append({"name": name, "value": self.words.length(new), "note": "No change" if abs(new - now) <= NOTHING else
+                              "Was {}, {} {}".format(self.words.length(now), self.words.length(abs(new - now)), more if new > now else less)})
+        if decision["offsets"]:
+            value, note = self._offsets_in_words(decision["offsets"])
+            was, were = self._offsets_in_words(facts["offsets"])
+            found.append({"name": "Annotation crop", "value": value, "note": "Was {} from the crop, on the sheet.{}".format(
+                were.lower() or was, " Now {}.".format(note.lower()) if note else "")})
+        return found
+
+    def _sides_card(self, facts, decision):
+        moves = self.moves(facts) if decision["by"] is None else [(side, decision["by"]) for side in SIDES]
+        way, distances = "out" if moves[0][1] > 0 else "in", [abs(by) for _, by in moves]
+        if max(distances) - min(distances) > NOTHING:
+            return {"name": "Sides", "value": "Move " + way, "note": _capital(_join(["{} {}".format(side, self.words.length(abs(by))) for side, by in moves])) + "."}
+        typed = max(self.request["crop"].values())
+        return {"name": "Every side" if len(moves) == 4 else _capital(_join([side for side, _ in moves])), "value": "{} {}".format(self.words.length(distances[0]), way),
+                "note": "{} on the sheet at {}.".format(self.words.sheet(typed), self.words.scale(facts["scale"])) if self.request["measured"] == "sheet" else "Measured in the model."}
+
+    def _offsets_in_words(self, offsets):
+        """(one distance, "") when they are all the same, or ("Varies", "Top 1", bottom ...")."""
+        if max(offsets) - min(offsets) <= NOTHING:
+            return self.words.sheet(offsets[0]), ""
+        return "Varies", _capital(_join(["{} {}".format(side, self.words.sheet(offset)) for side, offset in zip(SIDES, offsets)]))
+
+    def far(self):
+        """A sentence for somebody who typed a distance in the building and has it measured on the sheet, or ""."""
+        typed = max(self.request["crop"].values()) if self.request["crop"] else 0.0
+        if self.request["measured"] != "sheet" or (typed <= FAR_SIZE if self.request["mode"] == "size" else typed < FAR_SIDE):
+            return ""
+        for facts in self.changing():
+            if self.decisions[facts["view"]]["box"]:
+                return "{} on the sheet is {} in the model at {}. For a distance in the building, choose In the model.".format(
+                    self.words.sheet(typed), self.words.length(typed * facts["scale"]), self.words.scale(facts["scale"]))
+        return ""
+
+    def measured(self):
+        """One sentence about what a distance on the sheet is in the model."""
+        if self.request["measured"] == "model":
+            return "The same distance in every view, whatever its scale."
+        values = sorted(set(round(value, 9) for value in self.request["crop"].values()))
+        scales = sorted(set(facts["scale"] for facts in self.changing()), reverse=True)
+        if self.request["mode"] == "size" or len(values) != 1 or not scales:
+            return "Printed size. Each view turns it into a distance in the model by its own scale."
+        parts = ["{} at {}".format(self.words.length(values[0] * scale), self.words.scale(scale)) for scale in scales[:3]]
+        if len(scales) > 3:
+            parts.append("other distances at {}".format(counted(len(scales) - 3, "other scale")))
+        return "{} on the sheet is {}.".format(self.words.sheet(values[0]), _join(parts))
+
+
+# -- a project that has changed ----------------------------------------------------------------
+
+def alike(one, other):
+    """Whether two values are the same, numbers as exactly as a crop has to read back."""
+    if isinstance(one, (list, tuple)) and isinstance(other, (list, tuple)):
+        return len(one) == len(other) and all(alike(a, b) for a, b in zip(one, other))
+    if isinstance(one, (int, float)) and isinstance(other, (int, float)):
+        return abs(one - other) <= SAME_PLACE
+    return one == other
+
+
+def _planned_from(facts):
+    """[(its name, value)] of all that a view's change comes from."""
+    return [("Its place on a sheet", [facts["on"], facts["turned"]]), ("Its scope box", facts["scope_id"]), ("Its scale", facts["scale"]),
+            ("Its crop", [facts["frame"], facts["box"], facts["corners"]]), ("Its annotation crop", facts["offsets"]),
+            ("How far it sees", None if facts["plan"] else depth_in_project(facts["frame"], facts["depth"]))]
+
+
+def _difference(shown, now, before, facts):
+    """What is different for a view of which one plan knows ``before`` and the other ``facts``, in a sentence, or None."""
+    for (name, one), (_, other) in zip(_planned_from(before), _planned_from(facts)):
+        if not alike(one, other):
+            return name + " is not what it was."
+    one, other = [[plan.decisions[facts["view"]][name] for name in ("box", "by", "outline", "offsets", "detach")] for plan in (shown, now)]
+    return None if alike(one, other) else "It would come out differently."
+
+
+def surprises(shown, now):
+    """[{"view": name, "what"}]: where a fresh plan for the same views does something else than the one on screen, or does it to
+    something else."""
+    found, later = [], dict((facts["view"], facts) for facts in now.changing())
+    for facts in shown.changing():
+        other = later.get(facts["view"])
+        what = _difference(shown, now, facts, other) if other else u"It would no longer change. {}".format(now.decisions[facts["view"]]["why"])
+        if what:
+            found.append({"view": facts["name"], "what": what})
+    return found
+
+
+def same_run(one, other):
+    """Whether two plans change the same views, in the same way."""
+    return [facts["view"] for facts in one.changing()] == [facts["view"] for facts in other.changing()] and not surprises(one, other)

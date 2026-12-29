@@ -90,6 +90,7 @@ none has had its live Revit check.
 | `copy-filters` | Graphics | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `renumber-along-path` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `grid-bubbles` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
+| `crop-adjust` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `pattern-studio` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `reload-pyrevit` | Support | `pyrevit-sample` | GPL-3.0-only |
 
@@ -892,6 +893,8 @@ fragment, a guide and light and dark icons, and nothing it shares with another t
 | `preview_frame.py` | Turns a preview to match a view that looks straight down the curves' plane |
 | `changes.py` | Transactions that do all of their work or none, and calls that Revit may turn down |
 | `line_elements.py` | Draws lines in the place of a model, detail or symbolic line, with its settings |
+| `words.py` | Names in the order people count in, and counted nouns |
+| `remembered.py` | Keeps a tool's settings for the next time, for one user on one computer |
 
 A window opens no larger than the primary screen's work area, whatever size the tool asks for.
 

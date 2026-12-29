@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-crops] {{ tab_display }} crop tools
+
+## [TB-{{ tab_id }}-crops-views] Views Panel
+
+```yaml
+tools:
+  - id: crop-adjust
+    display_name: Bulk Crop Adjust
+    type: PushButton
+    category: views
+    risk: Medium
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Expand, shrink or resize the crop regions of the picked views, by a distance on the sheet or in the model, with their annotation crops, after a live preview. One undoable step.
+    source_path: {{ button_path }}
+```

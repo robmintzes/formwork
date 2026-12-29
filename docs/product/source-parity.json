@@ -977,6 +977,58 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R19",
+      "title": "Bulk Crop Adjust",
+      "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Views.panel/views.stack/CropAdjust.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Views.panel/views.stack/CropAdjust.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/crop_adjust/script.py.tmpl",
+            "formwork_engine/templates/crop_adjust/reader.py.tmpl",
+            "formwork_engine/templates/crop_adjust/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Views.panel/views.stack/CropAdjust.pushbutton/crop_model.py",
+          "targets": [
+            "formwork_engine/templates/crop_adjust/plan.py.tmpl",
+            "formwork_engine/templates/crop_adjust/reader.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Views.panel/views.stack/CropAdjust.pushbutton/crop_adjust_ui.html",
+          "targets": [
+            "formwork_engine/templates/crop_adjust/tool.html.tmpl",
+            "formwork_engine/templates/crop_adjust/tool.css.tmpl",
+            "formwork_engine/templates/crop_adjust/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Views.panel/views.stack/CropAdjust.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/crop_adjust/spec.md.tmpl",
+            "formwork_engine/templates/crop_adjust/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Views.panel/views.stack/CropAdjust.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/crop_adjust/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "docs/toolbar/tools/crop-adjust.md",
+          "targets": [
+            "formwork_engine/templates/crop_adjust/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }
