@@ -1119,15 +1119,20 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   one and taking it back, and the new elements selected in the end.
 - **Written anew:** all of it.
 - **Changed, because it lost what it needn't:**
-  - Within a category the type of the element is changed. The source deleted it there, too, with its dimensions.
+  - Where Revit can change the type of the element, it does. The source deleted it there, too, with its dimensions.
   - A tag moves to the new element (`IndependentTag.AddReferences`, since 2022) and stays itself. The source made another one, and lost those that were on several elements. When
-    Revit refuses that, another one is made as in the source.
+    Revit refuses that, another one is made as in the source. Material tags and keynotes are lost, with the reason: the source made others, which would have shown something else.
 - **Changed, because the new element could be wrong without a word:**
-  - Its place is measured and put right. Where Revit counts the height from depends on the family, and the source didn't look at what came of it.
-  - A mirrored or flipped element is mirrored again. The source knew nothing of that.
+  - Its place is measured and put right, by its offset, because what stands on a level can't be moved up or down. Where Revit counts the height from depends on the family, and the
+    source didn't look at what came of it.
+  - A mirrored or flipped element is mirrored again. The source knew nothing of that, nor of what hangs upside down.
   - An element in another design option than the active one, in a group or an assembly, or in another family is left out with the reason. The source put the new one into
     the active option.
-  - Revit's own parameters are found by their number and shared ones by their GUID, and a name that is there twice counts for nothing. The source took the first of that name.
+  - Revit's own parameters are found by their number and shared ones by their GUID, and a name that is there twice counts for nothing. The source took the first of that name. A
+    length is not given to an angle of the same name.
+  - Before the old element is deleted, that is tried and taken back, to see what else would go. What the window didn't list stops it. The source relied on what Revit calls the
+    dependents of an element.
+  - Shared families in the old one, dimensions that only lose a segment, and connected pipes, ducts and circuits are listed.
 - **Changed in the run:** each element has a transaction of its own in one step to undo, so that one that Revit refuses costs the others nothing. The source did all or nothing.
   A pinned element is left out and doesn't stop the others, and the new one is pinned again.
 - **Changed in the list:** elements of one type that go the same way are one entry. The source had a row for each. It also works in a view that can't have tags.

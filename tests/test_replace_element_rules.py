@@ -10,7 +10,9 @@ from tests.support.replace_element import loaded
 from tests.test_tool_ports import profile
 
 NOT_THERE, SET_BY_TYPE, OTHER_KIND = "The new type doesn't have it.", "The new type sets it itself.", "It is another kind of value there."
-BOUND, NO_FIT = "It belongs to another annotation.", "This tag can't be on the new category."
+TWICE, DRIVEN = "There are several with this name.", "The old type set it itself."
+BOUND, NO_FIT, BY_HAND = "It belongs to another annotation.", "This tag can't be on the new category.", "Material tags and keynotes have to be placed again."
+FITS, OTHER = "any", "boxed"             # tag types that can be on the new type; "mark" can't
 
 
 class RulesCase(unittest.TestCase):
@@ -20,31 +22,40 @@ class RulesCase(unittest.TestCase):
         cls.rules = context.__enter__().rules
         cls.addClassCleanup(context.__exit__, None, None, None)
 
-    def value(self, name, kind="String", shown="x"):
-        return {"key": "named " + name, "name": name, "kind": kind, "value": shown, "shown": shown, "twice": False}
+    def value(self, name, kind="String", shown="x", **more):
+        return dict({"key": "named " + name, "name": name, "kind": kind, "value": shown, "shown": str(shown), "twice": False, "driven": False}, **more)
 
-    def tag(self, key="1", category=5, **more):
-        return dict({"id": key, "type": "mark", "type_name": "Tag : Mark", "category": category, "several": False, "bound": False}, **more)
+    def there(self, kind="String", value="", **more):
+        return dict({"kind": kind, "read_only": False, "twice": False, "value": value}, **more)
+
+    def tag(self, key="1", kind="mark", *others, why=""):
+        return {"id": key, "type": kind, "type_name": "Tag : " + kind, "why": why, "others": list(others)}
 
     def element(self, key, **more):
-        return dict({"id": key, "name": "Chair : A", "category": "Furniture", "type": "chair-a", "type_mark": "F1", "why": "", "why_new": "", "pinned": False, "host": "", "mirrored": False,
-                     "values": [], "tags": [], "goes": []}, **more)
+        return dict({"id": key, "name": "Chair : A", "category": "Furniture", "type": "chair-a", "type_mark": "F1", "why": "", "why_new": "", "pinned": False, "host": "", "floor": False,
+                     "mirrored": False, "upside_down": False, "connected": False, "values": [], "tags": [], "goes": [], "dimensions": []}, **more)
 
     def target(self, **more):
-        return dict({"id": "cabinet", "name": "Cabinet : B", "category": "Casework", "type_mark": "C1", "takes": [], "why": "", "keys": {}, "tags": [7], "flips": True}, **more)
+        return dict({"id": "cabinet", "name": "Cabinet : B", "category": "Casework", "type_mark": "C1", "takes": [], "why": "", "keys": {}, "tag_types": [FITS, OTHER], "flips": True, "floor": False}, **more)
 
     def build(self, elements, target=None, **state):
         return self.rules.build(elements, target or self.target(), dict({"type": "cabinet"}, **state))
+
+    def dimension(self, key, *others, name="Dimensions"):
+        return {"id": key, "name": name, "others": list(others)}
 
 
 class PlaceTests(RulesCase):
     def test_mirror_images(self):
         east, north, west, south = (1, 0, 0), (0, 1, 0), (-1, 0, 0), (0, -1, 0)
-        for one, other, mirrored in (((east, north), (north, west), False), ((east, north), (west, south), False), ((east, north), (west, north), True), ((east, north), (east, south), True),
-                                     ((west, north), (east, south), False)):
-            self.assertEqual(self.rules.is_mirrored(*one, *other), mirrored)
+        for hand, facing, mirrored in ((east, north, False), (north, west, False), (west, south, False), (west, north, True), (east, south, True)):
+            self.assertEqual((self.rules.is_mirrored(hand, facing), self.rules.is_mirrored(hand, facing, True)), (mirrored, not mirrored), "what hangs head down is seen from its other side")
         self.assertEqual([self.rules.is_level(way) for way in ((1, 0, 0), (0.8, 0, 0.6), (1, 0, 0.0001))], [True, False, True])
         self.assertEqual([self.rules.is_near((1, 2, 3), (1, 2, 3 + off)) for off in (0, 0.0009, 0.0011, -0.0011)], [True, True, False, False])
+
+    def test_the_same_value(self):
+        for one, other, same in ((1.0, 1.0 + 1e-12, True), (1.0, 1.0001, False), (1000.0, 1000.0 + 1e-7, True), ("a", "a", True), ("a", "", False), (0, 0.0, True), (None, 0, False), (3, 4, False)):
+            self.assertEqual(self.rules.is_same(one, other), same, (one, other))
 
 
 class RowTests(RulesCase):
@@ -60,39 +71,80 @@ class RowTests(RulesCase):
             self.assertEqual((row["way"], row["why"]), (way, why))
         self.assertEqual([self.build([self.element(key, pinned=True)], self.target(takes=["a"]), pinned=True)["rows"][0]["way"] for key in "ac"], ["changed", "replaced"])
 
-    def test_what_is_lost(self):
-        element = self.element("a", values=[self.value("Same"), self.value("Gone", shown="Oak"), self.value("Follows"), self.value("Number", "Double", "3")])
-        keys = {"named " + name: {"name": name, "kind": "String", "read_only": name == "Follows"} for name in ("Same", "Follows", "Number")}
-        for takes in ([], ["a"]):
-            lost = [("Gone", "Oak", NOT_THERE), ("Follows", "x", SET_BY_TYPE), ("Number", "3", OTHER_KIND)]
-            [row] = self.build([element], self.target(keys=keys, takes=takes))["rows"]
-            self.assertEqual([(each["name"], each["shown"], each["why"]) for each in row["lost"]], lost)
-        both = [dict(self.value("Same", shown=shown), twice=True) for shown in ("Oak", "Ash")]
-        for takes, lost in (([], [("Oak", "There are several with this name."), ("Ash", "There are several with this name.")]), (["a"], [])):
-            [row] = self.build([self.element("a", values=both)], self.target(keys=keys, takes=takes))["rows"]
-            self.assertEqual([(each["shown"], each["why"]) for each in row["lost"]], lost)
+    def test_what_is_lost_and_what_comes_along(self):
+        number, yes = "Double autodesk.spec.aec:length", "Integer autodesk.spec:spec.bool"
+        cases = (  # the old value, the new parameter, why it is lost or None when nothing is said, and whether it is given to the new one
+            (self.value("a"), self.there(), None, True), (self.value("a"), None, NOT_THERE, False), (self.value("a"), self.there(read_only=True), SET_BY_TYPE, False),
+            (self.value("a"), self.there(read_only=True, value="x"), None, False), (self.value("a", number, 3.0), self.there(), OTHER_KIND, False),
+            (self.value("a", number, 3.0), self.there("Double autodesk.spec.aec:angle", 0.0), OTHER_KIND, False), (self.value("a"), self.there(twice=True), TWICE, False),
+            (self.value("a", twice=True), self.there(), TWICE, False), (self.value("a", twice=True), None, NOT_THERE, False),
+            # a zero, a box that isn't checked, an empty text and "none" are given to the new one, and are nothing to lose
+            (self.value("a", yes, 0), self.there(yes, 1), None, True), (self.value("a", number, 0.0), self.there(number, 1.5), None, True), (self.value("a", shown=""), self.there(value="TBD"), None, True),
+            (self.value("a", yes, 0), None, None, False), (self.value("a", shown=""), None, None, False), (self.value("a", number, 0.0), self.there(), None, False),
+            (self.value("a", shown="", twice=True), self.there(), None, False), (self.value("a", "ElementId 7", -1), None, None, False), (self.value("a", "ElementId 7", 12), None, NOT_THERE, False),
+            (self.value("a", yes, -1), None, NOT_THERE, False), (self.value("a", yes, 0), self.there(yes, 1, read_only=True), SET_BY_TYPE, False),
+            # nobody has set it: it is only worth a word when the new one could say the same
+            (self.value("a", number, 3.0, driven=True), self.there(number, 2.0), DRIVEN, False), (self.value("a", number, 3.0, driven=True), self.there(number, 3.0), None, False),
+            (self.value("a", number, 0.0, driven=True), self.there(number, 3.0), None, False), (self.value("a", number, 3.0, driven=True), None, None, False),
+            (self.value("a", number, 3.0, driven=True), self.there(number, 2.0, read_only=True), None, False), (self.value("a", number, 3.0, driven=True), self.there(yes, 2), None, False),
+            (self.value("a", number, 3.0, driven=True), self.there(number, 2.0, twice=True), None, False))
+        for value, there, why, kept in cases:
+            for takes in ([], ["a"]):
+                [row] = self.build([self.element("a", values=[value])], self.target(keys={"named a": there} if there else {}, takes=takes))["rows"]
+                self.assertEqual(([(each["key"], each["name"], each["shown"], each["why"]) for each in row["lost"]], row["keeps"]),
+                                 ([("named a", "a", value["shown"], why)] if why else [], ["named a"] if kept else []), (value, there, takes))
+        both = [self.value("a", shown=shown, twice=True) for shown in ("Oak", "Ash")]
+        for takes, lost in (([], [("Oak", TWICE), ("Ash", TWICE)]), (["a"], [])):
+            [row] = self.build([self.element("a", values=both)], self.target(keys={"named a": self.there(twice=True)}, takes=takes))["rows"]
+            self.assertEqual(([(each["shown"], each["why"]) for each in row["lost"]], row["keeps"]), (lost, []), "an element that stays keeps both, if the type has both")
 
     def test_what_becomes_of_a_tag(self):
-        for more, tags, how, to, why in (
-                (dict(category=7), {}, "moves", "", ""), (dict(category=7), {"mark": "other"}, "moves", "", ""), (dict(category=7, several=True), {}, "moves", "", ""),
-                (dict(category=7, bound=True), {}, "lost", "", BOUND), (dict(), {}, "lost", "", NO_FIT), (dict(), {"mark": ""}, "lost", "", NO_FIT), (dict(), {"mark": "other"}, "other", "other", ""),
-                (dict(several=True), {"mark": "other"}, "leaves", "", NO_FIT)):
-            [row] = self.build([self.element("a", tags=[self.tag(**more)])], tags=tags)["rows"]
-            self.assertEqual([(tag["how"], tag["to"], tag["why"]) for tag in row["tags"]], [(how, to, why)], more)
+        for tag, tags, how, to, why in (
+                (self.tag(kind=FITS), {}, "moves", "", ""), (self.tag(kind=FITS), {FITS: OTHER}, "moves", "", ""), (self.tag("1", FITS, "x"), {}, "moves", "", ""),
+                (self.tag(kind=FITS, why=BOUND), {FITS: OTHER}, "lost", "", BOUND), (self.tag("1", FITS, "x", why=BY_HAND), {}, "leaves", "", BY_HAND),
+                (self.tag(), {}, "lost", "", NO_FIT), (self.tag(), {"mark": ""}, "lost", "", NO_FIT), (self.tag(), {"mark": OTHER}, "other", OTHER, ""),
+                (self.tag(), {"mark": "gone"}, "lost", "", NO_FIT), (self.tag("1", "mark", "x"), {"mark": OTHER}, "leaves", "", NO_FIT), (self.tag("1", "mark", ""), {}, "leaves", "", NO_FIT)):
+            [row] = self.build([self.element("a", tags=[tag])], tags=tags)["rows"]
+            self.assertEqual([(each["how"], each["to"], each["why"]) for each in row["tags"]], [(how, to, why)], (tag, tags))
+
+    def test_a_tag_that_two_share(self):
+        """There is no place left to stay for a tag when all that it is on is replaced."""
+        two = [self.element("a", tags=[self.tag("t", "mark", "b")]), self.element("b", tags=[self.tag("t", "mark", "a")])]
+        for tags, how in (({}, "lost"), ({"mark": OTHER}, "other")):
+            model = self.build(two, tags=tags)
+            self.assertEqual(([row["tags"][0]["how"] for row in model["rows"]], [(tag["how"], tag["count"]) for tag in model["groups"][0]["tags"]]), ([how] * 2, [(how, 1)]), "one tag, not two")
+            self.assertEqual(model["deletes"], [{"name": "Tags", "count": 1}] if how == "lost" else [])
+        for other in (dict(why="It is in a group."), dict(id="c")):
+            model = self.build([two[0], dict(two[1], **other)])
+            self.assertEqual(model["rows"][0]["tags"][0]["how"], "leaves", "one of them stays")
+        self.assertEqual(self.build(two, self.target(takes=["b"]))["rows"][0]["tags"][0]["how"], "leaves", "one of them only gets another type")
+
+    def test_dimensions(self):
+        """One needs two places. It goes when fewer are left, and else it only gets shorter."""
+        for others, names in ((["w"], ["Dimensions"]), ([], ["Dimensions"]), (["w", "x"], ["Dimension segments"]), (["w", "w"], ["Dimension segments"]), (["w", "b"], ["Dimensions"]),
+                              (["", ""], ["Dimension segments"]), (["w", "x", "b"], ["Dimension segments"])):
+            rows = self.build([self.element("a", dimensions=[self.dimension("d", *others)]), self.element("b")])["rows"]
+            self.assertEqual([each["name"] for each in rows[0]["goes"]], names, others)
+        [row] = self.build([self.element("a", goes=[{"id": "x", "name": "Walls"}], dimensions=[self.dimension("d", "w", "x"), self.dimension("e", "w")])])["rows"]
+        self.assertEqual([each["id"] for each in row["goes"]], ["x", "part of d", "e"], "what only gets shorter may not be deleted")
 
     def test_what_only_goes_with_a_new_element(self):
-        element = self.element("a", host="Walls", mirrored=True, goes=[{"id": "d", "name": "Dimensions"}], tags=[self.tag()])
-        for takes, flips, found in (([], False, ("Walls", True, 1, 1)), ([], True, ("Walls", False, 1, 1)), (["a"], False, ("", False, 0, 0))):
+        element = self.element("a", host="Walls", mirrored=True, upside_down=True, connected=True, goes=[{"id": "d", "name": "Dimensions"}], tags=[self.tag()])
+        for takes, flips, found in (([], False, ("Walls", True, True, True, 1, 1)), ([], True, ("Walls", False, True, True, 1, 1)), (["a"], False, ("", False, False, False, 0, 0))):
             [row] = self.build([element], self.target(takes=takes, flips=flips))["rows"]
-            self.assertEqual((row["host"], row["mirrored"], len(row["goes"]), len(row["tags"])), found)
+            self.assertEqual((row["host"], row["mirrored"], row["upside_down"], row["connected"], len(row["goes"]), len(row["tags"])), found)
+        for on_floor, takes_floor, host in ((True, True, ""), (True, False, "Floors"), (False, True, "Floors")):
+            [row] = self.build([self.element("a", host="Floors", floor=on_floor)], self.target(floor=takes_floor))["rows"]
+            self.assertEqual(row["host"], host)
 
 
 class ListTests(RulesCase):
     def test_equal_ones_are_one_entry(self):
         oak, ash = self.value("Finish", shown="Oak"), self.value("Finish", shown="Ash")
-        elements = [self.element("1", values=[oak], tags=[self.tag("a"), self.tag("b", 7)], goes=[{"id": "x", "name": "Dimensions"}, {"id": "y", "name": "Dimensions"}]),
-                    self.element("2", values=[ash], tags=[self.tag("c")], host="Walls"), self.element("3", values=[oak], pinned=True, host="Walls"),
-                    self.element("4", name="Chair : 10", type="chair-10"), self.element("5", name="Chair : 9", type="chair-9"), self.element("6", why="No."), self.element("7", why="Never.")]
+        elements = [self.element("1", values=[oak], tags=[self.tag("a"), self.tag("b", FITS)], goes=[{"id": "x", "name": "Dimensions"}, {"id": "y", "name": "Dimensions"}], connected=True),
+                    self.element("2", values=[ash], tags=[self.tag("c")], host="Walls", goes=[{"id": "y", "name": "Dimensions"}]),
+                    self.element("3", values=[oak], pinned=True, host="Walls", upside_down=True), self.element("4", name="Chair : 10", type="chair-10", goes=[{"id": "x", "name": "Dimensions"}]),
+                    self.element("5", name="Chair : 9", type="chair-9", tags=[self.tag("a")]), self.element("6", why="No."), self.element("7", why="Never.")]
         model = self.build(elements, pinned=True)
         self.assertEqual([(group["name"], group["way"], group["why"], group["count"], group["ids"]) for group in model["groups"]], [
             ("Chair : 9", "replaced", "", 1, ["5"]), ("Chair : 10", "replaced", "", 1, ["4"]), ("Chair : A", "replaced", "", 3, ["1", "2", "3"]),
@@ -100,18 +152,26 @@ class ListTests(RulesCase):
         group = model["groups"][2]
         self.assertEqual(group["lost"], [{"name": "Finish", "why": NOT_THERE, "count": 3, "shown": ["Oak", "Ash"]}])
         self.assertEqual([(tag["how"], tag["count"]) for tag in group["tags"]], [("lost", 2), ("moves", 1)])
-        self.assertEqual((group["goes"], group["hosts"], group["pinned"], group["mirrored"]), ([{"name": "Dimensions", "count": 2}], [{"name": "Walls", "count": 2}], 1, 0))
+        self.assertEqual((group["goes"], group["hosts"]), ([{"name": "Dimensions", "count": 2}], [{"name": "Walls", "count": 2}]), "a dimension between two of them is one")
+        self.assertEqual([group[flag] for flag in ("pinned", "mirrored", "upside_down", "connected")], [1, 0, 1, 1])
         self.assertEqual(model["counts"], {"changed": 0, "replaced": 5, "left": 2, "pinned": 0})
+        self.assertEqual(model["deletes"], [{"name": "Dimensions", "count": 2}, {"name": "Tags", "count": 2}], "each once, also over two entries")
         self.assertEqual(model["primary"], {"label": "Replace 5 elements", "enabled": True, "why": ""})
+
+    def test_one_value_lost_for_two_reasons(self):
+        elements = [self.element("1", values=[self.value("Width", "Double", 3.0)]), self.element("2", values=[self.value("Width", "Integer", 4), self.value("Depth", shown="5")])]
+        [group] = self.build(elements, self.target(keys={"named Width": self.there("Double", 1.0, read_only=True)}))["groups"]
+        self.assertEqual([(each["name"], each["why"], each["shown"]) for each in group["lost"]], [("Width", SET_BY_TYPE, ["3.0"]), ("Width", OTHER_KIND, ["4"]), ("Depth", NOT_THERE, ["5"])])
 
     def test_the_button(self):
         none = self.rules.build([self.element("a")], None, {})
-        self.assertEqual((none["primary"], none["rows"], none["target"]), ({"label": "Replace", "enabled": False, "why": "Choose the type to put in its place."}, [], ""))
+        self.assertEqual((none["primary"], none["rows"], none["target"], none["deletes"]), ({"label": "Replace", "enabled": False, "why": "Choose the type to put in its place."}, [], "", []))
         self.assertEqual(self.rules.build([self.element("a"), self.element("b")], None, {})["primary"]["why"], "Choose the type to put in their place.")
         self.assertEqual(self.build([self.element("a")])["primary"]["label"], "Replace 1 element")
         self.assertEqual(self.build([self.element("a", why="No.")])["primary"], {"label": "Replace", "enabled": False, "why": "No."})
         self.assertEqual(self.build([self.element("a", why="No."), self.element("b", why="No.")])["primary"]["why"], "None of them can get this type. The reasons are listed.")
-        self.assertEqual(self.build([])["primary"]["enabled"], False)
+        for target in (None, self.target()):
+            self.assertEqual(self.rules.build([], target, {})["primary"], {"label": "Replace", "enabled": False, "why": "The picked elements are no longer there."})
 
     def test_a_damaged_state(self):
         for state in ({}, {"type": None, "pinned": None, "tags": None}, {"tags": "no"}):
@@ -134,10 +194,10 @@ class ListTests(RulesCase):
 
 class ReportTests(RulesCase):
     def test_what_the_report_says(self):
-        good = {"id": "a", "name": "Chair : A", "way": "replaced", "reason": "", "lost": [], "tags": 0, "again": 0}
-        bad, less, without = dict(good, reason="No."), dict(good, lost=["Mark"]), dict(good, tags=1)
+        good = {"id": "a", "name": "Chair : A", "way": "replaced", "reason": "", "lost": [], "tags": 0, "notes": []}
+        bad, less, without, noted = dict(good, reason="No."), dict(good, lost=["Mark"]), dict(good, tags=1), dict(good, notes=["The leader of a tag runs another way now."])
         for done, whole, status, summary, rows in (
-                ([good, good], 2, "success", "Replaced 2 elements", []), ([good], 1, "success", "Replaced 1 element", []), ([dict(good, again=1)], 1, "success", "Replaced 1 element", []),
+                ([good, good], 2, "success", "Replaced 2 elements", []), ([good], 1, "success", "Replaced 1 element", []), ([noted], 1, "partial", "Replaced 1 element", [noted]),
                 ([good, bad], 2, "partial", "Replaced 1 of 2 elements", [bad]), ([bad], 1, "failed", "Nothing was replaced", [bad]), ([less], 1, "partial", "Replaced 1 element", [less]),
                 ([without, good], 2, "partial", "Replaced 2 elements", [without])):
             self.assertEqual(self.rules.report(done, whole, ["W"]), {"status": status, "summary": summary, "rows": rows, "warnings": ["W"]})

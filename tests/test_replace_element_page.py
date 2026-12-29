@@ -130,16 +130,16 @@ def away(host, yes):
 
 
 def break_preview(host, yes):
-    reader = _script().reader
+    writer = _script().writer
     if yes:
-        host.probe = reader.probe
+        host.probe = writer.probe
 
         def probe(*arguments):
             raise ValueError("Not now.")
-        reader.probe = probe
+        writer.probe = probe
         _changed(host)
     else:
-        reader.probe = host.probe
+        writer.probe = host.probe
 
 
 def refuse_all(host):
@@ -154,13 +154,18 @@ def lose_tags(host):
     _script().writer._is_on = lambda tag, element: False
 
 
+def straight_leaders(host):
+    """Revit refuses to lay any leader."""
+    _script().writer._give_leader = lambda tag, look, made: False
+
+
 def warn(host):
     writer = _script().writer
     real = writer.one_by_one
 
-    def one_by_one(doc, name, works, warnings):
+    def one_by_one(doc, name, works, warnings, check):
         warnings.append("Highlighted elements overlap.")
-        return real(doc, name, works, warnings)
+        return real(doc, name, works, warnings, check)
     writer.one_by_one = one_by_one
 
 
@@ -189,7 +194,7 @@ def no_pictures(host):
 
 
 CONTROLS = {function.__name__: function for function in
-            (gone, gone_all, set_mark, quoted, dimension, pin_all, remove_type, no_tag_fits, more_values, serials, away, break_preview, refuse_all, lose_tags, warn, unsure,
+            (gone, gone_all, set_mark, quoted, dimension, pin_all, remove_type, no_tag_fits, more_values, serials, away, break_preview, refuse_all, lose_tags, straight_leaders, warn, unsure,
              breaks, no_pictures)}
 
 
@@ -651,6 +656,16 @@ assert.equal(state(), "Nothing replaced yet");
 assert.equal($("short-note").textContent, "Deletes 1 dimension and 2 tags. 1 value is lost.");
 ''')
 
+    def test_one_that_hangs_head_down_with_pipes_on_it(self):
+        self.run_page(r'''
+await open();
+await pick(CABINET);
+const [only] = cards();
+assert.deepEqual(losses(only), ["Deletes 2 nested families and 1 dimension segment with it.", "1 tag is lost: Furniture Tag : Mark. This tag can't be on the new category.",
+  "It hangs upside down now. The new one stands upright.", "It is connected to pipes, ducts or circuits. The new one isn't."]);
+assert.match(note(), /Deletes 2 nested families, 1 dimension segment and 1 tag\./);
+''', "hangs")
+
     def test_the_type_of_the_same_category_is_changed_and_another_one_is_replaced(self):
         self.run_page(r'''
 await open();
@@ -1012,6 +1027,17 @@ assert.match(reportText(), /Revit also says.*Revit warns: Highlighted elements o
 assert.doesNotMatch(reportText(), /Tags that are gone/, "a changed element keeps its tags");
 await serve("init_data"); await serve();
 ''', "one")
+
+    def test_leaders_that_run_another_way(self):
+        self.run_page(r'''
+await control("straight_leaders");
+await open();
+await pick(CABINET);
+await replace();
+assert.match(reportText(), /What else is different.*The leader of a tag runs another way now\./);
+assert.doesNotMatch(reportText(), /Tags that are gone/);
+await serve("init_data"); await serve();
+''')
 
     def test_tags_that_are_gone_are_counted_per_element(self):
         self.run_page(r'''

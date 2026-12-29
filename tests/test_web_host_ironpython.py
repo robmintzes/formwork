@@ -748,6 +748,8 @@ sys.path[:0] = [case["lib"], case["support"], case["tool"]]
 import revit_replace
 doc = revit_replace.project()
 doc.chairs[0].said = dict(doc.chairs[0].said, Comments=u"F\u00fcr M\u00f6bel")
+doc.adds_level, doc.kinds["Oak"].Family.flips = False, "facing"
+revit_replace.Dimension(doc, [doc.chairs[0], doc.table, doc.door.Host])
 found = revit_replace.modules(doc)
 for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
     sys.modules[name] = found[name]
@@ -759,7 +761,7 @@ from bimxbert_web.bridge import dumps
 def run(keys, name, **state):
     kind = doc.kinds[name]
     elements = reader.read(doc, keys)
-    target = reader.probe(doc, kind, [doc.GetElement(key) for key in keys])
+    target = writer.probe(doc, kind, elements)
     plan = rules.build(elements, target, dict(state, type=kind.UniqueId))
     done, new = writer.run(doc, plan, elements)
     return {"groups": [dict((key, value) for key, value in group.items() if key != "ids") for group in plan["groups"]], "primary": plan["primary"], "done": done,
@@ -1765,7 +1767,7 @@ class IronPythonWebHostTests(unittest.TestCase):
             self.assertEqual((found[name]["primary"]["label"], found[name]["done"]["status"], found[name]["done"]["warnings"], found[name]["surprises"]), (label, "success", [], []), details)
         [group] = found["first"]["groups"]
         self.assertEqual((group["count"], group["way"], [tag["how"] for tag in group["tags"]], group["goes"], group["mirrored"]),
-                         (3, "replaced", ["lost", "moves", "leaves"], [{"name": "Dimensions", "count": 1}], 1), details)
+                         (3, "replaced", ["lost", "moves", "leaves"], [{"name": "Dimension segments", "count": 1}, {"name": "Dimensions", "count": 1}], 0), details)
         self.assertEqual((found["marks"], found["comments"], found["events"]), (["1", "2", "3"], "Für Möbel", "one step: Replace Element"), details)
         self.assertIn("60 x 200 grün", [each["name"] for each in found["types"]], details)
         self.assertEqual(sorted(found["tags"]), [1, 1, 1], details)

@@ -19,6 +19,7 @@
   var VALUE_HEADS = {
     "The new type doesn't have it.": "The new type doesn't have",
     "The new type sets it itself.": "The new type sets these itself",
+    "The old type set it itself.": "The old type set these itself, and the new one doesn't",
     "It is another kind of value there.": "The new type has another kind of value for"
   };
   var HOSTS = { Walls: "a wall", Ceilings: "a ceiling", Floors: "a floor", Roofs: "a roof" };
@@ -447,9 +448,10 @@
   /* ================================================================
      The cards
      ================================================================ */
+  var GOES = { "Dimensions": ["dimension"], "Dimension segments": ["dimension segment"], "Nested families": ["nested family", "nested families"], "Tags": ["tag"] };
   function goesWords(goes) {
     return goes.map(function (each) {
-      return each.name === "Dimensions" ? count(each.count, "dimension") : each.name + " (" + each.count + ")";
+      return has(GOES, each.name) ? count(each.count, GOES[each.name][0], GOES[each.name][1]) : each.name + " (" + each.count + ")";
     });
   }
   function wayWords(way, number) {
@@ -500,6 +502,14 @@
     if (group.mirrored) {
       lines.push({ tone: "note", words: (group.count === 1 ? "It" : group.mirrored + " of " + group.count) +
         " won't be mirrored. The new family can't be." });
+    }
+    if (group.upside_down) {
+      lines.push({ tone: "note", words: (group.count === 1 ? "It hangs" : group.upside_down + " of " + group.count + (group.upside_down === 1 ? " hangs" : " hang")) +
+        " upside down now. " + (group.upside_down === 1 ? "The new one stands upright." : "The new ones stand upright.") });
+    }
+    if (group.connected) {
+      lines.push({ tone: "note", words: (group.count === 1 ? "It is" : group.connected + " of " + group.count + (group.connected === 1 ? " is" : " are")) +
+        " connected to pipes, ducts or circuits. " + (group.connected === 1 ? "The new one isn't." : "The new ones aren't.") });
     }
     group.hosts.forEach(function (host) {
       var one = host.count === 1;
@@ -715,15 +725,10 @@
      ================================================================ */
   // What is deleted and what is lost, in all.
   function totals(model) {
-    var dimensions = 0, others = 0, tags = 0, values = 0;
-    model.groups.forEach(function (group) {
-      group.goes.forEach(function (each) { if (each.name === "Dimensions") dimensions += each.count; else others += each.count; });
-      group.tags.forEach(function (tag) { if (tag.how === "lost") tags += tag.count; });
-      group.lost.forEach(function (value) { values += value.count; });
-    });
-    var deleted = [];
-    if (dimensions) deleted.push(count(dimensions, "dimension"));
-    if (tags) deleted.push(count(tags, "tag"));
+    var values = sum(model.groups, function (group) { return sum(group.lost, function (value) { return value.count; }); });
+    // Two cards can share a dimension or a tag, so these are counted where each is one.
+    var known = model.deletes.filter(function (each) { return has(GOES, each.name); }), deleted = goesWords(known);
+    var others = sum(model.deletes, function (each) { return has(GOES, each.name) ? 0 : each.count; });
     if (others) deleted.push(count(others, "other thing that hangs on " + (others === 1 ? "one" : "them"), "other things that hang on them"));
     var said = [];
     if (deleted.length) said.push("Deletes " + join(deleted) + ".");
@@ -893,8 +898,7 @@
       }
     }
     // Picked ones have gone, or something is different since the user was in Revit: read the project again.
-    var older = type ? sum(model.groups, function (group) { return group.count; }) !== left() : model.old && !S.data.gone;
-    if ((older || (back !== null && asText(model) !== back)) && S.rereads < 2) {
+    if ((model.old || (back !== null && asText(model) !== back)) && S.rereads < 2) {
       var pressed = S.early;
       S.rereads += 1;
       read();
@@ -1144,8 +1148,11 @@
       (stayed.length === 1 ? "it." : "them.")) : "Revit would not make the change.") : sentence(done.summary);
     var where = unsure ? "Look at the project in Revit. One Undo takes the change back." :
       failed ? "The picked elements are as they were." : "The new elements are selected in Revit.";
-    var values = [];
-    rows.forEach(function (row) { row.lost.forEach(function (name) { values.push(name); }); });
+    var values = [], notes = [];
+    rows.forEach(function (row) {
+      row.lost.forEach(function (name) { values.push(name); });
+      row.notes.forEach(function (words) { notes.push(words); });
+    });
     var tags = {}, order = [];
     rows.forEach(function (row) {
       if (!row.tags) return;
@@ -1158,6 +1165,9 @@
         return each.thing + ", on " + count(each.number, "element");
       }) },
       { title: "Tags that are gone", lines: order.map(function (name) { return count(tags[name], "tag") + " of " + name; }) },
+      { title: "What else is different", lines: tally(notes).map(function (each) {
+        return each.number > 1 ? each.number + " x " + each.thing : each.thing;
+      }) },
       { title: "Revit also says", lines: warnings }
     ]);
     var state = done.status === "success" ? "done" : done.status === "partial" ? "partial" : "failure";

@@ -69,7 +69,7 @@ def loaded(profile: Profile, doc, alerts: list | None = None, selected=(), picks
             script = importlib.import_module("replace_script")
             script.logged, script.uidoc = [], script.revit.uidoc
             script.selection = lambda: [doc.GetElement(key) for key in picked["ids"]]
-            for module in (script, script.reader, script.writer, sys.modules[package + ".changes"]):
+            for module in (script, script.writer, sys.modules[package + ".changes"]):
                 module.log = lambda text, *args: script.logged.append(text.format(*args))
             yield script
         finally:
@@ -101,16 +101,21 @@ def furnish(doc) -> list:
 
 class PreviewHost:
     """The tool behind the browser preview. It opens on three chairs of one type, of which one is pinned, one mirrored and dimensioned, and two have tags, and on a door in a wall.
-    ``?one`` has one chair; ``?many`` sixty elements of twelve types, some in a group, with four hundred types to choose from; ``?left`` elements that can't be replaced; ``?refuses``
+    ``?one`` has one chair, and ``?hangs`` one that hangs head down, with pipes, a dimension and other families on it; ``?many`` sixty elements of twelve types, some in a group, with four hundred types to choose from; ``?left`` elements that can't be replaced; ``?refuses``
     a Revit that refuses every other one; ``?fails`` one that refuses all; ``?loses`` one that doesn't keep the Mark. A type that is chosen for the first time takes a moment to be
     tried out. Every fourth ``apply`` finds that somebody has dimensioned one meanwhile."""
 
     def __init__(self, profile: Profile, query: str = ""):
         self.doc = doc = revit_replace.project()
         self.asked, self.tried = 0, set()
-        picked = doc.chairs[:1] if query == "one" else furnish(doc) if query == "many" else doc.chairs + [doc.door]
+        picked = doc.chairs[:1] if query in ("one", "hangs") else furnish(doc) if query == "many" else doc.chairs + [doc.door]
         if query == "left":
             doc.chairs[0].GroupId, doc.chairs[1].AssemblyInstanceId = revit_replace.ElementId(9), revit_replace.ElementId(9)
+        if query == "hangs":
+            chair, connector = doc.chairs[0], types.SimpleNamespace(IsConnected=True, MEPSystem=None)
+            chair.over, chair.MEPModel = True, types.SimpleNamespace(ConnectorManager=types.SimpleNamespace(Connectors=[connector]))
+            chair.parts = [revit_replace.FamilyInstance(doc, doc.kinds["Oak"], (10, 10, 14), doc.levels[1]) for _ in range(2)]
+            revit_replace.Dimension(doc, [chair, doc.table, doc.door.Host])
         if query == "loses":
             doc.refuses_values = ("Mark",)
         self._loaded = loaded(profile, doc)
@@ -119,10 +124,10 @@ class PreviewHost:
         if query in ("refuses", "fails"):
             real = script.writer._delete
 
-            def delete(document, element, listed, kept):
-                if query == "fails" or element.Id.Value % 2:
+            def delete(document, key, listed, kept):
+                if query == "fails" or key.Value % 2:
                     raise script.writer.Refused("The element can't be deleted.")
-                real(document, element, listed, kept)
+                real(document, key, listed, kept)
             script.writer._delete = delete
         self.window = script.ReplaceElementWindow(script.uidoc, picked)
         self.bridge = importlib.import_module(layout.web_host_package(profile.config.technical) + ".bridge").Bridge(self.window)
