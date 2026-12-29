@@ -138,15 +138,13 @@ def text_of_view(view, definition):
 
 
 def _sorted_by(organization, views):
-    """(a view, the folders that it is in), of one that the Project Browser shows if there is any: for one that it leaves out, Revit may name none."""
-    best = None, []
-    for view in views[:SOME]:
-        found, _ = refused(lambda: (organization.AreFiltersSatisfied(view.Id), _items(organization, view)))
-        if found and found[1]:
-            best = view, found[1]
-            if found[0]:
-                break
-    return best
+    """(a view, the folders that it is in), of the first one that the Project Browser shows if there is any: for one that it leaves out, Revit may name none."""
+    shown = next((view for view in views if refused(lambda: organization.AreFiltersSatisfied(view.Id))[0]), None)
+    for view in ([shown] if shown is not None else []) + views[:SOME]:
+        found, _ = refused(lambda: _items(organization, view))
+        if found:
+            return view, found
+    return None, []
 
 
 def _levels(doc, views):
@@ -165,14 +163,19 @@ def _is_own(view):
     return not view.IsTemplate and not view.IsAssemblyView and "{}".format(view.ViewType) in IN_VIEWS
 
 
+def _is_3d(view):
+    """A walkthrough is a View3D, too, but not a 3D view to anybody."""
+    return view.ViewType == DB.ViewType.ThreeD
+
+
 def _folders(doc):
     """("levels", "folders") as ``project`` has them, or ([], []) when Revit doesn't say."""
     try:
         views = [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View) if _is_own(view)]
-        views.sort(key=lambda view: not isinstance(view, DB.View3D))
+        views.sort(key=lambda view: not _is_3d(view))
         levels = _levels(doc, views)
         names = definitions(doc, levels)                    # once, for there can be thousands of views
-        texts = [([text_of_view(view, name) for name in names], isinstance(view, DB.View3D)) for view in views] if levels else []
+        texts = [([text_of_view(view, name) for name in names], _is_3d(view)) for view in views] if levels else []
         return levels, rules.folders_of([([(text.AsString() or "") if text is not None else "" for text in each], is_3d) for each, is_3d in texts])
     except Exception as error:              # the views can be made without it
         log(u"3D views: the Project Browser can't be read: {}", error)
@@ -182,7 +185,7 @@ def _folders(doc):
 # -- all of it ---------------------------------------------------------------------------------
 
 def views_3d(doc):
-    return [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View3D) if _is_own(view) and view.ViewType == DB.ViewType.ThreeD]
+    return [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View3D) if _is_own(view) and _is_3d(view)]
 
 
 def read(doc, tool):

@@ -83,7 +83,8 @@ def corners_of(box):
 
 
 def are_same_corners(ones, others, within=SAME):
-    return all(any(max(abs(a - b) for a, b in zip(corner, each)) < within for each in others) for corner in ones)
+    """Whether each has all the corners of the other. A box without a size can have all of its corners at one of the other's."""
+    return all(any(max(abs(a - b) for a, b in zip(corner, each)) < within for each in there) for here, there in ((ones, others), (others, ones)) for corner in here)
 
 
 def is_same_box(one, other):
