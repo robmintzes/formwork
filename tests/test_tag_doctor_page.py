@@ -866,7 +866,7 @@ await serve("results");
 assert.ok(!shown("progress")); assert.ok(!shown("reading-box")); assert.ok(!$("found").inert);
 assert.equal(document.activeElement, $("headline"));
 assert.match(spoken[spoken.length - 1], /^Finished reading\. \d+ tags will print wrong\.$/);
-assert.equal(note(), "Look again looks at the tags in the views on sheets. It starts over, and the sheets need to be read again.");
+assert.equal(note(), "Look again looks at the tags in the views on sheets. Use it after you fix something in Revit.");
 ''')
 
     def test_blank_tags_get_one_more_look(self):

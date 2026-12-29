@@ -94,11 +94,12 @@ class TagDoctorWindow(WebToolWindow):
 
     @expose
     def start(self, scope="sheets"):
-        """Begin to look at the tags in ``scope``: {"of": how many there are}. Whatever was seen before is forgotten."""
+        """Begin to look at the tags in ``scope``: {"of": how many there are}. Whatever was seen before is forgotten, but for which sheets were read, as long as nothing in the project has changed."""
         self._at_home()
         self.read_stop()
-        self.model, self.finished, self.changed, self.read, self.sheets = None, False, False, set(), reader.sheets_of(self.doc)
-        self.project, there = reader.Project(self.doc, self.uidoc), reader.views_in(self.doc, scope, self.uidoc.ActiveView, self.sheets)
+        self.read = set() if self.changed else self.read
+        self.model, self.finished, self.changed, self.sheets = None, False, False, reader.sheets_of(self.doc)
+        self.project, there = reader.Project(self.doc, self.uidoc, self.read), reader.views_in(self.doc, scope, self.uidoc.ActiveView, self.sheets)
         self.shown, self.places = reader.shown_in(there, self.sheets), reader.view_facts(self.project, there, self.sheets)
         self.queue, self.lost, self.papers, self.tags, self.notes = reader.tags_in(self.doc, self.shown), [], None, {}, []
         self.of = len(self.queue)
@@ -269,7 +270,9 @@ class TagDoctorWindow(WebToolWindow):
         self.project, before = reader.Project(self.doc, self.uidoc, self.read), self.changed
         log("Tag Doctor: {} {}", action, len(ids))
         done = writer.act(self.doc, self.uidoc, action, [{"id": key, "name": rows[key]["tag"], "near": self.tags[key]["near"]} for key in ids], self._again)
-        self.project = reader.Project(self.doc, self.uidoc)         # what was read before says nothing about a tag that was refreshed
+        if action == rules.REFRESH:             # what was read before says nothing about these any more
+            self.read -= set(eid_int(self.doc.GetElement(key).Id) for key in [self.tags[each]["view"] for each in ids]) | set(int(self.tags[each]["owner"]) for each in ids)
+        self.project = reader.Project(self.doc, self.uidoc, self.read)
         for key in list(ids) + [row["id"] for row in done["rows"]]:         # what they say now
             tag = self.doc.GetElement(key) if key else None
             self.model = None

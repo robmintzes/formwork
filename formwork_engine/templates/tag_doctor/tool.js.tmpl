@@ -540,9 +540,10 @@
     var lead = S.lead ? S.lead + " " : "";
     if (!S.list) return { words: lead + "Looks at the tags in " + scopeWords(S.scope) + ". Nothing in the project changes.", short: "Nothing in the project changes." };
     if (S.changed) {
-      return { words: lead + "The project has changed since the tags were looked at. Look again to see it as it is.", short: "The project has changed since." };
+      return { words: lead + "The project has changed since the tags were looked at. Look again to see it as it is." + (S.hasRead ? " The sheets have to be read again then." : ""),
+        short: "The project has changed since." };
     }
-    var more = S.hasRead ? " It starts over, and the sheets need to be read again." : S.scope === S.listScope ? " Use it after you fix something in Revit." : "";
+    var more = S.scope === S.listScope ? " Use it after you fix something in Revit." : "";
     return { words: lead + "Look again looks at the tags in " + scopeWords(S.scope) + "." + more,
       short: S.lead || "Look again looks in " + scopeWords(S.scope) + "." };
   }

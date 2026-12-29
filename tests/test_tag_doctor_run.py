@@ -444,6 +444,22 @@ class ReadTests(ToolCase):
         self.assertIsNone(model["reading"])
         self.assertEqual(self.doc.events, [])
 
+    def test_what_was_read_stays_read_until_something_changes(self):
+        self.look()
+        self.read()
+        self.assertIsNone(self.look()["reading"])
+        self.window.project_changed(None, types.SimpleNamespace(GetDocument=lambda: self.doc))
+        self.assertEqual(self.look()["reading"]["tags"], 5)
+        self.read()
+        with mock.patch.object(IndependentTag, "worked_out", lambda tag: "?"):
+            self.window.project_changed(None, types.SimpleNamespace(GetDocument=lambda: self.doc))
+            self.look()
+            self.read()
+            model = self.window.results()
+            self.window.act("refresh", [self.doc.material_tags[3].UniqueId], model["revision"])
+        self.assertEqual(self.window.results()["reading"]["tags"], 1)
+        self.assertEqual(self.look()["reading"]["tags"], 5, "the others on that sheet, too: Revit has drawn it with that tag out of its place")
+
     def test_views_that_are_on_no_sheet(self):
         model = self.look("all")
         self.assertEqual([model["reading"][key] for key in ("tags", "sheets", "more", "views")], [5, 1, 1, 1])
