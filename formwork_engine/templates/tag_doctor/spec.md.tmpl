@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-tag-doctor] {{ tab_display }} tag checks
+
+## [TB-{{ tab_id }}-tag-doctor-annotation] Annotation Panel
+
+```yaml
+tools:
+  - id: tag-doctor
+    display_name: Tag Doctor
+    type: PushButton
+    category: annotation
+    risk: High
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Find the tags that will print wrong and say why. Refresh tags that are out of date, put a tag that lost its element on another, or delete such tags, each in one undoable step.
+    source_path: {{ button_path }}
+```

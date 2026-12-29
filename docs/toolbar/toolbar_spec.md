@@ -172,6 +172,16 @@ ceiling or area plan or in many, with a tag type and a place for each category. 
 of its last run. Medium risk, because one press can make thousands of them; live Revit verification is required before
 production use.
 
+## Generated tool registration: Tag Doctor
+
+The opt-in `tag-doctor` surface registers `tag-doctor` (Tag Doctor, PushButton, annotation, High risk, sandbox) in the generated
+firm's **Annotation** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/tag_doctor/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Annotation.panel/TagDoctor.pushbutton`. It finds tags that will print wrong, and opens
+sheets to read what material tags print. On request it moves tags out and back to refresh them, puts a tag that lost its element on
+another, or deletes such tags, each in a single undoable step. High risk, because it deletes tags; live Revit verification is
+required before production use.
+
 ## Generated tool registration: Legend Labels
 
 The opt-in `legend-labels` surface registers `legend-labels` (Legend Labels, PushButton, annotation, Medium risk, sandbox) in the

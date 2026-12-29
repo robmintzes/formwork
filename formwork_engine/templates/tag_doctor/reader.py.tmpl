@@ -93,12 +93,12 @@ def views_in(doc, scope, active, sheets):
 
 
 def drawn_now(doc, uidoc):
-    """The numbers of the views that Revit has drawn: those that are open, and those on open sheets."""
+    """The numbers of the views that Revit has drawn: those that are open, those on open sheets, and those that these depend on, whose tags they show."""
     found = set()
-    for open_view in uidoc.GetOpenUIViews():
-        view = doc.GetElement(open_view.ViewId)
-        if view is not None:
-            found.update([eid_int(view.Id)] + ([eid_int(key) for key in view.GetAllPlacedViews()] if isinstance(view, DB.ViewSheet) else []))
+    for view in [view for view in [doc.GetElement(each.ViewId) for each in uidoc.GetOpenUIViews()] if view is not None]:
+        placed = [doc.GetElement(key) for key in view.GetAllPlacedViews()] if isinstance(view, DB.ViewSheet) else []
+        for each in [view] + [each for each in placed if each is not None]:
+            found.update(eid_int(key) for key in (each.Id, each.GetPrimaryViewId()) if key != NONE)
     return found
 
 
@@ -156,6 +156,10 @@ class Project(object):
         self._links, self._views, self._shown, self._beside, self._twice, self._marks = {}, {}, {}, {}, None, None
         links = list(DB.FilteredElementCollector(doc).OfClass(DB.RevitLinkInstance))
         self.all_loaded = all(self.link(each.Id)["doc"] is not None for each in links)
+
+    def look_again(self, uidoc):
+        """After Revit has drawn another view."""
+        self.drawn, self._shown = drawn_now(self.doc, uidoc), {}
 
     def link(self, key):
         """{"doc": the linked project, or None while it isn't loaded, "name", "closed", "place"} of a link, or None when there is none with this id."""
@@ -306,6 +310,13 @@ def look(project, tag):
     if not found["why"] and found["kind"] == "element" and not any(each["there"] for each in found["on"]) and not found["leader"] and at is not None:
         found["near"] = beside(project, tag, view, at)
     return found
+
+
+def nothing_of(project, tag):
+    """A tag that can't be looked at, as rules.py has it."""
+    view = project.doc.GetElement(tag.OwnerViewId)
+    return {"id": tag.UniqueId, "kind": "element", "category": "", "type": "Tag", "view": view.UniqueId, "at": None, "leader": False, "text": None, "drawn": True, "hidden": "",
+            "why": "Tags that Revit doesn't tell anything about.", "on": [], "empty": [], "place": "", "near": None}
 
 
 def _of_element(project, tag, text):

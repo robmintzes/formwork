@@ -1,0 +1,266 @@
+# -*- coding: utf-8 -*-
+"""Tag Doctor: find the tags that will print wrong before a set goes out, say what is wrong in a sentence, and help to fix it.
+
+Generated, managed file. Nothing that the page asks arrives while a call runs, so the page goes through a project in short calls: ``start``, then ``go_on`` until it has finished, then
+``results``. Reading what material tags print goes the same way, sheet by sheet. After Refresh Tags by Junho Lee, and Tag Doctor by Rockwell Group Design Technology.
+"""
+from __future__ import absolute_import, print_function
+import os
+import time
+
+from pyrevit import DB, forms, revit
+from {{ package }} import remembered
+from {{ package }}.compat import eid_int
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.log import log
+import {{ ns }}_doctor_reader as reader
+import {{ ns }}_doctor_rules as rules
+import {{ ns }}_doctor_views as views
+import {{ ns }}_doctor_writer as writer
+
+__author__ = {{ author_literal }}
+__title__ = "Tag Doctor"
+TITLE = "Tag Doctor"
+HERE = os.path.dirname(os.path.abspath(__file__))
+WHILE = 0.4             # seconds that a call works before the page can say how far it is
+SCOPES = (("sheets", "Views on sheets"), ("active", "This view"), ("all", "The whole project"))
+
+
+class TagDoctorWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes an open list first
+
+    def __init__(self, uidoc):
+        self.uidoc, self.doc = uidoc, uidoc.Document
+        # What was looked up for this scan: reader.Project, {number of a view: its sheet}, {id: view} and what rules.py knows of those.
+        self.project, self.sheets, self.views, self.places = None, {}, {}, {}
+        self.queue, self.of, self.tags, self.notes, self.model = [], 0, {}, [], None        # the tags still to look at, how many there were, and what was seen
+        self.tour, self.revision, self.changed = None, 0, False
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1180, 780
+        self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user fixes things, so the list may be old."""
+        if self.doc.IsValidObject and args.GetDocument().Equals(self.doc):
+            self.changed = True
+
+    def _at_home(self):
+        """Raise a sentence for the user when the window can't work with its project now."""
+        if not self.doc.IsValidObject:
+            raise ValueError("The project this window was opened from is closed. Close this window, too.")
+        if revit.doc is None or not revit.doc.Equals(self.doc):
+            raise ValueError(u"Another project is active in Revit. Go back to {} to go on.".format(self.doc.Title))
+        if self.doc.IsReadOnly or self.doc.IsModifiable:
+            raise ValueError("Revit is busy with this project. Finish what you are doing there, then try again.")
+
+    def _seen(self):
+        if self.model is None:
+            raise ValueError("The tags have not been looked at yet. Start again.")
+
+    # -- looking
+
+    @expose
+    def init_data(self):
+        """What the page starts with: {"title": of the project, "scopes": [{"id", "name", "detail"}], "scope": the one to start with, "findings": [{"id", "name", "wrong": whether a sheet
+        prints wrong because of it}] in the order that they are listed}."""
+        self._at_home()
+        active, sheets = self.uidoc.ActiveView, reader.sheets_of(self.doc)
+        on_sheet = isinstance(active, DB.ViewSheet)
+        detail = {"sheets": "" if sheets else "No view is on a sheet yet.", "active": u"{} {}".format(active.SheetNumber, active.Name) if on_sheet else active.Name, "all": ""}
+        kept = remembered.read("tag-doctor").get("scope")
+        scope = kept if kept in dict(SCOPES) else "sheets"
+        return {"title": self.doc.Title, "scopes": [{"id": key, "name": "This sheet" if key == "active" and on_sheet else name, "detail": detail[key]} for key, name in SCOPES],
+                "scope": "active" if scope == "sheets" and not sheets else scope,
+                "findings": [{"id": key, "name": name, "wrong": key in rules.WRONG} for key, name in rules.FINDINGS]}
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Tag Doctor client error: {}", message or "(no message)")
+        if stack:
+            log("Tag Doctor client stack: {}", stack)
+        return {"logged": True}
+
+    @expose
+    def start(self, scope="sheets"):
+        """Begin to look at the tags in ``scope``: {"of": how many there are}. Whatever was seen before is forgotten."""
+        self._at_home()
+        self.read_stop()
+        self.model, self.changed, self.sheets = None, False, reader.sheets_of(self.doc)
+        self.project = reader.Project(self.doc, self.uidoc)
+        self.views = reader.views_in(self.doc, scope, self.uidoc.ActiveView, self.sheets)
+        self.queue, self.tags, self.notes = reader.tags_in(self.doc, self.views), {}, []
+        self.of = len(self.queue)
+        remembered.write("tag-doctor", {"scope": scope})
+        return {"of": self.of}
+
+    @expose
+    def go_on(self):
+        """Look at tags for a moment: {"done", "of", "finished"}. Ask again until it has finished, then ask for ``results``. To stop, don't ask again."""
+        self._at_home()
+        if self.project is None:
+            raise ValueError("The tags have not been looked at yet. Start again.")
+        until = time.time() + WHILE
+        while self.queue:
+            tag = self.queue.pop()
+            if tag.IsValidObject:
+                self._look(tag)
+            if time.time() > until:
+                break
+        if not self.queue and self.model is None:
+            self.notes, self.places = reader.notes_in(self.project, self.views), reader.view_facts(self.project, self.views, self.sheets)
+            self._judge()
+        return {"done": self.of - len(self.queue), "of": self.of, "finished": not self.queue}
+
+    def _look(self, tag):
+        try:
+            self.tags[tag.UniqueId] = reader.look(self.project, tag)
+        except Exception as error:          # one that Revit can't tell about doesn't cost the others
+            log(u"Tag Doctor: a tag can't be looked at: {}", error)
+            self.tags[tag.UniqueId] = reader.nothing_of(self.project, tag)
+
+    def _judge(self):
+        self.model = rules.build([self.tags[key] for key in sorted(self.tags)], self.notes, self.places, self.project.marks())
+        self.revision += 1
+
+    @expose
+    def results(self):
+        """The list: {"revision", "causes": [{"id", "finding", "title", "fix", "action": "refresh", "reattach", "delete" or "", "rows": [{"id", "tag", "prints": what it says, or None when nobody
+        knows, "on", "view", "sheet", "sheet_name", "what"}]}], "counts": {finding: how many}, "wrong": how many print wrong, "fine", "checked", "changed": whether the project has changed since,
+        "reading": what can still be read by opening sheets, or None: {"tags", "sheets", "time": in words, "more": tags in views that are on no sheet, "views": how many of those, "time_all"}}."""
+        self._at_home()
+        self._seen()
+        stops = rules.reading(self.model["rows"], self.places)
+        on_sheets, others = [stop for stop in stops if stop["prints"]], [stop for stop in stops if not stop["prints"]]
+        reading = {"tags": sum(len(stop["tags"]) for stop in on_sheets), "sheets": len(on_sheets), "time": rules.how_long(len(on_sheets)),
+                   "more": sum(len(stop["tags"]) for stop in others), "views": len(others), "time_all": rules.how_long(len(stops))} if stops else None
+        asked = "id", "tag", "prints", "on", "view", "sheet", "sheet_name", "what"
+        causes = [dict(cause, rows=[dict((key, row[key]) for key in asked) for row in cause["rows"]]) for cause in self.model["causes"]]
+        return dict(dict((key, self.model[key]) for key in ("counts", "wrong", "fine", "checked")), revision=self.revision, causes=causes, changed=self.changed, reading=reading)
+
+    # -- reading what Revit only knows once it has drawn a view
+
+    @expose
+    def read_start(self, everything=False):
+        """Begin to read the material tags that are not read yet, on sheets or in ``everything``: {"of": how many sheets and views}. Then comes ``open_next``, a moment for Revit to draw,
+        ``read_open``, and so on."""
+        self._at_home()
+        self._seen()
+        self.read_stop()
+        self.tour = views.Tour(self.uidoc, [stop for stop in rules.reading(self.model["rows"], self.places) if everything or stop["prints"]])
+        return {"of": len(self.tour.stops)}
+
+    @expose
+    def open_next(self):
+        """Open the next sheet: {"name", "done", "of"}, or {"finished": True} after the last, when all that this has opened is closed again."""
+        self._at_home()
+        stop = self.tour.go_on() if self.tour is not None else None
+        if stop is None:
+            self.read_stop()
+            return {"finished": True}
+        return {"finished": False, "name": stop["name"], "done": self.tour.at, "of": len(self.tour.stops)}
+
+    @expose
+    def read_open(self):
+        """Read the tags of the sheet that is open now: {"blank": how many print nothing}. When there are any, wait a little and ask once more, in case Revit had not drawn them yet."""
+        self._at_home()
+        if self.tour is None:
+            return {"blank": 0}
+        blank = 0
+        self.project.look_again(self.uidoc)
+        for key in self.tour.stops[self.tour.at]["tags"]:
+            tag = self.doc.GetElement(key)
+            if tag is not None:
+                self._look(tag)
+                blank += rules.state_of(self.tags[key]["text"]) == "nothing"
+        self._judge()
+        return {"blank": blank}
+
+    @expose
+    def read_stop(self):
+        """Go back to the view that the user was in, and close what was opened to read."""
+        tour, self.tour = self.tour, None
+        if tour is not None:
+            tour.end()
+        return {"stopped": tour is not None}
+
+    def show(self):
+        try:
+            WebToolWindow.show(self)
+        finally:
+            self.read_stop()            # when the window was closed in the middle of it
+
+    # -- doing something about it
+
+    @expose
+    def go_to(self, id="", sheet=False):
+        """Show a tag or a note in its view, or its view on its ``sheet``."""
+        self._at_home()
+        element = self.doc.GetElement(id) if id else None
+        if element is None:
+            raise ValueError("It is no longer there. Look for tags again.")
+        where = self.sheets.get(eid_int(element.OwnerViewId)) if sheet else None
+        if where is not None:
+            views.go_to_sheet(self.uidoc, element, where)
+        else:
+            views.go_to(self.uidoc, element, element.Coord if isinstance(element, DB.TextNote) else reader.head_of(element))
+        return {"shown": True}
+
+    @expose
+    def select(self, ids=None):
+        """Select tags in Revit: {"selected": how many of them are still there}."""
+        self._at_home()
+        there = [element for element in [self.doc.GetElement(key) for key in ids or []] if element is not None]
+        if there:
+            views.select(self.uidoc, there)
+        return {"selected": len(there)}
+
+    @expose
+    def act(self, action="", ids=None, revision=None):
+        """Do what a cause offers, "refresh", "reattach" or "delete", with these tags of the last ``results``. Returns rules.report. Each tag is looked at again first. Ask for ``results``
+        after it."""
+        self._at_home()
+        rows = dict((row["id"], row) for row in self.model["rows"]) if self.model is not None and revision == self.revision else {}
+        if not ids or any(key not in rows or rows[key]["action"] != action for key in ids):
+            raise ValueError("The list has changed. Look at it again, then press the button.")
+        self.read_stop()
+        self.project = reader.Project(self.doc, self.uidoc)
+        log("Tag Doctor: {} {}", action, len(ids))
+        done = writer.act(self.doc, self.uidoc, action, [{"id": key, "name": rows[key]["tag"], "near": self.tags[key]["near"]} for key in ids], self._again)
+        self.project = reader.Project(self.doc, self.uidoc)
+        for key in list(ids) + [row["id"] for row in done["rows"]]:         # what they say now
+            self.tags.pop(key, None)
+            tag = self.doc.GetElement(key) if key else None
+            if tag is not None:
+                self._look(tag)
+        self._judge()
+        return done
+
+    def _again(self, tag):
+        """What fits a tag now: its action, and what it could be on again."""
+        facts = reader.look(self.project, tag)
+        found = rules.judge(facts, rules.over(facts, self.notes, self.places[facts["view"]]))
+        return (found["action"] if found is not None else ""), facts["near"]
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. This tool looks at the tags in a project, not in a family.", title=TITLE)
+        return
+    try:
+        window = TagDoctorWindow(uidoc)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()
