@@ -760,7 +760,7 @@ class Named(object):
 Named.ActiveView = Named()
 module("bimxbert_ui")
 module("bimxbert_ui.chooser_dialog", ChooserDialog=ChooserDialog)
-module("pyrevit", forms=module("pyrevit.forms"), revit=module("pyrevit.revit", doc=Named()))
+module("pyrevit", forms=module("pyrevit.forms"), revit=module("pyrevit.revit", doc=Named()), script=module("pyrevit.script"))
 import script
 ready = hasattr(os, "startfile")
 script.EMAIL = "bim.help@quillmoor.example"

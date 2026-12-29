@@ -48,7 +48,7 @@
           "properties": {
             "support": {"$ref": "#/$defs/https"},
             "documentation": {"$ref": "#/$defs/https"},
-            "help_email": {"type": "string", "pattern": "^[^\\s<>\"'`@,;:?&%]+@[^\\s<>\"'`@,;:?&%/]+\\.[^\\s<>\"'`@,;:?&%/.]+$", "maxLength": 200},
+            "help_email": {"type": "string", "pattern": "^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$", "maxLength": 200},
             "suggestions": {"$ref": "#/$defs/https"}
           }
         }

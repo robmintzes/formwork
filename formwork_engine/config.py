@@ -41,7 +41,7 @@ EXTENSION_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,39}$")
 FOLDER_TITLE = re.compile(r"^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$")
 BRANCH_COMPONENT = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 HTTPS_URL = re.compile(r"^https://[^\s<>\"'`]+$")
-EMAIL = re.compile(r"^[^\s<>\"'`@,;:?&%]+@[^\s<>\"'`@,;:?&%/]+\.[^\s<>\"'`@,;:?&%/.]+$")
+EMAIL = re.compile(r"^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")      # it goes into a mailto: address as it is
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
