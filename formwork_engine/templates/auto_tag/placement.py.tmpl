@@ -13,6 +13,7 @@ POSITIONS = {"NW": (-1, 1), "N": (0, 1), "NE": (1, 1), "W": (-1, 0), "C": (0, 0)
 MOST_OFFSET = 2.0 / 12
 TOUCHING = 1.0 / 64 / 12            # on paper: tags that share less than this don't lie on each other
 HAIR = 0.01                         # feet in the model
+NOTHING = 1e-6                      # feet in the model: what is narrower doesn't show
 MM = 304.8
 DECIMAL = re.compile(r"^(\d+\.?\d*|\.\d+)$")
 FRACTION = re.compile(r"^(?:(\d+) )?(\d+)/(\d+)$")
@@ -81,6 +82,11 @@ def head(position, goal, ink, at):
     return tuple(found)
 
 
+def facing(position):
+    """Which sides of a tag's box face the element, by their places in it."""
+    return [axis if way > 0 else axis + 2 for axis, way in enumerate(POSITIONS[position]) if way]
+
+
 def shifted(box, start, end):
     u, v = end[0] - start[0], end[1] - start[1]
     return box[0] + u, box[1] + v, box[2] + u, box[3] + v
@@ -107,82 +113,75 @@ def is_inside(point, outlines):
     return inside
 
 
-def _side(a, b, point):
-    turn = (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0])
-    return 0 if abs(turn) < 1e-12 else 1 if turn > 0 else -1
+def _turn(a, b, point):
+    return (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0])
 
 
-def _cross(a, b, c, d):
-    """Whether the line from a to b and the one from c to d cross. Touching isn't crossing."""
-    return _side(a, b, c) * _side(a, b, d) < 0 and _side(c, d, a) * _side(c, d, b) < 0
+def _crossing(a, b, c, d):
+    """How high the line from a to b crosses the one from c to d, or None. Touching isn't crossing."""
+    one, other = _turn(c, d, a), _turn(c, d, b)
+    return a[1] + (b[1] - a[1]) * one / (one - other) if one * other < 0 and _turn(a, b, c) * _turn(a, b, d) < 0 else None
 
 
-def meets(box, outlines):
-    """Whether some of a box is inside one of these outlines. A split crop has one for each part."""
-    left, bottom, right, top = box
-    around = _around(box)
-    for outline in outlines:
-        if any(is_inside(corner, [outline]) for corner in around) or any(left <= u <= right and bottom <= v <= top for u, v in outline):
-            return True
-        if any(_cross(around[one - 1], around[one], outline[two - 1], outline[two]) for one in range(4) for two in range(len(outline))):
-            return True
-    return False
+def _lines(shapes):
+    return [(one, outline[index - 1]) for shape in shapes for outline in shape for index, one in enumerate(outline)]
 
 
-def _cut(outline, box):
-    """What an outline encloses in a box, side by side of the box."""
-    for axis, side, way in ((0, box[0], 1), (0, box[2], -1), (1, box[1], 1), (1, box[3], -1)):
-        kept = []
-        for index, point in enumerate(outline):
-            before = outline[index - 1]
-            if (way * (point[axis] - side) >= 0) != (way * (before[axis] - side) >= 0):
-                part = (side - before[axis]) / (point[axis] - before[axis])
-                kept.append([before[each] + part * (point[each] - before[each]) for each in (0, 1)])
-            if way * (point[axis] - side) >= 0:
-                kept.append(point)
-        outline = kept
-    return outline
+def _stretches(level, lines, shapes):
+    """The stretches at this height that are inside all of these shapes, as (left, right). Each end is (where it is, how far it moves for each foot up)."""
+    ends = []
+    for one, other in lines:
+        if (one[1] > level) != (other[1] > level):
+            slope = (other[0] - one[0]) / (other[1] - one[1])
+            ends.append((one[0] + slope * (level - one[1]), slope))
+    ends.sort()
+    return [(left, right) for left, right in zip(ends, ends[1:])
+            if right[0] - left[0] > NOTHING and all(is_inside(((left[0] + right[0]) / 2, level), shape) for shape in shapes)]
 
 
-def _in_one(part, outline):
-    """The longest stretch of a box that runs inside an outline: a wall can cross both legs of a U."""
-    along = 0 if part[2] - part[0] >= part[3] - part[1] else 1
-    level, ends = (part[1 - along] + part[3 - along]) / 2, [part[along], part[along + 2]]
-    for index, one in enumerate(outline):
-        other = outline[index - 1]
-        if (one[1 - along] > level) != (other[1 - along] > level):
-            ends.append(one[along] + (level - one[1 - along]) / (other[1 - along] - one[1 - along]) * (other[along] - one[along]))
-    ends = sorted([end for end in ends if part[along] <= end <= part[along + 2]])
+def _strips(shapes):
+    """[(bottom, top, the stretches in its middle)] of what is inside all of these shapes, each a list of outlines. They are cut at every corner and every
+    crossing, so nothing begins, ends or crosses within one."""
+    lines, heights = _lines(shapes), []
+    levels = [one[1] for one, _ in lines] + [_crossing(*first + second) for index, first in enumerate(lines) for second in lines[:index]]
+    for level in sorted([level for level in levels if level is not None]):
+        if not heights or level - heights[-1] > NOTHING:
+            heights.append(level)
+    return [(bottom, top, _stretches((bottom + top) / 2, lines, shapes)) for bottom, top in zip(heights, heights[1:])]
 
-    def between(start, end):
-        middle = (start + end) / 2
-        return is_inside((middle, level) if along == 0 else (level, middle), [outline])
-    inside = [(end - start, start, end) for start, end in zip(ends, ends[1:]) if between(start, end)]
-    if not inside:
-        return part
-    _, start, end = max(inside)
-    return (start, part[1], end, part[3]) if along == 0 else (part[0], start, part[2], end)
+
+def _rectangles(strips):
+    """Rectangles that are inside for certain: each stretch as a line, and what goes through one strip or several that follow each other."""
+    found, growing = [], []
+    for bottom, top, stretches in strips:
+        half, level = (top - bottom) / 2, (bottom + top) / 2
+        found += [(left[0], level, right[0], level) for left, right in stretches]
+        straight = [(left[0] + abs(left[1]) * half, right[0] - abs(right[1]) * half) for left, right in stretches]
+        growing = [(max(left, start), low, min(right, end)) for left, low, right in growing + [(start, bottom, end) for start, end in straight] for start, end in straight]
+        growing = sorted(set([each for each in growing if each[2] - each[0] > NOTHING]))
+        found += [(left, low, right, top) for left, low, right in growing]
+    return found
 
 
 def seen_part(box, outlines):
-    """The part of an element's box that a crop leaves, or the largest one of a crop in parts. A tag in the middle of a wall can be far outside
-    of the view otherwise."""
-    parts = [_in_one(extents(piece), outline) for piece, outline in [(_cut(outline, box), outline) for outline in outlines] if piece]
-    return max(parts, key=lambda part: (part[2] - part[0] + 1) * (part[3] - part[1] + 1)) if parts else box
+    """The largest part of an element's box that a crop shows, or None when it shows nothing of it. A split crop has an outline for each part. A tag in
+    the middle of a wall can be far outside of the view otherwise."""
+    # What is flat is still seen.
+    wide, high = [NOTHING if box[axis + 2] - box[axis] <= NOTHING else 0.0 for axis in (0, 1)]
+    around = [_around((box[0] - wide, box[1] - high, box[2] + wide, box[3] + high))]
+    parts = [part for outline in outlines for part in _rectangles(_strips([around, [outline]]))]
+    if not parts:
+        return None
+    left, bottom, right, top = max(parts, key=lambda part: (part[2] - part[0] + 1) * (part[3] - part[1] + 1))
+    return max(left, box[0]), max(bottom, box[1]), min(right, box[2]), min(top, box[3])
 
 
-def spot_in(box, room, crop):
-    """A point of a box that is in a room and in the crop, as far from the lines of both as it goes, or None. For a room whose middle and whose own
-    point aren't seen."""
-    lines = [(one, outline[index - 1]) for outline in room + crop for index, one in enumerate(outline)]
-    best = None
-    for column in range(1, 16):
-        for row in range(1, 16):
-            point = box[0] + (box[2] - box[0]) * column / 16, box[1] + (box[3] - box[1]) * row / 16
-            if is_inside(point, room) and is_inside(point, crop):
-                free = min([_away(point, one, other) for one, other in lines])
-                best = max(best, (free, point)) if best else (free, point)
-    return best[1] if best else None
+def spot_in(*shapes):
+    """A point that is inside all of these shapes, as far from their lines as the middle of a stretch gets, or None when nothing is. For a room whose
+    middle and whose own point aren't seen."""
+    lines = _lines(shapes)
+    spots = [((left[0] + right[0]) / 2, (bottom + top) / 2) for bottom, top, stretches in _strips(shapes) for left, right in stretches]
+    return max(spots, key=lambda spot: min([_away(spot, one, other) for one, other in lines])) if spots else None
 
 
 def _away(point, one, other):

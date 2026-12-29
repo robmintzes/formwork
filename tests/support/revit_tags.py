@@ -197,9 +197,26 @@ class GeometryInstance(object):
     def __init__(self, box, height, way):
         self.box, self.height, self.Transform = box, height, way
 
+    inside = None               # what is in the family, when it isn't that box
+
     def GetSymbolGeometry(self):
+        return self.inside or SymbolGeometry(self.box, self.height)
+
+
+class SymbolGeometry(object):
+    """What is in a family. Without a ``box`` nothing says where that is, and with nothing ``inside`` it is empty."""
+
+    def __init__(self, box, height=0.0, inside=("a solid",)):
+        self.box, self.height, self.inside = box, height, inside
+
+    def __iter__(self):
+        return iter(self.inside)
+
+    def GetBoundingBox(self):
+        if self.box is None:
+            return None
         left, bottom, right, top = self.box
-        return plain(GetBoundingBox=staticmethod(lambda: _around([XYZ(left, bottom), XYZ(right, top)], 0, self.height)))
+        return _around([XYZ(left, bottom), XYZ(right, top)], 0, self.height)
 
 
 class Room(Thing):
@@ -420,7 +437,9 @@ def tagged(view, element, kind, at=None, link=None):
 class ViewPlan(revit_legends.View):
     """``shows`` are the elements in it, ``crop`` the outlines of its crop in the model, or None, ``annotation`` that of its annotation crop, or None, ``off`` the
     tag categories that are turned off, ``turned`` how far it is turned, in degrees, and ``primary`` the view that it depends on. ``underlay`` is the level that
-    shows under it, ``planes`` {plane of its view range: (a level or one of PlanViewRange's own, offset)}, and ``filtered`` whether a filter hides its tags."""
+    shows under it, ``planes`` {plane of its view range: (a level or one of PlanViewRange's own, offset)}, ``filtered`` whether a filter hides its tags, and
+    ``offsets`` how far each part of a split crop was moved, which the outlines leave out."""
+    offsets = ()
     annotation = underlay = GenLevel = None
     filtered = False
 
@@ -449,7 +468,12 @@ class ViewPlan(revit_legends.View):
         def loop(outline):
             points = [XYZ(x, y) for x, y in outline]
             return [Line(points[index - 1], point) for index, point in enumerate(points)]
-        return plain(GetCropShape=staticmethod(lambda: [loop(outline) for outline in self.crop]), CanHaveAnnotationCrop=len(self.crop or ()) == 1,
+
+        def offset(index):
+            if not 0 <= index < len(self.crop or ()):
+                raise BadArgument("The provided region index is invalid.")
+            return self.offsets[index] if self.offsets else XYZ()
+        return plain(NumberOfSplitRegions=len(self.crop or ()) or 1, GetSplitRegionOffset=staticmethod(offset), GetCropShape=staticmethod(lambda: [loop(outline) for outline in self.crop]), CanHaveAnnotationCrop=len(self.crop or ()) == 1,
                      GetAnnotationCropShape=staticmethod(annotation))
 
     def GetPrimaryViewId(self):

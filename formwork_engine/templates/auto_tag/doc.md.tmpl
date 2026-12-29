@@ -22,9 +22,9 @@ last is there again the next time.
 ## What gets a tag
 
 - **An element that has none.** Any tag of its category counts, whatever its type, and so does a multi-category tag. Keynotes don't count.
-- **In a view and its dependent views** an element gets one tag, because they share their tags.
-- **What the crop leaves out** gets none, and neither does anything in a view that doesn't show the tags of its category. When the annotation
-  crop would hide a tag, it isn't made, and the report counts it.
+- **In a view and its dependent views** an element gets one tag, because they share their tags. When it can't have it in one of them, the next one tries.
+- **What the crop leaves out** gets none, also a room of which only the box around it reaches into the crop, and neither does anything in a view that
+  doesn't show the tags of its category. When the annotation crop would hide a tag, it isn't made, and the report counts it.
 - **The underlay** gets none. When a view has one, what lies outside of its view range is only counted, also in a plan region.
 - **Rooms, spaces and areas** that aren't enclosed, or are there twice, get none.
 - **A category without a loaded tag** can't be checked. Load a tag family in Revit, then press **Find elements** again.
@@ -37,13 +37,16 @@ last is there again the next time.
   element to the near side of the tag.
 - **To the right or the left**, the middle of the tag is level with the middle of the element. The middle is where the family has its origin.
 - **The element** is the box around all of it, also of parts that don't show in the plan, such as a clearance. A tag beside something that
-  is rotated can be further away than you expect. When the crop cuts an element off, only what is left of it counts, and the
-  largest part when the crop is split.
-- **A room, a space or an area** gets its tag in the middle. When the middle isn't in the room, as in an L, it goes where the room has its own point,
-  at the crossing of its two lines, and where the crop hides that, to another place in the room. Outside the room, a tag always has a leader, because
-  Revit warns about every one without. The leader ends in the room, not at its edge.
-- **In a plan that is rotated**, Revit only gives the box around a tag along the axes of the model. The tool works out the tag from its family, so
-  the offset can be up to 1/4" larger there, most of all near 45 degrees. When it can't, the report says so.
+  is rotated can be further away than you expect. When the crop cuts an element off, only what is left of it counts, and of that the largest
+  rectangle when the crop is split or isn't one itself.
+- **When a part of a split crop was moved**, nobody has measured yet where Revit then has its elements and tags. The report names such views: look at
+  their tags.
+- **A room, a space or an area** gets its tag in the middle. When the middle isn't in the room, as in an L, or the crop hides it, it goes where the room has
+  its own point, at the crossing of its two lines, and where the crop hides that, to a place in the room that is seen, away from its edges. Outside the
+  room, a tag always has a leader, because Revit warns about every one without. The leader ends in the room, not at its edge.
+- **In a plan that is rotated**, Revit only gives the box around a tag along the axes of the model. The tool works out the tag from its family.
+  Its text can have several lines, though, and Revit doesn't tell how many, so the tool leaves room for all that can be. The offset can be larger there,
+  most of all above and below an element and near 45 degrees, and then the report says so.
 - **A tag family that rotates with its element** isn't drawn rotated in the preview. Check a few of its tags in Revit first.
 - **Tags aren't moved out of each other's way.** The report counts those that lie on others.
 
@@ -64,10 +67,12 @@ This needs Revit 2024 or newer. Older ones don't tell what a view shows of a lin
 - **The project can change while the window is open.** Each view is read again right before it is tagged, so tags go to where things are by then.
   When there are other views on the sheets by then, or a tag type is gone, nothing is made until you have looked at it.
 - **Take back** deletes the tags of the last run, also those that somebody has moved or pinned since, and nothing else. A run that
-  goes on with one that left something is a part of it. It is there until you close the window or start another run, also after you find elements again.
-  **Undo** in Revit takes back one view at a time.
+  goes on with one that left something is a part of it. It is there until you close the window or another run makes tags, also after you find elements again.
+- **Undo** in Revit takes back one view at a time. The report, the counts and Take back then go by the tags that are there, and by all of them again after a
+  Redo.
 - **When Revit reports an error for a view**, all of that view is as it was, and the others go on. The report says what Revit said. Warnings don't
-  stop anything, and are in the report, too. When Revit doesn't even confirm that a view is as it was, the run ends there: look at that view.
+  stop anything, and are in the report, too. The same goes for a view where Revit would delete something else along with a tag that can't stay. When Revit
+  doesn't even confirm that a view is as it was, the run ends there: look at that view.
 - **Workshared projects:** a view that somebody else is editing is left alone, and so are its dependent views.
 - **Design options:** while you are editing one, the tool makes no tags, because they would become a part of it.
 
@@ -91,5 +96,7 @@ tag; a split crop and one that is no rectangle; a primary and its dependent view
 by linked view and custom, moved and turned, and the same link twice; an underlay, in a floor plan and a ceiling plan, with the view range as it comes and with another one; a view with a filter that hides tags; long walls and
 rooms across a crop; elements in groups, in design options (and tags in one that the view doesn't show) and in other phases; the leaders of room tags, with their elbows; stacked and
 curtain walls; a view whose tags are turned off, by category and by template; all views on sheets of a large project, stopped halfway; Take back after
-some tags were moved and deleted; Undo after each view; the project changed, closed, or another one made active during a run; a workshared
-project with a view that somebody else has; Revit 2023 without links; light and dark icons.
+some tags were moved and deleted; Undo and Redo after each view, and of Take back, with the counts and the report after each; the project changed, closed, or another one made active during a run; a workshared
+project with a view that somebody else has; Revit 2023 without links; light and dark icons; views and tag types that are new when the project is synchronized between Find and the
+button; text with line breaks in a turned plan; and a split crop with a part that was moved: where Revit has its elements, its crop and its tags (`GetSplitRegionOffset`
+says how far the part was moved, and `GetCropShape` leaves that out).

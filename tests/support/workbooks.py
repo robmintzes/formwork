@@ -72,6 +72,17 @@ def save(path, sheets) -> str:
     return str(path)
 
 
+def give_names(path, names) -> None:
+    """Give the workbook these names, {name: what it refers to}."""
+    with zipfile.ZipFile(path) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    found = "".join(f"<definedName name={quoteattr(name)}>{escape(refers_to)}</definedName>" for name, refers_to in names.items())
+    parts["xl/workbook.xml"] = parts["xl/workbook.xml"].replace(b"</sheets>", f"</sheets><definedNames>{found}</definedNames>".encode())
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, content in parts.items():
+            archive.writestr(name, content)
+
+
 def _put(line, number, value) -> None:
     line.extend([""] * (number - len(line)))
     line[number - 1] = value

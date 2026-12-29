@@ -61,13 +61,13 @@ class Outside(object):
         there = view is not None and reader.kind_of(view) is not None
         sheet = view if view is not None and reader.is_sheet(view) else None
         return {"title": self.doc.Title, "metric": reader.is_metric(self.doc), "links": reader.can_read_links(),
-                "active": {"id": eid_int(view.Id) if view is not None else 0, "name": view.Name if view is not None else "",
+                "active": {"unique": view.UniqueId if view is not None else "", "name": view.Name if view is not None else "",
                            "why": "" if there else "Only floor, ceiling and area plans can be tagged here."},
-                "sheet": {"id": eid_int(sheet.Id), "name": u"{} {}".format(sheet.SheetNumber, sheet.Name)} if sheet is not None else None}
+                "sheet": {"unique": sheet.UniqueId, "name": u"{} {}".format(sheet.SheetNumber, sheet.Name)} if sheet is not None else None}
 
     def views(self, scope):
-        """([{"id", "unique": its unique id, "name", "sheet": the number of its sheet, or ""}] of the views to look at, [the names of others, which can't
-        be tagged])"""
+        """([{"unique": its unique id, "name", "sheet": the number of its sheet, or ""}] of the views to look at, [the names of others, which can't be
+        tagged])"""
         self.check()
         what = scope["what"]
         if what == control.VIEW:
@@ -83,27 +83,31 @@ class Outside(object):
             if view is not None and not (eid_int(view.Id) in seen or seen.add(eid_int(view.Id))):
                 there.append(view)
         sheet_of = reader.sheets_of(self.doc)
-        return ([{"id": eid_int(view.Id), "unique": view.UniqueId, "name": view.Name, "sheet": sheet_of.get(eid_int(view.Id), "")} for view in there if reader.kind_of(view) is not None],
+        return ([{"unique": view.UniqueId, "name": view.Name, "sheet": sheet_of.get(eid_int(view.Id), "")} for view in there if reader.kind_of(view) is not None],
                 [view.Name for view in there if reader.kind_of(view) is None])
 
     def types(self):
         self.check()
         return reader.tag_types(self.doc)
 
+    def there(self, made):
+        """Which of these tags are in the project, as they are in ``made``."""
+        return set([tag for tag in made if writer.tags_of(self.doc, [tag])])
+
     def renew(self, tags, views):
         for view in [self.doc.GetElement(unique) for unique in views]:
             if view is not None:
                 reader.renew(self.doc, view, tags)
 
-    def read(self, unique, tags, with_links):
+    def read(self, view, tags, with_links):
         """A record of a view, or None when the view is gone."""
         self.check()
-        view = self.doc.GetElement(unique)
+        view = self.doc.GetElement(view)
         return reader.read_view(self.doc, view, tags, with_links) if view is not None else None
 
     def tag(self, record, chosen, types, tags, shapes):
         self.may_tag()
-        return writer.tag_view(self.doc, self.doc.GetElement(record["unique"]), record, chosen, types, tags, shapes)
+        return writer.tag_view(self.doc, self.doc.GetElement(record["view"]), record, chosen, types, tags, shapes)
 
     def take_back(self, made):
         self.check()
@@ -114,12 +118,12 @@ class Outside(object):
 
     def family(self, kind):
         self.check()
-        return family.read(self.doc, self.doc.GetElement(eid(kind)).Family)
+        return family.read(self.doc, self.doc.GetElement(kind).Family)
 
-    def show(self, unique, tags=(), elements=()):
+    def show(self, view, tags=(), elements=()):
         """Open a view, and select these in it: tags of a run, or elements by their ids."""
         self.check()
-        view = self.doc.GetElement(unique)
+        view = self.doc.GetElement(view)
         if view is None:
             raise ValueError("This view is no longer there.")
         self.uidoc.ActiveView = view
@@ -157,8 +161,9 @@ class AutoTagWindow(WebToolWindow):
         doc = self.outside.doc
         if doc.IsValidObject and args.GetDocument().Equals(doc):
             names, how = list(args.GetTransactionNames()), "{}".format(args.Operation)
-            own = names and all([name.startswith("Auto Tag") for name in names]) and how not in ("TransactionUndone", "TransactionRedone")
-            self.control.is_old = self.control.is_old or not own
+            own, again = [name.startswith("Auto Tag") for name in names], how in ("TransactionUndone", "TransactionRedone")
+            self.control.is_old = self.control.is_old or again or not own or not all(own)
+            self.control.was_undone = self.control.was_undone or again and any(own)
 
     # -- in steps: each runs when the window has nothing else to do, so that Stop and the progress get through
 
@@ -175,13 +180,21 @@ class AutoTagWindow(WebToolWindow):
                 progress = next(self.steps)
             except StopIteration:
                 self.steps = None
-                self._tell(EVENT_FINISHED, self.control.state())
+                self._tell(EVENT_FINISHED, self._ending())
             else:
                 if not self._tell(EVENT_PROGRESS, progress):        # nobody can press Stop anymore
                     self.control.stop()
                 self._queue()
         except Exception as error:
             log(u"Auto Tag: a step failed: {}", error)
+
+    def _ending(self):
+        """The state, or {"failed": why there is none}: the page waits until it hears that this has ended."""
+        try:
+            return self.control.state()
+        except Exception as error:
+            log(u"Auto Tag: there is no state: {}", error)
+            return {"failed": control.sentence(error)}
 
     def _tell(self, event, data):
         """Whether the page got an event. What has been done in the project counts all the same."""
@@ -209,8 +222,8 @@ class AutoTagWindow(WebToolWindow):
         error       why what was being done has ended, or ""
         notices     [sentence], each said once
         scope       {"what": "view", "sheet", "views", "sheets" or "on_sheets", "views": [id], "sheets": [id], "linked"}
-        active      the active view: {"id", "name", "why": why it can't be tagged, or ""}
-        sheet       the active sheet: {"id", "name"}, or None when the active view is not a sheet. Then "sheet" can't be chosen.
+        active      the active view: {"unique": its unique id, "name", "why": why it can't be tagged, or ""}
+        sheet       the active sheet: {"unique", "name"}, or None when the active view is not a sheet. Then "sheet" can't be chosen.
         links_why   why linked models can't be looked at, or ""
         found       None before anything was found, or {"views": [{"name", "sheet": the number of its sheet, or ""}], "others": [the names of views of the
                     scope that can't be tagged], "broken": [{"name", "why"}] of those that couldn't be read, "links": [{"name", "to_tag", "by_view": in how
@@ -225,8 +238,8 @@ class AutoTagWindow(WebToolWindow):
                     "turned": whether the tags read from the bottom up}]
         primary     {"label", "enabled", "why": why not, in a sentence}
         result      None, or what the last run did: tally.report. When it went on with one that left something, both together. It stays when elements are
-                    found again
-        made        how many tags of it can be taken back
+                    found again, and counts only tags that are there after an Undo or a Redo in Revit
+        made        how many tags can be taken back: those of that run, or of the one before while it has made none
         goes_on     whether the next run goes on with one that left something: it was stopped, or not all got a tag
         presets     [name]"""
         return self.control.state()
@@ -249,7 +262,7 @@ class AutoTagWindow(WebToolWindow):
     @expose
     def find(self):
         """Look what is in the views. Returns {"started"} at once, then sends "tag_progress" {"what", "done", "total", "name"} for each view and
-        "tag_finished" with the state."""
+        "tag_finished" with the state, or with {"failed": a sentence} when there is none: ask for look_again then."""
         return self._start("find")
 
     @expose
@@ -294,9 +307,9 @@ class AutoTagWindow(WebToolWindow):
         return self.control.take_back()
 
     @expose
-    def show_view(self, view=0, what=""):
-        """Open a view in Revit, and select something of the last run in it: its "tags", those that lie on others ("overlaps"), or the elements that
-        got none ("without"). Returns the state, with "selected": how many are there."""
+    def show_view(self, view="", what=""):
+        """Open a view of the report in Revit, by its "view" there, and select something of the last run in it: its "tags", those that lie on others
+        ("overlaps"), or the elements that got none ("without"). Returns the state, with "selected": how many are there."""
         self.control.idle()
         selected = self.outside.show(*self.control.of_view(view, what))
         return dict(self.control.look_again(), selected=selected)

@@ -498,15 +498,16 @@ from bimxbert_web.compat import eid, eid_int
 class Outside(object):
     def project(self):
         view = doc.ActiveView
-        return {"title": doc.Title, "metric": reader.is_metric(doc), "links": reader.can_read_links(), "active": {"id": eid_int(view.Id), "name": view.Name, "why": ""}, "sheet": None}
-    def views(self, scope): return [{"id": eid_int(view.Id), "unique": view.UniqueId, "name": view.Name, "sheet": reader.sheets_of(doc)[eid_int(view.Id)]} for view in reader.views_on(doc, reader.all_sheets(doc))], []
+        return {"title": doc.Title, "metric": reader.is_metric(doc), "links": reader.can_read_links(), "active": {"unique": view.UniqueId, "name": view.Name, "why": ""}, "sheet": None}
+    def views(self, scope): return [{"unique": view.UniqueId, "name": view.Name, "sheet": reader.sheets_of(doc)[eid_int(view.Id)]} for view in reader.views_on(doc, reader.all_sheets(doc))], []
     def may_tag(self): pass
     def types(self): return reader.tag_types(doc)
     def renew(self, tags, views): [reader.renew(doc, doc.GetElement(key), tags) for key in views]
     def read(self, key, tags, with_links): return reader.read_view(doc, doc.GetElement(key), tags, with_links)
-    def tag(self, record, chosen, types, tags, shapes): return writer.tag_view(doc, doc.GetElement(record["unique"]), record, chosen, types, tags, shapes)
+    def tag(self, record, chosen, types, tags, shapes): return writer.tag_view(doc, doc.GetElement(record["view"]), record, chosen, types, tags, shapes)
+    def there(self, made): return set([tag for tag in made if writer.tags_of(doc, [tag])])
     def take_back(self, made): return writer.take_back(doc, made)[0]
-    def family(self, kind): return family.read(doc, doc.GetElement(eid(kind)).Family)
+    def family(self, kind): return family.read(doc, doc.GetElement(kind).Family)
     def remembered(self): return remembered.read("auto-tag")
     def fits(self, values): return remembered.fits(values)
     def remember(self, values): remembered.write("auto-tag", values)
@@ -542,6 +543,13 @@ try:
     said["gap"].append(round((beside.ink()[0] - max([(each - plan.Origin).DotProduct(plan.RightDirection) for each in bar.corners()])) / 48 * 12, 6))
     said["notes"] = [each["notes"] for each in state["result"]["views"]]
     said["left"] = [each["to_tag"] for each in state["categories"]]
+    gone = [doc.elements.pop(each.Id.Value) for each in tags if each.view is upper]
+    window.was_undone = True
+    state = window.look_again()
+    said["undone"] = [state["made"], state["result"]["summary"], state["primary"]["label"]]
+    doc.elements.update([(each.Id.Value, each) for each in gone])
+    window.was_undone = True
+    said["undone"].append(window.look_again()["made"])
     said["took"] = [window.take_back()["notices"], len([each for each in doc.all() if isinstance(each, rt.Tag)])]
     said["pick"] = reader.views_to_pick(doc)
     window.close()
@@ -858,11 +866,11 @@ def files(library, found):
     dest = at(u"Swap \u00e4.xlsx")
     write(dest, b"old")
     def swap(content, meanwhile=None):
-        write(library.temp_path_for(dest), content)
-        read_before = {"path": dest, "fingerprint": library.fingerprint(dest)}
+        temp, read_before = library.temp_path_for(dest), {"path": dest, "fingerprint": library.fingerprint(dest)}
+        write(temp, content)
         if meanwhile:
             write(dest, meanwhile)
-        return library.swap_in(library.temp_path_for(dest), read_before)
+        return library.swap_in(temp, read_before, library.checksum(temp))
     found["swap"] = [swap(b"new"), read(dest) == b"new"]
     stream = held(dest)
     try:
@@ -886,8 +894,8 @@ def files(library, found):
     found["read_only"] = library.is_writable(dest)[1]
     File.SetAttributes(dest, FileAttributes.Normal)
 
-def write_new(library, excel, session, lib, plan, metadata, temp=None):
-    origin, temp = library.origin_path_for(lib["path"]), temp or library.temp_path_for(lib["path"])
+def write_new(library, excel, session, lib, plan, metadata):
+    origin, temp = library.origin_path_for(lib["path"]), library.temp_path_for(lib["path"])
     assert library.take_copy(lib, origin)
     excel.write_version(lib, plan, metadata, origin, temp, session)
     library.put_away(origin)
@@ -895,7 +903,7 @@ def write_new(library, excel, session, lib, plan, metadata, temp=None):
 
 def saved(library, excel, session, lib, plan, metadata, found):
     temp = write_new(library, excel, session, lib, plan, metadata)
-    found["writes"].append([library.swap_in(temp, lib), session.dress_problems])
+    found["writes"].append([library.swap_in(temp, lib, library.checksum(temp)), session.dress_problems])
     return library.read_library(lib["path"])
 
 def shown(lib):
@@ -925,8 +933,9 @@ def hidden_excel(library, excel, found):
     session = excel.ExcelSession()
     try:
         path = at(u"Library \u00e4.xlsx")
-        excel.import_table(case["csv"], library.temp_path_for(path), session, lists, {"mode": "custom"})
-        library.publish(library.temp_path_for(path), path, None)
+        temp = library.temp_path_for(path, importing=True)
+        excel.import_table(library.import_grid(case["csv"]), temp, session, lists, {"mode": "custom"})
+        library.publish(temp, path, None, library.checksum(temp))
         found["pid"], found["new_problems"] = session.pid, session.dress_problems
         lib = library.read_library(path)
         found["new"] = shown(lib)
@@ -941,17 +950,17 @@ def hidden_excel(library, excel, found):
         lib = saved(library, excel, session, lib, dict(plan, lists=lists), {"mode": "custom"}, found)
         found["second"] = shown(lib)
 
-        # The second temp takes a Mark edit back out while the first one is still there.
+        # The second new version takes a Mark edit back out while the first one is still there.
         first = write_new(library, excel, session, lib, library.plan_writes(lib, {}, mark_edits={"XX-01": "XX-09"}), {})
-        again = write_new(library, excel, session, lib, library.plan_writes(lib, {}, {"XX-01": "Kept"}), {}, library.second_temp_path_for(path))
-        found["two_temps"] = [os.path.exists(first), os.path.exists(again), library.remove_quietly(first), library.swap_in(again, lib)[0]]
+        again = write_new(library, excel, session, lib, library.plan_writes(lib, {}, {"XX-01": "Kept"}), {})
+        found["two_temps"] = [os.path.exists(first), os.path.exists(again), library.remove_quietly(first), library.swap_in(again, lib, library.checksum(again))[0]]
         lib = library.read_library(path)
         found["taken_back"] = shown(lib)
 
         stream = held(path)
         try:
             temp = write_new(library, excel, session, lib, library.plan_writes(lib, {}, {"XX-01": "While open"}), {})
-            outcome, message = library.swap_in(temp, lib)
+            outcome, message = library.swap_in(temp, lib, library.checksum(temp))
             left = library.leftover_files(path)
             found["locked"] = [outcome, message, [os.path.basename(each) for each in left], library.is_writable(path)[1]]
         finally:
@@ -1776,8 +1785,9 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual(found["preview"], ["ready", "Tür", 5, [-0.3, -0.125, 0.3, 0.125], "1/4\" = 1'-0\"", True], details)
         self.assertEqual((found["result"], found["left"]), (["success", "6 tags in 2 views.", ""], [0, 0, 0]), details)
         self.assertEqual((found["stopped"], found["preset"]), ("5 tags in 1 view. Stopped after 1 of 2 views.", ["Preset Möbel groß is in use: Rooms, Furniture and Walls are checked, linked models included."]), details)
-        # The plan is turned, and the text could have a second line by the size of the tag's box.
-        self.assertEqual((found["gap"], found["notes"]), ([0.1875, 0.2875, True, 0.125], [[], []]), details)
+        # The plan is turned, and the text could have more lines by the size of the tag's box.
+        self.assertEqual((found["gap"], found["notes"]), ([0.1875, 0.3625, True, 0.125], [["In this rotated view, some tags of Furniture can be further away than the offset."], []]), details)
+        self.assertEqual(found["undone"], [5, "5 tags in 1 view. 1 tag is gone again.", "Tag 1 element in 1 view", 6], details)
         self.assertEqual(found["took"], [["6 tags are taken back."], 0], details)
         self.assertEqual((found["pick"]["by"], found["pick"]["views"][0]["by"]["Plangröße"]), (["View type", "Plangröße"], "groß"), details)
         self.assertEqual((found["again"][0], dict(found["again"][1])["type"], dict(found["again"][1])["position"]), (["Möbel groß"], ["Möbelschild", "Groß"], "NE"), details)
