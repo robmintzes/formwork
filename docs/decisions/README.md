@@ -16,3 +16,4 @@ reversible until someone depends on it), **superseded**.
 | [0008](0008-product-name.md) | Product name: Formwork, a BIMxBert project; repository robmintzes/formwork | accepted |
 | [0009](0009-engine-distribution.md) | Engine distribution: pinned checkout now, PyPI `formwork-dt` after the live Revit gate | accepted |
 | [0010](0010-cli-package-rename.md) | Rename `toolkit` to `formwork` in code; `.toolkit/` workspaces migrate on render | accepted |
+| [0011](0011-tools-under-gpl.md) | Tools built on GPL-3.0 code are GPL-3.0-only, one folder each; the rest of Formwork stays MIT | accepted |

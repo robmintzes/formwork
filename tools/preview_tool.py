@@ -20,12 +20,13 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from formwork_engine.adapters import array_along_path, layout, web_host  # noqa: E402
+from formwork_engine.adapters import layout, ported_tools, web_host  # noqa: E402
 from formwork_engine.adapters.tool_port import ToolPort, render_tool  # noqa: E402
 from formwork_engine.diagnostics import Diagnostics  # noqa: E402
 from formwork_engine.profile import Profile, load_profile  # noqa: E402
 
-TOOLS: dict[str, ToolPort] = {tool.surface: tool for tool in (array_along_path.TOOL,)}
+# Only tools with a page of their own can be previewed.
+TOOLS: dict[str, ToolPort] = {tool.surface: tool for tool in ported_tools.TOOLS if "tool.html" in dict(tool.files)}
 ASSETS_PREFIX = "_assets/"
 
 

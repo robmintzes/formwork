@@ -216,5 +216,11 @@ bridge are recorded in
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE). The
-BIMxBert name and marks in `profiles/bimxbert` are not covered by that license.
+Formwork is licensed under the MIT License. See [LICENSE](LICENSE). Two things are not covered
+by it:
+
+- **Some toolbar tools are under GPL-3.0-only,** because they are built on pyRevit, EF-Tools or
+  pyChilizer. Each is one folder in `formwork_engine/templates` with a `LICENSE.md` in it (so far,
+  `reload_pyrevit`). They are optional, and using them does not change the license of anything
+  else you generate. See [ADR 0011](docs/decisions/0011-tools-under-gpl.md).
+- **The BIMxBert name and marks** in `profiles/bimxbert` are reserved.

@@ -995,6 +995,8 @@ const SURFACES = [
   ['mcp-bridge', 'MCP bridge', 'Read-only Revit MCP bridge inside the extension, an external FastMCP server, and a guide. Requires the pyRevit sample.'],
   ['ui-kit', 'Tool UI kit', 'Branded WPF dialogs for pyRevit tools (chooser, selector, result) with a read-only demo button. Requires the pyRevit sample.'],
   ['web-host', 'Web tool host', 'WebView2 host for pyRevit tools whose interface is HTML, using the WebView2 files that ship with Revit, plus a read-only report-console demo button. Requires the pyRevit sample.'],
+  ['array-along-path', 'Array Along Path', 'Places copies of a family or group along lines or walls, with a live preview. Requires the web tool host and the tool UI kit.'],
+  ['reload-pyrevit', 'Reload', 'Reloads pyRevit so changed tools appear. Adapted from pyRevit, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the pyRevit sample.'],
   ['revit-addin', 'Revit add-in starter', 'C# add-in project (Revit 2025-2027) with a ribbon button and a read-only command that uses the same theme. Builds with the .NET SDK; no NuGet packages.'],
   ['python-app', 'Python report app', 'Stdlib-only Python command line that turns a CSV or JSON table into a branded offline HTML report. No install step.'],
   ['web-app', 'TypeScript web app', 'Dependency-free TypeScript web starter with a loopback-only static server and a branded app shell. Runs on Node 22.18 or newer with no install step.'],
@@ -1008,7 +1010,7 @@ function renderComponents(root) {
     const currentKey = spec.boolean ? String(current) : current;
     const options = spec.options.slice();
     if (!options.some((option) => option[0] === currentKey)) {
-      options.push([String(currentKey), String(currentKey) + ' (unrecognised)', 'Not a known choice; pick one of the others.']);
+      options.push([String(currentKey), String(currentKey) + ' (unrecognized)', 'Not a known choice; pick one of the others.']);
     }
     const fieldset = h('fieldset', null, h('legend', { text: spec.legend }));
     for (const [value, title, help] of options) {

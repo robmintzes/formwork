@@ -9,6 +9,7 @@ tool on the next render. See FOUNDATION_SPEC section 8.6.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from formwork_engine import __version__
@@ -19,6 +20,38 @@ from formwork_engine.profile import Profile
 from formwork_engine.textutil import PLACEHOLDER, TEMPLATE_DIR, html, kebab, py_string, render, yaml_scalar
 
 IconPainter = Callable[[Profile, bool], bytes]
+RESOURCES = Path(__file__).resolve().parents[1] / "resources"
+
+
+@dataclass(frozen=True)
+class Origin:
+    """Where a tool that is not MIT came from. Its templates, and everything generated from
+    them, are under ``license_id``; the rest of the workspace is not (ADR 0011)."""
+
+    license_id: str
+    work: str
+    author: str
+    url: str
+    revision: str
+    changes: str
+
+    @property
+    def license_text(self) -> str:
+        return (RESOURCES / (self.license_id + ".txt")).read_text(encoding="utf-8")
+
+    def notice(self, title: str) -> str:
+        return (
+            "{title}\n\n"
+            "Adapted from {work}, copyright (c) {author}.\n"
+            "Original: {url}\n"
+            "Revision: {revision}\n"
+            "Changes: {changes}\n\n"
+            "Every file in this folder is under {license}. The full text is in LICENSE.txt.\n"
+            "Using the tool inside your firm puts no conditions on you. If you give it to someone\n"
+            "else, give them this folder complete, with LICENSE.txt and this notice, and say what\n"
+            "you changed. Other tools in this toolbar are separate and keep their own license.\n"
+        ).format(title=title, work=self.work, author=self.author, url=self.url, revision=self.revision,
+                 changes=self.changes, license=self.license_id)
 
 
 @dataclass(frozen=True)
@@ -35,6 +68,8 @@ class ToolPort:
     files: tuple[tuple[str, str], ...]
     icon: IconPainter
     live_gate: str
+    origin: Origin | None = None
+    bundle_lines: tuple[str, ...] = ()   # more of pyRevit's bundle.yaml, such as "context: zero-doc"
 
     def button_dir(self, profile: Profile) -> str:
         return "{}/{}.panel/{}.pushbutton".format(layout.tab_dir(profile.config.technical), self.panel, self.bundle)
@@ -83,9 +118,13 @@ def render_tool(profile: Profile, tool: ToolPort) -> RenderResult:
     result.files.append(text_file(
         folder + "/bundle.yaml",
         "title: {}\ntooltip: {}\nauthor: {}\nhelp_url: {}\n".format(
-            yaml_scalar(tool.title), yaml_scalar(tool.tooltip), yaml_scalar(identity.author), yaml_scalar(identity.support_url)),
+            yaml_scalar(tool.title), yaml_scalar(tool.tooltip), yaml_scalar(identity.author), yaml_scalar(identity.support_url))
+        + "".join(line + "\n" for line in tool.bundle_lines),
         tool.surface,
     ))
+    if tool.origin:
+        result.files.append(text_file(folder + "/LICENSE.txt", tool.origin.license_text, tool.surface))
+        result.files.append(text_file(folder + "/NOTICE.txt", tool.origin.notice(tool.title), tool.surface))
     for dark in (False, True):
         result.files.append(binary_file(folder + ("/icon.dark.png" if dark else "/icon.png"), tool.icon(profile, dark), tool.surface))
     result.files.append(text_file("docs/toolbar/spec.d/{}.md".format(tool.surface), render_template(tool, "spec.md", values), tool.surface))

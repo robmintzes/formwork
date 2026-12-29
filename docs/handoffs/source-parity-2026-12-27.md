@@ -1,8 +1,8 @@
 # Source parity and tool ports
 
 Branches, each stacked on the one before: `robmintzes/source-parity` (foundation, PR #11),
-`robmintzes/workspace-kit-array` (shared kit and Array Along Path), `robmintzes/pattern-engine`
-(the first part of Pattern Studio).
+`robmintzes/workspace-kit-array` (shared kit and Array Along Path, PR #12),
+`robmintzes/gpl-tools` (a license per tool, and Reload).
 
 ## Goal
 
@@ -13,17 +13,13 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 ## Scope decisions
 
 - Parity is one way: design-technology to Formwork. Nothing is written there.
-- **Left out for now** because Formwork is public and MIT. GPL-3.0 origin: Renumber Along
-  Path, Legend Labels, InPlace to Loadable (pyChilizer); Copy Filters, 3D by Workset
-  (EF-Tools); Reload (pyRevit). Credited to others, no permission recorded: Tag Doctor,
+- **Under GPL-3.0-only, one folder each** (Rob, 2026-12-27, [ADR 0011](../decisions/0011-tools-under-gpl.md)):
+  Pattern Studio and Reload (pyRevit); Renumber Along Path, Legend Labels, InPlace to Loadable
+  (pyChilizer); Copy Filters, 3D by Workset (EF-Tools). The rest of Formwork stays MIT.
+- **Left out for now:** tools credited to others with no permission recorded. Tag Doctor,
   Replace Element, 3D by Scope Box, BIM Help (Junho Lee); the Mask View buttons (Shuang Bi).
-- **Pattern Studio is in** (Rob, 2026-12-27). Its `patmaker.py` shares more than half its
-  lines with pyRevit's, so the pattern engine is rewritten clean-room: a behavior spec from
-  the public `.pat` format and the tool's own inputs and outputs, then an implementation by
-  someone who has not read either copy. The end of its `ui/js/pattern-types.js` (from line 780)
-  repeats that engine in JavaScript, and its `clipToCell` cites it, so neither is ported.
-  **On hold, 2026-12-27:** Rob would rather keep the pyRevit engine and settle the license
-  instead. The clean-room engine stays on its branch, unmerged, until that is decided.
+- **Pattern Studio is in,** with pyRevit's engine as it is. A clean-room replacement was started
+  and stopped the same day; it stays on `robmintzes/pattern-engine`, unmerged.
 
 ## State
 
@@ -36,13 +32,14 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 
 ## Open
 
-1. Run Web Tool Demo in Revit 2024 to 2027 with pyRevit 7.1. The BIMxBert extension is
-   disabled in Rob's pyRevit configuration and has to be switched on first.
-2. Run Array Along Path in Revit: the list is at the end of its guide (`doc.md`). Nothing in
-   it has run there yet. The source tool probably shares several of the bugs fixed here
-   (RELEASE_RECORD R10); whether to report them there is Rob's call.
-3. Pattern Studio: Rob decides how the pyRevit engine is licensed (above). The port plan is in
-   `docs/product/specs/pattern-studio-port.md` on `robmintzes/pattern-engine`.
+1. **Live runs, ready to do.** `D:/Live Check/BIMxBert` holds the PR #12 version, and Rob's pyRevit
+   loads that folder (settings backed up beside the original as
+   `pyRevit_config.ini.bak-2026-12-27-before-bimxbert-live-check`). In Revit 2024 to 2027: Web Tool
+   Demo first, then Array Along Path, whose list is at the end of its guide (`doc.md`). Nothing
+   generated here has run in Revit yet.
+2. The Array Along Path bugs that the source tool shares are reported there as issue #874.
+3. The licensed tools, on `robmintzes/gpl-tools`: Reload is in and set the pattern. Pattern Studio is
+   next, then 3D by Workset, Copy Filters, Legend Labels, InPlace to Loadable and Renumber Along Path.
 4. Then Spline to Arcs, Segment Slicer, Grid Bubbles, Crop Adjust, and the review-table tools.
 
 ## Incremental Edit Log

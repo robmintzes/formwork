@@ -4,7 +4,7 @@ Every item that entered this repository from outside its own authored code.
 Updated December 27, 2026 (America/New_York). See
 [ADR 0005](../decisions/0005-source-extraction-and-assets.md).
 
-[Source parity](source-parity.json) maps the R05-R08 ports to their pinned
+[Source parity](source-parity.json) maps the ports from R05 on to their pinned
 source commits and Formwork templates. From the Formwork root, run
 `python tools/source_parity.py --source PATH --ref origin/main` against a local
 `design-technology` checkout (omit `--ref` to use its `HEAD`). Update a pin only
@@ -363,9 +363,24 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   and millimeters, on lines, walls and doors. Reviewed by GPT-6.3 Astra and Gemini 4 Neon
   (placement and Revit behavior) and Claude Fable 5.2 (interface). **Not run in Revit.**
 
+## R11 - Reload, and a license per tool (2026-12-27)
+
+- **License:** GPL-3.0-only, for this tool's folder alone ([ADR 0011](../decisions/0011-tools-under-gpl.md)).
+- **Authorization:** Rob, 2026-12-27.
+- **Original:** pyRevit's Reload, copyright (c) Ehsan Iran-Nejad and the pyRevit contributors,
+  <https://github.com/pyrevitlabs/pyRevit>, commit `aed6d68d1da71390d7e189dfa80a758109f8a944`.
+- **By way of:** `design-technology`, commit `dacd80561f40b11108ed2da6290ccc349680f651`, `script.py`
+  SHA-256 `4f149441ab006ee33b6e20f3fd01692a4466f02d5fd240c9a0db989f737bbe3d`.
+- **Follows pyRevit where the two differ:** the current version records the session that
+  `reload_pyrevit()` returns; the design-technology copy looks it up afterward, and also prints a
+  diagnostic line that is not carried over.
+- **Changes:** author, wording, and the light and dark icon, which is original.
+- **License text:** `formwork_engine/resources/GPL-3.0-only.txt`, from pyRevit's `LICENSE.txt`.
+- **Verification:** `tests/test_tool_licenses.py`. **Not run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R10, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R11, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

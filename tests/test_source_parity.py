@@ -249,7 +249,11 @@ class SourceParityTests(unittest.TestCase):
     def test_committed_manifest_has_valid_targets_and_release_entries(self) -> None:
         manifest = source_parity.load_manifest(source_parity.MANIFEST)
         self.assertEqual(manifest["source_repository"], "design-technology")
-        self.assertEqual([entry["id"] for entry in manifest["entries"]], ["R05", "R06", "R07", "R08"])
+        record = (source_parity.ROOT / "docs/product/RELEASE_RECORD.md").read_text(encoding="utf-8")
+        headings = [line.split(" ")[1] for line in record.splitlines() if line.startswith("## R")]
+        self.assertTrue(manifest["entries"])
+        for entry in manifest["entries"]:
+            self.assertIn(entry["id"], headings)
 
 
 if __name__ == "__main__":

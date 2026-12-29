@@ -44,3 +44,12 @@ The adapter emits `docs/toolbar/spec.d/array-along-path.md` with the concrete
 paths, so generated workspace validators check the actual ribbon mapping.
 It creates copies along lines or walls in a single undoable transaction after a live HTML preview;
 live Revit verification is required before production use.
+
+## Generated tool registration: Reload
+
+The opt-in `reload-pyrevit` surface registers `reload-pyrevit` (Reload, PushButton,
+utility, Low risk, sandbox) in the generated firm's **Support** panel. It requires
+`pyrevit-sample`. Its source templates are `formwork_engine/templates/reload_pyrevit/`; its
+generated bundle is `extensions/<extension>.extension/<tab>.tab/Support.panel/Reload.pushbutton`.
+It opens no transaction. It is adapted from pyRevit and is under GPL-3.0-only
+([ADR 0011](../decisions/0011-tools-under-gpl.md)).
