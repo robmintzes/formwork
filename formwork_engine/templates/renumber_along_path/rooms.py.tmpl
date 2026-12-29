@@ -1,0 +1,161 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Renumber Along Path: door numbers from rooms, with no Revit in them.
+
+Which room a door belongs to, the number each room lends, the door numbers built from it, and
+the review rows that keep a door under its room. Adapted from pyChilizer's tools by Deyan
+Nenov; NOTICE.txt beside this file has the credits.
+"""
+from __future__ import absolute_import, print_function
+
+__author__ = {{ author_literal }}
+
+DOOR_SUFFIXES = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+ROOM_RULES = ("to", "from", "smaller")
+
+
+def _usable(room):
+    """True for a room that can lend a number.
+
+    A room with no area is placed but not enclosed: its number would look right and mean nothing.
+    """
+    if not room:
+        return False
+    try:
+        return float(room.get("area") or 0) > 0
+    except Exception:
+        return False
+
+
+def choose_room(to_room, from_room, rule):
+    """Which of a door's two rooms owns it, or None. Each room is {"number", "area"} or None.
+
+    "to" and "from" depend on how the door was drawn. "smaller" goes by area, so an office wins
+    over its corridor either way; it is wrong where a large room opens into a closet, which is why
+    the review shows both rooms.
+    """
+    if rule == "to":
+        return to_room if _usable(to_room) else None
+    if rule == "from":
+        return from_room if _usable(from_room) else None
+
+    sides = [room for room in (to_room, from_room) if _usable(room)]
+    if not sides:
+        return None
+    if len(sides) == 1:
+        return sides[0]
+    # A tie is always the "to" room, so a model never renumbers two ways.
+    if float(from_room["area"]) < float(to_room["area"]):
+        return from_room
+    return to_room
+
+
+def room_stems(rooms):
+    """({room id: the number its doors are built from}, problems).
+
+    `rooms` is [{"id", "current", "proposed"}]. A room renumbered in this run lends its proposed
+    number, so its doors follow it. A room without a number lends none. Revit only warns about two
+    rooms with one number, so that is refused here, checked on the numbers after the run.
+    """
+    stems = {}
+    problems = []
+    seen = {}
+    for entry in rooms or []:
+        proposed = entry.get("proposed")
+        number = proposed if proposed not in (None, "") else entry.get("current")
+        if number in (None, ""):
+            continue
+        if number in seen and seen[number] != entry["id"]:
+            problems.append(u"Two rooms would have the number {0}, so their doors would get the same numbers. Give one of "
+                            u"them another number first (IDs {1} and {2}).".format(number, seen[number], entry["id"]))
+            continue
+        seen[number] = entry["id"]
+        stems[entry["id"]] = number
+    return stems, problems
+
+
+def plan_room_derived_values(stems, doors, sibling_totals, reserved, causes=None):
+    """(values, skipped): door numbers built from their rooms, in path order.
+
+    `doors` is [{"id", "room_id"}]. `sibling_totals` is how many doors each room has in the model,
+    not in the selection: two picked doors of three must still take letters. `reserved` maps a
+    room to the values its unpicked doors hold.
+
+    No value is used twice, across rooms too: the first door of room 101 and the only door of
+    room 101A would both be 101A.
+    """
+    causes = causes or {}
+    taken = set()      # what unpicked doors hold, then what this run gives out
+    for held in reserved.values():
+        taken.update(held or ())
+    values = []
+    skipped = []
+    for entry in doors or []:
+        room_id = entry.get("room_id")
+        stem = stems.get(room_id) if room_id is not None else None
+        if stem is None:
+            skipped.append({
+                "id": entry["id"],
+                "reason": "no room" if room_id is None else "its room has no number",
+            })
+            continue
+
+        if (sibling_totals.get(room_id) or 0) <= 1 and stem not in taken:
+            value = stem
+        else:
+            value = None
+            for letter in DOOR_SUFFIXES:
+                if stem + letter not in taken:
+                    value = stem + letter
+                    break
+            if value is None:
+                raise ValueError(u"Room {0} has run out of door letters (A to Z). Number its doors by hand "
+                                 u"or split the room.".format(stem))
+
+        taken.add(value)
+        values.append({
+            "id": entry["id"],
+            "value": value,
+            "room_id": room_id,
+            "cause": causes.get(room_id, u"Room {0}".format(stem)),
+        })
+    return values, skipped
+
+
+def nest_rows(rows):
+    """Review rows with each row that has a `parent_id` moved to just after that parent.
+
+    A moved row is marked "nested" and loses its order number, and the others are counted 1, 2, 3.
+    A row whose parent isn't listed, or is itself under another row, keeps its place, so no row is
+    ever lost.
+    """
+    rows = list(rows or [])
+    by_id = {}
+    for row in rows:
+        if row.get("id") is not None:
+            by_id[row["id"]] = row
+
+    def listed_parent(row):
+        parent = row.get("parent_id")
+        return None if parent is None or parent == row.get("id") else by_id.get(parent)
+
+    children = {}
+    nested = set()
+    for row in rows:
+        parent = listed_parent(row)
+        if parent is not None and listed_parent(parent) is None:
+            children.setdefault(row["parent_id"], []).append(row)
+            nested.add(id(row))
+
+    out = []
+    number = 0
+    for row in rows:
+        if id(row) in nested:
+            continue
+        number += 1
+        parent_row = dict(row, order=number)
+        parent_row.pop("nested", None)
+        out.append(parent_row)
+        for child in children.get(row.get("id"), []):
+            out.append(dict(child, order=None, nested=True))
+    return out

@@ -1,0 +1,321 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Renumber Along Path: number viewports or elements in the order of a drawn path.
+
+Generated, managed file. The user picks the path (and, in a view, the elements) before the window opens. The window
+sends settings and shows what Python makes of them; nothing is written until it has closed.
+Adapted from pyChilizer's Renumber by Spline and Renumber Viewports by Deyan Nenov; NOTICE.txt beside this file has
+the credits.
+"""
+from __future__ import absolute_import, print_function
+import os
+import traceback
+
+from pyrevit import DB, forms, revit
+from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.log import log
+from {{ ui_package }}.chooser_dialog import ChooserDialog
+from {{ ui_package }}.selection_guide import SelectionGuide
+import {{ ns }}_renumber_plan as plans
+import {{ ns }}_renumber_revit as reader
+import {{ ns }}_renumber_write as writer
+
+__author__ = {{ author_literal }}
+__title__ = "Renumber Along Path"
+TITLE = "Renumber Along Path"
+HERE = os.path.dirname(os.path.abspath(__file__))
+SMALLEST_AREA = 0.01        # feet: two corners closer than this are the same click
+CHANGED = "The project changed while the window was open, so nothing was renumbered. Run the tool again to see it as it is now."
+PICK_NOWHERE = "Revit can't pick elements in this view. Open a plan, section, elevation or sheet and try again."
+
+
+# -- picking -----------------------------------------------------------------------------------
+
+class PickFilter(ISelectionFilter):
+    def __init__(self, allowed):
+        self.allowed = allowed
+
+    def AllowElement(self, element):
+        return self.allowed(element)
+
+    def AllowReference(self, reference, point):
+        return False
+
+
+def pick_many(doc, uidoc, allowed, prompt):
+    """The elements the user picks, in the order of picking. Empty after Finish with nothing picked, None after Escape."""
+    try:
+        references = uidoc.Selection.PickObjects(ObjectType.Element, PickFilter(allowed), prompt)
+    except OperationCanceledException:
+        return None
+    return [doc.GetElement(reference.ElementId) for reference in references]
+
+
+def can_be_numbered(element):
+    return element.Category is not None and not reader.is_path(element)
+
+
+def pick_for_sheet(doc, uidoc):
+    with SelectionGuide(TITLE, steps=1, uidoc=uidoc) as guide:
+        guide.step(1, "Select the lines, arcs or splines that lead through the viewports, in order", multi=True)
+        return pick_many(doc, uidoc, reader.is_path, "Select the path; Finish to continue")
+
+
+def pick_for_view(doc, uidoc, view):
+    """(curves, elements), or None when the user backs out. Escape at the second pick offers to narrow it to one category."""
+    curves = [element for element in (doc.GetElement(key) for key in uidoc.Selection.GetElementIds()) if reader.is_path(element)]
+    with SelectionGuide(TITLE, steps=2, uidoc=uidoc) as guide:
+        if not curves:
+            guide.step(1, "Select the lines, arcs or splines that give the order", multi=True)
+            curves = pick_many(doc, uidoc, reader.is_path, "Select the path; Finish to continue")
+        if not curves:
+            return None
+        guide.step(2, "Select the elements to number", multi=True, hint="Click Finish (top left) when done / Esc to choose a category")
+        elements = pick_many(doc, uidoc, can_be_numbered, "Select the elements to number; Finish to continue")
+    if elements is None:
+        category = choose_category(doc, view)
+        if category is None:
+            return None
+        with SelectionGuide(TITLE, steps=1, uidoc=uidoc) as guide:
+            guide.step(1, u"Select from {}".format(category), multi=True)
+            elements = pick_many(doc, uidoc, lambda element: can_be_numbered(element) and reader.category_name(element) == category,
+                                 "Select the elements to number; Finish to continue")
+    return (curves, one_category(elements)) if elements else None
+
+
+def choose_category(doc, view):
+    names = [name for name, _ in reader.numbered_categories(doc, view)]
+    if not names:
+        forms.alert("There is nothing in this view to number.", title=TITLE)
+        return None
+    return ChooserDialog.ask(names, TITLE, "What do you want to number?", prompt="Only this category can then be selected.",
+                             eyebrow="Annotation / Numbering", action_label="Select these", usage="one-time")
+
+
+def one_category(elements):
+    """A run numbers one category. When the pick has more, the user says which."""
+    found = {}
+    for element in elements:
+        found.setdefault(reader.category_name(element), []).append(element)
+    if len(found) < 2:
+        return elements
+    chosen = ChooserDialog.ask(
+        [(name, name, "{} selected".format(len(found[name]))) for name in sorted(found)], TITLE, "Which of these do you want to number?",
+        prompt="You selected {} categories, and a run numbers one. The others stay as they are.".format(len(found)),
+        eyebrow="Annotation / Numbering", action_label="Number these", usage="one-time")
+    return found.get(chosen)
+
+
+# -- the window --------------------------------------------------------------------------------
+
+class RenumberWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape answers an open question first
+
+    def __init__(self, review, uidoc):
+        self.review, self.uidoc = review, uidoc
+        self.plan = None            # what the last model showed, when it can run
+        self.revision = 0           # which model that was
+        self.pending = None         # the plan to write once this window has closed
+        self.changed = False        # the project has changed since the path was read
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1240, 800
+        self.MinWidth, self.MinHeight = 390, 560
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged, while the window is open."""
+        if args.GetDocument().Equals(self.review.doc):
+            self.changed = True
+
+    def _build(self, settings=None):
+        self.plan, self.revision = None, self.revision + 1      # nothing can run until there is a new model
+        try:
+            model, plan = self.review.build(settings)
+        except Exception as error:      # the review answers for what a user can get wrong; this is something else
+            log("Renumber Along Path: the review failed: {}", traceback.format_exc() or error)
+            raise ValueError("The changes could not be worked out. Close this window and run the tool again.")
+        self.plan = plan
+        return dict(model, revision=self.revision)
+
+    @expose
+    def init_data(self):
+        """The model for the first screen; see ``preview``."""
+        return self._build()
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Renumber Along Path client error: {}", message or "(no message)")
+        if stack:
+            log("Renumber Along Path client stack: {}", stack)
+        return {"logged": True}
+
+    @expose
+    def preview(self, state=None):
+        """What these settings would do. The model: plain values, and "state" is the settings as they were understood.
+
+        revision         the number to send to ``execute``
+        meta             {"viewport_mode", "unit": "in" or "mm", "path_count", "target_count", "other_count": viewports not on
+                         the path, "phase"}
+        state            plan.Review.settings has every setting and its default
+        rows             [{"id", "order", "run", "label", "category", "current", "proposed", "cause", "room_sides", "parent_id", "nested"}].
+                         "proposed" is "" for one that stays as it is and None while something is wrong. A nested row is a door
+                         under its room, and has no order
+        categories       in a view, [{"name", "count", "option_groups", "parameter", "start", "prefix", "padding", "format_options",
+                         "source", "can_derive", "skipped", "start_problem" and "parameter_problem": a sentence or None}]
+        format_options   [{"padding", "label"}] on a sheet
+        waypoints        {"rule", "default", "choosable", "path_count", "skipped_points"}
+        room_derived     in a view, {"convention", "phase", "skipped": [{"label", "reason"}], "available": doors of the picked
+                         rooms that were not picked, "pulled_in"}
+        paths            {"total", "deletable", "kept": [why each other curve stays, to follow "it is"]}
+        layout           {"enabled", "valid", "error", "field": the setting the error is about, or None, "preview"}. "preview" has
+                         rectangles in feet on the sheet, and a placement has the viewport's "id", its "number" and whether
+                         this run gives it that number
+        notice           {"kind": "info" or "warn", "message", "check": the ids of the rows it is about} or None
+        numbering_error  a sentence, or None. "numbering_field" is the setting it is about, when it is about one
+        changes          how many numbers would change
+        apply_enabled    whether it can run
+        """
+        return self._build(state)
+
+    @expose
+    def pick_layout_area(self, state=None):
+        """Two corners on the sheet. The model, as ``preview`` gives it; the same as before after Escape."""
+        corners = self._pick_points("Click one corner of the layout area", "Click the opposite corner")
+        if corners is None:
+            return self._build(state)
+        zone = {"min_x": min(p.X for p in corners), "max_x": max(p.X for p in corners),
+                "min_y": min(p.Y for p in corners), "max_y": max(p.Y for p in corners)}
+        if zone["max_x"] - zone["min_x"] < SMALLEST_AREA or zone["max_y"] - zone["min_y"] < SMALLEST_AREA:
+            raise ValueError("Those two corners are in the same place. Pick two that are opposite each other.")
+        self.review.zone = zone
+        return self._build(dict(state or {}, arrange=True, bounds="picked"))
+
+    @expose
+    def pick_start_corner(self, state=None):
+        """A point near the corner the layout should start from. The model, as ``preview`` gives it."""
+        points = self._pick_points("Click near the corner where the first viewport should go")
+        if points is None:
+            return self._build(state)
+        self.review.start_point = {"x": points[0].X, "y": points[0].Y}
+        return self._build(dict(state or {}, arrange=True, corner="picked"))
+
+    def _pick_points(self, *prompts):
+        if not is_active(self.review.doc) or self.uidoc.ActiveView.Id != self.review.view.Id:
+            raise ValueError("Go back to the sheet this window was opened from.")
+        try:
+            with self.step_aside():
+                with SelectionGuide(TITLE, steps=len(prompts), uidoc=self.uidoc) as guide:
+                    points = []
+                    for index, prompt in enumerate(prompts):
+                        guide.step(index + 1, prompt, hint="Esc to go back")
+                        points.append(self.uidoc.Selection.PickPoint(prompt))
+                    return points
+        except OperationCanceledException:
+            return None
+        except InvalidOperationException as error:
+            log("Renumber Along Path: picking failed: {}", error)
+            raise ValueError("Revit can't pick a point here.")
+
+    @expose
+    def execute(self, revision=None):
+        """Keep what the model with this revision showed; it is written once this window has closed. {"accepted": True}.
+        Raises unless it was the last model, and one that can run, so that nothing runs that was not on screen."""
+        if self.pending is not None:
+            raise ValueError("This run has already been started.")
+        if self.plan is None or revision != self.revision:
+            raise ValueError("This is not the latest list of changes. Check the list and try again.")
+        self.pending = self.plan
+        return {"accepted": True}
+
+
+# -- the command -------------------------------------------------------------------------------
+
+def is_active(doc):
+    return doc.IsValidObject and revit.doc is not None and revit.doc.Equals(doc)
+
+
+def start(doc, uidoc):
+    """The Review for what the user picks, or None when they back out. Raises ValueError with what is wrong."""
+    view = doc.ActiveView
+    sheet = view if isinstance(view, DB.ViewSheet) else None
+    if sheet is not None:
+        viewports = [viewport for viewport in reader.viewports_on(doc, sheet) if reader.has_number(viewport)]
+        if not viewports:
+            raise ValueError("This sheet has no viewports to number.")
+        curves, elements = pick_for_sheet(doc, uidoc), None
+    else:
+        viewports = None
+        curves, elements = pick_for_view(doc, uidoc, view) or (None, None)
+    if not curves or (sheet is None and not elements):
+        return None
+    problem = reader.path_problem(curves, sheet)
+    if problem:
+        raise ValueError(problem)
+    runs, info, rule = reader.build_runs(curves, on_sheet=sheet is not None, view=view), None, None
+    if sheet is not None:
+        records, info, rule = first_records(doc, runs, viewports)
+    else:
+        records = reader.records_along(doc, view, runs, elements)
+    return plans.Review(doc, view, curves, runs, records, info, viewports, rule)
+
+
+def first_records(doc, runs, viewports):
+    """(records, info, rule) by the rule that suits the path, or by the other one when that reaches nothing."""
+    rule = plans.paths.default_waypoint_rule([run["kind"] for run in runs])
+    problem = None
+    for choice in [rule] + [other for other in plans.paths.WAYPOINT_RULES if other != rule]:
+        try:
+            return reader.viewport_records(doc, runs, viewports, choice) + (choice,)
+        except ValueError as error:
+            problem = problem or error
+    raise problem
+
+
+def show_result(result, on_sheet):
+    try:
+        from {{ ui_package }}.result_dialog import ResultDialog
+        ResultDialog.show_result(result, TITLE, eyebrow="Annotation / Sheets" if on_sheet else "Annotation / Numbering", usage="one-time")
+    except ImportError:
+        forms.alert(result["summary"] + "\n\n" + "\n".join(result["log"]), title=TITLE)
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None:
+        print("Renumber Along Path requires an open project.")
+        return
+    if doc.IsFamilyDocument or doc.IsReadOnly or doc.IsModifiable:
+        forms.alert("Open an editable project with no active transaction.", title=TITLE)
+        return
+    try:
+        review = start(doc, uidoc)
+        if review is None:
+            return
+        window = RenumberWindow(review, uidoc)
+        watch, application = window.project_changed, doc.Application
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except InvalidOperationException as error:
+        log("Renumber Along Path: picking failed: {}", error)
+        forms.alert(PICK_NOWHERE, title=TITLE)
+        return
+    except (ValueError, WebView2HostError) as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+        return
+    if window.pending is None:
+        return
+    if window.changed or not is_active(doc) or doc.IsReadOnly or doc.IsModifiable:
+        forms.alert(CHANGED, title=TITLE)
+        return
+    show_result(writer.run(doc, window.pending), review.on_sheet)
+
+
+if __name__ == "__main__":
+    main()

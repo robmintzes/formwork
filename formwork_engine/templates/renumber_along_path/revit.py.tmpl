@@ -1,0 +1,419 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Renumber Along Path: reading the model. Nothing here writes to it.
+
+Curves become runs, and what they reach becomes records, in the order of the path:
+
+    record  {"element", "id", "label", "category", "run", "station", "distance"}, and on a sheet "waypoint"
+
+Adapted from pyChilizer's Renumber by Spline and Renumber Viewports by Deyan Nenov.
+"""
+from __future__ import absolute_import, print_function
+
+from pyrevit import DB
+
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_renumber_layout as layout
+import {{ ns }}_renumber_paths as paths
+
+__author__ = {{ author_literal }}
+
+CURVE_STEPS = 200           # straight pieces that stand for an arc or a spline on a sheet
+SHIFT = 1.0 / 1024.0        # feet: less than this is the same place
+UNCATEGORIZED = "No category"
+
+# Parts of other elements, sketch lines and the like: nobody numbers these along a path.
+_NOT_NUMBERED = (
+    "OST_Dimensions", "OST_SketchLines", "OST_Constraints", "OST_StairsLandings", "OST_StairsRuns", "OST_StairsSupports",
+    "OST_CurtainGrids", "OST_CurtainWallMullions", "OST_CLines", "OST_StairsStringerCarriage", "OST_StairsRailingBaluster",
+    "OST_RailingHandRail", "OST_RailingTopRail", "OST_TitleBlocks", "OST_Site", "OST_RailingRailPathExtensionLines",
+    "OST_StairsSketchBoundaryLines", "OST_Lines",
+)
+
+
+# -- names -------------------------------------------------------------------------------------
+
+def category_name(element):
+    category = element.Category
+    return category.Name if category is not None and category.Name else UNCATEGORIZED
+
+
+def built_in_name(doc, built_in):
+    """A built-in category's name, in the language Revit runs in."""
+    return doc.Settings.Categories.get_Item(built_in).Name
+
+
+def numbering_names(element):
+    """What Revit calls the parameters it numbers this element with: a room's Number, or anything else's Mark."""
+    own = [element.get_Parameter(parameter) for parameter in (DB.BuiltInParameter.ROOM_NUMBER, DB.BuiltInParameter.ALL_MODEL_MARK)]
+    return [parameter.Definition.Name for parameter in own if parameter is not None]
+
+
+def label_of(doc, element):
+    """What the user would call it: a viewport by its view, anything else by category, name and ID."""
+    if isinstance(element, DB.Viewport):
+        view = doc.GetElement(element.ViewId)
+        return view.Name if view is not None else "A view without a name"
+    try:
+        name = element.Name or ""
+    except Exception:           # some elements have none to give
+        name = ""
+    category = category_name(element)
+    return u"{}: {} [{}]".format(category, name, eid_int(element.Id)) if name else u"{} [{}]".format(category, eid_int(element.Id))
+
+
+def numbered_categories(doc, view):
+    """[(name, built-in category)] of the model elements in this view that could carry a number."""
+    unwanted = set(getattr(DB.BuiltInCategory, name) for name in _NOT_NUMBERED)
+    found = {}
+    for element in DB.FilteredElementCollector(doc, view.Id).WhereElementIsNotElementType():
+        category = element.Category
+        if category is None or category.Name in found or category.BuiltInCategory in unwanted:
+            continue
+        if category.CategoryType == DB.CategoryType.Model and category.AllowsBoundParameters:
+            found[category.Name] = category.BuiltInCategory
+    return sorted(found.items(), key=lambda pair: pair[0].lower())
+
+
+# -- curves and runs ---------------------------------------------------------------------------
+
+def is_path(element):
+    return isinstance(element, DB.CurveElement) and element.GeometryCurve is not None
+
+
+def path_problem(curves, sheet):
+    """Why these curves can't order anything, in a sentence, or None. ``sheet`` is the active sheet, or None in a view."""
+    if not curves:
+        return "Pick at least one line, arc or spline."
+    for curve in curves:
+        # Not IsCyclic, which is true of every arc: it is about the circle the arc is a part of.
+        if curve.GeometryCurve.IsClosed or not curve.GeometryCurve.IsBound:
+            return "A closed curve has no start. Use an open one."
+        if sheet is not None and not (curve.ViewSpecific and curve.OwnerViewId == sheet.Id):
+            return "To number viewports, draw detail lines on the sheet itself and pick those."
+    return None
+
+
+def is_spline(curve):
+    return isinstance(curve, (DB.NurbSpline, DB.HermiteSpline))
+
+
+def _flat(point):
+    return point.X, point.Y
+
+
+def _as_seen(view):
+    """From a point to its place on the screen, so that lines join where they look joined, in a section too."""
+    right, up = view.RightDirection, view.UpDirection
+    return lambda point: (point.DotProduct(right), point.DotProduct(up))
+
+
+def build_runs(curves, on_sheet, view=None):
+    """[{"kind", "links": [{"element", "reversed"}]}]: the picked curves joined end to end, in the order they were picked.
+
+    Revit has no polyline: a drawn one arrives as separate lines and arcs. On a sheet a spline is always a run of its
+    own, because its control points say which viewports it means; joining two would change what each one does. In a
+    view everything is measured to the nearest curve, so there everything joins. Raises ValueError for a branch or a loop."""
+    seen = _flat if on_sheet else _as_seen(view)
+    place = dict((eid_int(curve.Id), index) for index, curve in enumerate(curves))
+    by_id = dict((eid_int(curve.Id), curve) for curve in curves)
+    alone = [curve for curve in curves if on_sheet and is_spline(curve.GeometryCurve)]
+    chains, problems = paths.build_chains([
+        {"id": eid_int(curve.Id), "start": seen(curve.GeometryCurve.GetEndPoint(0)), "end": seen(curve.GeometryCurve.GetEndPoint(1))}
+        for curve in curves if curve not in alone])
+    if problems:
+        raise ValueError(" ".join(problems))
+    runs = [{"kind": "crossings", "links": [{"element": by_id[link["id"]], "reversed": link["reversed"]} for link in chain]}
+            for chain in chains]
+    runs += [{"kind": "waypoints", "links": [{"element": curve, "reversed": False}]} for curve in alone]
+    return sorted(runs, key=lambda run: min(place[eid_int(link["element"].Id)] for link in run["links"]))
+
+
+def _walk(link, seen):
+    """A curve as points joined by straight pieces, in the order the run walks it."""
+    curve = link["element"].GeometryCurve
+    steps = 1 if isinstance(curve, DB.Line) else CURVE_STEPS
+    places = [float(index) / steps for index in range(steps + 1)]
+    return [seen(curve.Evaluate(1.0 - at if link["reversed"] else at, True)) for at in places]
+
+
+# -- elements in a view ------------------------------------------------------------------------
+
+def reference_point(element, view):
+    """Where an element is, for ordering: its point, the middle of its line, or the middle of its box."""
+    location = element.Location
+    if isinstance(location, DB.LocationPoint):
+        return location.Point
+    if isinstance(location, DB.LocationCurve) and location.Curve is not None:
+        return location.Curve.Evaluate(0.5, True)
+    box = element.get_BoundingBox(view) or element.get_BoundingBox(None)
+    return None if box is None else (box.Min + box.Max) * 0.5
+
+
+def records_along(doc, view, runs, elements, places=None):
+    """A record for each element, by where it falls along the runs. ``places`` maps an element's id to the record that
+    lends it a place when it has none of its own. Raises ValueError naming the ones that have no place."""
+    # A number is left out between two runs, so that the end of one is not the start of the next.
+    links = [dict(link, run=index + 1) for index, run in enumerate(runs) for link in run["links"]]
+    seen = _as_seen(view)
+    links = [dict(link, segment=index + link["run"], points=_walk(link, seen)) for index, link in enumerate(links)]
+    records, lost = [], []
+    for element in elements:
+        point, lender = reference_point(element, view), (places or {}).get(eid_int(element.Id))
+        best = _closest(links, None if point is None else seen(point))
+        if best is None and lender is None:
+            lost.append(label_of(doc, element))
+            continue
+        record = {"element": element, "id": eid_int(element.Id), "label": label_of(doc, element), "category": category_name(element)}
+        if best is None:
+            record.update(run=lender["run"], station=lender["station"], distance=0.0)
+        else:
+            record.update(run=best["run"], station=paths.chain_station(best["segment"], best["parameter"]), distance=best["distance"])
+        records.append(record)
+    if lost:
+        raise ValueError(u"These have no clear place along the path: {}{}".format(
+            u"; ".join(lost[:8]), u"; and {} more".format(len(lost) - 8) if len(lost) > 8 else ""))
+    return paths.sort_records(records)
+
+
+def _closest(links, point):
+    """The place along the links nearest to ``point``, as seen in the view, or None when there isn't one."""
+    if point is None:
+        return None
+    found = []
+    for link in links:
+        distance, place = paths.nearest_on(point, link["points"])
+        found.append({"segment": link["segment"], "run": link["run"], "distance": distance, "parameter": place})
+    best = paths.best_chain_projection(found)
+    return None if best["parameter"] is None else best
+
+
+# -- viewports on a sheet ----------------------------------------------------------------------
+
+def viewports_on(doc, sheet):
+    return [viewport for viewport in (doc.GetElement(key) for key in sheet.GetAllViewports()) if viewport is not None]
+
+
+def has_number(viewport):
+    """Whether the viewport can have a detail number. A legend can't."""
+    parameter = viewport.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
+    return parameter is not None and not parameter.IsReadOnly
+
+
+def _rect(outline):
+    if outline is None or outline.IsEmpty:
+        return None
+    low, high = outline.MinimumPoint, outline.MaximumPoint
+    if low.DistanceTo(high) < SHIFT:        # no title: a point, and not always one near the viewport
+        return None
+    return {"min_x": low.X, "min_y": low.Y, "max_x": high.X, "max_y": high.Y}
+
+
+def _placed_points(run):
+    """The points the user put down: a spline's control points, or a chain's corners."""
+    curve = run["links"][0]["element"].GeometryCurve
+    if isinstance(curve, DB.NurbSpline):
+        return [_flat(point) for point in curve.CtrlPoints]
+    if isinstance(curve, DB.HermiteSpline):
+        return [_flat(point) for point in curve.ControlPoints]
+    return paths.chain_vertices([
+        {"start": _flat(link["element"].GeometryCurve.GetEndPoint(0)), "end": _flat(link["element"].GeometryCurve.GetEndPoint(1)),
+         "reversed": link["reversed"]} for link in run["links"]])
+
+
+def viewport_records(doc, runs, viewports, rule):
+    """(records, {"steering_count", "messages"}) for the viewports the runs reach. ``rule`` is "points" for the ones a
+    point was put in, or "crossings" for every one the path crosses. Raises ValueError when the runs reach none."""
+    by_id = dict((eid_int(viewport.Id), viewport) for viewport in viewports)
+    boxes = [(eid_int(viewport.Id), _rect(viewport.GetBoxOutline())) for viewport in viewports]
+    boxes = [(key, (box["min_x"], box["min_y"], box["max_x"], box["max_y"])) for key, box in boxes if box is not None]
+    match = paths.match_runs_to_viewports(
+        [{"kind": "waypoints", "points": _placed_points(run)} if rule == "points" else {"kind": "crossings", "points": [point for link in run["links"] for point in _walk(link, _flat)]}
+         for run in runs], boxes)
+    messages = paths.path_findings_messages(match, dict((key, label_of(doc, viewport)) for key, viewport in by_id.items()))
+    if match["empty_runs"]:
+        numbers = ", ".join(str(number) for number in match["empty_runs"])
+        raise ValueError("The path reaches no viewport." if len(runs) == 1 else "These paths reach no viewport: {}.".format(numbers))
+    records = []
+    for index, hits in enumerate(match["runs"]):
+        for hit in hits:
+            records.append({
+                "element": by_id[hit["key"]], "id": hit["key"], "label": label_of(doc, by_id[hit["key"]]),
+                "category": category_name(by_id[hit["key"]]), "station": float(len(records)), "distance": 0.0,
+                "run": index + 1, "waypoint": hit["waypoint"]})
+    if not records:
+        raise ValueError(u"The path doesn't single out any viewport. " + u" ".join(messages))
+    return records, {"steering_count": match["steering_count"], "messages": messages}
+
+
+def detail_number(viewport):
+    parameter = viewport.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
+    return "" if parameter is None else parameter.AsString() or ""
+
+
+def envelope(doc, viewport):
+    """The rectangle a viewport takes up on the sheet, its label included."""
+    found = layout.union_rectangles([_rect(viewport.GetBoxOutline()), _rect(viewport.GetLabelOutline())])
+    if found is None:
+        raise ValueError(u"Revit gives no size for the viewport of {}.".format(label_of(doc, viewport)))
+    return found
+
+
+def layout_items(doc, records):
+    """What layout.pack_rectangles needs of each viewport. "left" and "bottom" lead from its center, which is what Revit
+    moves, to the corner of its envelope."""
+    items = []
+    for record in records:
+        center, rect = record["element"].GetBoxCenter(), envelope(doc, record["element"])
+        items.append({"id": record["id"], "label": record["label"], "rect": rect, "z": center.Z, "center": _flat(center),
+                      "width": rect["max_x"] - rect["min_x"], "height": rect["max_y"] - rect["min_y"],
+                      "left": rect["min_x"] - center.X, "bottom": rect["min_y"] - center.Y})
+    return items
+
+
+def obstacles(doc, sheet, records):
+    """[{"label", "rect"}]: the viewports that stay where they are, and the schedules on the sheet."""
+    moving = set(record["id"] for record in records)
+    found = [{"label": label_of(doc, viewport), "rect": envelope(doc, viewport)}
+             for viewport in viewports_on(doc, sheet) if eid_int(viewport.Id) not in moving]
+    for kind in (DB.ScheduleSheetInstance, DB.Electrical.PanelScheduleSheetInstance):
+        for schedule in DB.FilteredElementCollector(doc, sheet.Id).OfClass(kind):
+            box = schedule.get_BoundingBox(sheet)
+            if box is not None:
+                found.append({"label": u"the schedule {}".format(schedule.Name),
+                              "rect": {"min_x": box.Min.X, "min_y": box.Min.Y, "max_x": box.Max.X, "max_y": box.Max.Y}})
+    return found
+
+
+def overlaps(doc, sheet, moved):
+    """[(label, label)] of what covers something else, now that ``moved`` is in place: a longer number can widen a title."""
+    rects = [{"label": move["label"], "rect": envelope(doc, move["element"])} for move in moved]
+    pairs = [(first, second) for index, first in enumerate(rects) for second in rects[index + 1:] + obstacles(doc, sheet, moved)]
+    return [(first["label"], second["label"]) for first, second in pairs if layout.rectangles_overlap(first["rect"], second["rect"], SHIFT)]
+
+
+# -- parameters --------------------------------------------------------------------------------
+
+def text_parameter(element, name):
+    """The element's one writable text parameter with this name. None when it has none, or two that can't be told apart,
+    or when the element is in a group and the value would go to its twins in every other copy of the group."""
+    found = list(element.GetParameters(name))
+    if len(found) != 1 or found[0].IsReadOnly or found[0].StorageType != DB.StorageType.String:
+        return None
+    if element.GroupId != DB.ElementId.InvalidElementId and not (
+            found[0].Definition.VariesAcrossGroups or name in numbering_names(element)):
+        return None
+    return found[0]
+
+
+def is_room_number(element, name):
+    """Whether writing this parameter changes the room's own number, and with it what its doors go by."""
+    own, chosen = element.get_Parameter(DB.BuiltInParameter.ROOM_NUMBER), text_parameter(element, name)
+    return own is not None and chosen is not None and own.Id == chosen.Id
+
+
+def shared_text_parameters(elements):
+    """The names that ``text_parameter`` finds on every one of these elements."""
+    names = set(parameter.Definition.Name for parameter in elements[0].Parameters
+                if not parameter.IsReadOnly and parameter.StorageType == DB.StorageType.String)
+    for element in elements:
+        lost = [name for name in names if text_parameter(element, name) is None]
+        if lost:
+            log(u"Renumber Along Path: element {} leaves out {}", eid_int(element.Id), u", ".join(sorted(lost)[:12]))
+            names.difference_update(lost)
+    return sorted(names, key=lambda name: name.lower())
+
+
+def shown_value(element, name):
+    return (values_held(element, name) or [""])[0] if name else ""
+
+
+def values_held(element, name):
+    """What an element has in every text parameter with this name, writable or not."""
+    return [parameter.AsString() for parameter in element.GetParameters(name)
+            if parameter.StorageType == DB.StorageType.String and parameter.AsString()]
+
+
+# -- rooms and doors ---------------------------------------------------------------------------
+
+def phase_of(doc, view):
+    """The phase the view shows, or else the project's last one. A door's rooms depend on it."""
+    parameter = view.get_Parameter(DB.BuiltInParameter.VIEW_PHASE)
+    phase = None if parameter is None else doc.GetElement(parameter.AsElementId())
+    return phase if isinstance(phase, DB.Phase) else list(doc.Phases)[-1]
+
+
+def door_sides(door, phase):
+    """(the room it opens into, the room it opens from), each {"id", "number", "area", "element"} or None."""
+    if not isinstance(door, DB.FamilyInstance):         # filed under Doors, but nothing that opens
+        return None, None
+    return tuple(None if room is None else {"id": eid_int(room.Id), "number": room.Number or "", "area": float(room.Area or 0), "element": room}
+                 for room in (door.get_ToRoom(phase), door.get_FromRoom(phase)))
+
+
+def all_doors(doc, phase):
+    """[(door, its two sides)] for every door that stands in this phase, in the main model or a primary option, and is not a
+    part of another door. It has to be every one: a door that was not picked still counts toward its room's letters."""
+    standing, found = (DB.ElementOnPhaseStatus.New, DB.ElementOnPhaseStatus.Existing), []
+    for door in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_Doors).WhereElementIsNotElementType():
+        if isinstance(door, DB.FamilyInstance) and door.SuperComponent is None and door.GetPhaseStatus(phase.Id) in standing and (
+                door.DesignOption is None or door.DesignOption.IsPrimary):
+            found.append((door, door_sides(door, phase)))
+    return found
+
+
+# -- what stands in the way of a change --------------------------------------------------------
+
+def _changed_in_central(doc, element):
+    return DB.WorksharingUtils.GetModelUpdatesStatus(doc, element.Id) in (
+        DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral)
+
+
+def out_of_reach(doc, elements, sources=()):
+    """Why these elements of a workshared project can't be changed now, in a sentence, or None. ``sources`` are only read:
+    their numbers have to be the latest. It goes by what this computer knows of the central model; Revit asks the central
+    model itself when the change is made."""
+    counts, behind, stale = {}, 0, 0
+    if doc.IsWorkshared:
+        elements = dict((eid_int(element.Id), element) for element in elements)
+        sources = dict((eid_int(element.Id), element) for element in sources)
+        stale = len([1 for key, element in sources.items() if key not in elements and _changed_in_central(doc, element)])
+        for element in elements.values():
+            if DB.WorksharingUtils.GetCheckoutStatus(doc, element.Id) == DB.CheckoutStatus.OwnedByOtherUser:
+                owner = DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, element.Id).Owner or "Someone else"
+                counts[owner] = counts.get(owner, 0) + 1
+            elif _changed_in_central(doc, element):
+                behind += 1
+    reasons = [u"{} is editing {} of the elements this would change.".format(*entry) for entry in sorted(counts.items())]
+    if behind:
+        reasons.append("{} of the elements this would change {} changed in the central model. Use Reload Latest first.".format(
+            behind, "has" if behind == 1 else "have"))
+    if stale:
+        reasons.append("{} of the rooms and doors these numbers depend on {} changed in the central model. Use Reload Latest first.".format(
+            stale, "has" if stale == 1 else "have"))
+    return u" ".join(reasons) or None
+
+
+def curves_to_delete(doc, curves):
+    """(the curves that can be deleted, [why each other one stays], the ids that go with them). Room and area boundaries, clouds and the like are lines
+    too, and more than a path. Revit's versions disagree about a pinned element, one in a group can't be deleted from outside
+    it, and whatever depends on a curve would go with it."""
+    free, reasons, known = [], [], set()
+    for curve in curves:
+        attached = [doc.GetElement(key) for key in curve.GetDependentElements(None) if key != curve.Id]
+        if curve.CurveElementType not in (DB.CurveElementType.DetailCurve, DB.CurveElementType.ModelCurve):
+            reasons.append("not a plain detail or model line")
+        elif curve.Pinned:
+            reasons.append("pinned")
+        elif curve.GroupId != DB.ElementId.InvalidElementId:
+            reasons.append("in a group")
+        elif any(isinstance(other, (DB.Dimension, DB.IndependentTag)) for other in attached):
+            reasons.append("dimensioned or tagged")
+        elif any(other is not None and other.Category is not None and not isinstance(other, DB.SketchPlane) for other in attached):
+            reasons.append("used by something else")
+        else:
+            free.append(curve)
+            known.update(eid_int(key) for key in curve.GetDependentElements(None))
+            known.add(eid_int(curve.Id))
+    return free, reasons, known

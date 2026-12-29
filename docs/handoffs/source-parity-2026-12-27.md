@@ -4,7 +4,8 @@ Branches, each stacked on the one before: `robmintzes/source-parity` (foundation
 `robmintzes/workspace-kit-array` (shared kit and Array Along Path, PR #12),
 `robmintzes/gpl-tools` (a license per tool, and Reload, PR #14),
 `robmintzes/pattern-studio` (Pattern Studio, and the kit it needs, PR #15),
-`robmintzes/copy-filters` (Copy Filters, PR #16), `robmintzes/inplace-to-loadable` (InPlace to Loadable, PR #17).
+`robmintzes/copy-filters` (Copy Filters, PR #16), `robmintzes/inplace-to-loadable` (InPlace to Loadable, PR #17),
+`robmintzes/renumber-along-path` (Renumber Along Path, PR #18).
 
 ## Goal
 
@@ -38,15 +39,16 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 
 ## Open
 
-1. **Live runs, ready to do.** `D:/Live Check/BIMxBert` holds the PR #16 version, and Rob's pyRevit
+1. **Live runs, ready to do.** `D:/Live Check/BIMxBert` holds the PR #18 version, and Rob's pyRevit
    loads that folder (settings backed up beside the original as
    `pyRevit_config.ini.bak-2026-12-27-before-bimxbert-live-check`). In Revit 2024 to 2027: Web Tool
-   Demo first, then Array Along Path, Copy Filters, Pattern Studio and Reload. Each tool's list is at the end of its
+   Demo first, then Array Along Path, Copy Filters, InPlace to Loadable, Renumber Along Path, Pattern Studio and Reload. Each tool's list is at the end of its
    guide (`docs/toolbar/tools/` there). Nothing generated here has run in Revit yet.
 2. Bugs the source tools share are reported there: Array Along Path in issue #874, Copy Filters in #875. InPlace to
-   Loadable's (RELEASE_RECORD R14, "Changed") are not reported yet; ask Rob.
-3. The licensed tools: Reload, Pattern Studio, Copy Filters and InPlace to Loadable are built. Next is Renumber Along Path,
-   then Legend Labels and 3D by Workset once they are cleared.
+   Loadable's and Renumber Along Path's (RELEASE_RECORD R14 and R15, "Changed") are not reported yet; ask Rob. The one to fix
+   there first: Renumber Along Path refuses every arc, and doors take whatever is written to their room as its number.
+3. The licensed tools: Reload, Pattern Studio, Copy Filters, InPlace to Loadable and Renumber Along Path are built. Left are
+   Legend Labels and 3D by Workset, once they are cleared.
 4. Then Spline to Arcs, Segment Slicer, Grid Bubbles, Crop Adjust, and the review-table tools.
 
 5. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
@@ -70,3 +72,6 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
   rounds), fixes by Sonnet and Opus.
 - 2026-12-28: InPlace to Loadable. The Python side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6.
   Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2 (both rounds).
+- 2026-12-28: Renumber Along Path. The rules without Revit ported by Claude Sonnet 5.6, side by side with the source on 72,000
+  cases, and the page by a second Sonnet; the Revit side, the stand-in Revit, the joining and the fixes by Opus. Code reviewed
+  by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2 (both rounds).

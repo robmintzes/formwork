@@ -669,6 +669,68 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R15",
+      "title": "Renumber Along Path",
+      "commit": "dacd80561f40b11108ed2da6290ccc349680f651",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Renumber Along Path.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Renumber Along Path.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/renumber_along_path/script.py.tmpl",
+            "formwork_engine/templates/renumber_along_path/revit.py.tmpl",
+            "formwork_engine/templates/renumber_along_path/plan.py.tmpl",
+            "formwork_engine/templates/renumber_along_path/write.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Renumber Along Path.pushbutton/renumber_core.py",
+          "targets": [
+            "formwork_engine/templates/renumber_along_path/categories.py.tmpl",
+            "formwork_engine/templates/renumber_along_path/paths.py.tmpl",
+            "formwork_engine/templates/renumber_along_path/layout.py.tmpl",
+            "formwork_engine/templates/renumber_along_path/rooms.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Renumber Along Path.pushbutton/renumber_review.html",
+          "targets": [
+            "formwork_engine/templates/renumber_along_path/tool.html.tmpl",
+            "formwork_engine/templates/renumber_along_path/tool.css.tmpl",
+            "formwork_engine/templates/renumber_along_path/tool.js.tmpl",
+            "formwork_engine/templates/renumber_along_path/layout-diagram.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Renumber Along Path.pushbutton/rn-motion.js",
+          "targets": [
+            "formwork_engine/templates/renumber_along_path/layout-diagram.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Renumber Along Path.pushbutton/rn-motion.css",
+          "targets": [
+            "formwork_engine/templates/renumber_along_path/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Renumber Along Path.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/renumber_along_path/spec.md.tmpl",
+            "formwork_engine/templates/renumber_along_path/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "docs/toolbar/tools/renumber-along-path.md",
+          "targets": [
+            "formwork_engine/templates/renumber_along_path/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

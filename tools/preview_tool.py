@@ -35,8 +35,10 @@ from formwork_engine.profile import Profile, load_profile  # noqa: E402
 # Only tools with a page of their own can be previewed.
 TOOLS: dict[str, ToolPort] = {tool.surface: tool for tool in ported_tools.TOOLS if "tool.html" in dict(tool.files)}
 ASSETS_PREFIX = "_assets/"
-# Tools whose preview runs their Python: module.PreviewHost(profile) with message(text) and step().
-HOSTS: dict[str, str] = {"copy-filters": "tests.support.copy_filters", "inplace-to-loadable": "tests.support.inplace_to_loadable"}
+# Tools whose preview runs their Python: module.PreviewHost(profile) with message(text) and step(). What follows a "?" in the
+# address is a second argument, for a tool with more than one project to open: tool.html?plan.
+HOSTS: dict[str, str] = {"copy-filters": "tests.support.copy_filters", "inplace-to-loadable": "tests.support.inplace_to_loadable",
+                         "renumber-along-path": "tests.support.renumber_along_path"}
 # Stands where WebView2 stands, so the page and its bridge can't tell the difference. The steps are
 # the window's idle moments: slow enough to watch a run, and to stop it.
 HOST_SCRIPT = """(function () {
@@ -126,7 +128,8 @@ def handler(profile_name: str, tool: ToolPort) -> type[BaseHTTPRequestHandler]:
             self.reply(json.dumps(messages).encode("utf-8"), "application/json")
 
         def do_GET(self) -> None:  # noqa: N802 - the base class names it
-            path = self.path.split("?", 1)[0].lstrip("/") or "tool.html"
+            path, _, query = self.path.partition("?")
+            path = path.lstrip("/") or "tool.html"
             content = pages().get(path)
             if content is None:
                 self.send_error(404)
@@ -135,7 +138,7 @@ def handler(profile_name: str, tool: ToolPort) -> type[BaseHTTPRequestHandler]:
                 with one_at_a_time:
                     while hosts:
                         hosts.pop().close()
-                    hosts.append(importlib.import_module(HOSTS[tool.surface]).PreviewHost(load(profile_name)))
+                    hosts.append(importlib.import_module(HOSTS[tool.surface]).PreviewHost(load(profile_name), *filter(None, [query])))
             self.reply(content, mimetypes.guess_type(path)[0] or "application/octet-stream")
 
         def reply(self, content: bytes, kind: str) -> None:

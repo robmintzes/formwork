@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+# [TB-{{ tab_id }}-renumber] {{ tab_display }} numbering tools
+
+## [TB-{{ tab_id }}-annotation] Annotation Panel
+
+```yaml
+tools:
+  - id: renumber-along-path
+    display_name: Renumber Along Path
+    type: PushButton
+    category: numbering
+    risk: Medium
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Number a sheet's viewports, or elements in a view, in the order of a drawn path, after a preview. Can arrange the viewports too. One undoable step.
+    source_path: {{ button_path }}
+```

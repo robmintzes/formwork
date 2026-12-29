@@ -1,0 +1,448 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Renumber Along Path: from the user's settings to what will be written.
+
+``Review.build(settings)`` answers every change in the window with two things: the ``model``, plain values the page
+shows, and the ``plan``, which has live elements in it and never leaves Python. A run can only use the plan of the last
+build, so what is written is what was on screen. Nothing here writes.
+
+Adapted from pyChilizer's Renumber by Spline and Renumber Viewports by Deyan Nenov.
+"""
+from __future__ import absolute_import, print_function
+
+from pyrevit import DB
+
+from {{ package }}.compat import eid_int
+import {{ ns }}_renumber_categories as categories
+import {{ ns }}_renumber_layout as layout
+import {{ ns }}_renumber_paths as paths
+import {{ ns }}_renumber_revit as reader
+import {{ ns }}_renumber_rooms as rooms
+
+__author__ = {{ author_literal }}
+
+CHOICES = {
+    "waypoint_rule": paths.WAYPOINT_RULES,
+    "room_convention": rooms.ROOM_RULES,
+    "direction": ("ltr", "rtl", "ttb", "btt"),
+    "spacing": ("fit", "fixed"),
+    "bounds": ("current", "picked"),
+    "corner": ("auto", "picked"),
+}
+SWITCHES = ("reversed", "pull_in_doors", "delete_paths", "arrange", "include_untouched")
+CORNERS = {"tl": "Top left", "tr": "Top right", "bl": "Bottom left", "br": "Bottom right"}
+UNITS = {"in": {"per_foot": 12.0, "gap": 0.5}, "mm": {"per_foot": 304.8, "gap": 12}}
+MOST_DIGITS = 8
+START = "Start at a whole number, zero or more."
+
+
+class Wrong(ValueError):
+    """What is wrong, in a sentence, and the setting it is about."""
+
+    def __init__(self, field, words):
+        ValueError.__init__(self, words)
+        self.field = field
+
+
+def field_of(error):
+    return getattr(error, "field", None)
+
+
+def whole_number(text, field, words):
+    try:
+        number = int(u"{}".format(text).strip())
+    except ValueError:
+        raise Wrong(field, words)
+    if number < 0:
+        raise Wrong(field, words)
+    return number
+
+
+def distance(text, field, words):
+    try:
+        number = float(u"{}".format(text).strip().replace(u",", u"."))
+    except ValueError:
+        raise Wrong(field, words)
+    if not 0 <= number < 1e6:           # which "nan" is not, either
+        raise Wrong(field, words)
+    return number
+
+
+class Review(object):
+    """``viewports`` is every viewport on the active sheet, or None when the run numbers elements in a view."""
+
+    def __init__(self, doc, view, curves, runs, records, info=None, viewports=None, rule=None):
+        self.doc, self.view, self.curves, self.runs, self.viewports = doc, view, curves, runs, viewports
+        self.on_sheet = viewports is not None
+        self.unit = "mm" if doc.DisplayUnitSystem == DB.DisplayUnit.METRIC else "in"
+        self.default_rule = rule or paths.default_waypoint_rule([run["kind"] for run in runs])
+        self._picked, self._info, self._rule = records, info or {"steering_count": 0, "messages": []}, self.default_rule
+        self._names = {}                # {(category, the ids of its elements): the text parameters they share}, read once
+        self.free_curves, self.kept_curves, self._goes = reader.curves_to_delete(doc, curves)
+        self.zone, self.start_point = None, None        # what the user picked on the sheet, for the layout
+        self.doors, self.rooms = (None, None) if self.on_sheet else [
+            reader.built_in_name(doc, built_in) for built_in in (DB.BuiltInCategory.OST_Doors, DB.BuiltInCategory.OST_Rooms)]
+        phase = None if self.on_sheet else reader.phase_of(doc, view)
+        self.phase, self.phase_name = phase, "" if phase is None else phase.Name
+        self._all_doors = None          # reader.all_doors, once something asks
+
+    # -- settings ------------------------------------------------------------------------------
+    def settings(self, sent=None):
+        """The page's settings, with anything it could not have meant put back to the default."""
+        gap = UNITS[self.unit]["gap"]
+        settings = {
+            "start": 1, "prefix": "", "padding": 0,     # on a sheet
+            # In a view, {category: any of "parameter", "start", "prefix", "padding" and "source"}. "" leaves it unnumbered.
+            "categories": {},
+            "reversed": False,
+            "waypoint_rule": self.default_rule,
+            # A door between an office and a corridor opens into either, depending on how it was drawn. The smaller
+            # room is the one it serves, both ways.
+            "room_convention": "smaller",
+            "pull_in_doors": False, "delete_paths": False,
+            "arrange": False, "include_untouched": True, "direction": "ltr", "spacing": "fit", "bounds": "current", "corner": "auto",
+            "gap": gap, "inset": gap,
+        }
+        settings.update((key, value) for key, value in (sent or {}).items() if key in settings)
+        for key, allowed in CHOICES.items():
+            if settings[key] not in allowed:
+                settings[key] = {"waypoint_rule": self.default_rule, "room_convention": "smaller"}.get(key, allowed[0])
+        for key in SWITCHES:
+            settings[key] = settings[key] is True
+        entries = settings["categories"] if isinstance(settings["categories"], dict) else {}
+        settings["categories"] = dict((category, entry) for category, entry in entries.items() if isinstance(entry, dict))
+        return settings
+
+    def _numbering(self, settings):
+        return {"start": whole_number(settings["start"], "start", START),
+                "prefix": settings["prefix"] or "",
+                "padding": min(MOST_DIGITS, whole_number(settings["padding"], "padding", "Choose a number format."))}
+
+    # -- what is numbered ----------------------------------------------------------------------
+    def _records(self, settings):
+        """(records in path order, ids of the doors that came along with their rooms, a Wrong about the path or None)."""
+        problem = None
+        if self.on_sheet and settings["waypoint_rule"] != self._rule:
+            try:
+                self._picked, self._info = reader.viewport_records(self.doc, self.runs, self.viewports, settings["waypoint_rule"])
+                self._rule = settings["waypoint_rule"]
+            except ValueError as error:         # a polyline with no corner in a viewport: an ordinary mistake
+                problem = Wrong("waypoint_rule", u"{}".format(error))
+        found, came_along = self._picked, []
+        if settings["pull_in_doors"]:
+            places = self._doors_of_picked_rooms(settings["room_convention"])
+            came_along = [door for door, _ in places]
+            found = self._picked + reader.records_along(
+                self.doc, self.view, self.runs, came_along, dict((eid_int(door.Id), room) for door, room in places))
+        # Copies: what a build adds to a record must not show up in the next one.
+        records = paths.sort_records([dict(record) for record in found], reverse=settings["reversed"])
+        return records, set(eid_int(door.Id) for door in came_along), problem
+
+    def _parameters(self, category, records):
+        key = category, frozenset(record["id"] for record in records)
+        if key not in self._names:
+            self._names[key] = reader.shared_text_parameters([record["element"] for record in records])
+        return self._names[key]
+
+    # -- doors and their rooms -----------------------------------------------------------------
+    def _standing_doors(self):
+        if self._all_doors is None:
+            self._all_doors = reader.all_doors(self.doc, self.phase)
+        return self._all_doors
+
+    def _doors_by_room(self, convention):
+        """{room id: [door]} for the whole project."""
+        found = {}
+        for door, (into, out_of) in self._standing_doors():
+            room = rooms.choose_room(into, out_of, convention)
+            if room is not None:
+                found.setdefault(room["id"], []).append(door)
+        return found
+
+    def _doors_of_picked_rooms(self, convention):
+        """[(door, its room's record)] for the picked rooms. A run numbers what was picked of one category, so none of
+        these doors were."""
+        ours = [record for record in self._picked if record["category"] == self.rooms]
+        by_room = self._doors_by_room(convention) if ours else {}
+        return [(door, record) for record in ours for door in by_room.get(record["id"], [])]
+
+    def _number_from_rooms(self, written, settings, convention, came_along):
+        """Give the doors in ``written`` their room's number, where the settings say so. A room this run renumbers lends
+        its new number. Returns [{"label", "reason"}] for the doors that have no room to lend them one."""
+        new_numbers = dict((record["id"], value) for group in written if group["category"] == self.rooms
+                           for record, value in zip(group["records"], group["values"])
+                           if reader.is_room_number(record["element"], group["parameter"]))
+        skipped, standing = [], set(eid_int(door.Id) for door, _ in self._standing_doors())
+        for group in written:
+            if settings[group["category"]]["source"] != "room":
+                continue
+            by_room = self._doors_by_room(convention)
+            entries, reasons, lenders = [], {}, {}
+            for record in group["records"]:
+                into, out_of = reader.door_sides(record["element"], self.phase)
+                room = rooms.choose_room(into, out_of, convention)
+                if room is None:
+                    reasons[record["id"]] = self._why_no_room(into, out_of, convention)
+                elif record["id"] not in standing:      # its room's other doors would not be told apart from it
+                    room, reasons[record["id"]] = None, "it isn't there in this phase, or is in a design option that isn't the primary one"
+                record["room_sides"] = [{"number": side["number"], "chosen": side is room} for side in (into, out_of) if side is not None]
+                entries.append({"id": record["id"], "room_id": None if room is None else room["id"]})
+                if room is None:
+                    continue
+                lenders[room["id"]] = {"id": room["id"], "element": room["element"], "current": room["number"], "proposed": new_numbers.get(room["id"])}
+                if record["id"] in came_along:
+                    record["parent_id"] = room["id"]        # shown under its room, not at a place along the path
+            stems, problems = rooms.room_stems([lenders[key] for key in sorted(lenders)])
+            if problems:
+                raise ValueError(u" ".join(problems))
+            ours = set(record["id"] for record in group["records"])
+            group["sources"] = [room["element"] for room in lenders.values()] + [door for key in lenders for door in by_room.get(key, [])]
+            held = dict((room_id, set(value for door in by_room.get(room_id, []) if eid_int(door.Id) not in ours
+                                      for value in reader.values_held(door, group["parameter"]))) for room_id in lenders)
+            values, left_out = rooms.plan_room_derived_values(
+                stems, entries, dict((room_id, len(by_room.get(room_id, []))) for room_id in lenders), held,
+                causes=dict((key, self._cause(room)) for key, room in lenders.items()))
+            by_id = dict((item["id"], item) for item in values)
+            labels = dict((record["id"], record["label"]) for record in group["records"])
+            skipped += [{"label": labels[item["id"]], "reason": reasons.get(item["id"], item["reason"])} for item in left_out]
+            group["records"] = [record for record in group["records"] if record["id"] in by_id]
+            group["values"] = [by_id[record["id"]]["value"] for record in group["records"]]
+            for record in group["records"]:
+                record["cause"] = by_id[record["id"]]["cause"]
+        return skipped
+
+    def _doubles(self, written):
+        """The numbers that this run gives to doors and that doors outside it have already."""
+        found = []
+        for group in written:
+            if group["category"] == self.doors:
+                ours = set(record["id"] for record in group["records"])
+                elsewhere = set(value for door, _ in self._standing_doors() if eid_int(door.Id) not in ours
+                                for value in reader.values_held(door, group["parameter"]))
+                found += [value for value in group["values"] if value in elsewhere]
+        return found
+
+    @staticmethod
+    def _cause(room):
+        if room["proposed"] and room["proposed"] != room["current"]:
+            return u"Room {} → {}".format(room["current"] or "?", room["proposed"])
+        return u"Room {}".format(room["current"] or "?")
+
+    @staticmethod
+    def _why_no_room(into, out_of, convention):
+        if into is None and out_of is None:
+            return "no room on either side"
+        other = {"to": out_of, "from": into}.get(convention)
+        if convention != "smaller":
+            return "no room on the side it opens {}{}".format(
+                "into" if convention == "to" else "out of", ", but there is one on the other" if other is not None else "")
+        return "its rooms are not enclosed"
+
+    # -- the viewports' layout -----------------------------------------------------------------
+    def _arrangement(self, records, values, settings):
+        """(what to move, the page's "layout"). Raises ValueError with what is wrong."""
+        per_foot = UNITS[self.unit]["per_foot"]
+        gap = distance(settings["gap"], "gap", "Type a gap of zero or more.") / per_foot if settings["spacing"] == "fixed" else 0.0
+        inset = distance(settings["inset"], "inset", "Type an edge inset of zero or more.") / per_foot
+        numbered = set(record["id"] for record in records)
+        others = [viewport for viewport in self.viewports if eid_int(viewport.Id) not in numbered] if settings["include_untouched"] else []
+        moving = layout.merge_arrangement_records(records, values, [
+            {"element": viewport, "id": eid_int(viewport.Id), "label": reader.label_of(self.doc, viewport),
+             "layout_value": reader.detail_number(viewport)} for viewport in others])
+        pinned = [record["label"] for record in moving if record["element"].Pinned]
+        if pinned:
+            raise ValueError(u"Unpin these viewports first: {}.".format(u"; ".join(pinned)))
+        items = reader.layout_items(self.doc, moving)
+        zone = layout.union_rectangles([item["rect"] for item in items])
+        if settings["bounds"] == "picked":
+            zone = self.zone
+            if zone is None:
+                raise Wrong("bounds", "Pick the area in Revit to see the layout.")
+        corner = layout.default_start_corner(settings["direction"])
+        picked = settings["corner"] == "picked" and self.start_point is not None
+        if picked:
+            corner = layout.nearest_start_corner(zone, settings["direction"], self.start_point)
+        try:
+            inner = layout.inset_rectangle(zone, inset)
+        except ValueError as error:
+            raise Wrong("inset", "{}".format(error))
+        packed = layout.pack_rectangles(items, inner, settings["direction"], settings["spacing"], gap, start_corner=corner)
+        for place, record in zip(packed["placements"], moving):
+            place.update(id=record["id"], number=record["layout_value"], numbered=record["numbered"])
+        obstacles = reader.obstacles(self.doc, self.view, moving)
+        hit = []
+        for collision in layout.find_collisions(packed["placements"], obstacles):
+            if collision["obstacle"] not in hit:
+                hit.append(collision["obstacle"])
+        if hit:
+            staying = set(reader.label_of(self.doc, viewport) for viewport in self.viewports if eid_int(viewport.Id) not in set(record["id"] for record in moving))
+            could_move = not settings["include_untouched"] and staying.intersection(hit)
+            raise ValueError(u"This layout would cover {}. {} another area or change the spacing.".format(
+                u"; ".join(hit[:3]), "Also move the viewports that aren't on the path, pick" if could_move else "Pick"))
+        moves = [{"element": record["element"], "id": record["id"], "label": record["label"], "was": item["center"], "x": place["center_x"], "y": place["center_y"], "z": item["z"]}
+                 for record, place, item in zip(moving, packed["placements"], items)]
+        word = "row" if packed["horizontal"] else "column"
+        return moves, {
+            "enabled": True, "valid": True, "error": None, "field": None,
+            "preview": {
+                "zone": zone, "packing_zone": inner, "placements": packed["placements"], "obstacles": obstacles,
+                "start_corner": corner, "start_corner_name": CORNERS[corner], "start_is_auto": not picked,
+                "area_label": "Picked area" if settings["bounds"] == "picked" else "Current footprint",
+                "area_width": (zone["max_x"] - zone["min_x"]) * per_foot, "area_height": (zone["max_y"] - zone["min_y"]) * per_foot,
+                "viewport_count": len(moving), "shelf_count": packed["shelf_count"],
+                "shelf_word": word if packed["shelf_count"] == 1 else word + "s"}}
+
+    # -- the build -----------------------------------------------------------------------------
+    def build(self, sent=None):
+        """(model, plan). The plan is None while something is wrong, and the model says what."""
+        settings = self.settings(sent)
+        records, came_along, problem = self._records(settings)
+        model = {
+            "state": settings, "rows": [], "values": [], "categories": [], "notice": None,
+            "numbering_error": problem and u"{}".format(problem), "numbering_field": field_of(problem),
+            "layout": {"enabled": settings["arrange"], "valid": True, "error": None, "field": None, "preview": None},
+            "format_options": categories.format_options(1),
+            "waypoints": {"rule": self._rule, "default": self.default_rule, "path_count": len(self.runs),
+                          "choosable": paths.rule_is_choosable([run["kind"] for run in self.runs]),
+                          "skipped_points": self._info["steering_count"] if self.on_sheet else 0},
+            "paths": {"total": len(self.curves), "deletable": len(self.free_curves), "kept": self.kept_curves},
+            "room_derived": None, "apply_enabled": False,
+        }
+        settings["waypoint_rule"] = self._rule          # after a rule that reached nothing, the one still in force
+        groups, values, skipped, doubles = [], [], [], []
+        if self.on_sheet:
+            old_values = [reader.detail_number(record["element"]) for record in records]
+        else:
+            chosen, old_values = self._choose(records, settings, came_along, model)
+        try:
+            if self.on_sheet:
+                numbering = self._numbering(settings)
+                groups, skipped = self._viewport_values(records, numbering)
+                model["format_options"] = categories.format_options(numbering["start"], numbering["prefix"])
+            else:
+                groups, doubles = self._element_values(records, chosen, settings, came_along, model)
+            new_values = dict((record["id"], value) for group in groups for record, value in zip(group["records"], group["values"]))
+            values = [new_values.get(record["id"], "") for record in records]       # "" stays as it is
+            model["notice"] = self._notice([record for record in records if record["id"] not in came_along], skipped, [
+                (value, record["id"]) for record, value in zip(records, values) if value in doubles and record["category"] == self.doors])
+        except ValueError as error:
+            model["numbering_error"], model["numbering_field"] = u"{}".format(error), field_of(error)
+            values = []
+        moves = None
+        if self.on_sheet and settings["arrange"] and values:
+            try:
+                moves, model["layout"] = self._arrangement(records, values, settings)
+            except ValueError as error:
+                model["layout"].update(valid=False, error=u"{}".format(error), field=field_of(error))
+        model["values"] = [value for value in values if value]
+        model["rows"] = rooms.nest_rows([
+            {"id": record["id"], "order": index + 1, "run": record.get("run"), "label": record["label"], "category": record["category"],
+             "current": old_values[index], "proposed": values[index] if values else None, "cause": record.get("cause", ""),
+             "room_sides": record.get("room_sides", []), "parent_id": record.get("parent_id")}
+            for index, record in enumerate(records)])
+        model["meta"] = {"viewport_mode": self.on_sheet, "unit": self.unit, "path_count": len(self.runs), "target_count": len(records),
+                         "other_count": len(self.viewports) - len(records) if self.on_sheet else 0, "phase": self.phase_name}
+        if model["numbering_error"] or not model["layout"]["valid"]:
+            return model, None
+        plan = {"groups": groups, "moves": moves or [], "delete": self.free_curves if settings["delete_paths"] else [], "goes": self._goes,
+                "records": records, "old_values": old_values, "values": values, "view": self.view}
+        model["numbering_error"] = reader.out_of_reach(self.doc, elements_of(plan), sources_of(plan))
+        if model["numbering_error"]:
+            return model, None
+        model["changes"] = len([1 for old, new in zip(old_values, values) if new and new != old])
+        model["apply_enabled"] = bool(model["changes"] or moves or plan["delete"])
+        return model, plan if model["apply_enabled"] else None
+
+    def _viewport_values(self, records, numbering):
+        """([the one group], the numbers skipped because a viewport that is not on the path has them)."""
+        ours = set(record["id"] for record in records)
+        taken = [reader.detail_number(viewport) for viewport in self.viewports if eid_int(viewport.Id) not in ours]
+        values, skipped = categories.build_available_values(
+            len(records), numbering["start"], numbering["prefix"], numbering["padding"], [value for value in taken if value])
+        return [{"category": None, "records": records, "values": values, "parameter": None}], skipped
+
+    def _choose(self, records, settings, came_along, model):
+        """What each category gets, told to the model before anything can turn out to be wrong with it. Returns ({category:
+        its settings}, the values the elements have now)."""
+        groups = categories.group_records_by_category(records)
+        names = dict((category, self._parameters(category, members)) for category, members in groups)
+        own = dict((category, reader.numbering_names(members[0]["element"])) for category, members in groups)
+        chosen = categories.resolve_all_category_settings(
+            groups, names, settings, own, pulled_in=set([self.doors]) if came_along else set())
+        for category, choice in chosen.items():
+            choice["padding"] = max(0, min(MOST_DIGITS, choice["padding"]))
+            if category != self.doors:
+                choice["source"] = "sequential"
+        for category, members in sorted(groups, key=lambda group: bool(came_along) and group[0] == self.doors):     # what was picked, first
+            choice, typed = chosen[category], (settings["categories"].get(category) or {}).get("start")
+            problem, gone, wanted = None, None, (settings["categories"].get(category) or {}).get("parameter")
+            if wanted and not choice["parameter"]:
+                gone = u"{} is no longer on all of these {}. Choose another parameter.".format(wanted, category)
+            if typed is not None and choice["parameter"] and choice["source"] == "sequential":
+                try:
+                    whole_number(typed, "start", START)
+                except ValueError as error:
+                    problem = "{}".format(error)
+            model["categories"].append(dict(
+                choice, name=category, count=len(members), can_derive=category == self.doors, skipped=not choice["parameter"],
+                option_groups=categories.grouped_parameter_options(names[category], own[category]),
+                format_options=categories.format_options(choice["start"], choice["prefix"]), start_problem=problem, parameter_problem=gone))
+        model["room_derived"] = {"convention": settings["room_convention"], "phase": self.phase_name, "skipped": [],
+                                 "available": len(self._doors_of_picked_rooms(settings["room_convention"])), "pulled_in": len(came_along)}
+        # A category that is left as it is still shows the numbers it has.
+        shown = dict((category, chosen[category]["parameter"] or (own[category] or [None])[0]) for category in chosen)
+        return chosen, [reader.shown_value(record["element"], shown[record["category"]]) for record in records]
+
+    def _element_values(self, records, chosen, settings, came_along, model):
+        """(groups to write, the numbers in them that doors outside this run have already)."""
+        for field in ("parameter", "start"):
+            problems = [entry[field + "_problem"] for entry in model["categories"] if entry[field + "_problem"]]
+            if problems:
+                raise Wrong(field, problems[0])
+        if not any(entry["option_groups"] for entry in model["categories"]):
+            raise ValueError("These elements share no text parameter that can be written to.")
+        written, _ = categories.plan_category_values(categories.group_records_by_category(records), chosen)
+        if not written:
+            raise Wrong("parameter", "Choose a parameter to write the numbers to.")
+        model["room_derived"]["skipped"] = self._number_from_rooms(written, chosen, settings["room_convention"], came_along)
+        return written, self._doubles(written)
+
+    def _notice(self, records, skipped, doubles):
+        """{"kind", "message", "check": the ids it is about} on the numbers and the order, or None. ``doubles`` are
+        [(number, the id of the door that gets it)]."""
+        messages, check = [], [key for _, key in doubles]
+        if skipped:
+            messages.append(u"{} {} taken by {} not on the path, so the numbering skips {}.".format(
+                u", ".join(skipped), "is" if len(skipped) == 1 else "are", "a viewport" if len(skipped) == 1 else "viewports",
+                "it" if len(skipped) == 1 else "them"))
+        if len(doubles) == 1:
+            messages.append(u"{} is already the number of a door that isn't in this list, so two doors would share it.".format(doubles[0][0]))
+        elif doubles:
+            messages.append(u"{}{} are already numbers of doors that aren't in this list, so doors would share them.".format(
+                u", ".join(value for value, _ in doubles[:6]), " and {} more".format(len(doubles) - 6) if len(doubles) > 6 else ""))
+        close = [] if self.on_sheet else paths.ambiguous_neighbors(records)
+        if close:
+            check += [record["id"] for pair in close for record in pair]
+            messages.append("{} at almost the same place along the path. Check their order.".format(
+                "Two elements are" if len(close) == 1 else "{} pairs of elements are".format(len(close))))
+        about_paths = self._info["messages"] if self.on_sheet else []
+        if not messages and not about_paths:
+            return None
+        return {"kind": "warn" if close or doubles or about_paths else "info", "message": u" ".join(messages + about_paths), "check": sorted(set(check))}
+
+
+def elements_of(plan):
+    """Every element the plan would change."""
+    return ([record["element"] for group in plan["groups"] for record in group["records"]]
+            + [move["element"] for move in plan["moves"]] + list(plan["delete"]))
+
+
+def sources_of(plan):
+    """Every element that is only read, and whose number decides another's."""
+    return [element for group in plan["groups"] for element in group.get("sources", ())]
+
+
+def viewports_of(plan):
+    """[{"id", "label", "element"}] of the viewports the plan would change, each once."""
+    found = [record for group in plan["groups"] if group["parameter"] is None for record in group["records"]] + plan["moves"]
+    return list(dict((entry["id"], entry) for entry in found).values())

@@ -381,6 +381,47 @@ result = {"runs": runs, "gone": desk not in doc.all(), "again": again["log"][0].
           "files": len(os.listdir(case["folder"]))}
 """
 
+# Renumber Along Path's whole Python but the window, on the stand-in Revit: whole-number text, integer
+# division in the layout, Python 2's sorting, and names that aren't ASCII.
+RENUMBER_SCRIPT = r"""import sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_numbers
+sheet_doc, sheet = revit_numbers.sheet_project()
+plan_doc, view = revit_numbers.plan_project()
+found = revit_numbers.modules(sheet_doc)
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_renumber_plan as plans
+import bimxbert_renumber_revit as reader
+import bimxbert_renumber_write as writer
+from bimxbert_web.bridge import dumps
+
+lines = revit_numbers.of(sheet_doc, revit_numbers.CurveElement)[:3]
+runs = reader.build_runs(lines, on_sheet=True)
+viewports = reader.viewports_on(sheet_doc, sheet)
+records, info = reader.viewport_records(sheet_doc, runs, viewports, "crossings")
+review = plans.Review(sheet_doc, sheet, lines, runs, records, info, viewports)
+model, plan = review.build({"waypoint_rule": "crossings", "start": u"7", "padding": u"2", "prefix": u"\u00c4-", "arrange": True, "inset": u"0",
+                            "delete_paths": True})
+sheet_result = writer.run(sheet_doc, plan)
+
+rooms = revit_numbers.of(plan_doc, revit_numbers.Room)[1:]
+runs = reader.build_runs(revit_numbers.of(plan_doc, revit_numbers.CurveElement), on_sheet=False, view=view)
+review = plans.Review(plan_doc, view, [], runs, reader.records_along(plan_doc, view, runs, rooms))
+rooms_model, plan = review.build({"pull_in_doors": True, "categories": {"Rooms": {"padding": 3}}})
+writer.run(plan_doc, plan)
+
+# Through the bridge's own encoder, which is how all of this leaves the tool.
+result = {"text": dumps({
+    "values": model["values"], "error": model["layout"]["error"], "shelves": model["layout"]["preview"]["shelf_count"],
+    "summary": sheet_result["summary"], "log": sheet_result["log"], "lines": len(revit_numbers.of(sheet_doc, revit_numbers.CurveElement)),
+    "numbers": [viewport.number.value for viewport in viewports],
+    "rows": [[row["proposed"], row["cause"], row["label"]] for row in rooms_model["rows"]],
+    "marks": [door.text("Mark") for door in revit_numbers.of(plan_doc, revit_numbers.Door)],
+}).encode("unicode_escape")}
+"""
+
 COMPILE_SCRIPT = """\
 import sys
 
@@ -720,7 +761,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -774,6 +815,28 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_inplace_to_loadable_on_netcore(self) -> None:
         self._inplace_run(ironpython.NETCORE)
+
+    def _renumber_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Annotation.panel/RenumberAlongPath.pushbutton"))
+        case = {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)}
+        result, details = self._run(runtime, RENUMBER_SCRIPT, case)
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual((found["error"], found["values"], found["shelves"]), (None, ["Ä-07", "Ä-08", "Ä-09", "Ä-10", "Ä-11", "Ä-12"], 2), details)
+        self.assertEqual((found["summary"], found["lines"]), ("Renumbered 6, arranged 6 and deleted 3 lines", 1), details)
+        self.assertEqual(found["numbers"], ["Ä-07", "Ä-08", "Ä-09", "Ä-12", "Ä-11", "Ä-10"], details)
+        self.assertIn("4 → Ä-10  Möbel - Detail", found["log"], details)
+        self.assertEqual([row[:2] for row in found["rows"][:4]], [
+            ["001", ""], ["001", "Room 026 → 001"], ["002", ""], ["002", "Room 024 → 002"]], details)
+        self.assertTrue(any("Café" in row[2] for row in found["rows"]), details)
+        self.assertEqual(found["marks"], ["001", "002", "003A", "003B", "004A", "004B", "004C", "005", "1"], details)
+
+    def test_renumber_along_path_on_netfx(self) -> None:
+        self._renumber_run(ironpython.NETFX)
+
+    def test_renumber_along_path_on_netcore(self) -> None:
+        self._renumber_run(ironpython.NETCORE)
 
     def test_array_along_path_on_netfx(self) -> None:
         self._array_modules(ironpython.NETFX)

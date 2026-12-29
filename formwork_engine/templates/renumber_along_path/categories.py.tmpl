@@ -1,0 +1,175 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Renumber Along Path: the numbers and where they go, with no Revit in them.
+
+How a number is written, which categories are in the selection, and which parameter and
+starting number each one gets. Adapted from pyChilizer's tools by Deyan Nenov; NOTICE.txt
+beside this file has the credits.
+"""
+from __future__ import absolute_import, print_function
+
+__author__ = {{ author_literal }}
+
+FORMAT_SAMPLE = 3
+FORMAT_MAX_WIDTH = 8
+
+
+# -- numbers -----------------------------------------------------------------------------------
+
+def format_value(prefix, number, padding):
+    digits = str(number).zfill(padding) if padding > 0 else str(number)
+    return u"{0}{1}".format(prefix or u"", digits)
+
+
+def build_values(count, start, prefix="", padding=0):
+    return [format_value(prefix, start + offset, padding) for offset in range(count)]
+
+
+def build_available_values(count, start, prefix="", padding=0, reserved_values=None):
+    """(values, skipped): a sequence that steps over values held by untouched targets, in capitals or not."""
+    reserved = set(value.lower() for value in reserved_values or [])
+    values = []
+    skipped = []
+    number = start
+    while len(values) < count:
+        value = format_value(prefix, number, padding)
+        if value.lower() in reserved:
+            skipped.append(value)
+        else:
+            values.append(value)
+        number += 1
+    return values, skipped
+
+
+def format_options(start, prefix="", sample=FORMAT_SAMPLE):
+    """[{"padding", "label"}] where each label is what the run would write, such as "D05, D06, D07".
+
+    Widths that give the same label are offered once, and wider ones are added until there are two
+    choices.
+    """
+    def label_for(width):
+        return u", ".join(format_value(prefix, start + step, width) for step in range(sample))
+
+    options = []
+    seen = set()
+
+    def offer(width):
+        label = label_for(width)
+        if label not in seen:
+            seen.add(label)
+            options.append({"padding": width, "label": label})
+
+    for width in (0, 2, 3):      # no padding first, so nothing changes unasked
+        offer(width)
+    width = 4
+    while len(options) < 2 and width <= FORMAT_MAX_WIDTH:
+        offer(width)
+        width += 1
+    return options
+
+
+# -- categories --------------------------------------------------------------------------------
+
+def group_records_by_category(records):
+    """[(category, [record, ...])] in path order, inside each group and between them."""
+    order = []
+    grouped = {}
+    for record in records:
+        category = record.get("category") or ""
+        if category not in grouped:
+            grouped[category] = []
+            order.append(category)
+        grouped[category].append(record)
+    return [(category, grouped[category]) for category in order]
+
+
+def plan_category_values(groups, settings):
+    """(written, skipped): values for each category that has a parameter chosen.
+
+    `settings` maps a category to {"parameter", "start", "prefix", "padding"}. A category without
+    a parameter is not written, and is listed as skipped. Each category counts from its own start,
+    over its own elements only.
+    """
+    written = []
+    skipped = []
+    for category, records in groups:
+        setting = settings.get(category) or {}
+        parameter = setting.get("parameter")
+        if not parameter:
+            skipped.append({"category": category, "count": len(records), "reason": "no parameter chosen"})
+            continue
+        values = build_values(
+            len(records),
+            int(setting.get("start", 1)),
+            setting.get("prefix", "") or "",
+            int(setting.get("padding", 0) or 0),
+        )
+        written.append({"category": category, "records": records, "values": values, "parameter": parameter})
+    return written, skipped
+
+
+# -- parameters and settings -------------------------------------------------------------------
+
+# ``numbering`` has the names of the parameters Revit itself numbers this category with: a room's Number, a door's Mark.
+
+def preferred_parameter(candidates, numbering):
+    """The parameter to start on: Revit's own, or None. Any other may hold something that isn't a number."""
+    for name in numbering:
+        if name in (candidates or []):
+            return name
+    return None
+
+
+def grouped_parameter_options(candidates, numbering):
+    """[{"label", "names"}]: the numbering parameters first, then all the others."""
+    candidates = list(candidates or [])
+    primary = [name for name in numbering if name in candidates]
+    rest = [name for name in candidates if name not in numbering]
+    groups = []
+    if primary:
+        groups.append({"label": "Numbering", "names": primary})
+    if rest:
+        groups.append({"label": "Other parameters", "names": rest})
+    return groups
+
+
+def resolve_category_parameter(candidates, entry, numbering):
+    """The parameter one category writes, or None to leave it unnumbered.
+
+    An empty choice means skip, which is not the same as no choice. A choice that isn't there any
+    more gives None, and never another parameter.
+    """
+    candidates = list(candidates or [])
+    entry = entry or {}
+    if "parameter" in entry:
+        return entry["parameter"] if entry["parameter"] in candidates else None
+    return preferred_parameter(candidates, numbering)
+
+
+def resolve_all_category_settings(groups, candidates, state, numbering, pulled_in=None):
+    """{category: {source, parameter, start, prefix, padding}} for a whole run.
+
+    `state` is only read: writing a resolved value back into it before this runs would replace
+    the user's choice. `numbering` maps a category to the names of Revit's own numbering parameters.
+    """
+    per_category = (state or {}).get("categories") or {}
+    out = {}
+    for category, _records in groups:
+        entry = per_category.get(category) or {}
+        out[category] = {
+            # "sequential" numbers along the path; "room" takes the element's room number. A
+            # category brought in for its rooms starts on "room", a picked one on "sequential".
+            "source": entry.get("source") or ("room" if category in (pulled_in or ()) else "sequential"),
+            "parameter": resolve_category_parameter(candidates.get(category) or [], entry, numbering.get(category) or []),
+            "start": _as_int(entry.get("start"), 1),
+            "prefix": entry.get("prefix") or "",
+            "padding": _as_int(entry.get("padding"), 0),
+        }
+    return out
+
+
+def _as_int(raw, fallback):
+    try:
+        return int(str(raw).strip())
+    except Exception:
+        return fallback

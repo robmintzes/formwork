@@ -66,6 +66,16 @@ preview the user confirms with a button that says what will change. It follows a
 GPL-3.0-only ([ADR 0011](../decisions/0011-tools-under-gpl.md)); live Revit verification is required before
 production use.
 
+## Generated tool registration: Renumber Along Path
+
+The opt-in `renumber-along-path` surface registers `renumber-along-path` (Renumber Along Path, PushButton,
+numbering, Medium risk, sandbox) in the generated firm's **Annotation** panel. It requires `web-host`, `ui-kit` and
+`pyrevit-sample`. Its source templates are `formwork_engine/templates/renumber_along_path/`; its generated bundle
+is `extensions/<extension>.extension/<tab>.tab/Annotation.panel/RenumberAlongPath.pushbutton`. After its window
+closes it writes numbers in the order of a drawn path, and can arrange a sheet's viewports, in a single undoable
+transaction. It is adapted from pyChilizer and is under GPL-3.0-only
+([ADR 0011](../decisions/0011-tools-under-gpl.md)); live Revit verification is required before production use.
+
 ## Generated tool registration: Pattern Studio
 
 The opt-in `pattern-studio` surface registers `pattern-studio` (Pattern Studio, PushButton,
