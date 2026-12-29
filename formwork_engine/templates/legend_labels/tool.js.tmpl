@@ -15,6 +15,7 @@
     "Then close this window and run the tool again.";
   var UNSURE = "The change may be partly there";
   var UNDO = "One Undo takes it all back.";
+  var ONE_COLUMN = "(max-width: 760px)";          // as in the styles
   var REFUSED = "You can try once more. If Revit refuses again, copy the report and send it to whoever looks after your toolbar.";
   var REFUSED_AGAIN = "Revit refused again. Copy the report and send it to whoever looks after your toolbar.";
 
@@ -23,7 +24,8 @@
     query: "", current: null, line: null, model: null, drawn: null, seq: 0, sent: -1, answered: -1, slow: false, slowTimer: null,
     sayTimer: null, foundTimer: null, said: null, found: "", lead: "", quiet: false, early: false, onScreen: null, back: null,
     reading: false, applying: false, failure: "", failed: "", again: false, retried: false, after: "", dirty: false, away: false,
-    asking: false, broken: "", report: "", glideRows: false, glideLines: false, addedRow: null, addedLine: null
+    asking: false, broken: "", report: "", glideRows: false, glideLines: false, addedRow: null, addedLine: null,
+    wrote: null, partial: false      // the words that the labels there were written with, and whether a run left some out
   };
   var params = Object.create(null), orderRows = Object.create(null), cards = Object.create(null), spots = [];
 
@@ -98,6 +100,7 @@
     $("main-body").inert = true;
     text($("action-note"), message);
     $("foot").classList.add("problem");
+    $("foot").scrollIntoView({ block: "nearest" });        // in a low window it is in the page, not at the buttons
     text($("tool-state"), "Stopped");
     lock($("btn-apply"), true);
     lock($("btn-close"), false);
@@ -126,6 +129,8 @@
     }
     return { names: S.names.slice(), with_names: S.withNames, position: S.position, style: S.style, styles: styles, remove_old: S.removeOld };
   }
+  // What decides the words of a label, apart from the values.
+  function wording(names, withNames) { return JSON.stringify([names, withNames]); }
   function chosen(name) { return S.names.indexOf(name) >= 0; }
   function there(name) { return S.data.parameters.some(function (each) { return each.name === name; }); }
 
@@ -150,6 +155,7 @@
       var box = make("input", "", "", label);
       box.type = "checkbox";
       box.setAttribute("data-name", each.name);
+      box.setAttribute("aria-label", each.name + ", has a value on " + each.filled + " of " + count(S.data.components, "component"));
       var mark = make("span", "ws-check__box", "", label);
       mark.setAttribute("aria-hidden", "true");
       icon(mark, [["polyline", { points: "4.8,12 9.6,16.8 19.2,6" }]]);
@@ -176,6 +182,7 @@
     text($("params-words"), said);
     show($("params-words"), !!said);
     show($("param-list"), shown.length > 0);
+    show($("values-caption"), shown.length > 0);
   }
   function check(name, on) {
     if (!S.data || S.applying || S.broken) return;
@@ -459,23 +466,35 @@
      The preview
      ================================================================ */
   function nameOf(row) { return row.label + (row.detail ? " (" + row.detail + ")" : ""); }
-  function styleName(uid) {
-    var style = S.data.styles.filter(function (each) { return each.uid === uid; })[0];
-    return style ? style.name : "";
-  }
   function writes(row) { return row.status === "new" || row.status === "update" || row.status === "same"; }
-  function remarks(row) {
+  function replaced(row) { return row.edited && row.status === "update"; }
+  function quoted(lines) { return "“" + lines.join(" / ") + "”"; }
+  // Whether every label that is there came with a copy. Then that is said once, above the cards.
+  function allCopied(rows) {
+    var there = rows.filter(function (row) { return row.status === "update" || row.status === "same"; });
+    return there.length && there.every(function (row) { return row.copied; }) ? there.length : 0;
+  }
+  // What a card says of its label, the weightiest first. ``copies`` is whether the copies are said above the cards, and
+  // ``sameWords`` whether the labels there were written with the same parameters, in the same order, as these.
+  function remarks(row, copies, sameWords) {
     var found = [];
-    if (row.missing.length) found.push({ tone: "info", words: "Not on this type: " + row.missing.join(", ") });
-    if (row.edited) found.push({ tone: "warn", words: "Somebody edited this text in Revit. It will be replaced." });
-    if (row.moved) found.push({ tone: "info", words: "Moved by hand. It keeps its place." });
-    if (row.pinned) found.push({ tone: "info", words: "Pinned. It stays where it is." });
-    if (row.copied) found.push({ tone: "info", words: "It came along with a copy. The tool takes it over." });
+    function add(tone, words) { found.push({ tone: tone, words: words }); }
+    if (row.edited) add("warn", "Edited in Revit. " + (row.goes.length ? "This goes: " + quoted(row.goes) + "." : "It will be replaced."));
+    if (row.leaders) add("warn", "A text note with a leader goes. The leader goes with it.");
+    if (row.back) add("info", "Moved by hand. It goes to the new position now.");
+    else if (row.moved && !row.pinned) add("info", "Moved by hand. It keeps its place.");       // a pinned one stays anyway
+    if (row.pinned) add("info", "Pinned. It stays where it is.");
+    if (row.copied && !copies) add("info", "Copied with its component. The tool takes it over.");
+    if (row.status === "update" && !row.edited) {
+      if (row.goes.length) add("quiet", "Before: " + quoted(row.goes) + ".");
+      else if (!found.length && !row.copied && sameWords) add("quiet", "The words stay. Its place or text style changes.");
+    }
     return found;
   }
   function card(uid) {
     if (cards[uid]) return cards[uid];
     var item = make("li", "ll-card");
+    item.setAttribute("tabindex", "-1");            // the head's link leads here
     var head = make("div", "ll-card__head", "", item);
     var names = make("p", "ll-card__names", "", head);
     var name = make("span", "ll-card__name", "", names);
@@ -491,12 +510,11 @@
     var item = make("li", "ll-line");
     var words = make("span", "ll-line__text", "", item);
     var blank = make("span", "sr-only", " no value", item);
-    var style = make("span", "ll-line__style", "", item);
-    one.rows[key] = { item: item, words: words, blank: blank, style: style };
+    one.rows[key] = { item: item, words: words, blank: blank };
     return one.rows[key];
   }
   // Lines come in the chosen order, without the parameters that the type doesn't have.
-  function paintCard(one, row, model, fresh) {
+  function paintCard(one, row, model, fresh, copies) {
     var names = model.settings.names.filter(function (name) { return row.missing.indexOf(name) < 0; });
     var keys = row.lines.map(function (line, index) { return names[index] === undefined ? "#" + index : names[index]; });
     text(one.name, row.label);
@@ -517,16 +535,13 @@
       text(shown.words, line.text);
       attribute(shown.words, "data-blank", line.blank ? "yes" : "");
       show(shown.blank, line.blank);
-      var style = model.settings.styles ? styleName(line.style) : "";
-      text(shown.style, style);
-      show(shown.style, !!style);
       return shown.item;
     });
     Object.keys(one.rows).forEach(function (key) { if (!kept[key]) delete one.rows[key]; });
     arrange(one.lines, nodes);
     Object.keys(before).forEach(function (key) { glide(one.rows[key].item, before[key]); });
     if (fresh && S.addedLine && one.rows[S.addedLine]) fadeIn(one.rows[S.addedLine].item);
-    var found = remarks(row), said = JSON.stringify(found);
+    var found = remarks(row, copies, S.wrote === wording(model.settings.names, model.settings.with_names)), said = JSON.stringify(found);
     if (one.said !== said) {
       clear(one.notes);
       found.forEach(function (note) { make("li", "", note.words, one.notes).setAttribute("data-tone", note.tone); });
@@ -537,10 +552,14 @@
   function paintCards(model) {
     // Only a new answer moves anything.
     var rows = model ? model.rows.filter(writes) : [], kept = Object.create(null), fresh = !!model && S.answered === S.seq && model !== S.drawn;
+    var copies = allCopied(rows);
+    text($("copied-words"), !copies ? "" : copies === 1 ? "This label came with a copy of the legend. The tool takes it over."
+      : "These labels came with a copy of the legend. The tool takes them over.");
+    show($("copied-words"), !!copies);
     var nodes = rows.map(function (row) {
       var one = card(row.uid);
       kept[row.uid] = true;
-      paintCard(one, row, model, fresh);
+      paintCard(one, row, model, fresh, copies);
       return one.item;
     });
     Object.keys(cards).forEach(function (uid) { if (!kept[uid]) delete cards[uid]; });
@@ -551,6 +570,16 @@
       S.glideLines = false;
       S.addedLine = null;
     }
+  }
+  // What would be on card after card, once, under the summary.
+  function paintAbout(model) {
+    var rows = model ? model.rows : [], words = [];
+    if (rows.some(function (row) { return row.missing.length; })) words.push("Where a type doesn't have a parameter, its label has no line for it.");
+    if (rows.some(function (row) { return writes(row) && row.lines.some(function (line) { return line.blank; }); })) {
+      words.push("A dash is written where a type has no value.");
+    }
+    text($("about"), words.join(" "));
+    show($("about"), words.length > 0);
   }
   // Rows that get no label, once, together by reason. One that is held is a problem that somebody can solve.
   function paintRest(model) {
@@ -603,7 +632,7 @@
   }
   function emptyWords(model) {
     if (!S.data) return "";
-    if (nothingFilled()) return "No parameter has a value on any component yet. Fill them in on the types, then press Read again.";
+    if (nothingFilled()) return "No parameter has a value yet. Fill them in on the types, then press “Read the legend again”.";
     if (!S.names.length) {
       return S.data.again ? "Check a parameter to see the labels. The labels from last time stay as they are until then."
         : "Check a parameter to see the labels here before anything is written.";
@@ -613,6 +642,7 @@
   function paintPreview() {
     var model = S.data && S.names.length ? S.model : null;
     paintCards(model);
+    paintAbout(model);
     paintRest(model);
     paintOld(model);
     var strays = model ? model.strays : 0;
@@ -625,6 +655,9 @@
     var total = model ? model.rows.length : 0, gets = model ? model.rows.filter(writes).length : 0;
     text($("sum"), !total || nothingFilled() ? "" : !gets ? "No component gets a label." : gets + " of " + count(total, "component") + (gets === 1 ? " gets a label." : " get a label."));
     // What can't be seen from here has a way to it.
+    var edited = model ? model.rows.filter(replaced).length : 0;
+    text($("btn-edited"), edited ? count(edited, "edited label") + " will be replaced: see" : "");
+    show($("btn-edited"), !!edited);
     var held = model ? model.rows.filter(function (row) { return row.status === "held"; }).length : 0;
     text($("btn-held"), held ? held + " can't be written: see why" : "");
     show($("btn-held"), !!held);
@@ -645,8 +678,8 @@
     if (counts["new"]) parts.push("adds " + count(counts["new"], "label"));
     if (counts.update) parts.push("updates " + (parts.length ? counts.update : count(counts.update, "label")));
     if (counts.old) parts.push("removes " + count(counts.old, "old label"));
-    var replaced = model.rows.some(function (row) { return row.edited && row.status === "update"; });
-    return capital(listOf(parts)) + "." + (replaced ? " Text that was edited in Revit is replaced." : "");
+    var edited = model.rows.filter(replaced).length;
+    return capital(listOf(parts)) + "." + (edited ? " Replaces " + count(edited, "label") + " that " + (edited === 1 ? "was" : "were") + " edited in Revit." : "");
   }
   // {words, problem}, or null to leave the note as it is while an answer is on its way.
   function footNote() {
@@ -674,7 +707,7 @@
     if (S.after) return S.after;
     if (S.answered !== S.seq || !S.model) return null;
     if (!S.names.length) return "Nothing chosen";
-    return S.model.primary.enabled ? "Nothing changed yet" : "Nothing to change";
+    return S.model.primary.enabled ? "Nothing written yet" : "Nothing to write";
   }
   function paintFoot() {
     var note = footNote(), button = $("btn-apply");
@@ -805,6 +838,7 @@
     if (S.broken || S.applying || !S.data) return;
     forget();
     S.dirty = true;
+    S.partial = false;
     S.lead = lead || "";
     moveOn();
     send();
@@ -827,6 +861,7 @@
       S.removeOld = state.remove_old;
       buildPad();
     }
+    if (data.again) S.wrote = wording(data.state.names, data.state.with_names);
     buildParameters();
   }
   function read() {
@@ -878,7 +913,7 @@
   function press() {
     if (S.broken || S.applying || S.reading) return;
     if (S.failure) { retry(); return; }
-    if (!S.data) { sayNote(); return; }
+    if (!S.data) { sayWhyNot(); return; }
     // What runs is what the user has seen: a change not yet shown is waited for, and not run.
     if (S.answered !== S.seq) {
       var unsent = S.sent !== S.seq;
@@ -888,8 +923,13 @@
       sayNote();
       return;
     }
-    if (!S.model.primary.enabled) { sayNote(); return; }
+    if (!S.model.primary.enabled) { sayWhyNot(); return; }
     apply();
+  }
+  // A press that runs nothing: the reason is said, and in a low window brought into view, too.
+  function sayWhyNot() {
+    sayNote();
+    $("foot").scrollIntoView({ block: "nearest" });
   }
   function apply() {
     S.applying = true;
@@ -934,7 +974,8 @@
     ui.announce(S.broken);
   }
   // Whatever Revit said, the preview on screen is old now. When not all of it went well, the report takes the focus, so
-  // that the same press isn't the next thing to hand. When it did, the labels take it, which run nothing.
+  // that the same press isn't the next thing to hand. When it did, the labels take it, which run nothing. In one column
+  // they are out of view under the report, which then takes it.
   function finish(outcome) {
     S.applying = false;
     $("main-body").inert = false;
@@ -945,7 +986,7 @@
       send();
       paint();
     }
-    if (outcome.clean) $("sheet").focus({ preventScroll: true });
+    if (outcome.clean && !window.matchMedia(ONE_COLUMN).matches) $("sheet").focus({ preventScroll: true });
     else $("result").focus();
   }
 
@@ -988,14 +1029,15 @@
       words = sentence(done.summary);
       state = "done";
       S.after = "Done";
-      S.dirty = false;
+      S.dirty = S.partial = false;
+      S.wrote = wording(S.names, S.withNames);
       S.data.again = true;
     } else if (done.status === "partial") {
       title = "Done, but not all of it";
-      words = sentence(done.summary) + " Look at the labels below, then check the new preview.";
+      words = sentence(done.summary) + " Revit refused the " + (done.problems || []).length + " listed here. The preview shows what is still to do.";
       state = "partial";
       S.after = "Partly done";
-      S.again = true;
+      S.again = S.partial = S.dirty = true;
       S.data.again = true;
     } else {
       var unsure = done.summary === UNSURE;
@@ -1011,7 +1053,7 @@
     return { reread: false, clean: done.status === "success" && !warnings.length };
   }
   function showChanged(changes) {
-    var words = "The project changed since the preview, so nothing was written. Check the new preview, then press the button again.";
+    var words = "The project changed since the preview. Check the new preview, then press the button again.";
     showResult("Nothing was written", words, byName(changes, "what", "The legend"));
     S.after = "Project changed";
     ui.setState("ready");
@@ -1051,7 +1093,7 @@
     S.asking = true;
     ui.ask({
       title: "Close Legend Labels?",
-      body: "The labels that you set up have not been written.",
+      body: S.partial ? "Some of the labels have not been written." : "The labels that you set up have not been written.",
       confirm: "Close",
       cancel: "Keep working"
     }).then(function (yes) {
@@ -1078,7 +1120,7 @@
     on("btn-read", "click", function () {
       if (isLocked($("btn-read"))) return;
       forget();
-      S.lead = "Read again.";
+      S.lead = "Read the legend again.";
       read();
     });
     on("param-list", "keydown", moveInParameters);
@@ -1116,6 +1158,10 @@
       if (!S.data) return;
       S.removeOld = $("remove-old").checked;
       change("");
+    });
+    on("btn-edited", "click", function () {
+      var row = S.model && S.model.rows.filter(replaced)[0], one = row && cards[row.uid];
+      if (one) goTo(one.item, one.item);
     });
     on("btn-held", "click", function () { goTo($("rest"), $("rest")); });
     on("btn-old", "click", function () { goTo($("old"), $("remove-old")); });

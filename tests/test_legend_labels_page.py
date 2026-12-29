@@ -120,6 +120,19 @@ def stray(host, first_line):
     _changed(host)
 
 
+def leader(host, first_line):
+    _note(host, first_line).LeaderCount = 1
+    _changed(host)
+
+
+def copy_pair(host, part, first_line, right, up):
+    """Somebody copies a component together with its label."""
+    note = _note(host, first_line)
+    revit_labels.copy_of(host.doc.parts[part], host.window.view, right, up)
+    revit_labels.copy_of(note, host.window.view, right, up)
+    _changed(host)
+
+
 def drop_style(host, name):
     for each in [each for each in host.doc.all() if isinstance(each, revit_labels.TextNoteType) and name in (None, each._name)]:
         host.doc.elements.pop(each.Id.Value)
@@ -136,7 +149,8 @@ def away(host, yes):
 
 
 CONTROLS = {function.__name__: function for function in
-            (say, drop_param, add_params, unread, move_part, delete_part, group, group_all, stick, edit, drag, pin, stray, drop_style, away)}
+            (say, drop_param, add_params, unread, move_part, delete_part, group, group_all, stick, edit, drag, pin, stray, leader, copy_pair,
+             drop_style, away)}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -242,8 +256,11 @@ const cardName = card => card.querySelector(".ll-card__name").textContent + " / 
 const cardOf = (name, detail = "Front") => cards().find(card => card.querySelector(".ll-card__name").textContent.startsWith(name)
   && card.querySelector(".ll-card__detail").textContent === detail);
 const linesOf = card => card.querySelector(".ll-lines").children.map(li => li.querySelector(".ll-line__text").textContent);
-const stylesOf = card => card.querySelector(".ll-lines").children.map(li => {
-  const style = li.querySelector(".ll-line__style"); return style.hidden ? "" : style.textContent; });
+const quiet = id => $(id).hidden ? "" : $(id).textContent;
+const about = () => quiet("about"), copiedWords = () => quiet("copied-words");
+const tones = card => card.querySelector(".ll-remarks").children.map(li => li.getAttribute("data-tone"));
+const reread = async () => { tap($("btn-read")); await serve("init_data"); await serve(); };
+const runNow = async () => { tap(run()); await serve("apply"); await serve(); };
 const badge = card => { const pill = card.querySelector(".ll-badge"); return pill.hidden ? "" : pill.textContent; };
 const remarks = card => card.querySelector(".ll-remarks").children.map(li => li.textContent);
 const groups = id => $(id).querySelectorAll(".ll-group").map(box => [box.querySelector(".ll-group__why").textContent,
@@ -263,6 +280,8 @@ const DOORS = ["Single Flush : 36\" x 84\" / Front", "Single Glass : 36\" x 96\"
   "Single Flush : 36\" x 84\" / Floor Plan", "Fixed : 48\" x 60\" / Front"];
 const ALL = ["Cost", "Description", "Fire Rating", "Height", "Manufacturer", "Type Comments", "Type Mark", "Width"];
 const DASH = "—";
+const MISSING = "Where a type doesn't have a parameter, its label has no line for it.", DASHED = "A dash is written where a type has no value.";
+const WORDS_STAY = "The words stay. Its place or text style changes.";
 '''
 
 
@@ -385,8 +404,7 @@ class RenderTests(unittest.TestCase):
                     for behind in ("color.surface.card", "color.surface.sunken"):
                         self.assertGreaterEqual(contrast_ratio(tokens.color(tone), tokens.color(behind)), 3)
         css = rendered()["tool.css"]
-        for selector, shape in ((r'\.ll-values\[data-tone="all"\]', "double"), (r'\.ll-values\[data-tone="some"\]', "dashed"),
-                                (r'\.ll-values\[data-tone="none"\]', "dotted"), (r'\.ll-badge\[data-tone="same"\]', "double"),
+        for selector, shape in ((r'\.ll-values\[data-tone="all"\]', "double"), (r'\.ll-values\[data-tone="none"\]', "dotted"), (r'\.ll-badge\[data-tone="same"\]', "double"),
                                 (r'\.ll-badge\[data-tone="update"\]', "border-left-width"), (r'\.ll-remarks li\[data-tone="warn"\]', "dashed"),
                                 (r'\.ll-group\[data-tone="warn"\]', "dashed")):
             with self.subTest(selector=selector):
@@ -425,11 +443,11 @@ assert.equal($("style").value, styleUid("3/32\" Arial"));
 assert.deepEqual($("style").querySelectorAll("option").map(o => o.textContent), ["1/16\" Arial", "1/8\" Arial Bold", "3/32\" Arial"]);
 assert.deepEqual(spots().map(b => b.getAttribute("aria-label")), ["Above, left", "Above, center", "Above, right", "Below, left", "Below, center", "Below, right"]);
 assert.deepEqual(chosenSpot(), ["Below, left"]);
-assert.equal($("distance-words").textContent, "The distance is 0.24\" on the sheet at any scale.");
+assert.equal($("distance-words"), null); assert.doesNotMatch(document.body.textContent, /0\.24/);
 assert.equal(cards().length, 0); assert.ok(!shown("rest") && !shown("old") && !shown("strays") && !shown("btn-held") && !shown("btn-old"));
 assert.equal($("preview-empty").textContent, "Check a parameter to see the labels here before anything is written.");
 assert.equal($("sum").textContent, "");
-assert.equal(note(), "Choose at least one parameter."); assert.ok(locked(run()) && !problem());
+assert.equal(note(), "Check at least one parameter."); assert.ok(locked(run()) && !problem());
 assert.equal(label(), "Write labels"); assert.equal(state(), "Nothing chosen");
 assert.equal(run().getAttribute("aria-describedby"), "action-note");
 assert.equal(spoken.filter(w => w.startsWith("Preview ready.")).length, 1);
@@ -445,11 +463,11 @@ assert.deepEqual(cards().map(badge), ["Up to date", "Update", "Update", "Up to d
 assert.deepEqual(linesOf(cardOf("Single Glass")), ["D2", "60 min", "Narrow stile"]);
 assert.equal($("sum").textContent, "4 of 4 components get a label.");
 assert.equal(label(), "Update 2 labels"); assert.ok(!locked(run()));
-assert.equal(note(), "Updates 2 labels and removes 1 old label. Text that was edited in Revit is replaced." + UNDO);
+assert.equal(note(), "Updates 2 labels and removes 1 old label. Replaces 1 label that was edited in Revit." + UNDO);
 assert.equal($("btn-old").textContent, "1 old label to remove: see");
 assert.deepEqual(groups("old"), [["Its component is gone.", ["W1 " + DASH]]]);
 assert.ok($("remove-old").checked);
-assert.equal(state(), "Nothing changed yet");
+assert.equal(state(), "Nothing written yet");
 ''', "again")
 
     def test_a_duplicated_legend_a_held_label_and_a_revit_that_refuses(self):
@@ -457,7 +475,8 @@ assert.equal(state(), "Nothing changed yet");
 await open();
 assert.equal(cards().length, 5);
 assert.deepEqual(new Set(cards().map(badge)), new Set(["Update"]));
-for (const card of cards()) assert.ok(remarks(card).includes("It came along with a copy. The tool takes it over."), cardName(card));
+assert.equal(copiedWords(), "These labels came with a copy of the legend. The tool takes them over.");
+for (const card of cards()) assert.deepEqual(remarks(card), [], cardName(card));
 assert.equal(label(), "Update 5 labels");
 ''', "copied")
         self.run_page(r'''
@@ -485,7 +504,8 @@ assert.equal($("sum").textContent, "60 of 60 components get a label.");
         self.run_page(r'''
 await open();
 assert.deepEqual(values("Type Mark"), ["no values", "none"]);
-assert.equal($("preview-empty").textContent, "No parameter has a value on any component yet. Fill them in on the types, then press Read again.");
+assert.equal(note(), "No parameter has a value yet.");
+assert.equal($("preview-empty").textContent, note() + " Fill them in on the types, then press “Read the legend again”.", "as the foot says it");
 await check("Type Mark", "Width");
 assert.equal(cards().length, 0); assert.equal($("sum").textContent, "", "the empty words say it");
 assert.equal(note(), "No component has a value for these parameters."); assert.ok(locked(run()));
@@ -551,7 +571,7 @@ await check("Fire Rating");
 assert.deepEqual(order(), ["Type Mark"]); assert.ok(!shown("order-words"));
 await act($("with-names"));
 assert.equal(asked().with_names, true);
-assert.deepEqual(linesOf(cardOf("Single Glass")), ["Type Mark : D2"]);
+assert.deepEqual(linesOf(cardOf("Single Glass")), ["Type Mark: D2"]);
 ''')
 
 
@@ -632,7 +652,7 @@ assert.deepEqual(order(), ["Type Mark", "Fire Rating", "Description"]);
 assert.ok(isGone("Description") && !isGone("Type Mark"));
 assert.ok(!paramNames().includes("Description"));
 assert.match(part("Description", "take").getAttribute("aria-label"), /not on any component now/);
-assert.ok(remarks(cardOf("Single Flush")).includes("Not on this type: Description"));
+assert.ok(about().startsWith(MISSING)); assert.doesNotMatch(cardOf("Single Flush").textContent, /Description/);
 await act(part("Description", "take"));
 assert.deepEqual(order(), ["Type Mark", "Fire Rating"]); assert.deepEqual(asked().names, ["Type Mark", "Fire Rating"]);
 ''', "again")
@@ -647,14 +667,14 @@ await check("Type Mark", "Width");
 assert.ok(part("Type Mark", "style").hidden);
 choose($("style"), styleUid("1/8\" Arial Bold")); await serve();
 const bold = asked().style;
-assert.deepEqual(stylesOf(cardOf("Single Flush")), ["", ""]);
 await act($("per-line"));
 assert.ok(!shown("style-field") && !part("Type Mark", "style").hidden);
 assert.deepEqual(asked().styles, {"Type Mark": bold, "Width": bold});
-assert.deepEqual(stylesOf(cardOf("Single Flush")), ["1/8\" Arial Bold", "1/8\" Arial Bold"]);
+assert.equal(cardOf("Single Flush").querySelectorAll(".ll-line__style").length, 0, "the rail has the style's name");
+assert.doesNotMatch($("sheet").textContent, /Arial/);
 assert.equal(part("Width", "style").getAttribute("aria-label"), "Text style for Width");
 choose(part("Width", "style"), styleUid("1/16\" Arial")); await serve();
-assert.deepEqual(stylesOf(cardOf("Single Flush")), ["1/8\" Arial Bold", "1/16\" Arial"]);
+assert.equal(asked().styles.Width, styleUid("1/16\" Arial")); assert.equal(asked().styles["Type Mark"], bold);
 await check("Height");
 assert.equal(asked().styles.Height, bold, "a new line gets the style that was used for all");
 assert.ok(!key(part("Width", "style"), "ArrowDown").defaultPrevented, "the arrows are the menu's");
@@ -733,7 +753,7 @@ assert.deepEqual(linesOf(cardOf("Single Flush")), ["D1", DASH, DASH]);
 const blank = cardOf("Single Flush").querySelector(".ll-lines").children[1];
 assert.equal(blank.querySelector(".ll-line__text").getAttribute("data-blank"), "yes");
 assert.equal(blank.querySelector(".sr-only").textContent, " no value");
-assert.deepEqual(remarks(cardOf("Fixed")), ["Not on this type: Fire Rating, Manufacturer"]);
+assert.deepEqual(remarks(cardOf("Fixed")), []);
 assert.deepEqual(remarks(cardOf("Single Glass")), []);
 ''')
 
@@ -747,11 +767,11 @@ await control("drag", "D3", 1, -0.5);
 await control("pin", "W1");
 await control("move_part", 2, 3, 0);
 tap($("btn-read")); await serve("init_data"); await serve();
-assert.deepEqual(remarks(cardOf("Single Glass")), ["Somebody edited this text in Revit. It will be replaced."]);
+assert.deepEqual(remarks(cardOf("Single Glass")), ["Edited in Revit. This goes: “D2 (existing)”."]);
 assert.equal(cardOf("Single Glass").querySelector(".ll-remarks li").getAttribute("data-tone"), "warn");
 assert.deepEqual(remarks(cardOf("Double Flush")), ["Moved by hand. It keeps its place."]);
 assert.deepEqual(remarks(cardOf("Fixed")), ["Pinned. It stays where it is."]);
-assert.match(note(), /Text that was edited in Revit is replaced\./);
+assert.match(note(), /Replaces 1 label that was edited in Revit\./);
 ''')
 
     def test_rows_that_get_nothing_are_named_once_by_reason(self):
@@ -787,7 +807,7 @@ await act($("remove-old"));
 assert.equal(asked().remove_old, false);
 assert.equal($("btn-old").textContent, "1 old label stays: see");
 assert.equal($("old").querySelector(".ll-olds__stays").textContent, "Stays.");
-assert.equal(note(), "Updates 2 labels. Text that was edited in Revit is replaced." + UNDO);
+assert.equal(note(), "Updates 2 labels. Replaces 1 label that was edited in Revit." + UNDO);
 tap($("btn-old")); assert.equal(document.activeElement, $("remove-old"));
 await act($("remove-old"));
 assert.equal($("old").querySelector(".ll-olds__stays"), null);
@@ -823,6 +843,184 @@ await control("stray", "D3");
 comeBack(); await serve(); await serve("init_data"); await serve();
 assert.equal($("strays").textContent, "2 copies of labels aren't beside a component. They stay.");
 ''')
+
+
+@unittest.skipUnless(NODE, "Node required")
+class WhatGoesTests(NodeCase):
+    def test_a_card_says_what_goes_and_the_head_leads_to_it(self):
+        self.run_page(r'''
+await open();
+assert.deepEqual(remarks(cardOf("Single Glass")), ["Edited in Revit. This goes: “45 min / See A-601”."]);
+assert.deepEqual(tones(cardOf("Single Glass")), ["warn"]);
+assert.equal($("btn-edited").textContent, "1 edited label will be replaced: see"); assert.ok(shown("btn-edited"));
+tap($("btn-edited"));
+assert.equal(document.activeElement, cardOf("Single Glass")); assert.ok(cardOf("Single Glass").scrolled);
+assert.equal(cardOf("Single Glass").getAttribute("tabindex"), "-1");
+''', "again")
+
+    def test_edited_labels_are_counted_and_a_held_one_is_not_replaced(self):
+        self.run_page(r'''
+await open();
+await check("Type Mark", "Fire Rating");
+await runNow();
+assert.ok(!shown("btn-edited"));
+await control("edit", "D2", "D2"); await control("edit", "D3", "D3 (existing)\r90 min");
+await reread();
+assert.deepEqual(remarks(cardOf("Single Glass")), ["Edited in Revit. It will be replaced."], "a line was taken out, so nothing goes");
+assert.equal($("btn-edited").textContent, "2 edited labels will be replaced: see");
+assert.equal(note(), "Updates 2 labels. Replaces 2 labels that were edited in Revit." + UNDO);
+await control("group", "D3 (existing)");
+await reread();
+assert.equal($("btn-edited").textContent, "1 edited label will be replaced: see");
+assert.match(note(), /Replaces 1 label that was edited in Revit\./);
+''')
+
+    def test_what_an_update_changes(self):
+        self.run_page(r'''
+await open();
+await check("Type Mark", "Fire Rating");
+await runNow();
+await control("say", 3, "Fire Rating", "60 min");
+await reread();
+assert.deepEqual(remarks(cardOf("Single Glass")), ["Before: “45 min”."]); assert.deepEqual(tones(cardOf("Single Glass")), ["quiet"]);
+await act(spot("Above, left"));
+assert.deepEqual(remarks(cardOf("Double Flush")), [WORDS_STAY]); assert.deepEqual(tones(cardOf("Double Flush")), ["quiet"]);
+assert.deepEqual(remarks(cardOf("Single Glass")), ["Before: “45 min”."]);
+''')
+
+    def test_the_words_are_not_said_to_stay_when_a_line_comes_or_moves(self):
+        self.run_page(r'''
+await open();
+await check("Type Mark", "Description");
+await runNow();
+await check("Width");
+assert.equal(badge(cardOf("Double Flush")), "Update"); assert.deepEqual(remarks(cardOf("Double Flush")), []);
+await check("Width");
+assert.equal(badge(cardOf("Double Flush")), "Up to date");
+tap(part("Description", "up")); await serve();
+assert.equal(badge(cardOf("Double Flush")), "Update"); assert.deepEqual(remarks(cardOf("Double Flush")), []);
+''')
+
+    def test_back_to_the_new_position_and_one_remark_where_two_would_say_the_same(self):
+        self.run_page(r'''
+await open();
+await check("Type Mark");
+await runNow();
+await control("drag", "D3", 1, -0.5);
+await control("drag", "D2", 1, -0.5); await control("pin", "D2");
+await reread();
+assert.deepEqual(remarks(cardOf("Double Flush")), ["Moved by hand. It keeps its place."]);
+assert.deepEqual(remarks(cardOf("Single Glass")), ["Pinned. It stays where it is."]);
+await act(spot("Above, left"));
+assert.deepEqual(remarks(cardOf("Double Flush")), ["Moved by hand. It goes to the new position now."]);
+assert.deepEqual(remarks(cardOf("Single Glass")), ["Pinned. It stays where it is."]);
+''')
+
+    def test_a_leader_that_goes_is_a_warning_and_the_remarks_keep_their_order(self):
+        self.run_page(r'''
+await open();
+await check("Type Mark", "Fire Rating");
+await act($("per-line"));
+await runNow();
+await control("leader", "45 min");
+await reread();
+await check("Fire Rating");
+assert.deepEqual(remarks(cardOf("Single Glass")), ["A text note with a leader goes. The leader goes with it.", "Before: “45 min”."]);
+assert.deepEqual(tones(cardOf("Single Glass")), ["warn", "quiet"]);
+await control("drag", "D2", 1, -0.5); await control("edit", "D2", "D2 x");
+await reread();
+assert.deepEqual(remarks(cardOf("Single Glass")), ["Edited in Revit. This goes: “D2 x / 45 min”.",
+  "A text note with a leader goes. The leader goes with it.", "Moved by hand. It keeps its place."]);
+''')
+
+
+@unittest.skipUnless(NODE, "Node required")
+class SaidOnceTests(NodeCase):
+    def test_the_missing_and_the_dash_are_said_once_in_one_paragraph(self):
+        self.run_page(r'''
+await open();
+await check("Type Mark");
+assert.equal(about(), ""); assert.ok(!shown("about"));
+await check("Description");
+assert.equal(about(), DASHED, "the window's description is empty");
+await check("Description", "Fire Rating");
+assert.equal(about(), MISSING + " " + DASHED);
+await control("say", 1, "Fire Rating", "30 min");
+await reread();
+assert.equal(about(), MISSING);
+for (const card of cards()) assert.deepEqual(remarks(card), [], cardName(card));
+''')
+
+    def test_some_copies_say_it_on_their_cards(self):
+        self.run_page(r'''
+await open();
+await check("Type Mark");
+await runNow();
+assert.equal(copiedWords(), "");
+await control("copy_pair", 3, "D2", 30, -10);
+await reread();
+assert.equal(cards().length, 6); assert.equal(copiedWords(), "");
+assert.deepEqual(cards().map(remarks).filter(each => each.length), [["Copied with its component. The tool takes it over."]]);
+''')
+
+    def test_the_chips_have_a_caption_and_a_name(self):
+        self.run_page(r'''
+await open();
+assert.equal(quiet("values-caption"), "Components with a value");
+assert.equal(param("Fire Rating").getAttribute("aria-label"), "Fire Rating, has a value on 2 of 5 components");
+assert.equal(param("Cost").getAttribute("aria-label"), "Cost, has a value on 0 of 5 components");
+type($("search"), "zzz");
+assert.equal(quiet("values-caption"), "", "no chips, no caption");
+''')
+
+    def test_read_the_legend_again_is_what_it_is_called(self):
+        page = rendered()["tool.html"]
+        self.assertIn('id="btn-read" type="button">Read the legend again</button>', page)
+        self.assertNotIn(">Read again<", page)
+
+    def test_only_the_inner_region_of_the_preview_has_a_name(self):
+        page = rendered()["tool.html"]
+        section = re.search(r'<section[^>]*id="preview-pane"[^>]*>', page).group(0)
+        self.assertNotRegex(section, r"aria-label")
+        self.assertRegex(page, r'id="sheet"[^>]*role="region" aria-label="The labels as they will be"')
+
+    def test_the_chip_for_some_is_a_plain_hairline(self):
+        for name in PROFILES:
+            css = rendered(name)["tool.css"]
+            hairline = re.search(r"\.ll-order \{[^}]*border-top: (\S+) solid", css).group(1)
+            rule = re.search(r'\.ll-values\[data-tone="some"\] \{([^}]*)\}', css).group(1)
+            with self.subTest(profile=name):
+                self.assertEqual(rule.strip(), "border-width: {};".format(hairline))
+
+
+@unittest.skipUnless(NODE, "Node required")
+class LowWindowTests(NodeCase):
+    def test_a_slim_foot_stays_in_view_and_the_note_is_in_the_page(self):
+        files = rendered()
+        page, css = files["tool.html"], files["tool.css"]
+        buttons = re.search(r'<div class="ll-buttons">(.*?)</div>', page, flags=re.S).group(1)
+        self.assertEqual(re.findall(r'\sid="([\w-]+)"', buttons), ["btn-close", "btn-apply", "apply-label"])
+        self.assertIn('aria-describedby="action-note"', buttons)
+        self.assertRegex(css, r"(?m)^\.ll-buttons \{ display: contents; \}")
+        low = re.search(r"@media \(max-width: 760px\) and \(max-height: 560px\) \{(.*?)\n\}", css, flags=re.S).group(1)
+        self.assertRegex(low, r"\.ll \.ws-actions \{ display: contents; \}")
+        self.assertRegex(low, r"\.ll-buttons \{[^}]*position: sticky; bottom: 0;")
+        self.assertRegex(low, r"html:has\(body\.ll\) \{ scroll-padding-bottom: 5\dpx; \}")
+
+    def test_a_press_that_runs_nothing_brings_the_reason_into_view(self):
+        self.run_page(r'''
+await open();
+assert.ok(!$("foot").scrolled);
+tap(run()); assert.ok($("foot").scrolled);
+''')
+
+    def test_after_a_clean_run_in_one_column_the_report_has_the_focus(self):
+        self.run_page(r'''
+await open();
+await check("Type Mark");
+await runNow();
+assert.equal($("result-title").textContent, "Done"); assert.equal(document.activeElement, $("result"));
+''', before="window.matchMedia = query => ({matches: query === '(max-width: 760px)', addEventListener() {}});")
 
 
 @unittest.skipUnless(NODE, "Node required")
@@ -955,13 +1153,14 @@ class ButtonTests(NodeCase):
     def test_every_reason_it_is_unavailable(self):
         self.run_page(r'''
 await open();
-assert.equal(note(), "Choose at least one parameter."); assert.ok(locked(run()));
+assert.equal(note(), "Check at least one parameter."); assert.ok(locked(run()));
 tap(run()); nothingWaits("apply"); assert.equal(spoken[spoken.length - 1], note());
 await check("Cost");
 assert.equal(note(), "No component has a value for these parameters."); assert.ok(locked(run()));
 await check("Cost", "Type Mark");
 tap(run()); await serve("apply"); await serve();
 assert.equal(note(), "Every label is up to date."); assert.ok(locked(run())); assert.equal(label(), "Write labels");
+await reread(); assert.equal(state(), "Nothing to write");
 await control("group_all");
 await control("say", 0, "Type Mark", "A"); await control("say", 1, "Type Mark", "B"); await control("say", 2, "Type Mark", "C"); await control("say", 3, "Type Mark", "E");
 tap($("btn-read")); await serve("init_data"); await serve();
@@ -1011,12 +1210,36 @@ await control("stick", "D2");
 comeBack(); await serve(); await serve("init_data"); await serve();
 tap(run()); await serve("apply");
 assert.equal($("result-title").textContent, "Done, but not all of it");
-assert.equal($("result-summary").textContent, "1 label updated. Look at the labels below, then check the new preview.");
+assert.equal($("result-summary").textContent, "1 label updated. Revit refused the 1 listed here. The preview shows what is still to do.");
 assert.match($("result-list").textContent, /Single Glass : 36" x 96" \(Front\)The text note can't be changed\./);
 assert.equal(document.activeElement, $("result")); assert.equal(document.body.getAttribute("data-state"), "partial");
 await serve();
 assert.equal(note(), "Pressing again tries the same change. Updates 1 label." + UNDO); assert.equal(state(), "Partly done");
+escape(); escape(); assert.match(dialog().textContent, /Some of the labels have not been written\./);
+tap(dialogButtons()[0]); await flush();
+await act(spot("Above, left"));
+escape(); assert.match(dialog().textContent, /The labels that you set up have not been written\./);
 ''')
+
+    def test_two_refusals_are_counted_and_escape_asks_also_when_nothing_was_chosen(self):
+        self.run_page(r'''
+await open();
+await check("Type Mark");
+await runNow();
+await control("say", 3, "Type Mark", "X2"); await control("say", 0, "Type Mark", "X3"); await control("say", 1, "Type Mark", "X1");
+await control("stick", "D2"); await control("stick", "D3");
+await reread();
+await runNow();
+assert.match($("result-summary").textContent, /Revit refused the 2 listed here\./);
+''')
+        self.run_page(r'''
+await open();
+await control("stick", "D2");
+await runNow();
+assert.equal($("result-title").textContent, "Done, but not all of it");
+tap($("btn-dismiss")); escape();
+assert.match(dialog().textContent, /Some of the labels have not been written\./); nothingWaits("close_window");
+''', "again")
 
     def test_a_refused_run_says_so_and_then_that_revit_refused_again(self):
         self.run_page(r'''
@@ -1057,8 +1280,8 @@ await check("Type Mark");
 await control("say", 1, "Type Mark", "D1-new");
 tap(run()); await serve("apply");
 assert.equal($("result-title").textContent, "Nothing was written");
-assert.match($("result-summary").textContent, /^The project changed since the preview, so nothing was written\./);
-assert.match($("result-list").textContent, /Single Flush : 36" x 84" \(Front\)Its label has changed, or what goes in it\.Single Flush : 36" x 84" \(Floor Plan\)Its label/);
+assert.equal($("result-summary").textContent, "The project changed since the preview. Check the new preview, then press the button again.");
+assert.match($("result-list").textContent, /Single Flush : 36" x 84" \(Front\)Its label has changed, or what it will say\.Single Flush : 36" x 84" \(Floor Plan\)Its label/);
 assert.equal(document.activeElement, $("result")); assert.equal(document.body.getAttribute("data-state"), "ready"); assert.ok(!problem());
 await serve("init_data"); await serve();
 assert.deepEqual(linesOf(cardOf("Single Flush")), ["D1-new"]);
