@@ -5,6 +5,7 @@ from __future__ import absolute_import, division, print_function
 
 from pyrevit import DB
 
+from {{ package }}.changes import refused
 from {{ package }}.log import log
 from {{ package }}.words import natural
 import {{ ns }}_views3d_rules as rules
@@ -12,6 +13,7 @@ import {{ ns }}_views3d_rules as rules
 __author__ = {{ author_literal }}
 
 # The kinds of view that the Project Browser has under Views.
+SOME = 200              # views to ask how the Project Browser is sorted, until one can tell
 IN_VIEWS = "FloorPlan", "CeilingPlan", "EngineeringPlan", "AreaPlan", "Elevation", "Section", "Detail", "ThreeD", "DraftingView", "Rendering", "Walkthrough"
 
 
@@ -65,6 +67,16 @@ def sources(doc, tool):
     return sorted(found, key=lambda source: natural(source["name"]))
 
 
+def why_not_as_shown(doc, row):
+    """What is different now about the one that a row of a plan is for, in a sentence, or ""."""
+    if row["box"]:
+        box = doc.GetElement(row["id"])
+        found = _scope_box(doc, box) if box is not None else None
+    else:
+        found = next(({"name": workset.Name, "why": "", "box": None} for workset in user_worksets(doc) if workset_id(workset) == row["id"]), None)
+    return rules.GONE if found is None else found["why"] or rules.difference(row, found["name"], found["box"])
+
+
 # -- view types --------------------------------------------------------------------------------
 
 def _types(doc):
@@ -82,12 +94,20 @@ def _organization(doc):
     return DB.BrowserOrganization.GetCurrentBrowserOrganizationForViews(doc)
 
 
+def _parameter_of(folder):
+    """The id of the view's parameter that makes a folder. Since 2026 it can be one of something else that belongs to the view, as its sheet: then None."""
+    if not hasattr(folder, "GetGroupingParameterIdPath"):
+        return folder.ElementId
+    path = list(folder.GetGroupingParameterIdPath())
+    return path[0] if len(path) == 1 else None
+
+
 def _items(organization, view):
-    """[(id of a parameter, name of a folder)], from the top, of the folders that a view is in."""
+    """[(id of a view's parameter or None, name of a folder)], from the top, of the folders that a view is in."""
     found = []
     for folder in list(organization.GetFolderItems(view.Id)):
         try:
-            found.append((folder.ElementId, folder.Name or rules.NOTHING))
+            found.append((_parameter_of(folder), folder.Name or rules.NOTHING))
         finally:
             folder.Dispose()
     return found
@@ -97,39 +117,62 @@ def where_is(doc, view):
     """(where a view is in the Project Browser, what there is to say about that, or "")."""
     try:
         organization = _organization(doc)
-        path = u" > ".join([u"Views ({})".format(name_of(organization))] + [name for _, name in _items(organization, view)])
-        return path, "" if organization.AreFiltersSatisfied(view.Id) else "The Project Browser leaves this view out now, because of its filter."
+        if not organization.AreFiltersSatisfied(view.Id):
+            return "", "The Project Browser leaves this view out now, because of its filter."
+        return u" > ".join([u"Views ({})".format(name_of(organization))] + [name for _, name in _items(organization, view)]), ""
     except Exception as error:              # the view is there all the same
         log(u"3D views: where {} is can't be read: {}", view.Id, error)
         return "", "Revit does not say where it is in the Project Browser."
 
 
-def text_of_view(doc, view, level):
-    """A view's parameter for one of ``levels``, or None when it has none that takes text."""
-    element = doc.GetElement(level["id"])
-    parameter = view.get_Parameter(element.GetDefinition()) if isinstance(element, DB.ParameterElement) else None
+def definitions(doc, levels):
+    """What Revit finds the parameters of ``levels`` by, each None when the project doesn't have it anymore."""
+    found = [doc.GetElement(level["id"]) for level in levels]
+    return [element.GetDefinition() if isinstance(element, DB.ParameterElement) else None for element in found]
+
+
+def text_of_view(view, definition):
+    """A view's parameter, or None when it has none that takes text."""
+    parameter = view.get_Parameter(definition) if definition is not None else None
     return parameter if parameter is not None and parameter.StorageType == DB.StorageType.String else None
+
+
+def _sorted_by(organization, views):
+    """(a view, the folders that it is in), of one that the Project Browser shows if there is any: for one that it leaves out, Revit may name none."""
+    best = None, []
+    for view in views[:SOME]:
+        found, _ = refused(lambda: (organization.AreFiltersSatisfied(view.Id), _items(organization, view)))
+        if found and found[1]:
+            best = view, found[1]
+            if found[0]:
+                break
+    return best
 
 
 def _levels(doc, views):
     """The texts that sort the Project Browser now. What Revit has itself, such as a view's type or phase, isn't one: a view's folder follows from it."""
-    organization, found = _organization(doc), []
-    view = next((view for view in views if organization.AreFiltersSatisfied(view.Id)), views[0])        # one that is left out may be in no folder
-    for key, _ in _items(organization, view):
-        element = doc.GetElement(key)
+    found, (view, items) = [], _sorted_by(_organization(doc), views)
+    for element in [doc.GetElement(key) for key, _ in items if key is not None]:
         level = {"id": element.UniqueId, "name": element.GetDefinition().Name} if isinstance(element, DB.ParameterElement) else None
-        if level is not None and level not in found and text_of_view(doc, view, level) is not None:      # it can be there twice, by its first letters and whole
+        # It can be there twice, by its first letters and whole.
+        if level is not None and level not in found and text_of_view(view, element.GetDefinition()) is not None:
             found.append(level)
     return found
+
+
+def _is_own(view):
+    """Whether the Project Browser has a view under Views. One of an assembly is under Assemblies, and has its name to itself."""
+    return not view.IsTemplate and not view.IsAssemblyView and "{}".format(view.ViewType) in IN_VIEWS
 
 
 def _folders(doc):
     """("levels", "folders") as ``project`` has them, or ([], []) when Revit doesn't say."""
     try:
-        views = [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View) if not view.IsTemplate and "{}".format(view.ViewType) in IN_VIEWS]
+        views = [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View) if _is_own(view)]
         views.sort(key=lambda view: not isinstance(view, DB.View3D))
-        levels = _levels(doc, views) if views else []
-        texts = [([text_of_view(doc, view, level) for level in levels], isinstance(view, DB.View3D)) for view in views] if levels else []
+        levels = _levels(doc, views)
+        names = definitions(doc, levels)                    # once, for there can be thousands of views
+        texts = [([text_of_view(view, name) for name in names], isinstance(view, DB.View3D)) for view in views] if levels else []
         return levels, rules.folders_of([([(text.AsString() or "") if text is not None else "" for text in each], is_3d) for each, is_3d in texts])
     except Exception as error:              # the views can be made without it
         log(u"3D views: the Project Browser can't be read: {}", error)
@@ -139,10 +182,10 @@ def _folders(doc):
 # -- all of it ---------------------------------------------------------------------------------
 
 def views_3d(doc):
-    return [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View3D) if not view.IsTemplate]
+    return [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View3D) if _is_own(view) and view.ViewType == DB.ViewType.ThreeD]
 
 
 def read(doc, tool):
     levels, folders = _folders(doc)
     return {"title": doc.Title, "sources": sources(doc, tool), "types": _types(doc), "levels": levels, "folders": folders,
-            "there": dict((rules.same_name(view.Name), where_is(doc, view)[0]) for view in views_3d(doc))}
+            "there": dict((rules.same_name(view.Name), view.UniqueId) for view in views_3d(doc))}

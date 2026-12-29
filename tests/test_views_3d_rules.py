@@ -67,6 +67,12 @@ class BoxTests(RulesCase):
             for one, other in zip(sorted(self.rules.size_of(box)), sorted(size)):
                 self.assertAlmostEqual(one, other, 5)
 
+    def test_the_size_does_not_depend_on_how_the_edges_come(self):
+        order = random.Random(3)
+        for turned in (math.pi / 4, -math.pi / 4, 3 * math.pi / 4, 0, math.pi / 2, math.pi):
+            sizes = [tuple(round(side, 6) for side in self.rules.size_of(self.rules.box_of(edges_of((5, 5, 0), (100, 20, 12), turned, order)[1]))) for _ in range(40)]
+            self.assertEqual(len(set(sizes)), 1, turned)
+
     def test_what_is_no_box(self):
         for edges, why in (([], "Revit does not say where it is."), ([((0, 0, 0), (0, 0, 9))], "Revit does not say where it is."), ([((0, 0, 0), (5, 0, 0))], "It has no size."),
                            (edges_of((0, 0, 0), (5, 5, 0), 0)[1], "It has no size.")):
@@ -107,10 +113,12 @@ class FolderTests(RulesCase):
         self.assertEqual(first({}, types=[types[0], types[2]], folders=folders[:1] + folders[3:]), ("2", ""), "Revit's own type, and no folder by a guess")
         self.assertEqual(first({}, types=types[:1], folders=[]), ("0", ""))
         self.assertEqual(first({}, types=[]), ("", "02/Coordination B"))
-        self.assertEqual(first({"type": "analysis ", "folder": {"Category": "01", "Sub": "Plans"}}), ("0", "01/Plans"), "what was used last")
-        self.assertEqual(first({"type": "Gone", "folder": {}}), ("1", ""), "it was left to Revit")
-        self.assertEqual(first({"type": "Gone", "folder": {"Category": "01"}}), ("1", ""), "another project")
-        self.assertEqual(first({"type": 7, "folder": "no"}), ("1", "02/Coordination B"), "a damaged file")
+        self.assertEqual(first({"type": "analysis ", "folder": [["Category", "01"], ["Sub", "Plans"]]}), ("0", "01/Plans"), "what was used last")
+        self.assertEqual(first({"type": "Gone", "folder": []}), ("1", ""), "it was left to Revit")
+        for last in ([["Category", "01"]], [["Discipline", "01"], ["Sub", "Plans"]], [["Category", "01"], ["Sub", "Gone"]]):
+            self.assertEqual(first({"type": "Gone", "folder": last}), ("1", "02/Coordination B"), "another project")
+        for damaged in ("no", 7, {"Category": "01"}, None, [None], [["Category"]]):
+            self.assertEqual(first({"type": 7, "folder": damaged}), ("1", "02/Coordination B"), "a damaged file")
         self.assertEqual(self.rules.first_state(project, BOXES, {})["prefix"], "3D SCOPE BOX - ")
         self.assertEqual((self.rules.first_state(project, WORKSETS, {})["prefix"], self.rules.first_state(project, WORKSETS, {})["checked"]), ("3D WORKSET - ", []))
 
@@ -119,18 +127,21 @@ class FolderTests(RulesCase):
         for folder in ("01/Plans", "01/", ""):
             plan = self.build(project, folder=folder)
             self.assertEqual(self.rules.first_state(project, WORKSETS, self.rules.to_keep(plan))["folder"], folder)
-        self.assertEqual(self.rules.to_keep(plan), {"type": "3D View", "folder": {}})
+        self.assertEqual(self.rules.to_keep(plan), {"type": "3D View", "folder": []})
+        # Two texts can have one name, as a project's own and a shared one.
+        project = self.project("A", levels=[{"id": "1", "name": "Group"}, {"id": "2", "name": "Group"}], folders=self.folders(("3D/3D", 1), ("Arch/3D", 1)))
+        self.assertEqual(self.rules.first_state(project, WORKSETS, self.rules.to_keep(self.build(project, folder="Arch/3D")))["folder"], "Arch/3D")
 
 
 class PlanTests(RulesCase):
     def test_what_becomes_of_each(self):
-        project = self.project("Walls", "Links", "odd", "a:b", "Core", "core ", there={"3d - links": "Views > 3D"})
+        project = self.project("Walls", "Links", "odd", "a:b", "Core", "core ", there={"3d - links": "view-7"})
         project["sources"][0]["why"] = ""
         project["sources"].append(dict(project["sources"][0], id="x", name="Broken", why="It has no size."))
         plan = self.build(project, BOXES, checked=[each["id"] for each in project["sources"]] + ["nobody"])
-        self.assertEqual([(row["source"], row["name"], row["status"], row["why"], row["where"]) for row in plan["rows"]], [
+        self.assertEqual([(row["source"], row["name"], row["status"], row["why"], row["view"]) for row in plan["rows"]], [
             ("Walls", "3D - Walls", "new", "", ""),
-            ("Links", "3D - Links", "there", "There is a 3D view with this name.", "Views > 3D"),
+            ("Links", "3D - Links", "there", "There is a 3D view with this name.", "view-7"),
             ("odd", "3D - odd", "wrong", "Revit does not take this name.", ""),
             ("a:b", "3D - a:b", "wrong", "Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~", ""),
             ("Core", "3D - Core", "wrong", "Another scope box would give its view the same name.", ""),
@@ -156,14 +167,14 @@ class PlanTests(RulesCase):
         two = self.project("A", "B")
         self.assertEqual(self.build(two, checked=["a", "b"])["primary"], {"label": "Create 2 views", "enabled": True, "why": ""})
         for project, state, why in (
-                (two, {}, "Check the worksets that get a view."),
-                (two, {"checked": "a"}, "Check the worksets that get a view."),
+                (two, {}, "Check each workset you want a 3D view of."),
+                (two, {"checked": "a"}, "Check each workset you want a 3D view of."),
                 (two, {"checked": ["a"], "type": "u"}, "Choose a 3D view type."),
                 (dict(two, types=[]), {"checked": ["a"]}, "This project has no 3D view type. Make one in Revit first."),
                 (two, {"checked": ["a"], "folder": "gone"}, "This folder is no longer in the Project Browser. Choose another one."),
-                (dict(two, there={"3d - a": "", "3d - b": ""}), {"checked": ["a"]}, "Each of them has a view with this name."),
-                (dict(two, there={"3d - a": ""}), {"checked": ["a"]}, "Check the worksets that get a view."),
-                (two, {"checked": ["a"], "prefix": "a:"}, "None of them can get a view with this name."),
+                (dict(two, there={"3d - a": "", "3d - b": ""}), {"checked": ["a"]}, "Every workset already has its view. To make new ones, change the text before each name."),
+                (dict(two, there={"3d - a": ""}), {"checked": ["a"]}, "Check each workset you want a 3D view of."),
+                (two, {"checked": ["a"], "prefix": "a:"}, "Revit won't take these names."),
                 (dict(self.project("A", "b:"), there={"3d - a": ""}), {}, "None of them can get a view. The list says why.")):
             with self.subTest(why=why, state=state):
                 self.assertEqual(self.build(project, **state)["primary"], {"label": "Create views" if state.get("checked") != ["a"] or "folder" not in state and "type" not in state
@@ -193,6 +204,8 @@ class PlanTests(RulesCase):
         for types in ([], [dict(kind, name="Other")], [dict(kind, template="T")]):
             self.assertEqual(different(types=types), [("3D View", "This view type was changed or deleted.")])
         self.assertEqual(different(types=[dict(kind, usual=False)]), [])
+        both = self.build(dict(project, there={"3d - b": "v"}), BOXES, **state)
+        self.assertEqual(self.rules.surprises(both, shown), [{"name": "B", "what": "It can get a view now. The list said that it can't."}])
         for more in ({"folders": []}, {"levels": [{"id": "2", "name": "Other"}]}):
             self.assertEqual(different(**more), [("01", "The Project Browser is sorted in another way now, or this folder is gone.")])
 
