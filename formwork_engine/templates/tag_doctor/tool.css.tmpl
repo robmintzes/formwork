@@ -4,9 +4,20 @@
 
 .td-link { padding-left: 0; padding-right: 0; color: var(--ink); text-align: left; text-decoration: underline; text-underline-offset: 3px; }
 .td-quiet { margin: 0; font-size: var(--fs-mono); line-height: 1.5; color: var(--muted); }
-/* Unavailable, not disabled: it keeps focus, and a sentence near it says why. */
-.td .btn[aria-disabled="true"] { border-color: var(--line-strong); background: var(--sunken); color: color-mix(in srgb, {{ color_text_secondary }} 75%, {{ color_text_primary }}); opacity: 1; cursor: not-allowed; }
-.td .btn--primary[aria-disabled="true"]:hover::before { inset: -6px; }
+/* A secondary button has an edge in every profile. Unavailable, not disabled, it has none: it keeps focus, and a sentence
+   near it says why. */
+.td .btn--secondary { border-color: var(--line-strong); }
+.td .btn[aria-disabled="true"] { border-color: transparent; background: var(--sunken); color: color-mix(in srgb, {{ color_text_secondary }} 75%, {{ color_text_primary }}); opacity: 1; cursor: not-allowed; }
+.td .btn--primary[aria-disabled="true"]::before { content: none; }
+.td .td-link[aria-disabled="true"], .td .td-link[aria-disabled="true"]:hover { background: transparent; color: var(--muted); text-decoration: none; cursor: not-allowed; }
+/* What takes nothing while Revit looks or changes looks so: quiet, without edges or underlines. */
+.td [inert], .td [inert] * { color: var(--muted); cursor: default; }
+.td [inert] input { accent-color: var(--muted); }
+.td [inert] .td-link { text-decoration: none; }
+.td [inert] .btn { border-color: transparent; background: var(--sunken); }
+.td [inert] .ws-segment__indicator { background: var(--muted); }
+.td [inert] .ws-segment input:checked + span { color: var(--card); }
+.td [inert] .ws-check input:checked + .ws-check__box { border-color: var(--muted); background: var(--muted); }
 .td .btn--primary[aria-disabled="true"] .ws-primary__icon { transform: none; }
 
 /* The rail: two short lists of choices. */
@@ -29,6 +40,7 @@
 .td-about { margin: 0; font-size: var(--fs-text); line-height: 1.6; color: var(--ink); }
 .td-headline h2 { margin: 0; padding: 0; border: 0; font: {{ font_weight_display }} {{ font_size_title }}/1.15 var(--display); color: var(--ink); overflow-wrap: anywhere; }
 .td-headline { margin-bottom: 12px; }
+.td-scope { margin: 4px 0 0; font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); }
 
 .td-progress { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 14px; }
 .td-progress__words { margin: 0; font-size: var(--fs-text); line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
@@ -39,29 +51,34 @@
 
 .td-reading { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin-bottom: 14px; padding: 12px 14px; border: {{ stroke_hairline }} solid var(--line-strong); border-left: 6px solid var(--ink); background: var(--card); color: var(--ink); }
 .td-reading p { margin: 0; font-size: var(--fs-text); line-height: 1.5; }
+.td-reading .td-quiet { font-size: var(--fs-mono); }
 .td .td-reading .ws-check { margin: 0; }
 .td .td-reading .btn { white-space: normal; text-align: left; }
 
 .td-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; margin-bottom: 8px; }
 .td-tools .td-link { margin-left: auto; }
 
-/* A card for each cause, or for each sheet. */
-.td-cards { margin: 0; padding: 0; list-style: none; }
-.td-shared { margin: 14px 0 8px; font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); }
+/* A heading for each finding with a card for each cause, or a card for each sheet. */
+.td-cards, .td-finding__cards { margin: 0; padding: 0; list-style: none; }
+.td-finding + .td-finding { margin-top: 18px; }
+.td-finding__name { margin: 0 0 6px; padding: 0; border: 0; font: {{ font_weight_strong }} var(--fs-text)/1.4 {{ font_body }}; color: var(--ink); }
+.td-finding__fix { margin: 0 0 8px; font-size: var(--fs-mono); line-height: 1.55; color: var(--ink); }
 .td-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-bottom: 10px; padding: 12px 14px; border: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); color: var(--ink); overflow-wrap: anywhere; }
 .td-card__top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; width: 100%; }
-.td-card__finding { margin: 0; font: {{ font_weight_label }} var(--fs-label)/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .td-card__count { margin: 0; font: var(--fs-label)/1.4 var(--mono); color: var(--muted); }
 .td-card__title { margin: 0; padding: 0; border: 0; font: {{ font_weight_strong }} var(--fs-text)/1.45 {{ font_body }}; color: var(--ink); }
 .td-card h3.td-card__name { margin: 0; padding: 0; border: 0; font: {{ font_weight_display }} {{ font_size_title }}/1.2 var(--display); color: var(--ink); }
-.td-card__fix { margin: 0; font-size: var(--fs-mono); line-height: 1.55; }
-.td-card__hint { margin: 0; font-size: var(--fs-mono); line-height: 1.5; }
+.td-card__fix, .td-card__how { margin: 0; font-size: var(--fs-mono); line-height: 1.55; }
+.td-card__can { margin: 0; font-size: var(--fs-mono); line-height: 1.5; color: var(--muted); }
+/* At the other side from the control that opens the list, so no button that changes the project comes to where that was. */
+.td-card__hint { align-self: flex-end; margin: 0; font-size: var(--fs-mono); line-height: 1.5; text-align: right; }
 .td-card__hint:empty { display: none; }
-.td .td-card .btn { margin-top: 4px; white-space: normal; text-align: left; }
+.td .td-card .btn { align-self: flex-end; margin-top: 4px; white-space: normal; text-align: right; }
 .td .td-fold, .td .td-more { padding-top: 6px; padding-bottom: 6px; }
 .td-group { width: 100%; }
 .td-group + .td-group { margin-top: 8px; }
 .td-group__title { margin: 0 0 2px; font-size: var(--fs-text); line-height: 1.45; }
+.td-group__fix { margin: 0 0 4px; font-size: var(--fs-mono); line-height: 1.55; color: var(--muted); }
 .td-tags { width: 100%; margin: 0; padding: 0; list-style: none; }
 .td-tag { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 2px 12px; padding: 8px 0; border-top: {{ stroke_hairline }} solid var(--line); }
 .td-tag__main { display: flex; flex: 1 1 220px; align-items: flex-start; gap: 10px; min-width: 0; }
@@ -97,7 +114,11 @@ label.td-tag__main { cursor: pointer; }
   .td-card, .td-reading, .td-result, .td-bar, .td-tag { border-color: CanvasText; }
   .td-reading { border-left-color: CanvasText; }
   .td-bar__fill { forced-color-adjust: none; background: Highlight; }
-  .td .btn[aria-disabled="true"] { border-color: GrayText; background: Canvas; color: GrayText; }
+  .td .btn--secondary { border-color: ButtonText; }
+  .td .btn[aria-disabled="true"], .td [inert] .btn { border-color: GrayText; background: Canvas; color: GrayText; }
+  .td .td-link[aria-disabled="true"], .td [inert], .td [inert] * { color: GrayText; }
+  .td [inert] .ws-segment__indicator, .td [inert] .ws-check input:checked + .ws-check__box { border-color: GrayText; background: GrayText; }
+  .td [inert] .ws-segment input:checked + span { color: Canvas; }
 }
 
 /* A short window with two panes, as at 200% zoom: everything closer together. */

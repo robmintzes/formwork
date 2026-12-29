@@ -10,7 +10,9 @@
   var STEP = 30;              // tags that a list shows at a time
   var DRAW_MS = 300;          // for Revit to draw the sheet that it has opened
   var BLANK_MS = 1500;        // and once more, when some tags still print nothing
-  var GUARD_MS = 500;         // after a list opens, the button that opened it takes no press
+  var GUARD_MS = 500;         // after a list opens, its action button takes no press
+  var ENDED_MS = 1000;        // after a loop ends, Escape may still be meant for it
+  var MANY_VIEWS = 10;        // a refresh of more is looked at first
   var ONE_COLUMN = "(max-width: 760px)";
   var ACTIONS = {
     refresh: { verb: "Refresh", doing: "refreshing", done: "refreshed" },
@@ -18,12 +20,14 @@
     "delete": { verb: "Delete", doing: "deleting", done: "deleted" }
   };
   var UNSURE = "The change may be partly there";
+  var CHANGED = "It changed after the window listed it, so it was left alone. The list is new now: a tag that is no longer in it prints right.";
   // What Python says of one tag, over several.
   var OVER_MANY = {
     "It is no longer there.": "They are no longer there.",
     "Someone else is editing it.": "Someone else is editing them.",
     "It was changed in the central model. Reload Latest, then come back.": "They were changed in the central model. Reload Latest, then come back.",
-    "It isn't as the window showed it any more. Look at the new list.": "They aren't as the window showed them any more. Look at the new list.",
+    "It changed after the window listed it, so it was left alone. The list is new now: a tag that is no longer in it prints right.":
+      "They changed after the window listed them, so they were left alone. The list is new now: a tag that is no longer in it prints right.",
     "It is in a group. Edit the group in Revit.": "They are in groups. Edit the groups in Revit.",
     "It is in another design option than the one that is active, or in the main model.": "They are in another design option than the one that is active, or in the main model.",
     "It is pinned. Unpin it first.": "They are pinned. Unpin them first.",
@@ -33,6 +37,7 @@
     "Revit doesn't put it on another element, and it is hidden, so it isn't replaced by another tag.": "Revit doesn't put them on other elements, and they are hidden, so they aren't replaced by other tags.",
     "Another tag like it is in its place.": "Other tags like them are in their places."
   };
+  var ARMED = "Press Escape again to close. The list and what was read will be gone.";
   var BROKEN = "The page stopped working, so nothing can be done from here. Close this window and run the tool again.";
   var BROKEN_RUNNING = "The page stopped working while Revit was changing tags. Check the project; one Undo takes it all back. " +
     "Then close this window and run the tool again.";
@@ -42,7 +47,8 @@
     loop: "", run: 0, progress: null, stopping: false, ending: false, waitTimer: null, everything: false, acting: null,
     show: "all", group: "problem", open: {}, shown: {}, unchecked: {}, more: false,
     failure: "", failed: "", notice: "", lead: "", after: "", broken: "", guard: "", guardTimer: null,
-    away: false, asking: false, naming: false, outcome: null, report: "", drawn: {}, parts: {}
+    away: false, asking: false, naming: false, outcome: null, report: "", drawn: {}, parts: {},
+    listWords: "", stoppedRead: false, ended: null, armed: false, said: "", pending: null
   };
 
   function has(object, key) { return Object.prototype.hasOwnProperty.call(object, key); }
@@ -75,6 +81,20 @@
   function oneColumn() { return window.matchMedia(ONE_COLUMN).matches; }
   function live(run) { return run === S.run && !S.broken; }
   function focusOn(node) { node.focus({ preventScroll: true }); }
+  // The same words twice in a row are heard twice: the kit sets them as they are, and the same text again says nothing.
+  function say(words) {
+    S.said = words === S.said ? words + " " : words;
+    ui.announce(S.said);
+  }
+  function describedBy(node, ids) {
+    if (ids.length) node.setAttribute("aria-describedby", ids.join(" "));
+    else node.removeAttribute("aria-describedby");
+  }
+  // The loop that ran is over.
+  function ended() {
+    S.loop = "";
+    S.ended = Date.now();
+  }
 
   /* ================================================================
      Errors
@@ -100,7 +120,7 @@
     text($("tool-state"), "Stopped");
     lock($("btn-look"), true);
     lock($("btn-close"), false);
-    ui.announce(message);
+    say(message);
     $("btn-close").focus();
     // Revit goes back to the view that the user was in.
     if (reading) bridge.call("read_stop").catch(function () {});
@@ -133,11 +153,12 @@
     if (!list.checked) {
       var sheets = S.data.scopes.filter(function (each) { return each.id === "sheets"; })[0];
       return { words: "No tags to look at",
-        quiet: S.listScope === "sheets" && sheets.detail ? sheets.detail : "There are none in " + scopeWords(S.listScope) + "." };
+        quiet: S.listScope === "sheets" && sheets.detail ? sheets.detail : "There are none in " + S.listWords + "." };
     }
-    var words = list.wrong ? count(list.wrong, "tag") + " will print wrong" :
-      "No tag will print wrong" + (list.reading && list.reading.tags ? " so far" : "");
-    return { words: words, quiet: count(list.checked, "tag") + " looked at" };
+    var unread = !!(list.reading && (list.reading.tags || list.reading.more));
+    var words = list.wrong ? (unread ? "At least " : "") + count(list.wrong, "tag") + " will print wrong" :
+      "No tag will print wrong" + (unread ? " so far" : "");
+    return { words: words, quiet: count(list.checked, "tag") + " looked at in " + S.listWords };
   }
   function printsWords(row, finding) {
     if (row.prints === null) return "Not read";
@@ -149,11 +170,28 @@
   }
   function whereWords(row) { return (row.sheet ? row.sheet + " · " : "") + row.view; }
   function sheetTitle(sheet) { return sheet.sheet ? (sheet.sheet + " " + sheet.name).trim() : "Not on a sheet"; }
+  // What isn't read, and how the tool reads it.
   function readingWords(reading) {
-    var number = reading.sheets ? reading.tags : reading.more, place = reading.sheets ? "sheet" : "view";
-    return count(number, "material tag") + (number === 1 ?
-      " isn't read yet. Revit works out what it prints when it draws its " + place + "." :
-      " aren't read yet. Revit works out what they print when it draws their " + place + "s.");
+    var number = reading.sheets ? reading.tags : reading.more, places = reading.sheets || reading.views;
+    return count(number, "material tag") + " can't be checked until Revit has opened " + (number === 1 ? "its " : "their ") +
+      (reading.sheets ? "sheet" : "view") + (places === 1 ? "" : "s") + ".";
+  }
+  function howRead(reading) {
+    var place = reading.sheets ? "sheet" : "view";
+    return "Tag Doctor opens " + ((reading.sheets || reading.views) === 1 ? "the " + place : "one " + place + " after the other") +
+      " and goes back to your view. You can stop it.";
+  }
+  // The sheets and views that a reading takes, how long, and what one of them is called.
+  function toRead(reading, all) {
+    var both = all && reading.sheets > 0 && reading.views > 0, other = S.stoppedRead ? "the other " : "";
+    var number = reading.sheets || reading.views, place = reading.sheets ? "sheet" : "view";
+    var what = both ? count(reading.sheets, "sheet") + " and " + count(reading.views, "view") : count(number, place);
+    return {
+      what: what,
+      button: other + (other && number === 1 && !both ? place : what),
+      time: both || !reading.sheets ? reading.time_all : reading.time,
+      one: both ? "one" : place
+    };
   }
 
   /* ================================================================
@@ -194,8 +232,8 @@
       lines.push("", sheetTitle(sheet));
       sheet.groups.forEach(function (group) {
         group.rows.forEach(function (row) {
-          lines.push("- " + group.cause.title + " " + row.view + ". " + printsWords(row, group.cause.finding) + "." +
-            (row.on ? " On " + row.on + "." : "") + (row.what ? " " + sentence(row.what) : ""));
+          lines.push("- " + group.cause.title + " " + sentence(row.view) + " " + sentence(printsWords(row, group.cause.finding)) +
+            (row.on ? " " + sentence("On " + row.on) : "") + (row.what ? " " + sentence(row.what) : ""));
         });
       });
     });
@@ -289,23 +327,36 @@
   function picked(cause) {
     return cause.rows.filter(function (row) { return !S.unchecked[row.id]; }).map(function (row) { return row.id; });
   }
-  function closedForLook(cause) { return cause.action !== "refresh" && !S.open[cause.id]; }
+  // Whether its button waits for the list to be opened: for what somebody should see first, or what takes long.
+  function closedForLook(cause) { return !S.open[cause.id] && (cause.action !== "refresh" || cause.views > MANY_VIEWS); }
+  // How many there are is said by the control that opens the list, so the button only says how many when some are left out.
   function actWords(cause) {
     var verb = ACTIONS[cause.action].verb, total = cause.rows.length, chosen = picked(cause).length;
-    if (closedForLook(cause)) {
-      return "Look at " + (total === 1 ? "this one to " + verb.toLowerCase() + " it" : "these " + num(total) + " to " + verb.toLowerCase() + " them");
-    }
-    return chosen ? verb + " " + count(chosen, "tag") : verb + " tags";
+    if (!chosen) return verb + " tags";
+    return verb + (chosen < total ? " " + count(chosen, "tag") : total === 1 ? " it" : " them");
   }
-  function paintAct(cause) {
-    var parts = S.parts[cause.id];
-    if (!parts) return;
-    var none = !closedForLook(cause) && !picked(cause).length;
+  function refreshWords(cause) {
+    var one = cause.rows.length === 1, views = cause.views;
+    return "Refresh moves " + (one ? "the tag" : "each tag") + " a little and back, so that Revit works out its text again. Revit opens " +
+      (one ? "its view" : views === 1 ? "their view" : "their " + num(views) + " views") + " for that" +
+      (views > 2 ? " (" + cause.time + ")" : "") + ", and it can't be stopped. One Undo takes it back.";
+  }
+  // The quiet line of a card: what a refresh does, and how to get to a button that isn't there yet.
+  function canWords(cause) {
+    var one = cause.rows.length === 1;
+    var first = closedForLook(cause) ? "Show the " + (one ? "tag" : "tags") + " to " + ACTIONS[cause.action].verb.toLowerCase() + (one ? " it." : " them.") : "";
+    return cause.action === "refresh" ? refreshWords(cause) + (first ? " " + first : "") : first;
+  }
+  function paintAct(parts) {
+    var cause = parts.cause, act = parts.act;
+    if (!act) return;
+    var reading = S.loop === "read", none = !picked(cause).length;
     var listed = Math.min(cause.rows.length, S.shown[cause.id] || STEP);
-    text(parts.act, actWords(cause));
-    lock(parts.act, none);
+    text(act, actWords(cause));
+    lock(act, reading || none);
     text(parts.hint, none ? "Choose at least one tag." : S.open[cause.id] && listed < cause.rows.length ?
       num(listed) + " of them are listed. The button includes them all." : "");
+    describedBy(act, [parts.title].concat(reading ? ["lock-note"] : [], none ? [parts.hint.id] : []));
   }
   // One tag, or one typed note. ``box`` is for a cause that has a button.
   function tagLine(list, row, finding, number, total, box, where) {
@@ -319,7 +370,7 @@
       input.addEventListener("change", function () {
         if (input.checked) delete S.unchecked[row.id];
         else S.unchecked[row.id] = true;
-        paintAct(box);
+        paintAct(S.parts[box.id]);
       });
     }
     var words = make("span", "td-tag__words", "", main);
@@ -327,16 +378,19 @@
     make("span", "td-tag__says", saysWords(row, finding), words);
     if (row.what) make("span", "td-tag__what", row.what, words);
     var go = make("div", "td-tag__go", "", item), name = noun(finding) + " " + num(number) + " of " + num(total) + ", " + whereWords(row);
-    var here = link("", "Go to", go);
+    var here = link("td-calls", "Go to", go);
     here.setAttribute("data-at", "go " + row.id);
     here.setAttribute("aria-label", "Go to " + name);
-    here.addEventListener("click", function () { goTo(row, false, here); });
+    here.addEventListener("click", function (event) { if (!(event.detail > 1)) goTo(row, false, here); });
     if (row.sheet) {
-      var sheet = link("", "On the sheet", go);
+      var sheet = link("td-calls", "On the sheet", go);
       sheet.setAttribute("data-at", "sheet " + row.id);
       sheet.setAttribute("aria-label", "On the sheet, " + name);
-      sheet.addEventListener("click", function () { goTo(row, true, sheet); });
+      sheet.addEventListener("click", function (event) { if (!(event.detail > 1)) goTo(row, true, sheet); });
     }
+  }
+  function cardOf(key) {
+    return Array.prototype.filter.call($("cards").querySelectorAll(".td-card"), function (card) { return card.getAttribute("data-card") === key; })[0];
   }
   function moreButton(card, key, total, listed, name) {
     var more = link("td-more", "Show " + num(Math.min(STEP, total - listed)) + " more", card);
@@ -345,65 +399,70 @@
     more.addEventListener("click", function () {
       S.shown[key] = listed + STEP;
       paint();
-      // Its button can be gone now: the keyboard goes on from the first of the new ones.
-      var again = controlAt($("cards"), "more " + key);
-      if (!again) {
-        var next = $("cards").querySelectorAll(".td-tag__go button")[0];
-        if (next) focusOn(next);
-      }
+      // The keyboard goes on from the first of the new ones.
+      var row = cardOf(key).querySelectorAll(".td-tag")[listed];
+      focusOn(row.querySelector("input") || row.querySelector("button"));
+      row.scrollIntoView({ block: "nearest" });
     });
   }
+  // Opening brings the top of the card to the top, and the keyboard to the first box.
   function toggle(cause) {
     var opening = !S.open[cause.id];
     if (opening) S.open[cause.id] = true;
     else delete S.open[cause.id];
     paint();
     var parts = S.parts[cause.id];
-    if (opening && parts && window.ToolMotion) {
+    if (!opening || !parts) return;
+    if (window.ToolMotion) {
       window.ToolMotion.animate(parts.tags, [{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }]);
     }
+    parts.card.scrollIntoView({ block: "start" });
+    var first = parts.tags.querySelector("input");
+    if (first) {
+      focusOn(first);
+      first.scrollIntoView({ block: "nearest" });
+    }
+    if (!cause.action) return;
+    S.guard = cause.id;
+    clearTimeout(S.guardTimer);
+    S.guardTimer = setTimeout(function () { S.guard = ""; }, GUARD_MS);
+    say(count(cause.rows.length, "tag") + " listed. " + ACTIONS[cause.action].verb + " is below the tags.");
+  }
+  function closeCard(id) {
+    delete S.open[id];
+    paint();
+    var fold = controlAt($("cards"), "fold " + id);
+    if (fold) focusOn(fold);
   }
   function pressAct(cause, event) {
     // The second press of a double click is meant for what was there before.
     if (S.broken || S.loop || S.guard === cause.id || (event && event.detail > 1)) return;
-    if (closedForLook(cause)) {
-      S.guard = cause.id;
-      clearTimeout(S.guardTimer);
-      S.guardTimer = setTimeout(function () { S.guard = ""; }, GUARD_MS);
-      toggle(cause);
-      // Not left on the button, which changes the project now.
-      var first = S.parts[cause.id].tags.querySelector("input");
-      if (first) focusOn(first);
-      ui.announce(count(cause.rows.length, "tag") + " listed. The button that " + ACTIONS[cause.action].verb.toLowerCase() + "s is above the list.");
-      return;
-    }
     var ids = picked(cause);
-    if (!ids.length) { ui.announce("Choose at least one tag."); return; }
+    if (!ids.length) { say("Choose at least one tag."); return; }
     apply(cause, ids);
   }
+  // Title, fix, what can be done, the control that opens the list, the list, and the button under it at the other side, so
+  // that no button that changes the project comes to where the list was opened.
   function causeCard(cards, cause, number, fix) {
     var card = make("li", "td-card", "", cards), rows = cause.rows, what = noun(cause.finding);
     card.setAttribute("data-cause", cause.id);
-    var top = make("div", "td-card__top", "", card);
-    make("p", "td-card__finding", findingName(cause.finding), top);
-    make("p", "td-card__count", count(rows.length, what), top);
-    make("h3", "td-card__title", cause.title, card);
+    card.setAttribute("data-card", cause.id);
+    var title = make("h4", "td-card__title", cause.title, card);
+    title.id = "title-" + number;
     if (fix) make("p", "td-card__fix", fix, card);
-    var parts = S.parts[cause.id] = {}, open = !!S.open[cause.id];
-    if (cause.action) {
-      var act = button("btn btn--secondary td-act", "", card);
-      act.setAttribute("data-at", "act " + cause.id);
-      act.addEventListener("click", function (event) { pressAct(cause, event); });
-      parts.act = act;
-      parts.hint = make("p", "td-card__hint", "", card);
-    }
+    var parts = S.parts[cause.id] = { cause: cause, card: card, title: title.id }, open = !!S.open[cause.id];
+    var can = cause.action ? canWords(cause) : "";
+    if (can) make("p", "td-card__can", can, card);
     var fold = link("td-fold", (open ? "Hide " : "Show ") + count(rows.length, what), card);
     fold.setAttribute("aria-expanded", String(open));
     fold.setAttribute("aria-controls", "tags-" + number);
+    fold.setAttribute("aria-describedby", title.id);
     fold.setAttribute("data-at", "fold " + cause.id);
-    fold.addEventListener("click", function () { toggle(cause); });
+    fold.addEventListener("click", function (event) { if (!(event.detail > 1)) toggle(cause); });
+    if (open && cause.action) make("p", "td-card__how", "Uncheck a tag to leave it out.", card);
     var tags = parts.tags = make("ul", "td-tags", "", card);
     tags.id = "tags-" + number;
+    if (cause.action) tags.setAttribute("aria-label", "Checked tags are " + ACTIONS[cause.action].done + ". Uncheck a tag to leave it out.");
     show(tags, open);
     if (open) {
       var listed = Math.min(rows.length, S.shown[cause.id] || STEP);
@@ -412,22 +471,32 @@
       });
       if (listed < rows.length) moreButton(card, cause.id, rows.length, listed, cause.title);
     }
-    if (cause.action) paintAct(cause);
+    if (cause.action && !closedForLook(cause)) {
+      var act = parts.act = button("btn btn--secondary td-act", "", card);
+      act.setAttribute("data-at", "act " + cause.id);
+      act.addEventListener("click", function (event) { pressAct(cause, event); });
+      parts.hint = make("p", "td-card__hint", "", card);
+      parts.hint.id = "hint-" + number;
+    }
   }
+  // One heading for each finding, with its causes under it. A fix that all of them have is said once, under the heading.
   function drawCauses(cards) {
-    var causes = shownCauses(), shared = 0;
-    causes.forEach(function (cause, index) {
-      // The same sentence on several cards in a row is said once, above them.
-      if (!shared && cause.fix) {
-        var alike = 1;
-        while (causes[index + alike] && causes[index + alike].fix === cause.fix) alike += 1;
-        if (alike > 1) {
-          make("li", "td-shared", "For the next " + num(alike) + ": " + cause.fix, cards);
-          shared = alike;
-        }
-      }
-      causeCard(cards, cause, index, shared ? "" : cause.fix);
-      if (shared) shared -= 1;
+    var groups = [], number = 0;
+    shownCauses().forEach(function (cause) {
+      var last = groups[groups.length - 1];
+      if (last && last[0].finding === cause.finding) last.push(cause);
+      else groups.push([cause]);
+    });
+    groups.forEach(function (causes) {
+      var group = make("li", "td-finding", "", cards);
+      make("h3", "td-finding__name", findingName(causes[0].finding), group);
+      var shared = causes.length > 1 && causes.every(function (cause) { return cause.fix === causes[0].fix; }) ? causes[0].fix : "";
+      if (shared) make("p", "td-finding__fix", shared, group);
+      var list = make("ul", "td-finding__cards", "", group);
+      causes.forEach(function (cause) {
+        causeCard(list, cause, number, shared ? "" : cause.fix);
+        number += 1;
+      });
     });
   }
   function drawSheets(cards) {
@@ -437,11 +506,13 @@
       make("h3", "td-card__name", title, top);
       make("p", "td-card__count", [sheet.tags ? count(sheet.tags, "tag") : "", sheet.notes ? count(sheet.notes, "note") : ""].filter(Boolean).join(", "), top);
       var key = "sheet " + sheet.key, listed = Math.min(total, S.shown[key] || STEP), left = listed, place = 0;
+      card.setAttribute("data-card", key);
       sheet.groups.forEach(function (group) {
         if (!left) return;
-        var block = make("div", "td-group", "", card);
-        make("p", "td-group__title", group.cause.title, block);
-        var tags = make("ul", "td-tags", "", block);
+        var part = make("div", "td-group", "", card);
+        make("p", "td-group__title", group.cause.title, part);
+        if (group.cause.fix) make("p", "td-group__fix", group.cause.fix, part);
+        var tags = make("ul", "td-tags", "", part);
         group.rows.slice(0, left).forEach(function (row) {
           place += 1;
           tagLine(tags, row, group.cause.finding, place, total, null, row.view);
@@ -449,6 +520,13 @@
         left -= Math.min(left, group.rows.length);
       });
       if (listed < total) moreButton(card, key, total, listed, title);
+    });
+  }
+  // What calls Python waits for a reading to end.
+  function paintCalls(holder) {
+    Array.prototype.forEach.call(holder.querySelectorAll(".td-calls"), function (node) {
+      lock(node, S.loop === "read");
+      describedBy(node, S.loop === "read" ? ["lock-note"] : []);
     });
   }
   function paintCards() {
@@ -462,6 +540,9 @@
         else drawCauses(cards);
       });
     }
+    Object.keys(S.parts).forEach(function (id) { paintAct(S.parts[id]); });
+    paintCalls(cards);
+    paintCalls($("result-list"));
     show(cards, causes.length > 0);
     show($("list-tools"), causes.length > 0);
     show($("sheet-hint"), S.group === "sheet" && causes.some(function (cause) { return !!cause.action; }));
@@ -475,6 +556,7 @@
   function paintProgress() {
     var looking = S.loop === "look", reading = S.loop === "read", progress = S.progress;
     show($("progress"), looking || reading);
+    show($("lock-note"), reading);
     if (!looking && !reading) return;
     var words, left = "", share = 0;
     if (looking) {
@@ -493,6 +575,7 @@
     $("progress-fill").style.width = percent + "%";
     text($("btn-stop"), S.stopping ? "Stopping…" : "Stop");
     lock($("btn-stop"), S.stopping || S.ending);
+    describedBy($("btn-stop"), S.stopping || S.ending ? ["progress-words"] : []);
   }
   function paintHeadline() {
     var there = !!S.list;
@@ -501,6 +584,9 @@
     var said = headline();
     text($("headline"), said.words);
     text($("headline-quiet"), said.quiet);
+    var other = !S.loop && S.scope !== S.listScope;
+    text($("headline-scope"), other ? "The list is for " + S.listWords + ". Look again to see " + scopeWords(S.scope) + "." : "");
+    show($("headline-scope"), other);
   }
   function everything() { return S.more || !S.list.reading.sheets; }
   function paintReading() {
@@ -508,12 +594,12 @@
     show($("reading-box"), !!reading);
     if (!reading) return;
     text($("reading-words"), readingWords(reading));
+    text($("reading-how"), howRead(reading));
     show($("more-row"), reading.sheets > 0 && reading.views > 0);
     $("more").checked = S.more;
     text($("more-words"), "Also " + count(reading.views, "view") + (reading.views === 1 ? " that isn't on a sheet" : " that aren't on a sheet"));
-    text($("btn-read"), !reading.sheets ? "Read " + count(reading.views, "view") + " (" + reading.time_all + ")" :
-      S.more && reading.views ? "Read " + count(reading.sheets, "sheet") + " and " + count(reading.views, "view") + " (" + reading.time_all + ")" :
-        "Read " + count(reading.sheets, "sheet") + " (" + reading.time + ")");
+    var next = toRead(reading, everything());
+    text($("btn-read"), "Open " + next.button + " (" + next.time + ")");
   }
   function paintPane() {
     var problem = S.failure ? PROBLEMS[S.failed] + " " + sentence(S.failure) : "";
@@ -524,8 +610,8 @@
     paintHeadline();
     paintReading();
     paintCards();
-    $("result").inert = !!S.loop;
-    $("found").inert = !!S.loop;
+    // While tags are looked at or changed, only Stop takes anything. A reading leaves the list to be gone through.
+    $("result").inert = $("found").inert = !!S.loop && S.loop !== "read";
   }
 
   /* ================================================================
@@ -533,9 +619,13 @@
      ================================================================ */
   // What the foot says: what the button does, or what is going on. ``short`` is for the slim foot of a low window.
   function footNote() {
-    if (S.failure) return { words: sentence(S.failure) + " Press Try again.", problem: true };
+    if (S.armed) return { words: ARMED, problem: true };
+    if (S.failure) {
+      var again = /try again\.?$/i.test(S.failure) ? "" : " Press Try again.";
+      return { words: sentence(S.failure) + again, problem: true };
+    }
     if (!S.data) return { words: "Reading the project…" };
-    if (S.loop === "act") return { words: "Revit is " + ACTIONS[S.acting.action].doing + " " + count(S.acting.number, "tag") + "…" };
+    if (S.loop === "act") return { words: actingWords() };
     if (S.loop === "look") return { words: "Revit is looking at the tags. Nothing in the project changes." };
     if (S.loop === "read") {
       return { words: S.stopping ? "Revit finishes this sheet, then goes back to your view." :
@@ -544,7 +634,10 @@
     if (S.loop) return { words: "Reading the list again…" };
     if (S.notice) return { words: S.notice, problem: true };
     var lead = S.lead ? S.lead + " " : "";
-    if (!S.list) return { words: lead + "Looks at the tags in " + scopeWords(S.scope) + ". Nothing in the project changes.", short: "Nothing in the project changes." };
+    if (!S.list) {
+      var looks = "Looks at the tags in " + scopeWords(S.scope) + ".";
+      return { words: lead + looks + " Nothing in the project changes.", short: looks };
+    }
     if (S.changed) {
       return { words: lead + "The project has changed since the tags were looked at. Look again to see it as it is." + (S.hasRead ? " The sheets have to be read again then." : ""),
         short: "The project has changed since." };
@@ -552,6 +645,10 @@
     var more = S.scope === S.listScope ? " Use it after you fix something in Revit." : "";
     return { words: lead + "Look again looks at the tags in " + scopeWords(S.scope) + "." + more,
       short: S.lead || "Look again looks in " + scopeWords(S.scope) + "." };
+  }
+  function actingWords() {
+    var acting = S.acting, words = "Revit is " + ACTIONS[acting.action].doing + " " + count(acting.number, "tag");
+    return acting.action === "refresh" ? words + " in " + count(acting.views, "view") + ". This can't be stopped." : words + "…";
   }
   var LOOPS = { look: "Looking at tags…", read: "Reading sheets…", act: "Changing tags…", results: "Reading the list…" };
   var FAILED = { data: "Project not read", look: "Not looked at", read: "Not all read", results: "List not updated" };
@@ -566,18 +663,37 @@
     text($("action-note"), note.words);
     mark($("foot"), "problem", !!note.problem);
     text($("short-note"), note.short || note.words);
-    show($("btn-goto"), !$("result").hidden && !!S.lead);
+    paintGoto();
     text($("look-label"), S.failure ? "Try again" : S.list ? "Look again" : "Look for tags");
     lock(run, !!S.loop || (!S.data && !S.failure));
     lock($("btn-close"), S.loop === "act");
+    describedBy($("btn-close"), S.loop === "act" ? ["action-note"] : []);
     text($("tool-state"), stateWords());
+  }
+  // The report's title, inside the pane that scrolls, or in one column in the window above the foot.
+  function reportInView() {
+    var title = $("result-title").getBoundingClientRect(), top = 0, bottom = window.innerHeight;
+    if (oneColumn()) bottom = Math.min(bottom, $("btn-close").getBoundingClientRect().top);
+    else {
+      var pane = $("sheet").getBoundingClientRect();
+      top = pane.top;
+      bottom = pane.bottom;
+    }
+    return title.top >= top && title.bottom <= bottom;
+  }
+  // The way to the report, while the foot speaks of it and it is out of sight.
+  function paintGoto() {
+    if (S.broken) return;
+    var go = $("btn-goto"), on = !$("result").hidden && !!S.lead && !reportInView();
+    if (on || document.activeElement !== go) show(go, on);
   }
   function paint() {
     if (S.broken) return;
     var held = document.activeElement, sheet = $("sheet"), scrolled = sheet.scrollTop;
     var keeps = oneColumn() && held && held !== document.body && $("main-body").contains(held) ? held : null;
     var before = keeps ? keeps.getBoundingClientRect().top : 0;
-    $("control-rail").inert = !!S.loop;
+    $("control-rail").inert = !!S.loop && S.loop !== "read";
+    $("step-where").inert = !!S.loop;
     if (S.data) {
       paintScopes();
       paintShow();
@@ -589,7 +705,7 @@
     if (moved) window.scrollBy(0, moved);
     keepFocus(held);
   }
-  function sayNote() { ui.announce($("action-note").textContent); }
+  function sayNote() { say($("action-note").textContent); }
 
   /* ================================================================
      The project, and the list
@@ -598,11 +714,11 @@
     return function (error) {
       report(kind + " failed: " + reasonOf(error), error.stack);
       if (!live(run)) return;
-      S.loop = "";
+      ended();
       S.failure = reasonOf(error);
       S.failed = kind;
       paint();
-      ui.announce(PROBLEMS[kind] + " " + sentence(S.failure));
+      say(PROBLEMS[kind] + " " + sentence(S.failure));
     };
   }
   function loadData() {
@@ -615,7 +731,7 @@
       S.scope = data.scope;
       $("main-body").inert = false;
       paint();
-      ui.announce("Ready. " + $("action-note").textContent);
+      say("Ready. " + $("action-note").textContent);
     }, failedCall(run, "data")).catch(breakDown);
   }
   // The names of the view and the sheet that are open can be others than they were.
@@ -667,7 +783,7 @@
   function getList(run, kind, then) {
     bridge.call("results").then(function (list) {
       if (!live(run)) return;
-      S.loop = "";
+      ended();
       S.ending = false;
       takeList(list);
       then();
@@ -680,7 +796,7 @@
   function begin(kind) {
     S.loop = kind;
     S.run += 1;
-    S.stopping = S.ending = false;
+    S.stopping = S.ending = S.armed = false;
     S.failure = S.failed = S.notice = S.lead = S.after = "";
     clearTimeout(S.waitTimer);
     return S.run;
@@ -695,15 +811,15 @@
     hideReport();
     S.list = null;
     S.listScope = S.scope;
+    S.listWords = scopeWords(S.scope);
     S.open = {};
     S.shown = {};
-    S.unchecked = {};
     S.show = "all";
-    S.more = S.hasRead = S.changed = false;
+    S.more = S.hasRead = S.stoppedRead = S.changed = false;
     S.progress = { done: 0, of: null };
     paint();
     toPane("progress");
-    ui.announce("Looking for tags.");
+    say("Looking for tags.");
     bridge.call("start", { scope: S.scope }).then(function (result) {
       if (!live(run)) return;
       S.progress.of = result.of;
@@ -721,7 +837,7 @@
         paint();
         $("sheet").scrollTop = 0;
         toPane("headline-block");
-        ui.announce(headline().words + ". " + headline().quiet + "." + (S.list.reading ? " " + readingWords(S.list.reading) : ""));
+        say(sentence(headline().words) + " " + sentence(headline().quiet) + (S.list.reading ? " " + readingWords(S.list.reading) : ""));
       });
     }, failedCall(run, "look")).catch(breakDown);
   }
@@ -733,10 +849,11 @@
     var run = begin("read");
     S.everything = all;
     S.progress = { done: 0, of: 0, name: "", read: 0, since: 0, left: "" };
+    var next = toRead(S.list.reading, all);
     paint();
     focusOn($("btn-stop"));
     toPane("progress");
-    ui.announce("Reading the material tags.");
+    say("Reading " + next.what + ", " + next.time + ". Stop or Escape ends it after the " + next.one + " that is open.");
     bridge.call("read_start", { everything: all }).then(function (result) {
       if (!live(run)) return;
       S.progress.of = result.of;
@@ -786,18 +903,21 @@
     function next() {
       if (!live(run)) return;
       getList(run, "results", function () {
-        var read = S.progress.read, of = S.progress.of;
+        var read = S.progress.read, of = S.progress.of, at = document.activeElement;
+        // Somebody who has gone on to the list is left there.
+        var waiting = !at || at === document.body || $("progress").contains(at);
         S.hasRead = S.hasRead || read > 0;
+        S.stoppedRead = how !== "done" && read > 0;
         S.stopping = false;
         if (how === "failed") {
           S.failure = reason;
           S.failed = "read";
         } else if (how === "stopped") S.lead = "What is read stays in the list.";
         paint();
-        toPane("headline-block");
-        ui.announce(how === "failed" ? PROBLEMS.read + " " + sentence(reason) :
+        if (waiting) toPane("headline-block");
+        say(how === "failed" ? PROBLEMS.read + " " + sentence(reason) :
           (how === "stopped" ? "Stopped after " + num(read) + " of " + num(of) + ". What is read stays in the list. " : "Finished reading. ") +
-          headline().words + ".");
+          sentence(headline().words));
       });
     }
     bridge.call("read_stop").then(next, function (error) {
@@ -810,13 +930,13 @@
     if (S.loop === "look") {
       // Python has forgotten what it saw before, so there is nothing to list.
       S.run += 1;
-      S.loop = "";
+      ended();
       paint();
-      ui.announce("Stopped. No tags are listed.");
+      say("Stopped. No tags are listed.");
     } else if (S.loop === "read" && !S.stopping && !S.ending) {
       S.stopping = true;
       paint();
-      ui.announce("Stopping after this sheet.");
+      say("Stopping after this sheet.");
     }
   }
 
@@ -829,7 +949,7 @@
       if (S.broken) return;
       S.notice = "";
       ui.flashLabel(pressed, "Shown");
-      ui.announce(onSheet ? "Shown on its sheet in Revit." : "Shown in its view in Revit.");
+      say(onSheet ? "Shown on its sheet in Revit." : "Shown in its view in Revit.");
       paint();
       askNames();
     }, function (error) {
@@ -844,19 +964,21 @@
   function apply(cause, ids) {
     var action = cause.action, revision = S.list.revision;
     var rows = cause.rows.filter(function (row) { return ids.indexOf(row.id) >= 0; });
+    var unread = S.list.counts.unread || 0, views = {};
+    rows.forEach(function (row) { views[row.sheet + "\n" + row.view] = true; });
     var run = begin("act");
-    S.acting = { action: action, number: ids.length };
+    S.acting = { action: action, number: ids.length, views: rows.length === cause.rows.length ? cause.views : Object.keys(views).length };
     hideReport();
     paint();
     focusOn($("headline"));
-    ui.announce("Revit is " + ACTIONS[action].doing + " " + count(ids.length, "tag") + ".");
+    say(sentence(actingWords()));
     var answer = null;
     bridge.call("act", { action: action, ids: ids, revision: revision }).then(function (done) {
       answer = done;
       if (S.broken) { answeredBroken(done); return; }
       if (!live(run)) return;
       if (!done || !done.summary) throw new Error("Revit did not say what happened.");
-      showDone(done, action, rows);
+      showDone(done, action, rows, unread);
       finish(run);
     }, function (error) {
       report("act failed: " + reasonOf(error), error.stack);
@@ -872,8 +994,10 @@
   // The list is asked for again, and the report takes the focus.
   function finish(run) {
     getList(run, "results", function () {
+      var verdict = judgeRefresh();
       paint();
       toReport();
+      if (verdict) say(verdict);
     });
   }
   // The page broke during the run, and stays as it stopped. All that is left to say is what Revit answered.
@@ -886,7 +1010,7 @@
     text($("action-note"), S.broken);
     text($("short-note"), S.broken);
     lock($("btn-close"), false);
-    ui.announce(S.broken);
+    say(S.broken);
   }
 
   /* ================================================================
@@ -941,65 +1065,121 @@
         make("span", "", line[1], item);
       });
       if (section.ids && section.ids.length) {
-        var find = link("", section.ids.length === 1 ? "Select it in Revit" : "Select them in Revit", list);
+        var find = link("td-calls", section.ids.length === 1 ? "Select it in Revit" : "Select them in Revit", list);
         find.setAttribute("data-at", "select " + number);
         find.addEventListener("click", function () { selectThese(section.ids, find); });
       }
       lines.push(section.title);
       section.lines.forEach(function (line) { lines.push("- " + (typeof line === "string" ? line : line[0] + ". " + line[1])); });
     });
+    if (said.unread) {
+      var go = link("", "Go to the sheets to read", list);
+      go.setAttribute("data-at", "reading");
+      go.addEventListener("click", toReading);
+    }
+    paintCalls(list);
     S.report = lines.join("\n");
     text($("btn-copy"), "Copy report");
   }
+  function toReading() {
+    if (S.loop || S.broken || $("reading-box").hidden) return;
+    $("reading-box").scrollIntoView({ block: "nearest" });
+    focusOn($("btn-read"));
+  }
   function hideReport() {
     show($("result"), false);
-    S.outcome = null;
+    S.outcome = S.pending = null;
     S.report = "";
   }
   function toReport() {
     $("result").scrollIntoView({ block: "nearest" });
     focusOn($("result"));
+    paintGoto();
   }
-  function showDone(done, action, rows) {
+  function showDone(done, action, rows, unread) {
     var all = done.rows || [], warnings = done.warnings || [], verb = ACTIONS[action].done;
     var stayed = all.filter(function (row) { return row.reason; });
     var noted = all.filter(function (row) { return row.note && !row.reason; });
     var failed = done.status === "failed", unsure = done.summary === UNSURE;
+    // Somebody was there first: nothing failed.
+    var moot = failed && stayed.length > 0 && stayed.every(function (row) { return row.reason === CHANGED; });
     var tail = unsure ? "Look at the project in Revit. One Undo takes it back." : failed ? "The tags are as they were." : "One Undo takes it all back.";
-    showReport(done.summary, sheetsOf(rows) + " " + tail, [
+    var title = moot ? "Nothing left to " + ACTIONS[action].verb.toLowerCase() : done.summary, where = sheetsOf(rows);
+    var left = stayed.length ? " " + count(stayed.length, "tag") + (stayed.length === 1 ? " was" : " were") + " left as before." : "";
+    showReport(title, where + " " + tail, [
       { title: "Left as they were", ids: stayed.map(function (row) { return row.id; }).filter(Boolean),
         lines: tally(stayed.map(function (row) { return [row.name, row.reason]; })).map(named) },
       { title: "Worth knowing", lines: tally(noted.map(function (row) { return [row.name, row.note]; })).map(named) },
       { title: "Revit also says", lines: warnings }
     ]);
-    S.after = done.status === "success" ? "Tags " + verb : done.status === "partial" ? "Not all " + verb : unsure ? "Check the project" : "Nothing " + verb;
-    S.lead = done.status === "success" ? "" : stayed.length ? count(stayed.length, "tag") + (stayed.length === 1 ? " stays as it is." : " stay as they are.") + " The report says why." :
+    S.after = moot ? title : done.status === "success" ? "Tags " + verb : done.status === "partial" ? "Not all " + verb : unsure ? "Check the project" : "Nothing " + verb;
+    S.lead = done.status === "success" || moot ? "" : stayed.length ? count(stayed.length, "tag") + (stayed.length === 1 ? " stays as it is." : " stay as they are.") + " The report says why." :
       "The report says why.";
-    ui.announce(done.summary + ". " + sheetsOf(rows) + " " + tail +
-      (stayed.length ? " " + count(stayed.length, "tag") + (stayed.length === 1 ? " was" : " were") + " left as before." : ""));
+    // Whether a refresh helped is in the new list, so it is said once that is here.
+    if (action === "refresh" && !failed && !unsure) {
+      var held = stayed.map(function (row) { return row.id; });
+      S.pending = { ids: rows.map(function (row) { return row.id; }).filter(function (id) { return held.indexOf(id) < 0; }),
+        unread: unread, summary: done.summary, sheets: where, tail: tail, left: left };
+      return;
+    }
+    say(sentence(title) + " " + where + " " + tail + left);
+  }
+  // What the refreshed tags print now, from the new list. Returns what to say of the run, or "" when there is nothing to judge.
+  function judgeRefresh() {
+    var pending = S.pending;
+    if (!pending || !S.outcome) return "";
+    S.pending = null;
+    var wrong = [], other = 0, total = pending.ids.length;
+    var prints = S.data.findings.filter(function (finding) { return finding.wrong; }).map(function (finding) { return finding.id; });
+    S.list.causes.forEach(function (cause) {
+      cause.rows.forEach(function (row) {
+        if (pending.ids.indexOf(row.id) < 0) return;
+        if (prints.indexOf(cause.finding) < 0) other += 1;
+        else wrong.push(row);
+      });
+    });
+    // A material tag is not read again until its sheet is, and the list only says how many such tags there are.
+    var unread = Math.max(0, Math.min((S.list.counts.unread || 0) - pending.unread, total - wrong.length - other));
+    var number = wrong.length, one = total === 1, verdict = "", lines = [];
+    if (number) {
+      var what = wrong.every(function (row) { return row.prints === ""; }) ? "nothing" : "“?”";
+      var who = number < total ? num(number) + " of them" : one ? "It" : total === 2 ? "Both" : "They all";
+      verdict = who + " still " + (number === 1 ? "prints " : "print ") + what + ".";
+      lines.push("The refresh didn't help, so a value that " + (number === 1 ? "it shows" : "they show") +
+        " is empty. Fill it in, or look at the label in the tag's family.");
+    } else if (total && !unread && !other) verdict = one ? "It prints right now." : "They print right now.";
+    if (unread) lines.push(unread === 1 ? "Read its sheet again to see what it prints now." : "Read their sheets again to see what they print now.");
+    var said = S.outcome;
+    said.title = verdict ? sentence(pending.summary) + " " + verdict : pending.summary;
+    said.where = [pending.sheets].concat(lines, pending.tail).join(" ");
+    said.unread = unread > 0;
+    paintReport();
+    if (number) S.after = "Refreshed, still wrong";
+    if (lines.length && !S.lead) S.lead = "The report says what to do.";
+    return sentence(said.title) + " " + said.where + pending.left;
   }
   function showFailed(action, reason) {
     var verb = ACTIONS[action].done;
     showReport("Nothing was " + verb, sentence(reason), []);
     S.after = "Nothing " + verb;
     S.lead = "The report says why.";
-    ui.announce("Nothing was " + verb + ". " + sentence(reason));
+    say("Nothing was " + verb + ". " + sentence(reason));
   }
   function selectThese(ids, find) {
     if (S.loop || S.broken) return;
     bridge.call("select", { ids: ids }).then(function (result) {
-      ui.announce(result.selected ? count(result.selected, "tag") + " selected in Revit." : "They are no longer there.");
+      say(result.selected ? count(result.selected, "tag") + " selected in Revit." : "They are no longer there.");
       ui.flashLabel(find, result.selected ? "Selected" : "No longer there");
     }, function (error) {
       report("select failed: " + reasonOf(error), error.stack);
-      ui.announce(sentence(reasonOf(error)));
+      say(sentence(reasonOf(error)));
       ui.flashLabel(find, "Not selected");
     }).catch(breakDown);
   }
   function copy(words, pressed, what) {
     ui.copyText(words).then(function (ok) {
       ui.flashLabel(pressed, ok ? "Copied" : "Copy failed");
-      ui.announce(ok ? what + " copied." : "The " + what.toLowerCase() + " could not be copied.");
+      say(ok ? what + " copied." : "The " + what.toLowerCase() + " could not be copied.");
     }).catch(breakDown);
   }
   function closeReport() {
@@ -1022,8 +1202,9 @@
       var run = begin("results");
       paint();
       getList(run, "results", function () {
+        var verdict = judgeRefresh();
         paint();
-        ui.announce(headline().words + ".");
+        say(verdict || sentence(headline().words));
       });
     } else {
       S.failure = S.failed = "";
@@ -1055,19 +1236,29 @@
       sayNote();
     });
   }
+  function disarm() {
+    if (!S.armed) return;
+    S.armed = false;
+    paint();
+  }
+  // What is open closes first. The list and what was read go with the window, so then Escape is asked for twice.
   function escape(event) {
     if (event.defaultPrevented || S.broken) return;
     event.preventDefault();
-    if (S.loop === "act") return;
+    if (event.repeat) return;
     if (S.loop === "look" || S.loop === "read") { stopLoop(); return; }
-    var active = document.activeElement;
-    if (!$("result").hidden && $("result").contains(active)) { closeReport(); return; }
+    if (S.loop || (S.ended !== null && Date.now() - S.ended < ENDED_MS)) return;
+    var active = document.activeElement, said = !$("result").hidden;
+    if (said && $("result").contains(active)) { closeReport(); return; }
     var card = active && active.closest ? active.closest(".td-card") : null, id = card && card.getAttribute("data-cause");
-    if (id && S.open[id]) {
-      delete S.open[id];
+    if (id && S.open[id]) { closeCard(id); return; }
+    if (said) { closeReport(); return; }
+    var open = S.group === "problem" ? shownCauses().filter(function (cause) { return S.open[cause.id]; })[0] : null;
+    if (open) { closeCard(open.id); return; }
+    if (!S.armed && S.list && (S.list.causes.length || S.hasRead)) {
+      S.armed = true;
       paint();
-      var fold = controlAt($("cards"), "fold " + id);
-      if (fold) focusOn(fold);
+      say(ARMED);
       return;
     }
     close();
@@ -1077,7 +1268,7 @@
   function regrouped() {
     paint();
     var number = $("cards").querySelectorAll(".td-card").length;
-    ui.announce(count(number, S.group === "sheet" ? "sheet" : "problem") + " shown.");
+    say(count(number, S.group === "sheet" ? "sheet" : "problem") + " shown.");
   }
   function wire() {
     on("scopes", "change", function (event) {
@@ -1112,6 +1303,13 @@
     on("btn-copy", "click", function () { copy(S.report, $("btn-copy"), "Report"); });
     on("btn-copy-list", "click", function () { copy(listText(), $("btn-copy-list"), "List"); });
     on("btn-dismiss", "click", closeReport);
+    // Anything else that is done takes back the first Escape.
+    window.addEventListener("click", disarm, true);
+    window.addEventListener("keydown", function (event) { if (event.key !== "Escape") disarm(); }, true);
+    window.addEventListener("blur", disarm);
+    $("sheet").addEventListener("scroll", paintGoto);
+    window.addEventListener("scroll", paintGoto);
+    window.addEventListener("resize", paintGoto);
     // A key that is held down presses once.
     window.addEventListener("keydown", function (event) {
       if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
@@ -1138,6 +1336,6 @@
     stop("This window needs Revit. Run Tag Doctor from its button.");
     return;
   }
-  ui.announce("Reading the project.");       // also makes the announcer before the first result
+  say("Reading the project.");       // also makes the announcer before the first result
   loadData();
 }());
