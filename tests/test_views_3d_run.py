@@ -332,6 +332,16 @@ class WorksetTests(ToolCase):
                 row = self.run_("Links", prefix="3D WORKSET {} ".format(len(self.new())), folder="")["rows"][0]
             self.assertEqual((row["where"], row["note"]), ("", "The Project Browser leaves this view out now, because of its filter."))
 
+    def test_a_project_browser_that_shows_no_3d_views(self):
+        """Revit may name no folders for what the filter leaves out, and a big project has hundreds of 3D views."""
+        for number in range(205):
+            revit.View3D(self.doc, "Coordination {}".format(number), self.doc.types[0], FOLDER)
+        self.doc.leaves_out = lambda view: view.ViewType == "ThreeD"
+        items = revit.BrowserOrganization.GetFolderItems
+        with mock.patch.object(revit.BrowserOrganization, "GetFolderItems",
+                               lambda organization, key: [] if self.doc.leaves_out(self.doc.GetElement(key)) else items(organization, key)):
+            self.assertEqual(self.window.init_data()["levels"], ["View Category", "View SubCategory"])
+
     def test_views_of_assemblies_are_none_of_these(self):
         view = revit.View3D(self.doc, "3D WORKSET - Links", self.doc.types[0], {"View Category": "Assembly"})
         view.IsAssemblyView = True
@@ -339,8 +349,10 @@ class WorksetTests(ToolCase):
         view.Id = revit.ElementId(1)
         walk = revit.View3D(self.doc, "3D WORKSET - Interiors", self.doc.types[0], FOLDER)
         walk.ViewType = "Walkthrough"
-        init = self.window.init_data()
+        before, init = self.init["folders"], self.window.init_data()
         self.assertEqual((init["levels"], len(init["folders"])), (["View Category", "View SubCategory"], 4))
+        self.assertEqual([each["views_3d"] for each in init["folders"]], [each["views_3d"] for each in before], "a walkthrough isn't a 3D view")
+        self.assertEqual(sum(each["views"] for each in init["folders"]), sum(each["views"] for each in before) + 1)
         self.assertEqual([self.rows()[name]["status"] for name in ("Links", "Interiors")], ["new", "new"])
 
     def test_folders_that_come_from_a_sheet(self):

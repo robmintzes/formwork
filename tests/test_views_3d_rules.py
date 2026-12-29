@@ -67,6 +67,12 @@ class BoxTests(RulesCase):
             for one, other in zip(sorted(self.rules.size_of(box)), sorted(size)):
                 self.assertAlmostEqual(one, other, 5)
 
+    def test_corners_are_the_same_both_ways(self):
+        corners, _ = edges_of((3, -7, 2), (4, 5, 6), 0.5)
+        flat = [corner[:2] + (2.0,) for corner in corners]
+        for ones, others, same in ((corners, corners[::-1], True), (corners, corners[:1] * 8, False), (corners[:1] * 8, corners, False), (flat, corners, False), (corners, flat, False)):
+            self.assertEqual(self.rules.are_same_corners(ones, others), same)
+
     def test_the_size_does_not_depend_on_how_the_edges_come(self):
         order = random.Random(3)
         for turned in (math.pi / 4, -math.pi / 4, 3 * math.pi / 4, 0, math.pi / 2, math.pi):
