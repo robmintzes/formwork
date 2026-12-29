@@ -244,6 +244,11 @@ class ReadTests(ToolCase):
         self.doc.borrowed += [self.doc.kinds[CABINET].Id, self.doc.kinds[TALL].Id]
         self.assertEqual(self.group(self.preview(CABINET), "left")["why"], "Someone else is editing this type, which isn't used anywhere yet.")
         self.assertEqual(self.preview(TALL)["counts"]["replaced"], 2, "one that is used can be placed")
+        number = len(self.doc.events)
+        self.doc.borrowed.append(self.doc.kinds[RED].Id)
+        self.changed()
+        self.assertEqual(self.group(self.preview(RED), "left")["why"], "Someone else is editing this type, which isn't used anywhere yet.")
+        self.assertEqual(len(self.doc.events), number, "nor is it given to one")
         self.assertTrue(all(event.startswith(("start", "roll")) or "look" in event for event in self.doc.events), self.doc.events)
 
     def test_a_type_is_seen_on_one_that_can_have_it(self):
@@ -682,6 +687,23 @@ class ReplaceTests(ToolCase):
         self.doc.chairs[2].is_pinned = False
         self.open(self.doc.chairs[2], self.doc.chairs[0])
         self.assertEqual(len(self.preview(CABINET)["tag_types"]), 2)
+        IndependentTag(self.doc, self.doc.tag_kinds["Mark"], revit.View3D(self.doc, "3D").Id, self.doc.chairs[2:], XYZ(1, 1, 1))
+        self.changed()
+        self.assertEqual(len(self.preview(CABINET)["tag_types"]), 2, "a tag in a 3D view that isn't locked is no help")
+
+    def test_a_text_that_was_emptied(self):
+        """Nobody has measured whether Revit then says that there is no value."""
+        self.cabinet(Asked("Note", start="TBD"))
+        self.doc.kinds["Black"].Family.asks += [Asked("Note")]
+        self.say(self.doc.chairs[0], Note="")
+        self.open(self.doc.chairs[0])
+        with mock.patch.object(revit.Parameter, "HasValue", property(lambda parameter: parameter.value not in (None, ""))):
+            chair_says = [each for each in self.script.reader.values_of(self.doc.chairs[0]) if each["name"] == "Note"]
+        self.assertEqual(chair_says, [])
+        revision = self.preview(CABINET)["revision"]
+        with mock.patch.object(self.script.reader, "read", lambda doc, keys, read=self.window.elements: read),                 mock.patch.object(revit.Parameter, "HasValue", property(lambda parameter: parameter.value not in (None, ""))):
+            self.assertEqual(self.window.apply(revision)["done"]["status"], "success")
+        self.assertEqual(self.new()[0].said["Note"], "")
 
     def test_an_element_of_another_phase(self):
         """A new one gets the phase of the active view. The view of the tag doesn't show it before it has its own."""
@@ -905,7 +927,8 @@ class RefusalTests(ToolCase):
         self.assertIn("Replace Element: Kept goes along, which has no category", self.script.logged)
 
     def test_a_new_one_that_does_not_come_out_right(self):
-        with mock.patch.object(self.script.writer, "_look_at", lambda doc, kind, read, real=self.script.writer._look_at: dict(real(doc, kind, read), flips=True)), \
+        looked = self.script.writer._look_at
+        with mock.patch.object(self.script.writer, "_look_at", lambda *args, **more: dict(looked(*args), flips=True)), \
                 mock.patch.object(FamilyInstance, "flipHand", lambda element: False):
             self.doc.mirrors = False
             self.one("The new one can't be mirrored.", picked=self.doc.chairs[1:2])
@@ -1086,6 +1109,8 @@ class WindowTests(ToolCase):
         self.assertEqual([self.window.select(ids) for ids in (None, ["gone"], [self.doc.table.UniqueId], [chairs[1].UniqueId])], [{"selected": 0}] * 4, "only what is there and was picked")
         self.assertEqual(self.new(), [chairs[0]])
         self.assertEqual(self.window.select([made.UniqueId]), {"selected": 1})
+        self.doc.elements.pop(made.Id.Value)
+        self.assertEqual(self.window.select([made.UniqueId, chairs[0].UniqueId]), {"selected": 1})
 
     def test_a_picture(self):
         """Windows has only so many of these, so each is given back."""

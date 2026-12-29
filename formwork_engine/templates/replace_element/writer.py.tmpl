@@ -441,9 +441,9 @@ def _fitting(doc, made, point, views):
     return found
 
 
-def _views(doc, elements):
+def _views(doc, tagged, elements):
     """The views in which a tag on these elements can be tried: where the first of them is tagged, and then the others. A 3D view takes tags only while it is locked."""
-    tagged, found = reader.tags_by_element(doc), []
+    found = []
     for key in [tag.OwnerViewId for element in elements for tag in tagged.get(eid_int(element.Id), [])]:
         view = doc.GetElement(key)
         if key not in found and view is not None and not (isinstance(view, DB.View3D) and not view.IsLocked):
@@ -451,7 +451,7 @@ def _views(doc, elements):
     return found[:VIEWS]
 
 
-def _look_at(doc, kind, read):
+def _look_at(doc, kind, read, tagged):
     """What a new element of a type is like, made where the first of these elements is. ``read`` is what reader.read says of them."""
     elements = [doc.GetElement(each["id"]) for each in read]
     first = elements[0]
@@ -459,7 +459,7 @@ def _look_at(doc, kind, read):
     _put(doc, made, first.Location.Point)
     seen = {"keys": reader.keys_of(made), "tag_types": [], "flips": True, "floor": False}
     _carry(doc, made, [each for each in read[0]["values"] if each["key"] in _keys(PHASES)])         # or the views of its tags may not show it
-    seen["tag_types"] = _fitting(doc, made, first.Location.Point, _views(doc, elements))
+    seen["tag_types"] = _fitting(doc, made, first.Location.Point, _views(doc, tagged, elements))
     on_floor = [element for element in elements if reader.floor_of(element) is not None]
     if on_floor:
         seen["floor"] = reader.floor_of(made if on_floor[0] is first else place(doc, kind, on_floor[0])) is not None
@@ -486,15 +486,16 @@ def probe(doc, kind, read):
     """The type as ``target`` in rules.py. ``read`` is what reader.read says of the elements that it is for."""
     found = {"id": kind.UniqueId, "name": reader.type_name(kind), "category": kind.Category.Name, "type_mark": reader.type_mark(kind), "why": "", "keys": {}, "tag_types": [], "flips": True, "floor": False,
              "takes": [each["id"] for each in read if doc.GetElement(each["id"]).IsValidType(kind.Id)]}
-    able = [each for each in read if not each["why"] and each["type"] != found["id"]]
+    able = [each for each in read if not each["why"]]
     takers, others = [each for each in able if each["id"] in found["takes"]], [each for each in able if each["id"] not in found["takes"] and not each["why_new"]]
+    if not kind.IsActive and edited_by_another(doc, kind):       # to give it to one would borrow it, too
+        return dict(found, takes=[], why="Someone else is editing this type, which isn't used anywhere yet.")
     if not reader.is_free(kind):
         found["why"] = "This type needs a host or a work plane. Only an element that is placed the same way, of the same category, can get it."
-    elif not kind.IsActive and edited_by_another(doc, kind):
-        found["why"] = "Someone else is editing this type, which isn't used anywhere yet."
     elif others:
-        others.sort(key=lambda each: not each["tags"])          # one with tags shows in which views a tag can be tried
-        seen, why = _seen(doc, lambda: _look_at(doc, kind, others))
+        tagged = reader.tags_by_element(doc)
+        others.sort(key=lambda each: not _views(doc, tagged, [doc.GetElement(each["id"])]))     # tags are tried where the first one is, in its phase
+        seen, why = _seen(doc, lambda: _look_at(doc, kind, others, tagged))
         found.update(seen if seen is not None else {"why": u"Revit can't make one of this type ({}).".format(why.rstrip("."))})
     if takers and not found["keys"]:
         found.update(_by_change(doc, kind, takers))

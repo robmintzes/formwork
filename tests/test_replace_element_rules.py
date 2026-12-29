@@ -54,7 +54,7 @@ class PlaceTests(RulesCase):
         self.assertEqual([self.rules.is_near((1, 2, 3), (1, 2, 3 + off)) for off in (0, 0.0009, 0.0011, -0.0011)], [True, True, False, False])
 
     def test_the_same_value(self):
-        for one, other, same in ((1.0, 1.0 + 1e-12, True), (1.0, 1.0001, False), (1000.0, 1000.0 + 1e-7, True), ("a", "a", True), ("a", "", False), (0, 0.0, True), (None, 0, False), (3, 4, False)):
+        for one, other, same in ((1.0, 1.0 + 1e-12, True), (1.0, 1.0001, False), (1000.0, 1000.0 + 1e-7, True), ("a", "a", True), ("a", "", False), (0, 0.0, True), (None, 0, False), (3, 4, False), (None, "", True), ("", None, True), (None, "a", False)):
             self.assertEqual(self.rules.is_same(one, other), same, (one, other))
 
 

@@ -64,7 +64,9 @@ def is_near(one, other, within=NEAR):
 # -- one element -------------------------------------------------------------------------------
 
 def is_same(one, other):
-    """Whether two values are the same. A length can come back a hair off."""
+    """Whether two values are the same. A length can come back a hair off, and a text that was emptied as no value at all."""
+    if one in ("", None) and other in ("", None):
+        return True
     if isinstance(one, float) and isinstance(other, float):
         return abs(one - other) <= 1e-9 * max(1.0, abs(one))
     return one == other

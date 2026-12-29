@@ -2,7 +2,8 @@
 
 Merged to `main` on 2026-12-29, on Rob's word: PRs #11, #12 and #14 to #27, with merge commits, so the commit ids in the records stay
 valid. Open since then, one on top of the other: `robmintzes/third-reviews` (what the third reviews of Materials Batch and Auto Tag found, PR #28),
-`robmintzes/legend-labels` (PR #29), `robmintzes/3d-views` (3D by Workset and 3D by Scope Box) and `robmintzes/bim-help` (BIM Help).
+`robmintzes/legend-labels` (PR #29), `robmintzes/3d-views` (3D by Workset and 3D by Scope Box, PR #31), `robmintzes/bim-help` (BIM Help, PR #32) and
+`robmintzes/replace-element` (Replace Element).
 
 ## Goal
 
@@ -58,7 +59,9 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    what hand-written tests had missed twice, so random legends are a test now. A third look before a real project is worth it; a throwaway model doesn't need one.
    In Revit, look first at a duplicated legend with a swapped component, and at labels above their components.
    **Also done:** 3D by Workset and 3D by Scope Box, which are one tool with two buttons. In Revit, look first at a section box of a scope box that is turned, and at a
-   project whose Project Browser is sorted by texts. **Next:** Replace Element, which is being built, and Tag Doctor last, because it is by far the largest.
+   project whose Project Browser is sorted by texts. Replace Element, which deletes elements: in Revit, look first at the
+   height of a new one on a level that isn't at zero, at a light on the face of a ceiling, at a tag on two elements, and at a yes/no that is off. **Next:** Tag Doctor, the last one and
+   by far the largest.
 
 6. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
    decided; whether to make it MIT is Rob's to say. Its template inventory, planner and runner would suit other
@@ -125,3 +128,6 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
   Gemini 4 Neon and by Claude Fable 5.2, which stood in for GPT-6.3 Astra at its usage limit; interface by Claude Fable 5.2.
 - 2026-12-29: found on the way, and fixed in PR #28: Auto Tag and Copy Filters imported from WPF before pyrevit had loaded it, so they didn't open as the first button of a session.
 - 2026-12-29: BIM Help by Opus; reviewed by Gemini Helium. A firm sets its help address and its form in `identity.links`; the BIMxBert profile has neither, because the repository is public.
+- 2026-12-29: Replace Element. The Python side, the stand-in Revit and the fixes by Opus; the page by a Claude Sonnet 5.6 builder. Code reviewed by Gemini 4 Neon (both rounds) and by
+  Claude Fable 5.2, which stood in for GPT-6.3 Astra at its usage limit; interface by Claude Fable 5.2 (yes to staff on a copy of a project, after four fixes, which are made). The
+  fixes of the last code round and of the interface review have been seen by no other model.
