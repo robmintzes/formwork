@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import random
 import sys
+import time
 import unittest
 
 from tests.support import auto_tag as support
@@ -50,7 +51,7 @@ class PlacementTests(RuleCase):
         notch = [[(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)]]
         for box, there in (((5, 5, 9, 9), False), ((3, 3, 5, 5), True), ((-5, 1, 15, 2), True), ((-5, -5, 20, 20), True), ((11, 0, 12, 1), False), ((1, 1, 2, 2), True)):
             with self.subTest(box=box):
-                self.assertEqual(self.placement.meets(box, notch), there)
+                self.assertEqual(self.placement.seen_part(box, notch) is not None, there)
 
     def test_all_of_a_box_inside(self):
         turned = [(0, 0), (8, 6), (5, 10), (-3, 4)]
@@ -67,19 +68,74 @@ class PlacementTests(RuleCase):
         self.assertEqual(seen(wall, [legs]), (70, 5, 99, 6), "the longer of the two pieces in the legs of a U, and not what is between them")
         turned = [(y, x) for x, y in legs]
         self.assertEqual(seen((5, 0, 6, 100), [turned]), (5, 70, 6, 99))
-        self.assertEqual(seen((5, 9, 8, 12), [[(0, 0), (20, 0), (20, 9), (0, 9)]]), (5, 9, 8, 9), "one that only touches it")
+        self.assertIsNone(seen((5, 9, 8, 12), [[(0, 0), (20, 0), (20, 9), (0, 9)]]), "one that only touches it")
+        self.assertEqual(seen((5, 4, 30, 4), [[(0, 0), (20, 0), (20, 9), (0, 9)]]), (5, 4, 20, 4), "one that is flat")
         self.assertEqual(seen(wall, [[(0, 0), (20, 0), (20, 9), (0, 9)], [(60, 0), (90, 0), (90, 9), (60, 9)]]), (60, 5, 90, 6), "the largest part of a split crop")
         self.assertEqual(seen((2, 2, 3, 3), [legs]), (2, 2, 3, 3))
-        self.assertEqual(seen((200, 2, 201, 3), [legs]), (200, 2, 201, 3), "nothing to cut")
+        self.assertIsNone(seen((200, 2, 201, 3), [legs]))
+        arms = [(0, -5), (20, -5), (20, 2), (3, 2), (3, 7), (20, 7), (20, 15), (0, 15)]
+        self.assertEqual(seen((5, 0, 15, 10), [arms]), (5, 7, 15, 10), "neither of its center lines is in one of the arms")
+        self.assertEqual(seen((0, 0, 10, 10), [[(0, 0), (10, 0), (5, 10)]]), (2.5, 5, 7.5, 5), "nothing is straight up in a triangle, so it is a line")
+
+    def test_the_part_that_a_crop_leaves_is_the_largest(self):
+        """Against all rectangles, in crops that are made of columns."""
+        chance = random.Random(11)
+
+        def size(part):
+            return (part[2] - part[0] + 1) * (part[3] - part[1] + 1)
+        for _ in range(200):
+            columns, at, outline = [], 0, []
+            for _ in range(chance.randint(1, 6)):
+                columns.append((at, at + chance.randint(1, 4), chance.randint(0, 5), chance.randint(6, 12)))
+                at = columns[-1][1]
+            for left, right, _, top in columns:
+                outline += [(left, top), (right, top)]
+            for left, right, bottom, _ in reversed(columns):
+                outline += [(right, bottom), (left, bottom)]
+            box = (chance.randint(-3, at), chance.randint(-3, 8))
+            box += box[0] + chance.randint(1, 20), box[1] + chance.randint(1, 12)
+            best = 0
+            for first in range(len(columns)):
+                for last in range(first, len(columns)):
+                    some = columns[first:last + 1]
+                    part = max(box[0], some[0][0]), max([box[1]] + [each[2] for each in some]), min(box[2], some[-1][1]), min([box[3]] + [each[3] for each in some])
+                    if part[0] < part[2] and part[1] < part[3]:
+                        best = max(best, size(part))
+            found = self.placement.seen_part(box, [outline])
+            self.assertAlmostEqual(size(found) if found else 0, best)
+
+    def test_what_is_seen_of_any_shape_is_found_and_nothing_else(self):
+        """Outlines that cross themselves and each other, against a fine grid."""
+        chance, inside = random.Random(12), self.placement.is_inside
+        for _ in range(150):
+            one, other = [[(chance.uniform(0, 10), chance.uniform(0, 10)) for _ in range(chance.randint(3, 7))] for _ in range(2)]
+            grid = [(x / 4, y / 4) for x in range(41) for y in range(41)]
+            spot = self.placement.spot_in([one], [other])
+            if spot is None:
+                self.assertFalse([point for point in grid if inside(point, [one]) and inside(point, [other])])
+            else:
+                self.assertTrue(inside(spot, [one]) and inside(spot, [other]))
+            box = (2, 3, 8, 6)
+            part = self.placement.seen_part(box, [one])
+            if part is None:
+                self.assertFalse([(u, v) for u, v in grid if 2 < u < 8 and 3 < v < 6 and inside((u, v), [one])])
+            else:
+                self.assertTrue(2 <= part[0] < part[2] <= 8 and 3 <= part[1] <= part[3] <= 6)
+                for u in range(1, 8):
+                    for v in range(1, 8):
+                        self.assertTrue(inside((part[0] + (part[2] - part[0]) * u / 8, part[1] + (part[3] - part[1]) * v / 8), [one]))
 
     def test_a_spot_that_is_seen(self):
         room = [[(0, 0), (40, 0), (40, 12), (12, 12), (12, 34), (0, 34)]]
         crop = [[(15, -5), (40, -5), (40, 50), (15, 50)]]
-        u, v = self.placement.spot_in((15, 0, 40, 34), room, crop)
-        self.assertTrue(20 < u < 35 and 4 < v < 8, "well inside of what is seen of an L")
-        self.assertIsNone(self.placement.spot_in((15, 13, 40, 34), room, crop))
+        u, v = self.placement.spot_in(room, crop)
+        self.assertEqual((u, v), (27.5, 6), "in the middle of what is seen of an L")
+        self.assertIsNone(self.placement.spot_in(room, [[(15, 13), (40, 13), (40, 50), (15, 50)]]))
+        self.assertEqual(self.placement.spot_in(room), (20, 6), "all of it")
+        sliver = self.placement.spot_in(room, [[(11.99, 13), (40, 13), (40, 33), (11.99, 33)]])
+        self.assertTrue(11.99 < sliver[0] < 12 and sliver[1] == 23, "however little that is")
         square, frame = [[(0, 0), (20, 0), (20, 20), (0, 20)]], [[(0, 0), (20, 0), (20, 20), (14, 20), (14, 4), (4, 4), (4, 20), (0, 20)]]
-        self.assertTrue(self.placement.is_inside(self.placement.spot_in((0, 0, 20, 20), square, frame), frame))
+        self.assertTrue(self.placement.is_inside(self.placement.spot_in(square, frame), frame))
 
     def test_overlaps_are_all_found_once(self):
         chance = random.Random(3)
@@ -144,6 +200,47 @@ class DrawingTests(RuleCase):
         self.assertEqual(self.drawing.drawing()["box"], None)
         self.assertEqual(inner["lines"], [[(0, 0), (1, 0)]], "the first one is as it was")
 
+    def turned(self, sample, degrees, points, position="NW"):
+        """(what a tag that covers these points is taken for, whether that is close, how much it is too large on each side)"""
+        c, s, extents = math.cos(math.radians(degrees)), math.sin(math.radians(degrees)), self.placement.extents
+        found, is_close = self.drawing.Turned(sample, ((0, 0, 0), (c, s, 0), (-s, c, 0))).box(extents([(u * c - v * s, u * s + v * c) for u, v in points]), position)
+        real = extents(points)
+        return found, is_close, [real[0] - found[0], real[1] - found[1], found[2] - real[2], found[3] - real[3]] if found else None
+
+    def test_a_text_with_line_breaks_in_a_turned_view(self):
+        """However many lines a value has and however short they are, the tag is never taken for smaller than it is."""
+        chance = random.Random(21)
+        for _ in range(800):
+            v, h, lines = chance.choice(("Top", "Middle", "Bottom")), chance.choice(("Left", "Center", "Right")), [chance.randint(1, 9) for _ in range(2)]
+            texts = [self.text("101", at=[0, at], v=v, h=h) for at in (0.3, -0.3)]
+            points = []
+            for text, number in zip(texts, lines):
+                left, bottom, right, top = self.drawing._frame_box(dict(text, height=0.15 * number), chance.uniform(0.03, 1.2))
+                points += [(left, bottom), (right, bottom), (right, top), (left, top)]
+            found, _, over = self.turned(self.drawing.drawing([], [], texts), chance.uniform(0, 360), points)
+            self.assertGreater(min(over), -1e-6, lines)
+
+    def test_whether_a_tag_is_close_in_a_turned_view(self):
+        box = [(-0.4, -0.1), (0.4, -0.1), (0.4, 0.1), (-0.4, 0.1)]
+        line = [(-0.3, -0.075), (0.3, -0.075), (0.3, 0.075), (-0.3, 0.075)]
+        alone, framed = self.drawing.drawing([], [], [self.text("101")]), self.drawing.drawing([box], [], [self.text("101")])
+        for degrees in (3, 10, 20, 25, 65, 80):
+            found, is_close, over = self.turned(alone, degrees, line)
+            self.assertEqual((is_close, max(over) < 0.05), (True, True), "one line is all that explains its box, at {} degrees".format(degrees))
+        self.assertEqual(self.turned(alone, 44, line)[1], False, "two short ones look the same there")
+        for position, is_close in (("E", True), ("W", True), ("N", False), ("SE", False), ("C", True)):
+            self.assertEqual(self.turned(framed, 35, box, position)[1], is_close, "more lines go out of the frame above and below, and not at its sides")
+        self.assertEqual(self.turned(framed, 8, box, "N")[1], True)
+
+    def test_many_texts_and_one_without_an_end(self):
+        stack = self.drawing.drawing([], [], [self.text("101", at=[0, 0.2 * index]) for index in range(13)])
+        points = [(x, y) for x in (-0.3, 0.3) for y in (-0.075, 2.475)]
+        start = time.perf_counter()
+        _, _, over = self.turned(stack, 30, points)
+        self.assertLess(time.perf_counter() - start, 1)
+        self.assertGreater(min(over), -1e-6)
+        self.assertEqual(self.turned(self.drawing.drawing([], [], [self.text("101", height=1e-4, size=0)]), 30, points)[:2], (None, False), "Revit's own box is as good as any then")
+
     def test_what_texts_of_several_lines_cover_in_a_turned_view(self):
         """Near 45 degrees nobody can tell a longer text from a higher one, so it is taken for both."""
         chance, extents = random.Random(9), self.placement.extents
@@ -157,12 +254,12 @@ class DrawingTests(RuleCase):
                 points += [(x, at + y) for x in (-half, half) for y in (-0.075 * number, 0.075 * number)]
             sample = self.drawing.drawing([], [], [self.text("101", at=[0, at], width=width) for at in (0.1, 0.3)])
             measured, real = extents([(u * c - v * s, u * s + v * c) for u, v in points]), extents(points)
-            found = self.drawing.Turned(sample, ((0, 0, 0), (c, s, 0), (-s, c, 0))).box(measured)
+            found = self.drawing.Turned(sample, ((0, 0, 0), (c, s, 0), (-s, c, 0))).box(measured, "C")[0]
             over = [real[0] - found[0], real[1] - found[1], found[2] - real[2], found[3] - real[3]]
             self.assertGreater(min(over), -1e-6)
             off = abs(degrees % 90 - 45) > 35
             far[off] = max(far.get(off, 0), max(over))
-        self.assertLess(far[False], 0.28)
+        self.assertLess(far[False], 1, "a text can have many lines in a box that is half empty, so the report calls that loose")
         self.assertLess(far[True], 0.18)
 
     def test_what_a_tag_covers_in_a_turned_view(self):
@@ -185,26 +282,26 @@ class DrawingTests(RuleCase):
                     left, right, bottom, top = (left + lean, right - lean, bottom, top) if up else (left, right, bottom + lean, top - lean)
                     points += [(left, bottom), (right, bottom), (right, top), (left, top)]
                 measured = extents([(u * cos(angle) - v * sin(angle), u * sin(angle) + v * cos(angle)) for u, v in points])
-                found = self.drawing.Turned(sample, frame).box(measured)
+                found = self.drawing.Turned(sample, frame).box(measured, "C")[0]
                 box_of_it = extents(points)
                 over = [box_of_it[0] - found[0], box_of_it[1] - found[1], found[2] - box_of_it[2], found[3] - box_of_it[3]]
                 self.assertGreater(min(over), -1e-9, (name, "a tag that is taken for smaller than it is would lie on its element"))
                 most = max(most, max(over))
-            self.assertLess(most, 0.31, name)
+            self.assertLess(most, 0.6, name)
         # A family that draws something else than what Revit shows, and one that draws a bit less.
         there = self.drawing.Turned(self.drawing.drawing([box]), frame)
-        self.assertIsNone(there.box([-1, -1, 1, 1]))
+        self.assertEqual(there.box([-1, -1, 1, 1], "C"), (None, False))
         around = extents([(u * cos(angle) - v * sin(angle), u * sin(angle) + v * cos(angle)) for u, v in box])
-        found = there.box([around[0] - 0.04, around[1], around[2], around[3]])
+        found = there.box([around[0] - 0.04, around[1], around[2], around[3]], "C")[0]
         self.assertEqual([round(side, 9) for side in found], [-0.44, -0.14, 0.44, 0.14])
         # A text that is empty in the project, one that wraps, and a tag that is all empty.
-        self.assertEqual([round(side, 9) for side in self.drawing.Turned(self.drawing.drawing([box], [], [self.text("1", at=[0, 2])]), frame).box(around)], [-0.4, -0.1, 0.4, 0.1])
+        self.assertEqual([round(side, 9) for side in self.drawing.Turned(self.drawing.drawing([box], [], [self.text("1", at=[0, 2])]), frame).box(around, "C")[0]], [-0.4, -0.1, 0.4, 0.1])
         half = [[(-0.15, -0.1), (0.15, -0.1), (0.15, 0.1), (-0.15, 0.1)]]
         frame = (0, 0, 0), (cos(0.5), sin(0.5), 0), (-sin(0.5), cos(0.5), 0)
         around = extents([(u * cos(0.5) - v * sin(0.5), u * sin(0.5) + v * cos(0.5)) for u, v in half[0]])
         for width, right in ((0.2, 0.15), (0.6, 0.177)):
-            self.assertEqual(round(self.drawing.Turned(self.drawing.drawing(half, [], [self.text("1", width=width)]), frame).box(around)[2], 3), right)
-        self.assertIsNone(self.drawing.Turned(self.drawing.drawing([], [], [self.text("1", at=[0, 2])]), frame).box(around))
+            self.assertEqual(round(self.drawing.Turned(self.drawing.drawing(half, [], [self.text("1", width=width)]), frame).box(around, "C")[0][2], 3), right)
+        self.assertIsNone(self.drawing.Turned(self.drawing.drawing([], [], [self.text("1", at=[0, 2])]), frame).box(around, "C")[0])
 
     def test_every_category_has_something_to_draw(self):
         for row in self.categories.ROWS:
@@ -224,7 +321,7 @@ class DrawingTests(RuleCase):
 class CountTests(RuleCase):
     def test_two_parts_of_a_run(self):
         def view(number, **more):
-            return {**self.tally.result_of({"view": number, "unique": str(number), "name": str(number)}), **more}
+            return {**self.tally.result_of({"view": number, "name": str(number)}), **more}
         still, again, by_now, other = [("OST_Doors", (0, number), "No.") for number in (5, 6, 7, 8)]
         earlier = [view(1, made=2, tags=["a", "b"], notes=["N"], warnings=["W"], overlaps=1, on_others=["a"], refused=[still, again, by_now]), view(2, status="unsure", why="Nobody knows.", made=3, tags=["x", "y", "z"])]
         later = [view(1, notes=["N", "M"], refused=[again[:2] + ("Never.",), other]), view(2, made=1, tags=["c"]), view(3)]
@@ -235,6 +332,17 @@ class CountTests(RuleCase):
         self.assertEqual(one["refused"], [still, again[:2] + ("Never.",), other], "one that has a tag by now is no problem anymore")
         self.assertEqual((two["status"], two["why"], two["notes"], two["made"], two["tags"], three["view"]), ("done", "", ["Before that: Nobody knows."], 4, ["x", "y", "z", "c"], 3))
         self.assertEqual([each["view"] for each in self.tally.joined(earlier, later[:1], tags)], [1, 2])
+        # What has a tag by now has it in each view that shares it, also in one that wasn't done again.
+        tags.renew(2, 1, [("OST_DoorTags", (0, 5))], {})
+        self.assertEqual([each["refused"] for each in self.tally.joined([view(1, refused=[still, again])], [view(2)], tags)], [[again], []])
+
+    def test_a_result_without_the_tags_that_are_gone(self):
+        result = {**self.tally.result_of({"view": 1, "name": "A"}), "made": 3, "tags": ["a", "b", "c"], "on_others": ["a", "b"], "overlaps": 2}
+        left = self.tally.without(result, {"a", "x"})
+        self.assertEqual((left["made"], left["tags"], left["on_others"], left["overlaps"], left["gone"]), (2, ["b", "c"], ["b"], 1, 1))
+        self.assertEqual(self.tally.report([left], 0, 1)["summary"], "2 tags in 1 view. 1 tag lies on another, 1 tag is gone again.")
+        self.assertEqual(result["tags"], ["a", "b", "c"], "a Redo brings them back")
+
     def test_a_tag_counts_in_every_view_that_shares_it(self):
         tags = self.tally.Tagged()
         tags.renew(1, 1, [(self.categories.ANY_CATEGORY, (0, 8))], {})
@@ -256,10 +364,11 @@ class CountTests(RuleCase):
         records = [record(1, ("OST_Doors", 7)), record(2, ("OST_Doors", 7), ("OST_Doors", 9)), record(3, ("OST_Doors", 7)), record(4, ("OST_Doors", 7), ("OST_Doors", 8)), record(5, ("OST_Rooms", 1)), record(6)]
         self.assertEqual(self.tally.to_do(records, ["OST_Doors"], tags), [0, 2, 3], "the second one shows nothing that the first doesn't, and shares its tags")
         self.assertEqual(self.tally.to_do(records, ["OST_Doors", "OST_Rooms"], tags), [0, 2, 3, 4])
+        self.assertEqual(self.tally.to_do(records, ["OST_Doors"], tags, [0, 2]), [1, 3], "what the first one has left is there for the second")
 
     def test_a_report(self):
         def view(name, status="done", made=0, **more):
-            return {**self.tally.result_of({"view": 1, "unique": "1", "name": name}), "status": status, "made": made, **more}
+            return {**self.tally.result_of({"view": 1, "name": name}), "status": status, "made": made, **more}
         refused = {"refused": [("OST_Doors", (0, 7), "No."), ("OST_Doors", (5, 7), "No.")]}
         for views, stopped, status, summary in (
                 ([view("A", made=3), view("B")], False, "success", "3 tags in 1 view."), ([view("A", made=1), view("B", made=1)], False, "success", "2 tags in 2 views."),
@@ -270,7 +379,7 @@ class CountTests(RuleCase):
                 ([view("B", "unsure")], False, "unsure", "Revit did not confirm what is left in B."),
                 ([view("A", made=3)], True, "stopped", "3 tags in 1 view. Stopped after 1 of 5 views."), ([], True, "stopped", "No tags were made. Stopped after 0 of 5 views.")):
             with self.subTest(summary=summary, status=status):
-                report = self.tally.report(views, stopped, 5)
+                report = self.tally.report(views, 5 - len(views) if stopped else 0, 5)
                 self.assertEqual((report["status"], report["summary"], len(report["views"])), (status, summary, len(views)))
                 self.assertFalse(any("tags" in each or "on_others" in each for each in report["views"]), "the page has no use for their ids")
                 self.assertEqual([(each["without"], each["refused"]) for each in report["views"] if each["refused"]],

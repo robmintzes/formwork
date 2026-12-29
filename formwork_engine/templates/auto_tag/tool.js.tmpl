@@ -1037,8 +1037,15 @@
     } else {
       S.current = S.open = null;
     }
+    if (state.failed) S.failure = sentence(state.failed);
     display();
     if (S.closeAfter) { shut(); return; }
+    if (state.failed) {
+      say(S.failure);
+      if (!ui.dialogOpen()) focusOn($("btn-run"));
+      call("look_again", undefined, { quiet: true, fail: function () {} });
+      return;
+    }
     if (ui.dialogOpen()) return;
     if (what === "tag") {
       focusOn(state.result ? $("report-title") : $("btn-run"));
@@ -1061,9 +1068,10 @@
   }
   function manyViews() { return / views$/.test(S.data.primary.label); }
   // What Take back is for after the next run. Only one run can be taken back, and one that goes on with another is a part of it.
+  // While the last run has made nothing, the tags are of the one before.
   function backWords() {
     var made = S.data.made, those = made === 1 ? "The tag" : "The " + made + " tags";
-    if (made && S.data.goes_on) return "Take back then takes back the new tags and the " + made + " made before.";
+    if (made && S.data.goes_on && S.data.result.made) return "Take back then takes back the new tags and the " + made + " made before.";
     if (made) return those + " made before " + (made === 1 ? "stays" : "stay") + ". Take back is then only for the new ones.";
     return manyViews() ? "Undo in Revit takes back one view at a time; Take back takes them all while this window is open." :
       "Undo in Revit takes them back, or Take back while this window is open.";
