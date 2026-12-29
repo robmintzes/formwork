@@ -1,0 +1,146 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Legend Labels: write the values of a type next to each legend component, as text, or bring that text up to date.
+
+Generated, managed file. Revit can't put tags in a legend view, so this writes text notes. The window stays open on the legend
+that it was started from: the page asks for a plan, shows it, and has it carried out, as often as the user likes. Each run is
+one step to undo.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+from pyrevit import forms, revit
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.log import log
+import {{ ns }}_labels_owners as owners
+import {{ ns }}_labels_plan as plans
+import {{ ns }}_labels_reader as reader
+import {{ ns }}_labels_rules as rules
+import {{ ns }}_labels_writer as writer
+
+__author__ = {{ author_literal }}
+__title__ = "Legend Labels"
+TITLE = "Legend Labels"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class LegendLabelsWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes an open list first
+
+    def __init__(self, doc, uidoc, view):
+        self.doc, self.uidoc, self.view = doc, uidoc, view
+        self.snapshot = None
+        self.revision, self.plan, self.state = 0, None, None        # which plan the page got last, and for which settings
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1180, 780
+        self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
+        if self.doc.IsValidObject and args.GetDocument().Equals(self.doc):
+            self.snapshot = None
+
+    def _at_home(self):
+        """Raise a sentence for the user when the window can't work with its legend now."""
+        if not self.doc.IsValidObject:
+            raise ValueError("The project this window was opened from is closed. Close this window, too.")
+        if revit.doc is None or not revit.doc.Equals(self.doc):
+            raise ValueError(u"Another project is active in Revit. Go back to {} to go on.".format(self.doc.Title))
+        if self.doc.IsReadOnly or self.doc.IsModifiable:
+            raise ValueError("Revit is busy with this project. Finish what you are doing there, then try again.")
+        if not self.view.IsValidObject:
+            raise ValueError("The legend this window was opened from is deleted. Close this window, too.")
+
+    def _look(self):
+        if self.snapshot is None:
+            self.snapshot = reader.look(self.doc, self.view)
+        return self.snapshot
+
+    @expose
+    def init_data(self):
+        """What the page starts with: {"title", "view", "scale", "components": how many, "parameters": [{"name", "present", "filled"}],
+        "styles": [{"uid", "name", "inches"}], "positions", "state", "again": whether there are labels of an earlier run}. It asks
+        again when the user wants to see the project as it is now."""
+        self._at_home()
+        self.snapshot = self.plan = None
+        found = self._look()
+        return {"title": self.doc.Title, "view": found["view"], "scale": found["scale"], "components": len(found["components"]),
+                "parameters": rules.coverage([component["values"] or {} for component in found["components"]]),
+                "styles": found["styles"], "positions": list(rules.POSITIONS), "state": plans.first_state(found), "again": any(note["own"] for note in found["notes"]) or any(owners.owners(found)[0].values())}
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Legend Labels client error: {}", message or "(no message)")
+        if stack:
+            log("Legend Labels client stack: {}", stack)
+        return {"logged": True}
+
+    @expose
+    def preview(self, state=None):
+        """What the page's state would do: {"revision": the number to send to ``apply``, "settings", "rows", "old", "strays", "counts",
+        "primary": {"label", "enabled", "why"}}, as plan.py describes them, with each row's "size": [width, height] of its component
+        on the sheet, in inches, or None."""
+        self._at_home()
+        self.plan, self.revision, self.state = None, self.revision + 1, dict(state or {})       # nothing can run until there is a new plan
+        found = self._look()
+        plan = plans.build(found, self.state)
+        self.plan = plan
+        boxes = dict((component["uid"], component["box"]) for component in found["components"])
+        old = [dict((key, value) for key, value in each.items() if key not in ("ids", "notes")) for each in plan["old"]]
+        rows = [dict(((key, value) for key, value in row.items() if key not in ("parts", "drop", "notes")), size=self._on_the_sheet(boxes[row["uid"]])) for row in plan["rows"]]
+        return dict(plan, rows=rows, old=old, revision=self.revision)
+
+    def _on_the_sheet(self, box):
+        return None if box is None else [12.0 * (box[2] - box[0]) / self.snapshot["scale"], 12.0 * (box[3] - box[1]) / self.snapshot["scale"]]
+
+    @expose
+    def apply(self, revision=None):
+        """Carry out what the plan with this revision showed. {"changed": [{"name", "what"}]}, with nothing written, when something else
+        would happen now, or {"done": what writer.run returns}. Ask for a new ``preview`` after either. Raises unless it was the
+        last plan."""
+        self._at_home()
+        if self.plan is None or revision != self.revision or not self.plan["primary"]["enabled"]:
+            raise ValueError("The preview has changed. Look at it again, then press the button.")
+        shown, self.plan, self.snapshot = self.plan, None, None
+        now = plans.build(self._look(), self.state)
+        found = plans.surprises(shown, now)
+        if found:
+            return {"changed": found}
+        log("Legend Labels: {}", now["counts"])
+        try:
+            done = writer.run(self.doc, self.view, self.snapshot, now)
+        finally:
+            self.snapshot = None
+        try:
+            self.uidoc.RefreshActiveView()          # Revit doesn't repaint by itself while this window is open
+        except Exception as error:
+            log(u"Legend Labels: the view was not painted again: {}", error)
+        return {"done": done}
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    view = doc.ActiveView if doc is not None and uidoc is not None else None
+    if view is None or not reader.is_legend(view):
+        forms.alert("Open a legend view first. This tool writes next to legend components, and Revit only has those in legends.", title=TITLE)
+        return
+    if not reader.components_in(doc, view):
+        forms.alert("This legend has no legend components. Add one in Revit with Annotate, Component, Legend Component.", title=TITLE)
+        return
+    try:
+        window = LegendLabelsWindow(doc, uidoc, view)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

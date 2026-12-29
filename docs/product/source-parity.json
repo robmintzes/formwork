@@ -1388,6 +1388,61 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R25",
+      "title": "Legend Labels",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Tag Legend.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Tag Legend.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/legend_labels/script.py.tmpl",
+            "formwork_engine/templates/legend_labels/plan.py.tmpl",
+            "formwork_engine/templates/legend_labels/reader.py.tmpl",
+            "formwork_engine/templates/legend_labels/stamps.py.tmpl",
+            "formwork_engine/templates/legend_labels/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Tag Legend.pushbutton/tag_legend_core.py",
+          "targets": [
+            "formwork_engine/templates/legend_labels/rules.py.tmpl",
+            "formwork_engine/templates/legend_labels/owners.py.tmpl",
+            "formwork_engine/templates/legend_labels/plan.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Tag Legend.pushbutton/tag_legend_ui.html",
+          "targets": [
+            "formwork_engine/templates/legend_labels/tool.html.tmpl",
+            "formwork_engine/templates/legend_labels/tool.css.tmpl",
+            "formwork_engine/templates/legend_labels/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Tag Legend.pushbutton/tl-motion.js",
+          "targets": [
+            "formwork_engine/templates/legend_labels/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Tag Legend.pushbutton/tl-motion.css",
+          "targets": [
+            "formwork_engine/templates/legend_labels/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Tag Legend.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/templates/legend_labels/spec.md.tmpl",
+            "formwork_engine/templates/legend_labels/doc.md.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

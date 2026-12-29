@@ -1,0 +1,135 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Legend Labels: whose label a text note is, and how far somebody has moved it, without Revit. Notes and components are those of
+the snapshot that plan.py describes.
+
+Revit copies what a note keeps along with it. A copy is the label of a component when that has none of its own and stands where the
+copied label had one: beside a component that was copied together with it, or in a duplicated legend, also when the component was
+swapped for another type since. Any other copy is somebody's own text by now, and stays.
+"""
+from __future__ import absolute_import, division, print_function
+
+import {{ ns }}_labels_rules as rules
+
+__author__ = {{ author_literal }}
+
+ALIKE = 0.5             # how much of the smaller of two boxes has to be in the other, for one to have taken the place of the other
+NOWHERE = 0.0, 0.0
+
+
+def way_of(note):
+    """How far a note is from where this tool put it, or its original, as (x, y)."""
+    return note["place"][0] - note["record"]["at"][0], note["place"][1] - note["record"]["at"][1]
+
+
+def is_edited(note, text=None):
+    """Whether somebody has written something in a note that the tool didn't, and that isn't ``text``."""
+    return rules.tidy(note["text"]) not in (rules.tidy(note["record"]["text"]), text)
+
+
+def _reach(box):
+    """How far somebody moves a label that still belongs to a component of this size."""
+    return max(box[2] - box[0], box[3] - box[1])
+
+
+def _sets(snapshot):
+    """([{"component", "record", "way", "notes": {line: note}}] of the copies that were made of one label at once, how many others
+    there are, which are the second copy of a line in one place)."""
+    sets, others = [], 0
+    for note in sorted([note for note in snapshot["notes"] if not note["own"]], key=is_edited):
+        there = [each for each in sets if each["component"] == note["component"] and rules.near(each["way"], way_of(note))]
+        if not there:
+            sets.append({"component": note["component"], "record": note["record"], "way": way_of(note), "notes": {note["line"]: note}})
+        elif note["line"] in there[0]["notes"]:
+            others += 1
+        else:
+            there[0]["notes"][note["line"]] = note
+    return sets, others
+
+
+def _likeness(one, component, way):
+    """How much a component looks like the one that a set of copies was made for, when that was moved this way: up to 1 for the same
+    box in the same place, and 0 for no match."""
+    record, came_along = one["record"], rules.near(way, one["way"])
+    alike, within = rules.shared(rules.moved(record["box"], way), component["box"])
+    corner, start = (record["anchor"][0] + way[0], record["anchor"][1] + way[1]), rules.anchor(component["box"], record["position"], record["scale"])
+    if within < ALIKE and not rules.near(corner, start):
+        return 0
+    if any(is_edited(note) for note in one["notes"].values()) and not (came_along and alike > rules.THE_SAME):
+        return 0                            # what somebody has written is only a label in the very place of one
+    # Without its component, somebody has moved the label. That takes it beside its component, and not away from it.
+    return max(alike, 1e-6) if came_along or max(abs(each) for each in one["way"]) <= _reach(record["box"]) else 0
+
+
+def _assign(sets, components, found):
+    """[(set, component, way)]: each set goes to one component at most, and each component without a label gets one. The pairs that
+    are most alike come first, and of these the copies that are in the very place of a label."""
+    pairs, taken, given = [], set(), []
+    for index, one in enumerate(sets):
+        for way in [one["way"]] + ([] if rules.near(one["way"], NOWHERE) else [NOWHERE]):
+            pairs += [(-_likeness(one, component, way), not rules.near(way, one["way"]), index, place, way) for place, component in enumerate(components)
+                      if component["box"] is not None and not found[component["uid"]] and _likeness(one, component, way)]
+    for _, _, index, place, way in sorted(pairs):
+        if index not in taken and place not in [given_place for _, given_place, _ in given]:
+            taken.add(index)
+            given.append((index, place, way))
+    return given
+
+
+def _translation(box, component, way):
+    """How far a component was copied: what the two boxes say, when they have one size, because its label can have been moved, too."""
+    now = component["box"]
+    if max(abs(now[2] - now[0] - box[2] + box[0]), abs(now[3] - now[1] - box[3] + box[1])) > rules.SAME_PLACE:
+        return way
+    return now[0] - box[0], now[1] - box[1]
+
+
+def owners(snapshot):
+    """({component's uid: [its notes]}, [notes whose component is gone], how many copies belong to nothing). A copy that is a label
+    has "copied_by", how far its component was copied, and "doubtful": whether somebody has written in it, and only its place says
+    that it is this component's."""
+    components, gone = snapshot["components"], []
+    found = dict((component["uid"], []) for component in components)
+    for note in snapshot["notes"]:
+        if note["own"]:
+            found.get(note["component"], gone).append(note)
+    homes = [(uid, uid, NOWHERE) for uid, owned in found.items() if owned]          # (component, the one its label was made for, how far it was copied)
+    (sets, strays), given = _sets(snapshot), {}
+    for index, place, way in _assign(sets, components, found):
+        given[index] = components[place]["uid"], _translation(sets[index]["record"]["box"], components[place], way)
+        homes.append((given[index][0], sets[index]["component"], given[index][1]))
+    for index, one in enumerate(sets):
+        if index in given:
+            continue
+        # A line that somebody has moved by itself is still a line of the label beside it, when that doesn't have this line.
+        near = [(max(abs(one["way"][axis] - way[axis]) for axis in (0, 1)), uid, way) for uid, made_for, way in homes if made_for == one["component"]]
+        for far, uid, way in sorted(near)[:1]:
+            lines = [note["line"] for note in found[uid]] + [line for other in given if given[other][0] == uid for line in sets[other]["notes"]]
+            if far <= _reach(one["record"]["box"]) and "" not in list(one["notes"]) + lines and not set(lines) & set(one["notes"]) and not any(
+                    is_edited(note) for note in one["notes"].values()):
+                given[index] = uid, way
+    for index, one in enumerate(sets):
+        if index not in given:
+            strays += len(one["notes"])
+            continue
+        uid, way = given[index]
+        doubtful = one["record"]["view"] == snapshot["uid"] and any(is_edited(note) for note in one["notes"].values())
+        found[uid] += [dict(note, copied_by=way, doubtful=doubtful) for note in one["notes"].values()]
+    return found, gone, strays
+
+
+def by_hand(note, component):
+    """How far somebody has moved a note away from where this tool would have it, as (x, y). Moving the component, alone or
+    together with its note, doesn't count."""
+    record, way = note["record"], way_of(note)
+    before = tuple(record["by_hand"])
+    if note["align"] != rules.alignment(record["position"]):
+        return before                       # its place is another corner of it now
+    if note["own"]:
+        if rules.near(way, NOWHERE):
+            return before
+        start = rules.anchor(component["box"], record["position"], record["scale"])
+        moved = start[0] - record["anchor"][0], start[1] - record["anchor"][1]
+    else:
+        moved = note["copied_by"]
+    return before[0] + way[0] - moved[0], before[1] + way[1] - moved[1]

@@ -1,0 +1,57 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Legend Labels: what each of its text notes keeps in the project (Extensible Storage).
+
+The mark says which legend component a note belongs to, which of its lines it is, and what the tool did there last. The tool
+changes and deletes nothing without a mark of its own. Revit copies a mark along with its note, so it holds the UniqueId of the
+note that it was written for: a note with another one is a copy. Everything goes by UniqueId, because the id of a new element
+can change when a workshared project is synchronized.
+
+Every toolbar made with Formwork uses this same schema, so that two firms can work on one legend. Revit doesn't let a schema
+change under its id: other fields need a new SCHEMA.
+"""
+from __future__ import absolute_import, division, print_function
+
+from Autodesk.Revit.DB.ExtensibleStorage import AccessLevel, Entity, Schema, SchemaBuilder
+from System import Guid, String
+
+import {{ ns }}_labels_rules as rules
+
+__author__ = {{ author_literal }}
+
+SCHEMA = "ad6bdda9-c935-448e-9365-83f11ea794be"
+NAME = "FormworkLegendLabels"
+FIELDS = "uid", "component", "line", "record"
+
+
+def schema():
+    found = Schema.Lookup(Guid(SCHEMA))
+    if found is not None:
+        return found
+    # Everybody may read and write: Revit would check a vendor against the add-in that asks, and that is pyRevit.
+    builder = SchemaBuilder(Guid(SCHEMA))
+    builder.SetSchemaName(NAME)
+    builder.SetReadAccessLevel(AccessLevel.Public)
+    builder.SetWriteAccessLevel(AccessLevel.Public)
+    for name in FIELDS:
+        builder.AddSimpleField(name, String)
+    return builder.Finish()
+
+
+def write(note, component, line, record):
+    """Mark a note, in a transaction. ``component`` is a UniqueId, and ``line`` the parameter that it says, or "" for a label that is
+    one note."""
+    entity = Entity(schema())
+    for name, value in zip(FIELDS, (note.UniqueId, component, line, rules.dump(record))):
+        entity.Set[String](name, value)
+    note.SetEntity(entity)
+
+
+def read(note):
+    """{"own", "component", "line", "record"}, or None for a note that isn't the tool's."""
+    entity = note.GetEntity(schema())
+    if not entity.IsValid():
+        return None
+    uid, component, line, record = [entity.Get[String](name) or "" for name in FIELDS]
+    record = rules.load(record)
+    return None if record is None else {"own": uid == note.UniqueId, "component": component, "line": line, "record": record}

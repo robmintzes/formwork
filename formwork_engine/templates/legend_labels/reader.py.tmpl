@@ -1,0 +1,148 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-only
+"""Legend Labels: reading the legend view. Nothing here writes. ``look`` gives the snapshot that plan.py describes."""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+
+from {{ package }}.changes import edited_by_another, refused
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_labels_rules as rules
+import {{ ns }}_labels_stamps as stamps
+
+__author__ = {{ author_literal }}
+
+INCHES = 12.0           # in a foot
+SIDES = "Left", "Center", "Right"
+
+
+def is_legend(view):
+    return isinstance(view, DB.View) and not view.IsTemplate and view.ViewType == DB.ViewType.Legend
+
+
+def components_in(doc, view):
+    return list(DB.FilteredElementCollector(doc, view.Id).OfCategory(DB.BuiltInCategory.OST_LegendComponents).WhereElementIsNotElementType())
+
+
+# -- components --------------------------------------------------------------------------------
+
+def _shown(element, which):
+    """What Revit's properties say for a parameter, or ""."""
+    parameter = element.get_Parameter(which)
+    return (parameter.AsValueString() or "").strip() if parameter is not None else ""
+
+
+def _value(parameter):
+    """A parameter's value as Revit shows it, with units, or None without one. Raises when Revit has one and doesn't show it."""
+    kind = parameter.StorageType
+    if not parameter.HasValue or kind == DB.StorageType.ElementId and parameter.AsElementId() == DB.ElementId.InvalidElementId:
+        return None
+    text = parameter.AsString() if kind == DB.StorageType.String else parameter.AsValueString()
+    if text is None and kind != DB.StorageType.String:
+        raise ValueError("Revit has a value and doesn't show it.")
+    return text
+
+
+def _values(kind):
+    """What a type says: "values", "clashes" and "broken" as plan.py has them."""
+    found, broken = [], []
+    for parameter in kind.Parameters:
+        name = None
+        try:
+            name = parameter.Definition.Name
+            found.append((name, _value(parameter)))
+        except Exception as error:              # the others can be used all the same
+            log(u"Legend Labels: a parameter can't be read: {} {}", name, error)
+            broken.append(name)
+    values, clashes = rules.values_of(found)
+    return {"values": dict([(name, "") for name in broken if name], **values), "clashes": clashes, "broken": broken}
+
+
+def _is_newer(doc, element):
+    """Whether somebody has changed or deleted an element in the central model, as far as this copy of the project knows."""
+    if not doc.IsWorkshared or doc.IsDetached:
+        return False
+    status, _ = refused(lambda: DB.WorksharingUtils.GetModelUpdatesStatus(doc, element.Id))
+    return status in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral)
+
+
+def _box(component, view):
+    box = component.get_BoundingBox(view)
+    return None if box is None else (box.Min.X, box.Min.Y, box.Max.X, box.Max.Y)
+
+
+def _component(doc, component, view, types):
+    """One component. ``types`` keeps what each type says, because a legend often shows one from several sides."""
+    found = {"uid": component.UniqueId, "label": _shown(component, DB.BuiltInParameter.LEGEND_COMPONENT) or "Legend component {}".format(eid_int(component.Id)),
+             "detail": _shown(component, DB.BuiltInParameter.LEGEND_COMPONENT_VIEW), "box": _box(component, view), "values": None, "why": "", "clashes": {}, "broken": []}
+    parameter = component.get_Parameter(DB.BuiltInParameter.LEGEND_COMPONENT)
+    kind = doc.GetElement(parameter.AsElementId()) if parameter is not None else None
+    if not isinstance(kind, DB.ElementType):
+        return dict(found, why="Revit does not say which type it shows.")
+    if _is_newer(doc, component) or _is_newer(doc, kind):
+        return dict(found, why="It or its type was changed in the central model. Reload Latest, then come back.")
+    if kind.UniqueId not in types:
+        types[kind.UniqueId] = _values(kind)
+    return dict(found, why="" if found["box"] else "Revit does not say where it is.", **types[kind.UniqueId])
+
+
+# -- notes -------------------------------------------------------------------------------------
+
+def place_of(note):
+    return note.Coord.X, note.Coord.Y
+
+
+def side_of(note):
+    """The side that a note is aligned to, or "" for one that isn't aligned to its top: its place is a corner that nobody knows then."""
+    sides = [side for side in SIDES if note.HorizontalAlignment == getattr(DB.HorizontalTextAlignment, side)]
+    return sides[0] if sides and note.VerticalAlignment == DB.VerticalTextAlignment.Top else ""
+
+
+def _held(doc, note):
+    """Why a note can't be changed now, in a sentence, or ""."""
+    if eid_int(note.GroupId) > 0:
+        return "Its label is in a group. Ungroup it first."
+    if edited_by_another(doc, note):
+        return "Someone else is editing its label."
+    if _is_newer(doc, note):
+        return "Its label was changed in the central model. Reload Latest, then come back."
+    return ""
+
+
+def _notes(doc, view, shown):
+    found = []
+    for note in DB.FilteredElementCollector(doc).OfClass(DB.TextNote).WherePasses(DB.ElementOwnerViewFilter(view.Id)):
+        mark = stamps.read(note)
+        if mark is not None:
+            kind = doc.GetElement(note.GetTypeId())
+            found.append(dict(mark, id=eid_int(note.Id), uid=note.UniqueId, text=note.Text, style=kind.UniqueId if kind is not None else "", place=place_of(note),
+                              align=side_of(note), height=note.Height, leaders=int(note.LeaderCount), pinned=bool(note.Pinned), held=_held(doc, note),
+                              hidden=mark["own"] and mark["component"] not in shown and doc.GetElement(mark["component"]) is not None))
+    return found
+
+
+# -- text styles -------------------------------------------------------------------------------
+
+def _styles(doc):
+    found = []
+    for kind in DB.FilteredElementCollector(doc).OfClass(DB.TextNoteType):
+        size = kind.get_Parameter(DB.BuiltInParameter.TEXT_SIZE)
+        found.append({"uid": kind.UniqueId, "name": DB.Element.Name.GetValue(kind), "inches": size.AsDouble() * INCHES if size is not None else 0.0})
+    return sorted(found, key=lambda style: (style["name"].lower(), style["name"]))
+
+
+def _first_style(doc, styles):
+    """The text type that Revit would take for a new note, or the first there is, or None."""
+    kind = doc.GetElement(doc.GetDefaultElementTypeId(DB.ElementTypeGroup.TextNoteType))
+    return kind.UniqueId if isinstance(kind, DB.TextNoteType) else styles[0]["uid"] if styles else None
+
+
+# -- all of it ---------------------------------------------------------------------------------
+
+def look(doc, view):
+    types, styles = {}, _styles(doc)
+    components = [_component(doc, component, view, types) for component in components_in(doc, view)]
+    return {"view": view.Name, "uid": view.UniqueId, "scale": int(view.Scale), "styles": styles, "first_style": _first_style(doc, styles),
+            "components": [components[index] for index in rules.reading_order([component["box"] for component in components])],
+            "notes": _notes(doc, view, set(component["uid"] for component in components))}

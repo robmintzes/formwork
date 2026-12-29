@@ -162,6 +162,16 @@ ceiling or area plan or in many, with a tag type and a place for each category. 
 of its last run. Medium risk, because one press can make thousands of them; live Revit verification is required before
 production use.
 
+## Generated tool registration: Legend Labels
+
+The opt-in `legend-labels` surface registers `legend-labels` (Legend Labels, PushButton, annotation, Medium risk, sandbox) in the
+generated firm's **Annotation** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/legend_labels/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Annotation.panel/LegendLabels.pushbutton`. It writes the values of a type next to each
+legend component as text notes, or brings them up to date, in a single undoable step. It changes and deletes only its own notes. It
+is adapted from pyChilizer and is under GPL-3.0-only ([ADR 0011](../decisions/0011-tools-under-gpl.md)); live Revit verification is
+required before production use.
+
 ## Generated tool registration: Pattern Studio
 
 The opt-in `pattern-studio` surface registers `pattern-studio` (Pattern Studio, PushButton,
