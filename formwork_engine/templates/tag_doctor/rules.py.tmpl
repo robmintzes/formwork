@@ -9,7 +9,8 @@
      "on": [{"id", "name", "category", "link": name of the link that it is in, or "", "there": whether it still is}] for what it is on, with a name only where somebody may ask for it,
      "empty": [{"value": "Mark", "of": what lacks it}] of the values that such a tag usually shows and that are empty, "filled": whether another of those is filled in, as far as anybody has to know,
      "sure": whether what is empty is of what the tag points at, and not only of something there,
-     "place": "" or what is wrong with its room or area, "near": the one thing that it could be put on again {"id", "link", "name"}, or None}
+     "place": "" or what is wrong with its room or area, "near": the one thing that it could be put on again {"id", "link", "name"}, or None,
+     "trail": what it is on and how it is drawn, in numbers, when there is something to do with it}
 
 ``notes`` are the text notes in those views: {"id", "view", "views": the ids of all that show it, "text", "at", "along": the direction of its lines, both as (across, up), "box": (left, right, bottom, top) from ``at``, in feet}.
 
@@ -264,7 +265,7 @@ def how_long(number):
 
 
 # What has to be as it was when somebody looked at the list, for anything to be done with a tag.
-KEPT = "view", "owner", "at", "type", "leader", "on"
+KEPT = "view", "owner", "at", "type", "leader", "on", "trail"
 
 
 def is_as_it_was(facts, before, action):

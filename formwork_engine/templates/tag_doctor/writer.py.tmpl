@@ -64,32 +64,11 @@ def _each(doc, tags, ways, reasons):
             reasons[tag.UniqueId] = u"Revit doesn't move it ({}).".format(why.rstrip("."))
 
 
-def _points_of(tag):
-    """The points that a tag is drawn by: its head, and where each leader ends and bends. Moving a tag moves a leader that ends free, too. Raises when Revit doesn't tell one that there has to be:
-    then nobody could say whether it is back."""
-    head = reader.head_of(tag)
-    found = [head]
-    if head is None:
-        raise Refused("Revit doesn't say where it is.")
-    if not refused(lambda: tag.HasLeader)[0]:
-        return found
-    if isinstance(tag, DB.SpatialElementTag):
-        found += [tag.LeaderEnd, tag.LeaderElbow if tag.HasElbow else None]
-    else:
-        is_free = tag.LeaderEndCondition == DB.LeaderEndCondition.Free
-        for reference in tag.GetTaggedReferences():
-            found += [tag.GetLeaderEnd(reference) if is_free else None, refused(lambda: tag.GetLeaderElbow(reference) if tag.HasLeaderElbow(reference) else None)[0]]
-    return found
-
-
 def _all_points(tags, reasons):
-    """{unique id: ``_points_of``}. One without them keeps the reason."""
+    """{unique id: its points, as reader.points_of has them}. One without them keeps the reason: nobody could say whether it is back."""
     found = {}
     for tag in tags:
-        try:
-            points, why = refused(lambda: _points_of(tag))
-        except Refused as reason:
-            points, why = None, u"{}".format(reason)
+        points, why = reader.points_of(tag)
         if points is None:
             reasons[tag.UniqueId] = u"It isn't refreshed, because Revit doesn't say where all of it is ({}).".format(why.rstrip("."))
         else:
@@ -134,10 +113,12 @@ def _refresh(doc, uidoc, tags, warnings):
         pass
     finally:
         try:
-            tour.end()
+            is_back = tour.end()
         except Exception as error:              # the tags are refreshed all the same
             log(u"Tag Doctor: going back failed: {}", error)
-            warnings.append("Revit did not go back to the view that was open before.")
+            is_back = False
+        if not is_back:
+            warnings.append(views.NOT_BACK)
     return reasons
 
 
@@ -145,27 +126,29 @@ def _refresh(doc, uidoc, tags, warnings):
 
 def _delete_alone(doc, tag):
     """Delete a tag. Raises, so that it is taken back, when Revit deletes anything else along with it."""
-    names = dict((eid_int(key), doc.GetElement(key)) for key in tag.GetDependentElements(None))
-    own = eid_int(tag.Id)
+    others = [doc.GetElement(key) for key in tag.GetDependentElements(None)]
+    # Read before: Revit doesn't let anybody ask what is deleted.
+    names, own = dict((eid_int(each.Id), each.Category.Name) for each in others if each is not None and each.Category is not None), eid_int(tag.Id)
     for number in [number for number in [eid_int(key) for key in doc.Delete(tag.Id)] if number != own]:
-        other = names.get(number)
-        name = other.Category.Name if other is not None and other.Category is not None else "something without a name"
-        raise Refused(u"Something else would go with it ({}).".format(name))
+        raise Refused(u"Something else would go with it ({}).".format(names.get(number, "something without a name")))
 
 
 def _again(doc, tag, reference):
-    """Another tag that looks like one that Revit doesn't put on anything any more, which is deleted. Only for tags without a leader, and not for one that somebody has pinned or hidden."""
-    view = doc.GetElement(tag.OwnerViewId)
+    """Another tag that looks like one that Revit doesn't put on anything any more, which is deleted. Only for tags without a leader, and not for one that somebody has pinned or hidden. The views
+    that depend on its own can hide it, or show it in another way, each for itself."""
+    own = doc.GetElement(tag.OwnerViewId)
+    there = [own] + [doc.GetElement(key) for key in own.GetDependentViewIds()]
     if tag.Pinned:
         raise Refused("Revit doesn't put it on another element, and it is pinned, so it isn't replaced by another tag.")
-    if tag.IsHidden(view):
+    if any(tag.IsHidden(view) for view in there):
         raise Refused("Revit doesn't put it on another element, and it is hidden, so it isn't replaced by another tag.")
-    looks, angle = view.GetElementOverrides(tag.Id), refused(lambda: tag.RotationAngle)[0]
+    looks, angle = [view.GetElementOverrides(tag.Id) for view in there], refused(lambda: tag.RotationAngle)[0]
     made = DB.IndependentTag.Create(doc, tag.GetTypeId(), tag.OwnerViewId, reference, False, tag.TagOrientation, tag.TagHeadPosition)
     made.TagHeadPosition = tag.TagHeadPosition
     if angle:
         made.RotationAngle = angle
-    view.SetElementOverrides(made.Id, looks)
+    for view, look in zip(there, looks):
+        view.SetElementOverrides(made.Id, look)
     _delete_alone(doc, tag)
     return made
 

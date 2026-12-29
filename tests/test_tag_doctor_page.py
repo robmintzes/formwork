@@ -987,6 +987,24 @@ await serve("results");
 assert.ok(!shown("progress"));
 ''')
 
+    def test_when_revit_does_not_go_back_to_the_view_the_note_says_so(self):
+        self.run_page(r'''
+await open();
+await look();
+tap($("btn-read"));
+await serve("read_start");
+await serve("open_next");
+await wait(300);
+await serve("read_open");
+await serve("open_next");
+await answer(waiting("read_stop"), {stopped: false, note: "Revit did not go back to the view that was open before."});
+await serve("results");
+assert.equal(note(), "Revit did not go back to the view that was open before."); assert.ok(problem()); assert.ok(shown("cards"));
+tap(primary());
+await serve("start"); await serve("go_on");
+assert.doesNotMatch(note(), /did not go back/);
+''')
+
     def test_closing_the_window_leaves_the_loop_behind(self):
         self.run_page(r'''
 await open();
