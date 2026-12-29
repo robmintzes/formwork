@@ -256,7 +256,7 @@ async function readSheets() {
   await serve("read_stop");
   await serve("results");
 }
-const LOST = "What they were on is gone.", NEAR = "stands beside each", EMPTY = "has no Mark (Doors)", STALE = "out of date",
+const LOST = "What they were on is gone.", NEAR = "stands beside each", EMPTY = "has no Mark (Doors)", STALE = "usually shows are filled in",
   ROOM = "Room 104 has no Name.", TYPED = "say PT-1", COVERED = "say MT-29";
 '''
 
@@ -381,7 +381,7 @@ class RenderTests(unittest.TestCase):
         page = rendered()["tool.js"]
         said = re.findall(r'^    "([^"]+)":', re.search(r"var OVER_MANY = \{(.*?)\n  \};", page, re.S).group(1), re.M)
         said += re.findall(r'var UNSURE = "([^"]+)"', page)
-        self.assertEqual(len(said), 7)
+        self.assertEqual(len(said), 13)
         for sentence in said:
             self.assertIn('"' + sentence + '"', python)
         for start in ("Revit doesn't move it (", "Something else would go with it ("):
@@ -659,7 +659,7 @@ assert.equal(shared.length, 2, shared);
 assert.match(shared[0], /^For the next 2: Tag the material instead\./);
 assert.match(shared[1], /^For the next 2: Delete it in Revit if nobody needs it/);
 assert.ok(!card(TYPED).querySelector(".td-card__fix")); assert.ok(!card("Hide in View").querySelector(".td-card__fix"));
-assert.equal(card(EMPTY).querySelector(".td-card__fix").textContent, "Fill in the Mark of each.");
+assert.equal(card(EMPTY).querySelector(".td-card__fix").textContent, "Fill in the Mark of each. If the tag doesn't show that, refresh it.");
 ''')
 
 
@@ -675,7 +675,7 @@ assert.equal(c.querySelector(".td-card__count").textContent, "2 tags");
 assert.equal(c.querySelector(".td-card__title").textContent, "What they were on is gone.");
 assert.equal(fold(c).textContent, "Show 2 tags"); assert.equal(fold(c).getAttribute("aria-expanded"), "false");
 assert.equal(tags(c).length, 0);
-assert.ok(!act(card(EMPTY)), "no button where there is nothing to press");
+assert.ok(!act(card(ROOM)), "no button where there is nothing to press");
 tap(fold(c));
 assert.equal(fold(card(LOST)).textContent, "Hide 2 tags"); assert.equal(fold(card(LOST)).getAttribute("aria-expanded"), "true");
 assert.equal(tags(card(LOST)).length, 2);
