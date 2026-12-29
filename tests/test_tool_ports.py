@@ -12,6 +12,7 @@ import types
 import unittest
 
 from formwork_engine.adapters import web_host
+from formwork_engine.adapters.ported_tools import TOOLS
 from formwork_engine.adapters.tool_port import render_tool
 from formwork_engine.config import SURFACE_REQUIRES, SURFACES
 from formwork_engine.diagnostics import Diagnostics
@@ -229,6 +230,22 @@ class PreviewFrameTests(unittest.TestCase):
             self.assertAlmostEqual(got, want)
         # An elevation of a plan curve keeps the tool's own frame.
         self.assertIsNone(module.view_axes((1, 0, 0), (0, 0, 1), (0, 0, 1)))
+
+    def test_wpf_is_loaded_before_a_tool_imports_from_it(self):
+        """IronPython finds System.Windows only once somebody has loaded WPF. ``pyrevit`` does that. Without it, the first button that is pressed after
+        Revit has started fails, and works once another one was pressed."""
+        looked = 0
+        for tool in TOOLS:
+            for file in render_tool(profile("bimxbert"), tool).files:
+                if not file.path.endswith(".py"):
+                    continue
+                lines = file.content.decode("utf-8").splitlines()
+                uses = [number for number, line in enumerate(lines) if re.match(r"from System\.Windows\b|import System\.Windows\b", line)]
+                loads = [number for number, line in enumerate(lines) if re.match(r"(from|import) pyrevit\b|clr\.AddReference\(\"WindowsBase\"\)", line)]
+                if uses:
+                    looked += 1
+                    self.assertTrue(loads and min(loads) < min(uses), file.path)
+        self.assertGreaterEqual(looked, 2)
 
 
 if __name__ == "__main__":
