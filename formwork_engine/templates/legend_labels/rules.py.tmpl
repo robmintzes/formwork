@@ -12,7 +12,8 @@ __author__ = {{ author_literal }}
 
 GAP = 0.02                      # feet on the sheet between a component and its label, 0.24"
 SAME_PLACE = 1e-3               # feet
-SAME_HEIGHT = 1e-5              # feet on the sheet
+THE_SAME = 1 - 1e-6             # of what ``shared`` says
+A_LINE = 3.0 / 32 / 12          # feet on the sheet, when Revit doesn't say how high a note is
 BLANK = u"—"               # a dash, for a parameter that is there without a value: a gap that somebody can see
 POSITIONS = "Top Left", "Top Center", "Top Right", "Bottom Left", "Bottom Center", "Bottom Right"
 FIRST_POSITION = "Bottom Left"
@@ -93,6 +94,10 @@ def anchor(box, position, scale):
     return left if side == "Left" else right if side == "Right" else (left + right) / 2, top + GAP * scale if is_above(position) else bottom - GAP * scale
 
 
+def high(height):
+    return height or A_LINE
+
+
 def tops(heights, position):
     """How far above the anchor the top of each note goes. The first is always the top one. ``heights`` are in the view."""
     found, up = [], sum(heights) if is_above(position) else 0.0
@@ -107,14 +112,14 @@ def moved(box, way):
 
 
 def shared(one, two):
-    """How much of two boxes is the same, from 0 to 1."""
+    """(how much of two boxes together is in both, how much of the smaller one is in the other), each from 0 to 1."""
     def size(box):
         return max(box[2] - box[0], SAME_PLACE) * max(box[3] - box[1], SAME_PLACE)
     wide, high = min(one[2], two[2]) - max(one[0], two[0]), min(one[3], two[3]) - max(one[1], two[1])
     if wide < 0 or high < 0:
-        return 0.0
+        return 0.0, 0.0
     both = max(wide, SAME_PLACE) * max(high, SAME_PLACE)
-    return both / (size(one) + size(two) - both)
+    return both / (size(one) + size(two) - both), both / min(size(one), size(two))
 
 
 def near(one, two):
@@ -141,7 +146,15 @@ def dump(record):
 
 
 def _are_numbers(value, count):
-    return isinstance(value, list) and len(value) == count and all(isinstance(each, (int, float)) for each in value)
+    return isinstance(value, list) and len(value) == count and all(isinstance(each, (int, float)) and not isinstance(each, bool) for each in value)
+
+
+def _are_texts(values):
+    return isinstance(values, list) and all(isinstance(each, type(u"")) for each in values)
+
+
+def _are_settings(value):
+    return isinstance(value, dict) and _are_texts(value["names"]) and (value["styles"] is None or isinstance(value["styles"], dict) and _are_texts(list(value["styles"].values())))
 
 
 def load(text):
@@ -149,9 +162,9 @@ def load(text):
     try:
         record = json.loads(text)
         # In IronPython a text is more than any number, so what a number is comes first.
-        fine = _are_numbers([record["version"], record["scale"], record["height"]], 3) and record["version"] <= RECORD and all(_are_numbers(record[name], 2) for name in ("anchor", "at", "by_hand")) and _are_numbers(record["box"], 4) and (
+        fine = _are_numbers([record["version"], record["scale"]], 2) and record["version"] <= RECORD and all(_are_numbers(record[name], 2) for name in ("anchor", "at", "by_hand")) and _are_numbers(record["box"], 4) and (
             record["scale"] > 0 and record["position"] in POSITIONS
-            and all(isinstance(record[name], type(u"")) for name in ("text", "view")) and isinstance(record["settings"], dict))
+            and _are_texts([record[name] for name in ("text", "view", "when")]) and _are_settings(record["settings"]))
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
     return record if fine else None

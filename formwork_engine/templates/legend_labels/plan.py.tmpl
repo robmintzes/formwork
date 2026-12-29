@@ -24,6 +24,7 @@ With ``styles`` every line is a note of its own, because a note has one text typ
 from __future__ import absolute_import, division, print_function
 
 from {{ package }}.words import counted
+import {{ ns }}_labels_owners as owners
 import {{ ns }}_labels_rules as rules
 
 __author__ = {{ author_literal }}
@@ -31,8 +32,9 @@ __author__ = {{ author_literal }}
 GONE, SILENT, HIDDEN = "Its component is gone.", "Its component has no value for these parameters now.", "Its component is hidden in this legend."
 PINNED = "It is pinned. Unpin it first."
 IN_THE_WAY = "Its label is pinned, and a part of it would go. Unpin it first."
+ONE_IS_PINNED = "One line of its label is pinned, and the others need its place. Unpin it first."
+DOUBTFUL = "A copy of another label, with other words in it, is where its label goes. Move that away or delete it first."
 KEPT = "names", "with_names", "position", "style", "styles"         # the settings that a note keeps for the next time
-ALIKE = 0.25            # how much of two boxes has to be the same for one to have taken the place of the other
 
 
 # -- the settings ------------------------------------------------------------------------------
@@ -54,101 +56,10 @@ def settings(snapshot, state):
 def first_state(snapshot):
     """The settings to start with: those of the last run in this view, or else of the one that its copies come from, or no
     parameters yet."""
-    notes = [note for owned in owners(snapshot)[0].values() for note in owned]
-    records = [note["record"] for note in [each for each in notes if each["own"]] or notes]
-    last = max(records, key=lambda record: record.get("when") or "")["settings"] if records else {}
+    copies = [note for owned in owners.owners(snapshot)[0].values() for note in owned]
+    records = [note["record"] for note in [each for each in snapshot["notes"] if each["own"]] or copies]
+    last = max(records, key=lambda record: record["when"])["settings"] if records else {}
     return settings(snapshot, dict(last, remove_old=True))
-
-
-# -- which note belongs to which component -----------------------------------------------------
-
-def _way(note):
-    """How far a note is from where this tool put it, as (x, y)."""
-    return note["place"][0] - note["record"]["at"][0], note["place"][1] - note["record"]["at"][1]
-
-
-def _is_edited(note, text=None):
-    """Whether somebody has written something in a note that the tool didn't, and that isn't what it would write now."""
-    return rules.tidy(note["text"]) not in (rules.tidy(note["record"]["text"]), text)
-
-
-def _together(snapshot):
-    """The copies in this view as sets that were one label: [{line: note}], and how many are none. Copies in this view go
-    together when they were copied by the same distance. In a duplicated legend everything is where it was."""
-    sets, others = [], 0
-    for note in sorted([note for note in snapshot["notes"] if not note["own"]], key=lambda note: (not rules.near(_way(note), (0.0, 0.0)), _is_edited(note))):
-        record, duplicated = note["record"], note["record"]["view"] != snapshot["uid"]
-        there = [each for each in sets if each["component"] == note["component"] and each["view"] == record["view"]
-                 and (duplicated or rules.near(each["way"], _way(note)))]
-        if duplicated and _is_edited(note) and not rules.near(_way(note), (0.0, 0.0)) or there and note["line"] in there[0]["notes"]:
-            others += 1
-        elif there:
-            there[0]["notes"][note["line"]] = note
-        else:
-            sets.append({"component": note["component"], "view": record["view"], "box": record["box"], "way": _way(note), "notes": {note["line"]: note}})
-    return sets, others
-
-
-def _likeness(one, component, way, snapshot):
-    """How much a component looks like the one that a set of copies was made for, when that was moved this way: 1 for the same
-    box in the same place, 0 for no match."""
-    share = rules.shared(rules.moved(one["box"], way), component["box"])
-    if share > 1 - 1e-6:
-        exact = True
-    elif share < ALIKE or any(_is_edited(note) for note in one["notes"].values()):
-        return 0                            # what somebody has written only goes with the very same component
-    else:
-        exact = False
-    if not rules.near(way, one["way"]):
-        # Its component didn't come along, so somebody moved the label. That takes it beside its component, and not away from it.
-        reach = max(one["box"][2] - one["box"][0], one["box"][3] - one["box"][1])
-        same = one["view"] != snapshot["uid"] or one["component"] == component["uid"]
-        if not same or max(abs(each) for each in one["way"]) > reach or any(_is_edited(note) for note in one["notes"].values()):
-            return 0
-    return 1 if exact else share
-
-
-def owners(snapshot):
-    """({component's uid: [its notes]}, [notes whose component is gone], how many copies belong to nothing).
-
-    Revit copies what a note keeps along with it. A copy is the label of a component that has none of its own and stands where the
-    copied label had one: beside a component that was copied along with it, or in a duplicated legend, also when the component was
-    swapped for another type since. Any other copy is somebody's own text by now, and stays."""
-    found, gone = dict((component["uid"], []) for component in snapshot["components"]), []
-    for note in snapshot["notes"]:
-        if note["own"]:
-            found.get(note["component"], gone).append(note)
-    (sets, strays), pairs = _together(snapshot), []
-    for index, one in enumerate(sets):
-        for way in [one["way"]] + ([] if rules.near(one["way"], (0.0, 0.0)) else [(0.0, 0.0)]):
-            for place, component in enumerate(snapshot["components"]):
-                likeness = _likeness(one, component, way, snapshot) if component["box"] is not None and not found[component["uid"]] else 0
-                if likeness:
-                    pairs.append((-likeness, index, place, way))
-    taken = set()
-    for _, index, place, way in sorted(pairs):
-        uid = snapshot["components"][place]["uid"]
-        if index not in taken and not found[uid]:
-            taken.add(index)
-            found[uid] = [dict(note, copied_by=way) for note in sets[index]["notes"].values()]
-    return found, gone, strays + sum(len(one["notes"]) for index, one in enumerate(sets) if index not in taken)
-
-
-def by_hand(note, component):
-    """How far somebody has moved a note away from where this tool would have it, as (x, y). Moving the component, alone or
-    together with its note, doesn't count."""
-    record, way = note["record"], _way(note)
-    before = tuple(record["by_hand"])
-    if note["align"] != rules.alignment(record["position"]):
-        return before                       # its place is another corner of it now
-    if note["own"]:
-        if rules.near(way, (0.0, 0.0)):
-            return before
-        start = rules.anchor(component["box"], record["position"], record["scale"])
-        moved = start[0] - record["anchor"][0], start[1] - record["anchor"][1]
-    else:
-        moved = note["copied_by"]
-    return before[0] + way[0] - moved[0], before[1] + way[1] - moved[1]
 
 
 # -- the plan ----------------------------------------------------------------------------------
@@ -176,61 +87,84 @@ def _parts(lines, chosen):
     return [{"line": line["name"], "text": rules.tidy(line["text"]), "style": chosen["styles"][line["name"]]} for line in lines]
 
 
-def _is_as_wanted(note, part, component, chosen, scale):
-    record, position = note["record"], chosen["position"]
-    return (note["own"] and note["line"] == part["line"] and rules.tidy(note["text"]) == part["text"] and note["style"] == part["style"]
-            and (note["pinned"] or note["align"] == rules.alignment(position)) and rules.near(record["anchor"], rules.anchor(component["box"], position, scale))
-            and rules.near(_way(note), (0.0, 0.0)) and abs(note["height"] - record["height"]) < rules.SAME_HEIGHT)
+def _match(notes, parts):
+    """({line: the note that it takes}, [the notes that are left]). Each line keeps its own note, whatever the order is. From one
+    note for all lines to one for each, or back, a note that is there is used, the one with the most leaders first. A note doesn't
+    become another line's: its leader and its place were meant for the one that it was."""
+    left, taken = list(notes), {}
+    for part in parts:
+        same = [note for note in left if note["line"] == part["line"]]
+        other = sorted([note for note in left if "" in (note["line"], part["line"])], key=lambda note: -note["leaders"])
+        for note in (same or other)[:1]:
+            taken[part["line"]] = note
+            left.remove(note)
+    return taken, left
+
+
+def _are_in_place(parts, taken, component, chosen, scale):
+    """Whether every note is there, says what it should, and is where a run would put it by the heights that Revit measures now. One
+    that somebody has moved isn't before a run has kept that: else nobody could tell it from a component that is moved later."""
+    notes, anchor = [taken.get(part["line"]) for part in parts], rules.anchor(component["box"], chosen["position"], scale)
+    if None in notes:
+        return False
+    ups = rules.tops([rules.high(note["height"]) * scale for note in notes], chosen["position"])
+    return all(note["own"] and rules.tidy(note["text"]) == part["text"] and note["style"] == part["style"]
+               and rules.shared(note["record"]["box"], component["box"])[0] > rules.THE_SAME and rules.near(owners.way_of(note), owners.NOWHERE)
+               and (note["pinned"] or note["align"] == rules.alignment(chosen["position"])
+                    and rules.near(note["place"], (anchor[0] + part["by_hand"][0], anchor[1] + up + part["by_hand"][1])))
+               for part, note, up in zip(parts, notes, ups))
+
+
+def _why_held(notes, parts, taken, left):
+    """Why a label can't be changed now, or ""."""
+    held = [note["held"] for note in notes if note["held"]] + [DOUBTFUL for note in notes if note.get("doubtful")]
+    held += [IN_THE_WAY for note in left if note["pinned"]] + [ONE_IS_PINNED for note in taken.values() if note["pinned"] and len(parts) > 1]
+    return held[0] if held else ""
+
+
+def signature(notes):
+    """What there is of a label, to tell whether it is still what the window showed."""
+    return sorted([note["uid"], rules.tidy(note["text"]), note["pinned"], note["leaders"]] for note in notes)
 
 
 def _row(component, notes, chosen, scale):
     """What happens to one component's label. ``status`` is "new", "update", "same", "none" when there is nothing to write, or
     "held" when it can't be done, with the reason in ``why``. ``parts`` are the notes it takes, and ``drop`` the ids of notes that
-    it had and doesn't take any more. ``leaders`` is whether one of those has a leader. ``moved`` is whether somebody has put it
-    where it is, and ``back`` whether it goes from there to another position now. ``goes`` are the lines that it has now and won't
-    have any more. ``notes`` is what there is of it now."""
+    it had and doesn't take any more, with their number in ``fewer``. ``leaders`` is whether one of those has a leader. ``moved`` is
+    whether somebody has put it where it is, and ``back`` whether it goes from there to another position now. ``goes`` are the lines
+    that it has now and won't have any more. ``notes`` is what there is of it now."""
     lines, missing = rules.lines_of(chosen["names"], component["values"] or {}, chosen["with_names"])
     row = {"uid": component["uid"], "label": component["label"], "detail": component["detail"], "status": "held", "why": _why_not(component, chosen["names"], missing),
-           "lines": [], "missing": missing if component["values"] is not None else [], "parts": [], "drop": [], "silent": [], "goes": [], "edited": False, "moved": False,
-           "back": False, "pinned": False, "copied": False, "leaders": False,
-           "notes": sorted([note["uid"], rules.tidy(note["text"]), note["style"], [round(each, 2) for each in note["place"]], note["pinned"], note["leaders"]] for note in notes)}
+           "lines": [], "missing": missing if component["values"] is not None else [], "parts": [], "drop": [], "fewer": 0, "silent": [], "goes": [], "edited": False,
+           "moved": False, "back": False, "pinned": False, "copied": False, "leaders": False, "notes": signature(notes)}
     if row["why"]:
         return dict(row, missing=[])
     if all(line["blank"] for line in lines):
         why = "Every one of these parameters is empty." if lines else "Its type has none of these parameters."
-        return dict(row, status="none", why=why if chosen["names"] else "", silent=[note for note in notes if note["own"]])
+        return dict(row, status="none", why=why if chosen["names"] else "", silent=notes)
     row["lines"] = [{"text": line["text"], "blank": line["blank"], "style": chosen["style"] if chosen["styles"] is None else chosen["styles"][line["name"]]} for line in lines]
-    parts = _parts(lines, chosen)
-    stays = [each for part in parts for each in part["text"].split(u"\n")]
-    left = sorted(notes, key=lambda note: (-note["place"][1], note["line"]))
-    row["goes"] = [each for note in left for each in rules.tidy(note["text"]).split(u"\n") if each.strip() and each not in stays]
-    places = dict((note["id"], by_hand(note, component)) for note in notes)
+    parts, notes = _parts(lines, chosen), sorted(notes, key=lambda note: (-note["place"][1], note["line"]))
+    (taken, left), stays = _match(notes, parts), [each for part in parts for each in part["text"].split(u"\n")]
+    row["goes"] = [each for note in notes for each in rules.tidy(note["text"]).split(u"\n") if each.strip() and each not in stays]
+    places = dict((note["id"], owners.by_hand(note, component)) for note in notes)
     if any(note["record"]["position"] != chosen["position"] for note in notes):
         # How far it was from one corner of the component says nothing about another corner. It could lie on the component.
-        row["back"] = any(not rules.near(places[note["id"]], (0.0, 0.0)) and not note["pinned"] for note in notes)
-        places = dict((key, (0.0, 0.0)) for key in places)
-    beside, taken = places[left[0]["id"]] if left else (0.0, 0.0), {}       # a new line goes where the others are
-    for part in parts:                      # each line keeps its own note, whatever the order is
-        for note in [note for note in left if note["line"] == part["line"]][:1]:
-            taken[part["line"]] = note
-            left.remove(note)
-    for part in parts:                      # and a note that is left becomes one that is missing, so that its leaders stay
-        if part["line"] not in taken and left:
-            taken[part["line"]] = max(left, key=lambda note: note["leaders"])
-            left.remove(taken[part["line"]])
+        row["back"] = any(not rules.near(places[note["id"]], owners.NOWHERE) and not note["pinned"] for note in notes)
+        places = dict((key, owners.NOWHERE) for key in places)
+    beside = places[notes[0]["id"]] if notes else owners.NOWHERE            # a new line goes where the others are
     for part in parts:
         note = taken.get(part["line"])
         row["parts"].append(dict(part, note=note and note["id"], by_hand=list(places[note["id"]] if note else beside)))
-    row["edited"] = any(_is_edited(note, part["text"]) for part, note in [(part, taken.get(part["line"])) for part in parts] if note) or any(_is_edited(note) for note in left)
-    row["moved"] = any(not rules.near(part["by_hand"], (0.0, 0.0)) for part in row["parts"])
+    row["edited"] = any(owners.is_edited(note, part["text"]) for part in parts for note in [taken.get(part["line"])] if note) or any(owners.is_edited(note) for note in left)
+    row["moved"] = any(not rules.near(part["by_hand"], owners.NOWHERE) for part in row["parts"])
     row["pinned"], row["copied"] = any(note["pinned"] for note in taken.values()), any(not note["own"] for note in notes)
-    row["drop"], row["leaders"] = [note["id"] for note in left], any(note["leaders"] for note in left)
+    row["drop"], row["fewer"], row["leaders"] = [note["id"] for note in left], len(left), any(note["leaders"] for note in left)
     if not notes:
         return dict(row, status="new")
-    if not left and all(part["line"] in taken and _is_as_wanted(taken[part["line"]], part, component, chosen, scale) for part in parts):
+    if not left and _are_in_place(row["parts"], taken, component, chosen, scale):
         return dict(row, status="same")
-    held = [note["held"] for note in notes if note["held"]] + [IN_THE_WAY for note in left if note["pinned"]]
-    return dict(row, status="held" if held else "update", why=held[0] if held else "")
+    why = _why_held(notes, parts, taken, left)
+    return dict(row, status="held" if why else "update", why=why)
 
 
 def _old(notes, why, removes):
@@ -239,18 +173,18 @@ def _old(notes, why, removes):
     notes = sorted(notes, key=lambda note: (-note["place"][1], note["line"]))
     held = [HIDDEN for note in notes if note["hidden"]] + [note["held"] for note in notes if note["held"]] + [PINNED for note in notes if note["pinned"]]
     return {"ids": [note["id"] for note in notes], "text": u" ".join(rules.one_line(note["text"]) for note in notes), "why": why, "goes": removes and not held,
-            "held": held[0] if held else ""}
+            "held": held[0] if held else "", "notes": signature(notes)}
 
 
 def build(snapshot, state):
     """{"settings", "scale", "rows", "old", "strays", "counts", "primary"}"""
     chosen = settings(snapshot, state)
-    found, gone, strays = owners(snapshot)
+    found, gone, strays = owners.owners(snapshot)
     rows = [_row(component, found[component["uid"]], chosen, snapshot["scale"]) for component in snapshot["components"]]
     # Parameters that nothing here has say nothing about the labels: they can be another legend's, or have another name by now.
     known = any(name in (component["values"] or {}) for component in snapshot["components"] for name in chosen["names"])
     lost = [[note for note in gone if note["component"] == uid] for uid in sorted(set(note["component"] for note in gone))]
-    old = [_old(notes, GONE, chosen["remove_old"]) for notes in lost] if chosen["names"] else []
+    old = [_old(notes, GONE, chosen["remove_old"]) for notes in lost] if known else []
     for row in rows:
         silent = row.pop("silent")
         old += [_old(silent, SILENT, chosen["remove_old"])] if silent and known else []
@@ -291,9 +225,9 @@ def surprises(shown, now):
         elif says(row) != says(then):
             found.append({"name": name_of(row), "what": "Its label has changed, or what it will say."})
     found += [{"name": name_of(row), "what": "It is gone from this legend."} for row in shown["rows"] if row["uid"] in before]
-    then, going = [set((each["text"], tuple(each["ids"])) for each in plan["old"] if each["goes"]) for plan in (shown, now)]
-    found += [{"name": text, "what": "This old label would go, too."} for text, _ in sorted(going - then)]
-    found += [{"name": text, "what": "This old label would not go, or not as it was."} for text, _ in sorted(then - going)]
+    then, going = [[(each["text"], each["notes"]) for each in plan["old"] if each["goes"]] for plan in (shown, now)]
+    found += [{"name": each[0], "what": "This old label would go, too, or not as it was."} for each in going if each not in then]
+    found += [{"name": each[0], "what": "This old label would not go anymore."} for each in then if each[0] not in [other[0] for other in going]]
     if shown["scale"] != now["scale"]:
         found.append({"name": "", "what": "The legend has another scale."})
     if shown["settings"] != now["settings"]:
@@ -303,9 +237,9 @@ def surprises(shown, now):
 
 # -- after a run -------------------------------------------------------------------------------
 
-def record_for(part, chosen, scale, view, box, anchor, at, height, when):
+def record_for(part, chosen, scale, view, box, anchor, at, when):
     """What a note keeps. ``at`` is its place as Revit gives it, and ``by_hand`` is how much of that is somebody's own doing."""
-    return {"view": view, "box": list(box), "anchor": list(anchor), "at": list(at), "by_hand": list(part["by_hand"]), "height": height, "position": chosen["position"],
+    return {"view": view, "box": list(box), "anchor": list(anchor), "at": list(at), "by_hand": list(part["by_hand"]), "position": chosen["position"],
             "scale": scale, "text": part["text"], "when": when, "settings": dict((name, chosen[name]) for name in KEPT)}
 
 

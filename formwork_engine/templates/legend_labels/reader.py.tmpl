@@ -34,10 +34,14 @@ def _shown(element, which):
 
 
 def _value(parameter):
-    """A parameter's value as Revit shows it, with units, or None without one."""
-    if not parameter.HasValue:
+    """A parameter's value as Revit shows it, with units, or None without one. Raises when Revit has one and doesn't show it."""
+    kind = parameter.StorageType
+    if not parameter.HasValue or kind == DB.StorageType.ElementId and parameter.AsElementId() == DB.ElementId.InvalidElementId:
         return None
-    return parameter.AsString() if parameter.StorageType == DB.StorageType.String else parameter.AsValueString()
+    text = parameter.AsString() if kind == DB.StorageType.String else parameter.AsValueString()
+    if text is None and kind != DB.StorageType.String:
+        raise ValueError("Revit has a value and doesn't show it.")
+    return text
 
 
 def _values(kind):
@@ -76,8 +80,8 @@ def _component(doc, component, view, types):
     kind = doc.GetElement(parameter.AsElementId()) if parameter is not None else None
     if not isinstance(kind, DB.ElementType):
         return dict(found, why="Revit does not say which type it shows.")
-    if _is_newer(doc, kind):
-        return dict(found, why="Its type was changed in the central model. Reload Latest, then come back.")
+    if _is_newer(doc, component) or _is_newer(doc, kind):
+        return dict(found, why="It or its type was changed in the central model. Reload Latest, then come back.")
     if kind.UniqueId not in types:
         types[kind.UniqueId] = _values(kind)
     return dict(found, why="" if found["box"] else "Revit does not say where it is.", **types[kind.UniqueId])
@@ -106,12 +110,6 @@ def _held(doc, note):
     return ""
 
 
-def _is_hidden(doc, view, uid, shown):
-    """Whether a component is in this view, and isn't shown."""
-    element = doc.GetElement(uid) if uid not in shown else None
-    return element is not None and element.OwnerViewId == view.Id
-
-
 def _notes(doc, view, shown):
     found = []
     for note in DB.FilteredElementCollector(doc).OfClass(DB.TextNote).WherePasses(DB.ElementOwnerViewFilter(view.Id)):
@@ -120,7 +118,7 @@ def _notes(doc, view, shown):
             kind = doc.GetElement(note.GetTypeId())
             found.append(dict(mark, id=eid_int(note.Id), uid=note.UniqueId, text=note.Text, style=kind.UniqueId if kind is not None else "", place=place_of(note),
                               align=side_of(note), height=note.Height, leaders=int(note.LeaderCount), pinned=bool(note.Pinned), held=_held(doc, note),
-                              hidden=_is_hidden(doc, view, mark["component"], shown)))
+                              hidden=mark["own"] and mark["component"] not in shown and doc.GetElement(mark["component"]) is not None))
     return found
 
 

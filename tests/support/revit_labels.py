@@ -124,7 +124,7 @@ def text_options(kind):
 
 class FamilyType(revit_legends.ElementType):
     """A door type and the like. ``says`` is [(name, value)]: a text, None without a value, or (what Revit shows,) for a number, which
-    says "0.00" without one."""
+    says "0.00" without one. An id is one of another element."""
 
     def __init__(self, doc, family, name, says):
         revit_legends.ElementType.__init__(self, doc, "{0} : {1}".format(family, name))
@@ -137,6 +137,10 @@ class FamilyType(revit_legends.ElementType):
     def _parameter(self, name, value):
         if name in self.broken:
             return plain(Definition=plain(Name=name))           # everything else about it fails
+        if isinstance(value, ElementId):
+            there = self.Document.GetElement(value)
+            return plain(Definition=plain(Name=name), HasValue=True, StorageType="ElementId", AsElementId=staticmethod(lambda: value),
+                         AsValueString=staticmethod(lambda: there._name if there else "<None>" if value == NONE else None))
         number = isinstance(value, tuple)
         return plain(Definition=plain(Name=name), HasValue=value is not None and value != (None,), StorageType="Double" if number else "String",
                      AsString=staticmethod(lambda: None if number else value), AsValueString=staticmethod(lambda: (value[0] or "0.00") if number else value))
@@ -209,7 +213,7 @@ def modules(doc, alerts=None):
     for kind in (TextNote, TextNoteType):
         setattr(db, kind.__name__, kind)
     db.SubTransaction = revit_grids.SubTransaction
-    db.ElementType, db.TextNoteOptions, db.StorageType = revit_legends.ElementType, text_options, plain(String="String", Double="Double")
+    db.ElementType, db.TextNoteOptions, db.StorageType = revit_legends.ElementType, text_options, plain(String="String", Double="Double", ElementId="ElementId")
     db.ViewType = plain(Legend="Legend", FloorPlan="FloorPlan", DraftingView="DraftingView")
     db.HorizontalTextAlignment, db.VerticalTextAlignment = plain(Left="Left", Center="Center", Right="Right"), plain(Top="Top", Middle="Middle", Bottom="Bottom")
     system = found["System"]

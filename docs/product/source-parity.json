@@ -1411,6 +1411,7 @@
           "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/Tag Legend.pushbutton/tag_legend_core.py",
           "targets": [
             "formwork_engine/templates/legend_labels/rules.py.tmpl",
+            "formwork_engine/templates/legend_labels/owners.py.tmpl",
             "formwork_engine/templates/legend_labels/plan.py.tmpl"
           ]
         },

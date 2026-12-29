@@ -23,7 +23,6 @@ __author__ = {{ author_literal }}
 
 UNDO = "Legend Labels"
 OTHERWISE = "Revit or another add-in changed this label afterward. Look at it."
-A_LINE = 3.0 / 32 / 12          # feet on the sheet, when Revit doesn't say how high a note is
 
 
 class _Nothing(Refused):
@@ -84,13 +83,13 @@ class Labels(object):
         side, anchor = getattr(DB.HorizontalTextAlignment, rules.alignment(position)), rules.anchor(box, position, self.scale)
         notes = [self._note(part, side, anchor) for part in row["parts"]]
         self.doc.Regenerate()                   # only now does Revit know how high the notes are, on the sheet
-        ups = rules.tops([(note.Height or A_LINE) * self.scale for note in notes], position)
+        ups = rules.tops([rules.high(note.Height) * self.scale for note in notes], position)
         for part, note, up in zip(row["parts"], notes, ups):
             self._put(part, note, (anchor[0], anchor[1] + up))
         self.doc.Regenerate()
         for part, note in zip(row["parts"], notes):
             self._check(part, note)
-        kept = [plans.record_for(part, self.chosen, self.scale, self.view.UniqueId, box, anchor, reader.place_of(note), note.Height, self.when)
+        kept = [plans.record_for(part, self.chosen, self.scale, self.view.UniqueId, box, anchor, reader.place_of(note), self.when)
                 for part, note in zip(row["parts"], notes)]
         for part, note, record in zip(row["parts"], notes, kept):
             stamps.write(note, row["uid"], part["line"], record)
@@ -115,11 +114,9 @@ class Labels(object):
         return note
 
     def _put(self, part, note, place):
-        """Move a note to its place. One that is pinned stays, and the difference counts as somebody's own doing, unless it is
-        aligned to another side: then nobody can tell how large it is."""
+        """Move a note to its place. One that is pinned stays. That isn't kept as somebody's own doing, so once it is unpinned, it
+        goes where it belongs."""
         if note.Pinned:
-            there, aligned = reader.place_of(note), reader.side_of(note) == rules.alignment(self.chosen["position"])
-            part["by_hand"] = [there[0] - place[0], there[1] - place[1]] if aligned else [0.0, 0.0]
             return
         wanted = place[0] + part["by_hand"][0], place[1] + part["by_hand"][1]
         if not rules.near(reader.place_of(note), wanted):
@@ -139,9 +136,8 @@ class Labels(object):
         found = []
         for row, part, uid, record in self.written:
             note = self.doc.GetElement(uid)
-            mark = None if note is None else stamps.read(note)
-            same = mark is not None and mark["own"] and mark["component"] == row["uid"] and not self._differs(part, note) and rules.near(reader.place_of(note), record["at"])
-            if not same and row not in found:
+            wanted = {"own": True, "component": row["uid"], "line": part["line"], "record": rules.load(rules.dump(record))}
+            if (note is None or stamps.read(note) != wanted or self._differs(part, note) or not rules.near(reader.place_of(note), record["at"])) and row not in found:
                 found.append(row)
         return found
 

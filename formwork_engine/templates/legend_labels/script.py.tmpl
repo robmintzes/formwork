@@ -13,6 +13,7 @@ from pyrevit import forms, revit
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.bridge import expose
 from {{ package }}.log import log
+import {{ ns }}_labels_owners as owners
 import {{ ns }}_labels_plan as plans
 import {{ ns }}_labels_reader as reader
 import {{ ns }}_labels_rules as rules
@@ -68,7 +69,7 @@ class LegendLabelsWindow(WebToolWindow):
         found = self._look()
         return {"title": self.doc.Title, "view": found["view"], "scale": found["scale"], "components": len(found["components"]),
                 "parameters": rules.coverage([component["values"] or {} for component in found["components"]]),
-                "styles": found["styles"], "positions": list(rules.POSITIONS), "state": plans.first_state(found), "again": any(plans.owners(found)[0].values())}
+                "styles": found["styles"], "positions": list(rules.POSITIONS), "state": plans.first_state(found), "again": any(note["own"] for note in found["notes"]) or any(owners.owners(found)[0].values())}
 
     @expose
     def client_error(self, message="", stack=""):
@@ -88,8 +89,9 @@ class LegendLabelsWindow(WebToolWindow):
         plan = plans.build(found, self.state)
         self.plan = plan
         boxes = dict((component["uid"], component["box"]) for component in found["components"])
+        old = [dict((key, value) for key, value in each.items() if key not in ("ids", "notes")) for each in plan["old"]]
         rows = [dict(((key, value) for key, value in row.items() if key not in ("parts", "drop", "notes")), size=self._on_the_sheet(boxes[row["uid"]])) for row in plan["rows"]]
-        return dict(plan, rows=rows, revision=self.revision)
+        return dict(plan, rows=rows, old=old, revision=self.revision)
 
     def _on_the_sheet(self, box):
         return None if box is None else [12.0 * (box[2] - box[0]) / self.snapshot["scale"], 12.0 * (box[3] - box[1]) / self.snapshot["scale"]]
