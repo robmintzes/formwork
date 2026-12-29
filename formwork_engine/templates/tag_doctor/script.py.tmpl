@@ -167,9 +167,9 @@ class TagDoctorWindow(WebToolWindow):
 
     @expose
     def results(self):
-        """The list: {"revision", "causes": [{"id", "finding", "title", "fix", "action": "refresh", "reattach", "delete" or "", "views": in how many views they are, "time": about how
+        """The list: {"revision", "causes": [{"id", "finding", "title", "fix", "action": "refresh", "reattach", "delete" or "", "views": how many views they belong to, "time": about how
         long it takes to open those, "rows": [{"id", "tag", "prints": what it says, or None when nobody
-        knows, "on", "view", "sheet", "sheet_name", "what"}]}], "counts": {finding: how many}, "wrong": how many print wrong, "fine", "checked", "changed": whether the project has changed since,
+        knows, "on", "owner": number of the view that it belongs to, "view": the name of the one that shows it, "sheet", "sheet_name", "what"}]}], "counts": {finding: how many}, "wrong": how many print wrong, "fine", "checked", "changed": whether the project has changed since,
         "reading": what can still be read by opening sheets, or None: {"tags", "sheets", "time": in words, "more": tags in views that are on no sheet, "views": how many of those, "time_all"}}."""
         self._at_home()
         model = self._model()
@@ -177,7 +177,7 @@ class TagDoctorWindow(WebToolWindow):
         on_sheets, others = [stop for stop in stops if stop["prints"]], [stop for stop in stops if not stop["prints"]]
         reading = {"tags": sum(len(stop["tags"]) for stop in on_sheets), "sheets": len(on_sheets), "time": rules.how_long(len(on_sheets)),
                    "more": sum(len(stop["tags"]) for stop in others), "views": len(others), "time_all": rules.how_long(len(stops))} if stops else None
-        asked = "id", "tag", "prints", "on", "view", "sheet", "sheet_name", "what"
+        asked = "id", "tag", "prints", "on", "owner", "view", "sheet", "sheet_name", "what"
         causes = [dict(cause, rows=[dict((key, row[key]) for key in asked) for row in cause["rows"]]) for cause in model["causes"]]
         return dict(dict((key, model[key]) for key in ("counts", "wrong", "fine", "checked")), revision=self.revision, causes=causes, changed=self.changed, reading=reading)
 
@@ -263,8 +263,8 @@ class TagDoctorWindow(WebToolWindow):
 
     @expose
     def act(self, action="", ids=None, revision=None):
-        """Do what a cause offers, "refresh", "reattach" or "delete", with these tags of the last ``results``. Returns rules.report. Each tag is looked at again first. Ask for ``results``
-        after it."""
+        """Do what a cause offers, "refresh", "reattach" or "delete", with these tags of the last ``results``. Returns rules.report, and with it "unread": how many
+        of them nobody can judge until their sheet is read again. Each tag is looked at again first. Ask for ``results`` after it."""
         self._at_home(writes=True)
         rows = dict((row["id"], row) for row in self.model["rows"]) if self.model is not None and revision == self.revision else {}
         if not ids or any(key not in rows or rows[key]["action"] != action for key in ids):
@@ -286,7 +286,7 @@ class TagDoctorWindow(WebToolWindow):
                     self._look_beside(tag)
         # Its own changes are in the list. When Revit isn't sure what is left of them, nobody knows what else is.
         self.changed = before or done["summary"] == writer.UNSURE
-        return done
+        return dict(done, unread=len([row for row in self._model()["rows"] if row["finding"] == rules.UNREAD and row["id"] in ids]))
 
     @staticmethod
     def _place(row):

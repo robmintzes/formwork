@@ -964,10 +964,10 @@
   function apply(cause, ids) {
     var action = cause.action, revision = S.list.revision;
     var rows = cause.rows.filter(function (row) { return ids.indexOf(row.id) >= 0; });
-    var unread = S.list.counts.unread || 0, views = {};
-    rows.forEach(function (row) { views[row.sheet + "\n" + row.view] = true; });
+    var views = {};
+    rows.forEach(function (row) { views[row.owner] = true; });
     var run = begin("act");
-    S.acting = { action: action, number: ids.length, views: rows.length === cause.rows.length ? cause.views : Object.keys(views).length };
+    S.acting = { action: action, number: ids.length, views: Object.keys(views).length };
     hideReport();
     paint();
     focusOn($("headline"));
@@ -978,7 +978,7 @@
       if (S.broken) { answeredBroken(done); return; }
       if (!live(run)) return;
       if (!done || !done.summary) throw new Error("Revit did not say what happened.");
-      showDone(done, action, rows, unread);
+      showDone(done, action, rows);
       finish(run);
     }, function (error) {
       report("act failed: " + reasonOf(error), error.stack);
@@ -1028,7 +1028,8 @@
   }
   function overMany(words) {
     if (has(OVER_MANY, words)) return OVER_MANY[words];
-    return words.replace(/^Revit doesn't move it \(/, "Revit doesn't move them (").replace(/^Something else would go with it \(/, "Something else would go with them (");
+    return words.replace(/^Revit doesn't move it \(/, "Revit doesn't move them (").replace(/^Something else would go with it \(/, "Something else would go with them (")
+      .replace(/^It isn't refreshed, because Revit doesn't say where all of it is \(/, "They aren't refreshed, because Revit doesn't say where all of each is (");
   }
   function named(each) {
     return each.number > 1 ? [num(each.number) + " x " + each.thing[0], overMany(each.thing[1])] : [each.thing[0], each.thing[1]];
@@ -1096,7 +1097,7 @@
     focusOn($("result"));
     paintGoto();
   }
-  function showDone(done, action, rows, unread) {
+  function showDone(done, action, rows) {
     var all = done.rows || [], warnings = done.warnings || [], verb = ACTIONS[action].done;
     var stayed = all.filter(function (row) { return row.reason; });
     var noted = all.filter(function (row) { return row.note && !row.reason; });
@@ -1119,7 +1120,7 @@
     if (action === "refresh" && !failed && !unsure) {
       var held = stayed.map(function (row) { return row.id; });
       S.pending = { ids: rows.map(function (row) { return row.id; }).filter(function (id) { return held.indexOf(id) < 0; }),
-        unread: unread, summary: done.summary, sheets: where, tail: tail, left: left };
+        unread: done.unread || 0, summary: done.summary, sheets: where, tail: tail, left: left };
       return;
     }
     say(sentence(title) + " " + where + " " + tail + left);
@@ -1138,9 +1139,8 @@
         else wrong.push(row);
       });
     });
-    // A material tag is not read again until its sheet is, and the list only says how many such tags there are.
-    var unread = Math.max(0, Math.min((S.list.counts.unread || 0) - pending.unread, total - wrong.length - other));
-    var number = wrong.length, one = total === 1, verdict = "", lines = [];
+    // A material tag is not read again until its sheet is.
+    var unread = pending.unread, number = wrong.length, one = total === 1, verdict = "", lines = [];
     if (number) {
       var what = wrong.every(function (row) { return row.prints === ""; }) ? "nothing" : "“?”";
       var who = number < total ? num(number) + " of them" : one ? "It" : total === 2 ? "Both" : "They all";

@@ -191,7 +191,7 @@ def _on(tag):
 def _row(tag, found, views):
     view = views.get(tag["view"], {"name": "", "sheet": "", "sheet_name": ""})
     text = None if found["finding"] == UNREAD or tag["text"] is None else on_one_line(tag["text"])
-    return {"id": tag["id"], "tag": tag["type"], "prints": text, "on": _on(tag), "view_id": tag["view"], "view": view["name"], "sheet": view["sheet"], "sheet_name": view["sheet_name"], "finding": found["finding"],
+    return {"id": tag["id"], "tag": tag["type"], "prints": text, "on": _on(tag), "view_id": tag["view"], "owner": tag["owner"], "view": view["name"], "sheet": view["sheet"], "sheet_name": view["sheet_name"], "finding": found["finding"],
             "cause": found["cause"], "title": found["title"], "fix": found["fix"], "action": found["action"], "what": found["what"]}
 
 
@@ -220,21 +220,24 @@ def build(tags, notes, views, marks):
         mark = typed_mark(note["text"], marks) if note["id"] not in taken and views[note["view"]]["model"] else ""
         if mark:
             found = _finding(TYPED, (mark,), u"Text notes that say {}, the Mark of the material {}.".format(mark, marks[mark]), "Tag the material instead. A typed mark stays as it is when the material changes.")
-            rows.append(_row({"id": note["id"], "type": "Text note", "text": note["text"], "on": [], "view": note["view"]}, found, views))
+            rows.append(_row({"id": note["id"], "type": "Text note", "text": note["text"], "on": [], "view": note["view"], "owner": note["view"]}, found, views))
     counts = dict((finding, len([row for row in rows if row["finding"] == finding])) for finding, _ in FINDINGS)
     counts[UNREAD] = len([row for row in rows if row["finding"] == UNREAD])
     return {"rows": rows, "causes": causes_of(rows), "counts": counts, "wrong": sum(counts[finding] for finding in WRONG), "fine": fine, "checked": len(tags)}
 
 
 def causes_of(rows):
-    """[{"id", "finding", "title", "fix", "action", "views": in how many views they are, "time": about how long it takes to open those, in words, "rows": the tags, by sheet and view}], those that print wrong first, and the biggest first among equals. Tags that aren't read yet have no
-    cause: the page offers to read them."""
+    """[{"id", "finding", "title", "fix", "action", "views": how many views they belong to, "time": about how long it takes to open those, in words, "rows": the tags, by sheet and view}], those
+    that print wrong first, and the biggest first among equals. Tags that aren't read yet have no cause: the page offers to read them."""
     found, order = {}, [finding for finding, _ in FINDINGS]
     for row in rows:
         if row["finding"] != UNREAD:
             found.setdefault(row["cause"], []).append(row)
-    made = [{"id": u" | ".join(cause), "finding": same[0]["finding"], "title": same[0]["title"], "fix": same[0]["fix"], "action": same[0]["action"],
-             "views": len(set(row["view_id"] for row in same)), "time": how_long(len(set(row["view_id"] for row in same))), "rows": sorted(same, key=lambda row: (not row["sheet"], natural(row["sheet"]), natural(row["view"]), natural(row["tag"]), row["id"]))} for cause, same in found.items()]
+    made = []
+    for cause, same in found.items():
+        owners = len(set(row["owner"] for row in same))
+        made.append({"id": u" | ".join(cause), "finding": same[0]["finding"], "title": same[0]["title"], "fix": same[0]["fix"], "action": same[0]["action"], "views": owners, "time": how_long(owners),
+                     "rows": sorted(same, key=lambda row: (not row["sheet"], natural(row["sheet"]), natural(row["view"]), natural(row["tag"]), row["id"]))})
     return sorted(made, key=lambda cause: (order.index(cause["finding"]), -len(cause["rows"]), cause["title"]))
 
 

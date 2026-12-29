@@ -392,7 +392,8 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(len(said), 13)
         for sentence in said:
             self.assertIn('"' + sentence + '"', python)
-        for start in ("Revit doesn't move it (", "Something else would go with it ("):
+        for start in ("Revit doesn't move it (", "Something else would go with it (", "It isn't refreshed, because Revit doesn't say where all of it is ("):
+            self.assertIn("replace(/^" + start.replace("(", "\\("), page)
             self.assertIn(start, python)
 
     def test_text_is_never_under_12px_and_colors_come_from_tokens(self):
@@ -1529,11 +1530,12 @@ await open();
 await look();
 const still = async (keep, unread) => {
   tap(act(card(EMPTY)));
-  await serve("act");
+  const asked = waiting("act"), done = (await python(asked)).result;
+  assert.equal(done.unread, 0);
+  await answer(asked, {...done, unread});
   const message = waiting("results"), list = (await python(message)).result;
   const cause = list.causes.find(c => c.title.includes("has no Mark (Doors)"));
   cause.rows = cause.rows.slice(0, keep);
-  list.counts.unread += unread;
   await answer(message, list);
 };
 await still(1, 0);
@@ -1552,11 +1554,11 @@ assert.equal($("reading-box").scrolled.block, "nearest");
     def test_03_a_refresh_says_what_it_does_and_one_of_many_views_is_looked_at_first(self):
         self.run_page(r'''
 await open();
-const rows = n => Array.from({length: n}, (_, i) => ({id: n + "-" + i, tag: "T", prints: "?", on: "", view: "Plan " + (i % 40), sheet: "A-101", sheet_name: "Level 1", what: ""}));
+const rows = n => Array.from({length: n}, (_, i) => ({id: n + "-" + i, tag: "T", prints: "?", on: "", owner: String(i % 40), view: "Plan " + (i % 40), sheet: "A-101", sheet_name: "Level 1", what: ""}));
 const cause = (id, number, views, time) => ({id, finding: "nothing", title: id, fix: "", action: "refresh", views, time, rows: rows(number)});
 tap(primary()); await serve("start"); await served("go_on");
 await answer(waiting("results"), {revision: 1, changed: false, checked: 90, wrong: 90, fine: 0, reading: null, counts: {nothing: 90},
-  causes: [cause("Many", 82, 40, "about 10 minutes"), cause("Few", 3, 2, "less than a minute"), cause("Alone", 1, 1, "less than a minute")]});
+  causes: [cause("Many", 82, 40, "about 10 minutes"), {...cause("Few", 3, 2, "less than a minute"), rows: rows(3).map((row, i) => ({...row, owner: i ? "one" : "two"}))}, cause("Alone", 1, 1, "less than a minute")]});
 const can = title => card(title).querySelector(".td-card__can").textContent;
 assert.equal(can("Many"), "Refresh moves each tag a little and back, so that Revit works out its text again. Revit opens their 40 views for that " +
   "(about 10 minutes), and it can't be stopped. One Undo takes it back. Show the tags to refresh them.");

@@ -164,6 +164,9 @@ class LookTests(ToolCase):
         self.assertEqual(self.look("active")["checked"], 1, "only what is on this sheet")
         everything = {row["id"]: row["view"] for row in (self.look("all"), self.window.model)[1]["rows"]}
         self.assertEqual([everything.get(tag.UniqueId) for tag in tags], ["Level 3 - North", "Level 3 - South", "Level 3", "Level 3"])
+        cause = next(cause for cause in self.window.results()["causes"] if any(row["id"] == tags[0].UniqueId for row in cause["rows"]))
+        rows = [row for row in cause["rows"] if row["view"].startswith("Level 3")]
+        self.assertEqual((len(rows), {row["owner"] for row in rows}, cause["views"]), (2, {str(whole.Id.Value)}, len({row["owner"] for row in cause["rows"]})), "a refresh opens the whole plan, once")
 
     def test_parts_of_a_plan_that_overlap(self):
         """A tag prints where it is shown, and that part has to be drawn for it."""
@@ -658,7 +661,7 @@ class ActTests(ToolCase):
         doc, old = self.doc, self.doc.old
         old.Pinned, before = True, None
         before = self.everything()
-        self.assertEqual(self.act("refresh", old), {"status": "success", "summary": "Refreshed 1 tag", "rows": [], "warnings": []})
+        self.assertEqual(self.act("refresh", old), {"status": "success", "summary": "Refreshed 1 tag", "rows": [], "warnings": [], "unread": 0})
         self.assertEqual((self.everything(), old.TagText), (before, "105"))
         self.assertEqual([event for event in doc.events if not event.startswith("start")], ["commit Tag Doctor: refresh tags"] * 2 + ["one step: Tag Doctor: refresh tags"])
         model = self.window.results()
@@ -685,7 +688,7 @@ class ActTests(ToolCase):
         model = self.window.results()
         self.assertEqual(self.cause_of(model, tag)[2], "refresh")
         done = self.window.act("refresh", [tag.UniqueId], model["revision"])
-        self.assertEqual((done["status"], self.ui.open), ("success", [doc.views["first"].Id]))
+        self.assertEqual((done["status"], done["unread"], self.ui.open), ("success", 1, [doc.views["first"].Id]))
         model = self.window.results()
         self.assertEqual((model["reading"]["tags"], self.cause_of(model, tag)), (1, None))
         self.read()
@@ -795,7 +798,7 @@ class ActTests(ToolCase):
     def test_reattach(self):
         doc, tag = self.doc, self.doc.beside
         tag.angle, head = 0.5, tag.head
-        self.assertEqual(self.act("reattach", tag), {"status": "success", "summary": "Reattached 1 tag", "rows": [], "warnings": []})
+        self.assertEqual(self.act("reattach", tag), {"status": "success", "summary": "Reattached 1 tag", "rows": [], "warnings": [], "unread": 0})
         self.assertEqual((tag in doc.all(), tag.on[0].ElementId, tag.head, tag.TagText), (True, doc.free.Id, head, "106"))
         self.assertEqual(doc.events[-1], "one step: Tag Doctor: reattach tags")
         self.assertIsNone(self.cause_of(self.window.results(), tag))
@@ -867,7 +870,7 @@ class ActTests(ToolCase):
 
     def test_delete(self):
         doc = self.doc
-        self.assertEqual(self.act("delete", *doc.lost), {"status": "success", "summary": "Deleted 2 tags", "rows": [], "warnings": []})
+        self.assertEqual(self.act("delete", *doc.lost), {"status": "success", "summary": "Deleted 2 tags", "rows": [], "warnings": [], "unread": 0})
         self.assertEqual([tag in doc.all() for tag in doc.lost], [False, False])
         self.assertEqual(self.window.results()["checked"], 19)
         self.use(revit.project())
