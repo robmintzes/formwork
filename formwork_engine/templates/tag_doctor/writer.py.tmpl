@@ -91,7 +91,7 @@ def _all_points(tags, reasons):
         except Refused as reason:
             points, why = None, u"{}".format(reason)
         if points is None:
-            reasons[tag.UniqueId] = u"It isn't refreshed, because Revit doesn't tell enough about its leader ({}).".format(why.rstrip("."))
+            reasons[tag.UniqueId] = u"It isn't refreshed, because Revit doesn't say where all of it is ({}).".format(why.rstrip("."))
         else:
             found[tag.UniqueId] = points
     return found

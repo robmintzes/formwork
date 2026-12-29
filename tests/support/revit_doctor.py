@@ -3,8 +3,8 @@
 
 It is not evidence about Revit. What it does the same is what Autodesk documents, or what the original tool measured in Revit 2024 and 2025: a material tag has no text until its view is
 drawn, a tag that lost something in a link gives no reference to it, an empty value prints a question mark and the values run together, the active view can't be changed while a transaction is
-open, Revit can't close its last view, a sheet that is open draws the views on it, and of a user who is in a view on a sheet Revit names that view as the open one until another is opened. What nobody knows can be switched: ``late`` has a view drawn only at the second look, ``never_again`` has
-Revit refuse to put a tag that is on nothing on something, and ``stays`` keeps a tag from moving back.
+open, Revit can't close its last view, a sheet that is open draws the views on it, and of a user who is in a view on a sheet Revit names that view as the open one until another is opened. What nobody knows can be switched: ``late`` has a view drawn only at the second look, ``pulls`` has a
+tag jump when it is put on something, ``never_again`` has Revit refuse to put a tag that is on nothing on something, and ``stays`` keeps a tag from moving back.
 
 Runs on CPython 3 and IronPython 2.7: ASCII source, no f-strings, no annotations.
 """
@@ -288,6 +288,8 @@ class IndependentTag(Tag):
         if self.Document.never_again and not self.GetTaggedReferences():
             raise Refusal("The tag does not have a valid reference.")
         self.on = (self.on if self.Document.keeps_lost else self.GetTaggedReferences()) + list(references)
+        if self.Document.pulls:
+            self.head = self.head + XYZ(0.5, 0, 0)
 
     @property
     def RotationAngle(self):
@@ -499,6 +501,7 @@ class Document(revit_curves.Document):
 
     def __init__(self, title="Harbor Library"):
         revit_curves.Document.__init__(self, title)
+        self.pulls = False
         self.keeps_lost, self.year, self.late, self.never_again, self.refuses_tags, self.stays, self.IsDetached, self.newer, self.worksets, self.warnings = False, 2026, False, False, False, (), False, {}, [], []
 
     def add(self, element):

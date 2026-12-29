@@ -212,9 +212,9 @@ class Project(object):
         return [view for view, frame in frames if at is None or frame is None or not is_outside(at, frame, 0)]
 
     def shows(self, view, key):
-        """Whether Revit draws a tag in a view. Only known of a view that is drawn, that nobody has isolated anything in, and that has no dependent views, which show other parts."""
+        """Whether Revit draws a tag in a view. Only known of a view that is drawn and that nobody has isolated anything in."""
         number = eid_int(view.Id)
-        if number not in self.now or view.IsTemporaryHideIsolateActive() or list(view.GetDependentViewIds()):
+        if number not in self.now or view.IsTemporaryHideIsolateActive():
             return True
         if number not in self._shown:
             self._shown[number] = set(eid_int(each) for each in DB.FilteredElementCollector(self.doc, view.Id).ToElementIds())
@@ -229,10 +229,10 @@ class Project(object):
         return eid_int(room.Id) in self._twice
 
     def marks(self):
-        """{mark in capitals: name} of the materials of the project."""
+        """{mark in capitals: name} of the materials of the project, the first by name of those with the same mark."""
         if self._marks is None:
             pairs = [(text_in(material, DB.BuiltInParameter.ALL_MODEL_MARK)[1].upper(), material.Name) for material in DB.FilteredElementCollector(self.doc).OfClass(DB.Material)]
-            self._marks = dict((mark, name) for mark, name in sorted(pairs, reverse=True) if mark)
+            self._marks = dict(sorted(pairs, reverse=True))
         return self._marks
 
 
@@ -392,25 +392,28 @@ def _of_element(project, tag, seen):
     things, empty, filled, sure = [], [], False, True
     is_wrong = rules.state_of(seen["text"]) != "fine"
     asks = is_wrong and (seen["drawn"] or kind != "material")           # what is empty only matters for one that prints wrong
+    is_orphaned = tag.IsOrphaned
+    # Names take time, so only for those of which a row can tell.
+    is_named = is_wrong or is_orphaned or bool(seen["hidden"]) or len(references) > 1
     for reference in references:
         is_linked = reference.LinkedElementId != NONE
         element, doc, link, why = _look_up(project, reference.ElementId, reference.LinkedElementId if is_linked else None)
         if why:
             return {"kind": kind, "why": why}
-        things.append(_thing(doc, element, link, is_wrong or bool(seen["hidden"]) or len(references) > 1))
+        things.append(_thing(doc, element, link, is_named))
         if element is not None and asks and kind == "material":
             materials, is_known = materials_at(doc, element, reference, is_linked)
             empty, sure = empty + _empty_of_materials(materials, seen["text"]), sure and is_known
         elif element is not None and asks:
             more, is_filled = _empty_of(doc, element, kind == "keynote")
             empty, filled = empty + more, filled or is_filled
-    if not things or tag.IsOrphaned:
+    if not things or is_orphaned:
         # What it was on may be there again once a link is loaded or a workset is opened. Nothing is lost that isn't sure to be.
         if not project.all_loaded or project.any_closed:
             return {"kind": kind, "why": CLOSED if project.all_loaded else LOST_WITH_LINKS}
         if not things and project.any_nested:
             return {"kind": kind, "why": NESTED.format(project.any_nested[0])}
-        if not things and (not tag.IsOrphaned or _named(project, tag)):
+        if not things and (not is_orphaned or _named(project, tag)):
             return {"kind": kind, "why": CONTRADICTION}
         if things and all(each["there"] for each in things):
             things.append(_thing(None, None))           # Revit only names what is left: the tag still belongs there

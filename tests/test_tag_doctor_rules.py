@@ -182,11 +182,11 @@ class ListTests(RulesCase):
         self.assertEqual([cause["finding"] for cause in fine["causes"]], ["typed"], "over a tag that prints it is only a typed mark")
 
     def test_what_is_read_by_opening(self):
-        views = {"a": self.view("Lobby", "A-601"), "b": self.view("Hall", "A-601"), "c": self.view("Roof", "A-9"), "d": self.view("Working", "")}
+        views = {"a": self.view("Lobby", "A-601"), "b": self.view("Hall", "A-601"), "c": self.view("Roof", "A-9"), "d": self.view("1 - Working", "")}
         rows = self.build([self.tag(key, view=view, kind="material", drawn=False) for key, view in (("1", "a"), ("2", "b"), ("3", "c"), ("4", "d"), ("5", "a"))] + [self.tag("6", view="a", text="?")], views=views)["rows"]
         self.assertEqual(self.rules.reading(rows, views), [
             {"id": "sheet A-9", "name": "A-9 Plans", "tags": ["3"], "prints": True}, {"id": "sheet A-601", "name": "A-601 Plans", "tags": ["1", "2", "5"], "prints": True},
-            {"id": "d", "name": "Working", "tags": ["4"], "prints": False}])
+            {"id": "d", "name": "1 - Working", "tags": ["4"], "prints": False}], "the sheets first")
         self.assertEqual([self.rules.how_long(number) for number in (0, 1, 2, 4, 14, 54)], ["less than a minute"] * 2 + ["less than a minute", "about 1 minute", "about 4 minutes", "about 14 minutes"])
 
     def test_what_has_to_be_as_it_was(self):
