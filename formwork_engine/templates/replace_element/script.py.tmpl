@@ -1,0 +1,215 @@
+# -*- coding: utf-8 -*-
+"""Replace Element: put another family type in the place of the picked elements, also one of another category.
+
+Generated, managed file. The elements are picked first. The window then stays open on them: the page asks for a plan, shows what comes along and what is lost,
+and has it carried out in one step to undo. After Replace Element by Junho Lee.
+"""
+from __future__ import absolute_import, print_function
+import base64
+import os
+
+from pyrevit import DB, forms, revit
+from Autodesk.Revit.Exceptions import OperationCanceledException
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+from System.Collections.Generic import List
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.log import log
+from {{ ui_package }}.selection_guide import SelectionGuide
+import {{ ns }}_replace_reader as reader
+import {{ ns }}_replace_rules as rules
+import {{ ns }}_replace_writer as writer
+
+__author__ = {{ author_literal }}
+__title__ = "Replace Element"
+TITLE = "Replace Element"
+HERE = os.path.dirname(os.path.abspath(__file__))
+THUMBNAIL = 96          # pixels
+
+
+class ReplaceElementWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes an open list first
+
+    def __init__(self, uidoc, picked):
+        self.uidoc, self.doc = uidoc, uidoc.Document
+        self.picked = [element.UniqueId for element in picked]
+        self.elements, self.target = None, None                     # what was read of them, and the type that was tried out last
+        self.revision, self.plan, self.state = 0, None, None        # which plan the page got last, and for which settings
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1180, 780
+        self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user works, so what it has read may be old."""
+        if self.doc.IsValidObject and args.GetDocument().Equals(self.doc):
+            self.elements = self.target = None
+
+    def _at_home(self):
+        """Raise a sentence for the user when the window can't work with its project now."""
+        if not self.doc.IsValidObject:
+            raise ValueError("The project this window was opened from is closed. Close this window, too.")
+        if revit.doc is None or not revit.doc.Equals(self.doc):
+            raise ValueError(u"Another project is active in Revit. Go back to {} to go on.".format(self.doc.Title))
+        if self.doc.IsReadOnly or self.doc.IsModifiable:
+            raise ValueError("Revit is busy with this project. Finish what you are doing there, then try again.")
+
+    def _read(self):
+        if self.elements is None:
+            self.elements = reader.read(self.doc, self.picked)
+        return self.elements
+
+    def _try_out(self, key):
+        """The type with this id as rules.py has it, or None without one. To look at it, Revit makes one and takes it back, which says that the project has changed."""
+        kind = self.doc.GetElement(key) if key else None
+        if kind is None:
+            return None
+        if self.target is None or self.target["id"] != key:
+            read = self._read()
+            found = reader.probe(self.doc, kind, [self.doc.GetElement(each["id"]) for each in read])
+            self.elements, self.target = read, found
+        return self.target
+
+    def _build(self, state):
+        elements, target = self._read(), self._try_out(rules.clean(state)["type"])
+        return rules.build(elements, target, state)
+
+    @expose
+    def init_data(self):
+        """What the page starts with. It asks again when the user wants to see the project as it is now:
+
+        title     of the project
+        picked    how many elements were picked, and "gone": how many of them are no longer there
+        elements  [{"name": "Family : Type", "category", "type_mark", "type": id, "count"}], those of one type together
+        types     [{"id", "family", "name", "category", "type_mark"}] to choose from, in the order of their categories
+        state     what ``preview`` takes, for a start: {"type": "", "pinned": False, "tags": {}}"""
+        self._at_home()
+        self.elements = self.target = self.plan = None
+        elements, found = self._read(), []
+        for each in elements:
+            same = [row for row in found if row["type"] == each["type"]]
+            if same:
+                same[0]["count"] += 1
+            else:
+                found.append({"name": each["name"], "category": each["category"], "type_mark": each["type_mark"], "type": each["type"], "count": 1})
+        return {"title": self.doc.Title, "picked": len(self.picked), "gone": len(self.picked) - len(elements), "elements": found, "types": reader.types(self.doc, elements),
+                "state": rules.clean({})}
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Replace Element client error: {}", message or "(no message)")
+        if stack:
+            log("Replace Element client stack: {}", stack)
+        return {"logged": True}
+
+    @expose
+    def thumbnail(self, type=""):
+        """A type's picture as a data: address, or "" when Revit has none. The page asks for the ones that it shows."""
+        self._at_home()
+        try:
+            from System.Drawing import Size
+            from System.Drawing.Imaging import ImageFormat
+            from System.IO import MemoryStream
+            kind = self.doc.GetElement(type) if type else None
+            image = kind.GetPreviewImage(Size(THUMBNAIL, THUMBNAIL)) if kind is not None else None
+            if image is None:
+                return ""
+            stream = MemoryStream()
+            image.Save(stream, ImageFormat.Png)
+            return "data:image/png;base64," + base64.b64encode(bytes(bytearray(stream.ToArray()))).decode("ascii")
+        except Exception as error:          # it is only a picture
+            log(u"Replace Element: there is no picture of {}: {}", type, error)
+            return ""
+
+    @expose
+    def preview(self, state=None):
+        """What the page's state would do: {"revision": the number to send to ``apply``, "groups", "counts", "primary"}, as rules.build describes them, "target": {"name", "category",
+        "type_mark"} or None, "tag_types": [{"id", "name"}] of the tags that can be on the new type, for those that can't come along, and "old": whether some of the picked
+        elements are gone since ``init_data``. Each new type is tried out in Revit first, which can take a moment."""
+        self._at_home()
+        self.plan, self.revision, self.state = None, self.revision + 1, dict(state or {})       # nothing can run until there is a new plan
+        self.plan = plan = self._build(self.state)
+        target = self.target if plan["target"] else None
+        fits = [] if target is None else [{"id": kind.UniqueId, "name": reader.type_name(kind)} for number, kinds in reader.tag_types(self.doc).items() if number in target["tags"] for kind in kinds]
+        return {"revision": self.revision, "groups": plan["groups"], "counts": plan["counts"], "primary": plan["primary"], "old": len(self.elements) < len(self.picked),
+                "target": None if target is None else dict((key, target[key]) for key in ("name", "category", "type_mark")), "tag_types": sorted(fits, key=lambda each: each["name"].lower())}
+
+    @expose
+    def apply(self, revision=None):
+        """Carry out what the plan with this revision showed. {"changed": [{"name", "what"}]}, with nothing replaced, when something else would happen now, or {"done": rules.report}.
+        The new elements are picked then, in Revit and for this window. Ask for ``init_data`` and a new ``preview`` after either. Raises unless it was the last plan."""
+        self._at_home()
+        if self.plan is None or revision != self.revision or not self.plan["primary"]["enabled"]:
+            raise ValueError("The list has changed. Look at it again, then press the button.")
+        shown, self.plan, self.elements, self.target = self.plan, None, None, None
+        now = self._build(self.state)
+        found = rules.surprises(shown, now)
+        if found:
+            return {"changed": found}
+        log("Replace Element: {}", now["counts"])
+        try:
+            done, new = writer.run(self.doc, now, self.elements)
+        finally:
+            self.elements = self.target = None
+        if new:
+            left = [row["id"] for row in now["rows"] if self.doc.GetElement(row["id"]) is not None and row["id"] not in new]
+            self.picked = new + left
+            self._select(new)
+        return {"done": done}
+
+    def _select(self, keys):
+        try:
+            self.uidoc.Selection.SetElementIds(List[DB.ElementId]([self.doc.GetElement(key).Id for key in keys]))
+            self.uidoc.RefreshActiveView()          # Revit doesn't repaint by itself while this window is open
+        except Exception as error:                  # they are replaced all the same
+            log(u"Replace Element: the new ones could not be selected: {}", error)
+
+
+class PickFilter(ISelectionFilter):
+    def AllowElement(self, element):
+        return reader.can_be_picked(element)
+
+    def AllowReference(self, reference, point):
+        return False
+
+
+def pick(doc, uidoc):
+    """The selected elements that can be replaced, or else those that the user picks. [] after Escape."""
+    selected = [element for element in [doc.GetElement(key) for key in uidoc.Selection.GetElementIds()] if reader.can_be_picked(element)]
+    if selected:
+        return selected
+    with SelectionGuide(TITLE, steps=1, uidoc=uidoc) as guide:
+        guide.step(1, "Select the elements to replace", multi=True)
+        try:
+            references = uidoc.Selection.PickObjects(ObjectType.Element, PickFilter(), "Select the elements to replace; Finish to continue")
+        except OperationCanceledException:
+            return []
+    return [doc.GetElement(reference.ElementId) for reference in references]
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. This tool replaces elements in a project, not in a family.", title=TITLE)
+        return
+    if doc.IsReadOnly:
+        forms.alert("This project is read-only, so nothing can be replaced in it.", title=TITLE)
+        return
+    picked = pick(doc, uidoc)
+    if not picked:
+        return
+    try:
+        window = ReplaceElementWindow(uidoc, picked)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

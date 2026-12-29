@@ -1,0 +1,198 @@
+# -*- coding: utf-8 -*-
+"""Replace Element: what becomes of each element, what comes along and what is lost, without Revit.
+
+There are two ways. When Revit takes the new type for an element, its type is changed and it stays the element that it was, with its tags, its dimensions
+and its host. When Revit doesn't, as for a type of another category, a new element takes its place and the old one is deleted.
+
+``elements`` are what reader.read finds of the picked ones:
+
+    {"id", "name": "Family : Type", "category", "type": id, "type_mark", "why": why nothing can be done with it, or "", "why_new": why no new one can take its
+     place, or "", "pinned", "host": what it hangs on, or "", "mirrored",
+     "values": [{"key", "name", "kind", "value", "shown": as Revit shows it}] of the instance parameters that somebody can set and that say something,
+     "tags": [{"id", "type": id, "type_name", "category": of the tag's family, "several": whether it is on other elements, too, "bound": whether it belongs to
+     something else, as a multi-rebar annotation}],
+     "goes": [{"id", "name"}] of what Revit deletes along with it, but for its tags}
+
+``target`` is the new type, tried out by reader.probe:
+
+    {"id", "name", "category", "type_mark", "takes": [id of the elements that can be changed to it], "why": why Revit can't make a new one of it, or "",
+     "keys": {key: {"name", "kind", "read_only"}} of the parameters that a new one has, "tags": [the tag categories that can tag it], "flips": whether it can be
+     mirrored}
+
+``state`` is what the page has chosen: {"type": id, "pinned": whether pinned ones are done, too, "tags": {id of a tag type: id of the one to use instead}}.
+"""
+from __future__ import absolute_import, division, print_function
+
+from {{ package }}.words import counted, natural
+
+__author__ = {{ author_literal }}
+
+NEAR = 0.001            # feet, and how far two directions may be apart
+PINNED = "It is pinned."
+SAME = "It is of this type already."
+NOT_THERE, SET_BY_TYPE, OTHER_KIND = "The new type doesn't have it.", "The new type sets it itself.", "It is another kind of value there."
+BOUND, NO_FIT = "It belongs to another annotation.", "This tag can't be on the new category."
+
+
+# -- places ------------------------------------------------------------------------------------
+
+def cross(a, b):
+    """How far two level directions turn to the left, as the third coordinate of their cross product."""
+    return a[0] * b[1] - a[1] * b[0]
+
+
+def is_mirrored(hand, facing, other_hand, other_facing):
+    """Whether one is a mirror image of the other, by which side its facing is of its hand."""
+    return cross(hand, facing) * cross(other_hand, other_facing) < 0
+
+
+def is_level(direction):
+    return abs(direction[2]) < NEAR
+
+
+def is_near(one, other, within=NEAR):
+    return all(abs(a - b) < within for a, b in zip(one, other))
+
+
+# -- one element -------------------------------------------------------------------------------
+
+def _lost_values(element, target, stays):
+    """[{"key", "name", "shown", "why"}] of the values that the element won't have any more."""
+    found = []
+    for each in element["values"]:
+        there = target["keys"].get(each["key"])
+        if there is None:
+            why = NOT_THERE
+        elif there["read_only"]:
+            why = SET_BY_TYPE
+        elif there["kind"] != each["kind"]:
+            why = OTHER_KIND
+        else:
+            continue
+        # Revit keeps what is there when it only changes the type. What the new type hasn't is gone all the same.
+        if not stays or why == NOT_THERE:
+            found.append({"key": each["key"], "name": each["name"], "shown": each["shown"], "why": why})
+    return found
+
+
+def _tag(tag, target, chosen):
+    """What becomes of a tag: {"id", "type_name", "how", "to": the id of another tag type, or "", "why"}. ``how`` is "moves" to the new element, "other" when it gets
+    another type there, "leaves" when it only stays on its other elements, or "lost"."""
+    row = {"id": tag["id"], "type": tag["type"], "type_name": tag["type_name"], "how": "moves", "to": "", "why": ""}
+    if tag["bound"]:
+        return dict(row, how="lost", why=BOUND)
+    if tag["category"] in target["tags"]:
+        return row
+    if tag["several"]:
+        return dict(row, how="leaves", why=NO_FIT)
+    if chosen.get(tag["type"]):
+        return dict(row, how="other", to=chosen[tag["type"]])
+    return dict(row, how="lost", why=NO_FIT)
+
+
+def _row(element, target, state):
+    """{"id", "name", "type", "type_mark", "way": "changed", "replaced", or "left" with the reason in "why", "lost", "tags", "goes", "host", "mirrored": whether the
+    new one can't be mirrored as this one is, "pinned"}"""
+    stays = element["id"] in target["takes"]
+    row = {"id": element["id"], "name": element["name"], "type": element["type"], "type_mark": element["type_mark"], "way": "left", "why": "", "lost": [], "tags": [],
+           "goes": [], "host": "", "mirrored": False, "pinned": element["pinned"]}
+    why = element["why"] or SAME * (element["type"] == target["id"]) or PINNED * (element["pinned"] and not state["pinned"]) \
+        or ("" if stays else element["why_new"] or target["why"])
+    if why:
+        return dict(row, why=why)
+    row["lost"] = _lost_values(element, target, stays)
+    if stays:
+        return dict(row, way="changed")
+    return dict(row, way="replaced", tags=[_tag(tag, target, state["tags"]) for tag in element["tags"]], goes=element["goes"], host=element["host"],
+                mirrored=element["mirrored"] and not target["flips"])
+
+
+# -- the plan ----------------------------------------------------------------------------------
+
+def clean(state):
+    tags = state.get("tags")
+    return {"type": state.get("type") or "", "pinned": bool(state.get("pinned")), "tags": dict(tags) if isinstance(tags, dict) else {}}
+
+
+def _tally(things, name):
+    """[{name: ..., "count"}] of equal things, in the order that they first come."""
+    found = []
+    for thing in things:
+        same = [each for each in found if each[name] == thing]
+        if same:
+            same[0]["count"] += 1
+        else:
+            found.append({name: thing, "count": 1})
+    return found
+
+
+def groups_of(rows):
+    """The rows of one type that go the same way, together, because twelve chairs are one thing to read: [{"name", "type_mark", "count", "way", "why", "ids", "lost":
+    [{"name", "why", "count", "shown": the values, each once}], "tags": [{"type", "type_name", "how", "to", "why", "count"}], "goes": [{"name", "count"}], "hosts":
+    [{"name", "count"}], "mirrored": how many, "pinned": how many}]"""
+    found = []
+    for row in rows:
+        same = [each for each in found if each["key"] == (row["type"], row["way"], row["why"])]
+        if same:
+            same[0]["rows"].append(row)
+        else:
+            found.append({"key": (row["type"], row["way"], row["why"]), "rows": [row]})
+    made = []
+    for each in found:
+        rows, first = each["rows"], each["rows"][0]
+        lost = _tally([(value["name"], value["why"]) for row in rows for value in row["lost"]], "both")
+        tags = _tally([tuple(tag[key] for key in ("type", "type_name", "how", "to", "why")) for row in rows for tag in row["tags"]], "all")
+        made.append({
+            "name": first["name"], "type_mark": first["type_mark"], "count": len(rows), "way": first["way"], "why": first["why"], "ids": [row["id"] for row in rows],
+            "lost": [{"name": both[0], "why": both[1], "count": count, "shown": [value["shown"] for value in _tally([
+                value["shown"] for row in rows for value in row["lost"] if value["name"] == both[0]], "shown")]} for both, count in [(one["both"], one["count"]) for one in lost]],
+            "tags": [dict(zip(("type", "type_name", "how", "to", "why"), one["all"]), count=one["count"]) for one in tags],
+            "goes": [{"name": one["name"], "count": one["count"]} for one in _tally([gone["name"] for row in rows for gone in row["goes"]], "name")],
+            "hosts": [{"name": one["name"], "count": one["count"]} for one in _tally([row["host"] for row in rows if row["host"]], "name")],
+            "mirrored": len([row for row in rows if row["mirrored"]]), "pinned": len([row for row in rows if row["pinned"]])})
+    order = {"replaced": 0, "changed": 1, "left": 2}
+    return sorted(made, key=lambda group: (order[group["way"]], natural(group["name"])))
+
+
+def build(elements, target, state):
+    """What the button would do: {"target": its id, "rows", "groups", "counts": {"changed", "replaced", "left", "pinned": how many are only left because they are pinned},
+    "primary": {"label", "enabled", "why"}}. ``target`` is None as long as no type is chosen."""
+    if target is None:
+        return {"target": "", "rows": [], "groups": [], "counts": {"changed": 0, "replaced": 0, "left": 0, "pinned": 0},
+                "primary": {"label": "Replace", "enabled": False, "why": "Choose the type to put in their place." if len(elements) > 1 else "Choose the type to put in its place."}}
+    state = clean(state)
+    rows = [_row(element, target, state) for element in elements]
+    counts = dict((way, len([row for row in rows if row["way"] == way])) for way in ("changed", "replaced", "left"))
+    counts["pinned"] = len([row for row in rows if row["why"] == PINNED])
+    number = counts["changed"] + counts["replaced"]
+    reasons = _tally([row["why"] for row in rows if row["way"] == "left"], "why")
+    why = "" if number else reasons[0]["why"] if len(reasons) == 1 and len(rows) == 1 else "None of them can get this type. The reasons are listed."
+    return {"target": target["id"], "rows": rows, "groups": groups_of(rows), "counts": counts,
+            "primary": {"label": "Replace {}".format(counted(number, "element")) if number else "Replace", "enabled": bool(number), "why": why}}
+
+
+def surprises(shown, now):
+    """[{"name", "what"}] where a plan that is made now would do something else than the one that the page showed."""
+    found, rows = [], dict((row["id"], row) for row in now["rows"])
+    for row in shown["rows"]:
+        other = rows.get(row["id"])
+        if other is None:
+            found.append({"name": row["name"], "what": "It is no longer there."})
+        elif other != row:
+            found.append({"name": row["name"], "what": other["why"] if other["why"] != row["why"] and other["why"] else "Something about it has changed, or about its tags or what hangs on it."})
+    if shown["target"] != now["target"]:
+        found.append({"name": "", "what": "The new type is no longer there."})
+    return found
+
+
+# -- the report --------------------------------------------------------------------------------
+
+def report(done, whole, warnings):
+    """What the page says after a run. ``done`` is [{"id", "name", "way", "reason": why it is as it was, or "", "lost": [name] of values that are gone though the plan said that they come
+    along, "tags": how many tags are gone though the plan said that they come along, "again": how many were made again}] and ``whole`` how many it should have been. {"status": "success",
+    "partial" or "failed", "summary", "rows": those that have something to say, "warnings"}."""
+    worked = [row for row in done if not row["reason"]]
+    said = [row for row in done if row["reason"] or row["lost"] or row["tags"]]
+    status = "failed" if not worked else "success" if len(worked) == whole and not said else "partial"
+    summary = "Nothing was replaced" if not worked else "Replaced {}{}".format("" if len(worked) == whole else "{} of ".format(len(worked)), counted(whole, "element"))
+    return {"status": status, "summary": summary, "rows": said, "warnings": warnings}

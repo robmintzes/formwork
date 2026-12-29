@@ -38,6 +38,7 @@ ASSETS_PREFIX = "_assets/"
 # Tools whose preview runs their Python: module.PreviewHost(profile) with message(text) and step(). What follows a "?" in the
 # address is a second argument, for a tool with more than one project to open: tool.html?plan.
 HOSTS: dict[str, str] = {"copy-filters": "tests.support.copy_filters", "inplace-to-loadable": "tests.support.inplace_to_loadable",
+                         "replace-element": "tests.support.replace_element",
                          "renumber-along-path": "tests.support.renumber_along_path", "spline-to-arcs": "tests.support.spline_to_arcs",
                          "segment-slicer": "tests.support.segment_slicer", "grid-bubbles": "tests.support.grid_bubbles",
                          "crop-adjust": "tests.support.crop_adjust", "copy-scope-boxes": "tests.support.copy_scope_boxes",

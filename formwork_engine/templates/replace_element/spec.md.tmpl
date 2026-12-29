@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-replace-element] {{ tab_display }} element replacing
+
+## [TB-{{ tab_id }}-replace-element-elements] Elements Panel
+
+```yaml
+tools:
+  - id: replace-element
+    display_name: Replace Element
+    type: PushButton
+    category: elements
+    risk: High
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Put another family type in the place of the picked elements, after a preview of what comes along and what is lost. Within a category the type is changed; else a new element is made and the old one deleted. One undoable step.
+    source_path: {{ button_path }}
+```

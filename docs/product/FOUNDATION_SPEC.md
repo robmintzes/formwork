@@ -87,6 +87,7 @@ none has had its live Revit check.
 | `spline-to-arcs` | Elements | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `segment-slicer` | Elements | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `inplace-to-loadable` | Elements | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
+| `replace-element` | Elements | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `copy-filters` | Graphics | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `renumber-along-path` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `grid-bubbles` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |

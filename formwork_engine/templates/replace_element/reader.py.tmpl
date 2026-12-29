@@ -1,0 +1,304 @@
+# -*- coding: utf-8 -*-
+"""Replace Element: reading the picked elements, their tags and the types to choose from. rules.py describes what comes out of it.
+
+``probe`` is the one that touches the project: nothing in Revit's API says which parameters and tags an element of a type can have, so it makes one and takes it
+back.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+
+from {{ package }}.changes import edited_by_another, in_part, in_transaction, refused
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+from {{ package }}.words import natural
+import {{ ns }}_replace_rules as rules
+
+__author__ = {{ author_literal }}
+
+NONE = DB.ElementId.InvalidElementId
+FREE = "OneLevelBased"          # families that stand on a level, without a host
+# Which type it is and where it stands. The new one has its own type, and its place is set and measured.
+ITS_OWN = ("ELEM_TYPE_PARAM", "ELEM_FAMILY_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM", "SYMBOL_ID_PARAM", "SYMBOL_FAMILY_NAME_PARAM", "ALL_MODEL_TYPE_NAME", "ALL_MODEL_FAMILY_NAME",
+           "INSTANCE_ELEVATION_PARAM", "INSTANCE_FREE_HOST_OFFSET_PARAM", "INSTANCE_FREE_HOST_PARAM", "FAMILY_LEVEL_PARAM", "SCHEDULE_LEVEL_PARAM",
+           "INSTANCE_REFERENCE_LEVEL_PARAM", "INSTANCE_SCHEDULE_ONLY_LEVEL_PARAM", "INSTANCE_SILL_HEIGHT_PARAM", "INSTANCE_HEAD_HEIGHT_PARAM", "SKETCH_PLANE_PARAM",
+           "HOST_ID_PARAM", "DESIGN_OPTION_ID")
+
+
+def plain(point):
+    return point.X, point.Y, point.Z
+
+
+def name_of(element):
+    """A type's Name can't be read from the element itself in IronPython."""
+    return DB.Element.Name.GetValue(element) or ""
+
+
+def type_name(kind):
+    return u"{} : {}".format(kind.FamilyName, name_of(kind))
+
+
+def number_of(name):
+    """The number of a built-in parameter, or None when this Revit doesn't have it."""
+    there = getattr(DB.BuiltInParameter, name, None)
+    return None if there is None else eid_int(DB.ElementId(there))
+
+
+# -- which elements ----------------------------------------------------------------------------
+
+def is_model(category):
+    return category is not None and category.CategoryType == DB.CategoryType.Model
+
+
+def can_be_picked(element):
+    return isinstance(element, DB.FamilyInstance) and is_model(element.Category) and element.OwnerViewId == NONE
+
+
+def _why_not(doc, element):
+    """Why nothing can be done with an element, in a sentence, or ""."""
+    if element.Symbol.Family.IsInPlace:
+        return "It is an in-place family."
+    if element.SuperComponent is not None:
+        return "It is a part of another family."
+    if eid_int(element.GroupId) > 0:
+        return "It is in a group. Edit the group, or ungroup it first."
+    if element.AssemblyInstanceId != NONE:
+        return "It is in an assembly. Take it out first."
+    option = element.DesignOption
+    if (option.Id if option is not None else NONE) != DB.DesignOption.GetActiveDesignOptionId(doc):
+        return "It is in another design option than the one that is active, or in the main model."
+    if edited_by_another(doc, element):
+        return "Someone else is editing it."
+    if doc.IsWorkshared and not doc.IsDetached:
+        status, _ = refused(lambda: DB.WorksharingUtils.GetModelUpdatesStatus(doc, element.Id))
+        if status in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+            return "It was changed in the central model. Reload Latest, then come back."
+    return ""
+
+
+def _why_no_new_one(element):
+    """Why no new element can stand where this one does, in a sentence, or ""."""
+    if not isinstance(element.Location, DB.LocationPoint):
+        return "It isn't placed at one point, so nothing else can take its place."
+    if not rules.is_level(plain(element.HandOrientation)) or not rules.is_level(plain(element.FacingOrientation)):
+        return "It is tilted, and a new one would stand upright."
+    return ""
+
+
+def _host_of(element):
+    """What an element hangs on, in a word, or "" for one that only stands on a level."""
+    host = element.Host
+    if host is None or isinstance(host, DB.Level):
+        return ""
+    return host.Category.Name if host.Category is not None else name_of(host)
+
+
+# -- parameters --------------------------------------------------------------------------------
+
+def key_of(parameter):
+    """What a parameter is known by on another element: Revit's own by their numbers, shared ones by their GUID, and others by their name."""
+    number = eid_int(parameter.Id)
+    if number < 0:
+        return "revit {}".format(number)
+    return u"shared {}".format(parameter.GUID) if parameter.IsShared else u"named {}".format(parameter.Definition.Name)
+
+
+def by_key(element):
+    """{key: parameter}. Of two with one key nobody can tell which is meant, so neither is there."""
+    found, twice = {}, set()
+    for parameter in element.Parameters:
+        key = key_of(parameter)
+        if key in found:
+            twice.add(key)
+        found[key] = parameter
+    return dict((key, parameter) for key, parameter in found.items() if key not in twice)
+
+
+def value_of(parameter):
+    """What a parameter says, as Python has it, or None when that is nothing."""
+    kind = parameter.StorageType
+    if not parameter.HasValue:
+        return None
+    if kind == DB.StorageType.String:
+        return parameter.AsString() or None
+    if kind == DB.StorageType.ElementId:
+        return eid_int(parameter.AsElementId()) if parameter.AsElementId() != NONE else None
+    return (parameter.AsDouble() if kind == DB.StorageType.Double else parameter.AsInteger()) or None
+
+
+def values_of(element):
+    skipped, found = set("revit {}".format(number_of(name)) for name in ITS_OWN), []
+    for key, parameter in by_key(element).items():
+        if parameter.IsReadOnly or key in skipped or parameter.StorageType == getattr(DB.StorageType, "None"):
+            continue
+        value = value_of(parameter)
+        if value is not None:
+            found.append({"key": key, "name": parameter.Definition.Name, "kind": "{}".format(parameter.StorageType), "value": value,
+                          "shown": parameter.AsValueString() or (parameter.AsString() if parameter.StorageType == DB.StorageType.String else "") or ""})
+    return sorted(found, key=lambda each: natural(each["name"]))
+
+
+# -- tags --------------------------------------------------------------------------------------
+
+def tags_by_element(doc):
+    """{an element's number: [IndependentTag]}, of all tags in the project. A tag can be on several."""
+    found = {}
+    for tag in DB.FilteredElementCollector(doc).OfClass(DB.IndependentTag):
+        for key in tag.GetTaggedLocalElementIds():
+            found.setdefault(eid_int(key), []).append(tag)
+    return found
+
+
+def _tag(doc, tag):
+    kind = doc.GetElement(tag.GetTypeId())
+    return {"id": tag.UniqueId, "type": kind.UniqueId, "type_name": type_name(kind), "category": eid_int(kind.Category.Id), "several": len(list(tag.GetTaggedReferences())) > 1,
+            "bound": tag.MultiReferenceAnnotationId != NONE}
+
+
+def _what(element):
+    """What the list says of something that goes along: its category, because a dimension has no name of its own."""
+    return element.Category.Name if element.Category is not None else ""
+
+
+def goes_along(doc, element, tags):
+    """[{"id", "name"}] of what Revit deletes along with an element, but for its tags and what it keeps for itself."""
+    own, found = set([eid_int(tag.Id) for tag in tags] + [eid_int(element.Id)] + [eid_int(key) for key in element.GetSubComponentIds()]), []
+    for key in element.GetDependentElements(None):
+        each = doc.GetElement(key)
+        if eid_int(key) not in own and each is not None and _what(each):
+            found.append({"id": each.UniqueId, "name": _what(each)})
+    return sorted(found, key=lambda each: (each["name"], each["id"]))
+
+
+# -- all of it ---------------------------------------------------------------------------------
+
+def read(doc, keys):
+    """What there is of these elements, by their unique ids, in the order that people count. One that is gone isn't in it."""
+    tags, found = tags_by_element(doc), []
+    for element in [each for each in [doc.GetElement(key) for key in keys] if each is not None]:
+        own, kind = tags.get(eid_int(element.Id), []), element.Symbol
+        mark = kind.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_MARK)
+        found.append({"id": element.UniqueId, "name": type_name(kind), "category": element.Category.Name, "type": kind.UniqueId, "type_mark": (mark.AsString() or "") if mark is not None else "",
+                      "why": _why_not(doc, element), "why_new": _why_no_new_one(element), "pinned": bool(element.Pinned), "host": _host_of(element),
+                      "mirrored": bool(element.Mirrored), "values": values_of(element), "tags": [_tag(doc, tag) for tag in own], "goes": goes_along(doc, element, own)})
+    return sorted(found, key=lambda each: natural(each["name"]))
+
+
+def is_free(kind):
+    return "{}".format(kind.Family.FamilyPlacementType) == FREE
+
+
+def types(doc, elements):
+    """[{"id", "family", "name", "category", "type_mark"}] of the types to choose from: those that stand on a level, and all of the categories of these elements."""
+    categories, found = set(each["category"] for each in elements), []
+    for kind in DB.FilteredElementCollector(doc).OfClass(DB.FamilySymbol):
+        if not is_model(kind.Category) or kind.Family.IsInPlace or not (is_free(kind) or kind.Category.Name in categories):
+            continue
+        mark = kind.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_MARK)
+        found.append({"id": kind.UniqueId, "family": kind.FamilyName, "name": name_of(kind), "category": kind.Category.Name, "type_mark": (mark.AsString() or "") if mark is not None else ""})
+    return sorted(found, key=lambda each: (natural(each["category"]), natural(each["family"]), natural(each["name"])))
+
+
+# -- trying a type out -------------------------------------------------------------------------
+
+def level_for(doc, point):
+    """The level that something at this point stands on: the highest that isn't above it, or else the lowest."""
+    levels = sorted(DB.FilteredElementCollector(doc).OfClass(DB.Level), key=lambda level: level.ProjectElevation)
+    under = [level for level in levels if level.ProjectElevation < point.Z + rules.NEAR]
+    return (under or levels[:1] or [None])[-1]
+
+
+def level_of(doc, element):
+    """The level of an element, or the one that it stands on when Revit doesn't say."""
+    asked = [getattr(DB.BuiltInParameter, name, None) for name in ("FAMILY_LEVEL_PARAM", "INSTANCE_REFERENCE_LEVEL_PARAM", "SCHEDULE_LEVEL_PARAM")]
+    said = [element.get_Parameter(which) for which in asked if which is not None]
+    for key in [element.LevelId] + [parameter.AsElementId() for parameter in said if parameter is not None]:
+        level = doc.GetElement(key) if key != NONE else None
+        if isinstance(level, DB.Level):
+            return level
+    return level_for(doc, element.Location.Point)
+
+
+def place(doc, kind, point, level):
+    """A new element of a type."""
+    if not kind.IsActive:                   # Revit makes nothing of a type that isn't used anywhere yet
+        kind.Activate()
+        doc.Regenerate()
+    made = doc.Create.NewFamilyInstance(point, kind, level, DB.Structure.StructuralType.NonStructural)
+    doc.Regenerate()
+    return made
+
+
+def tag_types(doc):
+    """{number of a tag category: [types]}"""
+    found = {}
+    for kind in DB.FilteredElementCollector(doc).OfClass(DB.FamilySymbol):
+        if kind.Category is not None and kind.Category.IsTagCategory:
+            found.setdefault(eid_int(kind.Category.Id), []).append(kind)
+    return found
+
+
+class _Back(Exception):
+    """Carries what was seen out of a transaction that isn't kept."""
+
+    def __init__(self, seen):
+        Exception.__init__(self)
+        self.seen = seen
+
+
+def _look_at(doc, kind, element, views):
+    """What a new element of a type is like, made where an element is."""
+    made = place(doc, kind, element.Location.Point, level_of(doc, element))
+    keys = dict((key, {"name": parameter.Definition.Name, "kind": "{}".format(parameter.StorageType), "read_only": bool(parameter.IsReadOnly)}) for key, parameter in by_key(made).items())
+    fits = []
+    for number, kinds in tag_types(doc).items():        # one of each category will do: it is the category that fits or doesn't
+        for view in views:
+            tag, _ = refused(lambda: in_part(doc, lambda: DB.IndependentTag.Create(
+                doc, kinds[0].Id, view, DB.Reference(made), False, DB.TagOrientation.Horizontal, element.Location.Point)))
+            if tag is not None:
+                fits.append(number)
+                break
+    return {"keys": keys, "tags": sorted(fits), "flips": bool(made.CanFlipHand or made.CanFlipFacing)}
+
+
+def probe(doc, kind, elements):
+    """The type as ``target`` in rules.py, tried out where the first of the elements is that it could replace."""
+    found = {"id": kind.UniqueId, "name": type_name(kind), "category": kind.Category.Name, "type_mark": "", "takes": [each.UniqueId for each in elements if each.IsValidType(kind.Id)], "why": "",
+             "keys": {}, "tags": [], "flips": False}
+    mark = kind.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_MARK)
+    found["type_mark"] = (mark.AsString() or "") if mark is not None else ""
+    if not is_free(kind):
+        found["why"] = "This type needs a host, such as a wall. Only an element of the same category can get it."
+    first = ([each for each in elements if isinstance(each.Location, DB.LocationPoint)] or [None])[0]
+    if first is None or found["why"]:
+        return _by_change(doc, kind, found, elements)
+    tagged = tags_by_element(doc)
+    views = list(dict((eid_int(tag.OwnerViewId), tag.OwnerViewId) for each in elements for tag in tagged.get(eid_int(each.Id), [])).values())
+
+    def work():
+        raise _Back(_look_at(doc, kind, first, views[:3]))
+    try:
+        _, why = refused(lambda: in_transaction(doc, "Replace Element: a look at the new type", work, []))
+        found["why"] = u"Revit can't make one of this type ({}).".format((why or "it gave no reason").rstrip("."))
+    except _Back as seen:
+        found.update(seen.seen)
+    return found
+
+
+def _by_change(doc, kind, found, elements):
+    """The parameters of a type that only a change of type can bring, seen on the first element that takes it."""
+    first = ([each for each in elements if each.UniqueId in found["takes"]] or [None])[0]
+    if first is None:
+        return found
+
+    def work():
+        first.ChangeTypeId(kind.Id)
+        doc.Regenerate()
+        raise _Back(dict((key, {"name": parameter.Definition.Name, "kind": "{}".format(parameter.StorageType), "read_only": bool(parameter.IsReadOnly)})
+                         for key, parameter in by_key(first).items()))
+    try:
+        _, why = refused(lambda: in_transaction(doc, "Replace Element: a look at the new type", work, []))
+        log(u"Replace Element: {} can't be looked at: {}", found["name"], why)
+    except _Back as seen:
+        found["keys"] = seen.seen
+    return found
