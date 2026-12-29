@@ -1008,9 +1008,42 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   window on pyRevit's IronPython on both .NET runtimes. The source's parts were measured in Revit 2022, before its last changes. **The port has
   not been run in Revit.**
 
+## R25 - Legend Labels (2026-12-29)
+
+- **Authorization:** Rob, 2026-12-29, for the six tools that credit Junho Lee; the license is [ADR 0011](../decisions/0011-tools-under-gpl.md)'s.
+  GPL-3.0-only, from pyChilizer's Tag Legend by Daria Ivanciucova, which Junho Lee brought into the source toolbar. None of the first version's
+  code is in the source as it is today. Both are named in the tooltip and in the guide.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R25). SHA-256:
+  - `script.py`: `126cd11e61ec6dd9826ddcb3b747b3a1b6fa1910d2ae2f7e08b99ffbf219f431`
+  - `tag_legend_core.py`: `a9b9af937692f8d5888eac5e00778ce132435b8c45b712b33a0d1a87e07ca0a8`
+  - `tag_legend_ui.html`: `42455d72afab8c02d24f67b5beb5c993fcdbe55480d537cb813749dc630b8ade`
+  - `tl-motion.js`: `85bd94123681acff9356ed9b88308f933109bc015107cdbe59f566caf57718a9`
+  - `tl-motion.css`: `15f3c36c1f419cea52c892b458835303480abc6ef24308e1c18520230864d221`
+- **Kept, but for the words:** which parameters are offered and for how many components they have a value, a dash for an empty one, no line for
+  one that the type doesn't have, no label without any value, the order of the lines, the name before a value, one text style or one for
+  each line, the six places, the distance of 0.02 feet on the sheet, stacking by the height that Revit measures, and removing labels that nobody needs.
+- **Written anew:** all of the Revit side, the plan and the window.
+- **Changed, because a second run did the wrong thing:**
+  - The source compared a label by its text alone. Another place, another text style or a component that had moved made no difference
+    to a label whose text was the same. Here text, style, place and alignment count.
+  - A label that changes stays the same text note, with its leaders. The source deleted it and made another one, and when that failed the label was gone.
+  - Going from one note to a note for each line, or back, always takes the first ones away. The source left them under the new ones when old notes weren't
+    to be removed.
+  - A label that somebody moved keeps its place beside the component, and a pinned one stays.
+- **Changed, because it deleted what it shouldn't:** a copy of a label that somebody made and edited is their own text now. The source took it for a duplicate of its
+  own. In a duplicated legend, and beside a copied component, a copy is taken over instead of being written again. When a type can't be read, its label stays.
+- **Changed for the lines:** a value with two lines is one line of the label with one text style. The source counted it as two, so that the styles below went to the
+  wrong lines.
+- **Changed for workshared projects:** a component is known by its unique id, because the number of a new one can change when it is synchronized. A label that
+  somebody else is editing, or that is newer in the central model, is left alone, and the window says so.
+- **Added:** the window starts with the settings of the last run in that legend, which it reads from the labels, so that an update is one press.
+- **Verification:** `tests/test_legend_labels_rules.py`; `tests/test_legend_labels_run.py` on a stand-in for Revit; `tests/test_legend_labels_page.py`; the whole
+  of its Python but the window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R24, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R25, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

@@ -662,6 +662,40 @@ result = {"text": dumps({"labels": [row["label"] for row in last["rows"]], "pill
                          "surprises": len(plans.surprises(again, again)), "page": len(dumps(again)) > 1000, "status": last["status"], "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
+# Legend Labels' whole Python but the window, on the stand-in Revit: a real Guid, String and DateTime, a record that is kept as text,
+# and values that aren't ASCII. The second run reads what the first one kept, and the third has nothing to do.
+LABELS_SCRIPT = r"""import sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_labels
+doc = revit_labels.project()
+found = revit_labels.modules(doc)
+found["Autodesk.Revit.DB"].ElementId = revit_labels.ElementId
+for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.DB.ExtensibleStorage", "Autodesk.Revit.Exceptions", "pyrevit"):
+    sys.modules[name] = found[name]
+import bimxbert_labels_plan as plans
+import bimxbert_labels_reader as reader
+import bimxbert_labels_rules as rules
+import bimxbert_labels_writer as writer
+from bimxbert_web.bridge import dumps
+
+first = reader.look(doc, doc.legend)
+state = dict(plans.first_state(first), names=["Type Mark", u"Gr\u00f6\u00dfe", "Description"], with_names=True, position="Top Center")
+doc.parts[0].kind.says.append((u"Gr\u00f6\u00dfe", u"\u00c4-1"))
+first = reader.look(doc, doc.legend)
+added = writer.run(doc, doc.legend, first, plans.build(first, state))
+doc.parts[0].kind.say(u"Gr\u00f6\u00dfe", u"\u00c4-2")
+doc.parts[3].drag(1, 1)
+second = reader.look(doc, doc.legend)
+plan = plans.build(second, plans.first_state(second))
+updated = writer.run(doc, doc.legend, second, plan)
+last = reader.look(doc, doc.legend)
+result = {"text": dumps({"added": added, "updated": updated, "names": plans.first_state(last)["names"], "when": [len(note["record"]["when"]) for note in last["notes"]],
+                         "same": sorted(set(row["status"] for row in plans.build(last, plans.first_state(last))["rows"])), "surprises": len(plans.surprises(plan, plan)),
+                         "lines": [rules.tidy(note["text"]) for note in last["notes"]], "parameters": [each["name"] for each in rules.coverage([each["values"] for each in last["components"]])],
+                         "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
 # Type Mark Sync's whole Python but the window, on the stand-in Revit: a real HashSet, names that aren't ASCII, and a workbook by
 # the xlsxwriter that pyRevit brings along.
 MARKS_SCRIPT = r"""import datetime, sys
@@ -1439,7 +1473,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         manifest = json.loads((self.workspace / ".formwork" / "manifest.json").read_text(encoding="utf-8"))
         paths = []
-        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "material-legend", "type-mark-sync", "materials-batch", "auto-tag"):
+        for adapter in ("ui-kit", "web-host", "array-along-path", "copy-filters", "inplace-to-loadable", "renumber-along-path", "spline-to-arcs", "segment-slicer", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "material-legend", "type-mark-sync", "materials-batch", "auto-tag", "legend-labels"):
             files = [
                 str(self.workspace / rel) for rel, entry in sorted(manifest["files"].items())
                 if rel.endswith(".py") and entry["adapter"] == adapter
@@ -1572,6 +1606,25 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_material_legend_on_netcore(self) -> None:
         self._legend_run(ironpython.NETCORE)
+
+    def _labels_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Annotation.panel/LegendLabels.pushbutton"))
+        result, details = self._run(runtime, LABELS_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual([(each["status"], each["summary"], each["problems"]) for each in (found["added"], found["updated"])],
+                         [("success", "5 labels added", []), ("success", "2 labels updated", [])], details)
+        self.assertEqual((found["names"], found["same"], found["surprises"], set(found["when"])), (["Type Mark", "Größe", "Description"], ["same"], 0, {19}), details)
+        self.assertIn("Type Mark : D3\nGröße : Ä-2\nDescription : Tür, zweiflügelig", found["lines"], details)
+        self.assertIn("Größe", found["parameters"], details)
+        self.assertEqual(found["events"], "commit Legend Labels", details)
+
+    def test_legend_labels_on_netfx(self) -> None:
+        self._labels_run(ironpython.NETFX)
+
+    def test_legend_labels_on_netcore(self) -> None:
+        self._labels_run(ironpython.NETCORE)
 
     def _marks_run(self, runtime: str) -> None:
         packages = self._engine(runtime).parents[3] / "site-packages"

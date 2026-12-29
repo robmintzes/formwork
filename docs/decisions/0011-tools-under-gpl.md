@@ -45,9 +45,16 @@ choice was one license for all of Formwork, or a license per tool.
   affected.
 - A published engine package ([ADR 0009](0009-engine-distribution.md)) would contain both, so its
   license has to read `MIT AND GPL-3.0-only`.
-- Tools credited to people whose license is unknown (Junho Lee, Shuang Bi) still need their
-  permission. This decision does not cover them.
+- Tools credited to people whose license is unknown still need their permission. This decision does
+  not cover them. For now those are Shuang Bi's (the Mask View buttons).
 - The rewritten engine stays on `robmintzes/pattern-engine`, unmerged, in case an MIT Pattern Studio
   is ever wanted. Anyone who has since read the GPL engine should not work on it.
+
+## Amendment, 2026-12-29
+
+Six tools credit Junho Lee: Legend Labels, 3D by Workset, 3D by Scope Box, Tag Doctor, Replace Element and
+BIM Help. Compared line by line on 2026-12-27, none of Junho's code is in today's versions, which were
+rewritten since. Rob decided on 2026-12-29 that they may be ported on that basis, and that the credit stays.
+Legend Labels and 3D by Workset are under GPL-3.0-only all the same, because of what they were built on.
 
 This records how the licenses are understood here. It is not legal advice.
