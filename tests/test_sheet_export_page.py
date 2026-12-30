@@ -120,8 +120,15 @@ def seconds(host, value):
     _script().runs.time = types.SimpleNamespace(time=time, strftime=_script().runs.time.strftime)
 
 
+def remember(host, *numbers):
+    """These sheets were exported as raster the last time."""
+    script = _script()
+    ids = ["{}".format(host.doc.sheets[number].Id.Value) for number in numbers]
+    script.remembered.write("sheet-export", script.names.with_kept({}, host.window.key, str(script.folder), ids, script.remembered.fits))
+
+
 CONTROLS = {function.__name__: function for function in
-            (fail, mend, open_sheet, changed, add_sheet, remove_sheet, remove_setup, firm_setups, slow_look, trouble, unwritable, write, no_cache, step, seconds)}
+            (fail, mend, open_sheet, changed, add_sheet, remove_sheet, remove_setup, firm_setups, slow_look, trouble, unwritable, write, no_cache, step, seconds, remember)}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -250,6 +257,15 @@ const statesOf = number => rowOf(number).querySelectorAll(".se-state").map(n => 
 const above = () => $("notes").hidden ? [] : $("notes").querySelectorAll("li").map(li => li.textContent);
 const columns = () => ["head-pdf", "head-raster", "head-dwg", "head-note"].filter(shown);
 const field = number => rowOf(number).querySelector(".se-edit__field");
+const typeName = async (number, value, at) => { tap(nameButtons(number)[at || 0]); field(number).value = value; dispatch(field(number), "keydown", {key: "Enter"}); await settle(); };
+const rasterBox = number => rowOf(number).querySelector(".se-raster").querySelector("input");
+const seen = id => $(id).querySelector(".se-goes__seen").textContent;
+const heard = id => $(id).querySelector(".sr-only").textContent;
+const newWords = id => $(id).querySelector(".se-goes__new").textContent;
+const failures = () => $("failures").querySelectorAll("li").map(li => li.querySelectorAll("strong, span").map(n => n.textContent));
+const warning = id => { const found = $(id).querySelector(".se-warn"); return found ? found.textContent : ""; };
+const SAVE = "Save the project first: Revit doesn't react while it exports.";
+const NINE = ["A-000 - Cover", "A-001 - General Notes", "A-101 - Finish Plan - Level 1", "A-102 - Ceiling Plan - Level 1", "A-201 - Lobby Elevations"];
 const listedProblems = () => $("problems").hidden ? [] : $("problems").querySelectorAll("li").map(li => li.textContent);
 
 // Motion off, so that nothing is on its way while the test looks.
@@ -366,7 +382,9 @@ class RenderTests(unittest.TestCase):
 
     def test_the_page_uses_the_kits_parts_and_its_own_prefix(self):
         page = rendered()["tool.html"]
-        for part in ('class="ws-header"', 'class="ws-wordmark"', 'class="ws-motion"', 'data-usage="reusable"', "ws-divider", "ws-actions", "ws-preview", "ws-segment",
+        # Nothing here is "updated in place", so the header has no mark that says so.
+        self.assertNotIn("data-usage", page)
+        for part in ('class="ws-header"', 'class="ws-wordmark"', 'class="ws-motion"', "ws-divider", "ws-actions", "ws-preview", "ws-segment",
                      "ws-menu", "/bridge.js", "/tool-ui.js", "/motion.js", "/workspace.css"):
             self.assertIn(part, page)
         self.assertEqual(len(re.findall(r'<span class="ws-step__index" aria-hidden="true">', page)), 3)
@@ -417,6 +435,9 @@ class RenderTests(unittest.TestCase):
         self.assertRegex(css, r"\.se-note--warn \{ border-left: 3px dashed")
         for state_of in ("now", "ok", "failed", "skipped"):
             self.assertRegex(css, r'\.se-state--%s::before \{ content: ' % state_of)
+        # What is replaced is a warning in the foot: a sign and a bar, and the words say the rest.
+        self.assertRegex(css, r"\.se-warn \{[^}]*border-left: 3px dashed")
+        self.assertRegex(css, r'\.se-warn::before \{ content: "\\26A0')
         script = rendered()["tool.js"]
         self.assertIn('var PREFIX = { problem: "Problem: ", warn: "Warning: ", note: "" };', script)
 
@@ -433,6 +454,31 @@ class RenderTests(unittest.TestCase):
                 self.assertRegex(slim, r"\.se-short \{ display: block;")
                 self.assertIn("overflow-wrap: anywhere", css)
                 self.assertIn("table-layout: fixed", css)
+
+    def test_what_each_layout_shows_of_the_lines(self):
+        for name in PROFILES:
+            files = rendered(name)
+            css = files["tool.css"]
+            narrow = css[css.index("@media (max-width: 760px) {"):css.index("@media (max-width: 560px)")]
+            slim = css[css.index("@media (max-width: 760px) and (max-height: 560px)"):]
+            with self.subTest(profile=name):
+                # Where the files go, and how far a run is: under the headline, and in one column in the foot.
+                self.assertIn(".se .se-goes--foot, .se .se-far { display: none; }", css)
+                self.assertRegex(narrow, r"\.se \.se-goes--head \{ display: none; \}")
+                self.assertRegex(narrow, r"\.se \.se-goes--foot \{ display: flex;")
+                self.assertRegex(narrow, r"\.se \.se-far \{ display: flex;")
+                # The advice to save stands over the list only where the foot has no room for it.
+                self.assertIn(".se .se-savefirst { display: none; }", css)
+                self.assertRegex(slim, r"\.se \.se-savefirst \{ display: block; \}")
+                # A way past each long list, seen when it has the keyboard.
+                self.assertRegex(css, r"\.se-skip \{[^}]*clip-path: inset\(50%\)")
+                self.assertRegex(css, r"\.se-skip:focus \{[^}]*clip-path: none")
+                page = files["tool.html"]
+                self.assertRegex(page, r'id="btn-skip-sheets" type="button">Skip the list of sheets</button>\s*<ul class="se-sheets"')
+                self.assertRegex(page, r'id="btn-skip-files" type="button" hidden>Skip the list of files</button>\s*<table')
+                self.assertRegex(page, r'id="btn-which" type="button" aria-labelledby="which-label which-words"')
+                self.assertRegex(page, r'id="btn-names" type="button" aria-labelledby="names-label names-words"')
+                self.assertNotIn('id="looking"', page)
 
     @unittest.skipUnless(NODE, "Node required")
     def test_the_script_parses_for_both_profiles(self):
@@ -456,12 +502,12 @@ assert.equal($("which-words").textContent, "The open sheet (A-101)");
 assert.deepEqual(picked(), ["A-101"]); assert.equal($("count-words").textContent, "1 of 9 chosen");
 assert.equal(headline(), "1 file is ready"); assert.equal(label(), "Export 1 file"); assert.ok(!locked(primary()));
 assert.deepEqual(rowNumbers(), ["A-101"]); assert.equal(nameOf("A-101"), "A-101 - Finish Plan - Level 1.pdf");
-assert.deepEqual(columns(), ["head-pdf", "head-raster", "head-note"]);
-assert.equal(note(), "Nothing in the project changes. Revit doesn't react while it exports.");
+assert.deepEqual(columns(), ["head-pdf", "head-raster"]);
+assert.equal(note(), SAVE);
 assert.equal(state(), "Nothing exported yet");
 assert.equal($("short-note").textContent, note());
-assert.equal(spoken.filter(w => w === "1 file is ready").length, 1);
-for (const id of ["progress", "result", "unfinished", "preview-problem", "problems", "only-row", "btn-template-all", "looking", "dwg-box", "by-format-row", "combine-more"]) assert.ok(!shown(id), id);
+assert.deepEqual(spoken, ["1 file is ready"], "nothing before the first plan, and then the headline once");
+for (const id of ["progress", "result", "unfinished", "preview-problem", "problems", "only-row", "btn-template-all", "raster-kept", "save-first", "removed", "far", "dwg-box", "by-format-row", "combine-more"]) assert.ok(!shown(id), id);
 assert.match($("raster-about").textContent, /^Raster makes each page a picture instead of lines\. It is larger and less sharp, but it works for a sheet that fails or freezes\.$/);
 assert.ok($("folder").value.endsWith("out"));
 ''')
@@ -481,7 +527,8 @@ tap(primary()); assert.equal(spoken[spoken.length - 1], note()); nothingWaits("e
         self.run_page(r'''
 await open();
 assert.equal(words("none-found"), "The project has no sheets that can be exported.");
-assert.equal(headline(), "Choose at least one sheet"); assert.ok(locked(primary())); assert.ok($("chk-all").disabled);
+assert.equal(headline(), "This project has no sheets to export"); assert.equal(note(), "This project has no sheets to export.");
+assert.ok(locked(primary())); assert.ok($("chk-all").disabled); assert.ok(!shown("btn-skip-sheets")); assert.ok(!shown("btn-skip-files"));
 ''', query="empty")
 
     def test_a_project_that_cannot_be_read_can_be_tried_again(self):
@@ -520,8 +567,14 @@ assert.deepEqual(picked(), ["A-000", "A-9", "A-101", "A-201"]); assert.equal(cho
 assert.deepEqual(rowNumbers(), ["A-000", "A-201", "A-101", "A-9"], "in the order of the set");
 assert.equal($("which-words").textContent, "Permit Set");
 tap(sheetBox("A-000")); await settle();
-assert.equal($("which-words").textContent, "My own choice"); assert.equal(choices().set, "");
-assert.deepEqual(rowNumbers(), ["A-9", "A-101", "A-201"], "a ticked box makes it one's own");
+assert.equal($("which-words").textContent, "Permit Set, without 1 sheet"); assert.equal(choices().set, "Permit Set");
+assert.deepEqual(rowNumbers(), ["A-201", "A-101", "A-9"], "the set stays, with its order");
+tap(sheetBox("A-101")); await settle();
+assert.equal($("which-words").textContent, "Permit Set, without 2 sheets");
+tap(sheetBox("A-101")); tap(sheetBox("A-000")); await settle();
+assert.equal($("which-words").textContent, "Permit Set");
+tap(sheetBox("A-001")); await settle();
+assert.equal($("which-words").textContent, "My own choice"); assert.equal(choices().set, "", "a sheet that isn't in it");
 ''')
 
     def test_the_open_sheet_is_asked_for_when_it_is_chosen(self):
@@ -529,9 +582,13 @@ assert.deepEqual(rowNumbers(), ["A-9", "A-101", "A-201"], "a ticked box makes it
 await open();
 which("All sheets"); await settle();
 await control("open_sheet", "A-201");
+const list = $("sheet-list");
+list.rect = {left: 0, top: 100, right: 200, bottom: 300, width: 200, height: 200}; list.scrollTop = 0;
+sheetBox("A-201").parentNode.parentNode.rect = {left: 0, top: 500, right: 200, bottom: 530, width: 200, height: 30};
 which("The open sheet (A-101)"); await serve("active_sheet"); await settle();
 assert.deepEqual(picked(), ["A-201"]); assert.equal($("which-words").textContent, "The open sheet (A-201)");
-assert.equal(sheetBox("A-201").parentNode.parentNode.scrolled.block, "nearest");
+assert.equal(list.scrollTop, 230, "only the list scrolls");
+assert.equal(sheetBox("A-201").parentNode.parentNode.scrolled, undefined, "never the page");
 await control("open_sheet", null);
 which("The open sheet (A-201)"); await serve("active_sheet"); await settle();
 assert.equal(words("which-why"), "No sheet is open in Revit. Open one there, then choose this again.");
@@ -559,6 +616,35 @@ tap(sheetBox("A-9"), {shiftKey: true}); await settle();
 assert.deepEqual(picked(), ["A-10", "A-101"], "a range is let go of too, from the box that was ticked by itself");
 assert.equal($("count-words").textContent, "2 of 9 chosen");
 assert.equal(spoken[spoken.length - 1], "2 files are ready", "said once, with what the plan says");
+''')
+
+    def test_opening_the_window_scrolls_the_list_to_the_open_sheet_and_not_the_page(self):
+        self.run_page(r'''
+window.ToolMotion.toggle(); await flush();
+$("sheet-list").rect = {left: 0, top: 100, right: 200, bottom: 120, width: 200, height: 20};
+$("sheet-list").scrollTop = 0;
+await serve("init_data");
+await wait(0);
+assert.ok(boxes().every(box => box.parentNode.parentNode.scrolled === undefined));
+assert.deepEqual(scrolls, []);
+''')
+
+    def test_what_is_left_out_of_a_set_stays_left_out_when_the_project_changes(self):
+        self.run_page(r'''
+await open();
+which("Permit Set"); await settle();
+tap(sheetBox("A-9")); await settle();
+await control("add_sheet", "A-300", "New sheet");
+comeBack(); await settle();
+assert.equal($("which-words").textContent, "Permit Set, without 1 sheet"); assert.deepEqual(picked(), ["A-000", "A-101", "A-201"]);
+''')
+
+    def test_a_way_past_each_long_list(self):
+        self.run_page(r'''
+await open();
+assert.ok(shown("btn-skip-sheets")); assert.ok(shown("btn-skip-files"));
+tap($("btn-skip-sheets")); assert.equal(document.activeElement, $("format-pdf"));
+tap($("btn-skip-files")); assert.equal(document.activeElement, $("files-end"));
 ''')
 
     def test_two_hundred_sheets_are_listed_once_and_keep_their_place(self):
@@ -596,7 +682,7 @@ tap($("by-format")); await settle(); assert.equal(choices().by_format, false);
 tap($("open-folder")); await settle(); assert.equal(choices().open_folder, false);
 tap($("raster-all")); await settle();
 assert.equal(choices().raster_all, true);
-const box = rowOf("A-101").querySelector(".se-raster").querySelector("input");
+const box = rasterBox("A-101");
 assert.ok(box.checked && box.disabled);
 assert.ok(!shown("combine-more"));
 tap($("combine")); await settle();
@@ -616,6 +702,56 @@ assert.equal(document.activeElement, box(), "the keyboard stays on the box that 
 tap(box()); await settle();
 assert.deepEqual(choices().raster, []);
 ''')
+
+    def test_where_the_files_go_is_said_under_the_headline_and_in_the_foot(self):
+        self.run_page(r'''
+await open();
+const out = $("folder").value;
+for (const id of ["goes", "goes-foot"]) {
+  assert.ok(shown(id), id); assert.equal(heard(id), "They go to " + out + ".");
+  assert.equal($(id).querySelector(".se-goes__seen").title, out); assert.equal($(id).querySelector("button").getAttribute("aria-label"), "Change the folder");
+}
+format("both"); await settle();
+assert.equal(heard("goes"), "They go to " + out + ", in the folders PDF and DWG.");
+assert.ok(seen("goes").endsWith(", in the folders PDF and DWG."));
+tap($("by-format")); await settle();
+assert.equal(heard("goes"), "They go to " + out + ".");
+// Of a long path the middle gives way, not the end; the whole one is its title and what is heard.
+const long = out + "\\a-very-long-name-of-a-client\\a-very-long-name-of-a-project-and-its-phase\\Issued\\2026-12-30";
+typeIn($("folder"), long); await settle();
+assert.ok(seen("goes").startsWith("They go to " + long.slice(0, 3) + "…\\"), seen("goes"));
+assert.ok(seen("goes").endsWith("\\Issued\\2026-12-30."), seen("goes")); assert.ok(seen("goes").length < 75, seen("goes"));
+assert.equal(heard("goes"), "They go to " + long + "."); assert.equal($("goes").querySelector(".se-goes__seen").title, long);
+typeIn($("folder"), "\\\\server\\share\\a-very-long-name-of-a-client\\a-very-long-name-of-a-project\\Issued"); await settle();
+assert.equal(seen("goes"), "They go to \\\\server\\share\\…\\Issued.");
+// Change puts the keyboard into the folder's field.
+for (const id of ["goes", "goes-foot"]) {
+  $("headline").focus(); $("folder").scrolled = undefined;
+  tap($(id).querySelector("button"));
+  assert.equal(document.activeElement, $("folder"), id); assert.equal($("folder").scrolled.block, "center");
+}
+// The field shows the end of its path when nobody is in it.
+$("folder").scrollWidth = 999; $("folder").scrollLeft = 0;
+$("headline").focus(); await wait(0);
+assert.equal($("folder").scrollLeft, 999);
+''')
+
+    def test_a_folder_that_is_not_there_yet_says_that_export_makes_it(self):
+        absent = next(letter for letter in "QXYZWVU" if not Path(letter + ":\\").exists())
+        self.run_page(r'''
+await open();
+assert.ok(!shown("folder-new")); assert.equal(newWords("goes"), "");
+const out = $("folder").value;
+typeIn($("folder"), out + "\\new"); await settle();
+assert.equal(words("folder-new"), "This folder isn't there yet. Export makes it.");
+assert.equal($("folder").getAttribute("aria-describedby"), "folder-new");
+for (const id of ["goes", "goes-foot"]) assert.equal(newWords(id), " This folder isn't there yet. Export makes it.", id);
+typeIn($("folder"), out); await settle();
+assert.ok(!shown("folder-new")); assert.equal(newWords("goes"), ""); assert.equal($("folder").getAttribute("aria-describedby"), null);
+// Nothing makes a folder on a drive that can't be reached: that is a problem, like the others.
+typeIn($("folder"), "DRIVE:\\sets"); await settle();
+assert.equal(headline(), "DRIVE: can't be reached"); assert.ok(!shown("folder-new")); assert.ok(!shown("goes"));
+'''.replace("DRIVE", absent))
 
     def test_the_folder_is_typed_and_checked_after_a_moment_or_picked(self):
         self.run_page(r'''
@@ -750,6 +886,36 @@ assert.equal(nameOf("A-102"), "A-102 - Ceiling Plan - Level 1.pdf"); assert.deep
 assert.equal(document.activeElement, $("headline"));
 '''.replace("press_ = null;\n", ""))
 
+    def test_the_names_taken_back_by_the_template_can_be_put_back(self):
+        self.run_page(r'''
+await open();
+which("All sheets"); await settle();
+await typeName("A-101", "Floor"); await typeName("A-102", "Ceiling");
+tap($("btn-template-all")); await settle();
+assert.equal(words("removed-words"), "2 typed names removed."); assert.equal($("btn-put-back").textContent, "Put them back");
+assert.equal(spoken[spoken.length - 1], "2 typed names removed."); assert.ok(shown("tools")); assert.ok(!shown("btn-template-all"));
+tap($("btn-put-back")); await settle();
+assert.equal(nameOf("A-101"), "Floor.pdf"); assert.equal(nameOf("A-102"), "Ceiling.pdf"); assert.ok(!shown("removed"));
+tap($("btn-template-all")); await settle();
+tap(sheetBox("A-000")); await settle();
+assert.ok(!shown("removed"), "until something else changes");
+''')
+
+    def test_a_name_typed_for_one_format_goes_for_the_other_one_too(self):
+        self.run_page(r'''
+await open();
+format("both"); await settle();
+tap(nameButtons("A-101")[0]); field("A-101").value = "Floor"; dispatch(field("A-101"), "keydown", {key: "Enter"});
+assert.equal(nameOf("A-101", 1), "Floor.dwg", "at once, before Python has checked it");
+assert.equal(rowOf("A-101").querySelectorAll(".se-typed").length, 2);
+await settle();
+assert.equal(nameOf("A-101", 1), "Floor.dwg"); assert.equal(rowOf("A-101").querySelectorAll(".se-typed").length, 2);
+// Emptied, both go back to the template, though only one was typed.
+await typeName("A-101", "", 1);
+assert.equal(nameOf("A-101", 0), "A-101 - Finish Plan - Level 1.pdf"); assert.equal(nameOf("A-101", 1), "A-101 - Finish Plan - Level 1.dwg");
+assert.deepEqual(choices().typed, {});
+''')
+
     def test_the_combined_name_can_be_typed_over_in_the_list(self):
         self.run_page(r'''
 await open();
@@ -785,12 +951,29 @@ assert.ok(!shown("only-row")); assert.equal(rows().length, 9, "the switch goes w
         self.run_page(r'''
 await open();
 which("All sheets"); await settle();
+await typeName("A-000", "Cover");
 typeIn($("template"), "{Sheet Number} {project:Nope}"); await settle();
-assert.equal(headline(), "9 of 9 sheets have a problem");
-assert.deepEqual(above(), ["Problem on all sheets: There is no project parameter Nope."]);
-assert.deepEqual(notesOf("A-000").filter(t => t.startsWith("Problem")), ["Problem: see above the list."]);
+assert.equal(headline(), "8 of 9 sheets have a problem"); assert.ok(!shown("template-problem"), "one sheet doesn't have it");
+const listed = () => above().filter(t => t.startsWith("Problem"));
+assert.deepEqual(listed(), ["Problem on 8 sheets (A-001, A-9, A-10 and 5 more): There is no project parameter Nope."]);
+assert.deepEqual(notesOf("A-001").filter(t => t.startsWith("Problem")), ["Problem: see above the list."]);
 format("both"); await settle();
-assert.deepEqual(above(), ["Problem on all sheets: There is no project parameter Nope."], "once, not once for each format");
+assert.equal(listed().length, 1, "once, not once for each format");
+''')
+
+    def test_a_problem_that_every_sheet_has_is_one_of_the_template(self):
+        self.run_page(r'''
+await open();
+which("All sheets"); await settle();
+typeIn($("template"), "{Sheet Number} {project:Nope}"); await settle();
+const said = "There is no project parameter Nope.";
+assert.equal(headline(), "The file names have a problem"); assert.equal(note(), "Change how files are named."); assert.ok(locked(primary()));
+assert.equal(words("template-problem"), said); assert.equal($("template").getAttribute("aria-describedby"), "example template-problem");
+assert.deepEqual(listedProblems(), [said]); assert.ok(!above().some(t => t.includes("Nope")), "once over the list, not twice");
+assert.ok(rows().every(row => !row.querySelectorAll(".se-note").length && !row.classList.contains("se-row--problem")), "no pointer in the rows");
+assert.ok(!shown("only-row")); assert.equal(spoken[spoken.length - 1], headline());
+typeIn($("template"), "{Sheet Number}"); await settle();
+assert.ok(!shown("template-problem")); assert.equal($("template").getAttribute("aria-describedby"), "example");
 ''')
 
     def test_a_file_that_is_there_and_a_name_that_lost_characters(self):
@@ -798,9 +981,9 @@ assert.deepEqual(above(), ["Problem on all sheets: There is no project parameter
 await control("write", "A-000 - Cover.pdf");
 await open();
 which("All sheets"); await settle();
-assert.deepEqual(notesOf("A-000"), ["Replaces the one that is there.", "CAD in 1 view: Logo.dwg."]);
-assert.equal(note(), "1 file will replace one that is there.");
-assert.deepEqual(notesOf("ID-1"), ["Windows doesn't allow some characters, so the name has others in their place."]);
+assert.deepEqual(notesOf("A-000"), ["Replaces the one that is there."]);
+assert.equal(note(), "1 file will replace one that is there. " + SAVE); assert.equal(label(), "Export 9 files, replace 1");
+assert.deepEqual(notesOf("ID-1"), ["Windows doesn't allow some characters, so a dash stands in their place."]);
 assert.ok(shown("head-note"));
 ''')
 
@@ -808,9 +991,9 @@ assert.ok(shown("head-note"));
         self.run_page(r'''
 await open();
 typeIn($("template"), "{project:Client Name}"); await settle();
-assert.equal(headline(), "The sheet has a problem"); assert.equal(nameOf("A-101"), "No name");
+assert.equal(headline(), "The file names have a problem"); assert.equal(nameOf("A-101"), "No name");
 assert.ok(nameButtons("A-101")[0].classList.contains("se-name--none"));
-assert.ok(notesOf("A-101").includes("Problem: Client Name is empty."));
+assert.equal(words("template-problem"), "Client Name is empty."); assert.deepEqual(notesOf("A-101"), []);
 assert.equal(words("example"), "For A-101: no name yet.");
 ''')
 
@@ -826,7 +1009,7 @@ await control("write", "A-101 - Finish Plan - Level 1.pdf");
 await hit(); await settle();
 assert.ok(note().startsWith("More files are in the folder now, so nothing was exported yet."), note());
 assert.ok(notesOf("A-101").includes("Replaces the one that is there."));
-assert.equal(label(), "Export 4 files");
+assert.equal(label(), "Export 4 files, replace 1");
 await hit(); await settle(); await finish();
 assert.equal(headline(), "Exported");
 ''')
@@ -837,7 +1020,7 @@ await control("write", "A-000 - Cover.pdf");
 await control("write", "A-001 - General Notes.pdf");
 await open();
 which("All sheets"); await settle();
-assert.equal(note(), "2 files will replace ones that are there.");
+assert.equal(note(), "2 files will replace ones that are there. " + SAVE);
 tap(nameButtons("A-101")[0]); field("A-101").value = "Kept";
 const other = nameButtons("A-102")[0];
 $("headline").focus(); await flush();
@@ -860,6 +1043,70 @@ assert.equal(menuItems("names-menu")[0], first, "the items stay where they are")
 assert.equal(document.activeElement, first);
 assert.equal(first.querySelector(".se-item__detail").textContent, "A-101 - Finish Plan - Level 1");
 assert.ok(!$("names-menu").hidden);
+''')
+
+    def test_it_says_to_save_first_and_over_the_list_when_the_slim_foot_has_no_room(self):
+        self.run_page(r'''
+await open();
+assert.equal(note(), SAVE); assert.equal($("short-note").textContent, SAVE); assert.ok(!shown("save-first")); assert.equal(warning("action-note"), "");
+await control("write", "A-101 - Finish Plan - Level 1.pdf"); await control("no_cache"); comeBack(); await settle();
+assert.equal(note(), "1 file will replace one that is there. " + SAVE);
+assert.equal($("short-note").textContent, "1 file will replace one that is there.");
+assert.equal(warning("action-note"), "1 file will replace one that is there."); assert.equal(warning("short-note"), warning("action-note"));
+assert.ok(shown("save-first")); assert.equal($("save-first").textContent, SAVE);
+''')
+
+    def test_each_row_says_that_it_replaces_a_file_and_the_button_says_how_many(self):
+        self.run_page(r'''
+for (const name of NINE) await control("write", name + ".pdf");
+await open();
+which("All sheets"); await settle();
+assert.equal(label(), "Export 9 files, replace 5");
+assert.equal(note(), "5 files will replace ones that are there. " + SAVE); assert.equal(warning("action-note"), "5 files will replace ones that are there.");
+for (const number of ["A-000", "A-001", "A-101", "A-102", "A-201"]) assert.deepEqual(notesOf(number).filter(t => t.startsWith("Replaces")), ["Replaces the one that is there."], number);
+assert.ok(!above().some(t => /Replaces/.test(t)), "never folded into one over the list");
+assert.ok(!notesOf("A-000").includes("More above the list."));
+which("Permit Set"); await settle();
+assert.equal(label(), "Export 4 files, replace 3");
+''')
+
+    def test_single_pdfs_that_will_be_deleted_are_said_in_the_foot(self):
+        self.run_page(r'''
+await control("no_cache");
+await open();
+which("All sheets"); await settle();
+tap($("combine")); await settle(); tap($("delete-singles")); await settle();
+const gone = "The 9 single PDFs are deleted once the combined PDF has all of them.";
+assert.equal(note(), gone + " " + SAVE); assert.equal($("short-note").textContent, gone); assert.ok(shown("save-first")); assert.equal(warning("action-note"), "");
+for (const name of NINE) await control("write", name + ".pdf");
+comeBack(); await settle();
+const replacing = "The 9 single PDFs, 5 of which replace ones that are there, are deleted once the combined PDF has all of them.";
+assert.equal(note(), replacing + " " + SAVE); assert.equal(warning("action-note"), replacing);
+assert.equal($("short-note").textContent, replacing);
+// The combined PDF replaces one, too: that is not one of the single PDFs.
+await control("write", "Tower Combined.pdf"); comeBack(); await settle();
+assert.equal(warning("action-note"), "6 files will replace ones that are there. " + replacing);
+which("The open sheet (A-101)"); await serve("active_sheet"); await settle();
+assert.equal(warning("action-note"), "2 files will replace ones that are there. The single PDF, which replaces one that is there, is deleted once the combined PDF has it.");
+''')
+
+    def test_sheets_that_are_raster_from_last_time_are_said_and_can_be_set_back(self):
+        self.run_page(r'''
+await control("remember", "A-000", "A-001", "A-102", "A-201", "ID-1");
+await open();
+assert.ok(!shown("raster-kept"), "the open sheet isn't one of them");
+which("All sheets"); await settle();
+assert.equal(words("raster-kept-words"), "5 sheets are set to raster from last time: A-000, A-001, A-102 and 2 more.");
+assert.equal($("btn-raster-back").textContent, "Set them back");
+tap(rasterBox("A-000")); await settle();
+assert.equal(words("raster-kept-words"), "4 sheets are set to raster from last time: A-001, A-102, A-201 and 1 more.");
+tap(rasterBox("A-000")); await settle();
+assert.equal(words("raster-kept-words"), "4 sheets are set to raster from last time: A-001, A-102, A-201 and 1 more.", "changed by hand, it isn't from last time");
+tap($("raster-all")); await settle(); assert.ok(!shown("raster-kept")); tap($("raster-all")); await settle();
+format("dwg"); await settle(); assert.ok(!shown("raster-kept")); format("pdf"); await settle();
+tap($("btn-raster-back")); await settle();
+assert.ok(!shown("raster-kept")); assert.equal(choices().raster.length, 1, "what was set by hand stays");
+assert.equal(document.activeElement, $("headline"));
 ''')
 
     def test_one_call_at_a_time_and_only_the_last_answer_counts(self):
@@ -886,27 +1133,27 @@ await serve("plan");
 waiting("look");
 await serve("look");
 await settle();
-assert.ok(!shown("looking"));
 tap($("chk-all")); await serve("plan");
-assert.equal(words("looking"), "Still looking at 8 sheets for CAD and point clouds.");
 assert.ok(!locked(primary()), "the names are checked, so it can be exported");
+assert.ok(!spoken.some(w => /looking/i.test(w)) && !/looking/i.test($("sheet").textContent), "nobody waits for it");
 await serve("look");
-assert.equal(words("looking"), "Still looking at 7 sheets for CAD and point clouds.");
 format("dwg"); await flush();
 assert.equal(unanswered("plan").length, 0, "a look is on its way");
 await serve("look");
 assert.equal(unanswered("plan").length, 1, "the change goes before the next look"); nothingWaits("look");
 await settle();
-assert.ok(!shown("looking"));
 assert.equal(unanswered("plan").length, 0);
 ''')
 
-    def test_cautions_come_when_the_sheets_have_been_looked_at(self):
+    def test_what_can_take_long_is_one_quiet_line_over_the_list(self):
         self.run_page(r'''
 await open();
 which("All sheets"); await settle();
-assert.deepEqual(notesOf("A-201"), ["CAD in 2 views: Base Building.dwg (linked).", "A point cloud in 1 view."]);
-assert.deepEqual(notesOf("A-9"), []);
+assert.equal(above().length, 1); assert.match(above()[0], /^CAD or a point cloud can make these sheets take longer: A-000, A-101, A-102 and 1 more\.$/);
+assert.ok($("notes").querySelector("li").classList.contains("se-note--note"), "quiet");
+assert.ok(rows().every(row => !/CAD|point cloud|above the list/.test(row.textContent)), "nothing in the rows");
+format("dwg"); await settle();
+assert.deepEqual(above(), []);
 ''')
 
     def test_a_project_that_changed_keeps_what_is_chosen_and_typed(self):
@@ -985,7 +1232,7 @@ await wait(1500);
 await hit(); await settle();
 nothingWaits("execute"); assert.equal(sent("execute").length, 0);
 assert.equal(spoken[spoken.length - 1], "The list changed, so nothing was exported. Check it, then press Export again.");
-assert.equal(note(), "1 file will replace one that is there.");
+assert.equal(note(), "1 file will replace one that is there. " + SAVE);
 await hit(); await serve("execute");
 assert.equal(sent("execute").length, 1);
 ''')
@@ -1031,11 +1278,12 @@ nothingWaits("plan"); comeBack(); nothingWaits("plan");
 await finish();
 assert.ok(!shown("progress")); assert.ok(shown("result"));
 assert.equal(headline(), "Exported, but not all of it");
-assert.equal($("result-sentence").textContent, "17 files exported, 1 failed. The combined PDF is without A-001, and is called incomplete.");
+assert.equal($("result-sentence").textContent, "17 files exported, 1 failed. The combined PDF lacks A-001. It is named Tower Combined incomplete.pdf.");
 assert.deepEqual($("failures").querySelectorAll("li").map(li => li.textContent), ["A-001 - General Notes.pdfThe printer driver reported an error."]);
 assert.equal(state(), "Exported, but not all of it");
-assert.equal(label(), "Export again");
+assert.equal(label(), "Export all 18 again");
 assert.ok(shown("btn-folder")); assert.ok(shown("btn-combined")); assert.ok(shown("btn-report"));
+assert.ok(rasterBox("A-000").disabled, "raster boxes are live in the plan only");
 assert.deepEqual(statesOf("A-000"), ["Done, 4 s", "Done, 4 s"]);
 assert.deepEqual(statesOf("Combined PDF"), ["Done"]);
 assert.equal(nameOf("Combined PDF"), "Tower Combined incomplete.pdf");
@@ -1043,7 +1291,7 @@ assert.equal(spoken.filter(w => w.startsWith("Exported, but not all of it.")).le
 assert.ok(!spoken.some(w => /Done, 4 s|of 18 files/.test(w)), "not every file is said");
 assert.equal(document.activeElement, $("headline"));
 assert.ok(!$("step-files").inert);
-assert.equal(note(), "17 files will replace ones that are there.", "an incomplete set never takes the place of a complete one");
+assert.equal(note(), "17 files will replace ones that are there. " + SAVE, "an incomplete set never takes the place of a complete one");
 ''')
 
     def test_stop_says_so_at_once_counts_and_leaves_out_the_rest(self):
@@ -1054,18 +1302,18 @@ await begin();
 await steps(2);
 await hit();
 assert.equal(label(), "Stopping…"); assert.ok(locked(primary())); assert.equal(state(), "Stopping…");
-assert.equal(note(), "Stopping after the file that Revit has now. 0:00"); assert.equal($("short-note").textContent, note());
+assert.equal(note(), "Stopping after the file that Revit has now. Waiting for 0:00."); assert.equal($("short-note").textContent, note());
 assert.equal(spoken[spoken.length - 1], "Stopping after the file that Revit has now.");
 waiting("stop");
 await wait(1000); await wait(61000);
-assert.equal(note(), "Stopping after the file that Revit has now. 1:02");
+assert.equal(note(), "Stopping after the file that Revit has now. Waiting for 1:02.");
 await hit(); assert.equal(sent("stop").length, 1, "once");
 await serve("stop");
 await finish();
 assert.equal(headline(), "Stopped");
 assert.match($("result-sentence").textContent, /^\d files? exported, \d left out\.$/);
 assert.equal(statesOf("ID-2")[0], "Left out"); assert.match(rowOf("ID-2").textContent, /Stopped before this file\./);
-assert.equal(label(), "Export again");
+assert.equal(label(), "Export all 9 again");
 ''')
 
     def test_a_stop_that_comes_too_late_changes_nothing(self):
@@ -1110,20 +1358,36 @@ tap(primary()); assert.equal(sent("execute").length, 1, "the press was meant for
 await wait(600); tap(primary()); assert.equal(sent("execute").length, 2);
 ''')
 
-    def test_the_time_so_far_and_the_time_that_is_left(self):
+    def test_the_time_that_is_left_is_told_by_the_clock(self):
         self.run_page(r'''
 await control("seconds", 30);
 await open();
 which("All sheets"); await settle();
 await begin();
 await steps(1);
-assert.equal($("time-words").textContent, "0:00 so far", "nothing is left until a sheet is done");
-await wait(5000);
-assert.equal($("time-words").textContent, "0:05 so far");
+const time = () => $("time-words").textContent;
+assert.equal(time(), "0:00 so far", "nothing until a sheet has all its files");
+await wait(2000);
 await steps(2);
-assert.match($("time-words").textContent, /so far\. About \d+ minutes left\.$/);
-await wait(60000);
-assert.match($("time-words").textContent, /^1:05 so far\. About \d+ minutes left\.$/);
+assert.equal(time(), "0:02 so far. Less than a minute left.", "2 s for a file, and 8 to go");
+await wait(18000);
+assert.equal(time(), "0:20 so far. About 3 minutes left.", "20 s for a file, and 8 to go");
+await wait(72000);
+assert.equal(time(), "1:32 so far. About 12 minutes left.", "not yet three times as long as the others");
+await wait(2000);
+assert.equal(time(), "1:34 so far. A-001 has taken 1:32 so far. The others took about 0:30 each.");
+await finish();
+''')
+
+    def test_a_sheet_with_both_formats_counts_when_both_are_there(self):
+        self.run_page(r'''
+await open();
+which("All sheets"); await settle(); format("both"); await settle();
+await begin();
+await steps(1); await wait(30000); await steps(2);
+assert.equal($("time-words").textContent, "0:30 so far", "the PDF of the first sheet alone is not a sheet");
+await steps(2);
+assert.match($("time-words").textContent, /^0:30 so far\. About \d+ minutes left\.$/);
 await finish();
 ''')
 
@@ -1136,11 +1400,13 @@ await wait(599000); assert.ok(!shown("frozen"));
 await wait(2000);
 assert.ok(shown("frozen"));
 assert.equal($("frozen-words").textContent, "A-101 as PDF has been at work for 10:01.");
-assert.match($("frozen").textContent, /end Revit in Task Manager\. The next time you open Sheet Export, it says which sheet it was\./);
+const notice = () => spoken.filter(w => w.startsWith("Revit may have frozen."));
 assert.equal(note(), "Revit may have frozen."); assert.ok(problem());
-assert.equal(spoken.filter(w => w === "Revit may have frozen at A-101.").length, 1);
+assert.equal(notice().length, 1);
+assert.equal(notice()[0].replace(/\s+/g, ""), ("Revit may have frozen. A-101 as PDF has been at work for 10:01. A large sheet can take this long, so wait if you can. "
+  + "If you end Revit in Task Manager, the files that are done stay, but changes that aren't saved are lost. The next time you open Sheet Export, it says which sheet it was.").replace(/\s+/g, ""));
 await wait(5000);
-assert.equal(spoken.filter(w => w === "Revit may have frozen at A-101.").length, 1, "once");
+assert.equal(notice().length, 1, "once");
 await finish();
 assert.ok(!shown("frozen"));
 ''')
@@ -1156,6 +1422,71 @@ assert.equal($("now-words").textContent, "Revit has A-201 as PDF now.", "the one
 await wait(601000);
 assert.ok(shown("frozen"), "two views need four minutes only");
 await finish();
+''')
+
+    def test_in_one_column_how_far_a_run_is_stays_in_the_foot(self):
+        self.run_page(r'''
+await open();
+which("All sheets"); await settle();
+assert.ok(!shown("far"));
+await begin(); await steps(1); await steps(2);
+assert.ok(shown("far")); assert.equal($("far").getAttribute("aria-hidden"), "true", "the progress in the pane is the one that is read");
+assert.equal($("far-words").textContent, "1 of 9 files"); assert.equal($("far-fill").style.width, "11%"); assert.equal($("far-time").textContent, $("time-words").textContent);
+assert.ok(!shown("short-note"), "while all goes its way, how far it is says enough");
+await hit(); assert.ok(shown("short-note"));
+await finish();
+assert.ok(!shown("far")); assert.ok(shown("short-note")); assert.ok(shown("goes-foot"));
+''', before="narrow = true;")
+
+    def test_after_a_run_that_is_not_complete_only_what_is_not_done_can_be_chosen(self):
+        self.run_page(r'''
+await control("trouble", "A-001", "pdf", "The printer driver reported an error.");
+await open();
+which("All sheets"); await settle();
+await begin(); await finish();
+assert.equal(label(), "Export all 9 again"); assert.equal(state(), "Exported, but not all of it");
+assert.equal($("btn-choose").textContent, "Choose only the sheet that isn't done");
+assert.ok(!shown("btn-dismiss"));
+tap($("btn-choose")); await settle();
+assert.deepEqual(picked(), ["A-001"]); assert.equal($("which-words").textContent, "My own choice");
+assert.equal(headline(), "1 file is ready"); assert.equal(label(), "Export 1 file"); assert.ok(!rasterBox("A-001").disabled);
+assert.equal(state(), "Last export: 8 of 9 files");
+// The box stays, folded to what happened.
+assert.ok(shown("result")); assert.match($("result-sentence").textContent, /^8 files exported, 1 failed\./); assert.equal(failures().length, 1);
+for (const id of ["btn-choose", "btn-folder", "btn-combined", "btn-report", "btn-names-again"]) assert.ok(!shown(id), id);
+assert.ok(shown("btn-dismiss"));
+tap($("btn-dismiss")); await flush();
+assert.ok(!shown("result")); assert.equal(state(), "Last export: 8 of 9 files"); assert.equal(document.activeElement, $("headline"));
+''')
+
+    def test_the_folded_result_stays_until_the_next_run_starts(self):
+        self.run_page(r'''
+for (const number of ["A-000", "A-001"]) await control("trouble", number, "pdf", "The printer driver reported an error.");
+await open();
+which("Permit Set"); await settle();
+format("both"); await settle();
+await begin(); await finish();
+assert.equal($("btn-choose").textContent, "Choose only the sheet that isn't done");
+tap($("btn-choose")); await settle();
+assert.equal($("which-words").textContent, "Permit Set, without 3 sheets"); assert.deepEqual(choices().formats, ["pdf", "dwg"], "other choices stay");
+assert.ok(shown("result"));
+await begin(); await steps(1);
+assert.ok(!shown("result")); assert.ok(shown("progress"));
+await finish();
+assert.ok(shown("result")); assert.ok(shown("btn-folder"));
+''')
+
+    def test_failures_that_are_the_same_are_listed_once(self):
+        self.run_page(r'''
+await control("trouble", "A-000", "pdf", "The driver can't write 'A-000 - Cover.pdf'.");
+await control("trouble", "A-001", "pdf", "The driver can't write 'A-001 - General Notes.pdf'.");
+await control("trouble", "A-10", "pdf", "Something else entirely.");
+await open();
+which("All sheets"); await settle();
+await begin(); await finish();
+assert.deepEqual(failures(), [["2 PDFs failed in the same way:", "The driver can't write 'A-000 - Cover.pdf'.", "Sheets A-000, A-001."],
+  ["A-10 - Details.pdf", "Something else entirely."]]);
+assert.equal($("btn-choose").textContent, "Choose only the 3 sheets that aren't done");
 ''')
 
     def test_the_row_at_work_stays_in_view_until_the_user_scrolls(self):
@@ -1211,15 +1542,16 @@ await begin(); await finish();
 assert.equal(label(), "Export again"); assert.ok(shown("result"));
 comeBack(); await settle();
 assert.ok(shown("result")); assert.equal(label(), "Export again");
+assert.ok(!shown("btn-choose"));
 format("dwg"); await settle();
-assert.ok(!shown("result")); assert.equal(label(), "Export 1 file"); assert.equal(headline(), "1 file is ready");
+assert.ok(shown("result")); assert.ok(!shown("btn-folder")); assert.equal(label(), "Export 1 file"); assert.equal(headline(), "1 file is ready");
 format("pdf"); await settle();
 assert.equal(label(), "Export again");
 format("dwg"); await settle();
 await begin(); await finish();
 assert.ok(shown("result"));
 tap($("btn-names-again")); await flush();
-assert.ok(!shown("result")); assert.ok(nameButtons("A-101").length); assert.equal(document.activeElement, $("headline"));
+assert.ok(shown("result")); assert.ok(shown("btn-dismiss")); assert.ok(nameButtons("A-101").length); assert.equal(document.activeElement, $("headline"));
 ''')
 
     def test_a_note_of_the_run_is_listed_and_the_report_of_a_failure_is_said(self):
@@ -1273,19 +1605,41 @@ assert.equal(label(), "Stop");
 await finish();
 ''', errors=True)
 
-    def test_closing_during_a_run_stops_it_and_the_window_stays(self):
+    def test_closing_during_a_run_stops_it_at_once_and_the_window_stays(self):
         self.run_page(r'''
 await open();
 which("All sheets"); await settle();
 await begin(); await steps(1);
 assert.match(note(), /Close stops the export first\./);
-tap($("btn-close")); await serve("close_window");
-assert.equal(note(), "Stopping after the file that Revit has now. 0:00. Then close the window again.");
-assert.equal(label(), "Stopping…");
-assert.equal(spoken[spoken.length - 1], "Stopping after this file. Close the window again when it has ended.");
-await finish();
+tap($("btn-close"));
+const closing = "Stopping after the file that Revit has now. Then close the window again.";
+assert.equal(note(), closing + " Waiting for 0:00."); assert.equal(label(), "Stopping…"); assert.equal(spoken[spoken.length - 1], closing);
+waiting("stop"); nothingWaits("close_window");
+await wait(303000); assert.equal(note(), closing + " Waiting for 5:03.");
+tap($("btn-close")); assert.equal(sent("stop").length, 1); nothingWaits("close_window");
+await serve("stop"); await finish();
 assert.equal(headline(), "Stopped");
 tap($("btn-close")); assert.equal(unanswered("close_window").length, 1);
+''')
+
+    def test_the_close_box_during_a_run_does_the_same(self):
+        self.run_page(r'''
+await open();
+await begin(); await steps(1);
+windowEvent("bimxbert:close-request", {cancelable: true});
+waiting("stop"); assert.match(note(), /Then close the window again\./);
+await serve("stop"); await finish();
+assert.equal(headline(), "Stopped");
+''')
+
+    def test_a_stop_that_python_tells_of_says_to_close_again(self):
+        self.run_page(r'''
+await open();
+await begin(); await steps(1);
+await deliver([{event: "export_stopping", data: {}}]);
+assert.match(note(), /^Stopping after the file that Revit has now\. Then close the window again\. Waiting for 0:00\.$/);
+assert.equal(spoken[spoken.length - 1], "Stopping after the file that Revit has now. Then close the window again.");
+await finish();
 ''')
 
     def test_escape_does_not_stop_a_run(self):
@@ -1306,7 +1660,7 @@ await answer(first, {running: true});
 assert.equal(label(), "Stop"); assert.ok(shown("progress")); assert.equal(headline(), "Starting the export…");
 await deliver([{event: "export_progress", data: {done: 3, of: 9, sheets_done: 3, sheets: 9, phase: "export", now: {id: "1", number: "A-9", format: "pdf", views: 0}, seconds: 75, average: 20, recent: 20, recent_of: 3, by_format: {}, combining: 0}}]);
 assert.equal(headline(), "3 of 9 files"); assert.equal($("now-words").textContent, "Revit has A-9 as PDF now.");
-assert.match($("time-words").textContent, /^1:15 so far\. About 2 minutes left\.$/);
+assert.match($("time-words").textContent, /^1:15 so far\. About 3 minutes left\.$/);
 await hit(); waiting("stop");
 await deliver([{event: "export_finished", data: {status: "stopped", title: "Stopped", sentence: "3 files exported, 6 left out.", ok: 3, failed: 0, skipped: 6, others: 0, combined: null, deleted: [], folder: "D:\\out", reports: ["D:\\out\\r.txt"], seconds: 80}}]);
 await serve("init_data"); await settle();
@@ -1325,9 +1679,11 @@ assert.match($("unfinished").textContent, /^Revit froze or closed while it expor
 assert.match($("unfinished").textContent, /The sheet is set to raster now\./);
 const report = $("unfinished").querySelectorAll("button").find(b => b.textContent === "Open the report");
 tap(report); assert.ok(last("open_path").kwargs.path.endsWith(".txt")); await serve("open_path");
+assert.equal(spoken.length, 1); assert.match(spoken[0], /^1 file is ready\. Revit froze or closed while it exported A-201 as PDF \(vector\).*The sheet is set to raster now\./);
 which("All sheets"); await settle();
 assert.equal(choices().raster.length, 1);
-assert.ok(rowOf("A-201").querySelector(".se-raster").querySelector("input").checked);
+assert.ok(!shown("raster-kept"), "said by the notice of the frozen Revit");
+assert.ok(rasterBox("A-201").checked);
 assert.match(notesOf("A-201")[0], /^Froze Revit before, as PDF \(vector\) on .* Raster leaves out the step that froze\.$/);
 tap($("unfinished").querySelectorAll("button").find(b => b.textContent === "Dismiss")); await flush();
 assert.ok(!shown("unfinished")); assert.equal(document.activeElement, $("headline"));
@@ -1339,15 +1695,16 @@ class KeyboardTests(NodeCase):
     def test_a_problem_that_is_out_of_sight_has_a_way_to_it_in_each_foot(self):
         self.run_page(r'''
 await open();
-typeIn($("template"), "{project:Nope}"); await settle();
+which("All sheets"); await settle();
+typeIn($("template"), "{sheet:Current Revision}"); await settle();
 assert.ok(!shown("btn-goto") && !shown("btn-goto-short"), "not while it can be seen");
-rowOf("A-101").rect = {left: 10, top: 900, right: 110, bottom: 930, width: 100, height: 30};
+rowOf("A-000").rect = {left: 10, top: 900, right: 110, bottom: 930, width: 100, height: 30};
 $("sheet").rect = {left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600};
 windowEvent("scroll");
 assert.equal(words("btn-goto"), "Show the first one"); assert.equal(words("btn-goto-short"), "Show the first one");
 tap($("btn-goto-short"));
-assert.equal(rowOf("A-101").scrolled.block, "nearest");
-assert.equal(document.activeElement, nameButtons("A-101")[0]);
+assert.equal(rowOf("A-000").scrolled.block, "nearest");
+assert.equal(document.activeElement, nameButtons("A-000")[0]);
 ''')
 
     def test_escape_closes_what_is_open_first(self):
@@ -1369,9 +1726,26 @@ escape(); await flush();
 nothingWaits("close_window"); assert.equal(note(), "Press Escape again to close. The names you typed will be gone.");
 assert.equal(spoken[spoken.length - 1], note());
 dispatch(window, "keydown", {key: "Tab"}); await flush();
-assert.match(note(), /^Nothing in the project/);
+assert.equal(note(), SAVE);
 escape(); escape(); assert.equal(sent("close_window").length, 1);
 '''.replace("press_ = 0;\n", ""))
+
+    def test_close_asks_twice_when_names_were_typed(self):
+        self.run_page(r'''
+await open();
+await typeName("A-101", "Kept");
+const asks = "Close again to close. The names you typed will be gone.";
+tap($("btn-close")); await flush();
+nothingWaits("close_window"); assert.equal(note(), asks); assert.equal(spoken[spoken.length - 1], asks);
+windowEvent("blur"); windowEvent("focus"); await settle();
+assert.equal(note(), asks, "the close box can take the keyboard from the page before it asks");
+windowEvent("bimxbert:close-request", {cancelable: true}); assert.equal(sent("close_window").length, 1);
+// From the keyboard, too.
+tap($("headline")); await flush();
+tabTo($("btn-close")); press("Enter"); await flush();
+assert.equal(sent("close_window").length, 1); assert.equal(note(), asks);
+press("Enter"); assert.equal(sent("close_window").length, 2);
+''')
 
     def test_a_page_that_breaks_leaves_only_close(self):
         self.run_page(r'''
@@ -1391,6 +1765,7 @@ await open();
 await begin(); await steps(1);
 windowEvent("error", {message: "boom"});
 assert.equal(note(), "The page stopped working. The export goes on. Close stops it after the file that Revit has now.");
+assert.ok(shown("short-note")); assert.equal($("short-note").textContent, note()); assert.ok(!shown("far"), "nothing that stands still");
 assert.equal(document.activeElement, $("btn-close"));
 await control("step", 0);
 assert.equal(note(), "The page stopped working. The export goes on. Close stops it after the file that Revit has now.", "events change nothing");
