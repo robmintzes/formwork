@@ -47,7 +47,7 @@ def grown(box, offset):
 
 
 def is_offset(feet):
-    return feet is not None and not math.isnan(feet) and not math.isinf(feet) and feet >= 0
+    return feet is not None and feet >= 0 and not math.isinf(feet)          # NaN is not >= 0
 
 
 # -- words ---------------------------------------------------------------------------------------------

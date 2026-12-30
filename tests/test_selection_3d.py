@@ -87,6 +87,7 @@ class RulesTests(SelectionCase):
         kept = self.rules.with_kept({}, "a", "one", 2.5, lambda settings: True)
         kept = self.rules.with_kept(json.loads(json.dumps(kept)), "b", "two", 3, lambda settings: True)
         kept = self.rules.with_kept(kept, "", "three", 3, lambda settings: True)
+        self.assertEqual(self.rules.with_kept(kept, "a", "one", 3, lambda settings: True)["projects"], [["b", "two"], ["a", "one"]])
         self.assertEqual([self.rules.kept_for(kept, key) for key in "abc"], [("one", 3.0), ("two", 3.0), ("", 3.0)])
         self.assertEqual(self.rules.with_kept(kept, "a", "four", 1, lambda settings: len(settings["projects"]) < 2)["projects"], [["a", "four"]])
         for damaged in ({"projects": 5, "offset": "x"}, {"projects": [["a"], ["a", 5], "ab"], "offset": True}, {"offset": -1}, {"offset": float("nan")}):
@@ -132,6 +133,10 @@ class ReadingTests(SelectionCase):
         flat.box = flat.Level = None
         self.assertBox(self.look(flat)[1], (0, 0, 1), (4, 4, 9))
 
+    def test_a_room_that_isnt_enclosed(self) -> None:
+        self.doc.office.Area = 0.0
+        self.assertEqual(self.look(self.doc.office)[1:], (None, 1), "Revit gives the edges of another room in the same place")
+
     def test_things_in_a_link_are_where_the_link_is(self) -> None:
         cos, sin = math.cos(math.radians(30)), math.sin(math.radians(30))
         items, around, _ = self.look((self.doc.link, self.doc.source.wall))
@@ -150,10 +155,15 @@ class ReadingTests(SelectionCase):
         self.assertEqual([place["name"] for place in found], ["02-Presentation / 02-Presentation 3D / Presentation 3D", "03-Coordination / 03-Coordination 3D / 02 - 3D View Coordination", "03-Coordination / ??? / 3D View", "??? / ??? / 3D View"])
         self.doc.sorted_by = []
         self.assertEqual([place["name"] for place in self.script.reader.places_of(self.doc)], ["02 - 3D View Coordination", "3D View", "Presentation 3D"])
+        with mock.patch.object(revit_3d.BrowserOrganization, "GetCurrentBrowserOrganizationForViews", staticmethod(lambda doc: None)):
+            self.assertTrue(all(place["view"] for place in self.script.reader.places_of(self.doc)))
         self.doc.views()[0].IsAssemblyView = True
         self.assertEqual(len(self.script.reader.places_of(self.doc)), 3, "a view that the browser says nothing about is no example")
-        for view in self.doc.views():
+        for view in self.doc.views()[1:]:
             del self.doc.elements[view.Id.Value]
+        self.doc.views()[0].IsAssemblyView = False
+        self.doc.views()[0].type_id = next(each for each in self.doc.all() if isinstance(each, revit_3d.ViewFamilyType) and each.ViewFamily == "FloorPlan").Id
+        self.doc.template.type_id = self.doc.types[0].Id            # a template is no example either
         self.assertEqual([(place["name"], place["view"]) for place in self.script.reader.places_of(self.doc)], [("02 - 3D View Coordination", None), ("3D View", None), ("Presentation 3D", None)])
 
 
@@ -213,6 +223,12 @@ class WindowTests(SelectionCase):
         window = self.window(self.doc.chair)
         self.make(window)
         self.assertEqual(len(window.notes), 1)
+
+    def test_what_revit_warns_of_is_said(self) -> None:
+        self.doc.failures = [("3D by Selection", ("Warning", "The view is empty."))]
+        window = self.window(self.doc.chair)
+        self.make(window)
+        self.assertEqual(window.notes, ["Revit: The view is empty."])
 
     def test_a_template_of_the_type_has_no_say(self) -> None:
         self.doc.types[1].DefaultTemplateId = self.doc.template.Id
@@ -314,6 +330,12 @@ class CommandTests(SelectionCase):
         self.doc.link.source, self.selection.picks = None, [Canceled()]
         self.script.main()
         self.assertEqual((len(self.script.windows), self.script.steps[-1][1]), (1, "Esc to cancel"))
+
+    def test_a_link_that_is_unloaded_meanwhile(self) -> None:
+        there, wall = self.script.InLinks(self.doc), Reference(self.doc.link, self.doc.source.wall)
+        self.assertTrue(there.AllowReference(wall, None))
+        self.doc.link.source = None
+        self.assertFalse(there.AllowReference(wall, None))
 
     def test_nothing_that_could_be_shown(self) -> None:
         self.selection.picks = [[Reference(self.doc.ghost)], self.script.InvalidOperationException("no")]
