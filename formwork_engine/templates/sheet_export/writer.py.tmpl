@@ -51,16 +51,16 @@ def _name_rule(name):
 
 
 class Outside(object):
-    """For one run. ``project`` is a reader.Project, ``records`` a records.Records, and ``say(event, data)`` tells the page."""
+    """For one run. ``project`` is a reader.Project, ``records`` a records.Records, ``may_replace`` the paths, in small letters, of the files that the window said would be replaced, and ``say(event, data)`` tells
+    the page."""
 
-    def __init__(self, project, records, plan, choices, say):
+    def __init__(self, project, records, plan, choices, may_replace, say):
         self.project, self.doc, self.records, self.plan, self.choices, self.say, self.log = project, project.doc, records, plan, choices, say, log
         self.title, self.year = self.doc.Title, self.doc.Application.VersionNumber          # the project can be closed before the report is written
-        self.left = []                              # working folders that couldn't be deleted
+        self.may_replace, self.left = may_replace, []           # and working folders that couldn't be deleted
         self.beside = {}                            # {path of a file that Revit wrote beside a DWG, in small letters: the sheet's number}
         self.own = set(each["path"].lower() for row in plan["rows"] for each in row["files"].values())
-        # The combined PDF while it is made: its working folder, the file, and why there won't be one.
-        self.set_folder, self.set, self.set_why = None, None, ""
+        self.set, self.set_why = None, ""           # the combined PDF while it is made, and why there won't be one
 
     words = staticmethod(words)
 
@@ -102,7 +102,7 @@ class Outside(object):
     def _working(self, target):
         """A working folder beside where a file belongs. It is in the note, so that it goes away also when Revit freezes."""
         made = files.working_folder(os.path.dirname(target))
-        self.records.add(working=[each for each in (self.set_folder, made) if each])
+        self.records.add(working=[made])
         return made
 
     def _put_away(self, working):
@@ -132,7 +132,7 @@ class Outside(object):
         return options
 
     def _write_pdf(self, sheet, target, options):
-        """Have Revit write a PDF, and put it in its place. Returns its files.facts there."""
+        """Have Revit write a PDF, and put it in its place. Returns what files.delete_single knows it by."""
         working = self._working(target)
         try:
             self.records.add(how="raster" if options.AlwaysUseRaster else "vector")
@@ -140,15 +140,15 @@ class Outside(object):
                 raise RuntimeError(u"Revit could not export the sheet, and gives no reason.")
             made = files.the_pdf(working)
             text = self._text_for_set(sheet.SheetNumber, made)
-            known = files.put(made, target)
+            facts = files.put([(made, target)], self.may_replace)
         finally:
             self._put_away(working)
         if text:
             self._add_to_set(sheet.SheetNumber, text)
-        return known
+        return facts, (len(text), files.checked(text.encode("latin-1"))) if self.choices["delete_singles"] else None
 
     def pdf(self, row):
-        """Write a sheet's PDF: ("vector" or "raster", what there is to say about it, its files.facts)"""
+        """Write a sheet's PDF: ("vector" or "raster", what there is to say about it, what files.delete_single knows it by)"""
         sheet, target, raster, by_rule, why = self._sheet(row), row["files"]["pdf"]["path"], row["raster"], False, u""
         while True:
             options = self._pdf_options(raster, by_rule)
@@ -188,21 +188,28 @@ class Outside(object):
             if not self.doc.Export(working, os.path.splitext(name)[0], List[DB.ElementId]([sheet.Id]), options):
                 raise files.NotWritten(u"Revit could not export the sheet, and gives no reason.")
             made, others = files.the_dwg(working, name)
-            beside = [(other, os.path.join(folder, os.path.basename(other))) for other in others]
-            for other, place in beside:             # the sheet's DWG asks for them by their names, so they can't get others
-                of = self.beside.get(place.lower())
-                if place.lower() in self.own or of is not None and not files.are_same(other, place):
-                    raise files.NotWritten(u"Revit wrote {} with it, and {} has another file of that name. Export this sheet into a folder of its own.".format(
-                        os.path.basename(other), u"sheet {}".format(of) if of is not None else u"another sheet"))
-            for other, place in beside:
-                if not files.are_same(other, place):
-                    files.put(other, place)
-                self.beside[place.lower()] = row["number"]
-            files.put(made, target)                 # last, so that what it asks for is there
-            return [place for _, place in beside]
+            beside, new, may_replace = [os.path.join(folder, os.path.basename(other)) for other in others], [], set(self.may_replace)
+            for other, place in zip(others, beside):
+                if place.lower() in self.own or not files.are_same(other, place):
+                    if self._is_of(name, place):
+                        may_replace.add(place.lower())
+                    new.append((other, place))
+            files.put(new + [(made, target)], may_replace)          # the sheet's own last, so that what it asks for is there
+            self.beside.update((place.lower(), row["number"]) for place in beside)
+            return beside
         finally:
             options.Dispose()
             self._put_away(working)
+
+    def _is_of(self, name, place):
+        """Whether a file that Revit wrote with a DWG has that DWG's name at its start: then one from before is its own, too. Raises NotWritten when it would take the place of any other. The DWG asks for it by
+        its name, so it can't get a new one."""
+        other, of = os.path.basename(place), self.beside.get(place.lower())
+        is_own = other.lower().startswith(os.path.splitext(name)[0].lower())
+        whose = u"sheet {}".format(of) if of is not None else u"another sheet" if place.lower() in self.own else u"the folder" if os.path.exists(place) and not is_own else u""
+        if whose:
+            raise files.NotWritten(u"Revit wrote {} with it, and {} has another file of that name. Export this sheet into a folder of its own.".format(other, whose))
+        return is_own
 
     # -- the combined PDF
 
@@ -225,27 +232,30 @@ class Outside(object):
     def _add_to_set(self, number, text):
         def work():
             if self.set is None:
-                self.set_folder = files.working_folder(self.plan["folders"]["pdf"])
-                self.set = combining.Combined(os.path.join(self.set_folder, "set.pdf"))
+                self.set = combining.Combined(self.records.new_set())
             return self.set.add(text)
         self._for_set(number, work)
 
     def finish_set(self, is_part):
-        """Put the combined PDF in its place: its path. One that ``is_part`` of the sheets gets another name, so that it never takes the place of a complete one."""
+        """Put the combined PDF in its place: its path. One that ``is_part`` of the sheets gets another name that is free, so that it never takes the place of any other."""
         if self.set_why:
             raise files.NotWritten(self.set_why)
-        target = self.plan["combined"]["part" if is_part else "path"]
+        target, working = files.free(self.plan["combined"]["part"]) if is_part else self.plan["combined"]["path"], ""
         try:
             self.set.finish("Sheet Export")
-            files.put(files.the_pdf(self.set_folder), target)
+            working = files.working_folder(os.path.dirname(target))
+            files.put([(files.copy_of(self.set.path, working), target)], self.may_replace)
         finally:
+            if working:
+                self._put_away(working)
             self.give_up_set()
         return target
 
     def give_up_set(self):
-        folder, self.set_folder, self.set = self.set_folder, None, None
-        if folder:
-            self._put_away(folder)
+        there, self.set = self.set, None
+        why = files.delete_set(there.path) if there is not None else ""
+        if why:
+            log(u"Sheet Export: {} is still there: {}", there.path, why)
 
     delete_single = staticmethod(files.delete_single)
 

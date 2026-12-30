@@ -25,6 +25,7 @@ JOURNAL_END, JOURNAL_LINES = 256 * 1024, 25
 HISTORY_END = 512 * 1024
 # What Revit writes about its memory between all steps. It says nothing about where it stopped.
 NOISE = "Delta VM", "GUI Resource Usage", "RAM Statistics", "VM  Statistics", "System (MB)"
+CLOCKS = 60                     # seconds that the clock of a server can be behind
 MOST = 3                        # times that a sheet froze, of which the page hears
 
 
@@ -79,6 +80,11 @@ class Records(object):
             except Exception as error:
                 log(u"Sheet Export: a note can't be written: {}", error)
 
+    @staticmethod
+    def new_set():
+        """Where the combined PDF is made: on this computer, because a server would get each page of it twice."""
+        return files.new_set(FOLDER)
+
     def end(self):
         if self.note is not None and self.process[0]:
             _empty(self._path())
@@ -106,13 +112,13 @@ class Records(object):
         folders can't be put away."""
         found = []
         for path, note in self.left_behind(is_running):
-            left = self._put_right(note)
+            left, kept = self._put_right(note)
             if note.get("told"):
                 if not left:
                     _empty(path)
                 continue
             try:
-                made = summary(note, journal_end(note))
+                made = summary(note, journal_end(note), kept)
                 made["report"] = _report(note, made)
                 _write(os.path.join(FOLDER, HISTORY), json.dumps(dict((key, note.get(key)) for key in ("project", "sheet", "format", "how", "when", "begun")), sort_keys=True, ensure_ascii=False) + "\n", "a")
                 found.append((note["begun"], made))
@@ -133,19 +139,19 @@ class Records(object):
 
     @staticmethod
     def _put_right(note):
-        """Put the working folders away that the frozen Revit left. Returns those that are still there. A file from before is only in one when another one was taking its place at that very moment: it goes
-        back when nothing is there, and it isn't needed when the new one is."""
-        left, target = [], note.get("path") or ""
+        """Put the working folders away that the frozen Revit left. Returns (those that are still there, those of them with a file from before). One is only in there when another one was taking its place at
+        that very moment. It goes back when nothing is there. Otherwise nobody can tell which of the two is wanted, so both stay."""
+        left, kept = [], []
         for working in note.get("working") or []:
             try:
-                files.put_back(target, working)
-                why = files.put_away(working, with_before=os.path.exists(target))
+                kept += [working] if files.put_back(working) else []
+                why = files.put_away(working, note["begun"] - CLOCKS)
             except Exception as error:
                 why = files.first_line(error)
             if why:
                 log(u"Sheet Export: {} is still there: {}", working, why)
                 left.append(working)
-        return left
+        return left, kept
 
     def froze(self):
         """{id of a sheet: [{"format", "how", "when"}], the newest first} of what froze Revit in this project before."""
@@ -178,7 +184,7 @@ def journal_end(note):
     for name in os.listdir(folder) if os.path.isdir(folder) else []:
         path = os.path.join(folder, name)
         try:
-            if name.lower().startswith("journal.") and name.lower().endswith(".txt") and os.path.getmtime(path) >= note["begun"] - 60:
+            if name.lower().startswith("journal.") and name.lower().endswith(".txt") and os.path.getmtime(path) >= note["begun"] - CLOCKS:
                 found.append((os.path.getmtime(path), path))
         except Exception:                   # Revit puts old ones away
             continue
@@ -195,12 +201,13 @@ def journal_end(note):
     return "", []
 
 
-def summary(note, journal):
-    """{"sheet": its id, "number", "format", "how", "sentence", "more": [sentences], "raster": whether a picture instead of lines would leave out the step that froze}"""
+def summary(note, journal, kept=()):
+    """{"sheet": its id, "number", "format", "how", "sentence", "more": [sentences], "raster": whether a picture instead of lines would leave out the step that froze}. ``kept`` are working folders with a file
+    from before."""
     path, lines = journal
     form, how = note.get("format") or "", note.get("how") or ""
     text, raster = u" ".join(lines).lower(), how == "vector"
-    more = []
+    more = [u"A file from before is still in {}, because there is another one in its place now.".format(folder) for folder in kept]
     if raster and ("facet" in text or "triangulation" in text):
         more.append(u"Its journal ends while it worked out shapes, which it doesn't do for a raster PDF.")
     if raster:

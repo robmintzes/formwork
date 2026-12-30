@@ -70,7 +70,7 @@ class SheetExportWindow(WebToolWindow):
         self.key = self._key()
         self.records = records.Records(this_process(), self.key or u"title:" + doc.Title)
         self.froze, self.changed, self.rows = {}, False, []        # {id of a sheet: what froze it}, whether the project has changed since the page heard of its sheets, and the ids in the last plan
-        self._listed, self.told = {}, (None, set())                        # {folder: (when it was looked at, the names in it)}, and what the page heard last: see _what
+        self._listed, self.told = {}, None                                 # {folder: (when it was looked at, the names in it)}, and what the page heard last: see _what
         self.run, self.steps, self.outside, self.may_open = None, None, None, set()
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1240, 800
@@ -168,7 +168,7 @@ class SheetExportWindow(WebToolWindow):
 
     @staticmethod
     def _what(made):
-        """What an export would do: (which sheets become which files, the files that it would replace)"""
+        """What an export would do: (which sheets become which files, the paths of the files that it would replace, in small letters)"""
         files = [each for row in made["rows"] for each in row["files"].values()] + ([made["combined"]] if made["combined"] else [])
         rows = [(row["id"], row["number"], row["name"], row["raster"], sorted(each["path"] for each in row["files"].values())) for row in made["rows"]]
         return (rows, made["combined"] and made["combined"]["path"]), set(each["path"].lower() for each in files if each["replaces"])
@@ -191,7 +191,7 @@ class SheetExportWindow(WebToolWindow):
         self.rows = [row["id"] for row in made["rows"]]
         for row in made["rows"]:
             row["cautions"] = reader.cautions(self.project.known(row["id"]), self.froze.get(row["id"], []), row["raster"], choices["formats"])
-        there, self.changed, self.told = self._there() if self.changed else None, False, self._what(made)
+        there, self.changed, self.told = self._there() if self.changed else None, False, (choices, self._what(made))
         del made["now"]
         return dict(made, unlooked=len(self._unlooked()), there=there)
 
@@ -219,8 +219,9 @@ class SheetExportWindow(WebToolWindow):
         self._at_home()
         choices, self._listed = names.choices_in(choices), {}
         made = self._plan(choices)
-        (what, replaced), (said, known) = self._what(made), self.told
-        if not made["ready"] or what != said or replaced - known:
+        what, replaced = self._what(made)
+        before, (said, known) = self.told or (None, (None, set()))
+        if not made["ready"] or choices != before or what != said or replaced - known:
             return {"started": 0, "plan": self.plan(choices)}
         for folder in sorted(set([made["folders"]["reports"]] + [made["folders"][form] for form in choices["formats"]])):
             why = files.why_not(folder)
@@ -228,7 +229,7 @@ class SheetExportWindow(WebToolWindow):
                 return {"started": 0, "why": why}
         if self.key:
             remembered.write(STORE, names.with_kept(remembered.read(STORE), self.key, choices["folder"], choices["raster"], remembered.fits))
-        self.outside = writer.Outside(self.project, self.records, made, choices, self._tell)
+        self.outside = writer.Outside(self.project, self.records, made, choices, replaced, self._tell)
         self.run = runs.Run(made, choices, self.outside)
         self.steps = self.run.steps()
         log(u"Sheet Export: {} files to {}", made["files"], choices["folder"])

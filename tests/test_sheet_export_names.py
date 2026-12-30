@@ -126,10 +126,11 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((made["replaces"], made["combined"]["replaces"], made["ready"]), (2, True, True))
 
     def test_a_path_that_is_too_long(self) -> None:
-        long = "x" * (259 - len("D:\\Out\\.pdf") - len(" incomplete"))
-        self.assertTrue(plan(template=long, sheets=SHEETS[:1])["ready"])
-        made = plan(template=long + "y" * 13, sheets=SHEETS[:1], formats=["pdf", "dwg"], by_format=False)
-        self.assertEqual(made["rows"][0]["problems"], ["The path of the PDF is too long for Windows, by 2.", "The path of the DWG is too long for Windows, by 13."], "a DWG has its name in the working folder, too")
+        long = "x" * (259 - len("D:\\Out\\.fw-123456\\~before .pdf"))
+        self.assertTrue(plan(template=long, sheets=SHEETS[:1])["ready"], "it has to fit there, too, while another one takes its place")
+        made = plan(template=long + "yy", sheets=SHEETS[:1], formats=["pdf", "dwg"], by_format=False)
+        self.assertEqual(made["rows"][0]["problems"], ["The path of the PDF is too long for Windows, by 2.", "The path of the DWG is too long for Windows, by 2."])
+        self.assertLess(len(plan(combine=True, combined_name=long)["combined"]["part"]) + len(" 999"), 259, "an incomplete one has room for a number")
         self.assertTrue(plan(combine=True, combined_name=long)["ready"])
         self.assertEqual(plan(combine=True, combined_name=long + "y")["problems"], ["The path of the combined PDF is too long for Windows, by 1."])
 

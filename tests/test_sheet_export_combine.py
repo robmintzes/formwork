@@ -334,6 +334,16 @@ class CombineTests(unittest.TestCase):
         swapped = zlib.compress(rows[:5] + rows[10:15] + rows[5:10] + rows[15:]).decode("latin-1")
         self.assertEqual(self.refused(whole.replace("/Length {}>>\nstream\n{}".format(len(data), data), "/Length {}>>\nstream\n{}".format(len(swapped), swapped))), "an object isn't where it should be")
 
+    def test_an_object_of_another_generation_is_refused(self) -> None:
+        """The list and the object itself both say which one it is."""
+        whole, wrong = table(sheet("x")), "an object isn't where it should be"
+        self.assertEqual(self.refused(whole.replace("5 0 obj", "5 1 obj")), wrong)
+        place = "{:010} 0000".format(whole.index("\n5 0 obj") + 1)
+        later = whole.replace(place + "0", place + "1").replace("5 0 obj", "5 1 obj")
+        self.assertEqual(self.refused(later), wrong, "nothing asks for that one")
+        self.assertEqual(self.refused(later.replace("5 0 R", "5 1 R").replace("5 1 obj", "5 0 obj")), wrong)
+        self.assertEqual(self.combined(later.replace("5 0 R", "5 1 R")).words(self.combined(later.replace("5 0 R", "5 1 R")).pages[0]), "x")
+
     def test_a_list_that_leads_to_itself_ends(self) -> None:
         whole = table(sheet("x"), trailer=" /Prev 0000000000")
         self.assertEqual(self.refused(whole.replace("/Prev 0000000000", "/Prev {:010}".format(whole.index("xref\n")))), "its list of objects is damaged")

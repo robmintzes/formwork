@@ -16,8 +16,8 @@ TOKEN = re.compile(r"\{([^{}]*)\}")
 FORBIDDEN = re.compile(u"[<>:\"/\\\\|?*\x00-\x1f]+")
 RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)", re.IGNORECASE)
 LONGEST = 259                   # characters that Windows lets a path have
-LONGEST_FOLDER = 220            # so that the report, and what files.py puts into it for a moment, fit, too
-ON_THE_WAY = 11                 # what a DWG's path has more than that while Revit writes it: its working folder
+LONGEST_FOLDER = 220            # so that the report fits, too
+ON_THE_WAY = 19                 # what a path has more than that for a moment: files.py's working folder, and the word for a file from before
 SHORT = re.compile(r"[^ .]{1,6}~[0-9]{1,6}$")           # what Windows itself calls a file with a long name, for old programs
 DATE_LETTERS = "aAbBcdHIjmMpSUwWxXyYZ%"                 # what stands after a % in a date. IronPython leaves any other out without a word
 REPORTS = "_Export Reports"
@@ -184,7 +184,7 @@ def plan(choices, sheets, value_of, there, now=None):
             own = typed[form] or name
             path = ntpath.join(into[form], own + "." + form)
             row["files"][form] = {"name": own + "." + form if own else "", "path": path, "typed": bool(typed[form]), "replaces": bool(own) and (own + "." + form).lower() in there(into[form])}
-            over = len(path) - LONGEST + (ON_THE_WAY if form == "dwg" else 0)
+            over = len(path) + ON_THE_WAY - LONGEST
             if own and over > 0:
                 row["problems"].append(u"The path of the {} is too long for Windows, by {}.".format(form.upper(), over))
             if SHORT.match(own):
@@ -200,8 +200,9 @@ def plan(choices, sheets, value_of, there, now=None):
     for row in rows:                                        # what is so for both formats is said once
         row["problems"] = [words for at, words in enumerate(row["problems"]) if words not in row["problems"][:at]]
     combined = _combined(choices, into["pdf"], taken, there) if choices["combine"] and "pdf" in forms and sheets else None
-    if combined is not None and len(combined["part"]) > LONGEST:
-        problems.append(u"The path of the combined PDF is too long for Windows, by {}.".format(len(combined["part"]) - LONGEST))
+    over = len(combined["path"]) + ON_THE_WAY - LONGEST if combined is not None else 0
+    if over > 0:                    # that of an incomplete one is not as long as this one is for a moment
+        problems.append(u"The path of the combined PDF is too long for Windows, by {}.".format(over))
     if combined is not None and SHORT.match(combined["name"][:-4]):
         problems.append(u"Windows could take {} for another file.".format(combined["name"][:-4]))
     blocked = len([row for row in rows if row["problems"]])

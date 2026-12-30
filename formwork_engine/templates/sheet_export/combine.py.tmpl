@@ -249,10 +249,10 @@ class Source(object):
                 self.places.setdefault(number, ("at", fields[1], fields[2]) if kind == 1 else ("in", fields[1], fields[2]) if kind == 2 else None)
         return entries
 
-    def _object(self, at, number):
+    def _object(self, at, number, generation=0):
         """(value, its stream or None) of the object at a place."""
         value, head, after, at = self._value(at, HEAD)
-        if number is not None and int(head.group("number")) != number:
+        if number is not None and (int(head.group("number")), int(head.group("generation"))) != (number, generation):
             raise NotCombined("an object isn't where it should be")
         if not after.group("stream"):
             return value, None
@@ -267,7 +267,7 @@ class Source(object):
             place = self.places.get(pack)
             if place is None or place[0] != "at":
                 raise NotCombined("an object isn't where it should be")
-            entries, data = self._object(place[1], pack)
+            entries, data = self._object(place[1], pack, place[2])
             count, first = [_whole(self.resolve(entries.get(key))) for key in ("/N", "/First")] if isinstance(entries, dict) and data is not None else (None, None)
             if count is None or first is None:
                 raise NotCombined("an object isn't where it should be")
@@ -290,7 +290,7 @@ class Source(object):
             raise NotCombined("its objects name each other in a circle")
         self.asked.add(number)
         try:
-            return self._packed(place[1], place[2], number) if place[0] == "in" else self._object(place[1], number)
+            return self._packed(place[1], place[2], number) if place[0] == "in" else self._object(place[1], number, place[2])
         finally:
             self.asked.discard(number)
 
