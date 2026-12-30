@@ -1,0 +1,228 @@
+# -*- coding: utf-8 -*-
+"""Sheet Export: one run, file after file, without Revit.
+
+``steps`` is a generator. Between two of its steps the window goes back to Windows, because nothing that the page asks arrives while Revit works: a Stop is only heard there. What it needs from Revit and
+from the disk it asks of ``outside``, which writer.py and script.py put together. A file that can't be written costs the others nothing.
+"""
+from __future__ import absolute_import, division, print_function
+import re
+import time
+
+from {{ package }}.words import counted
+
+__author__ = {{ author_literal }}
+
+OK, FAILED, SKIPPED = "ok", "failed", "skipped"
+DONE, PARTLY, NOTHING, STOPPED = "done", "partly", "failed", "stopped"
+SAME = 3                        # times in a row that a format fails with the same words, before the rest of it is left out
+RECENT = 10                     # sheets that say how fast it goes now
+
+
+def _alike(words):
+    """An error without what differs from file to file: quoted names, paths and numbers."""
+    return " ".join(re.sub(r"'[^']*'|\"[^\"]*\"|\S*[0-9\\/.]\S*", " ", words.lower()).split())
+
+
+class Run(object):
+    """``plan`` is names.plan's answer for ``choices``."""
+
+    def __init__(self, plan, choices, outside):
+        self.plan, self.choices, self.outside = plan, choices, outside
+        self.tasks = [(row, form) for row in plan["rows"] for form in choices["formats"]]
+        self.files, self.notes = [], []             # what became of each task, and what else there is to say: [(sentence, whether it is a warning)]
+        self.stopping, self.now, self.phase, self.began, self.combining = False, None, "export", time.time(), 0.0
+        self.combined, self.kept = None, []         # {"path", "missing": [numbers], "why": why there is none}, and why single PDFs are still there
+
+    def stop(self):
+        """Leave out what hasn't begun."""
+        self.stopping = True
+
+    def note(self, sentence, warns=False):
+        self.notes.append((sentence, warns))
+        self.outside.say("export_note", {"text": sentence, "warns": warns})
+
+    # -- how far it is
+
+    def progress(self):
+        """{"done", "of": files, "sheets_done", "sheets", "phase": "export", "combine" or "report", "now": {"id", "number", "format", "views"} of the file that Revit gets next, or None, "seconds",
+        "average": seconds for a sheet, or None, "recent": the same for the last ones, "recent_of": how many those are, "by_format": {format: seconds for a file, or None}, "combining": seconds}"""
+        sheets = {}
+        for each in self.files:
+            sheets.setdefault(each["id"], []).append(each)
+        whole = [sum(each["seconds"] for each in there) for there in [sheets[row["id"]] for row in self.plan["rows"] if row["id"] in sheets]
+                 if len(there) == len(self.choices["formats"]) and all(each["status"] == OK for each in there)]
+        recent = whole[-RECENT:]
+        by_format = dict((form, [each["seconds"] for each in self.files if each["format"] == form and each["status"] == OK]) for form in self.choices["formats"])
+
+        def average(values):
+            return sum(values) / len(values) if values else None
+        return {"done": len(self.files), "of": len(self.tasks), "sheets_done": len(whole), "sheets": len(self.plan["rows"]), "phase": self.phase, "now": self.now, "seconds": time.time() - self.began,
+                "average": average(whole), "recent": average(recent), "recent_of": len(recent), "by_format": dict((form, average(values)) for form, values in by_format.items()),
+                "combining": self.combining}
+
+    # -- the files
+
+    def steps(self):
+        """Do it all. Yields ``progress`` whenever the page should see how far it is."""
+        words = self.outside.memory()
+        if words:
+            self.note(words, True)
+        tired = {}                                  # {format: [the last error, how often it came in a row]}
+        warned = bool(words)
+        for number, (row, form) in enumerate(self.tasks):
+            if not self.stopping:
+                self.now = {"id": row["id"], "number": row["number"], "format": form, "views": self.outside.views(row)}
+                yield self.progress()               # the page says which file it is before Revit gets it, and a Stop gets through
+            self.now = None
+            if self.stopping:
+                self._ended(row, form, SKIPPED, note=u"Stopped before this file.")
+            elif tired.get(form, ("", 0))[1] >= SAME:
+                self._ended(row, form, SKIPPED, note=u"Left out, because three {} files in a row failed in the same way.".format(form.upper()))
+            else:
+                failed = self._export(row, form, number + 1)
+                last, times = tired.get(form, ("", 0))
+                tired[form] = (_alike(failed), times + 1 if _alike(failed) == last else 1) if failed is not None else ("", 0)
+                if tired[form][1] == SAME:
+                    self.note(u"Three {} files in a row failed in the same way, so the rest of them is left out.".format(form.upper()), True)
+                self.outside.rest()
+                words = "" if warned else self.outside.memory()
+                if words:
+                    warned = True
+                    self.note(words, True)
+                yield self.progress()
+        if self.choices["combine"] and self.plan["combined"] is not None:
+            for _ in self._combine():
+                yield self.progress()
+        self.phase = "report"
+        yield self.progress()
+
+    def _export(self, row, form, index):
+        """Returns why it failed, or None."""
+        began, file = time.time(), row["files"][form]
+        try:
+            self.outside.begin(row, form, index, len(self.tasks))
+            if form == "pdf":
+                how, reasons = self.outside.pdf(row)
+                self._ended(row, form, OK, time.time() - began, u" ".join(reasons), how)
+            else:
+                others = self.outside.dwg(row)
+                drawings = len([each for each in others if each.lower().endswith(".dwg")])
+                self._ended(row, form, OK, time.time() - began, u"{} of views and links beside it.".format(counted(drawings, "DWG")) if drawings else u"", others=others)
+            return None
+        except Exception as error:
+            words = self.outside.words(error)
+            self._ended(row, form, FAILED, time.time() - began, words)
+            self.outside.log(u"{} failed: {}".format(file["path"], words))
+            return words
+        finally:
+            self.outside.end()
+
+    def _ended(self, row, form, status, seconds=0.0, note=u"", how="", others=()):
+        file = row["files"][form]
+        self.files.append({"id": row["id"], "number": row["number"], "sheet": row["name"], "format": form, "status": status, "seconds": seconds, "note": note, "how": how, "name": file["name"],
+                           "path": file["path"], "others": list(others)})
+        self.outside.say("export_file", dict((key, self.files[-1][key]) for key in ("id", "number", "format", "status", "seconds", "note", "how", "name", "path")))
+
+    # -- the combined PDF
+
+    def _combine(self):
+        pdfs = [each for each in self.files if each["format"] == "pdf"]
+        good, missing = [each for each in pdfs if each["status"] == OK], [each["number"] for each in pdfs if each["status"] != OK]
+        self.combined = {"path": "", "missing": missing, "why": ""}
+        if self.stopping or not good:
+            self.combined["why"] = u"The PDFs were not combined, because {}.".format(u"the export was stopped" if self.stopping else u"none of them was made")
+            return
+        self.phase, began = "combine", time.time()
+        yield
+        try:
+            for _ in self.outside.combine([(each["number"], each["path"]) for each in good], self.plan["combined"]["path"], lambda: self.stopping):
+                self.combining = time.time() - began
+                yield
+            if self.stopping:
+                self.combined["why"] = u"The PDFs were not combined, because the export was stopped."
+            else:
+                self.combined["path"] = self.plan["combined"]["path"]
+        except Exception as error:
+            self.combined["why"] = self.outside.words(error)
+        self.combining = time.time() - began
+        if self.combined["path"]:
+            self.outside.say("export_file", {"id": "", "number": "", "format": "pdf", "status": OK, "seconds": self.combining, "how": "", "name": self.plan["combined"]["name"], "path": self.combined["path"],
+                                             "note": u"Without {}.".format(u", ".join(missing)) if missing else u""})
+            if self.choices["delete_singles"]:
+                self._delete_singles(good, missing)
+        else:
+            self.note(self.combined["why"], True)
+
+    def _delete_singles(self, good, missing):
+        if missing:
+            self.note(u"The single PDFs stay, because the combined one doesn't have all sheets.", True)
+            return
+        made = set(each["path"] for each in good)
+        for each in good:
+            why = self.outside.delete_single(each["path"], made)
+            each["deleted"] = not why
+            if why:
+                self.kept.append(each["name"])
+        if self.kept:
+            self.note(u"{} could not be deleted: {}.".format(counted(len(self.kept), "single PDF"), u", ".join(self.kept)), True)
+
+    # -- what became of it
+
+    def result(self, reports=(), report_why=""):
+        """{"status": "done", "partly", "failed" or "stopped", "title", "sentence", "ok", "failed", "skipped", "others": how many other files Revit wrote with the DWGs, "combined": {"path", "missing",
+        "why"} or None, "deleted": [paths of single PDFs], "folder", "reports": [paths], "seconds"}"""
+        ok, failed, skipped = [len([each for each in self.files if each["status"] == status]) for status in (OK, FAILED, SKIPPED)]
+        others = [path for each in self.files for path in each["others"]]
+        broken = bool(self.combined and self.combined["why"] and not self.stopping)
+        status = STOPPED if self.stopping else NOTHING if not ok else PARTLY if failed or skipped or broken else DONE
+        parts = [u"{} exported".format(counted(ok, "file"))] + ([u"{} failed".format(failed)] if failed else []) + ([u"{} left out".format(skipped)] if skipped else [])
+        sentence = u", ".join(parts) + u"."
+        if self.combined is not None:
+            missing = self.combined["missing"]
+            sentence += u" " + (self.combined["why"] or (u"The combined PDF is without {}.".format(u", ".join(missing)) if missing else u"The combined PDF has all of them."))
+        if report_why:
+            sentence += u" The report could not be written: {}".format(report_why)
+        return {"status": status, "title": {DONE: u"Exported", PARTLY: u"Exported, but not all of it", NOTHING: u"Nothing was exported", STOPPED: u"Stopped"}[status], "sentence": sentence,
+                "ok": ok, "failed": failed, "skipped": skipped, "others": len(set(others)), "combined": self.combined, "deleted": [each["path"] for each in self.files if each.get("deleted")],
+                "folder": self.choices["folder"], "reports": list(reports), "seconds": time.time() - self.began}
+
+
+# -- the report ----------------------------------------------------------------------------------------
+
+COLUMNS = ("Sheet", "number"), ("Name", "sheet"), ("Format", "format"), ("Result", "status"), ("PDF", "how"), ("Seconds", "seconds"), ("File", "path"), ("Other files", "others"), ("Note", "note")
+
+
+def _cell(value):
+    text = u"; ".join(value) if isinstance(value, list) else u"{:.1f}".format(value) if isinstance(value, float) else u"{}".format(value)
+    if text[:1] in ("=", "+", "-", "@"):                    # a spreadsheet would take it for a formula
+        text = u"'" + text
+    return u'"' + text.replace(u'"', u'""') + u'"'
+
+
+def table(files):
+    """What became of each file, for a spreadsheet."""
+    return u"\r\n".join([u",".join(_cell(title) for title, _ in COLUMNS)] + [u",".join(_cell(each[key]) for _, key in COLUMNS) for each in files]) + u"\r\n"
+
+
+def story(run, result, project, year, when):
+    """The same in words: what failed first."""
+    choices = run.choices
+    lines = [u"Sheet Export, {}".format(when), u"", u"{}. {}".format(result["title"], result["sentence"]), u"", u"Project: {}".format(project), u"Revit: {}".format(year),
+             u"Folder: {}".format(choices["folder"]), u"Sheets: {}{}".format(len(run.plan["rows"]), u", from the set {}".format(choices["set"]) if choices["set"] else u""),
+             u"File names: {}".format(choices["template"])]
+    if "pdf" in choices["formats"]:
+        lines.append(u"PDF setup: {}".format(choices["pdf_setup"] or u"Revit's own"))
+    if "dwg" in choices["formats"]:
+        lines += [u"DWG setup: {}".format(choices["dwg_setup"] or u"Revit's own"), u"DWG: {}".format(u"one for each sheet" if choices["one_dwg"] else u"views and links as files of their own")]
+        lines += [u"Other files that Revit wrote with the DWGs: {}".format(result["others"])] if result["others"] else []
+    if run.combined is not None:
+        lines.append(u"Combined PDF: {}".format(run.combined["path"] or run.combined["why"]))
+    lines.append(u"Time: {:.0f} s".format(result["seconds"]))
+    if run.notes:
+        lines += [u""] + [text for text, _ in run.notes]
+    for status, title in ((FAILED, u"Failed"), (SKIPPED, u"Left out"), (OK, u"Exported")):
+        there = [each for each in run.files if each["status"] == status]
+        if there:
+            lines += [u"", title] + [u"  {} {}{}{}".format(each["name"], u"({:.1f} s{})".format(each["seconds"], u", " + each["how"] if each["how"] else u"") if status != SKIPPED else u"",
+                                                           u": " if each["note"] else u"", each["note"]) for each in there]
+    return u"\r\n".join(lines) + u"\r\n"

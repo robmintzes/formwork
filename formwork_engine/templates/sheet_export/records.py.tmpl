@@ -1,0 +1,211 @@
+# -*- coding: utf-8 -*-
+"""Sheet Export: what is left to go by when a sheet freezes Revit.
+
+A sheet that freezes Revit in the middle of an export never gives control back, so nothing can be written then. What is known of a file is therefore written down before Revit gets it, and thrown away when
+it is done. The next time that the window opens in this project, a note that a Revit left behind that is gone becomes a report: which sheet it was, what is on it, and how Revit's journal ends.
+"""
+from __future__ import absolute_import, division, print_function
+import io
+import json
+import os
+import re
+import time
+
+from {{ package }}.log import log
+import {{ ns }}_export_files as files
+
+__author__ = {{ author_literal }}
+
+FOLDER = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "{{ ns }}", "sheet-export")
+JOURNALS = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Autodesk", "Revit", "Autodesk Revit {}", "Journals")
+NOTE = re.compile(r"note-([0-9]+)\.json$")
+HISTORY = "froze.jsonl"
+OLDEST = 30 * 24 * 3600.0       # seconds after which a note says nothing anymore
+JOURNAL_END, JOURNAL_LINES = 256 * 1024, 25
+HISTORY_END = 512 * 1024
+# What Revit writes about its memory between all steps. It says nothing about where it stopped.
+NOISE = "Delta VM", "GUI Resource Usage", "RAM Statistics", "VM  Statistics", "System (MB)"
+MOST = 3                        # times that a sheet froze, of which the page hears
+
+
+def _write(path, text, mode="w"):
+    if not os.path.isdir(os.path.dirname(path)):
+        os.makedirs(os.path.dirname(path))
+    with io.open(path, mode, encoding="utf-8") as stream:
+        stream.write(u"" + text)
+
+
+def _read(path):
+    """What a note says, or None when it can't be read."""
+    try:
+        with io.open(path, "r", encoding="utf-8") as stream:
+            found = json.loads(stream.read())
+        return found if isinstance(found, dict) and isinstance(found.get("begun"), (int, float)) else None
+    except Exception:
+        return None
+
+
+def _empty(path):
+    """A note that isn't needed anymore says nothing. The file stays: each Revit has one, and it is used again."""
+    try:
+        _write(path, u"{}")
+    except Exception as error:
+        log(u"Sheet Export: a note can't be emptied: {}", error)
+
+
+class Records(object):
+    """The notes of one Revit, about one project. ``process`` is (its number, when it was started), or (0, "") when nobody knows: then nothing is written down."""
+
+    def __init__(self, process, project):
+        self.process, self.project, self.note = tuple(process), project, None
+
+    def _path(self):
+        return os.path.join(FOLDER, "note-{}.json".format(self.process[0]))
+
+    def begin(self, **facts):
+        """Before Revit gets a file: what is known of it at once. ``add`` more to it as it is found out."""
+        self.note = dict(facts, project=self.project, process=self.process[0], started=self.process[1], begun=time.time(), when=time.strftime("%Y-%m-%d %H:%M"))
+        self._keep()
+
+    def add(self, **facts):
+        if self.note is not None:
+            self.note.update(facts)
+            self._keep()
+
+    def _keep(self):
+        if self.process[0]:
+            try:
+                _write(self._path(), json.dumps(self.note, sort_keys=True, ensure_ascii=False))
+            except Exception as error:
+                log(u"Sheet Export: a note can't be written: {}", error)
+
+    def end(self):
+        if self.note is not None and self.process[0]:
+            _empty(self._path())
+        self.note = None
+
+    # -- the next time
+
+    def left_behind(self, is_running):
+        """[(path, note)] of this project, from a Revit that is gone. ``is_running(number, when it was started)``. Those of other projects wait until these are open."""
+        found = []
+        for name in sorted(os.listdir(FOLDER)) if os.path.isdir(FOLDER) and self.process[0] else []:
+            of, path = NOTE.match(name), os.path.join(FOLDER, name)
+            note = _read(path) if of is not None else None
+            # Windows gives a number again, so it can be this Revit's, and the note another one's.
+            if note is None or note.get("project") != self.project or (int(of.group(1)), note.get("started")) == self.process or is_running(int(of.group(1)), note.get("started")):
+                continue
+            if time.time() - note["begun"] > OLDEST:
+                _empty(path)
+            else:
+                found.append((path, note))
+        return found
+
+    def unfinished(self, is_running):
+        """What a frozen or closed Revit didn't finish in this project, the newest first: [``summary`` with "report": the path of its report, or ""]. Each is said once."""
+        found = []
+        for path, note in self.left_behind(is_running):
+            try:
+                self._put_right(note)
+                made = summary(note, journal_end(note))
+                made["report"] = _report(note, made)
+                _write(os.path.join(FOLDER, HISTORY), json.dumps(dict((key, note.get(key)) for key in ("project", "sheet", "format", "how", "when", "begun")), sort_keys=True, ensure_ascii=False) + "\n", "a")
+                found.append((note["begun"], made))
+            except Exception as error:
+                log(u"Sheet Export: a note can't be used: {}", error)
+            _empty(path)
+        return [made for _, made in sorted(found, key=lambda each: each[0], reverse=True)]
+
+    @staticmethod
+    def _put_right(note):
+        """The working folder that the frozen Revit left, and in it perhaps the DWG from before. What is in its place then is only a part of the new one."""
+        working, target = note.get("working") or "", note.get("path") or ""
+        if working and target and files.WORKING.search(working) and os.path.isdir(working):
+            if note.get("format") == "dwg" or not os.path.exists(target):
+                files.put_back(target, working)
+            why = files.put_away(working)
+            if why:
+                log(u"Sheet Export: a working folder can't be put away: {}", why)
+
+    def froze(self):
+        """{id of a sheet: [{"format", "how", "when"}], the newest first} of what froze Revit in this project before."""
+        path, found = os.path.join(FOLDER, HISTORY), {}
+        if not os.path.isfile(path):
+            return found
+        try:
+            with io.open(path, "rb") as stream:
+                size = os.path.getsize(path)
+                stream.seek(max(0, size - HISTORY_END))
+                lines = stream.read().decode("utf-8", "replace").splitlines()[1 if size > HISTORY_END else 0:]
+        except Exception as error:
+            log(u"Sheet Export: nobody can tell what froze before: {}", error)
+            return found
+        for line in reversed(lines):
+            try:
+                each = json.loads(line)
+                if each["project"] == self.project and len(found.setdefault(each["sheet"], [])) < MOST:
+                    found[each["sheet"]].append({"format": each["format"], "how": each["how"] or "", "when": each["when"]})
+            except (ValueError, KeyError, TypeError):
+                continue
+        return dict((sheet, times) for sheet, times in found.items() if times)
+
+
+# -- the report ----------------------------------------------------------------------------------------
+
+def journal_end(note):
+    """(path, [the last lines]) of the Revit journal that stops at this sheet, or ("", []). A frozen Revit stops writing, so it was last written after the export began, and names the sheet."""
+    marker, folder, found = u"Export Range = [{}]".format(note.get("sheet", "")), JOURNALS.format(note.get("year", "")), []
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        path = os.path.join(folder, name)
+        if name.lower().startswith("journal.") and name.lower().endswith(".txt") and os.path.getmtime(path) >= note["begun"] - 60:
+            found.append((os.path.getmtime(path), path))
+    for _, path in sorted(found):
+        try:
+            with io.open(path, "rb") as stream:
+                stream.seek(max(0, os.path.getsize(path) - JOURNAL_END))
+                text = stream.read().decode("utf-8", "replace")
+        except Exception:
+            continue
+        if marker in text:
+            lines = [line.strip().lstrip("'").strip() for line in text[text.rfind(marker):].splitlines()]
+            return path, [line for line in lines if line and not any(noise in line for noise in NOISE)][-JOURNAL_LINES:]
+    return "", []
+
+
+def summary(note, journal):
+    """{"sheet": its id, "number", "format", "how", "sentence", "more": [sentences], "raster": whether a picture instead of lines would leave out the step that froze}"""
+    path, lines = journal
+    form, how = note.get("format") or "", note.get("how") or ""
+    text, raster = u" ".join(lines).lower(), form == "pdf" and how == "vector"
+    more = []
+    if raster and ("facet" in text or "triangulation" in text):
+        more.append(u"Its journal ends while it worked out shapes, which it doesn't do for a raster PDF.")
+    if raster:
+        more.append(u"The sheet is set to raster now.")
+    cad = sorted(set(each.get("name", "") for each in note.get("cad") or []))
+    if cad:
+        more.append(u"CAD that may be on it: {}.".format(u", ".join(cad)))
+    return {"sheet": note.get("sheet", ""), "number": note.get("number", ""), "format": form, "how": how, "raster": raster, "more": more,
+            "sentence": u"Revit froze or closed while it exported {} as {}{}, on {}.".format(note.get("number", "?"), form.upper(), u" ({})".format(how) if how else u"", note.get("when", "?")),
+            "journal": path, "lines": lines}
+
+
+def _report(note, made):
+    """Write the report beside those of that run, or else into this computer's folder of the tool. Returns its path, or ""."""
+    lines = [u"Sheet Export: an export that did not finish", u"", made["sentence"]] + made["more"] + [
+        u"", u"Project: {}".format(note.get("title", "")), u"Revit: {}".format(note.get("year", "")), u"Sheet: {} - {}".format(note.get("number", ""), note.get("name", "")),
+        u"File: {}".format(note.get("path", "")), u"It was file {} of {}.".format(note.get("index", "?"), note.get("of", "?")), u"", u"Views on the sheet:"]
+    lines += [u"  {}".format(each) for each in note.get("views") or [u"(not known)"]] + [u"", u"CAD that may be on it:"]
+    lines += [u"  {} in {}, {}".format(each.get("name", ""), each.get("view", ""), "linked" if each.get("linked") else "imported") for each in note.get("cad") or []] or [
+        u"  none" if note.get("looked") else u"  (not known)"]
+    lines += [u"", u"The end of Revit's journal: {}".format(made["journal"] or u"none that names this sheet")] + [u"  " + line for line in made["lines"]]
+    name = u"Sheet Export stopped {} {}.txt".format(re.sub(u"[<>:\"/\\\\|?*\x00-\x1f]+", "-", note.get("number") or "sheet"), re.sub("[^0-9]+", "-", note.get("when") or ""))
+    for folder in (note.get("reports"), os.path.join(FOLDER, "reports")):
+        try:
+            if folder and (os.path.isdir(folder) or folder.startswith(FOLDER)):
+                path = os.path.join(folder, name)
+                _write(path, u"\n".join(lines) + u"\n")
+                return path
+        except Exception as error:
+            log(u"Sheet Export: the report can't be written to {}: {}", folder, error)
+    return ""

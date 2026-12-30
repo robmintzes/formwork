@@ -1,0 +1,141 @@
+# -*- coding: utf-8 -*-
+"""Sheet Export: files on their way to where they belong.
+
+A file that is there already is only replaced by a complete new one. A PDF is written to a working folder beside its place and moved from there. A DWG has to be written in its place, because Revit names
+the files that belong to it by what it finds there; the one from before waits in the working folder, and comes back when the export fails. Nothing here deletes anything but these working folders, and the
+single PDFs of a run once they are all in the combined one.
+"""
+from __future__ import absolute_import, division, print_function
+import io
+import os
+import re
+import uuid
+
+from System.IO import DirectoryInfo, File
+
+__author__ = {{ author_literal }}
+
+WORKING = re.compile(r"\.fw-[0-9a-f]{6}$")
+BEFORE = "before"               # what waits in a working folder
+
+
+class NotWritten(Exception):
+    """Why a file isn't there, in a sentence."""
+
+
+def _first_line(error):
+    lines = u"{}".format(getattr(error, "Message", None) or error).strip().splitlines()
+    return lines[0] if lines else type(error).__name__
+
+
+def inside(folder):
+    """{name: (size, when it was written)} of the files in a folder, asked for all at once."""
+    return dict((each.Name, (each.Length, each.LastWriteTimeUtc.Ticks)) for each in DirectoryInfo(folder).GetFiles()) if os.path.isdir(folder) else {}
+
+
+# -- working folders -----------------------------------------------------------------------------------
+
+def working_folder(folder):
+    """A new, empty folder in ``folder``, for this tool alone."""
+    path = os.path.join(folder, ".fw-" + uuid.uuid4().hex[:6])
+    os.mkdir(path)
+    return path
+
+
+def put_away(path):
+    """Delete a working folder with the files in it. Refuses any other folder. Returns "", or why something of it is left."""
+    if not WORKING.search(path):
+        raise ValueError(u"{} is not a working folder of Sheet Export, so it stays.".format(path))
+    try:
+        if os.path.isdir(path):
+            for name in os.listdir(path):
+                File.Delete(os.path.join(path, name))
+            os.rmdir(path)
+        return ""
+    except Exception as error:
+        return _first_line(error)
+
+
+def why_not(folder):
+    """Why files can't be written into a folder, or "". It is made when it isn't there."""
+    try:
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        return put_away(working_folder(folder)) and u"Files can be written into {}, but not deleted.".format(folder)
+    except Exception as error:
+        return u"{} can't be written to: {}".format(folder, _first_line(error))
+
+
+# -- putting a file in its place -------------------------------------------------------------------------
+
+def is_pdf(path):
+    with io.open(path, "rb") as stream:
+        return stream.read(5) == b"%PDF-" and os.path.getsize(path) > 5
+
+
+def put(source, target):
+    """Move a complete file to its place, over the one that is there. When that can't be done, the one from before stays. ``source`` is in a working folder."""
+    before = os.path.join(os.path.dirname(source), BEFORE)
+    try:
+        if os.path.exists(target):
+            File.Replace(source, target, before)
+        else:
+            os.rename(source, target)
+    except Exception as error:
+        if not os.path.exists(target) and os.path.exists(before):           # Windows had taken it away already
+            os.rename(before, target)
+        raise NotWritten(u"{} can't be replaced. Close it where it is open, then try again. ({})".format(os.path.basename(target), _first_line(error)))
+
+
+def set_aside(target, working):
+    """Have the file that is in a place wait in a working folder."""
+    try:
+        if os.path.exists(target):
+            os.rename(target, os.path.join(working, BEFORE))
+    except Exception as error:
+        raise NotWritten(u"{} can't be replaced. Close it where it is open, then try again. ({})".format(os.path.basename(target), _first_line(error)))
+
+
+def put_back(target, working):
+    """Bring back the file that waits in a working folder, over what a failed export has left. Returns whether there was one."""
+    before = os.path.join(working, BEFORE)
+    if not os.path.exists(before):
+        return False
+    if os.path.exists(target):
+        File.Replace(before, target, os.path.join(working, "failed"))
+    else:
+        os.rename(before, target)
+    return True
+
+
+def the_pdf(working):
+    """The PDF that Revit has written into a working folder."""
+    found = [name for name in os.listdir(working) if name.lower().endswith(".pdf")]
+    if len(found) != 1 or not is_pdf(os.path.join(working, found[0])):
+        raise NotWritten(u"Revit said that it had exported the sheet, but there is no complete PDF.")
+    return os.path.join(working, found[0])
+
+
+def the_dwg(target, earlier):
+    """[the other files that Revit has written with a DWG], when it is in its place. ``earlier`` is what was ``inside`` its folder before. A DWG with another name than it was asked for gets that
+    name, as long as there is only one."""
+    folder, name = os.path.split(target)
+    new = sorted([each for each, facts in inside(folder).items() if earlier.get(each) != facts], key=lambda each: each.lower())
+    if name.lower() not in [each.lower() for each in new]:
+        drawings = [each for each in new if each.lower().endswith(".dwg")]
+        if len(drawings) != 1:
+            raise NotWritten(u"Revit said that it had exported the sheet, but there is no {}.".format(name))
+        os.rename(os.path.join(folder, drawings[0]), target)
+        new.remove(drawings[0])
+    return [os.path.join(folder, each) for each in new if each.lower() != name.lower()]
+
+
+def delete_single(path, made):
+    """Delete a sheet's own PDF once it is in the combined one. Refuses any file that this run didn't make. Returns "", or why it is still there."""
+    if path not in made or not path.lower().endswith(".pdf"):
+        raise ValueError(u"{} is not a PDF of this run, so it stays.".format(path))
+    try:
+        File.Delete(path)
+        return ""
+    except Exception as error:
+        return _first_line(error)

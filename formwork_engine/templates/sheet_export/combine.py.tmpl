@@ -1,0 +1,405 @@
+# -*- coding: utf-8 -*-
+"""Sheet Export: several PDFs in one, page after page, without Revit and without another program.
+
+It copies what the pages need and changes nothing in it but the numbers of the objects: drawings, fonts and pictures are copied byte for byte. It is strict. A file that it doesn't understand completely
+raises ``NotCombined`` with a sentence, because a set that opens but lacks something is worse than none. Revit's own PDFs are simple: no password, no forms, no layers.
+
+A PDF is read as text with one character for each byte, so that the same code runs on IronPython 2.7 and on CPython 3. What goes for all pages of a file, such as bookmarks and named places, isn't kept.
+"""
+from __future__ import absolute_import, division, print_function
+import io
+import re
+import zlib
+
+__author__ = {{ author_literal }}
+
+GAP = r"[\x00\t\n\x0c\r ]"
+END = r"(?=[\x00\t\n\x0c\r ()<>\[\]{}/%]|$)"          # where a word ends
+SPACE = re.compile(r"(?:" + GAP + r"+|%[^\r\n]*)*")
+WORD = re.compile(r"(?P<ref>(?P<number>[0-9]+)" + GAP + r"+(?P<generation>[0-9]+)" + GAP + r"+R" + END + r")|(?P<open><<|\[)|(?P<close>>>|\])|(?P<name>/[^\x00\t\n\x0c\r ()<>\[\]{}/%]*)"
+                  r"|(?P<hex><[0-9A-Fa-f\x00\t\n\x0c\r ]*>)|(?P<string>\()|(?P<plain>[^\x00\t\n\x0c\r ()<>\[\]{}/%]+)")
+IN_STRING = re.compile(r"[^()\\]*(?:\\[\s\S]|(?P<edge>[()])|$)")
+HEAD = re.compile(GAP + r"*(?P<number>[0-9]+)" + GAP + r"+(?P<generation>[0-9]+)" + GAP + r"+obj" + END)
+AFTER = re.compile(r"(?P<stream>stream(?:\r\n|\n))|endobj|startxref")
+CLOSING = re.compile(GAP + r"*endstream")
+PART = re.compile(r"([0-9]+)" + GAP + r"+([0-9]+)" + GAP + r"+")
+WINDOWS = 1024, 32768, 1048576, None        # .NET looks through all of a text for what isn't there, so an object is read from a piece of the file, and from a larger one when it doesn't end in it
+INHERITED = "/Resources", "/MediaBox", "/CropBox", "/Rotate"
+NOT_KEPT = "/Parent", "/StructParents", "/B"       # what leads out of a page: its parent, the outline for screen readers, and article threads
+LOST = (("/OCProperties", "it has layers, which would all be on"), ("/AcroForm", "it has fields to fill in"), ("/OutputIntents", "it has a color profile of its own"))
+DEEPEST = 60
+
+
+class NotCombined(Exception):
+    """Why these files can't be combined, in a sentence."""
+
+
+class Ref(object):
+    """An object that another one names."""
+
+    def __init__(self, number, generation):
+        self.number, self.generation = number, generation
+
+
+class Name(object):
+    """A name, a number, a word or a string, exactly as it is written."""
+
+    def __init__(self, text):
+        self.text = text
+
+
+# -- reading ---------------------------------------------------------------------------------------
+
+def _string_end(text, at):
+    """The place after the string that begins at ``at``. Brackets in it can be nested."""
+    depth = 0
+    while True:
+        found = IN_STRING.match(text, at)
+        if found is None or found.end() == at:
+            raise NotCombined("a text in it has no end")
+        at, edge = found.end(), found.group("edge")
+        depth += {"(": 1, ")": -1}.get(edge, 0)
+        if edge and not depth:
+            return at
+
+
+def value_at(text, at, depth=0):
+    """(the value that begins at ``at``, the place after it). A dictionary is {"/Name": value}, an array a list."""
+    if depth > DEEPEST:
+        raise NotCombined("its objects are nested too deeply")
+    at = SPACE.match(text, at).end()
+    found = WORD.match(text, at)
+    if found is None:
+        raise NotCombined("something in it can't be read")
+    kind, word = found.lastgroup, found.group(0)
+    if found.group("ref"):
+        return Ref(int(found.group("number")), int(found.group("generation"))), found.end()
+    if found.group("string"):
+        end = _string_end(text, at)
+        return Name(text[at:end]), end
+    if found.group("close"):
+        raise NotCombined("something in it can't be read")
+    if not found.group("open"):
+        return Name(word), found.end()
+    at, closing, inside = found.end(), ">>" if word == "<<" else "]", []
+    while True:
+        at = SPACE.match(text, at).end()
+        if text.startswith(closing, at):
+            break
+        value, at = value_at(text, at, depth + 1)
+        inside.append(value)
+    at += len(closing)
+    if word == "[":
+        return inside, at
+    keys = [each.text if isinstance(each, Name) else "" for each in inside[::2]]
+    if len(inside) % 2 or not all(key.startswith("/") for key in keys):
+        raise NotCombined("something in it can't be read")
+    return dict(zip(keys, inside[1::2])), at
+
+
+def _whole(value):
+    """A whole number, or None."""
+    return int(value.text) if isinstance(value, Name) and re.match(r"[+-]?[0-9]+$", value.text) else None
+
+
+def _unpacked(data, entries, resolve):
+    """The content of one of the streams that a PDF keeps its own objects or their places in."""
+    kind, how = resolve(entries.get("/Filter")), resolve(entries.get("/DecodeParms"))
+    kind, how = [resolve(each[0]) if isinstance(each, list) and len(each) == 1 else each for each in (kind, how)]
+    if kind is None:
+        return data
+    if not isinstance(kind, Name) or kind.text != "/FlateDecode":
+        raise NotCombined("its list of objects is packed in an unusual way")
+    try:
+        data = zlib.decompress(data.encode("latin-1")).decode("latin-1")
+    except (zlib.error, ValueError):
+        raise NotCombined("its list of objects is damaged")
+    how = how if isinstance(how, dict) else {}
+    predictor = _whole(resolve(how.get("/Predictor"))) or 1
+    if predictor == 1:
+        return data
+    width = _whole(resolve(how.get("/Columns"))) or 1
+    if predictor < 10 or (_whole(resolve(how.get("/Colors"))) or 1) != 1 or (_whole(resolve(how.get("/BitsPerComponent"))) or 8) != 8 or len(data) % (width + 1):
+        raise NotCombined("its list of objects is packed in an unusual way")
+    rows, above = [], [0] * width
+    for at in range(0, len(data), width + 1):
+        method, row = ord(data[at]), [ord(letter) for letter in data[at + 1:at + 1 + width]]
+        if method == 2:
+            row = [(one + other) & 255 for one, other in zip(row, above)]
+        elif method == 1:
+            for place in range(1, width):
+                row[place] = (row[place] + row[place - 1]) & 255
+        elif method != 0:
+            raise NotCombined("its list of objects is packed in an unusual way")
+        rows.append(row)
+        above = row
+    return "".join("".join([chr(value) for value in row]) for row in rows)
+
+
+class Source(object):
+    """One of the files, as far as its pages need it."""
+
+    def __init__(self, text):
+        self.text, self.places, self.trailer, self.packs = text, {}, {}, {}
+        if not text.startswith("%PDF-", 0, 5):
+            raise NotCombined("it is not a PDF")
+        start = re.search(r"startxref" + GAP + r"+([0-9]+)" + GAP + r"+%%EOF", text[-2048:])
+        if start is None:
+            raise NotCombined("its end is missing")
+        after = [int(each) for each in re.findall(r"startxref" + GAP + r"+([0-9]+)" + GAP + r"+%%EOF", text[-2048:])][-1]
+        seen = set()
+        while after is not None:
+            if after in seen or after >= len(text):
+                raise NotCombined("its list of objects is damaged")
+            seen.add(after)
+            after = self._list(after)
+        if "/Encrypt" in self.trailer:
+            raise NotCombined("it is protected")
+        if not isinstance(self.trailer.get("/Root"), Ref):
+            raise NotCombined("its first object is missing")
+
+    # Newer lists come first, so what is already known stays.
+    def _list(self, at):
+        """Read a list of where the objects are: the place of the one before it, or None."""
+        if self.text.startswith("xref", at):
+            entries = self._table(at + 4)
+        else:
+            entries = self._table_stream(at)
+        for key, value in entries.items():
+            self.trailer.setdefault(key, value)
+        if "/XRefStm" in entries:
+            self._table_stream(_whole(entries["/XRefStm"]))
+        before = entries.get("/Prev")
+        if before is not None and _whole(before) is None:
+            raise NotCombined("its list of objects is damaged")
+        return _whole(before) if before is not None else None
+
+    def _value(self, at, head=None):
+        """(the value at a place, ``head``'s match before it, the match of what comes after it, the place after that)"""
+        for size in WINDOWS:
+            piece = self.text[at:at + size] if size else self.text[at:]
+            try:
+                begins = head.match(piece) if head is not None else None
+                if head is not None and begins is None:
+                    raise NotCombined("an object isn't where it should be")
+                value, end = value_at(piece, begins.end() if begins is not None else 0)
+                after = AFTER.match(piece, SPACE.match(piece, end).end())
+                if after is None:
+                    raise NotCombined("an object in it has no end")
+                return value, begins, after, at + after.end()
+            except NotCombined:
+                if len(piece) >= len(self.text) - at:
+                    raise
+
+    def _table(self, at):
+        text = self.text
+        while True:
+            at += SPACE.match(text[at:at + 256]).end()
+            if text.startswith("trailer", at):
+                entries = self._value(at + 7)[0]
+                if not isinstance(entries, dict):
+                    raise NotCombined("its list of objects is damaged")
+                return entries
+            found = PART.match(text[at:at + 64])
+            if found is None:
+                raise NotCombined("its list of objects is damaged")
+            first, count, at = int(found.group(1)), int(found.group(2)), at + found.end()
+            for number in range(first, first + count):
+                line = text[at:at + 20]
+                if not re.match(r"[0-9]{10} [0-9]{5} [nf]", line):
+                    raise NotCombined("its list of objects is damaged")
+                self.places.setdefault(number, ("at", int(line[:10]), int(line[11:16])) if line[17] == "n" else None)
+                at += 20
+
+    def _table_stream(self, at):
+        entries, data = self._object(at if at is not None else len(self.text), None)
+        if data is None or not isinstance(entries, dict) or getattr(entries.get("/Type"), "text", "") != "/XRef":
+            raise NotCombined("its list of objects is damaged")
+        data = _unpacked(data, entries, lambda value: value)
+        widths = [_whole(each) for each in entries.get("/W") or []]
+        size = _whole(entries.get("/Size"))
+        parts = [_whole(each) for each in entries["/Index"]] if "/Index" in entries else [0, size]
+        if len(widths) != 3 or None in widths or None in parts or len(parts) % 2:
+            raise NotCombined("its list of objects is damaged")
+        at = 0
+        for first, count in zip(parts[::2], parts[1::2]):
+            for number in range(first, first + count):
+                fields = []
+                for width in widths:
+                    value = 0
+                    for letter in data[at:at + width]:
+                        value = value * 256 + ord(letter)
+                    fields.append(value)
+                    at += width
+                if at > len(data):
+                    raise NotCombined("its list of objects is damaged")
+                kind = fields[0] if widths[0] else 1
+                self.places.setdefault(number, ("at", fields[1], fields[2]) if kind == 1 else ("in", fields[1], fields[2]) if kind == 2 else None)
+        return entries
+
+    def _object(self, at, number):
+        """(value, its stream or None) of the object at a place."""
+        value, head, after, at = self._value(at, HEAD)
+        if number is not None and int(head.group("number")) != number:
+            raise NotCombined("an object isn't where it should be")
+        if not after.group("stream"):
+            return value, None
+        length = _whole(self.resolve(value.get("/Length"))) if isinstance(value, dict) else None
+        if length is None or length < 0 or CLOSING.match(self.text[at + length:at + length + 32]) is None:
+            raise NotCombined("a drawing in it has no end")
+        return value, self.text[at:at + length]
+
+    def _packed(self, pack, index, number):
+        """An object that is kept inside a stream of objects."""
+        if pack not in self.packs:
+            place = self.places.get(pack)
+            if place is None or place[0] != "at":
+                raise NotCombined("an object isn't where it should be")
+            entries, data = self._object(place[1], pack)
+            count, first = [_whole(self.resolve(entries.get(key))) for key in ("/N", "/First")] if isinstance(entries, dict) and data is not None else (None, None)
+            if count is None or first is None:
+                raise NotCombined("an object isn't where it should be")
+            data = _unpacked(data, entries, self.resolve)
+            numbers = [int(each) for each in data[:first].split()[:2 * count]]
+            self.packs[pack] = data, [(numbers[at], first + numbers[at + 1]) for at in range(0, len(numbers), 2)]
+        data, there = self.packs[pack]
+        if index >= len(there) or there[index][0] != number:
+            raise NotCombined("an object isn't where it should be")
+        return value_at(data, there[index][1])[0], None
+
+    def get(self, number, generation=0):
+        """(value, its stream or None). An object that doesn't exist is null, as the format has it."""
+        place = self.places.get(number)
+        if place is None or place[0] == "at" and place[2] != generation:
+            return Name("null"), None
+        if place[0] == "in":
+            return self._packed(place[1], place[2], number)
+        return self._object(place[1], number)
+
+    def resolve(self, value):
+        """A value, or the one that it names."""
+        for _ in range(DEEPEST):
+            if not isinstance(value, Ref):
+                return None if isinstance(value, Name) and value.text == "null" else value
+            value = self.get(value.number, value.generation)[0]
+        raise NotCombined("its objects name each other in a circle")
+
+    def pages(self):
+        """[(number of the page's object, its entries with what it has from the ones above it)] in order."""
+        root = self.resolve(self.trailer["/Root"])
+        if not isinstance(root, dict) or not isinstance(root.get("/Pages"), Ref):
+            raise NotCombined("its list of pages is missing")
+        for key, why in LOST:
+            if self.resolve(root.get(key)):
+                raise NotCombined(why)
+        found, seen, waiting = [], set(), [(root["/Pages"], {})]
+        while waiting:
+            ref, above = waiting.pop()
+            node = self.resolve(ref)
+            if not isinstance(ref, Ref) or not isinstance(node, dict) or ref.number in seen:
+                raise NotCombined("its list of pages is damaged")
+            seen.add(ref.number)
+            given = dict(above, **dict((key, node[key]) for key in INHERITED if key in node))
+            kids = self.resolve(node.get("/Kids"))
+            if getattr(self.resolve(node.get("/Type")), "text", "") == "/Page" or kids is None:
+                found.append((ref.number, dict(given, **node)))
+            elif isinstance(kids, list):
+                waiting += [(kid, given) for kid in reversed(kids)]
+            else:
+                raise NotCombined("its list of pages is damaged")
+        if not found:
+            raise NotCombined("it has no pages")
+        return found
+
+
+# -- writing ---------------------------------------------------------------------------------------
+
+class Combined(object):
+    """The file that is being written. The first three objects are its catalog, its list of pages, and what made it."""
+
+    def __init__(self, stream):
+        self.stream, self.at, self.places, self.last, self.pages = stream, 0, {}, 3, []
+        self._write("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+
+    def _write(self, text):
+        self.stream.write(text.encode("latin-1"))
+        self.at += len(text)
+
+    def _put(self, number, parts):
+        self.places[number] = self.at
+        self._write("{} 0 obj\n".format(number))
+        for part in parts:
+            self._write(part)
+        self._write("\nendobj\n")
+
+    def _new(self):
+        self.last += 1
+        return self.last
+
+    def add(self, source):
+        """Copy the pages of a ``Source`` with all that they name. Returns how many there are."""
+        pages, numbers, waiting = source.pages(), {}, []
+        entries = dict((number, each) for number, each in pages)
+        for number, _ in pages:
+            numbers[number] = self._new()
+            self.pages.append(numbers[number])
+
+        def ref(value):
+            if value.number not in numbers:
+                numbers[value.number] = self._new()
+                waiting.append(value)
+            return "{} 0 R".format(numbers[value.number])
+
+        def text(value):
+            if isinstance(value, Name):
+                return value.text
+            if isinstance(value, Ref):
+                return ref(value)
+            if isinstance(value, list):
+                return "[" + " ".join([text(each) for each in value]) + "]"
+            return "<<" + " ".join([key + " " + text(value[key]) for key in sorted(value)]) + ">>"
+        for number, _ in pages:
+            page = dict((key, value) for key, value in entries[number].items() if key not in NOT_KEPT)
+            self._put(numbers[number], [text(dict(page, **{"/Parent": Name("2 0 R"), "/Type": Name("/Page")}))])
+        while waiting:
+            asked = waiting.pop()
+            value, data = source.get(asked.number, asked.generation)
+            if isinstance(value, dict) and getattr(value.get("/Type"), "text", "") in ("/Pages", "/Catalog"):
+                raise NotCombined("a page in it leads to the whole file")
+            if data is None:
+                self._put(numbers[asked.number], [text(value)])
+            else:       # its length is written into it, as one that is an object of its own would only be read again
+                self._put(numbers[asked.number], [text(dict(value, **{"/Length": Name(str(len(data)))})), "\nstream\n", data, "\nendstream"])
+        return len(pages)
+
+    def finish(self, maker):
+        """Write what stands at the end: the catalog, the list of pages, and where each object is."""
+        if not self.pages:
+            raise NotCombined("There is nothing to combine.")
+        self._put(1, ["<</Pages 2 0 R /Type /Catalog>>"])
+        self._put(2, ["<</Count {} /Kids [{}] /Type /Pages>>".format(len(self.pages), " ".join(["{} 0 R".format(number) for number in self.pages]))])
+        self._put(3, ["<</Producer ({})>>".format(re.sub(r"[^ -'*-\[\]-~]", "", maker))])
+        start = self.at
+        self._write("xref\n0 {}\n0000000000 65535 f \n".format(self.last + 1))
+        self._write("".join(["{:010d} 00000 n \n".format(self.places[number]) for number in range(1, self.last + 1)]))
+        self._write("trailer\n<</Info 3 0 R /Root 1 0 R /Size {}>>\nstartxref\n{}\n%%EOF\n".format(self.last + 1, start))
+
+
+def read(path):
+    with io.open(path, "rb") as stream:
+        return stream.read().decode("latin-1")
+
+
+def combine(sources, target, maker="Sheet Export"):
+    """Write the pages of the ``sources``, [(name to say, path)], to ``target``, one file at a time: a generator, which yields how many are done. ``target`` is only complete when it has ended."""
+    with io.open(target, "wb") as stream:
+        combined = Combined(stream)
+        for done, (name, path) in enumerate(sources):
+            try:
+                combined.add(Source(read(path)))
+            except NotCombined as reason:
+                raise NotCombined(u"{} can't be combined: {}.".format(name, reason))
+            except RuntimeError:            # nested deeper than Python goes
+                raise NotCombined(u"{} can't be combined: its objects are nested too deeply.".format(name))
+            yield done + 1
+        combined.finish(maker)
