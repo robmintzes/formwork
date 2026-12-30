@@ -748,8 +748,18 @@ try:
 except regions.NoRegions as reason:
     wrong = u"{}".format(reason)
 region = [each for each in doc.all() if isinstance(each, revit_regions.FilledRegion)][0]
+import time
+import bimxbert_boolean_offsets as offsets
+began = time.time()
+tiles = regions.Arrangement([regions.Segment(*ends) for at in range(21) for ends in (((at, 0), (at, 20)), ((0, at), (20, at)))])
+groups = tiles.region_groups(range(400), False)
+inset = [[[regions.Segment((x + dx, y + dy), (x + ex, y + ey)) for dx, dy, ex, ey in ((.1, .1, .9, .1), (.9, .1, .9, .9), (.9, .9, .1, .9), (.1, .9, .1, .1))]] for x, y in [min(edge.a for edge in group[0]) for group in groups]]
+for new, old in zip(inset, groups):
+    offsets.validate_group(new, old, -.1)
+offsets.validate_disjoint(inset)
+seconds = time.time() - began
 result = {"text": dumps({"lines": lines, "filled": filled, "round": round_ones, "why": why, "wrong": wrong, "names": [each["name"] for each in fills], "gone": [line.IsValidObject for line in doc.all_lines],
-                         "size": round(sum(curve.Length for curve in region.loops[0]), 6), "events": doc.events[-1]}).encode("unicode_escape")}
+                         "tiles": len(groups), "seconds": seconds, "size": round(sum(curve.Length for curve in region.loops[0]), 6), "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
 # Custom Spot Elevation's whole Python but the window, on the stand-in Revit: the firm's labels from their file, what Revit can measure, a label that is added to a family and isn't ASCII, and one that is there.
@@ -1514,6 +1524,23 @@ thread.Join()
 """
 
 # The shared transactions, with real .NET errors in the place of Revit's: what a user reads is one sentence.
+# What Revit 2022 doesn't have, with an enumeration of .NET in the place of Revit's.
+COMPAT_SCRIPT = r"""import sys, types, System
+
+sys.path.insert(0, case["lib"])
+revit = types.ModuleType("Autodesk.Revit.DB")
+revit.BuiltInCategory = System.DayOfWeek
+sys.modules.update({"Autodesk": types.ModuleType("Autodesk"), "Autodesk.Revit": types.ModuleType("Autodesk.Revit"), "Autodesk.Revit.DB": revit})
+from bimxbert_web.compat import built_in
+
+class Id(object):
+    def __init__(self, number): self.IntegerValue = number
+class Category(object):
+    def __init__(self, number): self.Id = Id(number)
+found = built_in(Category(3))
+result = {"same": found == System.DayOfWeek.Wednesday, "in": found in set([System.DayOfWeek.Wednesday]), "text": str(found), "own": built_in(Category(77)) == System.DayOfWeek.Wednesday, "own_text": str(built_in(Category(77)))}
+"""
+
 CHANGES_SCRIPT = r"""import sys, types, System
 
 sys.path[:0] = [case["lib"], case["support"]]
@@ -2152,12 +2179,14 @@ class IronPythonWebHostTests(unittest.TestCase):
         tool = next(self.workspace.glob("extensions/*.extension/*.tab/Elements.panel/CurveBoolean.pushbutton"))
         result, details = self._run(runtime, BOOLEAN_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
         found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
-        self.assertEqual((found["lines"], found["filled"]), ([["89.72 SF", "6.28 SF", "6.28 SF", "4.00 SF"], "7 lines", []], [["89.72 SF", "6.28 SF", "6.28 SF", "4.00 SF"], "1 filled region", []]), details)
+        self.assertEqual((found["lines"], found["filled"]), ([["89.72 SF", "6.28 SF", "6.28 SF", "4.00 SF"], "6 lines", []], [["89.72 SF", "6.28 SF", "6.28 SF", "4.00 SF"], "1 filled region", []]), details)
         self.assertEqual((found["size"], found["gone"], found["names"][0]), (12.0, [False] * 9, "Carpet"), details)
         self.assertIn("Möbel 東", found["names"], details)
         self.assertRegex(found["why"], "elliptical edge", details)
         self.assertRegex(found["wrong"], "^Enter the offset as a length", details)
-        self.assertEqual((len(found["round"][0]), found["round"][1], found["events"]), (5, "1 masking region", "commit Curve Boolean"), details)
+        self.assertEqual((len(found["round"][0]), found["round"][1], found["events"]), (5, "1 masking region", "one step: Curve Boolean"), details)
+        self.assertEqual(found["tiles"], 400, details)
+        self.assertLess(found["seconds"], 5, "a floor of 400 tiles, each by itself and with an offset, on the thread that draws Revit")
 
     def test_curve_boolean_on_netfx(self) -> None:
         self._boolean_run(ironpython.NETFX)
@@ -2182,6 +2211,18 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_custom_spot_elevation_on_netcore(self) -> None:
         self._spot_run(ironpython.NETCORE)
+
+    def _compat_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        result, details = self._run(runtime, COMPAT_SCRIPT, {"lib": str(self.lib)})
+        self.assertEqual(result, {"same": True, "in": True, "text": "Wednesday", "own": False, "own_text": "77"}, details)
+
+    def test_a_category_in_revit_2022_on_netfx(self) -> None:
+        self._compat_run(ironpython.NETFX)
+
+    def test_a_category_in_revit_2022_on_netcore(self) -> None:
+        self._compat_run(ironpython.NETCORE)
 
     def _legend_run(self, runtime: str) -> None:
         self._engine(runtime)

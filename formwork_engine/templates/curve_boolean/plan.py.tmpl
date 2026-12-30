@@ -7,7 +7,7 @@ from __future__ import absolute_import, division, print_function
 
 from {{ package }}.words import counted
 import {{ ns }}_boolean_offsets as offsets
-from {{ ns }}_boolean_regions import NoRegions, TAU
+from {{ ns }}_boolean_regions import NoRegions, UNCLEAR
 
 __author__ = {{ author_literal }}
 
@@ -16,7 +16,6 @@ WHAT = {LINES: ("line", None), FILLS: ("filled region", None), MASKS: ("masking 
 NOTHING = u"Click the regions to use."
 NO_FILL = u"Choose a fill type for every region."
 ROUND = u"Regions with an elliptical edge can't be offset. Set the offset to 0."
-UNLIKE = u"With this offset, the new lines can't take the style of the old ones. Use filled regions, or set the offset to 0."
 
 
 def settings_in(sent, count, fills, styles, outputs):
@@ -27,8 +26,8 @@ def settings_in(sent, count, fills, styles, outputs):
         raise ValueError("Curve Boolean can't use what the page sent. Close the window and open it again.")
     given = dict((int(number), kind) for number, kind in sent.get("given", {}).items() if kind in fills)
     output = sent.get("output", LINES)
-    return {"selected": sorted(set(number for number in sent.get("selected", []) if number in range(count))), "output": output if output in outputs else LINES, "combine": bool(sent.get("combine", True)),
-            "delete": bool(sent.get("delete", False)), "fill": sent.get("fill") if sent.get("fill") in fills else None, "given": given, "style": sent.get("style") if sent.get("style") in styles else None,
+    return {"selected": sorted(set(number for number in sent.get("selected", []) if number in range(count))), "output": output if output in outputs else LINES, "combine": sent.get("combine") is not False,
+            "delete": sent.get("delete") is True, "fill": sent.get("fill") if sent.get("fill") in fills else None, "given": given, "style": sent.get("style") if sent.get("style") in styles else None,
             "offset": u"{}".format(sent.get("offset", u"") or u"").strip()}
 
 
@@ -54,21 +53,17 @@ def shapes(arrangement, settings, feet, offset):
     if not settings["selected"]:
         raise NoRegions(NOTHING)
     made = [(kind, group) for kind, numbers in _by_type(settings) for group in arrangement.region_groups(numbers, settings["combine"])]
+    if not made:                            # with "delete", there would be less than before
+        raise NoRegions(UNCLEAR)
     if not feet:
         return made
     if any(edge.axes is not None for _, group in made for loop in group for edge in loop):
         raise NoRegions(ROUND)
+    if any(offsets.is_pinched(group) for _, group in made):
+        raise NoRegions(offsets.CORNER)
     moved = []
     for kind, group in made:
         loops = [offset(loop, feet) for loop in group]
-        if settings["output"] == LINES:             # each line has the style of the one it comes from, so nobody may be in doubt which that is
-            if any(len(new) != len(old) for new, old in zip(loops, group)):
-                raise NoRegions(UNLIKE)
-            for new, old in zip(loops, group):
-                for one, other in zip(new, old):
-                    one.source = other.source
-                    if not offsets.is_offset_of(other, one, feet):
-                        raise NoRegions(UNLIKE)
         offsets.validate_group(loops, group, feet)
         moved.append((kind, loops))
     offsets.validate_disjoint([group for _, group in moved])
@@ -104,7 +99,3 @@ def regions_for_page(arrangement, area):
     return [{"id": number, "loops": [loop_for_page(loop) for loop in [region.outer] + region.holes], "at": list(region.label_point()), "area": area(region.area)}
             for number, region in enumerate(arrangement.regions)]
 
-
-def is_whole(edge):
-    """Whether it is a full circle or ellipse."""
-    return edge.center is not None and abs(abs(edge.sweep) - TAU) < 1e-9

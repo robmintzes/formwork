@@ -11,7 +11,7 @@ from pyrevit import DB
 from System.Collections.Generic import List
 
 from {{ package }}.changes import Refused, Unsure, edited_by_another, in_one_step, in_transaction, refused
-from {{ package }}.compat import eid, eid_int
+from {{ package }}.compat import built_in, eid, eid_int
 from {{ package }}.log import log
 from {{ package }}.words import counted
 import {{ ns }}_legend_plan as plans
@@ -104,8 +104,7 @@ class Drawing(object):
         view = self.doc.GetElement(source.Duplicate(DB.ViewDuplicateOption.Duplicate))
         self.doc.Regenerate()
         brought = [element for element in DB.FilteredElementCollector(self.doc).WherePasses(DB.ElementOwnerViewFilter(view.Id)).WhereElementIsNotElementType()
-                   if eid_int(element.GroupId) < 0 and (isinstance(element, DRAWN) or element.Category is not None
-                                                        and element.Category.BuiltInCategory == DB.BuiltInCategory.OST_LegendComponents)]
+                   if eid_int(element.GroupId) < 0 and (isinstance(element, DRAWN) or built_in(element.Category) == DB.BuiltInCategory.OST_LegendComponents)]
         for element in brought:
             if element.Pinned:
                 element.Pinned = False

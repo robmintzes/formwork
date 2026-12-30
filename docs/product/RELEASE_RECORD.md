@@ -1254,13 +1254,16 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - `boolean_geometry.py`: `3e323a44bd69dbe3c5c306dfe5837dd61a7644eab65a564f1edc0942966f073e`
   - `offset_geometry.py`: `0eddf35496aa300e73a2ded64b70adb6e4645f183e49a5073241b194c5136d5d`
   - `revit_adapter.py`: `7d59e2ce564ee8810d64ca7334a02c507c7ce9aec5ca7dc7dc0b2a9175a43ee6`
-- **Kept as it is:** the geometry that finds the regions and follows their edges, with plainer words when it can't. Lines, arcs and ellipses stay exact.
+- **Kept, and repaired where reviews and tests found it wrong:** the geometry that finds the regions and follows their edges. Lines, arcs and ellipses stay exact. In the source, a side and the round corner after it are taken for two curves that touch
+  "ambiguously" at most angles (262 of 400 random drawings with round corners and waves were refused; none is now); two outlines that nearly touch become each other's holes; a line between an outline and a hole is drawn twice; a line that begins far
+  away can miss a small circle; and pieces stay cut where another curve has met them.
 - **Kept:** up to 200 curves of one kind on one plane; regions that are taken in and out by a click; lines, filled regions and masking regions; a type for all regions and others for single ones; combining; an offset by Revit; the line around
   regions; deleting the selected curves when asked to, and never anything that hangs on them.
 - **Not taken:** picking regions in Revit's own view, and the preview that is drawn there with DirectContext3D. The window has a drawing that is panned and zoomed instead. A fill is shown by its color and not by its pattern.
 - **Written anew:** new lines are drawn by the kit, as in Segment Slicer, so that they also take over worksets, reference settings and family parameters.
 - **Changed:** Revit's warnings are shown, and only errors take the result back. The source took everything back at any warning but the one about overlapping lines. An offset so large that a small shape comes out turned around is refused.
-  When curves change in Revit while the window is open, their regions are shown again; the source asked to start over. What was chosen is remembered.
+  When curves change in Revit while the window is open, their regions are shown again; the source asked to start over. What was chosen is remembered. An offset is matched with the original edge by edge. The result is looked at
+  once Revit has saved it, and taken back when it isn't what was shown.
 - **Verification:** `tests/test_curve_boolean.py`, also with random drawings that are measured by throwing darts, on a stand-in for Revit; `tests/test_curve_boolean_page.py`; its Python on pyRevit's IronPython on both .NET runtimes. **The
   port has not been run in Revit.**
 

@@ -6,18 +6,20 @@ Makes a 3D view with a section box around what you select, and opens it. It work
 
 ## Use it
 
-1. Select what the view should show, then click the button. If nothing is selected, the tool asks you to select. Press Esc once to select in a linked model instead.
-2. Look at the name, the folder and how far the box reaches. **Add more** and **Add from a link** take you back to Revit for more elements.
+1. Select what the view should show, then click the button. If nothing is selected, the tool asks you to select. In a project with linked models, press Esc once to select in one of them.
+2. Look at the name, the folder and the space around the selection. **Add more** and **Add from a link** take you back to Revit for more elements.
 3. Press **Make 3D view**. The window closes, and Revit goes to the new view.
 
 Undo takes the view back in one step.
 
 ## Good to know
 
-- **Rooms** give the view their number and name. The box takes in their walls, floor and ceiling when it reaches a little beyond them.
+- **The name** that is suggested has your user name and a number, such as "3D - Kim - 01". Rooms give their number and name instead.
+- **Rooms:** the box takes in their walls, floor and ceiling when there is a little space around them.
 - **Folder in the Project Browser:** the list has the folders that the project's 3D views are in now. The new view gets the same type as the views there, and the same values in the parameters that sort the browser. To
-  use a folder that has no 3D view yet, put one there first. The choice is remembered for each project.
-- **How far the box reaches** is remembered, too. Type it as you do in Revit, with a unit if you like.
+  use a folder that has no 3D view yet, put one there first. "???" is what Revit calls a folder of views that have no value there. The choice is remembered for each project.
+- **The space around the selection** is remembered, too. Type it as you do in Revit, with a unit if you like.
+- **The box goes around whole elements,** also when you select a part of one with Tab. It cuts the view, and doesn't hide what else is inside of it.
 - **Grids, levels, tags and lines on a view** are left out: a box around a grid would be as large as the building.
 - **The new view has no view template,** so that you can change everything in it.
 - **In Revit 2022,** what is selected in a linked model isn't taken along. Add it from the window.
@@ -35,7 +37,9 @@ A firm needs no settings for it: the types and the browser parameters are those 
 
 - Furniture, a wall, a group, a linked drawing, a room, two rooms and an unplaced one; something in a link that is moved and turned; the same with rooms. Is all of it in the box, and is the box no larger than it should be?
 - A selection made with Tab in a link before the click, and one with elements of the project and of two links.
-- Folders: does the new view land beside the others, in a browser that is sorted by the firm's own parameters, by the first letters of one, by phase, by type, and by nothing? When a view type has a view template?
+- Folders: does the new view land beside the others, in a browser that is sorted by the firm's own parameters, by the first letters of one, by phase, by type, by the sheet that a view is on (since Revit 2026), and by nothing? When a view type
+  has a view template? When the browser has a filter?
+- A room under a slanted wall, a curtain wall as a whole and one panel of it, an assembly, a mirrored link, and the same link twice.
 - A project without 3D views. A workshared project in which somebody else makes one, too.
 - Names: one that is taken, one that a sheet or a plan has, one with letters that Revit doesn't take.
 - Undo. Revit 2022 to 2027; a metric project; light and dark icons.
