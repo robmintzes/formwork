@@ -141,16 +141,17 @@ class SheetExportWindow(WebToolWindow):
 
     # -- the plan
 
-    def _names_in(self, folder):
+    def _look_into(self, folder):
+        """(when, the names in a folder in small letters, whether it is there)"""
         known = self._listed.get(folder)
         if known is None or time.time() - known[0] > FRESH:
+            found, is_there = set(), os.path.isdir(folder)
             try:
-                found = set(name.lower() for name in os.listdir(folder)) if os.path.isdir(folder) else set()
+                found = set(name.lower() for name in os.listdir(folder)) if is_there else found
             except Exception as error:
                 log(u"Sheet Export: a folder can't be read: {}", error)
-                found = set()
-            known = self._listed[folder] = time.time(), found
-        return known[1]
+            known = self._listed[folder] = time.time(), found, is_there
+        return known
 
     def _plan(self, choices):
         there = self.project.sheets()
@@ -158,20 +159,26 @@ class SheetExportWindow(WebToolWindow):
         order = next((each["sheets"] for each in self.project.sets() if each["name"] == choices["set"]), []) if choices["set"] else []
         ordered = set(order)
         sheets = [known[key] for key in order if key in chosen and key in known] + [each for each in there if each["id"] in chosen and each["id"] not in ordered]
-        made = names.plan(choices, sheets, self.project.value_of, self._names_in)
+        made, wrong = names.plan(choices, sheets, self.project.value_of, lambda folder: self._look_into(folder)[1]), []
+        made["new_folder"] = names.is_whole(choices["folder"]) and not self._look_into(choices["folder"])[2]
+        if made["new_folder"]:
+            drive = os.path.splitdrive(choices["folder"])[0]
+            if not self._look_into(drive + "\\")[2]:
+                wrong.append(u"{} can't be reached.".format(drive))
+        if not there:
+            made["problems"], wrong = [u"This project has no sheets to export."], []
         for form in choices["formats"]:
             setup, saved = choices[form + "_setup"], self.project.setups()[form + "_setups"]
             if setup and setup not in saved:
-                made["problems"].append(u"The {} setup {} is no longer in the project.".format(form.upper(), setup))
-                made["ready"] = False
-        return made
+                wrong.append(u"The {} setup {} is no longer in the project.".format(form.upper(), setup))
+        return dict(made, problems=made["problems"] + wrong, ready=made["ready"] and not wrong)
 
     @staticmethod
     def _what(made):
         """What an export would do: (which sheets become which files, the paths of the files that it would replace, in small letters)"""
         files = [each for row in made["rows"] for each in row["files"].values()] + ([made["combined"]] if made["combined"] else [])
-        rows = [(row["id"], row["number"], row["name"], row["raster"], sorted(each["path"] for each in row["files"].values())) for row in made["rows"]]
-        return (rows, made["combined"] and made["combined"]["path"]), set(each["path"].lower() for each in files if each["replaces"])
+        rows = [(row["id"], row["number"], row["name"], sorted(each["path"] for each in row["files"].values())) for row in made["rows"]]
+        return rows, set(each["path"].lower() for each in files if each["replaces"])
 
     @expose
     def examples(self, sheet=""):
@@ -183,14 +190,15 @@ class SheetExportWindow(WebToolWindow):
 
     @expose
     def plan(self, choices=None):
-        """What an export would write: names.plan's answer. Each row has "cautions": [{"text", "warns"}] with it, and "unlooked" says for how many sheets nobody knows yet what is on them: call ``look``.
-        "there" is what ``init_data`` had, new, when the project has changed since, and else None."""
+        """What an export would write: names.plan's answer. "new_folder" is whether the folder isn't there yet. Each row has "cautions": [{"text", "warns"}] with it. "heavy" is a sentence about sheets that can take
+        long, or "", and "unlooked" says for how many sheets nobody knows yet what is on them: call ``look``. "there" is what ``init_data`` had, new, when the project has changed since, and else None."""
         self._at_home()
         choices = names.choices_in(choices)
         made = self._plan(choices)
         self.rows = [row["id"] for row in made["rows"]]
         for row in made["rows"]:
-            row["cautions"] = reader.cautions(self.project.known(row["id"]), self.froze.get(row["id"], []), row["raster"], choices["formats"])
+            row["cautions"] = reader.cautions(self.froze.get(row["id"], []), row["raster"], choices["formats"])
+        made["heavy"] = reader.heavy([(row["number"], self.project.known(row["id"])) for row in made["rows"] if not row["raster"]]) if "pdf" in choices["formats"] else ""
         there, self.changed, self.told = self._there() if self.changed else None, False, (choices, self._what(made))
         del made["now"]
         return dict(made, unlooked=len(self._unlooked()), there=there)
@@ -220,7 +228,7 @@ class SheetExportWindow(WebToolWindow):
         choices, self._listed = names.choices_in(choices), {}
         made = self._plan(choices)
         what, replaced = self._what(made)
-        before, (said, known) = self.told or (None, (None, set()))
+        before, (said, known) = self.told or (None, ([], set()))
         if not made["ready"] or choices != before or what != said or replaced - known:
             return {"started": 0, "plan": self.plan(choices)}
         for folder in sorted(set([made["folders"]["reports"]] + [made["folders"][form] for form in choices["formats"]])):

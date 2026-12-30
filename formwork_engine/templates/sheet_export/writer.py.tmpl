@@ -18,6 +18,7 @@ from System.Collections.Generic import List
 from System.Diagnostics import Process
 from pyrevit import DB
 from {{ package }}.log import log
+from {{ ns }}_export_files import words
 import {{ ns }}_export_combine as combining
 import {{ ns }}_export_files as files
 import {{ ns }}_export_names as names
@@ -28,12 +29,6 @@ __author__ = {{ author_literal }}
 GIGABYTE = 1024.0 ** 3
 ENOUGH, PLENTY = 1.0, 4.0       # gigabytes that should be left, and with which there is no need to ask .NET for some back
 SHORT = "sheet"                 # what a PDF is called until it is in its place
-
-
-def words(error):
-    """An error in one sentence, without the stack that .NET gives with it."""
-    text = files.first_line(error).strip() or type(error).__name__
-    return text if text[-1:] in ".!?)" else text + u"."
 
 
 def _is_about_the_name(error):
@@ -132,7 +127,7 @@ class Outside(object):
         return options
 
     def _write_pdf(self, sheet, target, options):
-        """Have Revit write a PDF, and put it in its place. Returns what files.delete_single knows it by."""
+        """Have Revit write a PDF, and put it in its place. Returns the files.content_of it if it is to be deleted later."""
         working = self._working(target)
         try:
             self.records.add(how="raster" if options.AlwaysUseRaster else "vector")
@@ -140,15 +135,15 @@ class Outside(object):
                 raise RuntimeError(u"Revit could not export the sheet, and gives no reason.")
             made = files.the_pdf(working)
             text = self._text_for_set(sheet.SheetNumber, made)
-            facts = files.put([(made, target)], self.may_replace)
+            files.put([(made, target)], self.may_replace)
         finally:
             self._put_away(working)
         if text:
             self._add_to_set(sheet.SheetNumber, text)
-        return facts, (len(text), files.checked(text.encode("latin-1"))) if self.choices["delete_singles"] else None
+        return (len(text), files.checked(text.encode("latin-1"))) if self.choices["delete_singles"] else None
 
     def pdf(self, row):
-        """Write a sheet's PDF: ("vector" or "raster", what there is to say about it, what files.delete_single knows it by)"""
+        """Write a sheet's PDF: ("vector" or "raster", what there is to say about it, the files.content_of it if it is to be deleted later)"""
         sheet, target, raster, by_rule, why = self._sheet(row), row["files"]["pdf"]["path"], row["raster"], False, u""
         while True:
             options = self._pdf_options(raster, by_rule)
@@ -188,13 +183,10 @@ class Outside(object):
             if not self.doc.Export(working, os.path.splitext(name)[0], List[DB.ElementId]([sheet.Id]), options):
                 raise files.NotWritten(u"Revit could not export the sheet, and gives no reason.")
             made, others = files.the_dwg(working, name)
-            beside, new, may_replace = [os.path.join(folder, os.path.basename(other)) for other in others], [], set(self.may_replace)
-            for other, place in zip(others, beside):
-                if place.lower() in self.own or not files.are_same(other, place):
-                    if self._is_of(name, place):
-                        may_replace.add(place.lower())
-                    new.append((other, place))
-            files.put(new + [(made, target)], may_replace)          # the sheet's own last, so that what it asks for is there
+            beside = [os.path.join(folder, os.path.basename(other)) for other in others]
+            new = [(other, place) for other, place in zip(others, beside) if place.lower() in self.own or not files.are_same(other, place)]
+            own = [place.lower() for _, place in new if self._is_of(name, place)]
+            files.put(new + [(made, target)], self.may_replace.union(own))          # the sheet's own last, so that what it asks for is there
             self.beside.update((place.lower(), row["number"]) for place in beside)
             return beside
         finally:

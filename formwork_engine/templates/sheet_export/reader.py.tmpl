@@ -5,7 +5,8 @@ from __future__ import absolute_import, division, print_function
 from pyrevit import DB
 from {{ package }}.compat import eid_int
 from {{ package }}.log import log
-from {{ package }}.words import counted, natural
+from {{ package }}.words import natural
+from {{ ns }}_export_names import some
 
 __author__ = {{ author_literal }}
 
@@ -150,19 +151,25 @@ class Project(object):
             self._facts[key] = {"views": [], "cad": [], "clouds": []}
 
 
-def cautions(facts, froze, raster, formats):
-    """[{"text", "warns"}]: what a sheet has on it that can make Revit slow, or freeze it. Only one that did freeze it before is a warning: that a CAD file is on a sheet says nothing against it."""
-    found, vector = [], "pdf" in formats and not raster
+def cautions(froze, raster, formats):
+    """[{"text", "warns"}]: that a sheet froze Revit before."""
+    found = []
     for last in [each for each in froze if each["format"] in formats][:1]:
         words = u"Froze Revit before, as {}{} on {}.".format(last["format"].upper(), u" ({})".format(last["how"]) if last["how"] else u"", last["when"])
         if last["format"] == "pdf" and last["how"] == "vector":
             found.append({"text": words + (u" Raster leaves out the step that froze." if raster else u" Choose raster for it, which leaves that step out."), "warns": not raster})
         else:
             found.append({"text": words, "warns": True})
-    if vector and facts and facts["cad"]:
-        names = sorted(set(each["name"] + (u" (linked)" if each["linked"] else u"") for each in facts["cad"]), key=natural)
-        found.append({"text": u"CAD in {}: {}{}.".format(counted(len(set(each["view"] for each in facts["cad"])), "view"), u", ".join(names[:2]),
-                                                         u" and {} more".format(len(names) - 2) if len(names) > 2 else u""), "warns": False})
-    if vector and facts and facts["clouds"]:
-        found.append({"text": u"A point cloud in {}.".format(counted(len(facts["clouds"]), "view")), "warns": False})
     return found
+
+
+def heavy(sheets):
+    """What there is to say about sheets that can take long, in one sentence, or "". ``sheets`` are [(number, its ``facts`` or None)] of those that are exported as lines. That there is CAD on a sheet says nothing
+    against it, so this is said once for all of them."""
+    kinds = [(u"CAD", [number for number, facts in sheets if facts and facts["cad"]]), (u"A point cloud", [number for number, facts in sheets if facts and facts["clouds"]])]
+    kinds = [(kind, numbers) for kind, numbers in kinds if numbers]
+    if not kinds:
+        return u""
+    there = [number for number, _ in sheets if any(number in numbers for _, numbers in kinds)]
+    what = u" or ".join(kind if at == 0 else kind[0].lower() + kind[1:] for at, (kind, _) in enumerate(kinds))
+    return u"{} can make {} take longer: {}.".format(what, u"this sheet" if len(there) == 1 else u"these sheets", some(there))

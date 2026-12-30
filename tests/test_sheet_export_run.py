@@ -207,43 +207,52 @@ class PlanTests(ExportCase):
                 return
         self.fail("It never ends.")
 
-    def cautions(self, number: str, **choices) -> list[str]:
-        self.window.plan(self.choices(*self.doc.sheets, **choices))
+    def heavy(self, *numbers: str, **choices) -> str:
+        self.window.plan(self.choices(*numbers, **choices))
         self.look()
-        made = self.window.plan(self.choices(*self.doc.sheets, **choices))
-        self.assertEqual(made["unlooked"], 0)
-        return [each["text"] for each in next(row for row in made["rows"] if row["number"] == number)["cautions"]]
+        made = self.window.plan(self.choices(*numbers, **choices))
+        self.assertEqual((made["unlooked"], [row["cautions"] for row in made["rows"]]), (0, [[]] * len(numbers)))
+        return made["heavy"]
 
     def test_what_is_on_a_sheet_is_looked_at_apart(self) -> None:
         self.assertEqual(self.window.plan(self.choices("A-101", "A-201"))["unlooked"], 2)
         with mock.patch.object(self.script, "WHILE", -1):
             self.assertEqual([self.window.look()["left"] for _ in range(3)], [1, 0, 0])
-        for number, words in (("A-000", ["CAD in 1 view: Logo.dwg."]), ("A-001", []), ("A-101", ["CAD in 1 view: Base Building.dwg (linked)."]),
-                              ("A-201", ["CAD in 2 views: Base Building.dwg (linked).", "A point cloud in 1 view."])):
-            self.assertEqual(self.cautions(number), words)
-        self.assertEqual(self.cautions("A-201", raster_all=True), [])
-        self.assertEqual(self.cautions("A-201", formats=["dwg"]), [])
+        self.assertEqual(self.heavy(*self.doc.sheets), "CAD or a point cloud can make these sheets take longer: A-000, A-101, A-102 and 1 more.")
+        for numbers, words in ((["A-000", "A-001"], "CAD can make this sheet take longer: A-000."), (["A-001", "A-9"], ""), (["A-201"], "CAD or a point cloud can make this sheet take longer: A-201.")):
+            self.assertEqual(self.heavy(*numbers), words)
+        self.assertEqual(self.heavy("A-000", "A-201", raster=[self.id("A-201")]), "CAD can make this sheet take longer: A-000.")
+        self.assertEqual((self.heavy("A-201", raster_all=True), self.heavy("A-201", formats=["dwg"])), ("", ""))
 
     def test_what_a_view_hides_isnt_on_the_sheet(self) -> None:
         east, scan = self.doc.views["east"], self.doc.views["scan"]
         self.doc.base.hidden_in = {east.Id.Value}
-        self.assertEqual(self.cautions("A-201")[0], "CAD in 1 view: Base Building.dwg (linked).")
+        self.assertEqual(self.heavy("A-201"), "CAD or a point cloud can make this sheet take longer: A-201.", "it is in the other view")
         self.doc.change()
         scan.AreImportCategoriesHidden = scan.ArePointCloudsHidden = True
-        self.assertEqual(self.cautions("A-201"), [])
+        self.assertEqual(self.heavy("A-201"), "")
         self.doc.change()
         scan.AreImportCategoriesHidden = scan.ArePointCloudsHidden = False
         scan.hides = {self.doc.base.Category.Id.Value}
-        self.assertEqual(self.cautions("A-201"), ["A point cloud in 1 view."])
+        self.assertEqual(self.heavy("A-201"), "A point cloud can make this sheet take longer: A-201.")
 
-    def test_many_cad_files_are_counted(self) -> None:
-        for name in ("b.dwg", "a.dwg", "c.dwg"):
-            revit_export.ImportInstance(self.doc, name, view=self.doc.sheets["A-001"])
-        self.assertEqual(self.cautions("A-001"), ["CAD in 1 view: a.dwg, b.dwg and 1 more."])
+    def test_a_folder_that_isnt_there_yet_is_told(self) -> None:
+        self.assertEqual([self.window.plan(self.choices("A-9", folder=str(self.out / name)))["new_folder"] for name in ("Isued", "")], [True, False])
+        with mock.patch.object(self.script.os.path, "isdir", lambda path: not path.startswith(("Q:", "\\\\gone\\")) and os.path.exists(path)):
+            for folder, why in (("Q:\\Issue", "Q: can't be reached."), ("\\\\gone\\jobs\\Issue", "\\\\gone\\jobs can't be reached.")):
+                made = self.window.plan(self.choices("A-9", folder=folder))
+                self.assertEqual((made["ready"], made["problems"]), (False, [why]))
+        self.assertFalse(self.window.plan(self.choices("A-9", folder="Issue"))["new_folder"], "nobody knows where that is")
+
+    def test_a_project_without_sheets(self) -> None:
+        self.doc.elements = {}
+        self.window = self.open()
+        made = self.window.plan(self.choices())
+        self.assertEqual((made["ready"], made["problems"]), (False, ["This project has no sheets to export."]))
 
     def test_a_sheet_that_revit_cant_tell_about(self) -> None:
         self.doc.sheets["A-101"].GetAllPlacedViews = refuse("no")
-        self.assertEqual(self.cautions("A-101"), [])
+        self.assertEqual(self.heavy("A-101"), "")
 
 
 class RunTests(ExportCase):
@@ -255,7 +264,7 @@ class RunTests(ExportCase):
         for _, _, options, folder in self.doc.calls:
             self.assertEqual((options.Combine, options.FileName, options.StopOnError, options.AlwaysUseRaster, options.background, options.disposed), (True, "sheet", True, False, False, True))
             self.assertRegex(folder, r"\\\.fw-[0-9a-f]{6}$")
-        self.assertEqual([path.name for path in (self.out / "Issue").iterdir() if path.is_dir()], [], "no working folder stays")
+        self.assertEqual([path.name for path in (self.out / "Issue").iterdir() if path.is_dir()], ["_Export Reports"], "no working folder stays")
 
     def test_dwgs(self) -> None:
         done = self.export("A-101", "A-201", formats=["dwg"], dwg_setup="Office Standard")
@@ -323,6 +332,10 @@ class RunTests(ExportCase):
         self.assertEqual(self.export("A-9")["status"], "done")
         file = self.heard("export_file")[0]
         self.assertEqual((file["how"], file["note"]), ("raster", "Raster, because it failed as vector: InternalException."))
+        self.assertEqual([(each["text"], each["warns"]) for each in self.heard("export_note")], [("One PDF is raster, because Revit could not export it as vector: A-9.", True)])
+        self.doc.trouble = {(number, "pdf"): lambda doc, options: options.AlwaysUseRaster for number in self.doc.sheets}
+        self.export("A-9", "A-10", "A-101", "A-102", "A-201", raster=[self.id("A-10")])
+        self.assertEqual([each["text"] for each in self.heard("export_note")], ["4 PDFs are raster, because Revit could not export them as vector: A-9, A-101, A-102 and 1 more."], "one that was meant to be is no news")
         self.doc.trouble = {("A-9", "pdf"): lambda doc, options: options.AlwaysUseRaster}
         self.export("A-9")
         self.assertEqual(self.heard("export_file")[0]["note"], "Raster, because it failed as vector: Revit could not export the sheet, and gives no reason.")
@@ -342,7 +355,7 @@ class RunTests(ExportCase):
     def test_one_that_fails_costs_the_others_nothing(self) -> None:
         self.doc.trouble = {("A-10", "pdf"): refuse("The printer is on fire")}
         done = self.export("A-9", "A-10", "A-101")
-        self.assertEqual((done["status"], done["title"], done["sentence"]), ("partly", "Exported, but not all of it", "2 files exported, 1 failed."))
+        self.assertEqual((done["status"], done["title"], done["sentence"], done["not_done"]), ("partly", "Exported, but not all of it", "2 files exported, 1 failed.", [self.id("A-10")]))
         self.assertEqual([(each["status"], each["note"]) for each in self.heard("export_file")], [("ok", ""), ("failed", "The printer is on fire."), ("ok", "")])
         self.assertEqual(self.files(), ["A-101 - Finish Plan - Level 1.pdf", "A-9 - Schedules.pdf"])
 
@@ -441,7 +454,7 @@ class RunTests(ExportCase):
             (issue / name).write_text("issued")
         self.held.add(str(issue / names[2]))
         self.export("A-201", formats=["dwg"], one_dwg=False)
-        self.assertRegex(self.heard("export_file")[0]["note"], r"^A-201 - Lobby Elevations.dwg can't be replaced\. Close it where it is open, then try again\. \(")
+        self.assertRegex(self.heard("export_file")[0]["note"], r"^A-201 - Lobby Elevations.dwg is open in another program. Close it there, then export again.$")
         self.assertEqual((self.files(), [says(issue / name) for name in self.files()], self.working()), (names[:1] + names[2:], ["issued"] * 3, []))
         self.held.clear()
         self.assertEqual(self.export("A-201", formats=["dwg"], one_dwg=False)["status"], "done")
@@ -479,6 +492,26 @@ class RunTests(ExportCase):
         self.export("A-201", "A-10", formats=["dwg"], one_dwg=False)
         self.assertRegex(self.heard("export_file")[0]["note"], "^Revit wrote A-201 - Lobby Elevations-Lobby - East.dwg with it, and another sheet has another file of that name")
         self.assertEqual(says(self.out / "Issue" / "A-201 - Lobby Elevations-Lobby - East.dwg"), "A-201 - Lobby Elevations-Lobby AIA")
+        (self.out / "Issue" / "A-201 - Lobby Elevations-Lobby - East.dwg").write_bytes(small_dwg("Lobby - East"))
+        self.export("A-201", "A-10", formats=["dwg"], one_dwg=False)
+        self.assertEqual(self.heard("export_file")[0]["status"], "failed", "also when there is just that one now: the other sheet's is going to replace it")
+
+    def test_a_file_that_comes_beside_a_dwg_at_the_last_moment(self) -> None:
+        put, logo = self.script.files.put, self.out / "Issue" / "Logo.png"
+        real = self.doc.Export
+
+        def export(folder, *rest):
+            Path(folder, "Logo.png").write_text("ours")
+            return real(folder, *rest)
+
+        def after_somebody_else(pairs, may_replace):
+            logo.write_text("theirs")
+            put(pairs, may_replace)
+        self.doc.Export = export
+        with mock.patch.object(self.script.files, "put", after_somebody_else):
+            self.export("A-9", formats=["dwg"])
+        self.assertEqual(self.heard("export_file")[0]["note"], "Logo.png has come into the folder since the list was made, so it isn't replaced.")
+        self.assertEqual((logo.read_text(), self.files(), self.working()), ("theirs", ["Logo.png"], []))
 
     def test_a_sheet_that_goes_meanwhile(self) -> None:
         self.begin("A-9", "A-10")
@@ -578,6 +611,13 @@ class RunTests(ExportCase):
         words = "{} has come into the folder since the list was made, so it isn't replaced."
         self.assertEqual([each["note"] for each in self.heard("export_file")], [words.format("A-9 - Schedules.pdf"), words.format("A-9 - Schedules.dwg"), "", "", "Without A-9."])
         self.assertEqual({says(issue / name) for name in ("A-9 - Schedules.pdf", "A-9 - Schedules.dwg", "Tower Combined.pdf")}, {"somebody else's"})
+        choices = self.choices("A-10")
+        self.window.plan(choices)
+        (issue / "A-10 - Details.pdf").unlink()
+        self.assertTrue(self.window.execute(choices)["started"])
+        (issue / "A-10 - Details.pdf").write_text("somebody else's")
+        self.window.idle()
+        self.assertEqual(self.heard("export_file")[-1]["note"], words.format("A-10 - Details.pdf"), "the one that would have been replaced was gone")
         self.begin("A-10", combine=True, folder=str(self.out / "Two"))
         (self.out / "Two" / "Tower Combined.pdf").write_text("somebody else's")
         self.window.idle()
@@ -665,7 +705,8 @@ class ReplacingTests(ExportCase):
     def test_a_read_only_file_stays(self) -> None:
         self.pdf.chmod(0o444)
         self.addCleanup(self.pdf.chmod, 0o666)
-        self.export("A-9")
+        with mock.patch.object(self.script.files, "WAITS", (0,)), mock.patch.object(self.script.files.time, "sleep", mock.Mock(side_effect=AssertionError("it stays read-only"))):
+            self.export("A-9")
         self.assertEqual(self.heard("export_file")[0]["note"], "A-9 - Schedules.pdf is read-only, so it isn't replaced.")
         self.assertEqual(self.pdf.read_bytes(), b"%PDF-1.4 from before")
 
@@ -674,7 +715,7 @@ class ReplacingTests(ExportCase):
         done = self.export("A-9", "A-10", formats=["pdf", "dwg"], by_format=False)
         self.assertEqual((done["ok"], done["failed"]), (2, 2))
         for each in self.heard("export_file")[:2]:
-            self.assertRegex(each["note"], r"^A-9 - Schedules\.(pdf|dwg) can't be replaced\. Close it where it is open, then try again\. \(")
+            self.assertRegex(each["note"], r"^A-9 - Schedules\.(pdf|dwg) is open in another program. Close it there, then export again.$")
         self.assertEqual((self.pdf.read_bytes(), self.dwg.read_text(), self.working()), (b"%PDF-1.4 from before", "from before", []))
         self.assertEqual([(number, kind) for number, kind, *_ in self.doc.calls].count(("A-9", "pdf")), 1, "no raster for a file that is only locked")
 
@@ -696,7 +737,8 @@ class ReplacingTests(ExportCase):
         folder = self.working()
         self.assertEqual(len(folder), 1)
         self.assertEqual((self.out / "Issue" / folder[0] / "~before A-9 - Schedules.pdf").read_bytes(), b"%PDF-1.4 from before", "where it can't be brought back, it is never deleted")
-        self.assertIn("the one from before could not be brought back. It is in {}.".format(self.out / "Issue" / folder[0]), self.heard("export_file")[0]["note"])
+        self.assertEqual(self.heard("export_file")[0]["note"], "A-9 - Schedules.pdf can't be replaced. Unable to move the replacement file. The one from before could not be brought back. It is in {}.".format(
+            self.out / "Issue" / folder[0]))
         self.assertRegex(self.heard("export_note")[-1]["text"], r"\.fw-[0-9a-f]{6} could not be deleted\. A file from before can be in there\.$")
         self.assertIn(folder[0], Path(done["reports"][0]).read_text(encoding="utf-8-sig"))
 
@@ -711,16 +753,11 @@ class ReplacingTests(ExportCase):
 
     def test_a_single_pdf_goes_only_when_it_is_just_as_it_was(self) -> None:
         files, other = self.script.files, "it is another file now"
-
-        def known(path):
-            return files._facts(str(path)), files.content_of(str(path))
-        self.assertEqual(files.delete_single(str(self.dwg), known(self.dwg)), other, "it only deletes PDFs")
-        before = known(self.pdf)
-        self.assertEqual(files.delete_single(str(self.pdf), (None, before[1])), other, "when Windows couldn't tell what it was")
+        self.assertEqual(files.delete_single(str(self.dwg), files.content_of(str(self.dwg))), other, "it only deletes PDFs")
+        before = files.content_of(str(self.pdf))
         self.pdf.write_bytes(b"%PDF-1.4 from BEFORE")
-        self.assertEqual(files.delete_single(str(self.pdf), before), other, "it was written again")
-        self.assertEqual(files.delete_single(str(self.pdf), (known(self.pdf)[0], before[1])), other, "what is in it counts, whatever its time says")
-        self.assertEqual((files.delete_single(str(self.pdf), known(self.pdf)), self.pdf.exists()), ("", False))
+        self.assertEqual((files.delete_single(str(self.pdf), before), self.pdf.exists()), (other, True))
+        self.assertEqual((files.delete_single(str(self.pdf), files.content_of(str(self.pdf))), self.pdf.exists()), ("", False))
 
     def test_a_working_folder_with_a_file_from_before_stays(self) -> None:
         folder = Path(self.script.files.working_folder(str(self.folder)))
@@ -736,7 +773,7 @@ class ReplacingTests(ExportCase):
 class CombinedTests(ExportCase):
     def test_one_pdf_of_all(self) -> None:
         done = self.export("A-101", "A-9", "A-000", combine=True, set="Permit Set")
-        self.assertEqual((done["status"], done["sentence"]), ("done", "3 files exported. The combined PDF has all of them."))
+        self.assertEqual((done["status"], done["sentence"]), ("done", "3 files exported. The combined PDF has all sheets."))
         self.assertEqual(self.pages("Tower Combined.pdf"), ["A-000", "A-101", "A-9"])
         self.assertEqual(self.files(), ["A-000 - Cover.pdf", "A-101 - Finish Plan - Level 1.pdf", "A-9 - Schedules.pdf", "Tower Combined.pdf"])
         self.assertEqual({key: self.heard("export_file")[-1][key] for key in ("id", "name", "note", "status")}, {"id": "", "name": "Tower Combined.pdf", "note": "", "status": "ok"})
@@ -746,13 +783,15 @@ class CombinedTests(ExportCase):
         done = self.export("A-9", "A-10", combine=True, delete_singles=True, formats=["pdf", "dwg"], by_format=False)
         self.assertEqual(self.files(), ["A-10 - Details.dwg", "A-10 - Details.pcp", "A-9 - Schedules.dwg", "A-9 - Schedules.pcp", "Tower Combined.pdf"])
         self.assertEqual([Path(path).name for path in done["deleted"]], ["A-9 - Schedules.pdf", "A-10 - Details.pdf"])
+        self.assertEqual(done["sentence"], "The combined PDF has all sheets. 2 single PDFs were deleted, as you asked. 2 other files exported.")
+        self.assertEqual(self.export("A-9", combine=True, delete_singles=True)["sentence"], "The combined PDF has all sheets. One single PDF was deleted, as you asked.")
 
     def test_single_ones_stay_when_a_sheet_is_missing(self) -> None:
         self.export("A-9", "A-10", "A-101", combine=True)
         self.doc.trouble = {("A-10", "pdf"): refuse("no")}
         done = self.export("A-9", "A-10", "A-101", combine=True, delete_singles=True)
         self.assertEqual((done["status"], done["combined"]["missing"], done["deleted"]), ("partly", ["A-10"], []))
-        self.assertEqual(done["sentence"], "2 files exported, 1 failed. The combined PDF is without A-10, and is called incomplete.")
+        self.assertEqual(done["sentence"], "2 files exported, 1 failed. The combined PDF lacks A-10. It is named Tower Combined incomplete.pdf.")
         self.assertEqual((self.heard("export_file")[-1]["name"], self.heard("export_file")[-1]["note"]), ("Tower Combined incomplete.pdf", "Without A-10."))
         self.assertEqual(self.pages("Tower Combined incomplete.pdf"), ["A-9", "A-101"])
         self.assertEqual(self.pages("Tower Combined.pdf"), ["A-9", "A-10", "A-101"], "the complete one from before is still there")
@@ -800,10 +839,9 @@ class CombinedTests(ExportCase):
         put = self.script.files.put
 
         def and_then_somebody_else(pairs, may_replace):
-            known = put(pairs, may_replace)
+            put(pairs, may_replace)
             if pairs[0][1].endswith("A-9 - Schedules.pdf"):
                 Path(pairs[0][1]).write_bytes(revit_export.small_pdf("OTHER JOB"))
-            return known
         with mock.patch.object(self.script.files, "put", and_then_somebody_else):
             self.export("A-9", "A-10", combine=True, delete_singles=True)
         self.assertEqual((self.pages("Tower Combined.pdf"), self.pages("A-9 - Schedules.pdf")), (["A-9", "A-10"], ["OTHER JOB"]))
@@ -843,7 +881,7 @@ class CombinedTests(ExportCase):
         self.export("A-9", combine=True)
         self.held.add(str(self.out / "Issue" / "Tower Combined.pdf"))
         done = self.export("A-9", "A-10", combine=True, delete_singles=True)
-        self.assertRegex(done["combined"]["why"], "^Tower Combined.pdf can't be replaced. Close it where it is open")
+        self.assertRegex(done["combined"]["why"], "^Tower Combined.pdf is open in another program")
         self.assertEqual(self.pages("Tower Combined.pdf"), ["A-9"])
         self.assertIn("A-10 - Details.pdf", self.files())
 
@@ -861,7 +899,7 @@ class StoppingTests(ExportCase):
         self.assertEqual(self.window.stop(), {"stopping": True})
         self.window.idle()
         done = self.heard("export_finished")[0]
-        self.assertEqual((done["status"], done["title"], done["ok"], done["skipped"]), ("stopped", "Stopped", 1, 2))
+        self.assertEqual((done["status"], done["title"], done["ok"], done["skipped"], done["not_done"]), ("stopped", "Stopped", 1, 2, [self.id("A-10"), self.id("A-101")]))
         self.assertEqual(done["sentence"], "1 file exported, 2 left out. The PDFs were not combined, because the export was stopped.")
         self.assertEqual((self.files(), self.working()), (["A-9 - Schedules.pdf"], []))
         self.assertEqual({each["note"] for each in self.heard("export_file")[1:]}, {"Stopped before this file."})
@@ -882,7 +920,7 @@ class StoppingTests(ExportCase):
             self.window.stop()
             self.window.idle()
             done = self.heard("export_finished")[0]
-            self.assertEqual((done["status"], done["sentence"]), ("done", "2 files exported. The combined PDF has all of them."))
+            self.assertEqual((done["status"], done["sentence"]), ("done", "2 files exported. The combined PDF has all sheets."))
 
     def test_closing_stops_it_first(self) -> None:
         args = types.SimpleNamespace(Cancel=False)
@@ -1021,13 +1059,13 @@ class FreezeTests(ExportCase):
         data = self.open().init_data()
         told = data["unfinished"][0]
         self.assertRegex(told["sentence"], r"^Revit froze or closed while it exported A-201 as PDF \(vector\), on 20[0-9-]+ [0-9:]+\.$")
-        self.assertEqual(told["more"], ["Its journal ends while it worked out shapes, which it doesn't do for a raster PDF.", "The sheet is set to raster now.", "CAD that may be on it: Base Building.dwg."])
+        self.assertEqual(told["more"], ["Revit's journal stops while it worked out the geometry of the sheet, which it doesn't do for a raster PDF.", "The sheet is set to raster now.", "CAD that may be on it: Base Building.dwg."])
         self.assertEqual(data["raster"], [self.id("A-201")])
         self.assertEqual(told["lines"], ["Export Range = [{}]".format(self.id("A-201")), "facetFace is triangulating a thin face", "last"])
         report = Path(told["report"]).read_text(encoding="utf-8")
         for words in ("Sheet: A-201 - Lobby Elevations", "It was file 2 of 2.", "  Lobby 3D", "  Base Building.dwg in Lobby - East, linked", "  last"):
             self.assertIn(words, report)
-        self.assertEqual(Path(told["report"]).parent, self.out / "Issue")
+        self.assertEqual(Path(told["report"]).parent, self.out / "Issue" / "_Export Reports")
         window = self.open()
         self.assertEqual(window.init_data()["unfinished"], [], "once")
         made = window.plan(self.choices("A-201"))
@@ -1076,7 +1114,7 @@ class FreezeTests(ExportCase):
         note = self.freeze("A-201", "dwg")
         Path(note["working"][0], "~before A-201 - Lobby Elevations.dwg").write_text("issued")
         Path(note["working"][0], "~before A-201 - Lobby Elevations.pcp").write_text("issued, too")
-        self.open().init_data()
+        self.assertEqual(self.open().init_data()["unfinished"][0]["more"], ["CAD that may be on it: Base Building.dwg."], "nothing is left to say about them")
         self.assertEqual((self.out / "Issue" / "A-201 - Lobby Elevations.pcp").read_text(), "issued, too")
         self.assertEqual(((self.out / "Issue" / "A-201 - Lobby Elevations.dwg").read_text(), self.working()), ("issued", []))
 

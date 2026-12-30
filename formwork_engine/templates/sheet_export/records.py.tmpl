@@ -209,7 +209,7 @@ def summary(note, journal, kept=()):
     text, raster = u" ".join(lines).lower(), how == "vector"
     more = [u"A file from before is still in {}, because there is another one in its place now.".format(folder) for folder in kept]
     if raster and ("facet" in text or "triangulation" in text):
-        more.append(u"Its journal ends while it worked out shapes, which it doesn't do for a raster PDF.")
+        more.append(u"Revit's journal stops while it worked out the geometry of the sheet, which it doesn't do for a raster PDF.")
     if raster:
         more.append(u"The sheet is set to raster now.")
     cad = sorted(set(each.get("name", "") for each in note.get("cad") or []))

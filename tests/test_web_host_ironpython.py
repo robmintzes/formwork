@@ -2077,13 +2077,13 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual([(each["name"], each["status"], each["note"]) for each in found["files"]], [
             (f"A-1 {kitchen}.pdf", "ok", ""), (f"A-1 {kitchen}.dwg", "ok", ""), ("A-2 Bath.pdf", "ok", ""), ("A-2 Bath.dwg", "ok", ""), ("A-3 Fails.pdf", "failed", f"The printer says {kitchen}."),
             ("A-3 Fails.dwg", "failed", f"The printer says {kitchen}."), ("Set incomplete.pdf", "ok", "Without A-3.")], details)
-        self.assertEqual((found["result"]["status"], found["result"]["sentence"], found["events"][-1]), ("partly", "4 files exported, 2 failed. The combined PDF is without A-3, and is called incomplete.", "export_finished"), details)
+        self.assertEqual((found["result"]["status"], found["result"]["sentence"], found["events"][-1]), ("partly", "4 files exported, 2 failed. The combined PDF lacks A-3. It is named Set incomplete.pdf.", "export_finished"), details)
         self.assertEqual((found["again"]["status"], len(found["again"]["deleted"])), ("done", 2), details)
         combined = Reader((out / "PDF" / "Set.pdf").read_bytes())
         self.assertEqual([combined.objects[combined.ref(page, "/Contents")].rpartition("% ")[2][:128] for page in combined.pages], ["".join(map(chr, range(128, 256)))] * 2, details)
         self.assertEqual(found["known"], [True, False, False], details)
         self.assertEqual((found["restored"], found["left"], len(found["unfinished"])), ("AC1032 " + kitchen, False, 1), details)
-        self.assertRegex(found["locked"][0], rf"^A-1 {kitchen}\.dwg can't be replaced\. Close it where it is open, then try again\. \(.+\)$", details)
+        self.assertEqual(found["locked"][0], f"A-1 {kitchen}.dwg is open in another program. Close it there, then export again.", details)
         self.assertEqual((found["locked"][1:], found["ctypes"]), (["the same for all", False, "", False], False), details)
         self.assertIn(f"CAD that may be on it: {kitchen}.", found["unfinished"][0]["more"], details)
         self.assertEqual(found["memory"], "", details)

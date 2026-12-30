@@ -14,7 +14,7 @@ import re
 import time
 import zlib
 
-from System.IO import File, FileInfo
+from System.IO import File
 
 __author__ = {{ author_literal }}
 
@@ -33,8 +33,20 @@ class NotWritten(Exception):
 
 
 def first_line(error):
-    lines = u"{}".format(getattr(error, "Message", None) or error).strip().splitlines()
+    """What an error says, without the stack that .NET gives with it, and without its number."""
+    lines = u"{}".format(getattr(error, "Message", None) or getattr(error, "strerror", None) or error).strip().splitlines()
     return lines[0] if lines else type(error).__name__
+
+
+def words(error):
+    """The same as a sentence."""
+    text = first_line(error).strip() or type(error).__name__
+    return text if text[-1:] in ".!?)" else text + u"."
+
+
+def _is_in_use(error):
+    """Whether another program has a file: Windows' errors 32 and 33. IronPython has the number in one place or the other."""
+    return (getattr(error, "winerror", None) or getattr(error, "errno", None)) in (32, 33)
 
 
 def _patiently(work):
@@ -52,11 +64,6 @@ def _patiently(work):
 def _random(length):
     """Not with uuid: that brings ctypes along, which has harmed Revit on .NET 10."""
     return binascii.hexlify(os.urandom(length // 2)).decode("ascii")
-
-
-def _facts(path):
-    there = FileInfo(path)
-    return there.Length, there.LastWriteTimeUtc.Ticks
 
 
 def checked(data, before=0):
@@ -128,7 +135,7 @@ def why_not(folder):
             os.makedirs(folder)
         return put_away(working_folder(folder)) and u"Files can be written into {}, but not deleted.".format(folder)
     except Exception as error:
-        return u"{} can't be written to: {}".format(folder, first_line(error))
+        return u"{} can't be written to: {}".format(folder, words(error))
 
 
 # -- the combined PDF while it is made -----------------------------------------------------------------
@@ -224,17 +231,17 @@ def _replace(source, target, before, may_replace):
     except NotWritten:
         raise
     except Exception as error:
-        why = first_line(error)
+        why = u"{} is open in another program. Close it there, then export again.".format(name) if _is_in_use(error) else u"{} can't be replaced. {}".format(name, words(error))
     try:
         _patiently(lambda: os.rename(before, target) if os.path.exists(before) and not os.path.exists(target) else None)
     except Exception:
-        raise NotWritten(u"{} could not be replaced, and the one from before could not be brought back. It is in {}. ({})".format(name, os.path.dirname(before), why))
-    raise NotWritten(u"{} can't be replaced. Close it where it is open, then try again. ({})".format(name, why))
+        raise NotWritten(u"{} The one from before could not be brought back. It is in {}.".format(why, os.path.dirname(before)))
+    raise NotWritten(why)
 
 
 def put(pairs, may_replace):
-    """Have files, [(path in a working folder, its place)], take their places: all of them or none. Only those are replaced whose paths, in small letters, are in ``may_replace``. Returns the size and the
-    time of the last one there, or None when Windows doesn't tell. Otherwise raises NotWritten, and all is as it was, or the sentence says what isn't."""
+    """Have files, [(path in a working folder, its place)], take their places: all of them or none. Only those are replaced whose paths, in small letters, are in ``may_replace``. Otherwise raises NotWritten,
+    and all is as it was, or the sentence says what isn't."""
     working, done = os.path.dirname(pairs[0][0]), []
 
     def before(target):
@@ -258,10 +265,6 @@ def put(pairs, may_replace):
                 _patiently(lambda: File.Delete(before(target)))
             except Exception:
                 pass            # its working folder stays then, and that is told
-    try:
-        return _facts(pairs[-1][1])
-    except Exception:
-        return None
 
 
 def free(path):
@@ -281,12 +284,10 @@ def write_new(folder, name, ending, text):
     return path
 
 
-def delete_single(path, known):
-    """Delete a sheet's own PDF once it is in the combined one. ``known`` is what ``put`` has returned for it, and its content_of. Returns "", or why it is still there."""
-    facts, content = known
-
+def delete_single(path, content):
+    """Delete a sheet's own PDF once it is in the combined one. ``content`` is the content_of what Revit made. Returns "", or why it is still there."""
     def work():
-        if facts is None or not path.lower().endswith(".pdf") or _facts(path) != facts or content_of(path) != content:
+        if not path.lower().endswith(".pdf") or content_of(path) != content:
             raise NotWritten(u"it is another file now")
         File.Delete(path)
     try:

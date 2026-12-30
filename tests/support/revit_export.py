@@ -274,10 +274,7 @@ def system_io(held):
             assert not Path(target).exists()
             shutil.copyfile(source, target)
 
-    def file_info(path):
-        there = Path(path).stat()
-        return types.SimpleNamespace(Length=there.st_size, LastWriteTimeUtc=types.SimpleNamespace(Ticks=there.st_mtime_ns))
-    module.File, module.FileInfo = File, file_info
+    module.File = File
     return module
 
 

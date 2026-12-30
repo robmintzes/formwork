@@ -88,7 +88,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(made["folders"], {"pdf": "D:\\Out\\PDF", "dwg": "D:\\Out\\DWG", "reports": "D:\\Out\\_Export Reports"})
         self.assertEqual((made["files"], made["rows"][0]["files"]["dwg"]["path"]), (6, "D:\\Out\\DWG\\A-101 - Finish Plan.dwg"))
         for made in (plan(by_format=False, **both), plan(formats=["pdf"])):
-            self.assertEqual(set(made["folders"].values()), {"D:\\Out"})
+            self.assertEqual(made["folders"], {"pdf": "D:\\Out", "dwg": "D:\\Out", "reports": "D:\\Out\\_Export Reports"}, "a report never lies beside what goes to a client")
 
     def test_what_is_missing(self) -> None:
         for choices, why in (({"sheets": SHEETS[:0]}, "Choose at least one sheet."), ({"formats": []}, "Choose PDF, DWG or both."), ({"folder": " "}, "Choose a folder."), ({"template": ""}, "Choose how the files are named."),
@@ -110,13 +110,11 @@ class PlanTests(unittest.TestCase):
 
     def test_a_name_that_was_typed_wins(self) -> None:
         made = plan(formats=["pdf", "dwg"], template="{sheet:Issue}", typed={"2": {"pdf": " Ceiling.PDF ", "dwg": "Cei/ling"}, "1": {"dwg": "only"}, "3": {"pdf": "  "}, "9": {"pdf": "gone"}})
-        self.assertEqual(files(made), ["3.pdf", "Ceiling.pdf", "4.pdf"])
+        self.assertEqual(files(made), ["only.pdf", "Ceiling.pdf", "4.pdf"], "one that was typed for a single format goes for the other one, too")
         self.assertEqual(files(made, "dwg"), ["only.dwg", "Cei-ling.dwg", "4.dwg"])
-        self.assertEqual([[row["files"][form]["typed"] for form in ("pdf", "dwg")] for row in made["rows"]], [[False, True], [True, True], [False, False]])
-        self.assertTrue(made["ready"], "the template isn't needed where all files have a name")
+        self.assertEqual([[row["files"][form]["typed"] for form in ("pdf", "dwg")] for row in made["rows"]], [[True, True], [True, True], [False, False]])
+        self.assertTrue(made["ready"], "the template isn't needed where a file has a name")
         self.assertEqual([row["changed"] for row in made["rows"]], [False, True, False])
-        made = plan(formats=["pdf", "dwg"], template="{sheet:Issue}", typed={"2": {"pdf": "Ceiling"}})
-        self.assertEqual(made["rows"][1]["problems"], ["Issue is empty."])
         self.assertEqual(plan(typed={"2": {"pdf": "a-101 - finish plan"}})["blocked"], 2)
         self.assertEqual([row["changed"] for row in plan(typed={"2": {"pdf": "Fine"}})["rows"]], [False, False, False])
 
