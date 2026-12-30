@@ -1,0 +1,99 @@
+# -*- coding: utf-8 -*-
+"""Custom Spot Elevation: a new label in the family of the spot symbol.
+
+In such a family, each label is a text that a Yes/No parameter of its type shows or hides, and each type shows one of them. A new label is a copy of the text that is shown now, so that it has its place and its look, with
+a parameter and a type of its own. The family is opened, changed and loaded again, which can't happen while a transaction is open.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from {{ package }}.changes import Refused, in_transaction
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_spot_reader as reader
+import {{ ns }}_spot_words as words
+
+__author__ = {{ author_literal }}
+
+NO_SWITCH = (u"The symbol {} has no text that a Yes/No parameter of its type shows or hides, so no label can be added to it. Choose one that it has, or another type of spot elevation. The guide says what such a symbol "
+             u"needs.")
+
+
+class Overwrite(DB.IFamilyLoadOptions):
+    """All values of the family's types come from this very project."""
+
+    def OnFamilyFound(self, in_use, overwrite):
+        overwrite.Value = True
+        return True
+
+    def OnSharedFamilyFound(self, shared, in_use, source, overwrite):
+        overwrite.Value = True
+        return True
+
+
+def why_not(doc, family):
+    """Why a family can't be changed now, in a sentence, or ""."""
+    if doc.IsWorkshared:
+        for key in [family.Id] + list(family.GetFamilySymbolIds()):
+            if DB.WorksharingUtils.GetCheckoutStatus(doc, key) == DB.CheckoutStatus.OwnedByOtherUser:
+                return u"Somebody else is editing the symbol {}. When they have synchronized, try again.".format(family.Name)
+    return u"" if family.IsEditable else u"Revit doesn't let the symbol {} be edited.".format(family.Name)
+
+
+def _switched(source):
+    """[(text, the parameter that shows or hides it)]"""
+    found = []
+    for text in DB.FilteredElementCollector(source).OfClass(DB.TextElement):
+        visible = text.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
+        parameter = source.FamilyManager.GetAssociatedFamilyParameter(visible) if visible is not None else None
+        if parameter is not None and not parameter.IsInstance and parameter.Definition.GetDataType() == DB.SpecTypeId.Boolean.YesNo:
+            found.append((text, parameter))
+    return found
+
+
+def _add(source, label, name, switched, shown):
+    manager = source.FamilyManager
+    kinds = list(manager.Types)
+    template = dict((eid_int(text.Id), text) for text, _ in switched)[words.text_to_copy([(eid_int(text.Id), parameter.Definition.Name) for text, parameter in switched], shown)]
+    made = [source.GetElement(key) for key in DB.ElementTransformUtils.CopyElement(source, template.Id, DB.XYZ.Zero)]
+    text = next(each for each in made if isinstance(each, DB.TextElement))
+    text.Text = label                       # it loses "all caps" with that, and a label is written in capitals anyway
+    parameter = manager.AddParameter(name, DB.GroupTypeId.Visibility, DB.SpecTypeId.Boolean.YesNo, False)
+    manager.AssociateElementParameterToFamilyParameter(text.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM), parameter)
+    for kind in kinds:
+        manager.CurrentType = kind
+        manager.Set(parameter, 0)
+    manager.CurrentType = manager.NewType(name)
+    for _, other in switched:
+        manager.Set(other, 0)
+    manager.Set(parameter, 1)
+
+
+def add(doc, family, label, shown_by):
+    """Add a label to the family of a symbol: the id of its new type in the project. ``shown_by`` is the name of the type that is used now. Raises Refused, with the project as it was. ``family`` is of no use afterwards: Revit
+    makes another one of it."""
+    why = why_not(doc, family)
+    if why:
+        raise Refused(why)
+    called, name = family.Name, words.safe(label)
+    source = doc.EditFamily(family)
+    try:
+        switched = _switched(source)
+        if not switched:
+            raise Refused(NO_SWITCH.format(called))
+        taken = words.same_in(name, [parameter.Definition.Name for parameter in source.FamilyManager.Parameters])
+        if taken is not None:
+            raise Refused(u"The symbol {} has a parameter with the name {} already. Choose another label.".format(called, taken))
+        now = next((kind for kind in source.FamilyManager.Types if words.key_of(kind.Name) == words.key_of(shown_by)), None)
+        shown = dict((parameter.Definition.Name, int(now.AsInteger(parameter) or 0)) for _, parameter in switched) if now is not None else {}
+        in_transaction(source, u"Add a label", lambda: _add(source, label, name, switched, shown), [])
+        loaded = source.LoadFamily(doc, Overwrite())
+    finally:
+        source.Close(False)
+    loaded = loaded or next((each for each in DB.FilteredElementCollector(doc).OfClass(DB.Family) if each.Name == called), None)
+    there = reader.labels_of(doc, loaded) if loaded is not None else {}
+    found = words.same_in(name, there)
+    if found is None:
+        raise Refused(u"Revit loaded the symbol {} again, but the new label isn't in it.".format(called))
+    log(u"Custom Spot Elevation: added {} to {}", name, called)
+    return there[found].Id

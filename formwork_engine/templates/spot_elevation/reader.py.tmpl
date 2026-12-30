@@ -30,10 +30,14 @@ def types_of(doc):
     return sorted(found, key=lambda kind: natural(name_of(kind)))
 
 
+def symbol_id_of(kind):
+    parameter = kind.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_SYMBOL)
+    return parameter.AsElementId() if parameter is not None else DB.ElementId.InvalidElementId
+
+
 def symbol_of(doc, kind):
     """The type of the symbol's family that a type of spot elevations shows, or None."""
-    parameter = kind.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_SYMBOL)
-    return doc.GetElement(parameter.AsElementId()) if parameter is not None else None
+    return doc.GetElement(symbol_id_of(kind))
 
 
 def labels_of(doc, family):
@@ -44,12 +48,6 @@ def labels_of(doc, family):
 def has_arrowhead(kind):
     parameter = kind.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_LEADER_ARROWHEAD)
     return parameter is not None and parameter.AsElementId() != DB.ElementId.InvalidElementId
-
-
-def measures_from_level(kind):
-    """Whether spots of a type measure from a level that each can have of its own."""
-    parameter = kind.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_BASE)
-    return parameter is None or parameter.AsInteger() == 2          # 0 is the project's base point, 1 the survey point
 
 
 # -- what was clicked --------------------------------------------------------------------------------------------

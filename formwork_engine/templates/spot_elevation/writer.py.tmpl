@@ -1,0 +1,165 @@
+# -*- coding: utf-8 -*-
+"""Custom Spot Elevation: making the spot elevation.
+
+What Revit does with a symbol was found out in Revit 2022 by Rockwell Group: it turns the symbol over when the leader falls toward it, even by a hair; without a shoulder the symbol tilts with the leader; and the number is on the
+side that the type says. So the label sits a hair above the point, on a short shoulder, with the number under it.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from {{ package }}.changes import Refused, in_transaction, refused
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_spot_reader as reader
+import {{ ns }}_spot_words as words
+
+__author__ = {{ author_literal }}
+
+HAIR = 0.001                    # feet above the point. Never below
+SHOULDER = 0.375 / 12           # feet on paper
+NOWHERE = (u"Revit can't measure there. Click a face or a straight edge of something that is built in 3D. Lines that a family only draws in this view don't count, for Revit's own Spot Elevation neither.")
+# What a type looks like, but for what is changed here, and who edits it.
+NOT_ITS_LOOK = "ALL_MODEL_TYPE_NAME", "SYMBOL_NAME_PARAM", "SPOT_ELEV_SYMBOL", "SPOT_ELEV_LEADER_ARROWHEAD", "ELEM_PARTITION_PARAM", "EDITED_BY"
+
+
+# -- one spot ------------------------------------------------------------------------------------------------
+
+def level_with(view, head, point):
+    """The place of the label, at the height of the point. A click says how far along it is."""
+    return head + view.UpDirection * (HAIR - (head - point).DotProduct(view.UpDirection))
+
+
+def _shoulder(view, head, point):
+    """Where the leader meets the shoulder: on the far side of the symbol, so that the label reads away from the leader."""
+    side = 1 if (head - point).DotProduct(view.RightDirection) >= 0 else -1
+    return head + view.RightDirection * (side * view.Scale * SHOULDER)
+
+
+def _draw(doc, view, stable, point, head, kind, level):
+    """(the spot, whether it measures from ``level``)"""
+    reference = DB.Reference.ParseFromStableRepresentation(doc, stable)
+    spot, why = refused(lambda: doc.Create.NewSpotElevation(view, reference, point, _shoulder(view, head, point), head, point, True))
+    if spot is None:
+        raise Refused(u"Revit can't put a spot elevation there: {}".format(why or u"it gives no reason."))
+    if spot.GetTypeId() != kind.Id:
+        spot.ChangeTypeId(kind.Id)
+    doc.Regenerate()
+    base = spot.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_RELATIVE_BASE) if level is not None else None
+    is_relative = base is not None and not base.IsReadOnly and bool(refused(lambda: base.Set(level.Id))[0])
+    doc.Regenerate()
+    return spot, is_relative
+
+
+def _lay_out(doc, view, spot, head, point):
+    """The label on a level shoulder, and the number under it."""
+    if spot.IsTextPositionAdjustable():
+        refused(spot.ResetTextPosition)             # as the type has it, and not as the type did that Revit began with
+        doc.Regenerate()
+    bend = _shoulder(view, head, point)
+    spot.LeaderHasShoulder = True
+    spot.LeaderShoulderPosition = bend
+    spot.LeaderEndPosition = head
+    doc.Regenerate()
+    if not spot.IsTextPositionAdjustable():
+        return
+    across = (spot.TextPosition - head).DotProduct(view.RightDirection)
+    if across * (bend - head).DotProduct(view.RightDirection) < 0:
+        spot.TextPosition = spot.TextPosition + view.RightDirection * (-2 * across)
+        doc.Regenerate()
+
+
+# -- a try ---------------------------------------------------------------------------------------------------------
+
+def try_out(doc, view, places, head, kind, level):
+    """{"stable", "point": where Revit can measure, "height": what it measures, in the project's own feet, "relative": whether this type measures from a level}: makes a spot at each of ``places`` until one works, and takes it back. Raises Refused
+    when none does. What was read from the project before is of no use afterwards."""
+    ids = view.Id, kind.Id, level.Id if level is not None else None
+    for stable, point in places:
+        group = DB.TransactionGroup(doc, "Custom Spot Elevation")
+        try:
+            group.Start()
+            view, kind, level = [doc.GetElement(key) if key is not None else None for key in ids]
+
+            def work():
+                spot, is_relative = _draw(doc, view, stable, point, level_with(view, head, point), kind, level)
+                return spot.Id, is_relative
+            key, is_relative = in_transaction(doc, "Custom Spot Elevation", work, [])
+            value = doc.GetElement(key).get_Parameter(DB.BuiltInParameter.SPOT_ELEV_SINGLE_OR_UPPER_VALUE)
+            height = value.AsDouble() + level.ProjectElevation if is_relative and value is not None else point.Z
+            return {"stable": stable, "point": point, "height": height, "relative": is_relative}
+        except Refused as reason:
+            log(u"Custom Spot Elevation: not at {}: {}", stable, reason)
+        finally:
+            if group.HasStarted() and not group.HasEnded():
+                group.RollBack()
+            group.Dispose()
+    raise Refused(NOWHERE)
+
+
+# -- types -----------------------------------------------------------------------------------------------------------------
+
+def _look(kind):
+    """What tells whether two types look the same, but for the symbol and the arrowhead."""
+    left_out = set(int(getattr(DB.BuiltInParameter, name)) for name in NOT_ITS_LOOK)
+    kinds, values = DB.StorageType, []
+    for parameter in kind.Parameters:
+        if eid_int(parameter.Id) in left_out or parameter.IsReadOnly:
+            continue
+        for storage, read in ((kinds.Integer, "AsInteger"), (kinds.Double, "AsDouble"), (kinds.String, "AsString")):
+            if parameter.StorageType == storage:
+                values.append((eid_int(parameter.Id), getattr(parameter, read)()))
+        if parameter.StorageType == kinds.ElementId:
+            values.append((eid_int(parameter.Id), eid_int(parameter.AsElementId())))
+    formats = []
+    for options in (kind.GetUnitsFormatOptions(), kind.GetAlternateUnitsFormatOptions()):
+        formats.append(None if options is None else "default" if options.UseDefault else (
+            options.GetUnitTypeId().TypeId, options.GetSymbolTypeId().TypeId, options.Accuracy, "{}".format(options.RoundingMethod), options.SuppressLeadingZeros, options.SuppressTrailingZeros, options.SuppressSpaces,
+            options.UseDigitGrouping, options.UsePlusPrefix))
+    return sorted(values), formats
+
+
+def _copy(doc, kind, name, symbol):
+    made = kind.Duplicate(name)
+    if symbol is not None:
+        made.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_SYMBOL).Set(symbol)
+    arrow = made.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_LEADER_ARROWHEAD)
+    if arrow is not None and not arrow.IsReadOnly:
+        arrow.Set(DB.ElementId.InvalidElementId)
+    return made
+
+
+def type_for(doc, kind, label, symbol):
+    """(the type to use, the name of it when it is new, or ""). ``symbol`` is the id of the label's type in the symbol's family, or None for a spot without a label. No type that is there is changed: when one has an arrowhead, or another
+    symbol, a copy is made, and used again the next time."""
+    types, look = reader.types_of(doc), _look(kind)
+    wanted = symbol if symbol is not None else reader.symbol_id_of(kind)
+    alike = [each for each in types if reader.symbol_id_of(each) == wanted and not reader.has_arrowhead(each) and _look(each) == look]
+    if symbol is None:
+        if not reader.has_arrowhead(kind):
+            return kind, u""
+        if alike:
+            return alike[0], u""
+        name = words.plain_name(reader.name_of(kind), [reader.name_of(each) for each in types])
+        return _copy(doc, kind, name, None), name
+    keys = set(eid_int(each.Id) for each in alike)
+    key, name = words.type_for(label, reader.name_of(kind), [(reader.name_of(each), eid_int(each.Id) in keys, eid_int(each.Id)) for each in types])
+    return next((each for each in types if eid_int(each.Id) == key), None) or _copy(doc, kind, name, symbol), name
+
+
+# -- for good ---------------------------------------------------------------------------------------------------------------------
+
+def place(doc, title, view, tried, head, kind, level, label, symbol):
+    """Make the spot elevation: (the spot, [what there is to say about it]). ``tried`` is try_out's answer for this type and level. Raises Refused, with nothing made."""
+    notes, warnings = [], []
+
+    def work():
+        final, name = type_for(doc, kind, label, symbol)
+        if name:
+            notes.append(u"The type {} is new. It is used again the next time.".format(name))
+        at = level_with(view, head, tried["point"])
+        spot, is_relative = _draw(doc, view, tried["stable"], tried["point"], at, final, level)
+        if level is not None and not is_relative:
+            notes.append(u"This type doesn't measure from a level, so {} doesn't count.".format(level.Name))
+        _lay_out(doc, view, spot, at, tried["point"])
+        return spot
+    return in_transaction(doc, title, work, warnings), notes + [u"Revit: {}".format(text) for text in warnings]
