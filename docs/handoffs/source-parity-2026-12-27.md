@@ -1,7 +1,7 @@
 # Source parity and tool ports
 
-Merged to `main` on Rob's word: PRs #11, #12, #14 to #29 and #31 to #34 on 2026-12-29, and #35 on 2026-12-30, with merge commits, so the commit ids in the records stay
-valid. Every tool that Rob has cleared is in. Open since then: `robmintzes/link-owner`, whose model a link is in Tag Doctor.
+Merged to `main` on Rob's word: PRs #11, #12, #14 to #29 and #31 to #34 on 2026-12-29, and #35 and #36 on 2026-12-30, with merge commits, so the commit ids in the records stay
+valid. That was the first wave, 21 buttons. The second one is below.
 
 ## Goal
 
@@ -22,6 +22,16 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - **Pattern Studio is in,** with pyRevit's engine as it is. A clean-room replacement was started
   and stopped the same day; it stays on `robmintzes/pattern-engine`, unmerged.
 
+## The second wave
+
+Rob, 2026-12-30, on the 15 buttons that were left:
+
+- **Go:** Sheet Export ("absolutely yes"), Align Scope Box and Align Section Box, 3D by Selection, Curve Boolean, Custom Spot Elevation, the level tools (FFL/TOS Pair, Create FFL, Create TOS), Show RG Grids & Levels Only.
+- **With a condition:** for the level tools and the grids one, Rockwell's names, level heads, offset parameter and workset have to become settings that any firm can adapt. Rob wants to work out how together: show the
+  design before building.
+- **Not ready, wait for Rob:** Template Modifier, Move View, Align Viewport, Model Exporter, Wall Studio.
+- One pull request for each tool or pair. Order: Sheet Export (`robmintzes/sheet-export`, R30), the Align pair, 3D by Selection, Curve Boolean, Custom Spot Elevation, then the ones with settings.
+
 ## State
 
 - `tools/source_parity.py` compares every ported file with its pin; the map is
@@ -33,7 +43,7 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 
 ## Open
 
-1. **Live runs, ready to do, on throwaway models.** `D:/Live Check/BIMxBert` holds the PR #35 version, and Rob's pyRevit
+1. **Live runs, ready to do, on throwaway models.** `D:/Live Check/BIMxBert` holds the PR #36 version, and Rob's pyRevit
    loads that folder (settings backed up beside the original as
    `pyRevit_config.ini.bak-2026-12-27-before-bimxbert-live-check`). In Revit 2024 to 2027: Web Tool
    Demo first, then Array Along Path, Copy Filters, InPlace to Loadable, Renumber Along Path,

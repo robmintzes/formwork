@@ -1734,6 +1734,187 @@
           "note": "Drawn anew."
         }
       ]
+    },
+    {
+      "id": "R30",
+      "title": "Sheet Export",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/sheet_export/script.py.tmpl",
+            "formwork_engine/templates/sheet_export/reader.py.tmpl",
+            "formwork_engine/templates/sheet_export/writer.py.tmpl",
+            "formwork_engine/templates/sheet_export/run.py.tmpl",
+            "formwork_engine/templates/sheet_export/files.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/adaptive_export_core.py",
+          "targets": [
+            "formwork_engine/templates/sheet_export/names.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/adaptive_export_hang.py",
+          "targets": [
+            "formwork_engine/templates/sheet_export/records.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/adaptive_export_preflight.py",
+          "targets": [
+            "formwork_engine/templates/sheet_export/reader.py.tmpl",
+            "formwork_engine/templates/sheet_export/records.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/adaptive_export_runtime.py",
+          "targets": [
+            "formwork_engine/templates/sheet_export/run.py.tmpl",
+            "formwork_engine/templates/sheet_export/files.py.tmpl",
+            "formwork_engine/templates/sheet_export/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/adaptive_export_profiles.json",
+          "targets": [
+            "formwork_engine/templates/sheet_export/settings.json.tmpl",
+            "formwork_engine/templates/sheet_export/doc.md.tmpl"
+          ],
+          "note": "Aconex and ISO 19650 are examples in the guide."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/adaptive_export_ui.html",
+          "targets": [
+            "formwork_engine/templates/sheet_export/tool.html.tmpl",
+            "formwork_engine/templates/sheet_export/tool.css.tmpl",
+            "formwork_engine/templates/sheet_export/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/pdf_merge_helper.py",
+          "targets": [
+            "formwork_engine/templates/sheet_export/combine.py.tmpl"
+          ],
+          "note": "Written anew. The source needs Python with PyPDF2 for it."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/sheet_export/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/sheet_export.py",
+            "formwork_engine/templates/sheet_export/spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/sheet_export.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/sheet_export.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/tools/qpdf/THIRD_PARTY_NOTICES.txt",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/tools/qpdf/LICENSE-APACHE-2.0.txt",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/tools/qpdf/qpdf.exe",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/tools/qpdf/qpdf30.dll",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/tools/qpdf/concrt140.dll",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/tools/qpdf/msvcp140.dll",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/tools/qpdf/msvcp140_1.dll",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/tools/qpdf/msvcp140_2.dll",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/tools/qpdf/msvcp140_atomic_wait.dll",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/tools/qpdf/msvcp140_codecvt_ids.dll",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/tools/qpdf/vcruntime140.dll",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Output.panel/AdaptivePDF.pushbutton/tools/qpdf/vcruntime140_1.dll",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
+        }
+      ]
     }
   ]
 }
