@@ -86,7 +86,7 @@ def loaded(profile: Profile, doc, alerts: list | None = None, page=None):
 class PreviewHost:
     """The tool behind the browser preview. It opens on a chair and a desk, and what is added after that is a wall in a link, and then a rug that has no height with a thing that has no shape. ``?room`` opens on a room,
     ``?single`` in a project whose 3D views are all in one place, ``?alone`` in one without links, ``?long`` has long names. Every second time that something is to be added, the user backs out. Revit doesn't
-    take a name with "refuse" in it."""
+    take the name "refuse"."""
 
     def __init__(self, profile: Profile, query: str = ""):
         self.doc = doc = revit_selection.project()
@@ -112,6 +112,9 @@ class PreviewHost:
         picked.add(script.selected(doc.uidoc))
         self.window = script.SelectionWindow(doc.uidoc, picked)
         self.bridge = importlib.import_module(layout.web_host_package(profile.config.technical) + ".bridge").Bridge(self.window)
+
+    def step(self) -> list[dict]:
+        return []           # nothing happens by itself while the window is open
 
     def close(self) -> None:
         self._loaded.__exit__(None, None, None)
