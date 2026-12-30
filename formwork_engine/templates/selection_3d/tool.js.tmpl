@@ -5,7 +5,7 @@
   var bridge = window.{{ ns }}, ui = window.{{ ns }}ui;
   var $ = function (id) { return document.getElementById(id); };
 
-  var TYPING_MS = 250;        // after the last letter, what was typed is checked
+  var MAKING_MS = 400, TYPING_MS = 250;        // after the last letter, what was typed is checked
   var FIELDS = ["name", "offset"];
   var BROKEN = "The page stopped working, so nothing can be done from here. Close this window and run the tool again.";
   var BROKEN_MAKING = "The page stopped working while Revit was making the view. Look in the Project Browser. " +
@@ -121,6 +121,8 @@
     FIELDS.forEach(paintField);
     text($("why"), S.why);
     show($("why"), !!S.why);
+    $("why").classList[S.made ? "remove" : "add"]("problem");
+    text($("btn-close"), S.made ? "Close" : "Cancel");
     var wrong = FIELDS.filter(stands);
     text($("make-label"), S.failed ? "Try again" : S.busy === "make" ? "Making the view…" : "Make 3D view");
     lock(make, busy || (!data && !S.failed) || wrong.length > 0);
@@ -159,7 +161,7 @@
       S.checked.offset = $("offset").value = data.offset;
       $("main-body").inert = false;
       paint();
-      $("name").focus();
+      $("name").focus({ preventScroll: true });         // in a low window, what is selected stays in view
       $("name").select();
       say("Selected: " + selectionWords());
     }, function (error) {
@@ -291,7 +293,7 @@
     clearTimeout(S.timer);
     S.timer = null;
     paint();
-    say("Making the view.");
+    setTimeout(function () { if (S.busy === "make") say("Making the view."); }, MAKING_MS);        // something wrong is said right away
     bridge.call("execute", asked).then(function (result) {
       if (S.broken) return;
       if (result.made) {

@@ -132,7 +132,7 @@ class SelectionWindow(WebToolWindow):
         """{"name", "offset"}: why these can't be, each in a sentence, or ""."""
         self._at_home()
         return {"name": rules.problem_of_name(name.strip(), reader.names_of_views(self.doc), DB.NamingUtils.IsValidName),
-                "offset": u"" if self.lengths.read(offset.strip()) is not None else u"Enter a length, such as {}.".format(self.lengths.text(self.lengths.first))}
+                "offset": u"" if self.lengths.read(offset.strip()) is not None else u"Enter a length of 0 or more, such as {}.".format(self.lengths.text(self.lengths.first))}
 
     @expose
     def add(self, linked=False):

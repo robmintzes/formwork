@@ -247,7 +247,7 @@ class WindowTests(SelectionCase):
     def test_what_is_wrong_is_said_and_nothing_is_made(self) -> None:
         window = self.window(self.doc.chair)
         self.assertEqual(window.check("Lobby", "0"), {"name": "There is a view with this name already.", "offset": ""})
-        self.assertEqual(window.check("", "two"), {"name": "Enter a name for the view.", "offset": "Enter a length, such as 2'-0\"."})
+        self.assertEqual(window.check("", "two"), {"name": "Enter a name for the view.", "offset": "Enter a length of 0 or more, such as 2'-0\"."})
         self.assertRegex(window.check("x", "-1'")["offset"], "^Enter a length")
         before = len(self.doc.elements)
         for choices, why in (({"name": "a:b"}, "can't have any"), ({"offset": ""}, "Enter a length"), ({"place": "gone"}, "no such place")):
