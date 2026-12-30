@@ -13,6 +13,7 @@
   var GUARD_MS = 500;         // after a list opens, its action button takes no press
   var ENDED_MS = 1000;        // after a loop ends, Escape may still be meant for it
   var MANY_VIEWS = 10;        // a refresh of more is looked at first
+  var MANY_LINKS = 6;         // of more, only those that the user is asked about are shown at first
   var ONE_COLUMN = "(max-width: 760px)";
   var ACTIONS = {
     refresh: { verb: "Refresh", doing: "refreshing", done: "refreshed" },
@@ -45,7 +46,7 @@
   var S = {
     data: null, scope: "", list: null, listScope: "", stamp: 0, changed: false, hasRead: false,
     loop: "", run: 0, progress: null, stopping: false, ending: false, waitTimer: null, everything: false, acting: null,
-    show: "all", group: "problem", open: {}, shown: {}, unchecked: {}, more: false,
+    show: "all", group: "problem", open: {}, shown: {}, unchecked: {}, more: false, allLinks: false,
     failure: "", failed: "", notice: "", lead: "", after: "", broken: "", guard: "", guardTimer: null,
     away: false, asking: false, naming: false, outcome: null, report: "", drawn: {}, parts: {},
     listWords: "", stoppedRead: false, ended: null, armed: false, said: "", pending: null
@@ -300,7 +301,6 @@
   function paintShow() {
     var listed = !!S.list && S.list.causes.length > 0;
     show($("step-show"), listed);
-    mark($("step-where"), "td-last", !listed);
     if (!listed) return;
     var holder = $("show-list"), counts = S.list.counts;
     var key = JSON.stringify(S.data.findings.map(function (finding) { return counts[finding.id]; }));
@@ -319,6 +319,94 @@
     checkRadios(holder, S.show);
     $("group-problem").checked = S.group === "problem";
     $("group-sheet").checked = S.group === "sheet";
+  }
+
+  // Whose model each link is. Python guesses, and what the user says counts more.
+  function linkRow(holder, each, number) {
+    var item = make("li", "", "", holder), title = make("p", "td-links__name", each.name, item);
+    title.id = "link-" + number;
+    var switches = make("div", "ws-segment", "", item);
+    switches.setAttribute("role", "radiogroup");
+    switches.setAttribute("aria-labelledby", title.id);
+    switches.setAttribute("aria-describedby", "why-" + number);
+    make("span", "ws-segment__indicator", "", switches).setAttribute("aria-hidden", "true");
+    // Up and down would be meant for the rail, and an answer is remembered. Left, right and Space answer.
+    switches.addEventListener("keydown", function (event) { if (event.key === "ArrowUp" || event.key === "ArrowDown") event.preventDefault(); });
+    [["ours", "Your firm's"], ["theirs", "Another firm's"]].forEach(function (side) {
+      var label = make("label", "", "", switches), input = make("input", "", "", label);
+      input.type = "radio";
+      input.name = "td-link-" + number;
+      input.value = side[0];
+      input.checked = each.whose === side[0];
+      input.setAttribute("data-at", "link " + side[0] + " " + each.name);
+      input.addEventListener("change", function () { setOwner(each.name, side[0]); });
+      make("span", "", side[1], label);
+    });
+    var why = make("p", "td-links__why" + (each.whose ? "" : " td-links__why--ask"), each.why + (each.whose ? "" : " Whose is it?"), item);
+    why.id = "why-" + number;
+  }
+  // Those that the list depends on, and of which nobody can tell whose they are.
+  function openLinks() { return S.list ? S.list.links.filter(function (each) { return !each.whose && each.matters; }) : []; }
+  function paintLinks() {
+    var links = S.list ? S.list.links : [], listed = !$("step-show").hidden, open = links.filter(function (each) { return !each.whose; }).length;
+    var shown = S.allLinks || links.length <= MANY_LINKS ? links : links.filter(function (each) { return each.asked || !each.whose; });
+    show($("step-links"), links.length > 0);
+    mark($("step-where"), "td-last", !listed && !links.length);
+    mark($("step-show"), "td-last", !links.length);
+    $("step-links").inert = !!S.loop;
+    if (!links.length) return;
+    text($("index-links"), listed ? "03" : "02");
+    text($("links-words"), open ? "Tag Doctor can't tell if " + (links.length === 1 ? "this link is" : (open === 1 ? "one" : num(open)) + " of these links " + (open === 1 ? "is" : "are")) +
+      " your firm's. Say it once: it is remembered " + (S.list.keeps ? "for this project on this computer." : "until you close this window.") : "Tag Doctor compares each link with this project. If it is wrong about one, say so here.");
+    show($("btn-more-links"), shown.length < links.length);
+    text($("btn-more-links"), "Show " + num(links.length - shown.length) + (shown.length ? " more" : " links"));
+    var key = JSON.stringify(shown);
+    if (S.drawn.links === key) return;
+    S.drawn.links = key;
+    rebuild($("links"), function () {
+      shown.forEach(function (each, number) { linkRow($("links"), each, number); });
+      ui.wireSegments($("links"));
+    });
+  }
+  function linkNamed(name) { return S.list ? S.list.links.filter(function (each) { return each.name === name; })[0] : undefined; }
+  // The switches are in the rail, which can be out of sight.
+  function toLink(each) {
+    if (S.loop || S.broken || !each) return;
+    if (!controlAt($("links"), "link ours " + each.name)) {
+      S.allLinks = true;
+      paint();
+    }
+    var side = controlAt($("links"), "link " + (each.whose || "ours") + " " + each.name);
+    side.closest("li").scrollIntoView({ block: "nearest" });
+    ui.revealSetting(side);
+  }
+  // The answer is given where the pointer is, so what was pressed stays there, whatever comes and goes above it.
+  function inPlace(change) {
+    var held = document.activeElement, before = held && $("links").contains(held) ? held.getBoundingClientRect().top : null;
+    change();
+    var moved = before === null || !$("links").contains(document.activeElement) ? 0 : document.activeElement.getBoundingClientRect().top - before;
+    if (moved && oneColumn()) window.scrollBy(0, moved);
+    else if (moved) $("rail-scroll").scrollTop += moved;
+  }
+  function setOwner(name, whose) {
+    if (S.broken || S.loop) return;
+    var run = S.run;
+    S.notice = "";
+    bridge.call("set_owner", { name: name, whose: whose }).then(function (list) {
+      if (!live(run)) return;
+      inPlace(function () {
+        takeList(list);
+        paint();
+      });
+      say(name + (whose === "ours" ? " is your firm's. " : " is another firm's. ") + sentence(headline().words));
+    }, function (error) {
+      report("set_owner failed: " + reasonOf(error), error.stack);
+      if (!live(run)) return;
+      S.notice = sentence(reasonOf(error));
+      S.drawn.links = "";             // the switch goes back to what is so
+      paint();
+      sayNote();
+    }).catch(breakDown);
   }
 
   /* ================================================================
@@ -450,6 +538,12 @@
     var title = make("h4", "td-card__title", cause.title, card);
     title.id = "title-" + number;
     if (fix) make("p", "td-card__fix", fix, card);
+    var there = cause.link && linkNamed(cause.link);
+    if (there) {
+      var whose = link("td-calls", there.whose ? "Not so? Say whose it is" : "Say whose it is", card);
+      whose.setAttribute("data-at", "whose " + cause.id);
+      whose.addEventListener("click", function () { toLink(linkNamed(cause.link)); });
+    }
     var parts = S.parts[cause.id] = { cause: cause, card: card, title: title.id }, open = !!S.open[cause.id];
     var can = cause.action ? canWords(cause) : "";
     if (can) make("p", "td-card__can", can, card);
@@ -587,6 +681,12 @@
     var other = !S.loop && S.scope !== S.listScope;
     text($("headline-scope"), other ? "The list is for " + S.listWords + ". Look again to see " + scopeWords(S.scope) + "." : "");
     show($("headline-scope"), other);
+    var open = S.loop ? [] : openLinks();
+    if (open.length) {
+      text($("links-ask"), "Tag Doctor can't tell if " + (open.length === 1 ? open[0].name + " is" : num(open.length) + " of the links are") +
+        " your firm's. What it says of the tags there depends on that.");
+    }
+    show($("headline-links"), open.length > 0);
   }
   function everything() { return S.more || !S.list.reading.sheets; }
   function paintReading() {
@@ -697,6 +797,7 @@
     if (S.data) {
       paintScopes();
       paintShow();
+      paintLinks();
     }
     paintPane();
     paintFoot();
@@ -815,7 +916,7 @@
     S.open = {};
     S.shown = {};
     S.show = "all";
-    S.more = S.hasRead = S.stoppedRead = S.changed = false;
+    S.more = S.hasRead = S.stoppedRead = S.changed = S.allLinks = false;
     S.progress = { done: 0, of: null };
     paint();
     toPane("progress");
@@ -837,7 +938,8 @@
         paint();
         $("sheet").scrollTop = 0;
         toPane("headline-block");
-        say(sentence(headline().words) + " " + sentence(headline().quiet) + (S.list.reading ? " " + readingWords(S.list.reading) : ""));
+        say(sentence(headline().words) + " " + sentence(headline().quiet) + (S.list.reading ? " " + readingWords(S.list.reading) : "") +
+          (openLinks().length ? " " + $("links-ask").textContent : ""));
       });
     }, failedCall(run, "look")).catch(breakDown);
   }
@@ -1136,8 +1238,8 @@
     S.list.causes.forEach(function (cause) {
       cause.rows.forEach(function (row) {
         if (pending.ids.indexOf(row.id) < 0) return;
-        if (prints.indexOf(cause.finding) < 0) other += 1;
-        else wrong.push(row);
+        if (prints.indexOf(cause.finding) >= 0) wrong.push(row);
+        else if (cause.finding !== "foreign") other += 1;        // that one prints right
       });
     });
     // A material tag is not read again until its sheet is.
@@ -1298,6 +1400,13 @@
       if (S.list && S.list.reading) read(everything());
     });
     on("btn-stop", "click", stopLoop);
+    on("btn-links", "click", function () { toLink(openLinks()[0]); });
+    on("btn-more-links", "click", function () {
+      var before = $("links").querySelectorAll("li").length;
+      S.allLinks = true;
+      paint();
+      focusOn($("links").querySelectorAll("li")[before].querySelector("input"));
+    });
     on("btn-look", "click", press);
     on("btn-close", "click", close);
     on("btn-goto", "click", toReport);

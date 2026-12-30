@@ -89,6 +89,160 @@ class ToolCase(unittest.TestCase):
                     for element in self.doc.all())
 
 
+class OwnerTests(ToolCase):
+    """Whose model each link is, from the project to the list."""
+
+    def setUp(self):
+        doc = revit.project()
+        revit.add_links(doc)
+        self.use(doc)
+
+    def links(self, model):
+        return {link["name"]: (link["whose"], link["why"]) for link in model["links"]}
+
+    def again(self):
+        """Another window on the same project, on the same computer."""
+        self.window = self.script.TagDoctorWindow(self.ui)
+        return self.links(self.look())
+
+    def test_what_it_guesses(self):
+        model = self.look()
+        json.dumps(model)
+        self.assertEqual([link["name"] for link in model["links"]], ["ARCH", "Harbor_Landscape", "Harbor_AOR_0101880", "Harbor_FFE", "Harbor_Guest Rooms_24102_R2026"], "first those that it asks about")
+        self.assertEqual([(link["asked"], link["matters"]) for link in model["links"]], [(True, False), (True, True)] + [(False, True)] * 3, "on ARCH is only a door, whose tag is fine")
+        self.assertEqual(self.links(model), {
+            "ARCH": ("", "Nothing to go by."), "Harbor_AOR_0101880": ("theirs", "Its Organization Name is Ellis Vance Architects, and this project's is Quill & Moor."),
+            "Harbor_FFE": ("ours", "Its worksets are named like this project's: QM-Furniture, QM-Lighting."), "Harbor_Guest Rooms_24102_R2026": ("ours", "It has the same job number as this project: 24102."),
+            "Harbor_Landscape": ("", "Same Organization Name as this project: Quill & Moor. But its worksets aren't named like this project's: Grading, Paving.")})
+        self.assertEqual((self.script.logged, self.doc.events), ([], []))
+
+    def test_only_links_that_a_tag_is_on(self):
+        source = revit.Document("SURVEY")
+        revit.RevitLinkInstance(self.doc, "SURVEY", source)
+        self.assertNotIn("SURVEY", self.links(self.look()))
+        self.doc.link.source = None
+        self.doc.GetElement(self.doc.link.kind).loaded = False
+        self.assertNotIn("ARCH", self.links(self.look()), "nobody can see what is in it")
+        self.assertEqual(self.links(self.look("active")), {}, "no tag of this view is on any of them")
+        self.assertEqual(self.window.results()["links"], [])
+
+    def test_what_it_says_of_their_tags(self):
+        more, before = self.doc.more, self.look()
+        self.assertNotIn("foreign", [cause["finding"] for cause in before["causes"]], "their sheet isn't read yet")
+        self.assertEqual([self.cause_of(before, each.tag) for each in more.values()], [None] * 4)
+        self.read()
+        model = self.window.results()
+        fixes = {row["id"]: cause["fix"] for cause in model["causes"] for row in cause["rows"]}
+        aor, ffe = more["Harbor_AOR_0101880"], more["Harbor_FFE"]
+        self.assertEqual(self.cause_of(model, aor.fine)[:3], ("foreign", "They show materials of Harbor_AOR_0101880, another firm's model.", ""))
+        self.assertEqual(self.cause_of(model, aor.tag)[:2], ("part", "The material Paint - Harbor_AOR_0101880 has no Description."))
+        self.assertEqual([fixes[each.tag.UniqueId] for each in (aor, ffe)],
+                         ["That is in Harbor_AOR_0101880, another firm's model: ask them to fill in the Description. Or tag the finish on your own model instead.",
+                          "In Harbor_FFE, your firm's model, fill in the Description."])
+        self.assertEqual([self.cause_of(model, more[name].tag) for name in ("Harbor_Guest Rooms_24102_R2026", "Harbor_Landscape")], [None, None], "the user's own, and one of which nobody can tell")
+        self.assertEqual([(row["prints"], row["on"]) for cause in model["causes"] for row in cause["rows"] if row["id"] == aor.fine.UniqueId], [("PL-3SMOOTH", "Basic Wall : Partition, in Harbor_AOR_0101880")])
+
+    def test_a_room_in_a_link(self):
+        doc, room = self.doc, revit.SpatialElement(self.doc.more["Harbor_AOR_0101880"].source, "900", "Lift Lobby", (0, 0), area=0.0)
+        tag = revit.RoomTag(doc, doc.kinds["RoomTags"], doc.views["first"], [Reference(room, doc.more["Harbor_AOR_0101880"].link)], (0, 0, 0), (NAME, NUMBER))
+        for whose, fix in (("theirs", "That is in Harbor_AOR_0101880, another firm's model: ask them to close the walls or the separation lines around it."),
+                           ("ours", "In Harbor_AOR_0101880, your firm's model, close the walls or the separation lines around it.")):
+            self.look()
+            model = self.window.set_owner("Harbor_AOR_0101880", whose)
+            self.assertEqual([(cause["title"], cause["fix"]) for cause in model["causes"] if [row["id"] for row in cause["rows"]] == [tag.UniqueId]], [("Room 900 Lift Lobby isn't enclosed.", fix)])
+
+    def test_an_answer(self):
+        doc, tag = self.doc, self.doc.more["Harbor_Landscape"].tag
+        self.look()
+        self.read()
+        first = self.window.results()
+        model = self.window.set_owner("Harbor_Landscape", "theirs")
+        self.assertEqual((self.links(model)["Harbor_Landscape"], self.cause_of(model, tag)[0], self.window.read != set()), (("theirs", "You said so. Same Organization Name as this project: Quill & Moor. But its worksets aren't named like this project's: Grading, Paving."), "foreign", True),
+                         "what was read stays read")
+        self.assertEqual([link["name"] for link in model["links"]], [link["name"] for link in first["links"]], "it stays where it was")
+        self.assertNotEqual(model["revision"], first["revision"])
+        with self.assertRaisesRegex(ValueError, "The list has changed"):
+            self.window.act("delete", [each.UniqueId for each in doc.lost], first["revision"])
+        self.assertEqual(self.act("delete", *doc.lost, model=self.window.results())["status"], "success")
+        self.assertIsNone(self.cause_of(self.window.set_owner("Harbor_Landscape", "ours"), tag))
+        for name, whose in (("Harbor_Landscape", ""), ("Harbor_Landscape", "mine"), ("SURVEY", "ours"), ("", "ours")):
+            with self.assertRaisesRegex(ValueError, "no longer in the list"):
+                self.window.set_owner(name, whose)
+
+    def test_an_answer_before_anything_was_looked_at(self):
+        self.window.start("sheets")
+        with self.assertRaisesRegex(ValueError, "not been looked at yet"):
+            self.window.set_owner("ARCH", "ours")
+
+    def test_what_is_remembered(self):
+        doc = self.doc
+        self.look()
+        self.window.set_owner("ARCH", "theirs")
+        self.window.set_owner("Harbor_FFE", "theirs")
+        self.assertEqual([self.again()[name] for name in ("ARCH", "Harbor_FFE")],
+                         [("theirs", "You said so."), ("theirs", "You said so. The guess was your firm's: its worksets are named like this project's: QM-Furniture, QM-Lighting.")])
+        self.assertEqual([link["name"] for link in self.window.results()["links"] if link["asked"]], ["Harbor_Landscape"], "nobody asks about ARCH again")
+        self.assertEqual(self.init["scope"], "sheets")
+        doc.central = "\\\\server\\Harbor.rvt"
+        self.assertEqual(self.again()["ARCH"][0], "", "another project, as far as anybody can tell")
+        self.window.set_owner("ARCH", "ours")
+        doc.PathName = "D:\\Local\\Harbor_someone.rvt"
+        self.assertEqual(self.again()["ARCH"][0], "ours", "another copy of the same central model")
+        doc.central = ""
+        self.assertEqual(self.again()["ARCH"][0], "", "a detached copy that was saved: there is no central model, so it is known by its file")
+        self.window.set_owner("ARCH", "ours")
+        self.assertEqual(self.again()["ARCH"][0], "ours")
+        doc.cloud = ("p", "m")
+        self.assertEqual(self.again()["ARCH"][0], "")
+        self.window.set_owner("ARCH", "theirs")
+        self.assertEqual(self.again()["ARCH"][0], "theirs")
+        doc.cloud = ("p", "n")
+        self.assertEqual(self.again()["ARCH"][0], "")
+        doc.cloud, doc.central, doc.PathName = None, None, "C:\\PROJECTS\\Harbor\\Harbor Library.rvt"
+        self.assertEqual(self.again()["ARCH"][0], "theirs", "the file that it began with")
+        self.assertEqual(self.script.logged, [])
+
+    def test_a_project_that_was_never_saved(self):
+        self.doc.PathName = ""
+        self.look()
+        self.window.set_owner("ARCH", "theirs")
+        model = self.look()
+        self.assertEqual((self.links(model)["ARCH"], model["keeps"]), (("theirs", "You said so."), False), "as long as the window is open")
+        self.assertEqual(self.again()["ARCH"][0], "")
+        self.doc.PathName = "C:\\New.rvt"
+        self.assertTrue(self.window.set_owner("ARCH", "theirs")["keeps"], "it was saved meanwhile")
+        self.assertEqual(self.again()["ARCH"][0], "theirs")
+
+    def test_what_cant_be_read(self):
+        """A guess is never worth a list."""
+        def refuse(*_):
+            raise RuntimeError("No.")
+        with mock.patch.object(type(self.doc), "ProjectInformation", property(refuse, lambda *_: None), create=True), mock.patch.object(self.script.reader, "key_of", refuse):
+            links = self.links(self.look())
+            self.window.set_owner("ARCH", "ours")
+        self.assertEqual((links["Harbor_AOR_0101880"], links["Harbor_FFE"][0]), (("theirs", "Its worksets aren't named like this project's: Core, Shell."), "ours"))
+        self.assertIn("Tag Doctor: the organization of Harbor_AOR_0101880 can't be read: No.", self.script.logged)
+        self.assertEqual(self.again()["ARCH"][0], "", "nobody can tell which project it was")
+
+    def test_worksets_of_a_link_that_isnt_shared(self):
+        for name in ("Harbor_FFE", "Harbor_Landscape"):
+            self.doc.more[name].source.IsWorkshared = False
+        links = self.links(self.look())
+        self.assertEqual((links["Harbor_FFE"], links["Harbor_Landscape"]), (("", "Nothing to go by."), ("ours", "Same Organization Name as this project: Quill & Moor.")))
+
+    def test_a_link_that_is_there_twice(self):
+        """One file, so one answer."""
+        doc, aor = self.doc, self.doc.more["Harbor_AOR_0101880"]
+        second = revit.RevitLinkInstance(doc, "Harbor_AOR_0101880", aor.source, XYZ(0, 900, 0))
+        tag = self.tag("MaterialTags", "lobby", [Reference(aor.wall, second, 1)], shows=(MARK,))
+        self.look()
+        self.read()
+        model = self.window.results()
+        self.assertEqual(len(model["links"]), 5)
+        self.assertEqual([len(cause["rows"]) for cause in model["causes"] if cause["finding"] == "foreign"], [2])
+        self.assertIsNone(self.cause_of(self.window.set_owner("Harbor_AOR_0101880", "ours"), tag))
+
+
 class LookTests(ToolCase):
     def test_what_the_window_starts_with(self):
         self.assertEqual((self.init["title"], self.init["scope"], [(scope["name"], scope["detail"]) for scope in self.init["scopes"]]),
@@ -370,7 +524,7 @@ class FactTests(ToolCase):
         for source in (self.doc, self.doc.architect):
             self.use(revit.project())
             source = self.doc if source.Title == "Harbor Library" else self.doc.architect
-            source.IsWorkshared, source.worksets = True, [types.SimpleNamespace(IsOpen=False)]
+            source.IsWorkshared, source.worksets = True, [revit.Workset("Core", False)]
             model = self.look()
             self.assertEqual([self.cause_of(model, tag)[:3] for tag in self.doc.lost + [self.doc.beside]], [("unknown", CLOSED, "")] * 3)
             del self.doc.elements[self.doc.rooms[0].Id.Value]
@@ -380,7 +534,7 @@ class FactTests(ToolCase):
         """An element on one could look as if it were gone."""
         why = ("unknown", CLOSED)
         for source in (self.doc, self.doc.architect):
-            source.IsWorkshared, source.worksets = True, [types.SimpleNamespace(IsOpen=True), types.SimpleNamespace(IsOpen=False)]
+            source.IsWorkshared, source.worksets = True, [revit.Workset("Shell"), revit.Workset("Core", False)]
         door, tag = self.doc.doors[0], self.doc.fine[0]
         del self.doc.elements[door.Id.Value]
         with mock.patch.object(IndependentTag, "GetTaggedReferences", lambda tag: list(tag.on)), mock.patch.object(IndependentTag, "TagText", "?"):

@@ -31,6 +31,14 @@
 .td-choice__number { flex: 0 0 auto; font: var(--fs-mono)/1.6 var(--mono); font-variant-numeric: tabular-nums; }
 .td-choice__group { margin: 10px 0 2px; font: {{ font_weight_label }} var(--fs-label)/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .td .td-segment { margin-top: 16px; }
+/* Whose model each link is: its name, a switch with two sides, of which none is on when nobody can tell, and the reason. */
+.td-links { margin: 0; padding: 0; list-style: none; }
+.td-links li { margin-top: 14px; }
+.td-links__name { margin: 0 0 6px; font-size: var(--fs-text); line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
+.td-links__why { margin: 4px 0 0; font-size: var(--fs-mono); line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.td-links__why--ask { color: var(--ink); }
+.td .td-links + .td-link { margin-top: 10px; }
+.td-links .ws-segment:not(:has(input:checked)) .ws-segment__indicator { visibility: hidden; }
 
 /* The right pane. */
 .td .td-preview { overflow: hidden; padding: 16px 22px; }
@@ -40,7 +48,7 @@
 .td-about { margin: 0; font-size: var(--fs-text); line-height: 1.6; color: var(--ink); }
 .td-headline h2 { margin: 0; padding: 0; border: 0; font: {{ font_weight_display }} {{ font_size_title }}/1.15 var(--display); color: var(--ink); overflow-wrap: anywhere; }
 .td-headline { margin-bottom: 12px; }
-.td-scope { margin: 4px 0 0; font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); }
+.td-scope { margin: 4px 0 0; font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
 
 .td-progress { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 14px; }
 .td-progress__words { margin: 0; font-size: var(--fs-text); line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }

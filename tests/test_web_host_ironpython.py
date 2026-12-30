@@ -782,14 +782,32 @@ sys.path[:0] = [case["lib"], case["support"], case["tool"]]
 import revit_doctor
 doc = revit_doctor.project()
 doc.materials[1]._name = u"Fl" + unichr(228) + u"che"
+umlaut = unichr(214)
+doc.PathName, doc.ProjectInformation = u"C:\\" + umlaut + u"\\Haus.rvt", revit_doctor.plain(Number="24102", OrganizationName=u"B" + umlaut + u"HM & Co")
+doc.share(umlaut + u"B-W" + unichr(228) + u"nde", umlaut + u"B-Decken", umlaut + u"B-T" + unichr(252) + u"ren", "Workset1")
 found = revit_doctor.modules(doc)
 for name in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB", "Autodesk.Revit.Exceptions", "pyrevit"):
     sys.modules[name] = found[name]
+import bimxbert_doctor_owners as owners
 import bimxbert_doctor_reader as reader
 import bimxbert_doctor_rules as rules
 import bimxbert_doctor_views as views
 import bimxbert_doctor_writer as writer
+from bimxbert_web import remembered
 from bimxbert_web.bridge import dumps
+
+def link(name, number, firm, *worksets):
+    source = revit_doctor.Document(name)
+    source.ProjectInformation = revit_doctor.plain(Number=number, OrganizationName=firm)
+    source.share(*worksets)
+    return name, reader.signs_of(source, name)
+others = dict([link(u"K" + umlaut + u"LN_24102", "", ""), link("ARCH", "", "Ellis Vance"), link("FFE", "", u"b" + unichr(246) + u"hm & co", "Core", "Shell", "Stairs"), link("LAND", "", "", umlaut.lower() + u"b - Beete"), link("SITE", "", "")])
+remembered.FOLDER = case["folder"]
+where = reader.key_of(doc)
+for name, whose in (("SITE", "theirs"), (u"K" + umlaut + u"LN", "ours")):
+    remembered.write("doctor", owners.with_answer(remembered.read("doctor"), where, name, whose, remembered.fits))
+answers = owners.answers_in(remembered.read("doctor"), where)
+whose = owners.guess(reader.signs_of(doc, doc.Title), others, answers)
 
 sheets = reader.sheets_of(doc)
 there = reader.views_in(doc, "sheets", doc.uidoc.ActiveView, sheets)
@@ -825,7 +843,7 @@ for action in ("refresh", "reattach", "delete"):
     done.append(writer.act(doc, doc.uidoc, action, [{"id": row["id"], "name": row["tag"], "facts": seen_before[row["id"]]} for row in rows], judge))
 third = model()[4]
 result = {"text": dumps({"first": first["counts"], "second": second["counts"], "third": third["counts"], "titles": [cause["title"] for cause in second["causes"]], "stops": stops, "done": done,
-                         "prints": [row["prints"] for row in second["rows"]], "log": doc.uidoc.log[:3], "events": doc.events[-1]}).encode("unicode_escape")}
+                         "whose": whose, "answers": answers, "project": where, "prints": [row["prints"] for row in second["rows"]], "log": doc.uidoc.log[:3], "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
 # BIM Help, with names that aren't ASCII in the mail. Nothing is opened: only whether Windows could be asked.
@@ -1859,8 +1877,13 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._engine(runtime)
         self._prepare_workspace()
         tool = next(self.workspace.glob("extensions/*.extension/*.tab/Annotation.panel/TagDoctor.pushbutton"))
-        result, details = self._run(runtime, DOCTOR_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        result, details = self._run(runtime, DOCTOR_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool), "folder": str(self.workspace / "remembered" / runtime)})
         found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual({name: (each["whose"], each["why"]) for name, each in found["whose"].items()}, {
+            "KÖLN_24102": ("ours", "It has the same job number as this project: 24102."), "ARCH": ("theirs", "Its Organization Name is Ellis Vance, and this project's is BÖHM & Co."), "SITE": ("theirs", "You said so."),
+            "FFE": ("", "Same Organization Name as this project: böhm & co. But its worksets aren't named like this project's: Core, Shell."),
+            "LAND": ("ours", "Its worksets are named like this project's: öb - Beete.")}, details)
+        self.assertEqual((found["answers"], found["project"]), ({"SITE": "theirs", "KÖLN": "ours"}, "c:\\ö\\haus.rvt"), details)
         self.assertEqual([[found[name][key] for key in ("lost", "nothing", "part", "place", "covered", "typed", "hidden", "unread")] for name in ("first", "second", "third")],
                          [[3, 3, 1, 3, 0, 2, 2, 5], [3, 4, 2, 3, 1, 1, 2, 0], [0, 2, 1, 3, 0, 2, 2, 5]], details)
         self.assertEqual([(done["status"], done["summary"]) for done in found["done"]], [("success", "Refreshed 3 tags"), ("success", "Reattached 1 tag"), ("success", "Deleted 2 tags")], details)

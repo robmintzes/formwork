@@ -129,6 +129,12 @@ def note_on_reattach(host):
     host.doc.never_again = True
 
 
+def empty_landscape(host):
+    """The material in the link of which nobody knows whose it is loses its Mark."""
+    paint = host.doc.more["Harbor_Landscape"].paint
+    paint.said = dict(paint.said, **{revit_doctor.MARK: ""})
+
+
 def put_right(host):
     """The tag that is out of date prints right again before anybody refreshes it."""
     host.doc.old.keeps = None
@@ -136,7 +142,7 @@ def put_right(host):
 
 CONTROLS = {function.__name__: function for function in
             (slowly, fail, mend, changed, open_view, fill_marks, working_problem, mute, remove_tag, borrow, renumber, another_project, warn, unsure, note_on_reattach,
-             put_right)}
+             empty_landscape, put_right)}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -680,6 +686,230 @@ for (const c of cards()) assert.equal((c.textContent.match(/\d+ (tag|note)/g) ||
 ''')
 
 
+LINK_HELPERS = r'''
+const links = () => $("links").querySelectorAll("li");
+const linkOf = name => { const found = links().find(li => li.querySelector(".td-links__name").textContent === name); assert.ok(found, "no link " + name); return found; };
+const side = (name, whose) => linkOf(name).querySelectorAll("input").find(i => i.value === whose);
+const isSaid = name => linkOf(name).querySelectorAll("input").filter(i => i.checked).map(i => i.value).join();
+const why = name => linkOf(name).querySelector(".td-links__why").textContent;
+const AOR = "Harbor_AOR_0101880", FFE = "Harbor_FFE", LAND = "Harbor_Landscape", ROOMS = "Harbor_Guest Rooms_24102_R2026";
+'''
+
+
+@unittest.skipUnless(NODE, "Node required")
+class LinkTests(NodeCase):
+    """Whose model each link is."""
+
+    def links_page(self, body, query="links", **more):
+        self.run_page(LINK_HELPERS + body, query, **more)
+
+    def test_each_link_has_a_guess_and_the_reason_or_a_question(self):
+        self.links_page(r'''
+await open();
+assert.ok(!shown("step-links"));
+await look();
+assert.ok(shown("step-links")); assert.equal($("index-links").textContent, "03");
+assert.deepEqual(links().map(li => li.querySelector(".td-links__name").textContent), ["ARCH", LAND, AOR, FFE, ROOMS]);
+assert.deepEqual(["ARCH", LAND, AOR, FFE, ROOMS].map(isSaid), ["", "", "theirs", "ours", "ours"]);
+assert.equal(why("ARCH"), "Nothing to go by. Whose is it?");
+assert.equal(why(LAND), "Same Organization Name as this project: Quill & Moor. But its worksets aren't named like this project's: Grading, Paving. Whose is it?");
+assert.equal(why(AOR), "Its Organization Name is Ellis Vance Architects, and this project's is Quill & Moor.");
+assert.equal(words("links-words"), "Tag Doctor can't tell if 2 of these links are your firm's. Say it once: it is remembered for this project on this computer.");
+// On ARCH is only a door whose tag is fine, so nothing depends on whose it is.
+assert.equal(words("links-ask"), "Tag Doctor can't tell if Harbor_Landscape is your firm's. What it says of the tags there depends on that."); assert.ok(shown("headline-links"));
+assert.ok(spoken[spoken.length - 1].endsWith(words("links-ask")));
+assert.equal($("btn-links").getAttribute("aria-describedby"), "links-ask");
+const group = linkOf(AOR).querySelector(".ws-segment");
+assert.equal(group.getAttribute("role"), "radiogroup");
+assert.equal($(group.getAttribute("aria-labelledby")).textContent, AOR);
+assert.equal($(group.getAttribute("aria-describedby")).textContent, why(AOR));
+assert.deepEqual(linkOf(AOR).querySelectorAll("label").map(l => l.textContent), ["Your firm's", "Another firm's"]);
+assert.equal(new Set(links().map(li => li.querySelector("input").name)).size, 5);
+assert.ok(!$("step-show").classList.contains("td-last")); assert.ok(!$("step-where").classList.contains("td-last"));
+''')
+
+    def test_an_answer_makes_a_new_list_and_the_focus_stays(self):
+        self.links_page(r'''
+await open(); await look(); await readSheets();
+assert.ok(listed().includes("On another firm's model1"));
+tap(side(LAND, "theirs"));
+assert.deepEqual(last("set_owner").kwargs, {name: LAND, whose: "theirs"});
+await serve("set_owner");
+nothingWaits("results");
+assert.equal(isSaid(LAND), "theirs"); assert.ok(why(LAND).startsWith("You said so. Same Organization Name as"));
+assert.deepEqual(links().map(li => li.querySelector(".td-links__name").textContent), ["ARCH", LAND, AOR, FFE, ROOMS], "nothing changes its place");
+assert.equal(document.activeElement, side(LAND, "theirs"));
+assert.ok(listed().includes("On another firm's model2"));
+assert.ok(titles().includes("They show materials of Harbor_Landscape, another firm's model."));
+assert.ok(!shown("headline-links"));
+assert.equal(words("links-words"), "Tag Doctor can't tell if one of these links is your firm's. Say it once: it is remembered for this project on this computer.");
+assert.match(spoken[spoken.length - 1], /^Harbor_Landscape is another firm's\. 15 tags will print wrong\./);
+tap(side("ARCH", "ours")); await serve("set_owner");
+assert.equal(words("links-words"), "Tag Doctor compares each link with this project. If it is wrong about one, say so here.");
+assert.match(spoken[spoken.length - 1], /^ARCH is your firm's\./);
+tap(show_("foreign"));
+assert.equal(titles().length, 2);
+tap(side(LAND, "ours")); await serve("set_owner");
+assert.deepEqual(titles(), ["They show materials of Harbor_AOR_0101880, another firm's model."]);
+assert.ok(show_("foreign").checked);
+tap(side(AOR, "ours")); await serve("set_owner");
+assert.ok(show_("all").checked); assert.ok(!show_("foreign"));
+assert.ok(card("Paint - Harbor_AOR_0101880 has no Description").textContent.includes("In Harbor_AOR_0101880, your firm's model, fill in the Description."));
+assert.equal(why(AOR), "You said so. The guess was another firm's: its Organization Name is Ellis Vance Architects, and this project's is Quill & Moor.");
+assert.deepEqual(reported(), []);
+''')
+
+    def test_the_question_leads_to_the_switch(self):
+        self.links_page(r'''
+await open(); await look();
+tap($("btn-links"));
+assert.equal(document.activeElement, side(LAND, "ours")); assert.ok(side(LAND, "ours").classList.contains("ws-reveal"));
+assert.equal(isSaid(LAND), "");
+nothingWaits("set_owner");
+''')
+
+    def test_a_card_that_names_a_link_leads_there(self):
+        """A guess can be wrong, and that is where somebody sees it."""
+        self.links_page(r'''
+await open(); await control("empty_landscape"); await look(); await readSheets();
+const leads = title => card(title).querySelectorAll(".td-link").find(b => /Say whose it is$/.test(b.textContent));
+assert.equal(leads("Paint - Harbor_FFE has no").textContent, "Not so? Say whose it is");
+assert.equal(leads("They show materials of Harbor_AOR_0101880").textContent, "Not so? Say whose it is");
+assert.ok(!leads("Drink Rail Face has no Description"), "that is here");
+tap(leads("Paint - Harbor_FFE has no"));
+assert.equal(document.activeElement, side(FFE, "ours"));
+tap(leads("They show materials of Harbor_AOR_0101880"));
+assert.equal(document.activeElement, side(AOR, "theirs"), "the side that it is on");
+assert.equal(leads("Paint - Harbor_Landscape has no").textContent, "Say whose it is");
+assert.ok(card("Paint - Harbor_Landscape has no").textContent.includes("In Harbor_Landscape, fill in the Mark."));
+tap(fold(card("Paint - Harbor_Landscape has no")));
+tap(leads("Paint - Harbor_Landscape has no"));
+assert.equal(document.activeElement, side(LAND, "ours"));
+tap(side(LAND, "theirs")); await serve("set_owner");
+const same = card("Paint - Harbor_Landscape has no");
+assert.equal(tags(same).length, 1, "its list is still open");
+assert.ok(same.textContent.includes("That is in Harbor_Landscape, another firm's model: ask them to fill in the Mark. Or tag the finish on your own model instead."));
+''')
+
+    def test_the_keys_for_up_and_down_answer_nothing(self):
+        self.links_page(r'''
+await open(); await look();
+const switches = linkOf(LAND).querySelector(".ws-segment");
+const press = key => { const event = {type: "keydown", key, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }}; switches.on.filter(l => l.name === "keydown").forEach(l => l.fn(event)); return event.defaultPrevented; };
+assert.deepEqual(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " ", "Tab"].map(press), [true, true, false, false, false, false]);
+''')
+
+    def test_of_many_links_only_the_questions_are_there_at_first(self):
+        self.links_page(r'''
+await open();
+const each = (number, more) => Object.assign({name: "Link " + number, whose: "ours", why: "Same.", asked: false, matters: true}, more);
+const many = [each(1, {whose: "", asked: true}), each(2, {whose: "theirs", asked: true})].concat([3, 4, 5, 6, 7, 8].map(n => each(n)));
+const cause = {id: "c", finding: "nothing", title: "It has no Mark.", fix: "In Link 7, fill in the Mark.", action: "", link: "Link 7", views: 1, time: "", rows: [
+  {id: "t", tag: "Tag", prints: "?", on: "Wall", owner: "1", view: "Lobby", sheet: "", sheet_name: "", what: ""}]};
+const list = links => ({revision: 1, changed: false, checked: 1, wrong: 1, fine: 0, reading: null, counts: {nothing: 1}, causes: [cause], links});
+const lookFor = async links => { tap(primary()); await serve("start"); await served("go_on"); await answer(waiting("results"), list(links)); };
+await lookFor(many);
+assert.equal(links().length, 2); assert.equal($("btn-more-links").textContent, "Show 6 more");
+tap($("btn-more-links"));
+assert.equal(links().length, 8); assert.ok(!shown("btn-more-links"));
+assert.equal(document.activeElement, links()[2].querySelector("input"));
+await lookFor(many);
+assert.equal(links().length, 2, "a new look, a new list");
+tap(card("It has no Mark.").querySelectorAll(".td-link").find(b => /whose/.test(b.textContent)));
+assert.equal(links().length, 8); assert.equal(document.activeElement, side("Link 7", "ours"));
+await lookFor(many.slice(2).concat(each(9, {whose: ""})));
+assert.deepEqual(links().map(li => li.querySelector(".td-links__name").textContent), ["Link 9"], "another answer has made it a question");
+await lookFor(many.slice(2).concat(each(9)));
+assert.equal(links().length, 0); assert.equal($("btn-more-links").textContent, "Show 7 links");
+await lookFor(many.slice(0, 6));
+assert.equal(links().length, 6); assert.ok(!shown("btn-more-links"));
+''')
+
+    def test_what_is_pressed_stays_under_the_pointer(self):
+        self.links_page(r'''
+await open(); await look();
+const at = [];
+El.prototype.getBoundingClientRect = function () { return {top: at.length > 1 ? at.shift() : at[0], bottom: 0, left: 0, right: 0, width: 0, height: 0}; };
+tap(side(LAND, "theirs"));
+$("rail-scroll").scrollTop = 200;
+const real = document.activeElement.getBoundingClientRect;
+let calls = 0;
+El.prototype.getBoundingClientRect = function () { return {top: this === document.activeElement && $("links").contains(this) ? (calls++ ? 258 : 300) : 0, bottom: 0, left: 0, right: 0, width: 0, height: 0}; };
+await serve("set_owner");
+assert.equal($("rail-scroll").scrollTop, 158);
+''')
+
+    def test_an_answer_that_fails_leaves_the_switch_as_it_was(self):
+        self.links_page(r'''
+await open(); await look();
+await control("fail", "set_owner");
+tap(side(AOR, "ours")); await serve("set_owner");
+assert.equal(isSaid(AOR), "theirs");
+assert.ok(problem()); assert.equal(note(), "Revit is busy with this project. Finish what you are doing there, then try again.");
+assert.equal(spoken[spoken.length - 1].trim(), note());
+await control("mend", "set_owner");
+tap(side(AOR, "ours")); await serve("set_owner");
+assert.equal(isSaid(AOR), "ours"); assert.ok(!problem());
+''')
+
+    def test_while_revit_works_nobody_is_asked(self):
+        self.links_page(r'''
+await open(); await look();
+tap($("btn-read")); await serve("read_start");
+assert.ok($("step-links").inert); assert.ok(!shown("headline-links"));
+tap(side(AOR, "ours"));
+nothingWaits("set_owner");
+''')
+
+    def test_a_late_answer_changes_nothing(self):
+        self.links_page(r'''
+await open(); await look();
+tap(side(AOR, "ours"));
+tap(primary());
+await serve("set_owner");
+assert.equal(label(), "Look for tags"); assert.ok(!shown("step-links"));
+await serve("start"); await served("go_on"); await serve("results");
+assert.equal(isSaid(AOR), "ours"); assert.ok(why(AOR).startsWith("You said so. The guess was another firm's: "));
+''')
+
+    def test_no_links_and_nothing_wrong(self):
+        self.links_page(r'''
+await open();
+tap(scope("active")); await look();
+assert.ok(!shown("step-links")); assert.ok(!shown("headline-links")); assert.ok($("step-show").classList.contains("td-last"));
+''')
+        self.links_page(r'''
+await open();
+const list = links => ({revision: 1, changed: false, checked: 2, wrong: 0, fine: 2, reading: null, counts: {}, causes: [], links, keeps: true});
+tap(primary()); await serve("start"); await served("go_on");
+await answer(waiting("results"), list([{name: "ARCH", whose: "", why: "Nothing to go by.", asked: true, matters: true}]));
+assert.ok(!shown("step-show")); assert.ok(shown("step-links")); assert.equal($("index-links").textContent, "02");
+assert.equal(words("links-words"), "Tag Doctor can't tell if this link is your firm's. Say it once: it is remembered for this project on this computer.");
+assert.ok(!$("step-where").classList.contains("td-last"));
+tap(primary()); await serve("start"); await served("go_on");
+await answer(waiting("results"), Object.assign(list([{name: "ARCH", whose: "", why: "Nothing to go by.", asked: true, matters: true}]), {keeps: false}));
+assert.equal(words("links-words"), "Tag Doctor can't tell if this link is your firm's. Say it once: it is remembered until you close this window.");
+tap(primary()); await serve("start"); await served("go_on");
+await answer(waiting("results"), list([]));
+assert.ok(!shown("step-links")); assert.ok($("step-where").classList.contains("td-last"));
+''')
+
+    def test_a_refreshed_tag_on_another_firms_model_prints_right(self):
+        """It is still in the list, which is no reason to say that the refresh didn't help, or to say nothing."""
+        self.links_page(r'''
+await open();
+const cause = (finding, action) => ({id: finding, finding, title: finding, fix: "", action, views: 1, time: "", rows: [
+  {id: "t", tag: "Material Tag", prints: finding === "foreign" ? "PL-3" : "?", on: "Wall", owner: "1", view: "Lobby", sheet: "", sheet_name: "", what: ""}]});
+const list = (revision, finding, action) => ({revision, changed: false, checked: 1, wrong: action ? 1 : 0, fine: 0, reading: null, links: [], counts: {[finding]: 1}, causes: [cause(finding, action)]});
+tap(primary()); await serve("start"); await served("go_on");
+await answer(waiting("results"), list(1, "nothing", "refresh"));
+tap(act(cards()[0]));
+await answer(waiting("act"), {status: "success", summary: "Refreshed 1 tag", rows: [], warnings: [], unread: 0});
+await answer(waiting("results"), list(2, "foreign", ""));
+assert.equal($("result-title").textContent, "Refreshed 1 tag. It prints right now.");
+''')
+
+
 @unittest.skipUnless(NODE, "Node required")
 class CauseTests(NodeCase):
     def test_a_cause_is_closed_at_first_and_opens(self):
@@ -734,7 +964,7 @@ assert.match(says(tags(covered)[0])[2], /^The note says “MT-29”\./);
     def test_a_tag_that_prints_nothing(self):
         self.run_page(r'''
 await open();
-const data = {revision: 1, changed: false, checked: 2, wrong: 2, fine: 0, reading: null, counts: {nothing: 2},
+const data = {revision: 1, changed: false, checked: 2, wrong: 2, fine: 0, reading: null, links: [], counts: {nothing: 2},
   causes: [{id: "x", finding: "nothing", title: "Nothing is in it.", fix: "Fill it in.", action: "", rows: [
     {id: "a", tag: "T", prints: "", on: "", view: "Level 9", sheet: "", sheet_name: "", what: ""},
     {id: "b", tag: "T", prints: null, on: "", view: "Level 9", sheet: "", sheet_name: "", what: ""}]}]};
@@ -776,7 +1006,7 @@ assert.ok(tags(sheet()).length <= 30);
 await open();
 const rows = Array.from({length: 45}, (_, i) => ({id: "t" + i, tag: "T", prints: "?", on: "", view: "Plan", sheet: "A-101", sheet_name: "Level 1", what: ""}));
 tap(primary()); await serve("start"); await served("go_on");
-await answer(waiting("results"), {revision: 1, changed: false, checked: 45, wrong: 45, fine: 0, reading: null, counts: {lost: 45},
+await answer(waiting("results"), {revision: 1, changed: false, checked: 45, wrong: 45, fine: 0, reading: null, links: [], counts: {lost: 45},
   causes: [{id: "d", finding: "lost", title: "Gone.", fix: "", action: "delete", views: 1, time: "less than a minute", rows}]});
 assert.ok(!act(cards()[0]));
 tap(fold(cards()[0]));
@@ -1575,7 +1805,7 @@ await open();
 const rows = n => Array.from({length: n}, (_, i) => ({id: n + "-" + i, tag: "T", prints: "?", on: "", owner: String(i % 40), view: "Plan " + (i % 40), sheet: "A-101", sheet_name: "Level 1", what: ""}));
 const cause = (id, number, views, time) => ({id, finding: "nothing", title: id, fix: "", action: "refresh", views, time, rows: rows(number)});
 tap(primary()); await serve("start"); await served("go_on");
-await answer(waiting("results"), {revision: 1, changed: false, checked: 90, wrong: 90, fine: 0, reading: null, counts: {nothing: 90},
+await answer(waiting("results"), {revision: 1, changed: false, checked: 90, wrong: 90, fine: 0, reading: null, links: [], counts: {nothing: 90},
   causes: [cause("Many", 82, 40, "about 10 minutes"), {...cause("Few", 3, 2, "less than a minute"), rows: rows(3).map((row, i) => ({...row, owner: i ? "one" : "two"}))}, cause("Alone", 1, 1, "less than a minute")]});
 const can = title => card(title).querySelector(".td-card__can").textContent;
 assert.equal(can("Many"), "Refresh moves each tag a little and back, so that Revit works out its text again. Revit opens their 40 views for that " +

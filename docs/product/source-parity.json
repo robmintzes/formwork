@@ -1672,16 +1672,17 @@
         {
           "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/link_labels.py",
           "targets": [
-            "docs/product/RELEASE_RECORD.md"
+            "formwork_engine/templates/tag_doctor/owners.py.tmpl",
+            "formwork_engine/templates/tag_doctor/script.py.tmpl"
           ],
-          "note": "Not taken: whose model a link is rests on the firm's own worksets, folders and job numbers."
+          "note": "Only that an answer is remembered for a project: on this computer, because other firms have no store that a team shares."
         },
         {
           "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/link_owner.py",
           "targets": [
-            "docs/product/RELEASE_RECORD.md"
+            "formwork_engine/templates/tag_doctor/owners.py.tmpl"
           ],
-          "note": "Not taken: whose model a link is rests on the firm's own worksets, folders and job numbers."
+          "note": "The idea, and none of the names: a link is compared with the open project, for any firm."
         },
         {
           "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/Tag Doctor.pushbutton/tag_dummies.py",
