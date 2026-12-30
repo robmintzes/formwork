@@ -1,0 +1,332 @@
+# -*- coding: utf-8 -*-
+"""Sheet Export: sheets as PDF, as DWG or as both, with every file name checked before anything is written.
+
+Generated, managed file. The page holds the choices and sends all of them with each call. A run goes file by file, each when the window has nothing else to do, so that a Stop gets through between two of them.
+After Sheet Export by Rockwell Group Design Technology.
+"""
+from __future__ import absolute_import, print_function
+import io
+import os
+import time
+import traceback
+
+import System
+from pyrevit import forms, revit
+from System.Windows.Threading import DispatcherPriority        # after pyrevit, which loads WPF
+from {{ package }} import remembered
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.bridge import expose
+from {{ package }}.log import log
+from {{ package }}.projects import key_of
+import {{ ns }}_export_files as files
+import {{ ns }}_export_names as names
+import {{ ns }}_export_reader as reader
+import {{ ns }}_export_records as records
+import {{ ns }}_export_run as runs
+import {{ ns }}_export_writer as writer
+
+__author__ = {{ author_literal }}
+__title__ = "Sheet Export"
+TITLE = "Sheet Export"
+STORE = "sheet-export"
+HERE = os.path.dirname(os.path.abspath(__file__))
+WHILE = 0.3             # seconds that a call looks at sheets before the page can go on
+FRESH = 5.0             # seconds for which it is known what is in a folder: it can be on a slow server, and the page asks at each letter
+EVENT_PROGRESS, EVENT_FINISHED, EVENT_STOPPING = "export_progress", "export_finished", "export_stopping"
+
+
+def this_process():
+    """(its number, when it was started), or (0, "") when Windows doesn't tell."""
+    try:
+        process = writer.Process.GetCurrentProcess()
+        return int(process.Id), "{}".format(process.StartTime.Ticks)
+    except Exception as error:
+        log(u"Sheet Export: nobody can tell which Revit this is: {}", error)
+        return 0, ""
+
+
+def is_running(number, started):
+    """Whether the Revit that wrote a note is still there. Windows gives a number again, so the time counts, too. When that can't be read, it is: a live export must not be taken for a frozen one."""
+    try:
+        process = writer.Process.GetProcessById(number)
+    except Exception:
+        return False
+    try:
+        return not process.HasExited and "{}".format(process.StartTime.Ticks) == started
+    except Exception:
+        return True
+
+
+class SheetExportWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes what is open first
+
+    def __init__(self, doc, settings):
+        self.doc, self.settings, self.project = doc, settings, reader.Project(doc)
+        self.key = self._key()
+        self.records = records.Records(this_process(), self.key or u"title:" + doc.Title)
+        self.froze, self.changed, self.rows = {}, False, []        # {id of a sheet: what froze it}, whether the project has changed since the page heard of its sheets, and the ids in the last plan
+        self._listed = {}                                          # {folder: (when it was looked at, the names in it)}
+        self.run, self.steps, self.outside, self.may_open = None, None, None, set()
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1240, 800
+        self.MinWidth, self.MinHeight = 390, 600        # any lower, and a narrow page opens without its button
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user works."""
+        if self.doc.IsValidObject and args.GetDocument().Equals(self.doc):
+            self.changed = True
+            self.project.forget()
+
+    def _key(self):
+        try:
+            return key_of(self.doc)
+        except Exception as error:
+            log(u"Sheet Export: nobody can tell where the project is: {}", error)
+            return ""
+
+    def _at_home(self, idle=True):
+        """Raise a sentence for the user when the window can't work with its project now."""
+        if not self.doc.IsValidObject:
+            raise ValueError("The project this window was opened from is closed. Close this window, too.")
+        if idle and self.steps is not None:
+            raise ValueError("An export is running. Stop it, or wait until it has ended.")
+
+    # -- what the page starts with
+
+    def _there(self):
+        """What can change while the window is open."""
+        return dict(self.project.setups(), sheets=self.project.sheets(), sets=self.project.sets(), active=self.project.active(), **self.project.parameters())
+
+    @expose
+    def init_data(self):
+        """{"title", "year", "names": [{"name", "template"}] of the firm, "pdf_setup", "dwg_setup": the firm's standard ones, or "", "folder": to start with, "raster": [ids of sheets], "combined_name",
+        "unfinished": [records.summary] of what a frozen Revit left, the newest first, "keeps": whether the folder is remembered}, and with it what ``plan`` sends as "there": {"sheets": [{"id",
+        "number", "name"}] in order, "sets": [{"name", "sheets": [ids]}], "active": id of the sheet that is open, or "", "pdf_setups", "dwg_setups", "sheet_parameters", "project_parameters": [names]}.
+        {"running": True} for a page that was loaded again while an export runs."""
+        self._at_home(idle=False)
+        if self.steps is not None:
+            return {"running": True}
+        folder, raster = names.kept_for(remembered.read(STORE), self.key) if self.key else (u"", [])
+        unfinished = self.records.unfinished(is_running)
+        self.may_open.update(each["report"] for each in unfinished if each["report"])
+        self.froze, self.changed = self.records.froze(), False
+        there = self._there()
+        ids = set(each["id"] for each in there["sheets"])
+        raster = sorted((set(raster) | set(each["sheet"] for each in unfinished if each["raster"])) & ids)
+        return dict(there, title=self.doc.Title, year=self.doc.Application.VersionNumber, folder=folder if folder and os.path.isdir(folder) else self._own_folder(), raster=raster, unfinished=unfinished,
+                    combined_name=names.safe(self.doc.Title + u" Combined"), keeps=bool(self.key), **self.settings)
+
+    def _own_folder(self):
+        """The project's folder, or the user's documents for one in the cloud."""
+        path = self.doc.PathName or u""
+        return os.path.dirname(path) if path and os.path.isfile(path) else System.Environment.GetFolderPath(System.Environment.SpecialFolder.MyDocuments)
+
+    @expose
+    def active_sheet(self):
+        """The id of the sheet that is open in Revit now, or ""."""
+        self._at_home()
+        return self.project.active()
+
+    @expose
+    def browse(self, folder=""):
+        """Let the user pick a folder: its path, or "" when they didn't."""
+        self._at_home()
+        return forms.pick_folder(title="Export to", owner=self, init_dir=folder if folder and os.path.isdir(folder) else "") or u""
+
+    # -- the plan
+
+    def _names_in(self, folder):
+        known = self._listed.get(folder)
+        if known is None or time.time() - known[0] > FRESH:
+            try:
+                found = set(name.lower() for name in os.listdir(folder)) if os.path.isdir(folder) else set()
+            except Exception as error:
+                log(u"Sheet Export: a folder can't be read: {}", error)
+                found = set()
+            known = self._listed[folder] = time.time(), found
+        return known[1]
+
+    def _plan(self, choices):
+        there = self.project.sheets()
+        known, chosen = dict((each["id"], each) for each in there), set(choices["sheets"])
+        order = next((each["sheets"] for each in self.project.sets() if each["name"] == choices["set"]), []) if choices["set"] else []
+        sheets = [known[key] for key in order if key in chosen and key in known] + [each for each in there if each["id"] in chosen and each["id"] not in order]
+        made = names.plan(choices, sheets, self.project.value_of, self._names_in)
+        for form in choices["formats"]:
+            setup, saved = choices[form + "_setup"], self.project.setups()[form + "_setups"]
+            if setup and setup not in saved:
+                made["problems"].append(u"The {} setup {} is no longer in the project.".format(form.upper(), setup))
+                made["ready"] = False
+        return made
+
+    @expose
+    def plan(self, choices=None):
+        """What an export would write: names.plan's answer. Each row has "cautions": [{"text", "warns"}] with it, and "unlooked" says for how many sheets nobody knows yet what is on them: call ``look``.
+        "there" is what ``init_data`` had, new, when the project has changed since, and else None."""
+        self._at_home()
+        choices = names.choices_in(choices)
+        made = self._plan(choices)
+        self.rows = [row["id"] for row in made["rows"]]
+        for row in made["rows"]:
+            row["cautions"] = reader.cautions(self.project.known(row["id"]), self.froze.get(row["id"], []), row["raster"], choices["formats"])
+        there, self.changed = self._there() if self.changed else None, False
+        return dict(made, unlooked=len(self._unlooked()), there=there)
+
+    def _unlooked(self):
+        return [key for key in self.rows if self.project.known(key) is None]
+
+    @expose
+    def look(self):
+        """Look for a moment at what is on the sheets of the last plan: {"left": how many are still to look at}. When none is, ask for the ``plan`` again."""
+        self._at_home()
+        until = time.time() + WHILE
+        for key in self._unlooked():
+            self.project.look(key)
+            if time.time() > until:
+                break
+        return {"left": len(self._unlooked())}
+
+    # -- the run
+
+    @expose
+    def execute(self, choices=None):
+        """Begin: {"started": how many files}. Then the page hears "export_progress" with run.progress's answer, "export_file" for each file: {"id", "number", "format", "status": "ok", "failed" or
+        "skipped", "seconds", "note", "how": "vector", "raster" or "", "name", "path"}, with an empty id for the combined PDF, "export_note": {"text", "warns"}, and at last "export_finished" with
+        run.result's answer. {"started": 0, "plan"} when something is in the way now, and {"started": 0, "why"} when nothing can be written there."""
+        self._at_home()
+        choices = names.choices_in(choices)
+        self._listed = {}
+        made = self._plan(choices)
+        if not made["ready"]:
+            return {"started": 0, "plan": self.plan(choices)}
+        for folder in sorted(set([made["folders"]["reports"]] + [made["folders"][form] for form in choices["formats"]])):
+            why = files.why_not(folder)
+            if why:
+                return {"started": 0, "why": why}
+        if self.key:
+            remembered.write(STORE, names.with_kept(remembered.read(STORE), self.key, choices["folder"], choices["raster"], remembered.fits))
+        self.outside = writer.Outside(self.project, self.records, made, choices, self._tell)
+        self.run = runs.Run(made, choices, self.outside)
+        self.steps = self.run.steps()
+        log(u"Sheet Export: {} files to {}", made["files"], choices["folder"])
+        self._queue()
+        return {"started": made["files"]}
+
+    def _queue(self):
+        self.Dispatcher.BeginInvoke(DispatcherPriority.Background, System.Action(self._step))
+
+    def _step(self):
+        """Do one step, and queue the next. Never raises: it would reach Revit's own message loop."""
+        if self.steps is None:
+            return
+        if self._disposed:                  # the command has ended, and Revit may not be asked anything anymore
+            self.steps = None
+            return
+        try:
+            progress = next(self.steps)
+        except StopIteration:
+            self._finish()
+            return
+        except Exception as error:
+            log(u"Sheet Export: the run broke: {}", traceback.format_exc())
+            self.run.note(u"The export stopped, because of an error in this tool: {}".format(writer.words(error)), True)
+            self.run.stop()
+            self._finish()
+            return
+        if not self._tell(EVENT_PROGRESS, progress):        # nobody can press Stop anymore
+            self.run.stop()
+        self._queue()
+
+    def _finish(self):
+        """Write the report, and tell the page how it ended."""
+        run, outside, reports, why = self.run, self.outside, [], ""
+        try:
+            reports = outside.report(run, run.result())
+        except Exception as error:
+            why = writer.words(error)
+        self.steps, self._listed = None, {}
+        result = run.result(reports, why)
+        self.may_open.update([result["folder"]] + reports + [each["path"] for each in run.files] + ([run.combined["path"]] if run.combined and run.combined["path"] else []))
+        log(u"Sheet Export: {}. {}", result["title"], result["sentence"])
+        self._tell(EVENT_FINISHED, result)
+        if run.choices["open_folder"] and result["ok"]:
+            self._open(result["folder"])
+
+    def _tell(self, event, data):
+        """Whether the page got an event. What was written counts all the same."""
+        try:
+            self.post_event(event, data)
+            return True
+        except Exception as error:
+            log(u"Sheet Export: the page could not be told: {}", error)
+            return False
+
+    @expose
+    def stop(self):
+        """Leave out what hasn't begun. The file that Revit has now is still finished."""
+        if self.steps is None:
+            return {"stopping": False}
+        self.run.stop()
+        return {"stopping": True}
+
+    # -- closing
+
+    def _on_window_closing(self, sender, args):
+        """While an export runs, closing the window stops it instead. Nothing may be exported once the window, and the command with it, has gone."""
+        if self.steps is not None and not self._disposed:
+            args.Cancel, self._allow_close = True, False
+            self.run.stop()
+            self._tell(EVENT_STOPPING, {})
+            return
+        WebToolWindow._on_window_closing(self, sender, args)
+
+    # -- afterwards
+
+    def _open(self, path):
+        try:
+            os.startfile(path)
+            return ""
+        except Exception as error:
+            log(u"Sheet Export: {} can't be opened: {}", path, error)
+            return writer.words(error)
+
+    @expose
+    def open_path(self, path=""):
+        """Open a file or a folder of the last run, or the report of a frozen one: {"why": why it can't be, or ""}."""
+        if path not in self.may_open or not os.path.exists(path):
+            return {"why": "It is no longer there."}
+        return {"why": self._open(path)}
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Sheet Export client error: {}", message or "(no message)")
+        if stack:
+            log("Sheet Export client stack: {}", stack)
+        return {"logged": True}
+
+
+def main():
+    doc = revit.doc
+    if doc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. This tool exports the sheets of a project.", title=TITLE)
+        return
+    try:
+        with io.open(os.path.join(HERE, "settings.json"), "r", encoding="utf-8-sig") as stream:
+            settings = names.settings_in(stream.read())
+        window = SheetExportWindow(doc, settings)
+        application, watch = doc.Application, window.project_changed
+        application.DocumentChanged += watch
+        try:
+            window.show()
+        finally:
+            application.DocumentChanged -= watch
+    except (ValueError, IOError) as reason:
+        forms.alert(u"{}".format(reason), title=TITLE)
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

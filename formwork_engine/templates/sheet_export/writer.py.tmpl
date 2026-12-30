@@ -1,0 +1,237 @@
+# -*- coding: utf-8 -*-
+"""Sheet Export: having Revit write the files. It is what run.py calls ``outside``.
+
+Revit gets one sheet at a time. That is what makes a Stop, a progress and a retry possible, and it is why the single PDFs are combined here and not by Revit.
+"""
+from __future__ import absolute_import, division, print_function
+import os
+import time
+
+import clr
+for assembly in ("System.Diagnostics.Process", "Microsoft.VisualBasic"):        # .NET 10 has these apart, and .NET Framework doesn't know the first
+    try:
+        clr.AddReference(assembly)
+    except Exception:
+        pass
+import System
+from System.Collections.Generic import List
+from System.Diagnostics import Process
+from pyrevit import DB
+from {{ package }}.log import log
+import {{ ns }}_export_combine as combining
+import {{ ns }}_export_files as files
+import {{ ns }}_export_names as names
+import {{ ns }}_export_run as runs
+
+__author__ = {{ author_literal }}
+
+GIGABYTE = 1024.0 ** 3
+ENOUGH = 1.0                    # gigabytes that should be left
+SHORT = "sheet"                 # what a PDF is called until it is in its place
+
+
+def words(error):
+    """An error in one sentence, without the stack that .NET gives with it."""
+    lines = u"{}".format(getattr(error, "Message", None) or error).strip().splitlines()
+    text = lines[0].strip() if lines and lines[0].strip() else type(error).__name__
+    return text if text[-1:] in ".!?)" else text + u"."
+
+
+def _is_about_the_name(error):
+    """Whether Revit turned an export down because of its own rule for names. It can do that though it is told the name."""
+    text = u"{}".format(error).lower()
+    return "characters are not allowed in file name" in text or "getnamingrule" in text
+
+
+def _name_rule(name):
+    """A rule for names that always makes this one, or None when Revit doesn't take it."""
+    part = DB.TableCellCombinedParameterData.Create()
+    part.ParamId, part.Prefix, part.Separator, part.Suffix = DB.ElementId.InvalidElementId, name, "", ""
+    rule = List[DB.TableCellCombinedParameterData]([part])
+    return rule if DB.PDFExportOptions.IsValidNamingRule(rule) else None
+
+
+class Outside(object):
+    """For one run. ``project`` is a reader.Project, ``records`` a records.Records, and ``say(event, data)`` tells the page."""
+
+    def __init__(self, project, records, plan, choices, say):
+        self.project, self.doc, self.records, self.plan, self.choices, self.say, self.log = project, project.doc, records, plan, choices, say, log
+
+    words = staticmethod(words)
+
+    def _sheet(self, row):
+        """The sheet, or a sentence why it can't be exported now."""
+        if not self.doc.IsValidObject:
+            raise files.NotWritten(u"The project is closed.")
+        if self.doc.IsModifiable:
+            raise files.NotWritten(u"Revit is busy with this project.")
+        sheet = self.project.sheet(row["id"])
+        if sheet is None:
+            raise files.NotWritten(u"The sheet is no longer in the project.")
+        return sheet
+
+    def views(self, row):
+        """How many views a sheet has: each makes it take longer."""
+        try:
+            return self._sheet(row).GetAllViewports().Count
+        except Exception:
+            return 0
+
+    # -- the note of what is being done
+
+    def begin(self, row, form, index, of):
+        self.records.begin(sheet=row["id"], number=row["number"], name=row["name"], format=form, how="", path=row["files"][form]["path"], index=index, of=of, title=self.doc.Title,
+                           year=self.doc.Application.VersionNumber, reports=self.plan["folders"]["reports"], looked=False)
+        self.project.look(row["id"])
+        facts = self.project.known(row["id"])
+        self.records.add(views=facts["views"], cad=facts["cad"], looked=True)
+        log(u"Sheet Export: {} of {}, {} as {}", index, of, row["number"], form)
+
+    def end(self):
+        self.records.end()
+
+    # -- PDF
+
+    def _pdf_options(self, raster, by_rule):
+        setup = self.choices["pdf_setup"]
+        saved = DB.ExportPDFSettings.FindByName(self.doc, setup) if setup else None
+        if setup and saved is None:
+            raise files.NotWritten(u"The PDF setup {} is no longer in the project.".format(setup))
+        options = saved.GetOptions() if saved is not None else DB.PDFExportOptions()
+        # Revit only uses FileName for a combined PDF, and one of a single sheet is just that. Otherwise it makes the name by a rule from what the sheet is called, and gives up at a / in it.
+        options.Combine, options.FileName, options.StopOnError = not by_rule, SHORT, True
+        options.AlwaysUseRaster = raster or options.AlwaysUseRaster
+        if by_rule:
+            rule = _name_rule(SHORT)
+            if rule is None:
+                raise files.NotWritten(u"Revit takes no name for this file.")
+            options.SetNamingRule(rule)
+        if hasattr(options, "SetExportInBackground"):       # since Revit 2025: it would say that it is done before it is
+            options.SetExportInBackground(False)
+        return options
+
+    def _write_pdf(self, sheet, working, target, raster, by_rule=False):
+        options = self._pdf_options(raster, by_rule)
+        try:
+            how = "raster" if options.AlwaysUseRaster else "vector"
+            self.records.add(how=how)
+            if not self.doc.Export(working, List[DB.ElementId]([sheet.Id]), options):
+                raise RuntimeError(u"Revit could not export the sheet, and gives no reason.")
+        finally:
+            options.Dispose()
+        files.put(files.the_pdf(working), target)
+        return how
+
+    def pdf(self, row):
+        """Write a sheet's PDF: ("vector" or "raster", [what there is to say about it])"""
+        sheet, target, raster = self._sheet(row), row["files"]["pdf"]["path"], row["raster"]
+        working = files.working_folder(os.path.dirname(target))
+        self.records.add(working=working)
+        try:
+            try:
+                return self._write_pdf(sheet, working, target, raster), []
+            except files.NotWritten:
+                raise
+            except Exception as error:
+                log(u"Sheet Export: {} failed the first time: {}", row["number"], words(error))
+                if _is_about_the_name(error):
+                    return self._write_pdf(sheet, working, target, raster, by_rule=True), []
+                if raster:
+                    raise
+                why = words(error)
+            how = self._write_pdf(sheet, working, target, True)
+            return how, [u"Raster, because it failed as vector: {}".format(why)]
+        finally:
+            self._put_away(working)
+
+    # -- DWG
+
+    def _dwg_options(self):
+        setup = self.choices["dwg_setup"]
+        saved = DB.ExportDWGSettings.FindByName(self.doc, setup) if setup else None
+        if setup and saved is None:
+            raise files.NotWritten(u"The DWG setup {} is no longer in the project.".format(setup))
+        options = saved.GetDWGExportOptions() if saved is not None else DB.DWGExportOptions()
+        options.MergedViews = self.choices["one_dwg"]           # for this run, whatever the setup says. The setup itself stays as it is
+        return options
+
+    def dwg(self, row):
+        """Write a sheet's DWG: [paths of the other files that Revit wrote with it]"""
+        sheet, target = self._sheet(row), row["files"]["dwg"]["path"]
+        folder, name = os.path.split(target)
+        working = files.working_folder(folder)
+        self.records.add(working=working)
+        try:
+            options = self._dwg_options()
+            try:
+                files.set_aside(target, working)
+                earlier = files.inside(folder)
+                try:
+                    if not self.doc.Export(folder, os.path.splitext(name)[0], List[DB.ElementId]([sheet.Id]), options):
+                        raise files.NotWritten(u"Revit could not export the sheet, and gives no reason.")
+                    return files.the_dwg(target, earlier)
+                except Exception:
+                    files.put_back(target, working)
+                    raise
+            finally:
+                options.Dispose()
+        finally:
+            self._put_away(working)
+
+    @staticmethod
+    def _put_away(working):
+        why = files.put_away(working)
+        if why:
+            log(u"Sheet Export: {} is still there: {}", working, why)
+
+    # -- the combined PDF
+
+    def combine(self, sources, target, stopping):
+        """Combine PDFs, [(name to say, path)]: a generator that has a step for each. When ``stopping()``, nothing is left of it."""
+        working = files.working_folder(os.path.dirname(target))
+        try:
+            made = os.path.join(working, "combined.pdf")
+            steps = combining.combine(sources, made)
+            for done in steps:
+                yield done
+                if stopping():
+                    steps.close()
+                    return
+            files.put(made, target)
+        finally:
+            self._put_away(working)
+
+    delete_single = staticmethod(files.delete_single)
+
+    # -- memory
+
+    @staticmethod
+    def memory():
+        """A sentence when there is hardly any left, or ""."""
+        try:
+            from Microsoft.VisualBasic.Devices import ComputerInfo
+            free, used = ComputerInfo().AvailablePhysicalMemory / GIGABYTE, Process.GetCurrentProcess().WorkingSet64 / GIGABYTE
+        except Exception as error:
+            log(u"Sheet Export: nobody can tell how much memory is left: {}", error)
+            return ""
+        return u"Only {:.1f} GB of memory are left, and Revit uses {:.0f} GB. An export can fail when there is none left: close what you don't need.".format(free, used) if free < ENOUGH else ""
+
+    @staticmethod
+    def rest():
+        """Let .NET give back what the last file took."""
+        System.GC.Collect()
+        System.GC.WaitForPendingFinalizers()
+        System.GC.Collect()
+
+    # -- the report
+
+    def report(self, run, result):
+        """Write what became of the run: [paths]. Raises when it can't."""
+        folder, when = self.plan["folders"]["reports"], time.strftime("%Y-%m-%d %H%M%S")
+        name = names.report_name(self.doc.Title, when, folder)
+        made = []
+        for ending, text in ((".txt", runs.story(run, result, self.doc.Title, self.doc.Application.VersionNumber, when)), (".csv", runs.table(run.files))):
+            path = os.path.join(folder, name + ending)
+            files.write_text(path, text)
+            made.append(path)
+        return made

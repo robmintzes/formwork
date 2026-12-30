@@ -126,6 +126,12 @@ def _typed(names, form):
     return name[:-4].strip() if name.lower().endswith("." + form) else name
 
 
+def report_name(title, when, folder):
+    """What the report of a run is called, without its ending. A long title is cut, so that the path fits."""
+    room = LONGEST - len(ntpath.join(folder, u"Sheet Export  {}.csv".format(when)))
+    return u" ".join([u"Sheet Export", safe(title)[:max(0, room)].strip(), when])
+
+
 # -- the plan ----------------------------------------------------------------------------------------
 
 def folders(folder, formats, by_format):

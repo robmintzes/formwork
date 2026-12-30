@@ -102,6 +102,7 @@ none has had its live Revit check.
 | `tag-doctor` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `legend-labels` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `pattern-studio` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
+| `sheet-export` | Output | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `bim-help` | Support | `pyrevit-sample`, `ui-kit` | MIT |
 | `reload-pyrevit` | Support | `pyrevit-sample` | GPL-3.0-only |
 
@@ -907,6 +908,7 @@ fragment, a guide and light and dark icons, and nothing it shares with another t
 | `changes.py` | Transactions that do all of their work or none, and calls that Revit may turn down |
 | `line_elements.py` | Draws lines in the place of a model, detail or symbolic line, with its settings |
 | `words.py` | Names in the order people count in, and counted nouns |
+| `projects.py` | What a project is known by: its central model, or its file |
 | `remembered.py` | Keeps a tool's settings for the next time, for one user on one computer |
 
 A window opens no larger than the primary screen's work area, whatever size the tool asks for.

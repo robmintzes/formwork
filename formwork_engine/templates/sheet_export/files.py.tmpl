@@ -97,15 +97,14 @@ def set_aside(target, working):
 
 
 def put_back(target, working):
-    """Bring back the file that waits in a working folder, over what a failed export has left. Returns whether there was one."""
-    before = os.path.join(working, BEFORE)
-    if not os.path.exists(before):
-        return False
-    if os.path.exists(target):
-        File.Replace(before, target, os.path.join(working, "failed"))
-    else:
+    """Bring back the file that waits in a working folder, or have none when there was none, after an export that failed: what it has left goes into the working folder."""
+    before, failed = os.path.join(working, BEFORE), os.path.join(working, "failed")
+    if os.path.exists(before) and os.path.exists(target):
+        File.Replace(before, target, failed)
+    elif os.path.exists(before):
         os.rename(before, target)
-    return True
+    elif os.path.exists(target):
+        os.rename(target, failed)
 
 
 def the_pdf(working):
@@ -128,6 +127,12 @@ def the_dwg(target, earlier):
         os.rename(os.path.join(folder, drawings[0]), target)
         new.remove(drawings[0])
     return [os.path.join(folder, each) for each in new if each.lower() != name.lower()]
+
+
+def write_text(path, text):
+    """With a mark at its start, or Excel would take it for another alphabet."""
+    with io.open(path, "w", encoding="utf-8-sig", newline="") as stream:
+        stream.write(text)
 
 
 def delete_single(path, made):

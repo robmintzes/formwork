@@ -1,0 +1,168 @@
+# -*- coding: utf-8 -*-
+"""Sheet Export: what the project knows of its sheets. Nothing here changes it, and nothing asks Revit to draw anything."""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+from {{ package }}.words import counted, natural
+
+__author__ = {{ author_literal }}
+
+# Views that can show what is in the model. The others only show what was put into them.
+OF_MODEL = tuple(getattr(DB.ViewType, name) for name in ("FloorPlan", "CeilingPlan", "Elevation", "Section", "ThreeD", "AreaPlan", "EngineeringPlan", "Detail"))
+
+
+def _order(sheet):
+    return natural(sheet["number"]), natural(sheet["name"])
+
+
+def _text_of(parameter):
+    """A parameter as it reads in Revit, or "" when it is empty."""
+    text = parameter.AsString() if parameter.StorageType == DB.StorageType.String else parameter.AsValueString()
+    return (text or u"").strip()
+
+
+class Project(object):
+    """A project while its sheets are exported. What was looked up stays until ``forget``, when something in it has changed."""
+
+    def __init__(self, doc):
+        self.doc = doc
+        self.forget()
+
+    def forget(self):
+        self._sheets, self._values, self._facts, self._imports, self._clouds = None, {}, {}, None, None
+
+    # -- sheets
+
+    def _there(self):
+        """{id: sheet} of all that can be exported."""
+        if self._sheets is None:
+            self._sheets = {}
+            for sheet in DB.FilteredElementCollector(self.doc).OfClass(DB.ViewSheet):
+                if not sheet.IsPlaceholder and not sheet.IsTemplate and sheet.CanBePrinted:
+                    self._sheets["{}".format(eid_int(sheet.Id))] = sheet
+        return self._sheets
+
+    def sheets(self):
+        """[{"id", "number", "name"}] of all that can be exported, in the order that people count in."""
+        return sorted([{"id": key, "number": sheet.SheetNumber, "name": sheet.Name} for key, sheet in self._there().items() if sheet.IsValidObject], key=_order)
+
+    def sheet(self, key):
+        """The sheet with an id, or None when it is no longer there."""
+        found = self._there().get(key)
+        return found if found is not None and found.IsValidObject else None
+
+    def sets(self):
+        """[{"name", "sheets": [ids]}] of the project's view and sheet sets that have sheets, each in its own order. Revit 2022 doesn't tell that."""
+        there, found = dict((each["id"], each) for each in self.sheets()), []
+        for each in DB.FilteredElementCollector(self.doc).OfClass(DB.ViewSheetSet):
+            ordered = getattr(each, "OrderedViewList", None)
+            keys = [key for key in ["{}".format(eid_int(view.Id)) for view in ordered or []] if key in there]
+            if not keys:
+                keys = [sheet["id"] for sheet in sorted([there[key] for key in set("{}".format(eid_int(view.Id)) for view in each.Views) if key in there], key=_order)]
+            if keys:
+                found.append({"name": each.Name, "sheets": keys})
+        return sorted(found, key=lambda each: natural(each["name"]))
+
+    def active(self):
+        """The id of the sheet that is open in Revit, or "" when another view is, or another project."""
+        view = self.doc.ActiveView
+        key = "{}".format(eid_int(view.Id)) if isinstance(view, DB.ViewSheet) else ""
+        return key if self.sheet(key) is not None else ""
+
+    def setups(self):
+        """{"pdf_setups", "dwg_setups": [names]} that are saved in the project."""
+        return {"pdf_setups": sorted(DB.ExportPDFSettings.ListNames(self.doc), key=natural), "dwg_setups": sorted(DB.ExportDWGSettings.ListNames(self.doc), key=natural)}
+
+    # -- parameters
+
+    def _read(self, key, element):
+        """{name in small letters: value}. Of two with the same name, the one that says something."""
+        if key not in self._values:
+            values = self._values[key] = {}
+            for parameter in element.GetOrderedParameters():
+                name = parameter.Definition.Name.strip().lower()
+                values[name] = values.get(name) or _text_of(parameter)
+        return self._values[key]
+
+    def value_of(self, key, kind, name):
+        """What a parameter of a sheet, or of the project's information, says: "" when it is empty, None when there is none."""
+        element = self.sheet(key) if kind == "sheet" else self.doc.ProjectInformation
+        return self._read(key if kind == "sheet" else "", element).get(name.strip().lower()) if element is not None else None
+
+    def parameters(self):
+        """{"sheet_parameters", "project_parameters": [names]} that a file name can be made of."""
+        sheets = self.sheets()
+        built_in = set("{}".format(eid_int(DB.ElementId(each))) for each in (DB.BuiltInParameter.SHEET_NUMBER, DB.BuiltInParameter.SHEET_NAME))
+
+        def names(element):
+            there = [parameter for parameter in element.GetOrderedParameters() if "{}".format(eid_int(parameter.Id)) not in built_in] if element is not None else []
+            return sorted(set(parameter.Definition.Name.strip() for parameter in there), key=natural)
+        return {"sheet_parameters": names(self.sheet(sheets[0]["id"]) if sheets else None), "project_parameters": names(self.doc.ProjectInformation)}
+
+    # -- what is on a sheet
+
+    def imports(self):
+        """[(element, name)] of all CAD in the project, linked or not."""
+        if self._imports is None:
+            self._imports = [(each, each.Category.Name if each.Category is not None else "CAD") for each in DB.FilteredElementCollector(self.doc).OfClass(DB.ImportInstance)]
+        return self._imports
+
+    def clouds(self):
+        if self._clouds is None:
+            self._clouds = list(DB.FilteredElementCollector(self.doc).OfClass(DB.PointCloudInstance))
+        return self._clouds
+
+    @staticmethod
+    def _may_show(element, view, all_hidden):
+        """Whether a view may show an element, as far as its settings say. It can still be outside its crop or its range: to know that, Revit would have to work out the view, which is just what can
+        freeze it."""
+        if element.ViewSpecific:
+            return element.OwnerViewId == view.Id
+        return view.ViewType in OF_MODEL and not all_hidden and not element.IsHidden(view) and not (element.Category is not None and view.GetCategoryHidden(element.Category.Id))
+
+    def facts(self, key):
+        """What is on a sheet: {"views": [names], "cad": [{"name", "view", "linked"}], "clouds": [names of the views with point clouds]}"""
+        if key not in self._facts:
+            sheet, facts = self.sheet(key), {"views": [], "cad": [], "clouds": []}
+            views = [self.doc.GetElement(view) for view in sheet.GetAllPlacedViews()] if sheet is not None else []
+            for view in [each for each in views if each is not None] + ([sheet] if sheet is not None else []):
+                name = view.Name if view is not sheet else u"the sheet itself"
+                if view is not sheet:
+                    facts["views"].append(name)
+                facts["cad"] += [{"name": called, "view": name, "linked": each.IsLinked} for each, called in self.imports() if self._may_show(each, view, view.AreImportCategoriesHidden)]
+                if any(self._may_show(each, view, view.ArePointCloudsHidden) for each in self.clouds()):
+                    facts["clouds"].append(name)
+            self._facts[key] = facts
+        return self._facts[key]
+
+    def known(self, key):
+        """The ``facts`` of a sheet when they were looked up already, or None."""
+        return self._facts.get(key)
+
+    def look(self, key):
+        """Look a sheet's ``facts`` up. One that Revit can't tell about has none."""
+        try:
+            self.facts(key)
+        except Exception as error:
+            log(u"Sheet Export: a sheet can't be looked at: {}", error)
+            self._facts[key] = {"views": [], "cad": [], "clouds": []}
+
+
+def cautions(facts, froze, raster, formats):
+    """[{"text", "warns"}]: what a sheet has on it that can make Revit slow, or freeze it. Only one that did freeze it before is a warning: that a CAD file is on a sheet says nothing against it."""
+    found, vector = [], "pdf" in formats and not raster
+    for last in [each for each in froze if each["format"] in formats][:1]:
+        words = u"Froze Revit before, as {}{} on {}.".format(last["format"].upper(), u" ({})".format(last["how"]) if last["how"] else u"", last["when"])
+        if last["format"] == "pdf" and last["how"] == "vector":
+            found.append({"text": words + (u" Raster leaves out the step that froze." if raster else u" Choose raster for it, which leaves that step out."), "warns": not raster})
+        else:
+            found.append({"text": words, "warns": True})
+    if vector and facts and facts["cad"]:
+        names = sorted(set(each["name"] + (u" (linked)" if each["linked"] else u"") for each in facts["cad"]), key=natural)
+        found.append({"text": u"CAD in {}: {}{}.".format(counted(len(set(each["view"] for each in facts["cad"])), "view"), u", ".join(names[:2]),
+                                                         u" and {} more".format(len(names) - 2) if len(names) > 2 else u""), "warns": False})
+    if vector and facts and facts["clouds"]:
+        found.append({"text": u"A point cloud in {}.".format(counted(len(facts["clouds"]), "view")), "warns": False})
+    return found

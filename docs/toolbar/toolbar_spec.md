@@ -228,3 +228,13 @@ utility, Low risk, sandbox) in the generated firm's **Support** panel. It requir
 generated bundle is `extensions/<extension>.extension/<tab>.tab/Support.panel/Reload.pushbutton`.
 It opens no transaction. It is adapted from pyRevit and is under GPL-3.0-only
 ([ADR 0011](../decisions/0011-tools-under-gpl.md)).
+
+## Generated tool registration: Sheet Export
+
+The opt-in `sheet-export` surface registers `sheet-export` (Sheet Export, PushButton, output, Medium risk, sandbox) in the generated
+firm's **Output** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/sheet_export/`; its generated bundle is
+`extensions/<extension>.extension/<tab>.tab/Output.panel/SheetExport.pushbutton`. It exports sheets to PDF, DWG or both and combines
+the PDFs. It changes nothing in the project. Medium risk, because it replaces files of the same name in the folder that the user
+chooses, and deletes single PDFs when asked to, once the combined one has them all; live Revit verification is required before
+production use.
