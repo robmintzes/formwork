@@ -261,3 +261,11 @@ The opt-in `curve-boolean` surface registers `curve-boolean` (PushButton, elemen
 `formwork_engine/templates/curve_boolean/`; the generated bundle is `CurveBoolean.pushbutton` in
 `extensions/<extension>.extension/<tab>.tab/Elements.panel`. It makes lines or regions in a single undoable step, and deletes the selected
 curves only when asked to; live Revit verification is required before production use.
+
+## Generated tool registration: Custom Spot Elevation
+
+The opt-in `custom-spot-elevation` surface registers `custom-spot-elevation` (PushButton, annotation, Medium risk, sandbox) in the
+generated firm's **Annotation** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/spot_elevation/`; the generated bundle is `CustomSpotElevation.pushbutton` in
+`extensions/<extension>.extension/<tab>.tab/Annotation.panel`. It makes one spot elevation, and adds a label to the family of its symbol
+when the user chose one that isn't there; live Revit verification is required before production use.

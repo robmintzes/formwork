@@ -2220,6 +2220,97 @@
           "note": "Not taken: picking and drawing in Revit's own view."
         }
       ]
+    },
+    {
+      "id": "R34",
+      "title": "Custom Spot Elevation",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/AutoSpotDialog.xaml",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/tool.html.tmpl",
+            "formwork_engine/templates/spot_elevation/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/auto_spot_dialog.py",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/script.py.tmpl",
+            "formwork_engine/templates/spot_elevation/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/auto_spot_model.py",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/words.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/auto_spot_rules.json",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/labels.json.tmpl"
+          ],
+          "note": "Without its notes on where the labels come from."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/auto_spot_rules.py",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/words.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/spot_elevation.py",
+            "formwork_engine/templates/spot_elevation/spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/spot_elevation.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/spot_elevation.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/script.py.tmpl",
+            "formwork_engine/templates/spot_elevation/reader.py.tmpl",
+            "formwork_engine/templates/spot_elevation/symbols.py.tmpl",
+            "formwork_engine/templates/spot_elevation/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/spot_core.py",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/words.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/spot_references.py",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/reader.py.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }
