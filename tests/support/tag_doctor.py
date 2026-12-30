@@ -58,7 +58,7 @@ def loaded(profile: Profile, doc, alerts: list | None = None):
             script = importlib.import_module("doctor_script")
             script.logged, script.uidoc = [], script.revit.uidoc
             script.remembered.FOLDER = str(Path(directory, "remembered"))
-            for module in (script, script.views, script.writer, script.remembered, sys.modules[package + ".changes"]):
+            for module in (script, script.reader, script.views, script.writer, script.remembered, sys.modules[package + ".changes"]):
                 module.log = lambda text, *args: script.logged.append(text.format(*args))
             yield script
         finally:
@@ -86,7 +86,7 @@ def fill(doc, sheets: int, tags: int) -> None:
 class PreviewHost:
     """The tool behind the browser preview. It opens on two plans and an elevation on sheets, with a tag of nearly every kind of problem, and five material tags on a sheet that isn't read yet. ``?many`` has
     forty more sheets with a thousand tags; ``?fine`` nothing wrong; ``?none`` no tags at all; ``?refuses`` a Revit that doesn't move, reattach or delete anything; ``?blank`` one that draws
-    sheets only at the second look. A call takes a moment, as in Revit. Every fourth action finds that somebody has filled in a mark meanwhile."""
+    sheets only at the second look; ``?links`` five links, of the user's firm, of another one, and two of which nobody can tell. A call takes a moment, as in Revit. Every fourth action finds that somebody has filled in a mark meanwhile."""
 
     def __init__(self, profile: Profile, query: str = ""):
         self.doc = doc = revit_doctor.project()
@@ -101,6 +101,8 @@ class PreviewHost:
             doc.never_again = doc.refuses_tags = True
             doc.stays = [kind._name for kind in doc.kinds.values()]
             doc.refuses = {"delete": [tag.Id for tag in doc.lost]}
+        if query == "links":
+            revit_doctor.add_links(doc)
         doc.late = query == "blank"
         self._loaded = loaded(profile, doc)
         self.script = script = self._loaded.__enter__()

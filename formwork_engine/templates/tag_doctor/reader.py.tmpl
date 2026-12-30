@@ -10,6 +10,7 @@ from pyrevit import DB
 
 from {{ package }}.changes import refused
 from {{ package }}.compat import eid_int
+from {{ package }}.log import log
 import {{ ns }}_doctor_rules as rules
 
 __author__ = {{ author_literal }}
@@ -157,6 +158,30 @@ def frame_of(view, plane):
 
 def is_outside(point, frame, margin):
     return point[0] < frame[0] - margin or point[0] > frame[1] + margin or point[1] < frame[2] - margin or point[1] > frame[3] + margin
+
+
+# -- whose model it is ------------------------------------------------------------------------
+
+def signs_of(doc, name):
+    """What owners.py wants of a model. It is only for a guess, so what can't be read of a link is empty and costs nothing else."""
+    found = {"name": name}
+    for key, ask, nothing in (("number", lambda: doc.ProjectInformation.Number, ""), ("organization", lambda: doc.ProjectInformation.OrganizationName, ""),
+                              ("worksets", lambda: [workset.Name for workset in DB.FilteredWorksetCollector(doc).OfKind(DB.WorksetKind.UserWorkset)] if doc.IsWorkshared else [], [])):
+        try:
+            found[key] = ask() or nothing
+        except Exception as error:
+            log(u"Tag Doctor: the {} of {} can't be read: {}", key, name, error)
+            found[key] = nothing
+    return found
+
+
+def key_of(doc):
+    """What a project is remembered by: its central model, or its file. "" for one that was never saved."""
+    if doc.IsModelInCloud:
+        cloud = doc.GetCloudModelPath()
+        return u"cloud:{}/{}".format(cloud.GetProjectGUID(), cloud.GetModelGUID())
+    central = doc.GetWorksharingCentralModelPath() if doc.IsWorkshared else None
+    return ((DB.ModelPathUtils.ConvertModelPathToUserVisiblePath(central) if central is not None else "") or doc.PathName or "").lower()
 
 
 # -- what is looked up once --------------------------------------------------------------------
@@ -451,7 +476,7 @@ def _of_element(project, tag, seen):
         element, doc, link, why = _look_up(project, reference.ElementId, reference.LinkedElementId if is_linked else None)
         if why:
             return {"kind": kind, "why": why}
-        things.append(_thing(doc, element, link, is_named))
+        things.append(_thing(doc, element, link, is_named or is_linked and kind == "material"))
         if element is not None and asks and kind == "material":
             materials, is_known = materials_at(doc, element, reference, is_linked)
             empty, sure = empty + _empty_of_materials(materials, seen["text"]), sure and is_known

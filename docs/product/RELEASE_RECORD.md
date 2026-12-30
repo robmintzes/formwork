@@ -1155,8 +1155,10 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   one after the other; Go to, Select, the refresh by moving a tag out and back; only tags that lost what they were on can be deleted.
 - **Kept, because it was measured in Revit there** (2024 and 2025) and is in no documentation: that material tags have no text, or an old one, before their view is drawn; the two waits; that a tag that lost
   something in a link gives no reference; where a text note lies about its insertion point; that `ShowElements` asks in a box of its own.
-- **Not taken, for Rob to decide:** whose model a link is, with what follows from it (finishes on another firm's model, tags that read a linked model, walls in one plane, labels that a team shares): it
-  rests on Rockwell's worksets, folders and job numbers. Annotations that stand in for tags and the check of finish codes: they rest on Rockwell's prefixes. The Excel file, and the evidence mode.
+- **Whose model a link is (2026-12-30, on Rob's word):** the source goes by Rockwell's own names (`RG-` worksets, `Z-Link`, `RWG`), which mean nothing elsewhere. Here each link is compared with the open
+  project: Organization Name, how the worksets are named, job number. Where there is nothing to go by, or the signs contradict each other, the tool asks; the source says "Others". Answers stay on the user's
+  computer; the source shares them through a store on Rockwell's network. A material tag on another firm's model is worth a look (Rob) and doesn't count as printing wrong; the source counts it.
+- **Not taken:** the rest that follows from it in the source: a line for every tag that reads a linked model, and the check for walls in one plane. Annotations that stand in for tags and the check of finish codes: they rest on Rockwell's prefixes. The Excel file, and the evidence mode.
 - **Written anew:** all of it.
 - **Changed, because it could do harm:**
   - Delete believes Revit's answer to the commit. The source reported "Deleted" also when Revit had taken it back. A tag that is on several elements and lost one can't be deleted any more.
@@ -1167,7 +1169,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Changed in what is found:** a room tag that prints "101?" counts; the source passed it. A partial "?" counts as wrong. A mark is compared as a whole word. A tag whose element could be on a closed workset, also in a
   link, or in a link inside a link, is never called lost. Keynotes and painted faces are told apart. A tag in a plan that is on several sheets in parts belongs to the sheet that shows it.
 - **Changed in the run:** the scan goes in short steps, so that it can be stopped and shows how far it is. The source did it in one call.
-- **Verification:** `tests/test_tag_doctor_rules.py`; `tests/test_tag_doctor_run.py` on a stand-in for Revit; `tests/test_tag_doctor_page.py`; its Python but the
+- **Verification:** `tests/test_tag_doctor_rules.py` and `tests/test_tag_doctor_owners.py`; `tests/test_tag_doctor_run.py` on a stand-in for Revit; `tests/test_tag_doctor_page.py`; its Python but the
   window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 
 ## Not imported (remaining material)

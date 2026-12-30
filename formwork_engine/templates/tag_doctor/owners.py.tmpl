@@ -1,0 +1,136 @@
+# -*- coding: utf-8 -*-
+"""Tag Doctor: whose model a link is, without Revit.
+
+Every firm names its files and worksets in its own way, so nothing here knows any firm's names. The open project is the user's own, and each link is compared with it. What comes out is a guess and the
+reason for it. When there is nothing to go by, or the signs contradict each other, it says so, and the user's answer counts more than any guess.
+
+What Revit says of a model, as reader.signs_of finds it, for the open project and for each link: {"name": of its file, "number": the Project Number, "organization": the Organization Name,
+"worksets": [names], none when it isn't workshared}. All of it can be empty.
+"""
+from __future__ import absolute_import, division, print_function
+import re
+
+__author__ = {{ author_literal }}
+
+OURS, THEIRS = "ours", "theirs"
+ANSWERED = "You said so."
+DEFAULTS = "shared levels and grids", "workset1"        # what Revit itself calls the first two. In another language they only make for fewer guesses
+FEW = 3                                                 # names that can be the same by accident are fewer
+# Starts of names that say what is in a workset, and not whose it is.
+DISCIPLINES = "ar", "arc", "arch", "id", "int", "st", "str", "struct", "me", "mep", "mech", "el", "elec", "pl", "plumb", "fp", "ffe", "la", "land", "ci", "civ", "civil", "link", "links"
+MOST_PROJECTS = 200
+
+
+# -- worksets ------------------------------------------------------------------------------------
+
+def _own_names(model):
+    """{name in small letters: name} of the worksets that somebody named."""
+    names = [u" ".join(name.split()) for name in model["worksets"]]
+    return dict((name.lower(), name) for name in names if name and name.lower() not in DEFAULTS)
+
+
+def _start(name):
+    """What a firm puts before its names, "rg" of "RG-Walls", or ""."""
+    found = re.match(r"([^\W\d_][^\W_]+)\s*[-_.:]", name, re.UNICODE)
+    return found.group(1).lower() if found is not None and found.group(1).lower() not in DISCIPLINES else ""
+
+
+def _usual_start(names):
+    """The start that at least a third of the names have, or ""."""
+    starts = [_start(name) for name in names]
+    most = max(sorted(set(starts) - set([""])) or [""], key=starts.count)
+    return most if starts.count(most) >= max(FEW, len(names) / 3.0) else ""
+
+
+def _by_worksets(host, link):
+    """(whose, [names that show it]), or None when they say nothing."""
+    here, there = _own_names(host), _own_names(link)
+    if len(here) < FEW or not there:
+        return None
+    usual = _usual_start(here)
+    started = [name for name in there if usual and _start(name) == usual]
+    alike = [name for name in there if name in here or name in started]
+    if len(alike) * 2 >= len(there) and (started or len(alike) >= FEW):
+        return OURS, [there[name] for name in sorted(alike)[:2]]
+    if len(alike) * 10 <= len(there):
+        return THEIRS, [there[name] for name in sorted(set(there) - set(alike))[:2]]
+    return None
+
+
+# -- the firm's name, and the job number ---------------------------------------------------------
+
+def _is_same_firm(one, other):
+    """Rockwell Group is Rockwell Group, LLC."""
+    fewer = min(len(one), len(other))
+    return one[:fewer] == other[:fewer]
+
+
+def _words(text):
+    return re.findall(r"\w+", text.lower(), re.UNICODE)
+
+
+def numbers_of(model):
+    """The job numbers in the name of a file and in its Project Number: 4 to 7 digits on their own. A year is none, and neither is one that only counts files, such as 0001."""
+    found = [part for part in re.findall(r"[^\W_]+", u"{} {}".format(model["name"], model["number"]), re.UNICODE) if re.match(r"[0-9]{4,7}$", part)]
+    return [number for number in found if int(number) >= 1000 and not (len(number) == 4 and 1950 <= int(number) < 2100)]
+
+
+# -- the guess -----------------------------------------------------------------------------------
+
+def _signs(host, link):
+    """[(whose, the reason as a sentence)] of what the user's firm can be told from another by, the strongest first."""
+    found, here, there = [], _words(host["organization"]), _words(link["organization"])
+    if here and there:
+        is_same = _is_same_firm(here, there)
+        found.append((OURS if is_same else THEIRS, (u"Same Organization Name as this project: {}." if is_same else u"Its Organization Name is {}.").format(link["organization"].strip())))
+    names = _by_worksets(host, link)
+    if names is not None:
+        whose, said = names[0], u", ".join(names[1])
+        found.append((whose, (u"Its worksets are named like this project's: {}." if whose == OURS else u"Its worksets aren't named like this project's: {}.").format(said)))
+    return found
+
+
+def guess(host, links, answers):
+    """{name of a link: {"whose": OURS, THEIRS or "" when nobody can tell, "why": in a sentence}}. ``links`` is {name: what Revit says of it}, and ``answers`` {name: what the user said}."""
+    found = {}
+    for name, link in links.items():
+        signs = _signs(host, link)
+        if name in answers:
+            found[name] = {"whose": answers[name], "why": ANSWERED}
+        elif len(set(whose for whose, _ in signs)) > 1:
+            first, second = [why for _, why in signs]
+            found[name] = {"whose": "", "why": u"{} But {}".format(first, second[0].lower() + second[1:])}
+        else:
+            found[name] = {"whose": signs[0][0], "why": signs[0][1]} if signs else {"whose": "", "why": ""}
+    # A number that another firm's file has, too, is that of the job for everybody.
+    everybody = set(number for name, link in links.items() if found[name]["whose"] == THEIRS for number in numbers_of(link))
+    for name, link in links.items():
+        if not found[name]["why"]:
+            same = [number for number in numbers_of(host) if number in numbers_of(link) and number not in everybody]
+            found[name] = {"whose": OURS, "why": u"Same job number as this project: {}.".format(same[0])} if same else {"whose": "", "why": "Nothing to go by."}
+    return found
+
+
+# -- what the user said, for next time -----------------------------------------------------------
+
+def _projects(kept):
+    """[(project, {name of a link: whose})] of what was remembered, as far as it makes sense."""
+    entries = kept.get("projects")
+    return [(each["project"], dict((name, whose) for name, whose in each["links"].items() if whose in (OURS, THEIRS)))
+            for each in (entries if isinstance(entries, list) else []) if isinstance(each, dict) and isinstance(each.get("links"), dict) and hasattr(each.get("project"), "lower")]
+
+
+def answers_in(kept, project):
+    """{name of a link: whose} of what the user said in a project before."""
+    return dict(_projects(kept)).get(project, {})
+
+
+def with_answer(kept, project, name, whose, fits):
+    """What to remember now: the same with one more answer. The project comes last, and those that were asked about longest ago are forgotten when there are too many, or when it doesn't ``fits`` any more."""
+    others = [each for each in _projects(kept) if each[0] != project]
+    entries = others[1 - MOST_PROJECTS:] + [(project, dict(list(answers_in(kept, project).items()) + [(name, whose)]))]
+    while True:
+        made = {"projects": [{"project": key, "links": links} for key, links in entries]}
+        if len(entries) < 2 or fits(made):
+            return made
+        entries = entries[1:]

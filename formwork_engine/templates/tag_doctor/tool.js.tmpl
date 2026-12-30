@@ -300,7 +300,6 @@
   function paintShow() {
     var listed = !!S.list && S.list.causes.length > 0;
     show($("step-show"), listed);
-    mark($("step-where"), "td-last", !listed);
     if (!listed) return;
     var holder = $("show-list"), counts = S.list.counts;
     var key = JSON.stringify(S.data.findings.map(function (finding) { return counts[finding.id]; }));
@@ -319,6 +318,74 @@
     checkRadios(holder, S.show);
     $("group-problem").checked = S.group === "problem";
     $("group-sheet").checked = S.group === "sheet";
+  }
+
+  // Whose model each link is. Python guesses, and what the user says counts more.
+  function linkRow(holder, each, number) {
+    var item = make("li", "", "", holder), title = make("p", "td-links__name", each.name, item);
+    title.id = "link-" + number;
+    var switches = make("div", "ws-segment", "", item);
+    switches.setAttribute("role", "radiogroup");
+    switches.setAttribute("aria-labelledby", title.id);
+    switches.setAttribute("aria-describedby", "why-" + number);
+    make("span", "ws-segment__indicator", "", switches).setAttribute("aria-hidden", "true");
+    [["ours", "Yours"], ["theirs", "Another firm's"]].forEach(function (side) {
+      var label = make("label", "", "", switches), input = make("input", "", "", label);
+      input.type = "radio";
+      input.name = "td-link-" + number;
+      input.value = side[0];
+      input.checked = each.whose === side[0];
+      input.setAttribute("data-at", "link " + side[0] + " " + each.name);
+      input.addEventListener("change", function () { setOwner(each.name, side[0]); });
+      make("span", "", side[1], label);
+    });
+    var why = make("p", "td-links__why" + (each.whose ? "" : " td-links__why--ask"), each.why + (each.whose ? "" : " Whose is it?"), item);
+    why.id = "why-" + number;
+  }
+  function openLinks() { return S.list ? S.list.links.filter(function (each) { return !each.whose; }) : []; }
+  function paintLinks() {
+    var links = S.list ? S.list.links : [], listed = !$("step-show").hidden, open = openLinks().length;
+    show($("step-links"), links.length > 0);
+    mark($("step-where"), "td-last", !listed && !links.length);
+    mark($("step-show"), "td-last", !links.length);
+    $("step-links").inert = !!S.loop;
+    if (!links.length) return;
+    text($("index-links"), listed ? "03" : "02");
+    text($("links-words"), open ? "Tag Doctor can't tell if " + (links.length === 1 ? "this link is" : (open === 1 ? "one" : num(open)) + " of these links " + (open === 1 ? "is" : "are")) +
+      " yours. Say it once, and it is remembered for this project." : "Tag Doctor compares each link with this project. If it is wrong about one, say so here.");
+    var key = JSON.stringify(links);
+    if (S.drawn.links === key) return;
+    S.drawn.links = key;
+    rebuild($("links"), function () {
+      links.forEach(function (each, number) { linkRow($("links"), each, number); });
+      ui.wireSegments($("links"));
+    });
+  }
+  // The question stands in the rail, which can be out of sight.
+  function toLinks() {
+    var open = openLinks()[0];
+    if (S.loop || S.broken || !open) return;
+    var first = controlAt($("links"), "link ours " + open.name);
+    first.closest("li").scrollIntoView({ block: "nearest" });
+    focusOn(first);
+  }
+  function setOwner(name, whose) {
+    if (S.broken || S.loop) return;
+    var run = S.run;
+    S.notice = "";
+    bridge.call("set_owner", { name: name, whose: whose }).then(function (list) {
+      if (!live(run)) return;
+      takeList(list);
+      paint();
+      say(name + (whose === "ours" ? " is yours. " : " is another firm's. ") + sentence(headline().words));
+    }, function (error) {
+      report("set_owner failed: " + reasonOf(error), error.stack);
+      if (!live(run)) return;
+      S.notice = sentence(reasonOf(error));
+      S.drawn.links = "";             // the switch goes back to what is so
+      paint();
+      sayNote();
+    }).catch(breakDown);
   }
 
   /* ================================================================
@@ -587,6 +654,9 @@
     var other = !S.loop && S.scope !== S.listScope;
     text($("headline-scope"), other ? "The list is for " + S.listWords + ". Look again to see " + scopeWords(S.scope) + "." : "");
     show($("headline-scope"), other);
+    var open = S.loop ? [] : openLinks();
+    if (open.length) text($("links-ask"), "Tag Doctor can't tell if " + (open.length === 1 ? open[0].name + " is" : num(open.length) + " of the links are") + " yours.");
+    show($("headline-links"), open.length > 0);
   }
   function everything() { return S.more || !S.list.reading.sheets; }
   function paintReading() {
@@ -697,6 +767,7 @@
     if (S.data) {
       paintScopes();
       paintShow();
+      paintLinks();
     }
     paintPane();
     paintFoot();
@@ -1136,8 +1207,8 @@
     S.list.causes.forEach(function (cause) {
       cause.rows.forEach(function (row) {
         if (pending.ids.indexOf(row.id) < 0) return;
-        if (prints.indexOf(cause.finding) < 0) other += 1;
-        else wrong.push(row);
+        if (prints.indexOf(cause.finding) >= 0) wrong.push(row);
+        else if (cause.finding !== "foreign") other += 1;        // that one prints right
       });
     });
     // A material tag is not read again until its sheet is.
@@ -1298,6 +1369,7 @@
       if (S.list && S.list.reading) read(everything());
     });
     on("btn-stop", "click", stopLoop);
+    on("btn-links", "click", toLinks);
     on("btn-look", "click", press);
     on("btn-close", "click", close);
     on("btn-goto", "click", toReport);

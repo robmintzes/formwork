@@ -1,8 +1,7 @@
 # Source parity and tool ports
 
-Merged to `main` on 2026-12-29, on Rob's word: PRs #11, #12, #14 to #29 and #31 to #34, with merge commits, so the commit ids in the records stay
-valid. Every tool that Rob has cleared is in. Open since then: `robmintzes/last-reviews`, what the last code reviews of Tag Doctor, Legend Labels, Materials Batch
-and Auto Tag found.
+Merged to `main` on Rob's word: PRs #11, #12, #14 to #29 and #31 to #34 on 2026-12-29, and #35 on 2026-12-30, with merge commits, so the commit ids in the records stay
+valid. Every tool that Rob has cleared is in. Open since then: `robmintzes/link-owner`, whose model a link is in Tag Doctor.
 
 ## Goal
 
@@ -34,7 +33,7 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 
 ## Open
 
-1. **Live runs, ready to do, on throwaway models.** `D:/Live Check/BIMxBert` holds the PR #34 version, and Rob's pyRevit
+1. **Live runs, ready to do, on throwaway models.** `D:/Live Check/BIMxBert` holds the PR #35 version, and Rob's pyRevit
    loads that folder (settings backed up beside the original as
    `pyRevit_config.ini.bak-2026-12-27-before-bimxbert-live-check`). In Revit 2024 to 2027: Web Tool
    Demo first, then Array Along Path, Copy Filters, InPlace to Loadable, Renumber Along Path,
@@ -50,7 +49,7 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    Spline to Arcs #883, Material Legend #885, Type Mark Sync #886, Materials Batch #887,
    Auto Tag #888, Legend Labels #889, Replace Element #890, Tag Doctor #891. Rob gives #877 to an agent there: Revit 2027 has
    no `Curve.Intersect` that the source calls, and in any year it can delete on the wrong side of a boundary.
-4. **The last code reviews** (Rob's word, 2026-12-29), of the fixes that nobody had seen, at `df91075`. What they found is fixed on `robmintzes/last-reviews`. No other
+4. **The last code reviews** (Rob's word, 2026-12-29), of the fixes that nobody had seen, at `df91075`. What they found is fixed (PR #35). No other
    model has seen these fixes. They are small, and the advice to Rob is to go on in Revit now: another review can't replace that.
    - Auto Tag (Gemini 4 Neon): yes to a real project, after the live checks. Four small findings.
    - Materials Batch (Claude Fable 5.2): yes to a real project, after two live checks: that the real Excel passes the comparison of each new version, which our own test
@@ -68,8 +67,9 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    **Tag Doctor** can delete tags, so it is the one to be careful with. In Revit, look first at: a tag of an element in a link, in a
    closed workset and in a link inside a link (none of them may be offered for deletion); a tag with two elements of which one is gone; whether Refresh changes a
    “?” at all; and how long Revit takes to open a sheet, because the times that the window gives are an estimate that has never met Revit.
-   **Next, if Rob says so:** telling the firm's own links from other people's. The source goes by Rockwell's names (`RG-` worksets, `Z-Link`, job numbers). Proposed for any firm: compare each
-   link with the open project, show the guess with its reason and a switch, keep the answer on this computer, and say nothing where there is nothing to go by.
+   **Whose links** (Rob, 2026-12-30: build it as proposed, and a material tag on another firm's model is "worth a look"). It compares each link with the open project, shows the guess with its reason and a
+   switch, keeps the answer on this computer, and asks where there is nothing to go by. The guessing has met no real project yet: that is the first thing to look at in Revit, with links of several
+   consultants. The limits (half of the worksets, a tenth, a third for a common start) are in `owners.py.tmpl`.
 
 6. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
    decided; whether to make it MIT is Rob's to say. Its template inventory, planner and runner would suit other
@@ -144,3 +144,4 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
   round and of the interface review have been seen by no other model.
 - 2026-12-29: PRs #28, #29 and #31 to #34 merged. Last code reviews of four tools: Tag Doctor by GPT-6.3 Astra (7 findings), Auto Tag by Gemini 4 Neon (4), Legend Labels
   (3) and Materials Batch (3) by Claude Fable 5.2. 15 of the 17 fixed by Opus; the other two are a guess about Revit that is on the live list, and a cosmetic one.
+- 2026-12-30: PR #35 merged, and the Live Check folder made anew from it. Tag Doctor: whose model a link is, by Opus.

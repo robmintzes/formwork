@@ -511,13 +511,33 @@ class UIDocument(object):
 
 # -- the project ---------------------------------------------------------------------------------
 
+class Workset(object):
+    def __init__(self, name, is_open=True):
+        self.Name, self.IsOpen = name, is_open
+
+
 class Document(revit_curves.Document):
-    """``year`` decides which collectors there are. ``worksets`` are plain(IsOpen) each."""
+    """``year`` decides which collectors there are. ``worksets`` are Worksets, ``central`` is the path of the central model, and ``cloud`` (project, model) when it is in the cloud."""
+    PathName, central, cloud = "", None, None
 
     def __init__(self, title="Harbor Library"):
         revit_curves.Document.__init__(self, title)
         self.pulls = False
         self.keeps_lost, self.year, self.late, self.never_again, self.refuses_tags, self.stays, self.IsDetached, self.newer, self.worksets, self.warnings = False, 2026, False, False, False, (), False, {}, [], []
+        self.ProjectInformation = plain(Number="", OrganizationName="")
+
+    def share(self, *names):
+        self.IsWorkshared, self.worksets = bool(names), [Workset(name) for name in names]
+
+    IsModelInCloud = property(lambda self: self.cloud is not None)
+
+    def GetCloudModelPath(self):
+        return plain(GetProjectGUID=staticmethod(lambda: self.cloud[0]), GetModelGUID=staticmethod(lambda: self.cloud[1]))
+
+    def GetWorksharingCentralModelPath(self):
+        if not self.IsWorkshared:
+            raise Refusal("The document is not workshared.")
+        return plain(path=self.central) if self.central is not None else None
 
     def add(self, element):
         key = revit_curves.Document.add(self, element)
@@ -626,6 +646,7 @@ def modules(doc, alerts=None):
     db.BuiltInCategory = plain(**dict((name, name) for name in CATEGORIES))
     db.WorksetKind, db.AttachmentType, db.LeaderEndCondition = plain(UserWorkset="UserWorkset"), plain(Attachment="Attachment", Overlay="Overlay"), plain(Free="Free", Attached="Attached")
     db.FilteredWorksetCollector = lambda source: plain(OfKind=staticmethod(lambda kind: list(source.worksets)))
+    db.ModelPathUtils = plain(ConvertModelPathToUserVisiblePath=staticmethod(lambda path: path.path))
     db.BuiltInFailures = plain(RoomFailures=plain(**dict((name, plain(Guid=name)) for name in ("RoomsInSameRegion", "RoomsInSameRegionRooms", "RoomsInSameRegionAreas"))))
     db.ElementTransformUtils = plain(MoveElement=staticmethod(move_element))
     db.CheckoutStatus = plain(OwnedByOtherUser="OwnedByOtherUser")
@@ -700,3 +721,27 @@ def project():
     doc.uidoc = UIDocument(doc, first)
     doc.ActiveView = first
     return doc
+
+
+def add_links(doc):
+    """More links in ``project()``, and a tag of a material in each: one of the same firm by its worksets, one by its job number, one of another firm by its name, one whose signs contradict
+    each other, and ARCH, of which nothing is known. The first and the third material have no description, and a second tag in the third prints right. ``doc.more`` is what was made."""
+    doc.PathName, doc.ProjectInformation = "C:\\Projects\\Harbor\\Harbor Library.rvt", plain(Number="24102", OrganizationName="Quill & Moor")
+    doc.share("Shared Levels and Grids", "Workset1", "QM-Walls", "QM-Ceilings", "QM-Furniture", "Z-Link Architect")
+    view, found = doc.views["lobby"], {}
+    for place, (name, number, firm, worksets) in enumerate((
+            ("Harbor_FFE", "", "", ("Shared Levels and Grids", "QM-Furniture", "QM-Lighting")), ("Harbor_Guest Rooms_24102_R2026", "", "", ()),
+            ("Harbor_AOR_0101880", "0101880", "Ellis Vance Architects", ("Shared Levels and Grids", "Core", "Shell")), ("Harbor_Landscape", "", "Ellis Vance Architects", ("QM-Walls", "QM-Planting")))):
+        source = Document(name)
+        source.ProjectInformation = plain(Number=number, OrganizationName=firm)
+        source.share(*worksets)
+        link = RevitLinkInstance(doc, name, source, XYZ(0, 300 + 50 * place, 0))
+        paint = Material(source, "Paint - " + name, "PT-{0}".format(20 + place), "WARM GRAY" if place % 2 else "")
+        wall = Thing(source, FamilySymbol(source, "Basic Wall", "Partition", "Walls", **{TYPE_MARK: "W9"}), (0, 0), (40, 1), [paint], **{MARK: ""})
+        wall.faces = {0: paint, 1: Material(source, "Plaster", "PL-3", "SMOOTH")}
+        found[name] = plain(source=source, link=link, paint=paint, wall=wall,
+                            tag=IndependentTag(doc, doc.kinds["MaterialTags"], view, [Reference(wall, link, 0)], (10 * place, 300, 0), (MARK, DESCRIPTION)))
+    third = found["Harbor_AOR_0101880"]
+    third.fine = IndependentTag(doc, doc.kinds["MaterialTags"], view, [Reference(third.wall, third.link, 1)], (60, 300, 0), (MARK, DESCRIPTION))
+    doc.more = found
+    return found

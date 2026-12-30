@@ -14,21 +14,26 @@
 
 ``notes`` are the text notes in those views: {"id", "view", "views": the ids of all that show it, "text", "at", "along": the direction of its lines, both as (across, up), "box": (left, right, bottom, top) from ``at``, in feet}.
 
+``owners`` is {name of a link: "ours", "theirs" or "" when nobody can tell}, as owners.py has it.
+
 ``views`` is {id: {"name", "sheet": number of the sheet that it is on, or "", "sheet_name", "sheet_id", "model": whether it shows the model, so that tags belong in it, "drawn", "scale"}}.
 
-A tag has one finding, the first that applies: what keeps it from being judged comes before what is wrong with it.
+A tag has one finding, the first that applies: what keeps it from being judged comes before what is wrong with it. Whose model it is on changes what there is to say and to do in Revit, but never the
+action that this tool offers.
 """
 from __future__ import absolute_import, division, print_function
 import re
 
 from {{ package }}.words import counted, natural
+from {{ ns }}_doctor_owners import OURS, THEIRS
 
 __author__ = {{ author_literal }}
 
 LOST, PLACE, NOTHING, PART, COVERED, HIDDEN, TYPED, UNREAD, UNKNOWN = "lost", "place", "nothing", "part", "covered", "hidden", "typed", "unread", "unknown"
+FOREIGN = "foreign"
 # In the order that they are listed, and what the page calls them. The first five make a sheet print wrong.
 FINDINGS = ((COVERED, "Covered by a text note"), (LOST, "Lost what they were on"), (NOTHING, u"Print “?” or nothing"), (PART, u"Part of the tag prints “?”"),
-            (PLACE, "Room or area problem"), (TYPED, "Typed where a tag belongs"), (HIDDEN, "Not shown in their view"), (UNKNOWN, "Can't be judged"))
+            (PLACE, "Room or area problem"), (FOREIGN, "On another firm's model"), (TYPED, "Typed where a tag belongs"), (HIDDEN, "Not shown in their view"), (UNKNOWN, "Can't be judged"))
 WRONG = COVERED, LOST, NOTHING, PART, PLACE
 REFRESH, REATTACH, DELETE = "refresh", "reattach", "delete"
 MATERIAL = "material"       # what is empty when something has none
@@ -94,6 +99,20 @@ def _finding(finding, key, title, fix, action="", what=""):
     return {"finding": finding, "cause": (finding,) + key, "title": title, "fix": fix, "action": action, "what": what}
 
 
+def _owner_of(tag, owners):
+    """(name of the link, whose it is) when all that a tag is on is in one link and somebody knows whose that is, or ()."""
+    links = set(each["link"] for each in tag["on"])
+    link = min(links) if len(links) == 1 else ""
+    return (link, owners[link]) if owners.get(link) else ()
+
+
+def _do(there, what, then=""):
+    """What to do about something, where it is and by whom it can be done. ``what`` begins with a verb, and ``there`` is what _owner_of says."""
+    if not there:
+        return what[0].upper() + what[1:] + "." + then
+    return (u"That is in {}, another firm's model: ask them to {}." if there[1] == THEIRS else u"In {}, which is yours, {}.").format(there[0], what) + then
+
+
 def _names(things, most=3):
     names = sorted(set(things), key=natural)
     shown = u", ".join(names[:most])
@@ -114,38 +133,39 @@ def _lost(tag):
                     DELETE)
 
 
-def _prints(tag, state):
-    """The finding for a tag that prints a question mark or nothing."""
+def _prints(tag, state, there):
+    """The finding for a tag that prints a question mark or nothing. ``there`` is what _owner_of says."""
     finding, empty = PART if state == "part" else NOTHING, tag["empty"]
     if not empty:
         return _finding(finding, ("stale", tag["kind"]), "The values that such a tag usually shows are filled in, so these may only be out of date.",
                         "Refresh them. If that doesn't help, the tag shows another value, and that one is empty.", REFRESH)
     values = sorted(set(each["value"] for each in empty))
     if values == [MATERIAL]:
-        return _finding(finding, (MATERIAL,), "What they point at has no material of its own.", "Give it a material, or point the tag at something that has one.")
-    fill = u"Fill in the {}".format(" and the ".join(values))
+        return _finding(finding, (MATERIAL,) + there, "What they point at has no material of its own.", _do(there, "give it a material, or point the tag at something that has one"))
+    fill = u"fill in the {}".format(" and the ".join(values))
     if tag["kind"] in ("element", "keynote"):
         # Each has its own element, so what they have in common is the value that is empty.
         where = _names([each["category"] for each in tag["on"]] or [tag["category"]])
         title = u"What they are on has no {} ({}).".format(" and no ".join(values), where)
         if tag["filled"]:           # nobody can tell which of the two such a tag shows
-            return _finding(finding, ("empty or stale", where) + tuple(values), title + " If they show something else, they may only be out of date.",
-                            u"{} of each. If the tag doesn't show that, refresh it.".format(fill), REFRESH)
-        return _finding(finding, ("empty", where) + tuple(values), title,
-                        fill + (" of its type. A keynote of a material, or one that somebody chose, has its own." if tag["kind"] == "keynote" else " of each."))
+            return _finding(finding, ("empty or stale", where) + tuple(values) + there, title + " If they show something else, they may only be out of date.",
+                            _do(there, fill + " of each", " If the tag doesn't show that, refresh it."), REFRESH)
+        return _finding(finding, ("empty", where) + tuple(values) + there, title,
+                        _do(there, fill + " of its type", " A keynote of a material, or one that somebody chose, has its own.") if tag["kind"] == "keynote" else _do(there, fill + " of each"))
     of = sorted(set(each["of"] for each in empty), key=natural)
+    instead = " Or tag a finish of your own." if tag["kind"] == "material" and there and there[1] == THEIRS else ""
     if tag["kind"] == "material" and (len(of) > 1 or not tag["sure"]):
         # Revit doesn't say which of the materials there a tag points at.
-        return _finding(finding, ("materials",) + tuple(of), u"What they point at has several materials, and no {} here: {}.".format(" or ".join(values), _names(of)),
-                        "If that is the one that the tag points at, fill it in. If not, refresh the tag.", REFRESH)
-    return _finding(finding, ("empty", of[0]) + tuple(values), u"{} has no {}.".format(of[0], " and no ".join(values)), fill + ".")
+        return _finding(finding, ("materials",) + tuple(of) + there, u"What they point at has several materials, and no {} here: {}.".format(" or ".join(values), _names(of)),
+                        _do(there, "fill it in, if that is the one that the tag points at", " If it isn't, refresh the tag." + instead), REFRESH)
+    return _finding(finding, ("empty", of[0]) + tuple(values) + there, u"{} has no {}.".format(of[0], " and no ".join(values)), _do(there, fill, instead))
 
 
 PLACES = {
-    "unplaced": ("{} isn't placed.", "Place it again, or delete the tag in Revit."),
-    "open": ("{} isn't enclosed.", "Close the walls or the separation lines around it."),
-    "twice": ("{} shares its walls with another one.", "Delete one of the two, or put walls or separation lines between them."),
-    "outside": ("They are outside their room.", "Move each into its room, or give it a leader."),
+    "unplaced": ("{} isn't placed.", "place it again, or delete the tag in Revit"),
+    "open": ("{} isn't enclosed.", "close the walls or the separation lines around it"),
+    "twice": ("{} shares its walls with another one.", "delete one of the two, or put walls or separation lines between them"),
+    "outside": ("They are outside their room.", "move each into its room, or give it a leader"),
 }
 
 
@@ -155,7 +175,7 @@ def _said(notes):
     return u"The note says “{}”.".format(on_one_line(notes[0]["text"])) + (" There {} more.".format("is 1" if more == 1 else "are {}".format(more)) if more else "") if notes else ""
 
 
-def judge(tag, notes=()):
+def judge(tag, notes=(), owners=None):
     """What is wrong with a tag: {"finding", "cause", "title", "fix", "action", "what"}, or None when it is fine. ``notes`` are those that lie over its head."""
     if tag["why"]:
         return _finding(UNKNOWN, (tag["why"],), tag["why"], "")
@@ -164,18 +184,21 @@ def judge(tag, notes=()):
         return dict(found, what=u" ".join([part for part in (found["what"], _said(notes).replace("The note says", "A note over it says")) if part]))
     if tag["hidden"]:
         return _finding(HIDDEN, (tag["hidden"],), tag["hidden"], "Delete it in Revit if nobody needs it, or bring it back into view if it should print.")
-    state = state_of(tag["text"])
+    state, there = state_of(tag["text"]), _owner_of(tag, owners or {})
     if tag["place"]:
         title, fix = PLACES[tag["place"]]
-        found = _finding(PLACE, (tag["place"],) + ((tag["on"][0]["name"], tag["on"][0]["link"]) if "{}" in title else ()), title.format(tag["on"][0]["name"]), fix)
+        found = _finding(PLACE, (tag["place"],) + ((tag["on"][0]["name"], tag["on"][0]["link"]) if "{}" in title else ()) + there, title.format(tag["on"][0]["name"]), _do(there, fix))
     elif not tag["drawn"] and (tag["kind"] == "material" or tag["kind"] == "keynote" and state != "fine"):
         return _finding(UNREAD, (), "Revit has not drawn their view yet.", "")
     elif tag["text"] is None:
         return _finding(UNKNOWN, ("text",), "Revit doesn't say what they print.", "")
     elif state == "fine":
-        return None
+        if tag["kind"] != "material" or not there or there[1] != THEIRS:
+            return None
+        return _finding(FOREIGN, there, u"They show materials of {}, another firm's model.".format(there[0]),
+                        "If a finish is yours, tag it on your own model, here or in one of your links. A tag on another firm's model changes when they change it.")
     else:
-        found = _prints(tag, state)
+        found = _prints(tag, state, there)
     if notes:
         return _finding(COVERED, found["cause"], found["title"], found["fix"] + " Then see that each tag says what its note says, and delete the note.", found["action"], _said(notes))
     return found
@@ -201,7 +224,7 @@ def over(tag, notes, view):
     return [note for note in notes if tag["view"] in note["views"] and tag["at"] is not None and covers(note, tag["at"], MARGIN * view["scale"])]
 
 
-def build(tags, notes, views, marks):
+def build(tags, notes, views, marks, owners=None):
     """{"rows": one for each tag that is not fine and for each typed note, "causes": the rows with the same cause together, "counts": {finding: how many}, "wrong": how many tags print wrong,
     "fine", "checked": how many tags there are}. ``marks`` are {mark in capitals: name} of the project's materials."""
     by_view, rows, fine, taken = {}, [], 0, set()
@@ -210,7 +233,7 @@ def build(tags, notes, views, marks):
             by_view.setdefault(view, []).append(note)
     for tag in tags:
         lying = over(tag, by_view.get(tag["view"], []), views[tag["view"]])
-        found = judge(tag, lying)
+        found = judge(tag, lying, owners)
         if found is None:
             fine += 1
             continue

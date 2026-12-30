@@ -146,6 +146,77 @@ class JudgeTests(RulesCase):
             self.assertEqual(self.said(self.note(), **more)[0], finding)
 
 
+class OwnerTests(RulesCase):
+    """Whose model a tag is on: what there is to do, and by whom."""
+
+    HERE, THEIRS = "In FFE, which is yours, ", "That is in ARC, another firm's model: ask them to "
+
+    def at(self, link, **more):
+        """(finding, title, fix, action) of a tag on something in a link, or None."""
+        thing = dict({"name": "Single Flush : 36 x 84", "category": "Doors", "link": link, "there": True}, **more.pop("thing", {}))
+        found = self.rules.judge(self.tag(on=[thing], **more), (), {"FFE": "ours", "ARC": "theirs", "LAND": ""})
+        return found and (found["finding"], found["title"], found["fix"], found["action"])
+
+    def fixes(self, **more):
+        """What to do here, in a link of which nobody knows whose it is, in one of the user's own, and in another firm's. The rest has to be the same."""
+        found = [self.at(link, **more) for link in ("", "LAND", "FFE", "ARC")]
+        self.assertEqual(len(set((finding, title, action) for finding, title, _, action in found)), 1)
+        self.assertEqual(found[0], found[1], "without an answer it is as it always was")
+        return [fix for _, _, fix, _ in found[1:]]
+
+    def test_what_is_empty(self):
+        refresh, own = " If the tag doesn't show that, refresh it.", " Or tag a finish of your own."
+        paint, brass = self.empty("Mark", "The material Paint"), self.empty("Mark", "The material Brass")
+        for more, here, there, then, theirs in (
+                (dict(empty=[self.empty()]), "Fill in the Mark of each.", "fill in the Mark of each.", "", ""),
+                (dict(empty=[self.empty()], filled=True), "Fill in the Mark of each.", "fill in the Mark of each.", refresh, ""),
+                (dict(kind="keynote", empty=[self.empty("Keynote")]), "Fill in the Keynote of its type.", "fill in the Keynote of its type.", " A keynote of a material, or one that somebody chose, has its own.", ""),
+                (dict(kind="room", empty=[self.empty("Name", "Room 104")]), "Fill in the Name.", "fill in the Name.", "", ""),
+                (dict(kind="material", empty=[self.empty("material", "")]), "Give it a material, or point the tag at something that has one.", "give it a material, or point the tag at something that has one.", "", ""),
+                (dict(kind="material", empty=[paint]), "Fill in the Mark.", "fill in the Mark.", "", own),
+                (dict(kind="material", empty=[paint, brass]), "Fill it in, if that is the one that the tag points at.", "fill it in, if that is the one that the tag points at.", " If it isn't, refresh the tag.", own)):
+            for text in ("?", "PT-1?"):
+                self.assertEqual(self.fixes(text=text, **more), [here + then, self.HERE + there + then, self.THEIRS + there + then + theirs])
+        self.assertEqual(self.at("ARC", text="?"), self.at("", text="?"), "nothing is empty, so a refresh is for the tag, which is here")
+
+    def test_rooms_and_areas(self):
+        room = {"name": "Room 103 Closet", "category": "Rooms"}
+        for place, here, there in (("open", "Close the walls or the separation lines around it.", "close the walls or the separation lines around it."),
+                                   ("unplaced", "Place it again, or delete the tag in Revit.", "place it again, or delete the tag in Revit.")):
+            self.assertEqual(self.fixes(kind="room", thing=room, place=place), [here, self.HERE + there, self.THEIRS + there])
+
+    def test_material_tags_that_print_right(self):
+        self.assertEqual(self.at("ARC", kind="material", text="PT-1"),
+                         ("foreign", "They show materials of ARC, another firm's model.",
+                          "If a finish is yours, tag it on your own model, here or in one of your links. A tag on another firm's model changes when they change it.", ""))
+        self.assertEqual([self.at(link, kind="material", text="PT-1") for link in ("", "LAND", "FFE", "UNLOADED")], [None] * 4)
+        self.assertEqual([self.at("ARC", kind=kind) for kind in ("element", "keynote", "room", "area")], [None] * 4, "a door of the architect is the architect's to number")
+        for more, finding in ((dict(drawn=False), "unread"), (dict(hidden="x"), "hidden"), (dict(why="x"), "unknown"), (dict(text="PT-1?"), "part"), (dict(text=None), "unknown")):
+            self.assertEqual(self.at("ARC", **dict(dict(kind="material", text="PT-1"), **more))[0], finding)
+        on = [dict(DOOR, link="ARC"), dict(DOOR)]
+        self.assertIsNone(self.rules.judge(self.tag(kind="material", text="PT-1", on=on), (), {"ARC": "theirs"}), "it is on something here, too")
+
+    def test_the_list(self):
+        """The same problem in two links isn't one thing to do. It is worth a look, and doesn't make a sheet print wrong."""
+        paint = [self.empty("Mark", "The material Paint")]
+        tags = [self.tag("t{}".format(number), kind="material", text=text, empty=paint if text == "?" else [], on=[dict(DOOR, link=link)])
+                for number, (link, text) in enumerate((("", "?"), ("LAND", "?"), ("ARC", "?"), ("FFE", "?"), ("ARC", "PT-1"), ("ARC", "PT-2"), ("MEP", "PT-3"), ("FFE", "PT-4")))]
+        owners = {"ARC": "theirs", "MEP": "theirs", "FFE": "ours", "LAND": ""}
+        made = self.rules.build(tags, [], {"plan": self.view()}, {}, owners)
+        self.assertEqual([(cause["finding"], [row["id"] for row in cause["rows"]]) for cause in made["causes"]],
+                         [("nothing", ["t0", "t1"]), ("nothing", ["t2"]), ("nothing", ["t3"]), ("foreign", ["t4", "t5"]), ("foreign", ["t6"])])
+        self.assertEqual((made["wrong"], made["fine"], made["counts"]["foreign"]), (4, 1, 3))
+        self.assertEqual(len(set(cause["id"] for cause in made["causes"])), 5)
+        mark, material = self.empty(), self.empty("material", "")
+        for more in (dict(empty=[mark]), dict(empty=[mark], filled=True), dict(kind="keynote", empty=[self.empty("Keynote")]), dict(kind="material", empty=[material]), dict(kind="material", empty=paint),
+                     dict(kind="material", empty=paint, sure=False), dict(kind="room", empty=[mark]), dict(kind="room", place="open")):
+            same = [self.tag(link, text="?", on=[dict(DOOR, link=link)], **more) for link in ("", "LAND", "ARC", "FFE", "MEP")]
+            rows = [[row["id"] for row in cause["rows"]] for cause in self.rules.build(same, [], {"plan": self.view()}, {}, owners)["causes"]]
+            self.assertEqual(sorted(sum(rows, [])), ["", "ARC", "FFE", "LAND", "MEP"])
+            self.assertTrue(all([key] in rows for key in ("ARC", "FFE", "MEP")), "each has something else to do")
+        self.assertEqual([len(self.rules.build(tags, [], {"plan": self.view()}, {}, none)["causes"]) for none in ({}, None)], [1, 1])
+
+
 class ListTests(RulesCase):
     def test_the_same_cause_is_one_entry(self):
         views = {"plan": self.view(), "second": self.view("Level 2", "A-102"), "tenth": self.view("Level 10", "A-110"), "loose": self.view("Working", "")}
