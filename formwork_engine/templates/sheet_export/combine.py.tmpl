@@ -149,7 +149,7 @@ class Source(object):
         after = [int(each) for each in re.findall(r"startxref" + GAP + r"+([0-9]+)" + GAP + r"+%%EOF", text[-2048:])][-1]
         seen = set()
         while after is not None:
-            if after in seen or after >= len(text):
+            if after in seen:
                 raise NotCombined("its list of objects is damaged")
             seen.add(after)
             after = self._list(after)

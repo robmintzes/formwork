@@ -18,7 +18,7 @@ names = types.ModuleType("names")
 exec(compile(render_template(TOOL, "names.py", template_values(profile("bimxbert"), TOOL)), "names.py", "exec"), names.__dict__)
 NOW = datetime.datetime(2026, 12, 30, 9, 5)
 SHEETS = [{"id": "1", "number": "A-101", "name": "Finish Plan"}, {"id": "2", "number": "A-102", "name": "1ST/GROUND: RCP"}, {"id": "3", "number": "A-103", "name": "Details"}]
-VALUES = {("1", "sheet", "issue"): "3", ("2", "sheet", "issue"): "", ("3", "sheet", "issue"): "4", ("", "project", "job"): "24102", ("", "project", "client"): "", ("1", "sheet", "job"): "own"}
+VALUES = {("1", "sheet", "issue"): "3", ("2", "sheet", "issue"): "", ("3", "sheet", "issue"): "4", ("", "project", "job"): "24102", ("", "project", "client"): "", ("1", "sheet", "job"): "own", ("2", "sheet", "job"): ""}
 
 
 def value_of(key, kind, name):
@@ -48,6 +48,10 @@ class NameTests(unittest.TestCase):
         for template, name in (("{Sheet Number} - {Sheet Name}", "A-101 - Finish Plan"), ("{number}_{NAME}", "A-101_Finish Plan"), ("{date}", "20261230"), ("{date:%Y-%m-%d} { Sheet Number }", "2026-12-30 A-101"),
                                ("{date:%H/%M}", "09-05"), ("{sheet:Issue}", "3"), ("{Sheet: issue }", "3"), ("{project:Job}", "24102"), ("{Issue}-{Job}", "3-own"), ("plain", "plain")):
             self.assertEqual(self.fill(template)[:2], (name, []), template)
+
+    def test_a_sheets_parameter_that_is_empty_leaves_it_to_the_project(self) -> None:
+        self.assertEqual(self.fill("{Job}", 1)[:2], ("24102", []))
+        self.assertEqual(self.fill("{sheet:Job}", 1)[1], ["Job is empty."])
 
     def test_what_a_name_lacks_is_said(self) -> None:
         for template, sheet, why in (("{sheet:Issue}", 1, "Issue is empty."), ("{sheet:Nothing}", 0, "There is no sheet parameter Nothing."), ("{project:Client}", 0, "Client is empty."),

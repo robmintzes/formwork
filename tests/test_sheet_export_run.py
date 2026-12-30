@@ -85,6 +85,10 @@ class OpeningTests(ExportCase):
         self.assertEqual(found["Old"], [self.id(number) for number in ("A-9", "A-10", "ID-1")])
         self.assertEqual(found["Permit Set"], [self.id(number) for number in ("A-000", "A-9", "A-101", "A-201")])
 
+    def test_a_sheet_that_cant_be_printed_isnt_offered(self) -> None:
+        self.doc.sheets["A-9"].CanBePrinted = False
+        self.assertNotIn("A-9", [each["number"] for each in self.open().init_data()["sheets"]])
+
     def test_the_open_view_is_not_always_a_sheet(self) -> None:
         for view in (self.doc.views["plan"], None):
             self.doc.ActiveView = view
@@ -136,7 +140,7 @@ class PlanTests(ExportCase):
 
     def test_a_number_reads_as_revit_shows_it(self) -> None:
         sheet = self.doc.sheets["A-101"]
-        sheet.parameters += [revit_export.Parameter("Area", "240 SF", "Double"), revit_export.Parameter("Twice", ""), revit_export.Parameter("Twice", "second"), revit_export.Parameter("Nothing", None)]
+        sheet.parameters += [revit_export.Parameter("Area", "240 SF", "Double"), revit_export.Parameter("Twice", ""), revit_export.Parameter("Twice", "second"), revit_export.Parameter("Twice", ""), revit_export.Parameter("Nothing", None)]
         made = self.window.plan(self.choices("A-101", template="{Area} {Twice}"))
         self.assertEqual(made["rows"][0]["files"]["pdf"]["name"], "240 SF second.pdf")
         self.assertEqual(self.window.plan(self.choices("A-101", template="{Nothing}"))["rows"][0]["problems"], ["Nothing is empty."])
@@ -275,6 +279,7 @@ class RunTests(ExportCase):
         self.assertEqual((last["average"], last["recent"], last["recent_of"], last["sheets_done"], last["seconds"]), (18, 18, 2, 2, 36))
         self.assertEqual(last["by_format"], {"pdf": 15, "dwg": 2}, "a file that failed says nothing about how long one takes")
         self.assertIsNone(self.heard("export_progress")[0]["average"])
+        self.assertEqual([each["sheets_done"] for each in self.heard("export_progress")[:6]], [0, 0, 0, 1, 1, 1], "a sheet is done when both of its files are")
 
     def test_a_raster_pdf(self) -> None:
         self.export("A-9", "A-10", raster=[self.id("A-10")])
@@ -284,6 +289,9 @@ class RunTests(ExportCase):
         self.assertEqual(self.heard("export_file")[0]["how"], "raster", "a setup that says raster stays raster")
         self.export("A-9", raster_all=True)
         self.assertEqual(self.heard("export_file")[0]["how"], "raster")
+        self.doc.trouble, self.doc.calls = {("A-9", "pdf"): refuse("no")}, []
+        self.export("A-9", raster_all=True)
+        self.assertEqual((len(self.doc.calls), self.heard("export_file")[0]["note"]), (1, "no."), "raster isn't tried twice")
 
     def test_a_sheet_that_only_works_as_raster(self) -> None:
         self.doc.trouble = {("A-9", "pdf"): lambda doc, options: options.AlwaysUseRaster or refuse("InternalException.")(doc, options)}
@@ -560,6 +568,7 @@ class StoppingTests(ExportCase):
         self.assertEqual(done["sentence"], "1 file exported, 2 left out. The PDFs were not combined, because the export was stopped.")
         self.assertEqual(self.files(), ["A-9 - Schedules.pdf"])
         self.assertEqual({each["note"] for each in self.heard("export_file")[1:]}, {"Stopped before this file."})
+        self.assertNotIn("combine", [each["phase"] for each in self.heard("export_progress")])
         self.assertEqual(self.window.stop(), {"stopping": False})
 
     def test_a_stop_while_the_page_reads_which_file_is_next(self) -> None:
@@ -759,6 +768,27 @@ class FreezeTests(ExportCase):
         self.journal("Export Range = [1]", "facet")
         told = self.open().init_data()["unfinished"][0]
         self.assertEqual((told["journal"], told["more"][0]), ("", "The sheet is set to raster now."))
+
+    def test_a_journal_from_before_is_none(self) -> None:
+        note = self.freeze("A-201", "pdf")
+        self.journal("Export Range = [{}]".format(self.id("A-201")), "facet")
+        path = Path(self.script.records.JOURNALS.format("2026"), "journal.0042.txt")
+        os.utime(path, (note["begun"] - 3600, note["begun"] - 3600))
+        self.assertEqual(self.open().init_data()["unfinished"][0]["journal"], "")
+
+    def test_a_raster_pdf_that_froze_isnt_set_to_raster_again(self) -> None:
+        self.freeze("A-201", "pdf", raster_all=True)
+        data = self.open().init_data()
+        self.assertEqual((data["unfinished"][0]["how"], data["unfinished"][0]["raster"], data["raster"]), ("raster", False, []))
+
+    def test_the_last_time_counts(self) -> None:
+        path = Path(self.script.records.FOLDER, "froze.jsonl")
+        path.parent.mkdir(parents=True)
+        path.write_text("".join(json.dumps({"project": self.window.key, "sheet": self.id("A-9"), "format": "pdf", "how": "raster", "when": "day {}".format(day)}) + "\n" for day in range(5)), encoding="utf-8")
+        window = self.open()
+        window.init_data()
+        self.assertEqual([each["when"] for each in window.froze[self.id("A-9")]], ["day 4", "day 3", "day 2"])
+        self.assertEqual(window.plan(self.choices("A-9"))["rows"][0]["cautions"], [{"text": "Froze Revit before, as PDF (raster) on day 4.", "warns": True}])
 
     def test_a_report_goes_somewhere_else_when_its_folder_is_gone(self) -> None:
         note, path = self.freeze("A-201", "pdf"), Path(self.script.records.FOLDER, "note-99.json")

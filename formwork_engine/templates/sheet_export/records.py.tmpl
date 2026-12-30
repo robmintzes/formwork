@@ -176,7 +176,7 @@ def summary(note, journal):
     """{"sheet": its id, "number", "format", "how", "sentence", "more": [sentences], "raster": whether a picture instead of lines would leave out the step that froze}"""
     path, lines = journal
     form, how = note.get("format") or "", note.get("how") or ""
-    text, raster = u" ".join(lines).lower(), form == "pdf" and how == "vector"
+    text, raster = u" ".join(lines).lower(), how == "vector"
     more = []
     if raster and ("facet" in text or "triangulation" in text):
         more.append(u"Its journal ends while it worked out shapes, which it doesn't do for a raster PDF.")

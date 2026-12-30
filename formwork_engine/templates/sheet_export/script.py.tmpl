@@ -197,7 +197,6 @@ class SheetExportWindow(WebToolWindow):
         run.result's answer. {"started": 0, "plan"} when something is in the way now, and {"started": 0, "why"} when nothing can be written there."""
         self._at_home()
         choices = names.choices_in(choices)
-        self._listed = {}
         made = self._plan(choices)
         if not made["ready"]:
             return {"started": 0, "plan": self.plan(choices)}

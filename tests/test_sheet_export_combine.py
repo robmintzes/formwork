@@ -272,6 +272,34 @@ class CombineTests(unittest.TestCase):
         font = made.objects[made.ref(made.pages[0], "/F1")]
         self.assertEqual([made.objects[made.ref(font, key)] for key in ("/Gone", "/Old")], ["null", "null"])
 
+    def test_an_object_that_was_taken_out_is_nothing(self) -> None:
+        objects = sheet("x")
+        objects[5] = "<</Type /Font /Gone 6 0 R>>"
+        objects[6] = "(taken out)"
+        whole = table(objects)
+        place = "{:010} 00000 n".format(whole.index("6 0 obj"))
+        made = self.combined(whole.replace(place, place[:-1] + "f"))
+        self.assertEqual(made.objects[made.ref(made.objects[made.ref(made.pages[0], "/F1")], "/Gone")], "null")
+
+    def test_a_page_that_doesnt_say_that_it_is_one(self) -> None:
+        objects = sheet("x")
+        objects[3] = objects[3].replace("/Type /Page ", "")
+        self.assertEqual(len(self.combined(table(objects)).pages), 1)
+
+    def test_an_object_that_is_another_one_is_refused(self) -> None:
+        whole = table(sheet("x"))
+        font, drawn = ["{:010} 00000 n".format(whole.index("\n{} 0 obj".format(number)) + 1) for number in (5, 4)]
+        self.assertEqual(self.refused(whole.replace(font, drawn)), "an object isn't where it should be")
+        whole = packed(sheet("x"))
+        data = re.search(r"/W \[1 3 1\].*?stream\n(.*?)\nendstream", whole, re.S).group(1)
+        rows = zlib.decompress(data.encode("latin-1"))
+        swapped = zlib.compress(rows[:5] + rows[10:15] + rows[5:10] + rows[15:]).decode("latin-1")
+        self.assertEqual(self.refused(whole.replace("/Length {}>>\nstream\n{}".format(len(data), data), "/Length {}>>\nstream\n{}".format(len(swapped), swapped))), "an object isn't where it should be")
+
+    def test_a_list_that_leads_to_itself_ends(self) -> None:
+        whole = table(sheet("x"), trailer=" /Prev 0000000000")
+        self.assertEqual(self.refused(whole.replace("/Prev 0000000000", "/Prev {:010}".format(whole.index("xref\n")))), "its list of objects is damaged")
+
     def test_what_would_be_lost_is_refused(self) -> None:
         for entry, why in (("/OCProperties <</OCGs []>>", "layers"), ("/AcroForm 5 0 R", "fields to fill in"), ("/OutputIntents [5 0 R]", "color profile")):
             objects = sheet("x")
