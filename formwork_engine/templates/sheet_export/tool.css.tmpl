@@ -70,7 +70,8 @@
 .se-head { margin-bottom: 12px; }
 /* Where the files go. */
 .se-goes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; margin-top: 4px; font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); }
-.se-goes__line { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.se-goes__line { min-width: 0; margin: 0; }
+.se-goes__seen, .se-goes__new { overflow-wrap: anywhere; }
 .se .se-goes .se-link { min-height: 24px; padding-top: 0; padding-bottom: 0; }
 .se .se-goes--foot, .se .se-far { display: none; }
 .se-result--folded { padding-left: 12px; border-left: 3px solid var(--line-strong); }
@@ -119,6 +120,7 @@
 .se-table thead th { position: sticky; top: -4px; z-index: 1; border-bottom: {{ stroke_control }} solid var(--line-strong); background: var(--card); color: var(--muted); font: {{ font_weight_label }} var(--fs-label)/1.4 var(--mono); letter-spacing: .06em; text-transform: uppercase; }
 .se-table tbody th { font-weight: 400; }
 .se-col-sheet { width: 22%; }
+.se-col-pdf, .se-col-dwg { width: auto; }      /* the names share what the others leave */
 .se-col-raster { width: 68px; }
 .se-table--notes .se-col-note { width: 26%; }
 .se-row--problem > :first-child { box-shadow: inset 3px 0 0 {{ color_status_danger_fg }}; }
