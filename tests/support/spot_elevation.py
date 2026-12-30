@@ -108,3 +108,7 @@ class PreviewHost:
 
     def message(self, text: str) -> list[dict]:
         return [json.loads(self.bridge.dispatch_json(text))]
+
+    def step(self) -> list[dict]:
+        """Nothing is on its way by itself; the browser preview asks."""
+        return []
