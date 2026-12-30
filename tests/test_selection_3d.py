@@ -170,6 +170,7 @@ class WindowTests(SelectionCase):
         data = self.window(self.doc.chair, self.doc.ghost).init_data()
         self.assertEqual({key: data[key] for key in ("what", "left_out", "name", "offset", "links")},
                          {"what": "Furniture: Chair", "left_out": "One more has no shape in 3D, so it is left out.", "name": "3D - Kim - 01", "offset": "2'-0\"", "links": True})
+        self.assertTrue(data["folders"])
         self.assertEqual(data["place"], self.place("03-Coordination / 03"), "where most of them are")
         self.assertEqual({key for place in data["places"] for key in place}, {"key", "name"})
         json.dumps(data)
@@ -223,6 +224,7 @@ class WindowTests(SelectionCase):
         for view in self.doc.views():
             del self.doc.elements[view.Id.Value]
         window = self.window(self.doc.chair)
+        self.assertFalse(window.init_data()["folders"])
         self.make(window, place=self.place("3D View"))
         self.assertEqual((window.view.type_id, window.view.texts, window.notes), (self.doc.types[0].Id, {}, []))
 

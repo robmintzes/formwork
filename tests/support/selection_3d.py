@@ -85,7 +85,7 @@ def loaded(profile: Profile, doc, alerts: list | None = None, page=None):
 
 class PreviewHost:
     """The tool behind the browser preview. It opens on a chair and a desk, and what is added after that is a wall in a link, and then a rug that has no height with a thing that has no shape. ``?room`` opens on a room,
-    ``?single`` in a project whose 3D views are all in one place, ``?alone`` in one without links, ``?long`` has long names. Every second time that something is to be added, the user backs out. Revit doesn't
+    ``?single`` in a project whose 3D views are all in one place, ``?alone`` in one without links, ``?first`` in one without 3D views, ``?long`` has long names. Every second time that something is to be added, the user backs out. Revit doesn't
     take the name "refuse"."""
 
     def __init__(self, profile: Profile, query: str = ""):
@@ -97,6 +97,9 @@ class PreviewHost:
             doc.sorted_by = []
             for view in doc.views():
                 view.type_id = doc.types[0].Id
+        if query == "first":
+            for view in doc.views():
+                del doc.elements[view.Id.Value]
         if query == "long":
             doc.source.Title = "Harbor Library - Base Building and Existing Conditions_R24_detached"
             picked, doc.chair._name = [doc.chair], "Lounge Chair, Upholstered, With Arms and Swivel Base - 34 x 32 x 30"

@@ -76,6 +76,8 @@
   function paintPlaces() {
     var places = S.data.places, menu = $("place-menu"), key = JSON.stringify(places);
     show($("folder"), places.length > 1);
+    text($("folder-label"), S.data.folders ? "Folder in the Project Browser" : "Type of the view");
+    show($("folder-note"), !!S.data.folders);
     if (S.drawn !== key) {
       S.drawn = key;
       while (menu.firstChild) menu.removeChild(menu.firstChild);
@@ -135,7 +137,7 @@
   // The selection, and a new suggestion for the name where the user hasn't typed one of their own.
   function take(data) {
     var name = $("name"), own = name.value !== "" && name.value !== S.suggested;
-    ["what", "left_out", "places", "links"].forEach(function (key) { if (data[key] !== undefined) S.data[key] = data[key]; });
+    ["what", "left_out", "places", "folders", "links"].forEach(function (key) { if (data[key] !== undefined) S.data[key] = data[key]; });
     if (!own && data.name) {
       name.value = S.checked.name = data.name;
       S.wrong.name = "";

@@ -290,6 +290,17 @@ tap(primary());
 assert.equal(last("execute").kwargs.place, data.places[0].key);
 ''', "single")
 
+    def test_folders_are_called_that_and_types_are_not(self):
+        self.run_page(r'''
+await open();
+assert.equal($("folder-label").textContent, "Folder in the Project Browser"); assert.ok(!$("folder-note").hidden);
+''')
+        self.run_page(r'''
+const data = await open();
+assert.ok(data.places.length > 1 && !data.folders && !$("folder").hidden);
+assert.equal($("folder-label").textContent, "Type of the view"); assert.ok($("folder-note").hidden);
+''', "first")
+
     def test_without_links_there_is_nothing_to_add_from_one(self):
         self.run_page(r'''
 await open();
