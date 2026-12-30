@@ -677,6 +677,37 @@ said += [turned(section), turned(section, Clicked(doc.table, "edge", doc.table.f
 result = {"alerts": [each.encode("unicode_escape") for each in alerts], "said": said, "steps": steps, "left": len(doc.uidoc.Selection.selected), "events": doc.events[-1]}
 """
 
+# 3D by Selection's whole Python but the window, on the stand-in Revit: names that aren't ASCII, a real Double for lengths, a room in a link that is turned, and two views, one of them in another folder.
+SELECTION_SCRIPT = r"""import sys, types
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_selection
+doc = revit_selection.project()
+found = revit_selection.modules(doc)
+found["Autodesk.Revit.DB"].ElementId = revit_selection.ElementId
+sys.modules.update(dict((name, module) for name, module in found.items() if not name.startswith("System")))
+import bimxbert_select3d_reader as reader
+import bimxbert_select3d_rules as rules
+import bimxbert_select3d_writer as writer
+from bimxbert_web.bridge import dumps
+
+doc.source.Title, doc.source.room.own, doc.source.room.Number = u"M\u00f6bel \u6771", u"K\u00fcche", u"\u00dc1"
+picked = reader.Picked(doc)
+picked.add([revit_selection.Reference(doc.link, doc.source.room)])
+items, box, without = picked.look()
+places = reader.places_of(doc)
+name = rules.suggested(items, u"J\u00fcrgen", reader.names_of_views(doc))
+view, notes = writer.make(doc, "3D by Selection", name, places[0], rules.grown(box, 2.0))
+picked.add([revit_selection.Reference(doc.chair), revit_selection.Reference(doc.ghost)])
+more = picked.look()
+second, others = writer.make(doc, "3D by Selection", rules.suggested(more[0], u"J\u00fcrgen", reader.names_of_views(doc)), places[1], rules.grown(more[1], 0.5))
+lengths = reader.Lengths(doc)
+kept = rules.with_kept({}, u"c:\\k\u00fcche.rvt", places[1]["key"], 2, lambda settings: True)
+result = {"text": dumps({"what": rules.what(items), "names": [view.Name, second.Name], "texts": [view.texts, second.texts], "notes": notes + others, "low": [round(each, 6) for each in box[0]], "more": rules.what(more[0]),
+                         "without": rules.left_out(more[2]), "kept": rules.kept_for(kept, u"c:\\k\u00fcche.rvt"), "first": rules.first_place(places, ""), "events": doc.events[-1],
+                         "problem": rules.problem_of_name(u"a|\u00f6", reader.names_of_views(doc), reader.DB.NamingUtils.IsValidName), "offset": lengths.text(lengths.first)}).encode("unicode_escape")}
+"""
+
 # Material Legend's whole Python but the window, on the stand-in Revit: a real Guid and String, .NET lists, a record that is kept as
 # text, and names that aren't ASCII. The second run reads what the first one marked.
 LEGEND_SCRIPT = r"""import sys
@@ -2013,6 +2044,24 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_align_boxes_on_netcore(self) -> None:
         self._align_run(ironpython.NETCORE)
+
+    def _selection_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Views.panel/ThreeDBySelection.pushbutton"))
+        result, details = self._run(runtime, SELECTION_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual((found["what"], found["more"], found["without"]), ("Room Ü1 Küche in Möbel 東", "2 elements, 1 of them in Möbel 東", "One more has no shape in 3D, so it is left out."), details)
+        self.assertEqual((found["names"], found["notes"], found["events"]), (["3D - Ü1 Küche", "3D - Jürgen - 01"], [], "commit 3D by Selection"), details)
+        self.assertEqual([texts["View Category"] for texts in found["texts"]], ["02-Presentation", "03-Coordination"], details)
+        self.assertEqual((found["low"], found["kept"]), ([95.0, 50.0, 5.0], [found["first"], 2.0]), details)
+        self.assertRegex(found["problem"], "^Revit names can't have any of these", details)
+
+    def test_3d_by_selection_on_netfx(self) -> None:
+        self._selection_run(ironpython.NETFX)
+
+    def test_3d_by_selection_on_netcore(self) -> None:
+        self._selection_run(ironpython.NETCORE)
 
     def _legend_run(self, runtime: str) -> None:
         self._engine(runtime)
