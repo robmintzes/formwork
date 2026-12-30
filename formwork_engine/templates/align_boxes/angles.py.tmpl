@@ -10,6 +10,7 @@ __author__ = {{ author_literal }}
 
 SHORTEST = 1.0 / 12 / 256       # feet. Nobody picks anything shorter on purpose
 ALIGNED = 1e-8                  # radians: less than that is no difference
+KEPT = 1e-7                     # radians that a box may be off after Revit has turned it
 UPRIGHT_ENOUGH = 0.1            # the level part of what stands on a face. With less than that it is a floor, a ramp or a roof, and runs nowhere that anybody means
 NEAR = 0.05                     # feet between a click and what was clicked
 CLOSE = 1e-4                    # feet that a corner of a box may be off after Revit has turned it
@@ -52,8 +53,8 @@ def turn(side, reference):
     return angle - math.floor(angle / QUARTER + 0.5) * QUARTER
 
 
-def is_aligned(angle):
-    return abs(angle) < ALIGNED
+def is_aligned(angle, within=ALIGNED):
+    return abs(angle) < within
 
 
 # -- which of several places is meant --------------------------------------------------------------------
@@ -69,6 +70,16 @@ def from_path(point, path):
     return nearest
 
 
+def from_loops(point, loops):
+    """How far a point is from a flat shape, seen from above: 0 inside. ``loops`` are closed paths, of which those inside another one are holes. A shape that stands upright is no more than a line from there."""
+    is_inside = False
+    for loop in loops:
+        for start, end in zip(loop, loop[1:]):
+            if (start[1] > point[1]) != (end[1] > point[1]) and point[0] < start[0] + (point[1] - start[1]) * (end[0] - start[0]) / (end[1] - start[1]):
+                is_inside = not is_inside
+    return 0.0 if is_inside else min([from_path(point, loop) for loop in loops] or [float("inf")])
+
+
 def the_one(found):
     """The direction that is meant. ``found`` are [(how far the click is from the thing when it lies this way, its direction, or why it has none)] of all the ways in which it can lie. Only those count where the
     click is on it, and they have to agree: a guess would turn a box that many sheets depend on."""
@@ -78,7 +89,7 @@ def the_one(found):
     reasons = [each for each in there if isinstance(each, NoDirection)]
     if len(reasons) == len(there):
         raise reasons[0]
-    if reasons or any(abs(turn(there[0], other)) > 1e-6 for other in there):
+    if reasons or any(not is_aligned(turn(there[0], other)) for other in there):
         raise NoDirection(UNCLEAR)
     return there[0]
 

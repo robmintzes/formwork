@@ -42,13 +42,18 @@ def corners_of(box):
     return [(point.X, point.Y, point.Z) for point in points]
 
 
+def left_of(box, reference):
+    """The angle that a section box still has to turn."""
+    along = box.Transform.BasisX
+    return angles.turn((along.X, along.Y), reference.direction)
+
+
 def align(doc, view, reference):
     """Turn the section box of a view. Returns what Revit warns of: [sentence]. Raises Refused with a sentence when the box stays as it is."""
     box = view.GetSectionBox()
     if abs(box.Transform.BasisZ.Z) < 1 - 1e-9:
         raise Refused(u"This section box is tilted. Only one that stands upright can be turned in plan.")
-    along = box.Transform.BasisX
-    angle, center = angles.turn((along.X, along.Y), reference.direction), angles.middle(corners_of(box))
+    angle, center = left_of(box, reference), angles.middle(corners_of(box))
     log(u"Align Section Box: {} by {:.4f} degrees, to {}", view.Name, math.degrees(angle), reference.name)
     if angles.is_aligned(angle):
         raise Refused(u"The section box is in line with {} already.".format(reference.name))
@@ -62,8 +67,9 @@ def align(doc, view, reference):
 
     def all_of_it():
         in_transaction(doc, TITLE, work, warnings)
-        # By its corners, as Revit is free to call its sides something else, and after the commit, because an add-in can still change it then.
-        if not angles.are_same(corners_of(view.GetSectionBox()), goal):
+        # By its corners, as Revit is free to call its sides something else, and after the commit, because an add-in can still change it then. The corners say little about a very small turn.
+        made = view.GetSectionBox()
+        if not angles.are_same(corners_of(made), goal) or not angles.is_aligned(left_of(made, reference), angles.KEPT):
             raise Refused(u"Revit didn't turn the section box the way it should, so it stays as it was.")
     in_one_step(doc, TITLE, all_of_it)
     return warnings

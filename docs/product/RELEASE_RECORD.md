@@ -1222,7 +1222,8 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   an edge of a family is read as it lies in the family and in the model, and the click decides which it is.
 - **Written anew:** the guide on the screen and the transactions are the kit's.
 - **Changed:** to decide how a family's part lies, all places are tried that its geometry can have, also mirrored, in another family or in a drawing. The click has to be on it, up to its end, and in a plan its height
-  isn't looked at, because Revit's documentation says that it means nothing. When that gives two answers or none, the tool asks for another click; the source takes the nearest. A reference plane counts by how it stands.
+  isn't looked at, because Revit's documentation says that it means nothing. When that gives two answers or none, or when there are too many places to look at all of them, the tool asks for another click; the source takes
+  the nearest. A reference plane counts by how it stands.
 - **Changed around that:** a pinned scope box, one that somebody else is editing, a section box that follows a scope box, and a view that shows no scope boxes are said. The corners of the box are compared with where they
   should be, also after Revit has committed, and all is taken back when they aren't there. What Revit warns of is shown. Both tools say when the box is in line already; the source did for the section box only. The log of all
   clicks is not taken.

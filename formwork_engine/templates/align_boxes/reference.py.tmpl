@@ -22,7 +22,7 @@ CURVED = u"That face is curved. Click one of its straight edges, or a flat face.
 WHOLE_LINK = u"That was a linked model as a whole. Start again, and press Esc once to click something in a linked model."
 NOWHERE = u"Nothing can be picked in this view. Open a plan or a 3D view."
 IN_MODEL, IN_LINK = "Click a line, an edge or a face to align to", "Click a wall, a grid or a line in a linked model"
-MOST_FRAMES = 500               # a drawing can have thousands of blocks
+MOST_FRAMES = 5000              # places that are looked at. A drawing can have more blocks than that, and then nobody knows whether the right one is among them
 
 
 class Reference(object):
@@ -88,30 +88,47 @@ def _quietly(work):
 
 def _frames(element, base):
     """All that can bring a piece of geometry of an element to its place in the model. Revit gives what is in a family, or in a CAD drawing, as it lies in there or as it lies in the model, and doesn't say which. A
-    family can have others in it, and it can be mirrored, which only the transforms of its geometry tell."""
+    family can have others in it, and it can be mirrored, which only the transforms of its geometry tell. Raises when it can't look at all of them: one that is missing could be the right one."""
     found = [base]
 
     def go_through(geometry, frame):
         for each in geometry or []:
-            if isinstance(each, GeometryInstance) and len(found) < MOST_FRAMES:
+            if isinstance(each, GeometryInstance):
+                if len(found) >= MOST_FRAMES:
+                    raise angles.NoDirection(angles.UNCLEAR)
                 found.append(frame.Multiply(each.Transform))
                 go_through(each.GetSymbolGeometry(), found[-1])
     if isinstance(element, Instance):
-        _quietly(lambda: found.append(base.Multiply(element.GetTotalTransform())))
-        _quietly(lambda: go_through(element.get_Geometry(Options()), base))
+        found.append(base.Multiply(element.GetTotalTransform()))
+        go_through(element.get_Geometry(Options()), base)
     return found
 
 
-def _distance(geometry, frame, point, from_above):
-    """How far a click is from an edge, a line or a face that lies in ``frame``. In a plan, Revit's point has no height that means anything."""
-    if from_above:
-        curves = [geometry] if isinstance(geometry, Curve) else [edge.AsCurve() for loop in geometry.EdgeLoops for edge in loop]
-        return min([angles.from_path((point.X, point.Y), [_triple(frame.OfPoint(each)) for each in curve.Tessellate()]) for curve in curves] or [float("inf")])
-    here = frame.Inverse.OfPoint(point)
+def _outline(geometry):
+    """[paths of points] of a line, or of the edge of a face and its holes."""
     if isinstance(geometry, Curve):
-        return geometry.Distance(here)
-    met = geometry.Project(here)            # None beside the face
-    return met.Distance if met is not None else float("inf")
+        return [list(geometry.Tessellate())]
+    return [[point for edge in loop for point in edge.AsCurveFollowingFace(geometry).Tessellate()] for loop in geometry.EdgeLoops]
+
+
+def _distances(geometry, frames, point, from_above):
+    """How far a click is from an edge, a line or a face, for each frame that it could lie in. In a plan, Revit's point has no height that means anything."""
+    if from_above:
+        outline, measure = _outline(geometry), angles.from_path if isinstance(geometry, Curve) else None
+        placed = [[[_triple(frame.OfPoint(each)) for each in path] for path in outline] for frame in frames]
+        return [measure(_triple(point), paths[0]) if measure else angles.from_loops(_triple(point), paths) for paths in placed]
+    here = [frame.Inverse.OfPoint(point) for frame in frames]
+    if isinstance(geometry, Curve):
+        return [geometry.Distance(each) for each in here]
+    met = [geometry.Project(each) for each in here]             # None beside the face
+    return [each.Distance if each is not None else float("inf") for each in met]
+
+
+def _clear_direction(doc, element, base, geometry, point):
+    """The direction of a piece of geometry, when all the places in which it can be and in which the click is on it agree."""
+    frames = _frames(element, base)
+    distances = _distances(geometry, frames, point, isinstance(doc.ActiveView, ViewPlan)) if len(frames) > 1 and point is not None else [0.0] * len(frames)
+    return angles.the_one([(distance, _direction(geometry, frame)) for distance, frame in zip(distances, frames)])
 
 
 def _direction(geometry, frame):
@@ -142,10 +159,16 @@ def of_click(doc, clicked):
     log(u"Align: a click on {} gave {}", name_of(element, link), type(geometry).__name__)
     if isinstance(geometry, Face) and not isinstance(geometry, PlanarFace):
         raise angles.NoDirection(CURVED)
+    if isinstance(geometry, Curve) and not geometry.IsBound:
+        raise angles.NoDirection(angles.CLOSED)
     if isinstance(geometry, (Curve, PlanarFace)):
-        frames, point = _frames(element, base), clicked.GlobalPoint
-        ways = [(0.0 if len(frames) == 1 else _distance(geometry, frame, point, isinstance(doc.ActiveView, ViewPlan)) if point is not None else 0.0, _direction(geometry, frame)) for frame in frames]
-        return Reference(angles.the_one(ways), name_of(element, link))
+        try:
+            return Reference(_clear_direction(doc, element, base, geometry, clicked.GlobalPoint), name_of(element, link))
+        except angles.NoDirection:
+            raise
+        except Exception as error:
+            log(u"Align: Revit doesn't say how {} lies: {}", name_of(element, link), error)
+            raise angles.NoDirection(angles.UNCLEAR)
     if clicked.ElementReferenceType != ElementReferenceType.REFERENCE_TYPE_NONE:            # Revit can't find what was clicked. A wall's own line is no help then: it could have been a slanted reveal
         raise angles.NoDirection(angles.UNCLEAR)
     return of_element(element, base, link)
