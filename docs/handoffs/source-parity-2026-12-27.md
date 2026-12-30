@@ -89,7 +89,7 @@ Rob, 2026-12-30, on the 15 buttons that were left:
 7. **Sheet Export** writes and replaces files that go to clients, so its code had two rounds of review, and both found ways to lose or mix up an issued file. All of them are fixed, with a
    test for each. No other model has seen the fixes of the second round (`5aa865d` and after). In Revit, begin with an empty folder. The original has the same bugs: design-technology #894.
 8. **Align Scope Box and Align Section Box:** no other model has seen the fixes of the second round. In Revit, look first at a wall in a family that is mirrored, at a line in a linked drawing, and at
-   what the grids and crops of a scope box do when it turns.
+   what the grids and crops of a scope box do when it turns. The original chooses the wrong direction in the same cases: design-technology #895.
 
 ## Incremental Edit Log
 
