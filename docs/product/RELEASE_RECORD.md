@@ -1209,9 +1209,25 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Verification:** `tests/test_sheet_export_combine.py`, `tests/test_sheet_export_names.py`; `tests/test_sheet_export_run.py` on a stand-in for Revit that writes real PDFs; `tests/test_sheet_export_page.py`; its Python on
   pyRevit's IronPython on both .NET runtimes, with the real file system. **The port has not been run in Revit.**
 
+## R31 - Align Scope Box and Align Section Box (2026-12-30)
+
+- **Authorization:** Rob, 2026-12-30. MIT: no third-party code in it.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R31). SHA-256:
+  - `AlignScopeBox.pushbutton/script.py`: `8555403f9265784333fbb693cbc192d40d1d9451b574ac25c49da90e65941b89`
+  - `AlignSectionBox.pushbutton/script.py`: `d1011766c4279d8fae28781b069a2a535a47b61040f5840c4a7cf4bfc7a0f5e4`
+  - `rg_align/core.py`: `1bb23d080b1b016c167ca9bedc40906a0fef6dbec956d6bcd87c9f8bcfbf7061`
+  - `rg_align/revit.py`: `2a3769e3fdba78ea98c32e644130707ae65a2f51a5b2ab76f28405a93b67b67c`
+- **Kept:** one click on a line, an edge or a face, Esc to go on to the links, one selected element without a click; curves by the line between their ends; the smallest turn, about the center; a reason for whatever has no direction in plan;
+  an edge of a family is read as it lies in the family and in the model, and the click decides which it is.
+- **Written anew:** the guide on the screen and the transactions are the kit's.
+- **Changed:** an edge or a face is measured up to its end, not as an endless line or plane, to decide how a family's part lies. A pinned scope box, one that somebody else is editing, and a section box that follows a scope box are said. What
+  Revit has made is measured, and taken back when it isn't right. Both tools say when the box is in line already; the source did for the section box only. The log of all clicks is not taken.
+- **Verification:** `tests/test_align_boxes.py` on a stand-in for Revit; the Python on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R30, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R31, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.
