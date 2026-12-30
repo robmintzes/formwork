@@ -1,1 +1,375 @@
-x
+"use strict";
+/* 3D by Selection: the window (generated, managed file).
+   Python knows what is selected, checks the name and the length, and makes the view. The page only shows and asks. */
+(function () {
+  var bridge = window.{{ ns }}, ui = window.{{ ns }}ui;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var TYPING_MS = 250;        // after the last letter, what was typed is checked
+  var FIELDS = ["name", "offset"];
+  var BROKEN = "The page stopped working, so nothing can be done from here. Close this window and run the tool again.";
+  var BROKEN_MAKING = "The page stopped working while Revit was making the view. Look in the Project Browser. " +
+    "Then close this window and run the tool again.";
+
+  var S = {
+    data: null, busy: "", broken: "", why: "", failed: false, made: "",
+    suggested: "", place: "", checked: { name: "", offset: "" }, wrong: { name: "", offset: "" },
+    checking: false, timer: null, drawn: "", said: ""
+  };
+
+  function reasonOf(error) { return (error && error.message) || String(error); }
+  function sentence(words) { return /[.!?…]$/.test(words) ? words : words + "."; }
+  function text(node, words) { if (node.textContent !== words) node.textContent = words; }
+  function show(node, on) { if (node.hidden === on) node.hidden = !on; }
+  function lock(element, on) { if (on) element.setAttribute("aria-disabled", "true"); else element.removeAttribute("aria-disabled"); }
+  // The same words twice in a row are heard twice: the kit sets them as they are, and the same text again says nothing.
+  function say(words) {
+    S.said = words === S.said ? words + " " : words;
+    ui.announce(S.said);
+  }
+  function describedBy(node, ids) {
+    if (ids.length) node.setAttribute("aria-describedby", ids.join(" "));
+    else node.removeAttribute("aria-describedby");
+  }
+  function values() { return { name: $("name").value, offset: $("offset").value }; }
+  // Whether what Python said of a field still stands: it does until something else is typed there.
+  function stands(field) { return !!S.wrong[field] && S.checked[field] === $(field).value; }
+
+  /* ---------------------------------------------------------------- errors */
+  function report(message, stack) {
+    if (!bridge || !bridge.hosted) { console.error("client_error:", message, stack); return; }
+    bridge.call("client_error", { message: String(message), stack: String(stack || "") }).catch(function () {});
+  }
+  // Nothing on the page can be trusted now, so only Cancel is left.
+  function stop(message) {
+    if (S.broken) return;
+    S.broken = S.busy === "make" && message === BROKEN ? BROKEN_MAKING : message;
+    clearTimeout(S.timer);
+    $("main-body").inert = true;
+    text($("why"), S.broken);
+    show($("why"), true);
+    lock($("btn-make"), true);
+    describedBy($("btn-make"), ["why"]);
+    lock($("btn-close"), false);
+    say(S.broken);
+    $("btn-close").focus();
+  }
+  function breakDown(error) {
+    report(reasonOf(error), error && error.stack);
+    stop(BROKEN);
+  }
+  window.addEventListener("error", function (event) {
+    report(event.message, event.error && event.error.stack);
+    stop(BROKEN);
+  });
+  window.addEventListener("unhandledrejection", function (event) { breakDown(event.reason); });
+
+  // A call that Python didn't answer as hoped. It says why, and can be tried again.
+  function failed(method, error) {
+    report(method + " failed: " + reasonOf(error), error.stack);
+    S.why = sentence(reasonOf(error));
+    paint();
+    say(S.why);
+  }
+
+  /* ---------------------------------------------------------------- what is on screen */
+  function paintPlaces() {
+    var places = S.data.places, menu = $("place-menu"), key = JSON.stringify(places);
+    show($("folder"), places.length > 1);
+    if (S.drawn !== key) {
+      S.drawn = key;
+      while (menu.firstChild) menu.removeChild(menu.firstChild);
+      places.forEach(function (place) {
+        var item = document.createElement("button");
+        item.type = "button";
+        item.className = "ws-menu__item ws-menu__item--check";
+        item.setAttribute("role", "menuitemradio");
+        item.setAttribute("tabindex", "-1");
+        item.setAttribute("data-value", place.key);
+        item.textContent = place.name;
+        menu.appendChild(item);
+      });
+    }
+    Array.prototype.forEach.call(menu.querySelectorAll(".ws-menu__item"), function (item) {
+      item.setAttribute("aria-checked", String(item.getAttribute("data-value") === S.place));
+    });
+    var chosen = places.filter(function (place) { return place.key === S.place; })[0];
+    text($("place-name"), chosen ? chosen.name : "");
+  }
+  function paintField(field) {
+    var input = $(field), problem = $(field + "-problem"), words = S.wrong[field];
+    text(problem, words);
+    show(problem, !!words);
+    if (words) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+    describedBy(input, (words ? [field + "-problem"] : []).concat(field === "offset" ? ["offset-note"] : []));
+  }
+  function paint() {
+    if (S.broken) return;
+    var data = S.data, make = $("btn-make"), busy = !!S.busy || !!S.made;     // a view that is made leaves nothing to change
+    if (data) {
+      text($("what"), data.what || "Nothing is selected");
+      text($("left-out"), data.left_out);
+      show($("left-out"), !!data.left_out);
+      show($("btn-add-link"), data.links);
+      paintPlaces();
+    } else {
+      text($("what"), S.failed ? "The project is not read" : "Reading the project…");
+    }
+    FIELDS.forEach(paintField);
+    text($("why"), S.why);
+    show($("why"), !!S.why);
+    var wrong = FIELDS.filter(stands);
+    text($("make-label"), S.failed ? "Try again" : S.busy === "make" ? "Making the view…" : "Make 3D view");
+    lock(make, busy || (!data && !S.failed) || wrong.length > 0);
+    describedBy(make, wrong.map(function (field) { return field + "-problem"; }).concat(S.why ? ["why"] : []));
+    make.title = wrong.map(function (field) { return S.wrong[field]; }).join(" ");
+    lock($("btn-add"), busy);
+    lock($("btn-add-link"), busy);
+    lock($("btn-place"), busy);
+    lock($("btn-close"), S.busy === "make");
+    FIELDS.forEach(function (field) { $(field).readOnly = busy; });
+  }
+
+  /* ---------------------------------------------------------------- the project */
+  // The selection, and a new suggestion for the name where the user hasn't typed one of their own.
+  function take(data) {
+    var name = $("name"), own = name.value !== "" && name.value !== S.suggested;
+    ["what", "left_out", "places", "links"].forEach(function (key) { if (data[key] !== undefined) S.data[key] = data[key]; });
+    if (!own && data.name) {
+      name.value = S.checked.name = data.name;
+      S.wrong.name = "";
+    }
+    if (data.name) S.suggested = data.name;
+  }
+  function selectionWords() { return sentence(S.data.what || "Nothing is selected") + (S.data.left_out ? " " + S.data.left_out : ""); }
+  function load() {
+    S.busy = "load";
+    S.failed = false;
+    S.why = "";
+    paint();
+    bridge.call("init_data").then(function (data) {
+      if (S.broken) return;
+      S.busy = "";
+      S.data = data;
+      S.place = data.place;
+      S.suggested = S.checked.name = $("name").value = data.name;
+      S.checked.offset = $("offset").value = data.offset;
+      $("main-body").inert = false;
+      paint();
+      $("name").focus();
+      $("name").select();
+      say("Selected: " + selectionWords());
+    }, function (error) {
+      if (S.broken) return;
+      S.busy = "";
+      S.failed = true;
+      failed("init_data", error);
+      $("btn-make").focus();
+    }).catch(breakDown);
+  }
+
+  /* ---------------------------------------------------------------- checking what is typed */
+  // One check at a time: an answer for what is no longer there is dropped, and the question asked again.
+  function check() {
+    clearTimeout(S.timer);
+    S.timer = null;
+    if (S.broken || S.checking || S.busy || !S.data) return;
+    var asked = values();
+    S.checking = true;
+    bridge.call("check", asked).then(function (wrong) {
+      S.checking = false;
+      if (S.broken || S.busy) return;
+      if (asked.name !== $("name").value || asked.offset !== $("offset").value) {
+        if (!S.timer) check();
+        return;
+      }
+      var news = FIELDS.filter(function (field) { return wrong[field] && wrong[field] !== S.wrong[field]; });
+      S.checked = asked;
+      S.wrong = wrong;
+      S.why = "";
+      paint();
+      if (!news.length) return;
+      say(news.map(function (field) { return wrong[field]; }).join(" "));
+      // The sentence comes under its field, where the foot of a low window can be.
+      news.forEach(function (field) {
+        if (document.activeElement === $(field)) $(field + "-problem").scrollIntoView({ block: "nearest" });
+      });
+    }, function (error) {
+      S.checking = false;
+      if (!S.broken && !S.busy) failed("check", error);
+    }).catch(breakDown);
+  }
+  function checkIfTyped() {
+    if ($("name").value !== S.checked.name || $("offset").value !== S.checked.offset) check();
+  }
+  function typed() {
+    S.why = "";
+    paint();
+    clearTimeout(S.timer);
+    S.timer = setTimeout(check, TYPING_MS);
+  }
+
+  /* ---------------------------------------------------------------- adding to the selection */
+  function add(linked) {
+    if (S.broken || S.busy || S.made || !S.data) return;
+    var held = document.activeElement;
+    S.busy = "add";
+    S.why = "";
+    paint();
+    bridge.call("add", { linked: linked }).then(function (result) {
+      if (S.broken) return;
+      S.busy = "";
+      if (result.picked) take(result);
+      paint();
+      held.focus();
+      say(result.picked ? "Selected: " + selectionWords() : "Nothing was added.");
+      checkIfTyped();
+    }, function (error) {
+      if (S.broken) return;
+      S.busy = "";
+      failed("add", error);
+      held.focus();
+      checkIfTyped();
+    }).catch(breakDown);
+  }
+
+  /* ---------------------------------------------------------------- making the view */
+  // In a low window the foot is over the page, so what gets the keyboard is brought clear of it.
+  function bring(node) {
+    node.focus();
+    node.scrollIntoView({ block: "nearest" });
+  }
+  function toName() {
+    bring($("name"));
+    $("name").select();
+  }
+  // Python said why nothing is made. What can be changed about it gets the focus: a field, the selection or the folder.
+  function refused(why) {
+    var asked = values();
+    function end(to) {
+      S.busy = "";
+      paint();
+      to();
+      say(sentence(why));
+    }
+    function lost(method, error) {
+      if (S.broken) return;
+      S.busy = "";
+      failed(method, error);
+      toName();
+    }
+    bridge.call("check", asked).then(function (wrong) {
+      if (S.broken) return;
+      S.checked = asked;
+      S.wrong = wrong;
+      var field = FIELDS.filter(function (each) { return wrong[each]; })[0];
+      if (field) {
+        S.why = wrong[field] === why ? "" : sentence(why);    // said once, under its field
+        end(function () { bring($(field)); });
+        return;
+      }
+      S.why = sentence(why);
+      // Something else is gone. The window shows what is there now.
+      bridge.call("init_data").then(function (data) {
+        if (S.broken) return;
+        var there = data.places.some(function (place) { return place.key === S.place; });
+        take(data);
+        if (!there) S.place = data.place;
+        end(!data.what ? function () { bring($("btn-add")); } :
+          !there && data.places.length > 1 ? function () { bring($("btn-place")); } : toName);
+      }, function (error) { lost("init_data", error); }).catch(breakDown);
+    }, function (error) { lost("check", error); }).catch(breakDown);
+  }
+  function make() {
+    var asked = values();
+    asked.place = S.place;
+    S.busy = "make";
+    S.why = "";
+    clearTimeout(S.timer);
+    S.timer = null;
+    paint();
+    say("Making the view.");
+    bridge.call("execute", asked).then(function (result) {
+      if (S.broken) return;
+      if (result.made) {
+        S.made = result.made;
+        S.busy = "";
+        close();
+      } else refused(result.why);
+    }, function (error) {
+      if (S.broken) return;
+      S.busy = "";
+      failed("execute", error);
+    }).catch(breakDown);
+  }
+  function press(event) {
+    if (S.broken || S.busy || S.made || (event && event.detail > 1)) return;
+    if (S.failed) { load(); return; }
+    if (!S.data) return;
+    var field = FIELDS.filter(stands)[0];
+    if (field) {
+      $(field).focus();
+      $(field + "-problem").scrollIntoView({ block: "nearest" });
+      say(S.wrong[field]);
+      return;
+    }
+    make();
+  }
+
+  /* ---------------------------------------------------------------- closing and keys */
+  function close() {
+    // While Revit works, the window stays. A page that broke always closes.
+    if (!S.broken && (S.busy === "make" || S.busy === "add")) return;
+    bridge.close().catch(function (error) {
+      report("close failed: " + reasonOf(error), error.stack);
+      if (S.broken) return;
+      S.why = S.made ? "The view is made. Close this window." : "The window could not be closed. " + sentence(reasonOf(error));
+      paint();
+      say(S.why);
+    });
+  }
+  // An open menu closes first, then the window.
+  function escape(event) {
+    if (event.defaultPrevented || S.broken) return;
+    event.preventDefault();
+    if (event.repeat || ui.closeMenus()) return;
+    close();
+  }
+
+  ui.wireMenuButton($("btn-place"), $("place-menu"), {
+    onChoose: function (item) {
+      S.place = item.getAttribute("data-value");
+      S.why = "";
+      paint();
+    }
+  });
+  FIELDS.forEach(function (field) {
+    $(field).addEventListener("input", typed);
+    $(field).addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      if (!event.repeat) press();
+    });
+  });
+  $("btn-add").addEventListener("click", function (event) { if (!(event.detail > 1)) add(false); });
+  $("btn-add-link").addEventListener("click", function (event) { if (!(event.detail > 1)) add(true); });
+  $("btn-make").addEventListener("click", press);
+  $("btn-close").addEventListener("click", close);
+  // A key that is held down presses once.
+  window.addEventListener("keydown", function (event) {
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  }, true);
+  bridge.onCloseRequest(close);
+  // In Revit, Escape reaches the page as this event and not as a key.
+  window.addEventListener("{{ ns }}:escape", escape);
+  window.addEventListener("keydown", function (event) { if (event.key === "Escape") escape(event); });
+
+  $("main-body").inert = true;
+  if (!bridge.hosted) {
+    stop("This window needs Revit. Run 3D by Selection from its button.");
+    return;
+  }
+  say("Reading the project.");       // also makes the announcer before the first result
+  load();
+}());
