@@ -44,12 +44,7 @@ def _make_regions(doc, selected, made, settings):
     where = DB.SketchPlane.Create(doc, DB.Plane.CreateByNormalAndOrigin(selected.frame.normal, selected.frame.origin)) if in_family else selected.view.Id
     regions = []
     for kind, group in made:
-        loops = List[DB.CurveLoop]()
-        for loop in group:
-            whole = DB.CurveLoop()
-            for edge in loop:
-                whole.Append(curves.curve_of(edge, selected.frame))
-            loops.Add(whole)
+        loops = List[DB.CurveLoop]([selected.whole(loop) for loop in group])
         region, why = refused(lambda: DB.FilledRegion.Create(doc, eid(kind), where, loops) if settings["output"] == plans.FILLS else DB.FilledRegion.CreateMaskingRegion(doc, where, loops))
         if region is None:
             raise Refused(u"Revit can't make one of the regions: {}".format(why or u"it gives no reason."))
@@ -83,7 +78,8 @@ def make(doc, title, selected, made, settings):
         if settings["output"] != plans.LINES or message.GetFailureDefinitionId() != DB.BuiltInFailures.OverlapFailures.CurvesOverlap:
             return False
         ours = set(eid_int(element.Id) for element in new + selected.elements if element.IsValidObject)
-        return all(eid_int(key) in ours for key in list(message.GetFailingElementIds()) + list(message.GetAdditionalElementIds()))
+        named = [eid_int(key) for key in list(message.GetFailingElementIds()) + list(message.GetAdditionalElementIds())]
+        return bool(named) and all(key in ours for key in named)
 
     def work():
         if settings["output"] == plans.LINES:

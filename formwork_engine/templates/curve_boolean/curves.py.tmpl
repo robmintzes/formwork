@@ -121,15 +121,17 @@ class Selected(object):
         self.ids = [element.Id for element in self.elements]
         self.shape = [(edge.a, edge.b, edge.center, edge.sweep, edge.axes) for edge in self.sources]           # what tells whether somebody has changed the curves
 
+    def whole(self, loop):
+        """A loop as Revit has it."""
+        made = DB.CurveLoop()
+        for edge in loop:
+            made.Append(curve_of(edge, self.frame))
+        return made
+
     def offset(self, loop, feet):
         """A loop that is larger all around by ``feet``, or a hole that is smaller. Raises NoRegions when Revit can't make it."""
-        def work():
-            whole = DB.CurveLoop()
-            for edge in loop:
-                whole.Append(curve_of(edge, self.frame))
-            return [read(curve, self.frame) for curve in DB.CurveLoop.CreateViaOffset(whole, feet, self.frame.normal)]
         try:
-            return work()
+            return [read(curve, self.frame) for curve in DB.CurveLoop.CreateViaOffset(self.whole(loop), feet, self.frame.normal)]
         except NoRegions:
             raise
         except Exception as error:

@@ -168,7 +168,7 @@
       "type": "array",
       "minItems": 1,
       "uniqueItems": true,
-      "items": {"enum": ["pyrevit-sample", "wpf-specimen", "html-guide", "governance", "mcp-bridge", "ui-kit", "web-host", "array-along-path", "spline-to-arcs", "segment-slicer", "inplace-to-loadable", "replace-element", "copy-filters", "renumber-along-path", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "align-scope-box", "align-section-box", "3d-by-selection", "3d-by-workset", "3d-by-scope-box", "material-legend", "legend-labels", "type-mark-sync", "materials-batch", "auto-tag", "tag-doctor", "pattern-studio", "sheet-export", "bim-help", "reload-pyrevit", "revit-addin", "python-app", "web-app"]}
+      "items": {"enum": ["pyrevit-sample", "wpf-specimen", "html-guide", "governance", "mcp-bridge", "ui-kit", "web-host", "array-along-path", "spline-to-arcs", "segment-slicer", "curve-boolean", "inplace-to-loadable", "replace-element", "copy-filters", "renumber-along-path", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "align-scope-box", "align-section-box", "3d-by-selection", "3d-by-workset", "3d-by-scope-box", "material-legend", "legend-labels", "type-mark-sync", "materials-batch", "auto-tag", "tag-doctor", "pattern-studio", "sheet-export", "bim-help", "reload-pyrevit", "revit-addin", "python-app", "web-app"]}
     },
     "maintainers": {
       "type": "array",

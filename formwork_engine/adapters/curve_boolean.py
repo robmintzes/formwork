@@ -43,7 +43,6 @@ TOOL = ToolPort(
     ),
     icon=icon,
     live_gate="Curve Boolean needs a live Revit check of regions with holes, of offsets, and of regions in families; offline checks use a stand-in for Revit.",
-    bundle_lines=("context:", "  any:", "    - doc-project", "    - doc-family"),
 )
 
 
