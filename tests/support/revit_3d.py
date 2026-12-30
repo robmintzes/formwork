@@ -131,7 +131,8 @@ class View(Element):
 
 
 class BoundingBoxXYZ(object):
-    Transform = Min = Max = None
+    def __init__(self):
+        self.Transform, self.Min, self.Max = revit_curves.revit_families.Transform(), None, None
 
 
 class View3D(View):

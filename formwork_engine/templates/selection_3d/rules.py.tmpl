@@ -117,13 +117,14 @@ def places(views):
     of one type are one place, and the type is only named where a folder has more of them."""
     found, types = {}, {}
     for view in views:
-        path = u" / ".join(view["path"])
+        path = tuple(view["path"])
         types.setdefault(path, set()).add(view["type"])
         found.setdefault((path, view["type"]), []).append(view)
     made = []
     for (path, kind), there in found.items():
-        name = path if len(types[path]) == 1 and path else u"{} ({})".format(path, there[0]["type_name"]) if path else there[0]["type_name"]
-        made.append({"key": u"{}|{}".format(path, there[0]["type_name"]), "name": name, "view": there[0]["id"], "type": kind, "of": len(there)})
+        folder, type_name = u" / ".join(path), there[0]["type_name"]
+        name = folder if len(types[path]) == 1 and folder else u"{} ({})".format(folder, type_name) if folder else type_name
+        made.append({"key": u"\n".join(path + (type_name,)), "name": name, "view": there[0]["id"], "type": kind, "of": len(there)})       # a folder's name can have a "/" in it
     return sorted(made, key=lambda place: (place["name"].lower(), place["key"]))
 
 

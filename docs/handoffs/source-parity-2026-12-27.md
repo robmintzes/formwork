@@ -86,6 +86,10 @@ Rob, 2026-12-30, on the 15 buttons that were left:
    view-template tools, which is when the question starts to matter. Rob asked for the pros and cons of moving all of
    Formwork to GPL-3.0; the advice given was to keep the split (it would reach the tools firms build on the kit, and
    is hard to undo).
+7. **Sheet Export** writes and replaces files that go to clients, so its code had two rounds of review, and both found ways to lose or mix up an issued file. All of them are fixed, with a
+   test for each. No other model has seen the fixes of the second round (`5aa865d` and after). In Revit, begin with an empty folder. The original has the same bugs: design-technology #894.
+8. **Align Scope Box and Align Section Box:** no other model has seen the fixes of the second round. In Revit, look first at a wall in a family that is mirrored, at a line in a linked drawing, and at
+   what the grids and crops of a scope box do when it turns. The original chooses the wrong direction in the same cases: design-technology #895.
 
 ## Incremental Edit Log
 
@@ -157,3 +161,6 @@ Rob, 2026-12-30, on the 15 buttons that were left:
 - 2026-12-30: PR #35 merged, and the Live Check folder made anew from it. Tag Doctor: whose model a link is, by Opus. Code reviewed by Gemini 4 Neon (5 findings, most of them a
   convincing guess that was wrong), interface by Claude Fable 5.2 (9 findings); all fixed but one small one, about forced colors. Fable's re-check found 6 more, all in the guess or the
   words around it, fixed with tests. No other model has seen those last fixes.
+- 2026-12-30: Sheet Export. The Python side, with its own PDF combiner, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6, and its changes after the first
+  interface review by a second Sonnet. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2 (both rounds).
+- 2026-12-30: Align Scope Box and Align Section Box, which are one tool with two buttons and have no window. All of it by Opus. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon.

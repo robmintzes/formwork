@@ -390,7 +390,7 @@ assert.equal(primary().title, problem("name"));
 assert.equal(spoken[spoken.length - 1], problem("name"));
 
 await typeAndCheck(offset(), "far");
-assert.match(problem("offset"), /^Enter a length, such as /);
+assert.match(problem("offset"), /^Enter a length of 0 or more, such as /);
 assert.equal(offset().getAttribute("aria-describedby"), "offset-problem offset-note");
 tap(primary());
 nothingWaits("execute"); assert.equal(focused(), name(), "to the first that is wrong"); assert.ok($("name-problem").scrolled);
@@ -482,6 +482,7 @@ const words = spoken.length;
 const result = await serve("execute");
 assert.equal(result.made, "3D - Kim - 01");
 assert.equal(sent("close_window").length, 1); assert.equal(spoken.length, words);
+await wait(500); assert.equal(spoken.length, words, "it was quick, so there is nothing to say");
 assert.ok(locked(primary()) && locked($("btn-add")), "nothing is left to change");
 ''')
 
@@ -526,7 +527,9 @@ type(offset(), "far"); key(offset(), "Enter");
 await serve("execute"); await serve("check");
 assert.match(problem("offset"), /^Enter a length/); assert.equal(why(), "");
 assert.equal(focused(), offset()); assert.ok(locked(primary()));
-nothingWaits("init_data");
+nothingWaits("init_data"); assert.ok(!spoken.includes("Making the view."), "nobody tried");
+type(offset(), "2"); await wait(250); await serve("check"); tap(primary()); await wait(500);
+assert.equal(spoken[spoken.length - 1], "Making the view.");
 ''')
 
     def test_a_selection_that_is_gone(self):
@@ -576,7 +579,7 @@ await answer(waiting("close_window"), null, "Busy");
 assert.equal(why(), "The window could not be closed. Busy.");
 tap(primary()); await serve("execute");
 await answer(waiting("close_window"), null, "Busy");
-assert.equal(why(), "The view is made. Close this window.");
+assert.equal(why(), "The view is made. Close this window."); assert.ok(!$("why").classList.contains("problem")); assert.equal($("btn-close").textContent, "Close");
 assert.ok(locked(primary()));
 ''')
 

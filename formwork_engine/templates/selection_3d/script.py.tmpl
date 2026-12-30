@@ -87,6 +87,7 @@ class SelectionWindow(WebToolWindow):
     def __init__(self, uidoc, picked):
         self.uidoc, self.doc, self.picked = uidoc, uidoc.Document, picked
         self.lengths, self.key = reader.Lengths(self.doc), self._key()
+        self.shown = 0                              # how many things the page has told of
         self.view, self.notes = None, []            # the view that was made, and what there is to say about it
         WebToolWindow.__init__(self)
         self.Width, self.Height = 560, 640
@@ -107,6 +108,7 @@ class SelectionWindow(WebToolWindow):
 
     def _selection(self):
         items, box, without = self.picked.look()
+        self.shown = len(items)
         name = rules.suggested(items, self.doc.Application.Username, reader.names_of_views(self.doc)) if items else u""
         return {"what": rules.what(items) if items else u"", "left_out": rules.left_out(without), "name": name}
 
@@ -132,7 +134,7 @@ class SelectionWindow(WebToolWindow):
         """{"name", "offset"}: why these can't be, each in a sentence, or ""."""
         self._at_home()
         return {"name": rules.problem_of_name(name.strip(), reader.names_of_views(self.doc), DB.NamingUtils.IsValidName),
-                "offset": u"" if self.lengths.read(offset.strip()) is not None else u"Enter a length, such as {}.".format(self.lengths.text(self.lengths.first))}
+                "offset": u"" if self.lengths.read(offset.strip()) is not None else u"Enter a length of 0 or more, such as {}.".format(self.lengths.text(self.lengths.first))}
 
     @expose
     def add(self, linked=False):
@@ -154,6 +156,7 @@ class SelectionWindow(WebToolWindow):
         found = [each for each in reader.places_of(self.doc) if each["key"] == place]
         items, box, _ = self.picked.look()
         why = wrong["name"] or wrong["offset"] or (u"" if items else u"What you selected is no longer in the project.") or (
+            u"" if len(items) >= self.shown else u"Some of what you selected is no longer there. Look at what is left.") or (
             u"" if found else u"There is no such place in the Project Browser anymore. Choose another one.")
         if why:
             return {"made": u"", "why": why}
