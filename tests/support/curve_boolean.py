@@ -106,6 +106,9 @@ class PreviewHost:
     def close(self) -> None:
         self._loaded.__exit__(None, None, None)
 
+    def step(self) -> list[dict]:
+        return []
+
     def message(self, text: str) -> list[dict]:
         if self.query == "changes" and '"execute"' in text:
             self.query, self.window.changed = "", True

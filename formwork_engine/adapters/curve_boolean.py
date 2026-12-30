@@ -39,6 +39,7 @@ TOOL = ToolPort(
         *(("{ns}_boolean_" + name + ".py", name + ".py") for name in MODULES),
         ("tool.html", "tool.html"),
         ("tool.css", "tool.css"),
+        ("region-drawing.js", "region-drawing.js"),
         ("tool.js", "tool.js"),
     ),
     icon=icon,
