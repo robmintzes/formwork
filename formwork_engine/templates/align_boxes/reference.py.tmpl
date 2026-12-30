@@ -59,6 +59,7 @@ def ends_of(element):
 
 
 def has_line(element):
+    """Also for None, which has none."""
     try:
         return bool(ends_of(element))
     except Exception:
@@ -127,13 +128,13 @@ class InLink(ISelectionFilter):
         link = self.doc.GetElement(reference.ElementId)
         source = link.GetLinkDocument() if isinstance(link, RevitLinkInstance) else None
         element = source.GetElement(reference.LinkedElementId) if source is not None else None
-        return element is not None and has_line(element)
+        return has_line(element)
 
 
 def _selected(uidoc):
     """The element that is selected, when it is just one and has a line. It isn't selected anymore afterwards."""
     found = [uidoc.Document.GetElement(key) for key in uidoc.Selection.GetElementIds()]
-    if len(found) != 1 or found[0] is None or not has_line(found[0]):
+    if len(found) != 1 or not has_line(found[0]):
         return None
     uidoc.Selection.SetElementIds(List[ElementId]())
     return found[0]

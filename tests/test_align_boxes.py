@@ -181,6 +181,14 @@ class References:
         desk = link.GetTotalTransform().OfPoint(link.source.table.frame.OfPoint(XYZ(1, 0, 0)))
         self.assertTurned(40, Clicked(link.source.table, "edge", desk, link=link))
 
+    def test_a_click_on_a_link_as_a_whole_is_of_no_use(self) -> None:
+        link = self.doc.link
+        link.GetGeometryObjectFromReference, link.Location, link.Category = lambda reference: None, object(), None
+        self.assertStays("^It has no line to go by", Clicked(self.doc.link, point=XYZ(0, 0)))
+
+    def test_a_click_that_doesnt_say_where_it_was(self) -> None:
+        self.assertTurned(25, Clicked(self.doc.table, "in place"))
+
     def test_esc_goes_on_to_the_links(self) -> None:
         link = self.doc.link
         self.assertTurned(30, Canceled(), Clicked(link.source.column, link=link), Clicked(self.doc.wall), Clicked(link.source.grid, link=link))
@@ -280,7 +288,10 @@ class ScopeBoxTests(References, ToolCase):
     def test_revit_doesnt_do_it(self) -> None:
         self.doc.turns_by = 0.5
         self.assertStays("^Revit didn't turn Level 1 the way it should, so it stays as it was", Clicked(self.doc.wall))
-        self.doc.turns_by, self.doc.refuses_turns = 1.0, True
+        self.doc.turns_by, self.doc.slips = 1.0, 0.5
+        self.assertStays("^Revit didn't turn Level 1 the way it should, so it stays as it was", Clicked(self.doc.wall))
+        self.assertEqual(self.box.middle.X, 50, "and where it was")
+        self.doc.slips, self.doc.refuses_turns = 0.0, True
         self.assertStays("^Revit can't turn Level 1: Can't rotate element into this position.$", Clicked(self.doc.wall))
 
     def test_there_are_no_scope_boxes(self) -> None:
@@ -323,6 +334,10 @@ class SectionBoxTests(References, ToolCase):
         self.assertStays("^Open a 3D view with a section box first", Clicked(self.doc.wall))
         self.assertEqual(self.selection.asked, [], "it is said before the click")
 
+    def test_a_view_that_knows_nothing_of_scope_boxes(self) -> None:
+        self.doc.view.get_Parameter = lambda which: None
+        self.assertTurned(20, Clicked(self.doc.wall))
+
     def test_somebody_else_has_the_view(self) -> None:
         self.doc.borrowed = [self.doc.view.Id]
         self.assertStays("^Somebody else is editing this view", Clicked(self.doc.wall))
@@ -333,7 +348,7 @@ class SectionBoxTests(References, ToolCase):
         self.assertStays("^This section box is tilted", Clicked(self.doc.wall))
 
     def test_revit_doesnt_do_it(self) -> None:
-        for flaw in ("ignores", "shrinks"):
+        for flaw in ("ignores", "shrinks", "slips"):
             setattr(self.doc.view, flaw, True)
             self.assertStays("^Revit didn't turn the section box the way it should", Clicked(self.doc.wall))
             setattr(self.doc.view, flaw, False)

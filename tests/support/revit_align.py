@@ -79,6 +79,7 @@ class Named(Element):
         return self._name
 
     def GetGeometryObjectFromReference(self, reference):
+        assert reference.LinkedElementId == NONE            # Revit wants one that names something in this very model
         return self.parts.get(reference.part)
 
 
@@ -136,7 +137,7 @@ class PlanarFace(Face):
 
 
 class Clicked(object):
-    """What PickObject gives. ``part`` is which edge or face of the element it is on."""
+    """What PickObject gives. ``part`` is which edge or face of the element it is on. Without a ``link`` it can be on a link as a whole."""
 
     def __init__(self, element, part=None, point=None, link=None):
         self.part, self.GlobalPoint = part, point
@@ -183,7 +184,7 @@ class Collector(revit_links.Collector):
 
 
 class View3D(revit_3d.View3D):
-    IsTemplate, follows, shrinks, ignores = False, None, False, False
+    IsTemplate, follows, shrinks, ignores, slips = False, None, False, False, 0.0
 
     def SetSectionBox(self, box):
         self.Document.must_be_open()
@@ -191,8 +192,8 @@ class View3D(revit_3d.View3D):
             raise Refusal("The section box is locked.")
         if self.ignores:
             return
-        size = box.Max - box.Min
-        self.box = plain(Transform=box.Transform, Min=box.Min, Max=box.Max - size * 0.01 if self.shrinks else box.Max)
+        less, frame = (box.Max - box.Min) * (0.01 if self.shrinks else 0.0), box.Transform
+        self.box = plain(Transform=Transform(frame.Origin + XYZ(self.slips, 0), frame.BasisX, frame.BasisY, frame.BasisZ), Min=box.Min + less, Max=box.Max - less)
 
     def GetSectionBox(self):
         return plain(Transform=self.box.Transform, Min=self.box.Min, Max=self.box.Max)         # another one each time, as in Revit
@@ -215,10 +216,18 @@ def rotate(doc, key, axis, angle):
     if doc.refuses_turns:
         raise Refusal("Can't rotate element into this position.")
     assert center.DistanceTo(box.middle) < 1e-9 and axis.GetEndPoint(1).Z > center.Z
-    box.turned += angle * doc.turns_by
+    doc.turning.append((box, angle * doc.turns_by))
 
 
-revit_links.Document.refuses_turns, revit_links.Document.turns_by, ScopeBox.Pinned = False, 1.0, False
+def regenerate(doc):
+    """What was turned looks as before until then."""
+    revit_links.Document.Regenerate(doc)
+    for box, angle in doc.turning:
+        box.turned, box.middle = box.turned + angle, box.middle + XYZ(doc.slips, 0)
+    doc.turning = []
+
+
+revit_links.Document.refuses_turns, revit_links.Document.turns_by, revit_links.Document.slips, ScopeBox.Pinned = False, 1.0, 0.0, False
 
 
 def modules(doc, alerts=None):
@@ -258,6 +267,7 @@ def project(workshared=False):
     source.table = FamilyInstance(source, "Furniture", "Desk", at(5, 5, 0, 10))
     source.table.parts = {"edge": Edge(Line(XYZ(-3, 0, 0), XYZ(3, 0, 0)))}
     doc.link = revit_links.RevitLinkInstance(doc, source, at(100, 50, 0, 30), "1")
+    doc.turning, doc.Regenerate = [], lambda: regenerate(doc)
     doc.uidoc = plain(Document=doc, Selection=Selection(doc))
     doc.ActiveView = doc.view = section_view(doc, at(5, 6, 4, 0))
     return doc

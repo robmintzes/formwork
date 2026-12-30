@@ -36,11 +36,10 @@ class ScopeBoxes(ISelectionFilter):
 
 
 def side_of(box):
-    """The direction in plan of a scope box's longest level edge, or None. The box around it doesn't tell: that is always square to the project."""
+    """The direction in plan of a scope box's longest side, or None. The box around it doesn't tell: that is always square to the project."""
     lines = [line for line in box.get_Geometry(Options()) or [] if isinstance(line, Line)]
-    ways = [line.GetEndPoint(1) - line.GetEndPoint(0) for line in lines]
-    level = [(way.X, way.Y) for way in ways if abs(way.Z) < 1e-7]
-    return angles.in_plan(max(level, key=lambda way: math.hypot(*way))) if level else None
+    ways = [line.GetEndPoint(1) - line.GetEndPoint(0) for line in lines]            # upright ones have no length in plan
+    return angles.in_plan(max([(way.X, way.Y) for way in ways], key=lambda way: math.hypot(*way))) if ways else None
 
 
 def center_of(box):
