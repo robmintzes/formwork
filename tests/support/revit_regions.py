@@ -20,7 +20,7 @@ VIEWS = "FloorPlan", "CeilingPlan", "EngineeringPlan", "AreaPlan", "Elevation", 
 
 
 class View(Element):
-    IsTemplate = False
+    IsTemplate, IsValidObject = False, True
 
     def __init__(self, doc, name, kind="FloorPlan", right=XYZ(1, 0, 0), up=XYZ(0, 1, 0)):
         Element.__init__(self, doc, name)
@@ -122,12 +122,21 @@ class FilledRegion(Element):
         assert doc.IsModifiable
         if doc.refuses_regions:
             raise BadArgument(doc.refuses_regions)
+        if doc.refuses_corners:
+            corners = [point for loop in loops for point in set(tuple(round(value, 6) for value in (point.X, point.Y, point.Z)) for point in [curve.GetEndPoint(0) for curve in loop])]
+            if len(set(corners)) < len(corners):
+                raise BadArgument("The curve loops intersect with each other.")
         if any(loop.IsOpen() for loop in loops):
             raise BadArgument("The loops are not closed.")
         return FilledRegion(doc, kind, where, loops)
 
     def SetLineStyleId(self, key):
+        if key not in [style.Id for style in self.Document.styles]:
+            raise BadArgument("lineStyleId is not a valid line style Id for a filled region.")
         self.style = key
+
+    def GetBoundaries(self):
+        return self.loops
 
     @staticmethod
     def IsValidFilledRegionTypeId(doc, key):
@@ -179,7 +188,7 @@ def modules(doc, alerts=None):
     for kind in (CurveLoop, FilledRegion, FilledRegionType, ElementId):
         setattr(db, kind.__name__, kind)
     db.ViewType = plain(**dict((name, name) for name in VIEWS))
-    db.FamilyPlacementType = plain(ViewBased="ViewBased", CurveBasedDetail="CurveBasedDetail", OneLevelBased="OneLevelBased")
+    db.FamilyPlacementType = plain(ViewBased="ViewBased", CurveBasedDetail="CurveBasedDetail", OneLevelBased="OneLevelBased", Invalid="Invalid")
     db.BuiltInFailures = plain(OverlapFailures=plain(CurvesOverlap="CurvesOverlap"))
     db.SpecTypeId = plain(Length="length", Area="area")
     db.Plane = plain(CreateByNormalAndOrigin=staticmethod(lambda normal, origin: plain(Normal=normal, Origin=origin)))
@@ -197,6 +206,8 @@ def modules(doc, alerts=None):
         db.Element = plain(Name=plain(GetValue=staticmethod(lambda element: element._name)))
     system = found.get("System") or revit_curves.revit_families.types.ModuleType("System")
     system.Double, found["System"] = float, system
+    system.Enum = plain(ToObject=staticmethod(lambda kind, number: dict((number, name) for name, number in OLD.items())[number]))
+    found["clr"].GetClrType = lambda kind: kind
     ui.ISelectionFilter, ui.ObjectType = object, plain(Element="Element")
     found["Autodesk.Revit.Exceptions"].OperationCanceledException = Canceled
     if doc is not None:
@@ -226,13 +237,18 @@ def ellipse(x, y, across, up, start=0.0, end=2 * math.pi):
     return Ellipse(XYZ(x, y), across, up, start, end, XYZ(1, 0), XYZ(0, 1))
 
 
+OLD = {"OST_Lines": -2000051, "OST_SketchLines": -2000045, "OST_WeakDims": -2000269, "OST_Constraints": -2000266, "OST_Dimensions": -2000260}
+
+
 def project(family=False, year="2026", lines=None):
     """A plan, or a family's view, with a square, a circle that crosses its right side, and a small square inside the big one. Three filled region types and three line styles."""
     doc = revit_curves.Document(family=family)
+    if year == "2022":                  # a category has only a number
+        doc.category = lambda built_in: plain(Name=built_in[len("OST_"):], Id=ElementId(OLD[built_in]))
     doc.lines = lines or (revit_curves.SymbolicCurve if family else revit_curves.DetailCurve)
     doc.ActiveView = doc.view = View(doc, "Level 1")
     doc.plane = revit_curves.SketchPlane(doc)
-    doc.OwnerFamily, doc.refuses_regions = plain(FamilyPlacementType="OneLevelBased"), ""
+    doc.OwnerFamily, doc.refuses_regions, doc.refuses_corners = plain(FamilyPlacementType="OneLevelBased"), "", True
     doc.IsReadOnly = False
     doc.Application = plain(VersionNumber=year, ShortCurveTolerance=0.0026, DocumentChanged=revit_curves.revit_families.Event())
     doc.solid, doc.hatch = Pattern(doc, "Solid fill", True), Pattern(doc, "Diagonal up", False)

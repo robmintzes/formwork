@@ -45,10 +45,7 @@ def origins(loop, original, offset):
         return None
     found, at = [], best[1] - 1
     for edge, is_corner in zip(loop, corners):
-        if not is_corner:
-            at += 1
-        elif not is_corner_at(original[(at + 1) % count].a, edge, offset):
-            return None
+        at += 0 if is_corner else 1
         found.append(original[at % count])
     return found
 
@@ -71,8 +68,7 @@ def validate_group(group, original, offset, tolerance=1e-7):
     """Raises NoRegions unless ``group`` is what ``original`` looks like with this offset. Each edge gets the source of the one that it comes from."""
     for loop, old in zip(group, original):
         found = origins(loop, old, offset)
-        before, after = [sum(edge.area() for edge in each) for each in (old, loop)]
-        if found is None or before * after <= 0 or (after - before) * offset <= 0:
+        if found is None:
             raise NoRegions(TOO_FAR)
         for edge, source in zip(loop, found):
             edge.source, edge.also = source.source, source.also
@@ -103,7 +99,6 @@ def validate_disjoint(groups, tolerance=1e-7):
             if apart(box, other_box, tolerance):
                 continue
             group, other = groups[number], groups[other_number]
-            if (any(intersections(a, b, tolerance) for loop in group for loop2 in other for a in loop for b in loop2)
-                    or any(contains(other, edge.point(.5)) for edge in group[0])
-                    or any(contains(group, edge.point(.5)) for edge in other[0])):
+            # Only the one that begins further to the right can be inside of the other.
+            if any(intersections(a, b, tolerance) for loop in group for loop2 in other for a in loop for b in loop2) or contains(group, other[0][0].point(.5)):
                 raise NoRegions(u"With this offset, the regions would overlap. Make it smaller or negative, or combine regions next to each other.")

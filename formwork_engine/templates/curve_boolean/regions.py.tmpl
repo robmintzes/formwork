@@ -188,6 +188,18 @@ class Segment(object):
             angle -= dot(off, way) / slope
         return angle
 
+    def at_distance(self, far):
+        """The parameter of the point that is as far from the first end. Of a quarter turn at most, on which the distance only grows."""
+        if self.center is None:
+            return far / self.length
+        if self.axes is None:
+            return 2 * math.asin(min(1.0, far / (2 * self.radius))) / abs(self.sweep)
+        low, high = 0.0, 1.0
+        for _ in range(20):
+            middle = (low + high) / 2
+            low, high = (middle, high) if distance(self.a, self.point(middle)) < far else (low, middle)
+        return high
+
     def portion(self, t0, t1):
         return Segment(self.point(t0), self.point(t1), self.source, self.center,
                        self.sweep * (t1 - t0) if self.center is not None else None, self.axes, self.also)
@@ -198,9 +210,7 @@ class Segment(object):
 
     def goes_on_in(self, other):
         """Whether another piece of the same curve follows, in the same direction."""
-        if self.source != other.source or self.b != other.a:
-            return False
-        return dot(self.tangent(), other.tangent()) > 0 if self.center is None else self.sweep * other.sweep > 0
+        return self.source == other.source and (dot(self.tangent(), other.tangent()) if self.center is None else self.sweep * other.sweep) > 0
 
     def with_next(self, other):
         return Segment(self.a, other.b, self.source, self.center, self.sweep + other.sweep if self.center is not None else None, self.axes, self.also | other.also)
@@ -256,16 +266,14 @@ class Segment(object):
         return total
 
 
-def chord(start, end, radius, tolerance):
-    """Where a line through two points meets a circle around (0, 0). It goes by the point of the line that is nearest to the center, so that it is as exact for a line that begins a mile away."""
+def chord(start, end, radius):
+    """Where a line through two points meets a circle around (0, 0), or its point that is nearest to the center when it doesn't. It goes by the point of the line that is nearest to the center, so that it is as exact for a line that begins a mile away."""
     along = sub(end, start)
     length = math.hypot(*along)
     if not length:
         return []
     along = along[0] / length, along[1] / length
     off = cross(along, start)
-    if abs(off) > radius + tolerance:
-        return []
     half = math.sqrt(max(0.0, radius ** 2 - off ** 2))
     return [(side * half * along[0] - off * along[1], side * half * along[1] + off * along[0]) for side in (-1, 1)]
 
@@ -279,10 +287,7 @@ def intersections(a, b, tol):
     """Intersection points including overlap endpoints; no chord approximations."""
     if apart(a.bounds(), b.bounds(), tol):
         return []
-    points = []
-    for p in (a.a, a.b, b.a, b.b):
-        if a.parameter(p, tol) is not None and b.parameter(p, tol) is not None:
-            points.append(p)
+    points, ends = [], (a.a, a.b, b.a, b.b)
     if a.center is None and b.center is None:
         u, v = sub(a.b, a.a), sub(b.b, b.a)
         denominator = cross(u, v)
@@ -293,7 +298,7 @@ def intersections(a, b, tol):
         points.extend(_ellipse_candidates(a, b, tol))
     elif a.center is None or b.center is None:
         line, arc = (a, b) if a.center is None else (b, a)
-        points.extend((arc.center[0] + x, arc.center[1] + y) for x, y in chord(sub(line.a, arc.center), sub(line.b, arc.center), arc.radius, tol))
+        points.extend((arc.center[0] + x, arc.center[1] + y) for x, y in chord(sub(line.a, arc.center), sub(line.b, arc.center), arc.radius))
     else:
         delta = sub(b.center, a.center)
         d = math.hypot(*delta)
@@ -306,12 +311,16 @@ def intersections(a, b, tol):
                         a.center[1] + along * delta[1] / d)
                 points.extend([(base[0] - h * delta[1] / d, base[1] + h * delta[0] / d),
                                (base[0] + h * delta[1] / d, base[1] - h * delta[0] / d)])
-    unique = []
-    for p in points:
-        if (a.parameter(p, tol) is not None and b.parameter(p, tol) is not None
-                and not any(distance(p, q) <= tol for q in unique)):
-            unique.append(p)
-    return unique
+    unique = []             # [(point, its parameter on a)]
+    for number, p in enumerate(ends + tuple(points)):
+        t = a.parameter(p, tol)
+        if t is None or b.parameter(p, tol) is None or any(distance(p, q) <= tol for q, _ in unique):
+            continue
+        # Where two curves only touch, such as a side and the round corner after it, the last digits decide whether they
+        # cross twice or not at all. Along the stretch between two such points they are as good as one curve.
+        if number < len(ends) or not any(b.parameter(a.point((t + u) / 2), tol) is not None for _, u in unique):
+            unique.append((p, t))
+    return [p for p, _ in unique]
 
 
 def _local(ellipse, p):
@@ -455,8 +464,7 @@ def _ellipse_candidates(a, b, tol):
     if a.center is None or b.center is None:
         line, ellipse = (a, b) if a.center is None else (b, a)
         (ax, ay), (bx, by) = ellipse.axes
-        local_tol = tol / min(math.hypot(ax, ay), math.hypot(bx, by))
-        return [(ellipse.center[0] + x * ax + y * bx, ellipse.center[1] + x * ay + y * by) for x, y in chord(_local(ellipse, line.a), _local(ellipse, line.b), 1.0, local_tol)]
+        return [(ellipse.center[0] + x * ax + y * bx, ellipse.center[1] + x * ay + y * by) for x, y in chord(_local(ellipse, line.a), _local(ellipse, line.b), 1.0)]
     if same_conic(a, b, tol):
         # Shared-curve overlaps split only at endpoints and shared cuts (see Arrangement).
         return []
@@ -549,8 +557,6 @@ class Arrangement(object):
             for t in sorted(ts):
                 if distance(source.point(t), source.point(ordered[-1])) > tolerance:
                     ordered.append(t)
-            if ordered[-1] != 1.0:              # both ends stay what they are, or the next curve isn't met
-                ordered[-1:] = [1.0] if len(ordered) > 1 else [0.0, 1.0]
             for lo, hi in zip(ordered, ordered[1:]):
                 edge = source.portion(lo, hi)
                 n0, n1 = self._node(edge.a), self._node(edge.b)
@@ -580,17 +586,10 @@ class Arrangement(object):
                 if len(available) == 1:
                     active.remove(available[0] // 2)
                     changed = True
-        for i, choices in enumerate(self.outgoing):
+        for choices in self.outgoing:
             choices[:] = [h for h in choices if h // 2 in active]
-            choices.sort(key=lambda h: math.atan2(*self.directed(h).tangent()[::-1]))
             if len(choices) > 2:
-                angles = [math.atan2(*self.directed(h).tangent()[::-1]) for h in choices]
-                # Ellipse crossings are polished numerically, so a touch can leave a little
-                # more angular noise than the analytic line/arc cases.
-                limit = 1e-6 if any(self.edges[h // 2].axes is not None for h in choices) else 1e-9
-                for a, b in zip(angles, angles[1:] + [angles[0] + TAU]):
-                    if abs(b - a) < limit:
-                        raise NoRegions(u"Two curves touch without crossing, so it isn't clear where a region ends. Move them apart a little.")
+                self._put_in_order(choices)
         visited, cycles = set(), []
         for edge_index in sorted(active):
             for seed in (2 * edge_index, 2 * edge_index + 1):
@@ -634,6 +633,19 @@ class Arrangement(object):
         self.nodes.append(p)
         self.near.setdefault((x, y), []).append(len(self.nodes) - 1)
         return len(self.nodes) - 1
+
+    def _put_in_order(self, choices):
+        """Sort the half-edges that leave a place counterclockwise: by where each one crosses a circle around it, which none of them ends within. Curves that touch leave in the same direction, but there they are apart."""
+        there = dict((h, self.directed(h)) for h in choices)
+        far = min(distance(edge.a, edge.b) for edge in there.values()) * .9
+        angles = {}
+        for h, edge in there.items():
+            x, y = sub(edge.point(edge.at_distance(far)), edge.a)
+            angles[h] = math.atan2(y, x)
+        choices.sort(key=angles.get)
+        there = [angles[h] for h in choices]
+        if any(b - a < 4 * self.tolerance / far for a, b in zip(there, there[1:] + [there[0] + TAU])):
+            raise NoRegions(u"Two curves run so close to each other that it isn't clear where a region ends. Move them apart, or delete one.")
 
     def _parts(self, active):
         """[for each node, the number of the island it belongs to]"""

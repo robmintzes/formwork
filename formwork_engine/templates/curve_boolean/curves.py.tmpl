@@ -7,7 +7,7 @@ import math
 from pyrevit import DB
 from System import Double
 from {{ package }}.changes import Refused, refused
-from {{ package }}.compat import eid_int
+from {{ package }}.compat import built_in, eid_int
 from {{ package }}.line_elements import kind_of
 from {{ package }}.log import log
 from {{ package }}.words import natural
@@ -28,7 +28,7 @@ def is_curve(element):
     """A line that somebody drew, and not one of a sketch, a room or an area."""
     if not isinstance(element, DB.CurveElement) or kind_of(element) is None or element.CurveElementType not in PLAIN:
         return False
-    return element.Category is None or element.Category.BuiltInCategory != DB.BuiltInCategory.OST_SketchLines
+    return built_in(element.Category) != DB.BuiltInCategory.OST_SketchLines
 
 
 def why_not_here(view):
@@ -119,7 +119,8 @@ class Selected(object):
         self.frame = Frame(view, first.GetEndPoint(0) if first.IsBound else first.Center)
         self.sources = [read(element.GeometryCurve, self.frame, number) for number, element in enumerate(self.elements)]
         self.ids = [element.Id for element in self.elements]
-        self.shape = [(edge.a, edge.b, edge.center, edge.sweep, edge.axes) for edge in self.sources]           # what tells whether somebody has changed the curves
+        # What tells whether somebody has changed the curves, or moved all of them together.
+        self.shape = [(way.X, way.Y, way.Z) for way in (self.frame.origin, self.frame.x, self.frame.y)] + [(edge.a, edge.b, edge.center, edge.sweep, edge.axes) for edge in self.sources]
 
     def whole(self, loop):
         """A loop as Revit has it."""
@@ -142,14 +143,14 @@ class Selected(object):
 # -- what regions can be made of --------------------------------------------------------------------------------------------
 
 def is_model_family(doc):
-    """Whether regions of a family lie on a plane of it, and not in its view."""
-    return doc.IsFamilyDocument and doc.OwnerFamily.FamilyPlacementType not in (DB.FamilyPlacementType.ViewBased, DB.FamilyPlacementType.CurveBasedDetail)
+    """Whether regions of a family lie on a plane of it, and not in its view. Tags, title blocks and profiles have no placement type."""
+    return doc.IsFamilyDocument and doc.OwnerFamily.FamilyPlacementType not in (DB.FamilyPlacementType.ViewBased, DB.FamilyPlacementType.CurveBasedDetail, DB.FamilyPlacementType.Invalid)
 
 
 def outputs_of(doc, frame, fills):
     """(["lines", and "fills" and "masks" where Revit can make them], why one of them is missing, in a sentence, or "")"""
     if is_model_family(doc) and max(abs(value) for value in (frame.normal.X, frame.normal.Y, frame.normal.Z)) < 1 - SAME_WAY:
-        return [plans.LINES], u"Revit only makes regions in a family on a level or an upright plane."
+        return [plans.LINES], u"In a family, Revit only makes regions that are parallel to its level, its front or its side."
     year, found, why = int(doc.Application.VersionNumber), [plans.LINES], u""
     if is_model_family(doc) and year < 2023:
         why = u"Revit makes filled regions in such a family since 2023."
@@ -189,7 +190,7 @@ def fills_of(doc):
 
 def styles_of(doc):
     """[{"id", "name"}] of the lines that can go around a region, by name."""
-    found = [doc.GetElement(key) for key in DB.FilledRegion.GetValidLineStyleIdsForFilledRegion(doc)]
+    found = [doc.GetElement(key) for key in refused(lambda: list(DB.FilledRegion.GetValidLineStyleIdsForFilledRegion(doc)))[0] or []]
     return sorted([{"id": eid_int(style.Id), "name": style.Name} for style in found if style is not None], key=lambda each: natural(each["name"]))
 
 

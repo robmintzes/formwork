@@ -601,6 +601,12 @@ class PythonModuleTests(WebHostCase):
 
             self.assertEqual(compat.eid_int(Modern()), 7)
             self.assertEqual(compat.eid_int(Legacy()), 9)
+
+            class Category:
+                BuiltInCategory = "OST_Walls"
+
+            self.assertEqual(compat.built_in(Category()), "OST_Walls")
+            self.assertIsNone(compat.built_in(None))
         finally:
             forget("quillmoor_web")
 

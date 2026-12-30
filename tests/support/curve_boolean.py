@@ -108,7 +108,7 @@ class PreviewHost:
 
     def message(self, text: str) -> list[dict]:
         if self.query == "changes" and '"execute"' in text:
-            self.query, self.window.changed = "", True
+            self.query = ""
             self.doc.inner[0].GeometryCurve = revit_regions.Line(revit_regions.XYZ(2, 1), revit_regions.XYZ(4, 1))
             for line, (start, end) in zip(self.doc.inner[1:], (((4, 1), (4, 4)), ((4, 4), (2, 4)), ((2, 4), (2, 1)))):
                 line.GeometryCurve = revit_regions.Line(revit_regions.XYZ(*start), revit_regions.XYZ(*end))

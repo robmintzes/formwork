@@ -15,6 +15,7 @@ from {{ package }} import remembered
 from {{ package }}.bridge import expose
 from {{ package }}.changes import Refused
 from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.line_elements import edited_option
 from {{ package }}.log import log
 from {{ ui_package }}.selection_guide import SelectionGuide
 import {{ ns }}_boolean_curves as curves
@@ -59,24 +60,48 @@ class CurveBooleanWindow(WebToolWindow):
     guard_close = True      # Escape closes an open menu first
 
     def __init__(self, uidoc, elements):
-        self.uidoc, self.doc, self.view = uidoc, uidoc.Document, uidoc.Document.ActiveView
-        self._read(elements)
-        self.measures, self.changed = curves.Measures(self.doc), False       # and whether the project has changed since the curves were read
+        self.uidoc, self.doc = uidoc, uidoc.Document
         self.revision, self.model = 0, None         # the number of the last preview, and its (settings, shapes) when it can be made
+        self._read(self.doc.ActiveView, elements)
+        self.measures = curves.Measures(self.doc)
         self.new, self.notes = [], []
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1240, 800
         self.MinWidth, self.MinHeight = 390, 560
 
-    def _read(self, elements):
+    def _read(self, view, elements):
         """Raises NoRegions when nothing can be made of them, with the ones from before still there."""
-        selected = curves.Selected(self.doc, self.view, elements)
+        selected = curves.Selected(self.doc, view, elements)
         self.selected, self.arrangement = selected, regions.Arrangement(selected.sources)
+        self.view, self.option = view, edited_option(self.doc)
+        self._forget()
 
-    def project_changed(self, sender, args):
-        """Revit's DocumentChanged. The window stays open while the user works."""
-        if args.GetDocument().Equals(self.doc):
-            self.changed = True
+    def _forget(self):
+        """What the last preview showed can't be made anymore."""
+        self.model, self.revision = None, self.revision + 1
+
+    def _elsewhere(self):
+        """Why Revit can't change this project at the moment, in a sentence, or "". The window stays open while the user works. What the page shows is still right then."""
+        if revit.uidoc is None or not revit.uidoc.Document.Equals(self.doc):
+            return u"Go back to the project {} in Revit first.".format(self.doc.Title)
+        return u"Finish what you are doing in Revit first." if self.doc.IsModifiable or self.doc.IsReadOnly else u""
+
+    def _changed(self):
+        """Why the curves aren't what the page shows anymore, in a sentence, or "". They are fetched again each time: after something was taken back, Revit has other objects for them."""
+        elements = [self.doc.GetElement(key) for key in self.selected.ids]
+        if not all(curves.is_curve(element) for element in elements):
+            return u"Some of the selected curves were deleted in Revit. Pick others."
+        if edited_option(self.doc) != self.option:
+            return u"Another design option is being edited in Revit now. Look at the regions again."
+        try:
+            now = curves.Selected(self.doc, self.view, elements)
+            if now.shape == self.selected.shape:
+                self.selected.elements = now.elements
+                return u""
+            self._read(self.view, elements)
+        except regions.NoRegions as reason:
+            return u"{}".format(reason)
+        return u"The curves have changed in Revit. Look at the regions again."
 
     def _at_home(self):
         if not self.doc.IsValidObject:
@@ -121,9 +146,10 @@ class CurveBooleanWindow(WebToolWindow):
         what         in a few words, such as "3 filled regions", or ""
         area, around the area of all of it and the length of its edges, in words, or "" """
         self._at_home()
+        self._forget()
         fills, styles = self._lists()
         settings = plans.settings_in(settings, len(self.arrangement.regions), [each["id"] for each in fills], [each["id"] for each in styles], curves.outputs_of(self.doc, self.selected.frame, fills)[0])
-        self.model, self.revision, problem, made = None, self.revision + 1, u"", []
+        problem, made = u"", []
         try:
             made = plans.shapes(self.arrangement, settings, self.measures.read(settings["offset"]), self.selected.offset)
             curves.shortest_problem(self.doc, made)
@@ -140,6 +166,10 @@ class CurveBooleanWindow(WebToolWindow):
         """Hide the window, let the user pick other curves, and come back: {"picked": False} when they don't, {"picked": False, "why"} when nothing can be made of them, and then the ones from before still count, or
         {"picked": True}: ask for ``init_data`` and a new ``preview``."""
         self._at_home()
+        view = self.doc.ActiveView
+        why = self._elsewhere() or curves.why_not_here(view)
+        if why:
+            return {"picked": False, "why": why}
         with self.step_aside():
             try:
                 found = pick(self.uidoc)
@@ -149,10 +179,9 @@ class CurveBooleanWindow(WebToolWindow):
         if not found:
             return {"picked": False}
         try:
-            self._read(found)
+            self._read(view, found)
         except regions.NoRegions as reason:
             return {"picked": False, "why": u"{}".format(reason)}
-        self.model, self.changed = None, False
         return {"picked": True}
 
     @expose
@@ -162,8 +191,14 @@ class CurveBooleanWindow(WebToolWindow):
         self._at_home()
         if self.model is None or revision != self.revision:
             raise ValueError("The preview has changed. Look at it again, then press the button.")
+        why = self._elsewhere()
+        if not why and (not self.view.IsValidObject or self.doc.ActiveView.Id != self.view.Id):
+            why = u"Go back to the view {} in Revit first.".format(self.view.Name) if self.view.IsValidObject else u"The view was deleted in Revit. Pick others."
+        if why:
+            return {"made": u"", "why": why}
         why = self._changed()
         if why:
+            self._forget()
             return {"made": u"", "why": why, "again": True}
         settings, made = self.model
         try:
@@ -174,22 +209,6 @@ class CurveBooleanWindow(WebToolWindow):
         # The fill and the style by name: their numbers differ from project to project.
         remembered.write(STORE, {"output": settings["output"], "combine": settings["combine"], "fill": fills.get(settings["fill"]), "style": styles.get(settings["style"])})
         return {"made": plans.in_words(made, settings["output"])}
-
-    def _changed(self):
-        """Why the curves aren't what the page shows anymore, or "". They are read again then, when they are still there."""
-        if self.uidoc.Document.ActiveView.Id != self.view.Id:
-            return u"Go back to the view {} in Revit first.".format(self.view.Name)
-        if not self.changed:
-            return u""
-        before, elements = self.selected.shape, [self.doc.GetElement(key) for key in self.selected.ids]
-        if None in elements:
-            return u"Some of the selected curves were deleted in Revit. Pick others."
-        try:
-            self._read(elements)
-        except regions.NoRegions as reason:
-            return u"{}".format(reason)
-        self.changed = False
-        return u"" if self.selected.shape == before else u"The curves have changed in Revit. Look at the regions again."
 
     @expose
     def client_error(self, message="", stack=""):
@@ -223,15 +242,11 @@ def main():
     except (regions.NoRegions, WebView2HostError) as reason:
         forms.alert(u"{}".format(reason), title=TITLE)
         return
-    application, watch = doc.Application, window.project_changed
-    application.DocumentChanged += watch
     try:
         window.show()
     except WebView2HostError as error:
         forms.alert(u"{}".format(error), title=TITLE)
         return
-    finally:
-        application.DocumentChanged -= watch
     if window.new:
         uidoc.Selection.SetElementIds(List[DB.ElementId]([element.Id for element in window.new if element.IsValidObject]))
         if window.notes:
