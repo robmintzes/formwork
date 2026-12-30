@@ -1193,10 +1193,15 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Not taken, because it never worked:** raster by the settings of a view. The source reads `View.GraphicDisplayOptions` and `DisplayStyle.Raytrace`, which Revit 2022 to 2027 don't have, and hides the error. No sheet was ever set to raster by
   it. Revit itself makes a picture of the views that need it.
 - **Changed, for other firms:** names and the standard setups are in `settings.json`, which a firm replaces. Rockwell's Aconex and ISO 19650 parameters and its "RG Plan" setup are not in it; the guide shows how to add such ones.
-- **Changed, because a file could get lost:** a DWG that is there waits beside its place until the new one is complete, and comes back when the export fails or Revit freezes. The source deletes it first. Single PDFs stay when the
-  combined one lacks a sheet.
+- **Changed, because a file could get lost or be the wrong one:**
+  - Every file is made in a working folder of its own, looked at there, and swapped with the one that is in its place. The source does that for PDFs. It deletes a DWG first and then exports, and takes the only DWG that is new in
+    the folder for the sheet's.
+  - The combined PDF is made from what Revit has written, as the run goes. The source reads the files again from the folder, hours later. One that lacks a sheet is called "incomplete" and never replaces a complete one.
+  - Single PDFs are only deleted when they are still as the run has left them, and not when a sheet is missing.
+  - Only what the window has shown is exported, and a sheet that is renamed or revised while it runs is left out.
+- **No `uuid` in it:** in IronPython it brings `ctypes`, which has harmed Revit on .NET 10 (found there, 2026-10-10).
 - **Changed in the run:** what is on the sheets is looked up in short steps and not in one call. Errors count as alike without the names in them. A path that is too long for Windows is said before the run. A setup that says raster stays
-  raster. Working folders that a frozen Revit left are put away the next time. Sheets are in the order that people count in.
+  raster. Working folders that a frozen Revit left are put away the next time. A file that a virus scanner has for a moment is tried again. Sheets are in the order that people count in.
 - **Changed in the window:** the statistics and the log are gone; each file's result is in the list. The report has all of it.
 - **Verification:** `tests/test_sheet_export_combine.py`, `tests/test_sheet_export_names.py`; `tests/test_sheet_export_run.py` on a stand-in for Revit that writes real PDFs; `tests/test_sheet_export_page.py`; its Python on
   pyRevit's IronPython on both .NET runtimes, with the real file system. **The port has not been run in Revit.**
