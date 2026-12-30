@@ -1,0 +1,102 @@
+# -*- coding: utf-8 -*-
+"""Align Scope Box: turn a scope box in plan until it is in line with a wall, a grid, a line, an edge or a face, also one in a linked model.
+
+Generated, managed file. The box turns about its center, by the smallest angle. After Align Scope Box by Rockwell Group Design Technology.
+"""
+from __future__ import absolute_import, print_function
+import math
+
+from Autodesk.Revit.DB import BuiltInCategory, ElementTransformUtils, FilteredElementCollector, Line, Options, XYZ
+from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+from pyrevit import forms, revit
+from {{ package }}.changes import Refused, edited_by_another, in_transaction, refused
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+from {{ ui_package }}.selection_guide import SelectionGuide
+import {{ ns }}_align_angles as angles
+import {{ ns }}_align_reference as references
+
+__author__ = {{ author_literal }}
+__title__ = "Align Scope Box"
+TITLE = "Align Scope Box"
+CLOSE = 1e-4            # radians, and feet: how far off Revit may be after it has turned the box
+CLICK_BOX = "Click the scope box to turn"
+
+
+class ScopeBoxes(ISelectionFilter):
+    def __init__(self, boxes):
+        self.keys = set(eid_int(box.Id) for box in boxes)
+
+    def AllowElement(self, element):
+        return eid_int(element.Id) in self.keys
+
+    def AllowReference(self, reference, point):
+        return False
+
+
+def side_of(box):
+    """The direction in plan of a scope box's longest level edge, or None. The box around it doesn't tell: that is always square to the project."""
+    lines = [line for line in box.get_Geometry(Options()) or [] if isinstance(line, Line)]
+    ways = [line.GetEndPoint(1) - line.GetEndPoint(0) for line in lines]
+    level = [(way.X, way.Y) for way in ways if abs(way.Z) < 1e-7]
+    return angles.in_plan(max(level, key=lambda way: math.hypot(*way))) if level else None
+
+
+def center_of(box):
+    """The center of the box around a scope box is its own, also when it is turned."""
+    around = box.get_BoundingBox(None)
+    return (around.Min + around.Max) * 0.5
+
+
+def align(doc, box, reference):
+    """Turn a scope box. Raises Refused with a sentence when it stays as it is."""
+    side = side_of(box)
+    if side is None:
+        raise Refused(u"Revit doesn't say how {} lies.".format(box.Name))
+    angle, center = angles.turn(side, reference.direction), center_of(box)
+    log(u"Align Scope Box: {} by {:.4f} degrees, to {}", box.Name, math.degrees(angle), reference.name)
+    if angles.is_aligned(angle):
+        raise Refused(u"{} is in line with {} already.".format(box.Name, reference.name))
+    if box.Pinned:
+        raise Refused(u"{} is pinned. Unpin it first.".format(box.Name))
+    if edited_by_another(doc, box):
+        raise Refused(u"Somebody else is editing {}. When they have synchronized, try again.".format(box.Name))
+
+    def work():
+        _, why = refused(lambda: ElementTransformUtils.RotateElement(doc, box.Id, Line.CreateBound(center, center + XYZ.BasisZ), angle))
+        if why:
+            raise Refused(u"Revit can't turn {}: {}".format(box.Name, why))
+        doc.Regenerate()
+        if not angles.is_aligned(angles.turn(side_of(box), reference.direction), CLOSE) or center_of(box).DistanceTo(center) > CLOSE:
+            raise Refused(u"Revit didn't turn {} the way it should, so it stays as it was.".format(box.Name))
+    in_transaction(doc, TITLE, work, [])
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. This tool turns the scope boxes of a project.", title=TITLE)
+        return
+    boxes = list(FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_VolumeOfInterest).WhereElementIsNotElementType())
+    if not boxes:
+        forms.alert("There are no scope boxes in this project.", title=TITLE)
+        return
+    try:
+        try:
+            with SelectionGuide(TITLE, steps=2, uidoc=uidoc) as guide:
+                reference = references.pick(guide, uidoc)
+                guide.step(2, CLICK_BOX, hint="Esc to cancel")
+                box = doc.GetElement(uidoc.Selection.PickObject(ObjectType.Element, ScopeBoxes(boxes), CLICK_BOX).ElementId)
+        except InvalidOperationException as error:
+            log(u"Align Scope Box: {}", error)
+            raise Refused(u"Nothing can be picked in this view. Open one that shows the scope box, such as a floor plan.")
+        align(doc, box, reference)
+    except OperationCanceledException:
+        return
+    except (Refused, angles.NoDirection) as reason:
+        forms.alert(u"{}".format(reason), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

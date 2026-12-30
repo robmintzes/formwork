@@ -137,6 +137,8 @@
     "grid-bubbles",
     "crop-adjust",
     "copy-scope-boxes",
+    "align-scope-box",
+    "align-section-box",
     "3d-by-workset",
     "3d-by-scope-box",
     "material-legend",

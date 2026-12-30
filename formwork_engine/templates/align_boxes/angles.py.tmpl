@@ -1,0 +1,56 @@
+# -*- coding: utf-8 -*-
+"""Align Scope Box and Align Section Box: which way a reference runs in plan, and how far a box has to turn, without Revit.
+
+Points and vectors are (x, y, z) in feet, and a direction in plan is (x, y) of length 1. A line runs both ways, and a box has four sides, so only what is left of an angle after full quarter turns counts.
+"""
+from __future__ import absolute_import, division, print_function
+import math
+
+__author__ = {{ author_literal }}
+
+SHORTEST = 1.0 / 12 / 256       # feet. Nobody picks anything shorter on purpose
+ALIGNED = 1e-6                  # radians: less than that is no difference
+QUARTER = math.pi / 2
+
+CLOSED = u"It is closed, so it has no ends to go by. Click a straight edge or a line instead."
+UPRIGHT = u"It runs straight up, so it has no direction in plan. Click a level edge or a line instead."
+FLAT = u"It lies flat, so it has no direction in plan. Click an upright face or an edge instead."
+
+
+class NoDirection(Exception):
+    """Why nothing can be aligned to a reference, in a sentence."""
+
+
+def in_plan(vector):
+    """The direction of a vector in plan, or None when it is upright."""
+    length = math.hypot(vector[0], vector[1])
+    return (vector[0] / length, vector[1] / length) if length >= SHORTEST else None
+
+
+def between(start, end):
+    """The direction from one end of a line to the other. Arcs and splines count as the straight line that joins their ends."""
+    way = [there - here for here, there in zip(start, end)]
+    if math.sqrt(sum(each * each for each in way)) < SHORTEST:
+        raise NoDirection(CLOSED)
+    found = in_plan(way)
+    if found is None:
+        raise NoDirection(UPRIGHT)
+    return found
+
+
+def along_face(normal):
+    """The direction in which a face runs, from what stands at right angles to it."""
+    out = in_plan(normal)
+    if out is None:
+        raise NoDirection(FLAT)
+    return -out[1], out[0]
+
+
+def turn(side, reference):
+    """The smallest angle, in radians, that brings a side of a box, or the one beside it, in line with a reference. It is never more than an eighth of a full turn."""
+    angle = math.atan2(side[0] * reference[1] - side[1] * reference[0], side[0] * reference[0] + side[1] * reference[1])
+    return angle - math.floor(angle / QUARTER + 0.5) * QUARTER
+
+
+def is_aligned(angle, within=ALIGNED):
+    return abs(angle) < within
