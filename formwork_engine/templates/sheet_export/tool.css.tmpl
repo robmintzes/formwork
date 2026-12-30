@@ -23,6 +23,9 @@
 
 /* The rail. */
 .se-last { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
+/* Before each long list, a way past it that shows when it has the keyboard. */
+.se-skip { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; border: 0; background: transparent; color: var(--ink); font: var(--fs-mono)/1.5 var(--mono); white-space: nowrap; clip-path: inset(50%); }
+.se-skip:focus { position: static; width: auto; height: auto; margin: 8px 0 0; padding: 4px 0; clip-path: none; text-decoration: underline; text-underline-offset: 3px; }
 .se .ws-field { margin-top: 14px; }
 .se .ws-field__label { margin-bottom: 6px; }
 .se .ws-check { margin-top: 12px; align-items: flex-start; }
@@ -65,6 +68,17 @@
 .se-running .se-table tr { scroll-margin-top: var(--top); }
 .se-head h2 { margin: 0; padding: 0; border: 0; font: {{ font_weight_display }} {{ font_size_title }}/1.2 var(--display); color: var(--ink); overflow-wrap: anywhere; scroll-margin-top: 8px; }
 .se-head { margin-bottom: 12px; }
+/* Where the files go. */
+.se-goes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; margin-top: 4px; font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); }
+.se-goes__line { min-width: 0; margin: 0; }
+.se-goes__seen, .se-goes__new { overflow-wrap: anywhere; }
+.se .se-goes .se-link { min-height: 24px; padding-top: 0; padding-bottom: 0; }
+.se .se-goes--foot, .se .se-far { display: none; }
+.se-result--folded { padding-left: 12px; border-left: 3px solid var(--line-strong); }
+.se-line { margin: 0 0 10px; font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+.se .se-line .se-link, .se .se-removed .se-link { min-height: 24px; margin-left: 8px; padding-top: 0; padding-bottom: 0; }
+/* The advice to save is in the foot, and here only where the foot has no room for it. */
+.se .se-savefirst { display: none; }
 .se-problems { margin: 8px 0 0; padding: 6px 12px; border-left: 3px solid {{ color_status_danger_fg }}; background: {{ color_status_danger_bg }}; color: var(--ink); font-size: var(--fs-mono); line-height: 1.5; list-style: none; }
 .se-notice { margin: 0 0 14px; padding: 10px 14px; border: {{ stroke_hairline }} solid var(--line-strong); border-left: 6px solid {{ color_status_warning_fg }}; background: var(--card); color: var(--ink); font-size: var(--fs-mono); line-height: 1.55; overflow-wrap: anywhere; }
 .se-notice p { margin: 0 0 4px; }
@@ -90,7 +104,8 @@
 .se-notes { margin: 0 0 10px; padding: 0; list-style: none; }
 .se-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; margin-bottom: 8px; }
 .se .se-tools .ws-check { margin: 0; }
-.se-tools .se-link { margin-left: auto; }
+.se-tools > .se-link { margin-left: auto; }
+.se-removed { margin: 0 0 0 auto; font-size: var(--fs-mono); line-height: 1.5; color: var(--ink); }
 
 /* What there is to say of a sheet, or of many: a word says what kind, and a bar with it. */
 .se-note { margin: 0; padding: 1px 0; font-size: var(--fs-mono); line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
@@ -105,6 +120,7 @@
 .se-table thead th { position: sticky; top: -4px; z-index: 1; border-bottom: {{ stroke_control }} solid var(--line-strong); background: var(--card); color: var(--muted); font: {{ font_weight_label }} var(--fs-label)/1.4 var(--mono); letter-spacing: .06em; text-transform: uppercase; }
 .se-table tbody th { font-weight: 400; }
 .se-col-sheet { width: 22%; }
+.se-col-pdf, .se-col-dwg { width: auto; }      /* the names share what the others leave */
 .se-col-raster { width: 68px; }
 .se-table--notes .se-col-note { width: 26%; }
 .se-row--problem > :first-child { box-shadow: inset 3px 0 0 {{ color_status_danger_fg }}; }
@@ -161,6 +177,9 @@
 .se .ws-actions__note { font-size: var(--fs-text); font-variant-numeric: tabular-nums; }
 .se .ws-actions__note:not(.problem) { color: var(--ink); }
 .se .ws-actions__note.problem .se-link { color: inherit; }
+/* A warning: a sign and a bar, not color alone. */
+.se-warn { padding-left: 8px; border-left: 3px dashed {{ color_status_warning_fg }}; font-weight: {{ font_weight_strong }}; }
+.se-warn::before { content: "\26A0\FE0E  "; }
 .se-buttons { display: flex; flex: 0 0 auto; align-items: center; gap: 24px; }
 .se-short, .se .se-short-goto { display: none; }
 .se .ws-primary { justify-content: center; min-width: 200px; }
@@ -168,7 +187,7 @@
 /* System colors only: the marks keep their shapes. */
 @media (forced-colors: active) {
   .se-notice, .se-bar, .se-sheets, .se-menubtn, .se-problems, .se-failures { border-color: CanvasText; }
-  .se-note--problem, .se-note--warn { border-left-color: CanvasText; }
+  .se-note--problem, .se-note--warn, .se-warn, .se-result--folded { border-left-color: CanvasText; }
   .se-bar__fill { forced-color-adjust: none; background: Highlight; }
   .se .btn--secondary { border-color: ButtonText; }
   .se .btn[aria-disabled="true"], .se [inert] .btn { border-color: GrayText; background: Canvas; color: GrayText; }
@@ -192,12 +211,11 @@
 
 /* A narrow window: the three steps, then the files, and the page scrolls. */
 @media (max-width: 760px) {
-  html:has(body.se) { scroll-padding-bottom: 210px; }
+  html:has(body.se) { scroll-padding-bottom: 240px; }
   .se .ws-header { padding-top: 8px; padding-bottom: 6px; row-gap: 2px; }
   .se .ws-header__tools { gap: 8px; }
   .se .ws-status { flex: 1 1 auto; min-width: 0; }
   .se .ws-motion { min-width: 0; padding: 0; gap: 6px; }
-  .se .usage { padding-left: 4px; padding-right: 4px; white-space: nowrap; }
   .se .ws-rail__scroll { padding: 12px 18px; }
   .se .ws-step { margin-bottom: 14px; padding-bottom: 14px; }
   .se .ws-step h2 { margin-bottom: 8px; }
@@ -208,7 +226,13 @@
   .se-running .se-table tr { scroll-margin-top: 8px; }
   .se-table thead th { position: static; }
   .se .ws-actions { gap: 8px; padding: 8px 18px; }
-  .se-buttons { flex: 1 0 100%; justify-content: flex-end; gap: 16px; }
+  .se-buttons { flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-end; gap: 6px 16px; }
+  /* In one column the pane is below the three steps: where the files go, and how far a run is, are in the foot. */
+  .se .se-goes--head { display: none; }
+  .se .se-goes--foot { display: flex; flex: 1 0 100%; margin: 0; }
+  .se .se-goes--foot .se-goes__line { flex: 1 1 0; }
+  .se .se-far { display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: center; gap: 2px 12px; font-size: var(--fs-mono); line-height: 1.4; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .se .se-far .se-bar { flex: 1 1 80px; width: auto; }
   .se .se-buttons .btn:not(.ws-primary) { margin-left: 0; }
 }
 @media (max-width: 560px) {
@@ -217,7 +241,7 @@
 /* A short window, or 200% zoom: a slim foot stays in view, with the two buttons and a line about what the button does. The
    note is in the page, where the foot was. */
 @media (max-width: 760px) and (max-height: 560px) {
-  html:has(body.se) { scroll-padding-bottom: 96px; }
+  html:has(body.se) { scroll-padding-bottom: 170px; }
   .se .ws-actions { display: contents; }
   .se .ws-actions__note { order: 0; flex: none; padding: 8px 18px; border-top: {{ stroke_hairline }} solid var(--line-strong); }
   .se .se-buttons { position: sticky; bottom: 0; z-index: 4; flex: 0 0 auto; flex-wrap: wrap; gap: 4px 16px; padding: 4px 18px 6px; border-top: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); }
@@ -226,4 +250,5 @@
   /* The primary's corner marks and the focus rings stay inside the foot. */
   .se .se-buttons .btn--primary::before { inset: -4px; }
   .se .se-buttons .btn:focus-visible { outline-offset: 2px; }
+  .se .se-savefirst { display: block; }
 }
