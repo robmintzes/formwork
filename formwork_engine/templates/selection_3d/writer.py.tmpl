@@ -1,0 +1,63 @@
+# -*- coding: utf-8 -*-
+"""3D by Selection: making the view, in one step that Undo takes back."""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from {{ package }}.changes import Refused, in_transaction, refused
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+import {{ ns }}_select3d_reader as reader
+
+__author__ = {{ author_literal }}
+
+
+def _parameter(view, key):
+    """The parameter with this id, which the browser goes by."""
+    return next((each for each in view.Parameters if each.Id == key), None)
+
+
+def _value(parameter):
+    kinds = DB.StorageType
+    for kind, read in ((kinds.String, "AsString"), (kinds.Integer, "AsInteger"), (kinds.ElementId, "AsElementId"), (kinds.Double, "AsDouble")):
+        if parameter.StorageType == kind:
+            return getattr(parameter, read)()
+    return None
+
+
+def _put_beside(doc, view, other):
+    """Give a view what decides about its folder in the Project Browser, as another one has it. A folder can go by the first letters of a parameter, so its name isn't enough."""
+    for key, name in reader.folders_of(doc, other):
+        theirs, own = _parameter(other, key), _parameter(view, key)
+        if theirs is None or own is None or own.IsReadOnly or _value(own) == _value(theirs):
+            continue            # such as the type, which is the same by now
+        value = _value(theirs)
+        _, why = refused(lambda: own.Set(value if value is not None else u""))
+        if why:
+            log(u"3D by Selection: {} can't be set for the folder {}: {}", own.Definition.Name, name, why)
+
+
+def make(doc, title, name, place, box):
+    """Make the view: (the view, [what there is to say about it]). ``place`` is one of reader.places_of. Raises Refused, with nothing made."""
+    notes = []
+
+    def work():
+        view = DB.View3D.CreateIsometric(doc, eid(place["type"]))
+        if view.ViewTemplateId != DB.ElementId.InvalidElementId:            # its type gave it one, which would have a say in all that follows
+            view.ViewTemplateId = DB.ElementId.InvalidElementId
+        _, why = refused(lambda: setattr(view, "Name", name))
+        if why:
+            raise Refused(u"Revit doesn't take the name {}: {}".format(name, why))
+        other = doc.GetElement(eid(place["view"])) if place["view"] is not None else None
+        if other is not None:
+            _put_beside(doc, view, other)
+        around = DB.BoundingBoxXYZ()
+        around.Min, around.Max = [DB.XYZ(*corner) for corner in box]
+        view.SetSectionBox(around)
+        doc.Regenerate()
+        if other is not None and [folder for _, folder in reader.folders_of(doc, view)] != [folder for _, folder in reader.folders_of(doc, other)]:
+            notes.append(u"Revit shows it in another folder of the Project Browser than {}.".format(other.Name))
+        return view
+    warnings = []
+    view = in_transaction(doc, title, work, warnings)
+    log(u"3D by Selection: made {} ({})", name, eid_int(view.Id))
+    return view, notes + [u"Revit: {}".format(text) for text in warnings]

@@ -95,6 +95,7 @@ none has had its live Revit check.
 | `copy-scope-boxes` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `align-scope-box` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `align-section-box` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
+| `3d-by-selection` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `3d-by-workset` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `3d-by-scope-box` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `material-legend` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
