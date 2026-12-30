@@ -174,7 +174,7 @@ async function serve(method) {
   await deliver(reply.events);
   return reply.response;
 }
-const CALLS = ["init_data", "active_sheet", "browse", "plan", "execute", "look", "stop", "open_path", "close_window"];
+const CALLS = ["init_data", "active_sheet", "browse", "plan", "execute", "look", "examples", "stop", "open_path", "close_window"];
 // Serves all that is asked, and lets the moment after typing pass, until nothing waits.
 async function settle() {
   for (let i = 0; i < 500; i++) {
@@ -675,7 +675,7 @@ assert.equal(headline(), "1 file is ready");
 
 @unittest.skipUnless(NODE, "Node required")
 class NamesTests(NodeCase):
-    def test_the_firms_names_with_an_example_of_each_and_the_last_plan_is_restored(self):
+    def test_the_firms_names_with_an_example_of_each(self):
         self.run_page(r'''
 await open();
 which("All sheets"); await settle();
@@ -684,8 +684,7 @@ assert.equal($("example").textContent, "For A-000: A-000 - Cover.pdf");
 tap($("btn-names"));
 await settle();
 assert.deepEqual(itemWords("names-menu"), ["Number and name", "Number", "My own"]);
-assert.deepEqual(menuItems("names-menu").map(i => i.querySelector(".se-item__detail").textContent), ["A-000 - Cover.pdf", "A-000.pdf", "Write your own template"]);
-assert.equal(choices().sheets.length, 9, "what Python looks at is the whole list again");
+assert.deepEqual(menuItems("names-menu").map(i => i.querySelector(".se-item__detail").textContent), ["A-000 - Cover", "A-000", "Write your own template"]);
 assert.equal(headline(), "9 files are ready");
 tap(menuItems("names-menu")[1]); await settle();
 assert.equal($("template").value, "{Sheet Number}"); assert.equal(nameOf("A-000"), "A-000.pdf");
@@ -818,6 +817,20 @@ assert.equal(words("example"), "For A-101: no name yet.");
 
 @unittest.skipUnless(NODE, "Node required")
 class PlanTests(NodeCase):
+    def test_files_that_appeared_meanwhile_are_shown_before_they_are_replaced(self):
+        self.run_page(r'''
+await open();
+which("Permit Set"); await settle();
+assert.equal(headline(), "4 files are ready");
+await control("write", "A-101 - Finish Plan - Level 1.pdf");
+await hit(); await settle();
+assert.ok(note().startsWith("More files are in the folder now, so nothing was exported yet."), note());
+assert.ok(notesOf("A-101").includes("Replaces the one that is there."));
+assert.equal(label(), "Export 4 files");
+await hit(); await settle(); await finish();
+assert.equal(headline(), "Exported");
+''')
+
     def test_a_press_right_after_a_typed_name_still_lands_and_the_foot_says_how_many(self):
         self.run_page(r'''
 await control("write", "A-000 - Cover.pdf");
@@ -845,7 +858,7 @@ assert.equal(document.activeElement, first);
 await settle();
 assert.equal(menuItems("names-menu")[0], first, "the items stay where they are");
 assert.equal(document.activeElement, first);
-assert.equal(first.querySelector(".se-item__detail").textContent, "A-101 - Finish Plan - Level 1.pdf");
+assert.equal(first.querySelector(".se-item__detail").textContent, "A-101 - Finish Plan - Level 1");
 assert.ok(!$("names-menu").hidden);
 ''')
 
@@ -1018,19 +1031,19 @@ nothingWaits("plan"); comeBack(); nothingWaits("plan");
 await finish();
 assert.ok(!shown("progress")); assert.ok(shown("result"));
 assert.equal(headline(), "Exported, but not all of it");
-assert.equal($("result-sentence").textContent, "17 files exported, 1 failed. The combined PDF is without A-001.");
+assert.equal($("result-sentence").textContent, "17 files exported, 1 failed. The combined PDF is without A-001, and is called incomplete.");
 assert.deepEqual($("failures").querySelectorAll("li").map(li => li.textContent), ["A-001 - General Notes.pdfThe printer driver reported an error."]);
 assert.equal(state(), "Exported, but not all of it");
 assert.equal(label(), "Export again");
 assert.ok(shown("btn-folder")); assert.ok(shown("btn-combined")); assert.ok(shown("btn-report"));
 assert.deepEqual(statesOf("A-000"), ["Done, 4 s", "Done, 4 s"]);
-assert.deepEqual(statesOf("Combined PDF").length, 1);
-assert.match(statesOf("Combined PDF")[0], /^Done, /);
+assert.deepEqual(statesOf("Combined PDF"), ["Done"]);
+assert.equal(nameOf("Combined PDF"), "Tower Combined incomplete.pdf");
 assert.equal(spoken.filter(w => w.startsWith("Exported, but not all of it.")).length, 1);
 assert.ok(!spoken.some(w => /Done, 4 s|of 18 files/.test(w)), "not every file is said");
 assert.equal(document.activeElement, $("headline"));
 assert.ok(!$("step-files").inert);
-assert.equal(note(), "18 files will replace ones that are there.");
+assert.equal(note(), "17 files will replace ones that are there.", "an incomplete set never takes the place of a complete one");
 ''')
 
     def test_stop_says_so_at_once_counts_and_leaves_out_the_rest(self):

@@ -102,30 +102,50 @@ class Records(object):
         return found
 
     def unfinished(self, is_running):
-        """What a frozen or closed Revit didn't finish in this project, the newest first: [``summary`` with "report": the path of its report, or ""]. Each is said once."""
+        """What a frozen or closed Revit didn't finish in this project, the newest first: [``summary`` with "report": the path of its report, or ""]. Each is said once. A note stays for as long as its working
+        folders can't be put away."""
         found = []
         for path, note in self.left_behind(is_running):
+            left = self._put_right(note)
+            if note.get("told"):
+                if not left:
+                    _empty(path)
+                continue
             try:
-                self._put_right(note)
                 made = summary(note, journal_end(note))
                 made["report"] = _report(note, made)
                 _write(os.path.join(FOLDER, HISTORY), json.dumps(dict((key, note.get(key)) for key in ("project", "sheet", "format", "how", "when", "begun")), sort_keys=True, ensure_ascii=False) + "\n", "a")
                 found.append((note["begun"], made))
             except Exception as error:
                 log(u"Sheet Export: a note can't be used: {}", error)
-            _empty(path)
+            if left:
+                self._keep_told(path, note)
+            else:
+                _empty(path)
         return [made for _, made in sorted(found, key=lambda each: each[0], reverse=True)]
 
     @staticmethod
+    def _keep_told(path, note):
+        try:
+            _write(path, json.dumps(dict(note, told=True), sort_keys=True, ensure_ascii=False))
+        except Exception as error:
+            log(u"Sheet Export: a note can't be kept: {}", error)
+
+    @staticmethod
     def _put_right(note):
-        """The working folder that the frozen Revit left, and in it perhaps the DWG from before. What is in its place then is only a part of the new one."""
-        working, target = note.get("working") or "", note.get("path") or ""
-        if working and target and files.WORKING.search(working) and os.path.isdir(working):
-            if note.get("format") == "dwg" or not os.path.exists(target):
+        """Put the working folders away that the frozen Revit left. Returns those that are still there. A file from before is only in one when another one was taking its place at that very moment: it goes
+        back when nothing is there, and it isn't needed when the new one is."""
+        left, target = [], note.get("path") or ""
+        for working in note.get("working") or []:
+            try:
                 files.put_back(target, working)
-            why = files.put_away(working)
+                why = files.put_away(working, with_before=os.path.exists(target))
+            except Exception as error:
+                why = files.first_line(error)
             if why:
-                log(u"Sheet Export: a working folder can't be put away: {}", why)
+                log(u"Sheet Export: {} is still there: {}", working, why)
+                left.append(working)
+        return left
 
     def froze(self):
         """{id of a sheet: [{"format", "how", "when"}], the newest first} of what froze Revit in this project before."""
@@ -157,8 +177,11 @@ def journal_end(note):
     marker, folder, found = u"Export Range = [{}]".format(note.get("sheet", "")), JOURNALS.format(note.get("year", "")), []
     for name in os.listdir(folder) if os.path.isdir(folder) else []:
         path = os.path.join(folder, name)
-        if name.lower().startswith("journal.") and name.lower().endswith(".txt") and os.path.getmtime(path) >= note["begun"] - 60:
-            found.append((os.path.getmtime(path), path))
+        try:
+            if name.lower().startswith("journal.") and name.lower().endswith(".txt") and os.path.getmtime(path) >= note["begun"] - 60:
+                found.append((os.path.getmtime(path), path))
+        except Exception:                   # Revit puts old ones away
+            continue
     for _, path in sorted(found):
         try:
             with io.open(path, "rb") as stream:

@@ -90,6 +90,7 @@ def loaded(profile: Profile, doc, alerts: list | None = None, held=()):
                     module.log = lambda text, *args: script.logged.append(text.format(*args))
             script.remembered.FOLDER = str(Path(directory, "remembered"))
             script.records.FOLDER, script.records.JOURNALS = str(Path(directory, "records")), str(Path(directory, "journals", "{}"))
+            script.files.WAITS = ()
             script.folder = Path(directory, "out")
             script.folder.mkdir()
             script.os = types.SimpleNamespace(**{**{key: getattr(script.os, key) for key in ("path", "listdir")}, "startfile": script.opened.append})

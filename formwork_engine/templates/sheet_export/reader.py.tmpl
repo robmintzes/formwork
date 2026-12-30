@@ -31,7 +31,7 @@ class Project(object):
         self.forget()
 
     def forget(self):
-        self._sheets, self._values, self._facts, self._imports, self._clouds = None, {}, {}, None, None
+        self._sheets, self._values, self._facts, self._found, self._sets, self._setups = None, {}, {}, {}, None, None
 
     # -- sheets
 
@@ -55,15 +55,19 @@ class Project(object):
 
     def sets(self):
         """[{"name", "sheets": [ids]}] of the project's view and sheet sets that have sheets, each in its own order. Revit 2022 doesn't tell that."""
+        if self._sets is not None:
+            return self._sets
         there, found = dict((each["id"], each) for each in self.sheets()), []
         for each in DB.FilteredElementCollector(self.doc).OfClass(DB.ViewSheetSet):
             ordered = getattr(each, "OrderedViewList", None)
-            keys = [key for key in ["{}".format(eid_int(view.Id)) for view in ordered or []] if key in there]
+            keys = ["{}".format(eid_int(view.Id)) for view in ordered or []]
+            keys = [key for at, key in enumerate(keys) if key in there and key not in keys[:at]]
             if not keys:
                 keys = [sheet["id"] for sheet in sorted([there[key] for key in set("{}".format(eid_int(view.Id)) for view in each.Views) if key in there], key=_order)]
             if keys:
                 found.append({"name": each.Name, "sheets": keys})
-        return sorted(found, key=lambda each: natural(each["name"]))
+        self._sets = sorted(found, key=lambda each: natural(each["name"]))
+        return self._sets
 
     def active(self):
         """The id of the sheet that is open in Revit, or "" when another view is, or another project."""
@@ -73,7 +77,9 @@ class Project(object):
 
     def setups(self):
         """{"pdf_setups", "dwg_setups": [names]} that are saved in the project."""
-        return {"pdf_setups": sorted(DB.ExportPDFSettings.ListNames(self.doc), key=natural), "dwg_setups": sorted(DB.ExportDWGSettings.ListNames(self.doc), key=natural)}
+        if self._setups is None:
+            self._setups = {"pdf_setups": sorted(DB.ExportPDFSettings.ListNames(self.doc), key=natural), "dwg_setups": sorted(DB.ExportDWGSettings.ListNames(self.doc), key=natural)}
+        return self._setups
 
     # -- parameters
 
@@ -103,24 +109,17 @@ class Project(object):
 
     # -- what is on a sheet
 
-    def imports(self):
-        """[(element, name)] of all CAD in the project, linked or not."""
-        if self._imports is None:
-            self._imports = [(each, each.Category.Name if each.Category is not None else "CAD") for each in DB.FilteredElementCollector(self.doc).OfClass(DB.ImportInstance)]
-        return self._imports
-
-    def clouds(self):
-        if self._clouds is None:
-            self._clouds = list(DB.FilteredElementCollector(self.doc).OfClass(DB.PointCloudInstance))
-        return self._clouds
-
-    @staticmethod
-    def _may_show(element, view, all_hidden):
-        """Whether a view may show an element, as far as its settings say. It can still be outside its crop or its range: to know that, Revit would have to work out the view, which is just what can
-        freeze it."""
-        if element.ViewSpecific:
-            return element.OwnerViewId == view.Id
-        return view.ViewType in OF_MODEL and not all_hidden and not element.IsHidden(view) and not (element.Category is not None and view.GetCategoryHidden(element.Category.Id))
+    def _in(self, view, kind, all_hidden):
+        """The CAD or the point clouds that a view may show, as far as its settings say. They can still be outside its crop or its range: to know that, Revit would have to work out the view, which is just
+        what can freeze it."""
+        if kind not in self._found:
+            own, model = {}, []             # {number of a view: what was put into it}, and what is in the model
+            for each in DB.FilteredElementCollector(self.doc).OfClass(kind):
+                (own.setdefault(eid_int(each.OwnerViewId), []) if each.ViewSpecific else model).append(each)
+            self._found[kind] = own, model
+        own, model = self._found[kind]
+        shown = model if view.ViewType in OF_MODEL and not all_hidden else []
+        return own.get(eid_int(view.Id), []) + [each for each in shown if not each.IsHidden(view) and not (each.Category is not None and view.GetCategoryHidden(each.Category.Id))]
 
     def facts(self, key):
         """What is on a sheet: {"views": [names], "cad": [{"name", "view", "linked"}], "clouds": [names of the views with point clouds]}"""
@@ -131,8 +130,9 @@ class Project(object):
                 name = view.Name if view is not sheet else u"the sheet itself"
                 if view is not sheet:
                     facts["views"].append(name)
-                facts["cad"] += [{"name": called, "view": name, "linked": each.IsLinked} for each, called in self.imports() if self._may_show(each, view, view.AreImportCategoriesHidden)]
-                if any(self._may_show(each, view, view.ArePointCloudsHidden) for each in self.clouds()):
+                facts["cad"] += [{"name": each.Category.Name if each.Category is not None else "CAD", "view": name, "linked": each.IsLinked}
+                                 for each in self._in(view, DB.ImportInstance, view.AreImportCategoriesHidden)]
+                if self._in(view, DB.PointCloudInstance, view.ArePointCloudsHidden):
                     facts["clouds"].append(name)
             self._facts[key] = facts
         return self._facts[key]

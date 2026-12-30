@@ -16,7 +16,10 @@ TOKEN = re.compile(r"\{([^{}]*)\}")
 FORBIDDEN = re.compile(u"[<>:\"/\\\\|?*\x00-\x1f]+")
 RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)", re.IGNORECASE)
 LONGEST = 259                   # characters that Windows lets a path have
-LONGEST_FOLDER = 236            # so that what files.py puts into it for a moment fits, too
+LONGEST_FOLDER = 220            # so that the report, and what files.py puts into it for a moment, fit, too
+ON_THE_WAY = 11                 # what a DWG's path has more than that while Revit writes it: its working folder
+SHORT = re.compile(r"[^ .]{1,6}~[0-9]{1,6}$")           # what Windows itself calls a file with a long name, for old programs
+DATE_LETTERS = "aAbBcdHIjmMpSUwWxXyYZ%"                 # what stands after a % in a date. IronPython leaves any other out without a word
 REPORTS = "_Export Reports"
 EXAMPLE = {"name": "Number and name", "template": "{Sheet Number} - {Sheet Name}"}
 MOST_PROJECTS = 200
@@ -90,10 +93,13 @@ def _value(token, sheet, value_of, now):
     if not rest and kind in ("sheet number", "number", "sheet name", "name"):
         return sheet["number" if "number" in kind else "name"], ""
     if kind == "date":
+        letters = re.findall(r"%(.?)", rest)
         try:
-            return now.strftime(str(rest or "%Y%m%d")), ""
+            if all(letter and letter in DATE_LETTERS for letter in letters):
+                return now.strftime(str(rest or "%Y%m%d")), ""
         except (ValueError, UnicodeError):
-            return "", u"{{{}}} is not a way to write a date. Try {{date:%Y-%m-%d}}.".format(token)
+            pass
+        return "", u"{{{}}} is not a way to write a date. Try {{date:%Y-%m-%d}}.".format(token)
     where = ("sheet",) if kind == "sheet" and rest else ("project",) if kind == "project" and rest else ("sheet", "project")
     name = rest if len(where) == 1 else token
     found = [value_of(sheet["id"], each, name) for each in where]
@@ -149,7 +155,7 @@ def is_whole(folder):
 def plan(choices, sheets, value_of, there, now=None):
     """What an export would write: {"ready", "problems": [what is in the way of all of it], "rows": [{"id", "number", "name", "files": {format: {"name", "path", "typed", "replaces"}},
     "problems": [], "changed": whether a name lost what Windows forbids, "raster"}], "combined": {"name", "path", "replaces", "renamed"} or None, "folders", "replaces": how many files,
-    "files": how many, "blocked": how many sheets}.
+    "files": how many, "blocked": how many sheets, "now": the time that dates are made from}. A row has "made", what the template makes for it, and the combined one "part": where it goes when a sheet is missing.
 
     ``sheets`` are [{"id", "number", "name"}] in the order to export them, ``value_of(id, "sheet" or "project", name)`` a parameter's value, "" when it is empty and None when there is none, and
     ``there(folder)`` the names in it in small letters. ``typed`` names win over the template, and a sheet whose files all have one doesn't need it."""
@@ -173,25 +179,33 @@ def plan(choices, sheets, value_of, there, now=None):
         typed = dict((form, _typed(choices["typed"].get(sheet["id"], {}), form)) for form in forms)
         changed = any(_changed(each) for each in typed.values()) or changed and not all(typed.values())
         typed = dict((form, safe(each)) for form, each in typed.items())
-        row = dict(sheet, files={}, problems=[] if all(typed.values()) else why, changed=changed, raster=choices["raster_all"] or sheet["id"] in raster)
+        row = dict(sheet, files={}, problems=[] if all(typed.values()) else why, made=name, changed=changed, raster=choices["raster_all"] or sheet["id"] in raster)
         for form in forms:
             own = typed[form] or name
             path = ntpath.join(into[form], own + "." + form)
             row["files"][form] = {"name": own + "." + form if own else "", "path": path, "typed": bool(typed[form]), "replaces": bool(own) and (own + "." + form).lower() in there(into[form])}
-            if own and len(path) > LONGEST:
-                row["problems"].append(u"The path of the {} is too long for Windows, by {}.".format(form.upper(), len(path) - LONGEST))
+            over = len(path) - LONGEST + (ON_THE_WAY if form == "dwg" else 0)
+            if own and over > 0:
+                row["problems"].append(u"The path of the {} is too long for Windows, by {}.".format(form.upper(), over))
+            if SHORT.match(own):
+                row["problems"].append(u"Windows could take {} for another file.".format(own))
             if own:
                 taken.setdefault(path.lower(), []).append(row)
         rows.append(row)
     for same in taken.values():
         for row in same if len(same) > 1 else []:
             others = [each["number"] for each in same if each is not row]
-            row["problems"].append(u"Sheet {} gets the same file name.".format(others[0]) if len(others) == 1 else u"{} other sheets get the same file name.".format(len(others)))
+            words = u"Sheet {} gets the same file name.".format(others[0]) if len(others) == 1 else u"{} other sheets get the same file name.".format(len(others))
+            row["problems"].append(words)
+    for row in rows:                                        # what is so for both formats is said once
+        row["problems"] = [words for at, words in enumerate(row["problems"]) if words not in row["problems"][:at]]
     combined = _combined(choices, into["pdf"], taken, there) if choices["combine"] and "pdf" in forms and sheets else None
-    if combined is not None and len(combined["path"]) > LONGEST:
-        problems.append(u"The path of the combined PDF is too long for Windows, by {}.".format(len(combined["path"]) - LONGEST))
+    if combined is not None and len(combined["part"]) > LONGEST:
+        problems.append(u"The path of the combined PDF is too long for Windows, by {}.".format(len(combined["part"]) - LONGEST))
+    if combined is not None and SHORT.match(combined["name"][:-4]):
+        problems.append(u"Windows could take {} for another file.".format(combined["name"][:-4]))
     blocked = len([row for row in rows if row["problems"]])
-    return {"ready": not problems and not blocked, "problems": problems, "rows": rows, "combined": combined, "folders": into, "files": len(rows) * len(forms), "blocked": blocked,
+    return {"ready": not problems and not blocked, "problems": problems, "rows": rows, "combined": combined, "folders": into, "files": len(rows) * len(forms), "blocked": blocked, "now": now,
             "replaces": len([1 for row in rows for each in row["files"].values() if each["replaces"]]) + bool(combined and combined["replaces"])}
 
 
@@ -199,10 +213,15 @@ def _combined(choices, folder, taken, there):
     """The combined PDF. It never takes the name of a sheet's own PDF."""
     asked = choices["combined_name"].strip()
     name = safe(asked[:-4] if asked.lower().endswith(".pdf") else asked) or u"Combined"
-    free, more = name, 1
-    while ntpath.join(folder, free + ".pdf").lower() in taken:
-        free, more = name + u" Combined" + (u" {}".format(more) if more > 1 else u""), more + 1
-    return {"name": free + ".pdf", "path": ntpath.join(folder, free + ".pdf"), "replaces": (free + ".pdf").lower() in there(folder), "renamed": free != name}
+
+    def free(name, more):
+        found, number = name, 1
+        while ntpath.join(folder, found + ".pdf").lower() in taken:
+            found, number = name + more + (u" {}".format(number) if number > 1 else u""), number + 1
+        return found
+    own = free(name, u" Combined")
+    return {"name": own + ".pdf", "path": ntpath.join(folder, own + ".pdf"), "replaces": (own + ".pdf").lower() in there(folder), "renamed": own != name,
+            "part": ntpath.join(folder, free(own + u" incomplete", u"") + ".pdf")}
 
 
 # -- what is remembered of a project -------------------------------------------------------------------

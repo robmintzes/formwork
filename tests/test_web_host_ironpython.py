@@ -915,7 +915,9 @@ class Doc(object):
                 stream.write(pdf("BT ET %% " + "".join(map(chr, range(128, 256)))))
         else:
             with io.open(os.path.join(folder, rest[0] + ".dwg"), "w", encoding="utf-8") as stream:
-                stream.write(sheet.Name)
+                stream.write(u"AC1032 " + sheet.Name)
+            with io.open(os.path.join(folder, "logo.png"), "w", encoding="utf-8") as stream:
+                stream.write(u"the same for all")
         return True
 
 import System
@@ -963,21 +965,39 @@ data, plan, begun, window = run()
 first = window.heard[-1][1]
 again = run(sheets=["11", "12"], delete_singles=True, template=u"{number} {Gr" + unichr(246) + u"sse}")
 known = [script.is_running(*script.this_process()), script.is_running(script.this_process()[0], "1"), script.is_running(999999, "1")]
-# As when Revit froze: a note of a process that is gone, in the middle of a DWG
+# A file that another program has open
 target = plan["rows"][0]["files"]["dwg"]["path"]
+def held(share):
+    working = script.files.working_folder(os.path.dirname(target))
+    new = os.path.join(working, "new.dwg")
+    with io.open(new, "w", encoding="utf-8") as stream:
+        stream.write(u"new")
+    lock = System.IO.File.Open(target, System.IO.FileMode.Open, System.IO.FileAccess.Read, share)
+    try:
+        script.files.put(new, target)
+        said = ""
+    except script.files.NotWritten as error:
+        said = u"{}".format(error)
+    finally:
+        lock.Close()
+    return said, script.files.put_away(working), os.path.exists(working)
+script.files.WAITS = (0.01,)
+locked = held(System.IO.FileShare.Read)
+# As when Revit froze: a note of a process that is gone, while a file was on its way
 gone = script.records.Records((999999, "1"), window.key)
 working = script.files.working_folder(os.path.dirname(target))
-script.files.set_aside(target, working)
-with io.open(target, "w", encoding="utf-8") as stream:
+os.rename(target, os.path.join(working, "before"))
+with io.open(os.path.join(working, "half.dwg"), "w", encoding="utf-8") as stream:
     stream.write(u"half")
-gone.begin(sheet="11", number="A-1", name=kitchen, format="dwg", how="", path=target, working=working, index=1, of=2, title=doc.Title, year="2026", reports=case["out"], cad=[{"name": kitchen, "view": "x", "linked": True}])
+gone.begin(sheet="11", number="A-1", name=kitchen, format="dwg", how="", path=target, working=[working], index=1, of=2, title=doc.Title, year="2026", reports=case["out"], cad=[{"name": kitchen, "view": "x", "linked": True}])
 later = script.SheetExportWindow(doc, settings).init_data()
 with io.open(target, "r", encoding="utf-8") as stream:
     restored = stream.read()
-memory = script.writer.Outside.memory()
+memory = window.outside.memory()
 script.writer.ENOUGH = 1e6
-low = script.writer.Outside.memory()
-script.writer.Outside.rest()
+low = window.outside.memory()
+script.writer.PLENTY = 1e6
+window.outside.rest()
 def there():
     found = []
     for folder, folders, names in os.walk(case["out"]):
@@ -985,7 +1005,7 @@ def there():
     return sorted(found)
 result = {"text": dumps({"title": data["title"], "problems": plan["problems"], "begun": begun, "result": first, "events": [name for name, _ in window.heard], "files": [each for name, each in window.heard if name == "export_file"],
                          "again": again[3].heard[-1][1], "folder": again[0]["folder"], "known": known, "unfinished": later["unfinished"], "restored": restored, "memory": memory, "low": low, "there": there(),
-                         "left": os.path.exists(working)}).encode("unicode_escape")}
+                         "left": os.path.exists(working), "locked": locked, "ctypes": "ctypes" in sys.modules}).encode("unicode_escape")}
 """
 
 # BIM Help, with names that aren't ASCII in the mail. Nothing is opened: only whether Windows could be asked.
@@ -2052,18 +2072,21 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual((found["title"], found["problems"], found["begun"], found["folder"]), ("Haus " + kitchen, [], {"started": 6}, str(out)), details)
         self.assertEqual([(each["name"], each["status"], each["note"]) for each in found["files"]], [
             (f"A-1 {kitchen}.pdf", "ok", ""), (f"A-1 {kitchen}.dwg", "ok", ""), ("A-2 Bath.pdf", "ok", ""), ("A-2 Bath.dwg", "ok", ""), ("A-3 Fails.pdf", "failed", f"The printer says {kitchen}."),
-            ("A-3 Fails.dwg", "failed", f"The printer says {kitchen}."), ("Set.pdf", "ok", "Without A-3.")], details)
-        self.assertEqual((found["result"]["status"], found["result"]["sentence"], found["events"][-1]), ("partly", "4 files exported, 2 failed. The combined PDF is without A-3.", "export_finished"), details)
+            ("A-3 Fails.dwg", "failed", f"The printer says {kitchen}."), ("Set incomplete.pdf", "ok", "Without A-3.")], details)
+        self.assertEqual((found["result"]["status"], found["result"]["sentence"], found["events"][-1]), ("partly", "4 files exported, 2 failed. The combined PDF is without A-3, and is called incomplete.", "export_finished"), details)
         self.assertEqual((found["again"]["status"], len(found["again"]["deleted"])), ("done", 2), details)
         combined = Reader((out / "PDF" / "Set.pdf").read_bytes())
         self.assertEqual([combined.objects[combined.ref(page, "/Contents")].rpartition("% ")[2][:128] for page in combined.pages], ["".join(map(chr, range(128, 256)))] * 2, details)
         self.assertEqual(found["known"], [True, False, False], details)
-        self.assertEqual((found["restored"], found["left"], len(found["unfinished"])), (kitchen, False, 1), details)
+        self.assertEqual((found["restored"], found["left"], len(found["unfinished"])), ("AC1032 " + kitchen, False, 1), details)
+        self.assertRegex(found["locked"][0], rf"^A-1 {kitchen}\.dwg can't be replaced\. Close it where it is open, then try again\. \(.+\)$", details)
+        self.assertEqual((found["locked"][1:], found["ctypes"]), (["", False], False), details)
         self.assertIn(f"CAD that may be on it: {kitchen}.", found["unfinished"][0]["more"], details)
         self.assertEqual(found["memory"], "", details)
         self.assertRegex(found["low"], r"^Only [0-9.]+ GB of memory are left, and Revit uses [0-9]+ GB\.", details)
         self.assertEqual([name for name in found["there"] if not name.startswith("_Export Reports\\") and "stopped" not in name], [
-            "DWG", f"DWG\\A-1 A₀.dwg", f"DWG\\A-1 {kitchen}.dwg", "DWG\\A-2 A₀.dwg", "DWG\\A-2 Bath.dwg", "PDF", f"PDF\\A-1 {kitchen}.pdf", "PDF\\A-2 Bath.pdf", "PDF\\Set.pdf", "_Export Reports"], details)
+            "DWG", "DWG\\A-1 A₀.dwg", f"DWG\\A-1 {kitchen}.dwg", "DWG\\A-2 A₀.dwg", "DWG\\A-2 Bath.dwg", "DWG\\logo.png", "PDF", f"PDF\\A-1 {kitchen}.pdf", "PDF\\A-2 Bath.pdf", "PDF\\Set incomplete.pdf",
+            "PDF\\Set.pdf", "_Export Reports"], details)
 
     def test_sheet_export_on_netfx(self) -> None:
         self._export_run(ironpython.NETFX)

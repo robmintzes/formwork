@@ -30,7 +30,7 @@
     failure: "", failed: "", notice: "", held: null, broken: "", armed: false, said: "", spoken: "", flipped: null, away: false, drawn: {}
   };
   // What waits to be asked of Python. One call at a time, so that the answers come in order.
-  var Q = { busy: "", timer: null, plan: false, active: false, browse: false, execute: false, examples: [] };
+  var Q = { busy: "", timer: null, plan: false, active: false, browse: false, execute: false, examples: "" };
   var trs = {};               // {id of a sheet, or "" for the combined PDF: its row in the list}
   var picks = {};             // {id of a sheet: its box in the rail}
   var menus = {};
@@ -183,7 +183,7 @@
     else if (Q.browse) askBrowse();
     else if (Q.plan) askPlan();
     else if (Q.execute) askExecute();
-    else if (Q.examples.length) askExample();
+    else if (Q.examples) askExample();
     else if (S.unlooked > 0 && !Q.timer && !S.failure) askLook();
   }
   function askPlan() {
@@ -307,7 +307,6 @@
   }
 
   /* ----- what each of the firm's names makes ----- */
-  function exampleKey(sheet, template) { return sheet + "\n" + template; }
   function firstChosen() {
     if (S.plan && S.plan.rows.length) return S.plan.rows[0].id;
     var first = S.data ? chosenSheets()[0] || S.data.sheets[0] : null;
@@ -315,30 +314,17 @@
   }
   function askExamples() {
     var sheet = firstChosen();
-    if (!sheet || S.mode === "run") return;
-    Q.examples = S.data.names.map(function (each) { return each.template; }).filter(function (template) {
-      return !has(S.examples, exampleKey(sheet, template));
-    }).map(function (template) { return { sheet: sheet, template: template }; });
+    if (!sheet || S.mode === "run" || has(S.examples, sheet)) return;
+    Q.examples = sheet;
     pump();
   }
   function askExample() {
-    var next = Q.examples.shift(), sent = choices();
-    sent.sheets = [next.sheet];
-    sent.set = "";
-    sent.template = next.template;
-    sent.combine = false;
-    sent.typed = {};
-    function kept(words) {
-      S.examples[exampleKey(next.sheet, next.template)] = words;
+    var sheet = Q.examples;
+    Q.examples = "";
+    call("examples", { sheet: sheet }, function (made) {
+      S.examples[sheet] = made;
       paintNamesMenu();
-      // Python looks at the sheets of the last plan, so the whole one is asked for again.
-      if (!Q.examples.length) Q.plan = true;
-    }
-    call("plan", { choices: sent }, function (made) {
-      takeThere(made.there);
-      var row = made.rows[0];
-      kept(!row ? "" : row.problems.length ? row.problems[0] : row.files[sent.formats[0] || "pdf"].name);
-    }, function () { kept(""); });
+    }, function () { S.examples[sheet] = []; });
   }
 
   /* ================================================================
@@ -570,11 +556,8 @@
   function paintNamesMenu() {
     var menu = $("names-menu");
     if (!S.data) return;
-    var sheet = firstChosen();
-    var details = S.data.names.map(function (each) {
-      var made = S.examples[exampleKey(sheet, each.template)];
-      return made === undefined ? each.template : made;
-    });
+    var made = S.examples[firstChosen()] || [];
+    var details = S.data.names.map(function (each, index) { return made[index] === undefined ? each.template : made[index]; });
     var key = JSON.stringify(S.data.names);
     if (S.drawn.names !== key) {
       S.drawn.names = key;
@@ -729,7 +712,7 @@
   // The combined PDF, as a row of the list.
   function combinedState() {
     var made = S.run.files["|pdf"];
-    if (made) return { status: "ok", words: "Done, " + took(made.seconds), note: made.note, path: made.path, name: made.name };
+    if (made) return { status: "ok", words: "Done", note: made.note, path: made.path, name: made.name };
     if (S.result) {
       var why = S.result.combined ? S.result.combined.why : "";
       return { status: why ? "failed" : "none", words: "Not made", note: why, path: "", name: "" };
@@ -1189,7 +1172,7 @@
     S.follow = true;
     S.onlyProblems = false;
     S.unlooked = 0;
-    Q.examples = [];
+    Q.examples = "";
     paint();
     focusOn($("headline"));
     toPane();
@@ -1222,9 +1205,10 @@
       if (answer.started || S.run !== run) return;
       back();
       if (answer.plan) {
+        S.notice = answer.plan.ready ? "More files are in the folder now, so nothing was exported yet. Check which ones are replaced, then press Export again." : "";
         takeThere(answer.plan.there);
         takePlan(answer.plan, keyNow());
-        say("Something is in the way now, so nothing was exported.");
+        say(S.notice || "Something is in the way now, so nothing was exported.");
         return;
       }
       S.failure = answer.why;

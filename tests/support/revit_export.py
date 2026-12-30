@@ -1,4 +1,4 @@
-"""A stand-in for Revit that exports sheets: real, small PDFs, and texts that are called DWG."""
+"""A stand-in for Revit that exports sheets: real, small PDFs, and texts that begin like a DWG."""
 
 from __future__ import annotations
 
@@ -203,10 +203,10 @@ class Document:
             Path(folder, name + ".pdf").write_bytes(small_pdf(sheet.SheetNumber + (" raster" if options.AlwaysUseRaster else "")))
         else:
             name = rest[0]
-            Path(folder, name + ".dwg").write_text("{} {}".format(sheet.SheetNumber, options.layers))
+            Path(folder, name + ".dwg").write_text("AC1032 {} {}".format(sheet.SheetNumber, options.layers))
             Path(folder, name + ".pcp").write_text("plot")
             for view in [] if options.MergedViews else sheet.views:
-                Path(folder, "{}-{}.dwg".format(name, view.Name)).write_text(view.Name)
+                Path(folder, "{}-{}.dwg".format(name, view.Name)).write_text("AC1032 " + view.Name)
         return True
 
 
@@ -252,18 +252,18 @@ def system_io(held):
             Path(path).unlink(missing_ok=True)
 
         @staticmethod
-        def Replace(new, old, backup):
+        def Replace(new, old, backup, leave_rights=False):
+            assert leave_rights
             if str(old) in held or str(new) in held:
                 raise OSError(32, "The process cannot access the file because it is being used by another process.")
             free.Replace(new, old, backup)
 
-    class DirectoryInfo:
-        def __init__(self, path):
-            self.path = Path(path)
-
-        def GetFiles(self):
-            return [types.SimpleNamespace(Name=each.name, Length=each.stat().st_size, LastWriteTimeUtc=types.SimpleNamespace(Ticks=each.stat().st_mtime_ns)) for each in self.path.iterdir() if each.is_file()]
-    module.File, module.DirectoryInfo = File, DirectoryInfo
+    def file_info(path):
+        there = Path(path).stat()
+        return types.SimpleNamespace(Length=there.st_size, LastWriteTimeUtc=types.SimpleNamespace(Ticks=there.st_mtime_ns))
+    module.links = set()                # folders that lead somewhere else
+    module.File, module.FileInfo, module.FileAttributes = File, file_info, types.SimpleNamespace(ReparsePoint=1024)
+    module.DirectoryInfo = lambda path: types.SimpleNamespace(Attributes=1024 if str(path) in module.links else 16)
     return module
 
 
@@ -286,7 +286,9 @@ def modules(doc, alerts=None, held=()):
 
     def by_number(number):
         if number not in running:
-            raise Refusal("Process with an Id of {} is not running.".format(number))
+            raise ValueError("Process with an Id of {} is not running.".format(number))
+        if isinstance(running[number], Exception):
+            raise running[number]
         return running[number]
     computer = types.SimpleNamespace(AvailablePhysicalMemory=20 * 1024 ** 3)
     system = module("System", Action=lambda work: work, GC=types.SimpleNamespace(Collect=lambda: None, WaitForPendingFinalizers=lambda: None),

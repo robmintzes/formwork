@@ -8,6 +8,7 @@ A PDF is read as text with one character for each byte, so that the same code ru
 """
 from __future__ import absolute_import, division, print_function
 import io
+import os
 import re
 import zlib
 
@@ -28,6 +29,8 @@ INHERITED = "/Resources", "/MediaBox", "/CropBox", "/Rotate"
 NOT_KEPT = "/Parent", "/StructParents", "/B"       # what leads out of a page: its parent, the outline for screen readers, and article threads
 LOST = (("/OCProperties", "it has layers, which would all be on"), ("/AcroForm", "it has fields to fill in"), ("/OutputIntents", "it has a color profile of its own"))
 DEEPEST = 60
+LARGEST = 400 * 1024 * 1024     # bytes. All of a file is in memory while it is read, and more than once
+FARTHEST = 9999999999           # bytes: the list at the end has ten digits for each place
 
 
 class NotCombined(Exception):
@@ -87,6 +90,12 @@ def value_at(text, at, depth=0):
         if text.startswith(closing, at):
             break
         value, at = value_at(text, at, depth + 1)
+        if isinstance(value, Name) and value.text == "R":           # a reference with a comment in it comes word by word
+            number, generation = [_whole(each) for each in inside[-2:]] if len(inside) > 1 else (None, None)
+            if number is None or generation is None:
+                raise NotCombined("something in it can't be read")
+            value = Ref(number, generation)
+            del inside[-2:]
         inside.append(value)
     at += len(closing)
     if word == "[":
@@ -140,7 +149,7 @@ class Source(object):
     """One of the files, as far as its pages need it."""
 
     def __init__(self, text):
-        self.text, self.places, self.trailer, self.packs = text, {}, {}, {}
+        self.text, self.places, self.trailer, self.packs, self.asked = text, {}, {}, {}, set()
         if not text.startswith("%PDF-", 0, 5):
             raise NotCombined("it is not a PDF")
         start = re.search(r"startxref" + GAP + r"+([0-9]+)" + GAP + r"+%%EOF", text[-2048:])
@@ -162,13 +171,15 @@ class Source(object):
     def _list(self, at):
         """Read a list of where the objects are: the place of the one before it, or None."""
         if self.text.startswith("xref", at):
-            entries = self._table(at + 4)
+            entries, places = self._table(at + 4)
+            if "/XRefStm" in entries:           # a second list for newer programs. It says where to find what the first one calls free
+                self._table_stream(_whole(entries["/XRefStm"]))
+            for number, place in places.items():
+                self.places.setdefault(number, place)
         else:
             entries = self._table_stream(at)
         for key, value in entries.items():
             self.trailer.setdefault(key, value)
-        if "/XRefStm" in entries:
-            self._table_stream(_whole(entries["/XRefStm"]))
         before = entries.get("/Prev")
         if before is not None and _whole(before) is None:
             raise NotCombined("its list of objects is damaged")
@@ -192,14 +203,15 @@ class Source(object):
                     raise
 
     def _table(self, at):
-        text = self.text
+        """(the trailer, {number: place}) of a plain list."""
+        text, places = self.text, {}
         while True:
             at += SPACE.match(text[at:at + 256]).end()
             if text.startswith("trailer", at):
                 entries = self._value(at + 7)[0]
                 if not isinstance(entries, dict):
                     raise NotCombined("its list of objects is damaged")
-                return entries
+                return entries, places
             found = PART.match(text[at:at + 64])
             if found is None:
                 raise NotCombined("its list of objects is damaged")
@@ -208,7 +220,7 @@ class Source(object):
                 line = text[at:at + 20]
                 if not re.match(r"[0-9]{10} [0-9]{5} [nf]", line):
                     raise NotCombined("its list of objects is damaged")
-                self.places.setdefault(number, ("at", int(line[:10]), int(line[11:16])) if line[17] == "n" else None)
+                places[number] = ("at", int(line[:10]), int(line[11:16])) if line[17] == "n" else None
                 at += 20
 
     def _table_stream(self, at):
@@ -270,11 +282,17 @@ class Source(object):
     def get(self, number, generation=0):
         """(value, its stream or None). An object that doesn't exist is null, as the format has it."""
         place = self.places.get(number)
-        if place is None or place[0] == "at" and place[2] != generation:
+        if place is None:
             return Name("null"), None
-        if place[0] == "in":
-            return self._packed(place[1], place[2], number)
-        return self._object(place[1], number)
+        if generation != (place[2] if place[0] == "at" else 0):
+            raise NotCombined("an object isn't where it should be")
+        if number in self.asked:            # to know one, the other has to be known, and the other way around
+            raise NotCombined("its objects name each other in a circle")
+        self.asked.add(number)
+        try:
+            return self._packed(place[1], place[2], number) if place[0] == "in" else self._object(place[1], number)
+        finally:
+            self.asked.discard(number)
 
     def resolve(self, value):
         """A value, or the one that it names."""
@@ -300,8 +318,8 @@ class Source(object):
                 raise NotCombined("its list of pages is damaged")
             seen.add(ref.number)
             given = dict(above, **dict((key, node[key]) for key in INHERITED if key in node))
-            kids = self.resolve(node.get("/Kids"))
-            if getattr(self.resolve(node.get("/Type")), "text", "") == "/Page" or kids is None:
+            kids, kind = self.resolve(node.get("/Kids")), getattr(self.resolve(node.get("/Type")), "text", "")
+            if kind == "/Page" or kids is None and kind != "/Pages":
                 found.append(((ref.number, ref.generation), dict(given, **node)))
             elif isinstance(kids, list):
                 waiting += [(kid, given) for kid in reversed(kids)]
@@ -309,23 +327,38 @@ class Source(object):
                 raise NotCombined("its list of pages is damaged")
         if not found:
             raise NotCombined("it has no pages")
+        for _, page in found:
+            self._check(page)
         return found
+
+    def _check(self, page):
+        """A page without its drawing would come out empty."""
+        drawn = page.get("/Contents")
+        parts = drawn if isinstance(drawn, list) else [drawn] if drawn is not None else []
+        if isinstance(drawn, Ref) and isinstance(self.resolve(drawn), list):
+            parts = self.resolve(drawn)
+        if not all(isinstance(part, Ref) and self.get(part.number, part.generation)[1] is not None for part in parts):
+            raise NotCombined("a page in it has lost its drawing")
 
 
 # -- writing ---------------------------------------------------------------------------------------
 
 class Combined(object):
-    """The file that is being written. The first three objects are its catalog, its list of pages, and what made it."""
+    """The file that is being written, one ``add`` after the other. It is open only meanwhile, because hours can lie between two of them. It is no PDF before ``finish``. The first three objects are its
+    catalog, its list of pages, and what made it."""
 
-    def __init__(self, stream):
-        self.stream, self.at, self.places, self.last, self.pages = stream, 0, {}, 3, []
-        self._write("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    def __init__(self, path):
+        self.path, self.stream, self.at, self.places, self.last, self.pages = path, None, 0, {}, 3, []
+        with io.open(path, "wb") as self.stream:
+            self._write("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
 
     def _write(self, text):
         self.stream.write(text.encode("latin-1"))
         self.at += len(text)
 
     def _put(self, number, parts):
+        if self.at > FARTHEST:
+            raise NotCombined("together they are larger than a PDF can be")
         self.places[number] = self.at
         self._write("{} 0 obj\n".format(number))
         for part in parts:
@@ -336,8 +369,15 @@ class Combined(object):
         self.last += 1
         return self.last
 
-    def add(self, source):
-        """Copy the pages of a ``Source`` with all that they name. Returns how many there are."""
+    def add(self, text):
+        """Copy the pages of a PDF, as ``read`` gives it, with all that they name. Returns how many there are. After an error this file is of no use anymore."""
+        try:
+            with io.open(self.path, "ab") as self.stream:
+                return self._add(Source(text))
+        except RuntimeError:                # nested deeper than Python goes
+            raise NotCombined("its objects are nested too deeply")
+
+    def _add(self, source):
         pages, numbers, waiting = source.pages(), {}, []
         for key, _ in pages:
             numbers[key] = self._new()
@@ -374,8 +414,10 @@ class Combined(object):
 
     def finish(self, maker):
         """Write what stands at the end: the catalog, the list of pages, and where each object is."""
-        if not self.pages:
-            raise NotCombined("There is nothing to combine.")
+        with io.open(self.path, "ab") as self.stream:
+            self._finish(maker)
+
+    def _finish(self, maker):
         self._put(1, ["<</Pages 2 0 R /Type /Catalog>>"])
         self._put(2, ["<</Count {} /Kids [{}] /Type /Pages>>".format(len(self.pages), " ".join(["{} 0 R".format(number) for number in self.pages]))])
         self._put(3, ["<</Producer ({})>>".format(re.sub(r"[^ -'*-\[\]-~]", "", maker))])
@@ -386,20 +428,8 @@ class Combined(object):
 
 
 def read(path):
+    """A PDF as text, with one character for each byte."""
+    if os.path.getsize(path) > LARGEST:
+        raise NotCombined("it is too large")
     with io.open(path, "rb") as stream:
         return stream.read().decode("latin-1")
-
-
-def combine(sources, target, maker="Sheet Export"):
-    """Write the pages of the ``sources``, [(name to say, path)], to ``target``, one file at a time: a generator, which yields how many are done. ``target`` is only complete when it has ended."""
-    with io.open(target, "wb") as stream:
-        combined = Combined(stream)
-        for done, (name, path) in enumerate(sources):
-            try:
-                combined.add(Source(read(path)))
-            except NotCombined as reason:
-                raise NotCombined(u"{} can't be combined: {}.".format(name, reason))
-            except RuntimeError:            # nested deeper than Python goes
-                raise NotCombined(u"{} can't be combined: its objects are nested too deeply.".format(name))
-            yield done + 1
-        combined.finish(maker)

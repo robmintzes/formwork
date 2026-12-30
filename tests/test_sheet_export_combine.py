@@ -6,6 +6,7 @@ With real files: ``FORMWORK_PDFS`` can name a folder of PDFs, and ``FORMWORK_QPD
 
 from __future__ import annotations
 
+import itertools
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 import zlib
 
 from formwork_engine.adapters.sheet_export import TOOL
@@ -139,16 +141,17 @@ class CombineTests(unittest.TestCase):
     def setUp(self) -> None:
         holder = tempfile.TemporaryDirectory()
         self.addCleanup(holder.cleanup)
-        self.folder = Path(holder.name)
+        self.folder, self.names = Path(holder.name), itertools.count()
 
     def combined(self, *texts: str) -> Reader:
-        sources = []
-        for number, text in enumerate(texts):
-            path = self.folder / "{}.pdf".format(number)
+        target = self.folder / "all-{}.pdf".format(next(self.names))
+        whole = combine.Combined(str(target))
+        for text in texts:
+            path = self.folder / "{}.pdf".format(next(self.names))          # a new one each time: a virus scanner can still have the last one
             path.write_bytes(text.encode("latin-1"))
-            sources.append(("Sheet {}".format(number + 1), str(path)))
-        target = self.folder / "all.pdf"
-        self.assertEqual(list(combine.combine(sources, str(target))), list(range(1, len(sources) + 1)))
+            self.assertGreater(whole.add(combine.read(str(path))), 0)
+            self.assertNotIn(b"%%EOF", target.read_bytes(), "it is no PDF before the end")
+        whole.finish("Sheet Export")
         qpdf = os.environ.get("FORMWORK_QPDF")
         if qpdf:
             done = subprocess.run([qpdf, "--check", str(target)], capture_output=True)
@@ -158,8 +161,8 @@ class CombineTests(unittest.TestCase):
     def refused(self, text: str) -> str:
         with self.assertRaises(combine.NotCombined) as caught:
             self.combined(table(sheet("one")), text)
-        self.assertRegex(str(caught.exception), r"^Sheet 2 can't be combined: .*\w\.$")
-        return str(caught.exception)[len("Sheet 2 can't be combined: "):-1]
+        self.assertRegex(str(caught.exception), r"^[a-z].*\w$", "it goes on after a colon")
+        return str(caught.exception)
 
     def test_pages_come_in_order_with_what_they_need(self) -> None:
         made = self.combined(*[table(sheet("sheet {}".format(number))) for number in range(12)])
@@ -267,10 +270,45 @@ class CombineTests(unittest.TestCase):
 
     def test_an_object_that_is_missing_is_nothing(self) -> None:
         objects = sheet("x")
-        objects[5] = "<</Type /Font /Gone 77 0 R /Old 4 3 R>>"
+        objects[5] = "<</Type /Font /Gone 77 0 R>>"
         made = self.combined(table(objects))
-        font = made.objects[made.ref(made.pages[0], "/F1")]
-        self.assertEqual([made.objects[made.ref(font, key)] for key in ("/Gone", "/Old")], ["null", "null"])
+        self.assertEqual(made.objects[made.ref(made.objects[made.ref(made.pages[0], "/F1")], "/Gone")], "null")
+
+    def test_a_reference_can_have_a_comment_in_it(self) -> None:
+        objects = sheet("said")
+        objects[3] = objects[3].replace("/Contents 4 0 R", "/Contents [4 % the drawing\n0 % still\nR]")
+        made = self.combined(table(sheet("before")), table(objects))
+        self.assertEqual(made.words(made.pages[1].replace("[", "").replace("]", "")), "said")
+
+    def test_newer_programs_find_what_the_plain_list_calls_free(self) -> None:
+        objects = sheet("both")
+        whole = packed(objects, inside=(5,))
+        start = int(re.search(r"startxref\n([0-9]+)", whole).group(1))
+        body = whole[:whole.rindex("startxref")]
+        rows = "".join("{:010} 00000 n \n".format(body.index("\n{} 0 obj".format(number)) + 1) for number in (1, 2, 3, 4)) + "0000000000 65535 f \n"
+        at = len(body)
+        made = self.combined(body + "xref\n0 6\n0000000000 65535 f \n{}trailer\n<</Size 8 /Root 1 0 R /XRefStm {}>>\nstartxref\n{}\n%%EOF\n".format(rows, start, at))
+        self.assertIn("/BaseFont /Helvetica", made.objects[made.ref(made.pages[0], "/F1")])
+
+    def test_a_page_never_loses_its_drawing_without_a_word(self) -> None:
+        for number, content in ((4, "null"), (4, "<</Length 3>>"), (4, "[5 0 R]"), (3, "/Contents 77 0 R"), (3, "/Contents [4 0 R 77 0 R]"), (3, "/Contents [4 0 R (x)]")):
+            objects = sheet("x")
+            objects[number] = content if number == 4 else objects[3].replace("/Contents 4 0 R", content)
+            self.assertEqual(self.refused(table(objects)), "a page in it has lost its drawing")
+        for content in ("/Contents [4 0 R 4 0 R]", "/Contents 6 0 R", "/Rotate 0"):          # several parts, a list of its own, and an empty sheet
+            objects = sheet("x")
+            objects[3], objects[6] = objects[3].replace("/Contents 4 0 R", content), "[4 0 R]"
+            self.assertEqual(len(self.combined(table(objects)).pages), 1)
+
+    def test_a_file_that_is_too_large(self) -> None:
+        path = self.folder / "large.pdf"
+        path.write_bytes(table(sheet("x")).encode("latin-1"))
+        with unittest.mock.patch.object(combine, "LARGEST", 100), self.assertRaisesRegex(combine.NotCombined, "^it is too large$"):
+            combine.read(str(path))
+        whole = combine.Combined(str(self.folder / "all.pdf"))
+        whole.at = combine.FARTHEST + 1
+        with self.assertRaisesRegex(combine.NotCombined, "^together they are larger than a PDF can be$"):
+            whole.add(combine.read(str(path)))
 
     def test_an_object_that_was_taken_out_is_nothing(self) -> None:
         objects = sheet("x")
@@ -318,28 +356,20 @@ class CombineTests(unittest.TestCase):
             "open": table({**objects, 5: "<</Text (no end>>"}), "odd": table({**objects, 5: "<</Type>>"}), "key": table({**objects, 5: "<<(Type) 1>>"}), "close": table({**objects, 5: ">>"}),
             "deep": table({**objects, 5: "[" * 500 + "]" * 500}), "no root": whole.replace("/Root 1 0 R", "/Root 1"), "no pages": table({**objects, 1: "<</Type /Catalog>>"}),
             "empty": table({**objects, 2: "<</Type /Pages /Kids [] /Count 0>>"}), "circle": table({**objects, 2: "<</Type /Pages /Kids [2 0 R] /Count 1>>"}), "kids": table({**objects, 2: "<</Type /Pages /Kids 7>>"}),
-            "up": table({**objects, 5: "<</Up 2 0 R>>"}), "whole": table({**objects, 5: "<</Up 1 0 R>>"}), "round": table({**objects, 2: "<</Type /Pages /Kids 6 0 R>>", 6: "6 0 R"}),
+            "up": table({**objects, 5: "<</Up 2 0 R>>"}), "old": table({**objects, 5: "<</Old 4 3 R>>"}), "packed old": packed({**objects, 4: drawing("x", " /Old 5 1 R")}),
+            "own length": table({**objects, 4: "<</Length 4 0 R>>\nstream\nx\nendstream"}), "each other": table({**objects, 4: "<</Length 6 0 R>>\nstream\nx\nendstream", 6: "<</Length 4 0 R>>\nstream\nx\nendstream"}),
+            "no list": table({**objects, 2: "<</Type /Pages /Count 1>>"}), "word": table({**objects, 5: "[R]"}), "words": table({**objects, 5: "[/A /B R]"}), "whole": table({**objects, 5: "<</Up 1 0 R>>"}), "round": table({**objects, 2: "<</Type /Pages /Kids 6 0 R>>", 6: "6 0 R"}),
             "loop": table(objects, trailer="/Prev 9"), "stream": packed(objects).replace("/FlateDecode /Length", "/LZWDecode /Length"), "method": packed(objects, 12, method=4),
             "number": packed(objects).replace("/N 4", "/N 2"), "width": packed(objects, 12).replace("/Columns 5", "/Columns 4"), "trailer": whole.replace("trailer\n<<", "trailer\n[<<").replace("0 R >>", "0 R >>]"),
         }.items():
             with self.subTest(name):
                 self.refused(text)
 
-    def test_nothing_is_nothing(self) -> None:
-        with self.assertRaisesRegex(combine.NotCombined, "nothing to combine"):
-            list(combine.combine([], str(self.folder / "none.pdf")))
-
-    def test_the_file_is_complete_only_at_the_end(self) -> None:
-        paths = []
-        for number in range(3):
-            paths.append(self.folder / "{}.pdf".format(number))
-            paths[-1].write_bytes(table(sheet(str(number))).encode("latin-1"))
+    def test_nothing_holds_the_file_between_two_sheets(self) -> None:
         target = self.folder / "all.pdf"
-        steps = combine.combine([("x", str(path)) for path in paths], str(target))
-        self.assertEqual([next(steps), next(steps), next(steps)], [1, 2, 3])
-        self.assertNotIn(b"%%EOF", target.read_bytes())
-        steps.close()
-        target.unlink()             # nothing holds it anymore
+        whole = combine.Combined(str(target))
+        whole.add(table(sheet("x")))
+        target.rename(self.folder / "moved.pdf")
 
     @unittest.skipUnless(os.environ.get("FORMWORK_PDFS"), "FORMWORK_PDFS names no folder of PDFs")
     def test_real_files(self) -> None:

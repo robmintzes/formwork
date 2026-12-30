@@ -63,6 +63,11 @@ class NameTests(unittest.TestCase):
         self.assertTrue(self.fill("{Sheet Name}", 1)[2])
         self.assertFalse(self.fill("{Sheet Name}", 0)[2])
 
+    def test_a_date_that_ironpython_would_leave_out_is_said(self) -> None:
+        for form in ("%F", "%Y-%m-%e", "%Q", "%", "100%"):
+            self.assertEqual(self.fill("A {date:" + form + "}")[1], ["{date:" + form + "} is not a way to write a date. Try {date:%Y-%m-%d}."])
+        self.assertEqual(self.fill("{date:%d %b %y 100%%}")[0], "30 Dec 26 100%")
+
     def test_a_date_that_nobody_can_write_is_said(self) -> None:
         now = types.SimpleNamespace(strftime=unittest.mock.Mock(side_effect=ValueError))
         self.assertEqual(names.fill("{date:%Q}", SHEETS[0], value_of, now)[1], ["{date:%Q} is not a way to write a date. Try {date:%Y-%m-%d}."])
@@ -88,7 +93,7 @@ class PlanTests(unittest.TestCase):
     def test_what_is_missing(self) -> None:
         for choices, why in (({"sheets": SHEETS[:0]}, "Choose at least one sheet."), ({"formats": []}, "Choose PDF, DWG or both."), ({"folder": " "}, "Choose a folder."), ({"template": ""}, "Choose how the files are named."),
                              ({"folder": "Out"}, "Give the whole path of the folder, from its drive on."), ({"folder": "D:"}, "Give the whole path of the folder, from its drive on."),
-                             ({"folder": "D:\\" + "x" * 240}, "The path of the folder is too long for Windows. Choose one that is nearer to the drive.")):
+                             ({"folder": "D:\\" + "x" * 220}, "The path of the folder is too long for Windows. Choose one that is nearer to the drive.")):
             made = plan(**choices)
             self.assertFalse(made["ready"])
             self.assertIn(why, made["problems"])
@@ -100,7 +105,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([row["problems"] for row in made["rows"]], [["2 other sheets get the same file name."]] * 3)
         twins = [dict(SHEETS[0]), dict(SHEETS[0], id="3", name="finish plan")]
         made = plan(sheets=twins, formats=["pdf", "dwg"], by_format=False)
-        self.assertEqual([row["problems"] for row in made["rows"]], [["Sheet A-101 gets the same file name."] * 2] * 2)
+        self.assertEqual([row["problems"] for row in made["rows"]], [["Sheet A-101 gets the same file name."]] * 2, "once for both formats")
         self.assertEqual((made["ready"], made["blocked"]), (False, 2))
 
     def test_a_name_that_was_typed_wins(self) -> None:
@@ -121,11 +126,21 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((made["replaces"], made["combined"]["replaces"], made["ready"]), (2, True, True))
 
     def test_a_path_that_is_too_long(self) -> None:
-        long = "x" * (259 - len("D:\\Out\\.pdf"))
+        long = "x" * (259 - len("D:\\Out\\.pdf") - len(" incomplete"))
         self.assertTrue(plan(template=long, sheets=SHEETS[:1])["ready"])
-        made = plan(template=long + "yz", sheets=SHEETS[:1], formats=["pdf", "dwg"], by_format=False)
-        self.assertEqual(made["rows"][0]["problems"], ["The path of the PDF is too long for Windows, by 2.", "The path of the DWG is too long for Windows, by 2."])
+        made = plan(template=long + "y" * 13, sheets=SHEETS[:1], formats=["pdf", "dwg"], by_format=False)
+        self.assertEqual(made["rows"][0]["problems"], ["The path of the PDF is too long for Windows, by 2.", "The path of the DWG is too long for Windows, by 13."], "a DWG has its name in the working folder, too")
+        self.assertTrue(plan(combine=True, combined_name=long)["ready"])
         self.assertEqual(plan(combine=True, combined_name=long + "y")["problems"], ["The path of the combined PDF is too long for Windows, by 1."])
+
+    def test_a_name_that_windows_has_for_another_file(self) -> None:
+        made = plan(typed={"1": {"pdf": "FINISH~1"}, "2": {"pdf": "Plan ~1"}, "3": {"pdf": "Finishes~1"}}, formats=["pdf", "dwg"], template="{number}")
+        self.assertEqual([row["problems"] for row in made["rows"]], [["Windows could take FINISH~1 for another file."], [], []])
+        self.assertEqual(plan(combine=True, combined_name="TOWER~2")["problems"], ["Windows could take TOWER~2 for another file."])
+
+    def test_an_incomplete_one_has_a_name_of_its_own(self) -> None:
+        self.assertEqual(plan(combine=True)["combined"]["part"], "D:\\Out\\Tower Combined incomplete.pdf")
+        self.assertEqual(plan(combine=True, typed={"1": {"pdf": "tower combined incomplete"}})["combined"]["part"], "D:\\Out\\Tower Combined incomplete 2.pdf")
 
     def test_raster(self) -> None:
         self.assertEqual([row["raster"] for row in plan(raster=["3"])["rows"]], [False, False, True])
@@ -203,9 +218,9 @@ class RememberedTests(unittest.TestCase):
 class ReportTests(unittest.TestCase):
     def test_its_name_fits(self) -> None:
         self.assertEqual(names.report_name("Tower: A/B", "2026-12-30 0905", "D:\\Out"), "Sheet Export Tower- A-B 2026-12-30 0905")
-        name = names.report_name("T" * 300, "2026-12-30 0905", "D:\\" + "x" * 200)
-        self.assertLessEqual(len("D:\\" + "x" * 200 + "\\" + name + ".csv"), names.LONGEST)
-        self.assertTrue(name.startswith("Sheet Export T"))
+        name = names.report_name("T" * 300, "2026-12-30 0905", "D:\\" + "x" * 217)
+        self.assertLessEqual(len("D:\\" + "x" * 217 + "\\" + name + ".csv"), names.LONGEST)
+        self.assertTrue(name.startswith("Sheet Export T"), "also in the longest folder that is taken")
 
 
 if __name__ == "__main__":

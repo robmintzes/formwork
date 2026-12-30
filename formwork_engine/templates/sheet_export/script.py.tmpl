@@ -5,6 +5,7 @@ Generated, managed file. The page holds the choices and sends all of them with e
 After Sheet Export by Rockwell Group Design Technology.
 """
 from __future__ import absolute_import, print_function
+import datetime
 import io
 import os
 import time
@@ -49,8 +50,10 @@ def is_running(number, started):
     """Whether the Revit that wrote a note is still there. Windows gives a number again, so the time counts, too. When that can't be read, it is: a live export must not be taken for a frozen one."""
     try:
         process = writer.Process.GetProcessById(number)
-    except Exception:
+    except ValueError:              # .NET's ArgumentException: there is none
         return False
+    except Exception:
+        return True
     try:
         return not process.HasExited and "{}".format(process.StartTime.Ticks) == started
     except Exception:
@@ -67,7 +70,7 @@ class SheetExportWindow(WebToolWindow):
         self.key = self._key()
         self.records = records.Records(this_process(), self.key or u"title:" + doc.Title)
         self.froze, self.changed, self.rows = {}, False, []        # {id of a sheet: what froze it}, whether the project has changed since the page heard of its sheets, and the ids in the last plan
-        self._listed = {}                                          # {folder: (when it was looked at, the names in it)}
+        self._listed, self.told = {}, (None, set())                        # {folder: (when it was looked at, the names in it)}, and what the page heard last: see _what
         self.run, self.steps, self.outside, self.may_open = None, None, None, set()
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1240, 800
@@ -112,6 +115,7 @@ class SheetExportWindow(WebToolWindow):
         unfinished = self.records.unfinished(is_running)
         self.may_open.update(each["report"] for each in unfinished if each["report"])
         self.froze, self.changed = self.records.froze(), False
+        self.project.forget()
         there = self._there()
         ids = set(each["id"] for each in there["sheets"])
         raster = sorted((set(raster) | set(each["sheet"] for each in unfinished if each["raster"])) & ids)
@@ -152,7 +156,8 @@ class SheetExportWindow(WebToolWindow):
         there = self.project.sheets()
         known, chosen = dict((each["id"], each) for each in there), set(choices["sheets"])
         order = next((each["sheets"] for each in self.project.sets() if each["name"] == choices["set"]), []) if choices["set"] else []
-        sheets = [known[key] for key in order if key in chosen and key in known] + [each for each in there if each["id"] in chosen and each["id"] not in order]
+        ordered = set(order)
+        sheets = [known[key] for key in order if key in chosen and key in known] + [each for each in there if each["id"] in chosen and each["id"] not in ordered]
         made = names.plan(choices, sheets, self.project.value_of, self._names_in)
         for form in choices["formats"]:
             setup, saved = choices[form + "_setup"], self.project.setups()[form + "_setups"]
@@ -160,6 +165,21 @@ class SheetExportWindow(WebToolWindow):
                 made["problems"].append(u"The {} setup {} is no longer in the project.".format(form.upper(), setup))
                 made["ready"] = False
         return made
+
+    @staticmethod
+    def _what(made):
+        """What an export would do: (which sheets become which files, the files that it would replace)"""
+        files = [each for row in made["rows"] for each in row["files"].values()] + ([made["combined"]] if made["combined"] else [])
+        rows = [(row["id"], row["number"], row["name"], row["raster"], sorted(each["path"] for each in row["files"].values())) for row in made["rows"]]
+        return (rows, made["combined"] and made["combined"]["path"]), set(each["path"].lower() for each in files if each["replaces"])
+
+    @expose
+    def examples(self, sheet=""):
+        """What each of the firm's names makes for a sheet, or why it makes none: [words], in their order."""
+        self._at_home()
+        found = next((each for each in self.project.sheets() if each["id"] == sheet), None)
+        made = [names.fill(each["template"], found, self.project.value_of, datetime.datetime.now()) for each in self.settings["names"]] if found is not None else []
+        return [problems[0] if problems else name for name, problems, _ in made]
 
     @expose
     def plan(self, choices=None):
@@ -171,7 +191,8 @@ class SheetExportWindow(WebToolWindow):
         self.rows = [row["id"] for row in made["rows"]]
         for row in made["rows"]:
             row["cautions"] = reader.cautions(self.project.known(row["id"]), self.froze.get(row["id"], []), row["raster"], choices["formats"])
-        there, self.changed = self._there() if self.changed else None, False
+        there, self.changed, self.told = self._there() if self.changed else None, False, self._what(made)
+        del made["now"]
         return dict(made, unlooked=len(self._unlooked()), there=there)
 
     def _unlooked(self):
@@ -192,13 +213,14 @@ class SheetExportWindow(WebToolWindow):
 
     @expose
     def execute(self, choices=None):
-        """Begin: {"started": how many files}. Then the page hears "export_progress" with run.progress's answer, "export_file" for each file: {"id", "number", "format", "status": "ok", "failed" or
+        """Begin: {"started": how many files}. It only does what the last ``plan`` has said. Then the page hears "export_progress" with run.progress's answer, "export_file" for each file: {"id", "number", "format", "status": "ok", "failed" or
         "skipped", "seconds", "note", "how": "vector", "raster" or "", "name", "path"}, with an empty id for the combined PDF, "export_note": {"text", "warns"}, and at last "export_finished" with
-        run.result's answer. {"started": 0, "plan"} when something is in the way now, and {"started": 0, "why"} when nothing can be written there."""
+        run.result's answer. {"started": 0, "plan"} when something is in the way now, or other than it was, and {"started": 0, "why"} when nothing can be written there."""
         self._at_home()
-        choices = names.choices_in(choices)
+        choices, self._listed = names.choices_in(choices), {}
         made = self._plan(choices)
-        if not made["ready"]:
+        (what, replaced), (said, known) = self._what(made), self.told
+        if not made["ready"] or what != said or replaced - known:
             return {"started": 0, "plan": self.plan(choices)}
         for folder in sorted(set([made["folders"]["reports"]] + [made["folders"][form] for form in choices["formats"]])):
             why = files.why_not(folder)
@@ -230,8 +252,9 @@ class SheetExportWindow(WebToolWindow):
             return
         except Exception as error:
             log(u"Sheet Export: the run broke: {}", traceback.format_exc())
-            self.run.note(u"The export stopped, because of an error in this tool: {}".format(writer.words(error)), True)
-            self.run.stop()
+            why = u"The export ended early, because of an error in this tool: {}".format(writer.words(error))
+            self.run.note(why, True)
+            self.run.give_up(why)
             self._finish()
             return
         if not self._tell(EVENT_PROGRESS, progress):        # nobody can press Stop anymore
@@ -240,11 +263,10 @@ class SheetExportWindow(WebToolWindow):
 
     def _finish(self):
         """Write the report, and tell the page how it ended."""
-        run, outside, reports, why = self.run, self.outside, [], ""
-        try:
-            reports = outside.report(run, run.result())
-        except Exception as error:
-            why = writer.words(error)
+        run, outside = self.run, self.outside
+        if outside.left:
+            run.note(u"{} could not be deleted. A file from before can be in there.".format(outside.left[0] if len(outside.left) == 1 else u"{} working folders".format(len(outside.left))), True)
+        reports, why = outside.report(run, run.result())
         self.steps, self._listed = None, {}
         result = run.result(reports, why)
         self.may_open.update([result["folder"]] + reports + [each["path"] for each in run.files] + ([run.combined["path"]] if run.combined and run.combined["path"] else []))
@@ -276,10 +298,21 @@ class SheetExportWindow(WebToolWindow):
         """While an export runs, closing the window stops it instead. Nothing may be exported once the window, and the command with it, has gone."""
         if self.steps is not None and not self._disposed:
             args.Cancel, self._allow_close = True, False
-            self.run.stop()
-            self._tell(EVENT_STOPPING, {})
+            self._stop_first()
             return
         WebToolWindow._on_window_closing(self, sender, args)
+
+    def _stop_first(self):
+        self.run.stop()
+        self._tell(EVENT_STOPPING, {})
+
+    @expose
+    def close_window(self):
+        """{"closed": False} while an export runs: it is stopped, and the window can be closed when it has ended."""
+        if self.steps is not None:
+            self._stop_first()
+            return {"closed": False}
+        return WebToolWindow.close_window(self)
 
     # -- afterwards
 

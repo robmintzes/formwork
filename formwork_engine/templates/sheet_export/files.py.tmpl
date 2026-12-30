@@ -1,59 +1,81 @@
 # -*- coding: utf-8 -*-
 """Sheet Export: files on their way to where they belong.
 
-A file that is there already is only replaced by a complete new one. A PDF is written to a working folder beside its place and moved from there. A DWG has to be written in its place, because Revit names
-the files that belong to it by what it finds there; the one from before waits in the working folder, and comes back when the export fails. Nothing here deletes anything but these working folders, and the
-single PDFs of a run once they are all in the combined one.
+Revit writes each file into a working folder of its own, beside where it belongs. Only when it is there and complete does it take its place, and the one from before goes in the same moment. That one is only
+deleted when the new one is in its place. Nothing here deletes anything but working folders, and single PDFs that are still just as this run has left them.
 """
 from __future__ import absolute_import, division, print_function
+import binascii
+import filecmp
 import io
 import os
 import re
-import uuid
+import time
 
-from System.IO import DirectoryInfo, File
+from System.IO import DirectoryInfo, File, FileAttributes, FileInfo
 
 __author__ = {{ author_literal }}
 
 WORKING = re.compile(r"\.fw-[0-9a-f]{6}$")
-BEFORE = "before"               # what waits in a working folder
+BEFORE = "before"               # what a file is called in a working folder once another one has taken its place
+END = 1024                      # bytes at the end of a PDF in which its last word stands
+WAITS = 0.1, 0.3, 0.6           # seconds between two tries
 
 
 class NotWritten(Exception):
     """Why a file isn't there, in a sentence."""
 
 
-def _first_line(error):
+def first_line(error):
     lines = u"{}".format(getattr(error, "Message", None) or error).strip().splitlines()
     return lines[0] if lines else type(error).__name__
 
 
-def inside(folder):
-    """{name: (size, when it was written)} of the files in a folder, asked for all at once."""
-    return dict((each.Name, (each.Length, each.LastWriteTimeUtc.Ticks)) for each in DirectoryInfo(folder).GetFiles()) if os.path.isdir(folder) else {}
+def _patiently(work):
+    """Do something with a file, more than once if need be: right after it was written, a virus scanner or a sync program can have it for a moment."""
+    for wait in WAITS:
+        try:
+            return work()
+        except Exception:
+            time.sleep(wait)
+    return work()
+
+
+def facts(path):
+    """What a file is known by: its size, and when it was written."""
+    there = FileInfo(path)
+    return there.Length, there.LastWriteTimeUtc.Ticks
 
 
 # -- working folders -----------------------------------------------------------------------------------
 
 def working_folder(folder):
     """A new, empty folder in ``folder``, for this tool alone."""
-    path = os.path.join(folder, ".fw-" + uuid.uuid4().hex[:6])
-    os.mkdir(path)
-    return path
+    while True:                 # not with uuid: that brings ctypes along, which has harmed Revit on .NET 10
+        path = os.path.join(folder, ".fw-" + binascii.hexlify(os.urandom(3)).decode("ascii"))
+        if not os.path.exists(path):
+            os.mkdir(path)
+            return path
 
 
-def put_away(path):
-    """Delete a working folder with the files in it. Refuses any other folder. Returns "", or why something of it is left."""
-    if not WORKING.search(path):
+def put_away(path, with_before=False):
+    """Delete a working folder with the files in it. Returns "", or why it is still there. It refuses any other folder. One with a file from ``before`` in it stays, unless it is known that the new one is in
+    its place."""
+    if WORKING.match(os.path.basename(path)) is None:
         raise ValueError(u"{} is not a working folder of Sheet Export, so it stays.".format(path))
     try:
-        if os.path.isdir(path):
-            for name in os.listdir(path):
-                File.Delete(os.path.join(path, name))
-            os.rmdir(path)
+        if not os.path.isdir(path):
+            return ""
+        if DirectoryInfo(path).Attributes & FileAttributes.ReparsePoint:            # it leads somewhere else
+            return u"it is a link"
+        if os.path.exists(os.path.join(path, BEFORE)) and not with_before:
+            return u"the file from before is in it"
+        for name in os.listdir(path):
+            _patiently(lambda: File.Delete(os.path.join(path, name)))
+        _patiently(lambda: os.rmdir(path))
         return ""
     except Exception as error:
-        return _first_line(error)
+        return first_line(error)
 
 
 def why_not(folder):
@@ -63,84 +85,95 @@ def why_not(folder):
             os.makedirs(folder)
         return put_away(working_folder(folder)) and u"Files can be written into {}, but not deleted.".format(folder)
     except Exception as error:
-        return u"{} can't be written to: {}".format(folder, _first_line(error))
+        return u"{} can't be written to: {}".format(folder, first_line(error))
+
+
+# -- what Revit has made -------------------------------------------------------------------------------
+
+def the_pdf(working):
+    """The PDF that Revit has written into a working folder. Raises NotWritten when it isn't complete."""
+    found = [os.path.join(working, name) for name in os.listdir(working) if name.lower().endswith(".pdf")]
+    if len(found) == 1:
+        with io.open(found[0], "rb") as stream:
+            begins = stream.read(5)
+            stream.seek(max(0, os.path.getsize(found[0]) - END))
+            if begins == b"%PDF-" and b"%%EOF" in stream.read():
+                return found[0]
+    raise NotWritten(u"Revit said that it had exported the sheet, but there is no complete PDF.")
+
+
+def the_dwg(working, name):
+    """(the DWG that Revit has written into a working folder, [the other files that it wrote with it]). Raises NotWritten when it isn't there, or when nobody can tell which one it is."""
+    made = sorted(os.listdir(working), key=lambda each: each.lower())
+    drawings = [each for each in made if each.lower().endswith(".dwg")]
+    found = [each for each in drawings if each.lower() == name.lower()] or (drawings if len(drawings) == 1 else [])
+    if found:
+        with io.open(os.path.join(working, found[0]), "rb") as stream:
+            if stream.read(4) == b"AC10":
+                return os.path.join(working, found[0]), [os.path.join(working, each) for each in made if each != found[0]]
+    raise NotWritten(u"Revit said that it had exported the sheet, but there is no complete DWG.")
+
+
+def are_same(one, other):
+    return os.path.exists(one) and os.path.exists(other) and filecmp.cmp(one, other, False)
 
 
 # -- putting a file in its place -------------------------------------------------------------------------
 
-def is_pdf(path):
-    with io.open(path, "rb") as stream:
-        return stream.read(5) == b"%PDF-" and os.path.getsize(path) > 5
-
-
 def put(source, target):
-    """Move a complete file to its place, over the one that is there. When that can't be done, the one from before stays. ``source`` is in a working folder."""
-    before = os.path.join(os.path.dirname(source), BEFORE)
-    try:
+    """Have a complete file, which is in a working folder, take its place, also from another one. Returns its ``facts`` there. Otherwise raises NotWritten, and the one from before is still in its place, or the
+    sentence says where it is."""
+    working, name = os.path.dirname(source), os.path.basename(target)
+    before = os.path.join(working, BEFORE)
+    if os.path.exists(target) and not os.access(target, os.W_OK):
+        raise NotWritten(u"{} is read-only, so it isn't replaced.".format(name))
+
+    def swap():
+        put_back(target, working)       # when the last try went half of the way
         if os.path.exists(target):
-            File.Replace(source, target, before)
+            File.Replace(source, target, before, True)          # also where a server doesn't let the rights of the old one be copied
         else:
             os.rename(source, target)
-    except Exception as error:
-        if not os.path.exists(target) and os.path.exists(before):           # Windows had taken it away already
-            os.rename(before, target)
-        raise NotWritten(u"{} can't be replaced. Close it where it is open, then try again. ({})".format(os.path.basename(target), _first_line(error)))
-
-
-def set_aside(target, working):
-    """Have the file that is in a place wait in a working folder."""
     try:
-        if os.path.exists(target):
-            os.rename(target, os.path.join(working, BEFORE))
+        _patiently(swap)
     except Exception as error:
-        raise NotWritten(u"{} can't be replaced. Close it where it is open, then try again. ({})".format(os.path.basename(target), _first_line(error)))
+        why = first_line(error)
+        try:
+            _patiently(lambda: put_back(target, working))
+        except Exception:
+            raise NotWritten(u"{} could not be replaced, and the one from before could not be brought back. It is in {}. ({})".format(name, working, why))
+        raise NotWritten(u"{} can't be replaced. Close it where it is open, then try again. ({})".format(name, why))
+    made = facts(target)
+    try:
+        _patiently(lambda: File.Delete(before))
+    except Exception:
+        pass                    # its working folder stays, and that is told
+    return made
 
 
 def put_back(target, working):
-    """Bring back the file that waits in a working folder, or have none when there was none, after an export that failed: what it has left goes into the working folder."""
-    before, failed = os.path.join(working, BEFORE), os.path.join(working, "failed")
-    if os.path.exists(before) and os.path.exists(target):
-        File.Replace(before, target, failed)
-    elif os.path.exists(before):
+    """Bring a file from before back to its place, when nothing is there."""
+    before = os.path.join(working, BEFORE)
+    if os.path.exists(before) and not os.path.exists(target):
         os.rename(before, target)
-    elif os.path.exists(target):
-        os.rename(target, failed)
 
 
-def the_pdf(working):
-    """The PDF that Revit has written into a working folder."""
-    found = [name for name in os.listdir(working) if name.lower().endswith(".pdf")]
-    if len(found) != 1 or not is_pdf(os.path.join(working, found[0])):
-        raise NotWritten(u"Revit said that it had exported the sheet, but there is no complete PDF.")
-    return os.path.join(working, found[0])
-
-
-def the_dwg(target, earlier):
-    """[the other files that Revit has written with a DWG], when it is in its place. ``earlier`` is what was ``inside`` its folder before. A DWG with another name than it was asked for gets that
-    name, as long as there is only one."""
-    folder, name = os.path.split(target)
-    new = sorted([each for each, facts in inside(folder).items() if earlier.get(each) != facts], key=lambda each: each.lower())
-    if name.lower() not in [each.lower() for each in new]:
-        drawings = [each for each in new if each.lower().endswith(".dwg")]
-        if len(drawings) != 1:
-            raise NotWritten(u"Revit said that it had exported the sheet, but there is no {}.".format(name))
-        os.rename(os.path.join(folder, drawings[0]), target)
-        new.remove(drawings[0])
-    return [os.path.join(folder, each) for each in new if each.lower() != name.lower()]
-
-
-def write_text(path, text):
-    """With a mark at its start, or Excel would take it for another alphabet."""
+def write_new(folder, name, ending, text):
+    """Write a text under a name that is free. It has a mark at its start, or Excel would take it for another alphabet. Returns its path."""
+    path, more = os.path.join(folder, name + ending), 2
+    while os.path.exists(path):
+        path, more = os.path.join(folder, u"{} {}{}".format(name, more, ending)), more + 1
     with io.open(path, "w", encoding="utf-8-sig", newline="") as stream:
         stream.write(text)
+    return path
 
 
-def delete_single(path, made):
-    """Delete a sheet's own PDF once it is in the combined one. Refuses any file that this run didn't make. Returns "", or why it is still there."""
-    if path not in made or not path.lower().endswith(".pdf"):
-        raise ValueError(u"{} is not a PDF of this run, so it stays.".format(path))
+def delete_single(path, known):
+    """Delete a sheet's own PDF once it is in the combined one. ``known`` are its ``facts`` from when this run put it there. Returns "", or why it is still there."""
     try:
-        File.Delete(path)
+        if not path.lower().endswith(".pdf") or facts(path) != known:
+            return u"it is another file now"
+        _patiently(lambda: File.Delete(path))
         return ""
     except Exception as error:
-        return _first_line(error)
+        return first_line(error)
