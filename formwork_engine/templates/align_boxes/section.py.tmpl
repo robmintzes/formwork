@@ -7,9 +7,9 @@ from __future__ import absolute_import, print_function
 import math
 
 from Autodesk.Revit.DB import BuiltInParameter, Transform, View3D, XYZ
-from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
+from Autodesk.Revit.Exceptions import OperationCanceledException
 from pyrevit import forms, revit
-from {{ package }}.changes import Refused, edited_by_another, in_transaction, refused
+from {{ package }}.changes import Refused, edited_by_another, in_one_step, in_transaction, refused
 from {{ package }}.log import log
 from {{ ui_package }}.selection_guide import SelectionGuide
 import {{ ns }}_align_angles as angles
@@ -18,7 +18,6 @@ import {{ ns }}_align_reference as references
 __author__ = {{ author_literal }}
 __title__ = "Align Section Box"
 TITLE = "Align Section Box"
-CLOSE = 1e-4            # radians, and feet: how far off Revit may be after it has turned the box
 
 
 def why_not(doc, view):
@@ -30,43 +29,44 @@ def why_not(doc, view):
     follows = view.get_Parameter(BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP)
     box = doc.GetElement(follows.AsElementId()) if follows is not None else None
     if box is not None:
-        return u"The section box of this view follows the scope box {}. Turn that one with Align Scope Box, or set Scope Box to None in the view's properties.".format(box.Name)
+        where = u"in the view template, which sets it" if follows.IsReadOnly else u"in the view's properties"
+        return u"The section box of this view follows the scope box {}. Turn that one with Align Scope Box, or set Scope Box to None {}.".format(box.Name, where)
     if edited_by_another(doc, view):
         return u"Somebody else is editing this view. When they have synchronized, try again."
     return u""
 
 
-def side_of(box):
-    """The direction in plan of one side of a section box. Raises Refused when it is tilted: then no turn in plan brings it in line."""
-    up, along = box.Transform.BasisZ, box.Transform.BasisX
-    if abs(up.Z) < 1 - 1e-9:
-        raise Refused(u"This section box is tilted. Only one that stands upright can be turned in plan.")
-    return angles.in_plan((along.X, along.Y))
-
-
-def center_of(box):
-    return box.Transform.OfPoint((box.Min + box.Max) * 0.5)
+def corners_of(box):
+    """The corners of a section box, in the model."""
+    points = [box.Transform.OfPoint(XYZ(x, y, z)) for x in (box.Min.X, box.Max.X) for y in (box.Min.Y, box.Max.Y) for z in (box.Min.Z, box.Max.Z)]
+    return [(point.X, point.Y, point.Z) for point in points]
 
 
 def align(doc, view, reference):
-    """Turn the section box of a view. Raises Refused with a sentence when it stays as it is."""
+    """Turn the section box of a view. Returns what Revit warns of: [sentence]. Raises Refused with a sentence when the box stays as it is."""
     box = view.GetSectionBox()
-    angle, center, size = angles.turn(side_of(box), reference.direction), center_of(box), box.Max - box.Min
+    if abs(box.Transform.BasisZ.Z) < 1 - 1e-9:
+        raise Refused(u"This section box is tilted. Only one that stands upright can be turned in plan.")
+    along = box.Transform.BasisX
+    angle, center = angles.turn((along.X, along.Y), reference.direction), angles.middle(corners_of(box))
     log(u"Align Section Box: {} by {:.4f} degrees, to {}", view.Name, math.degrees(angle), reference.name)
     if angles.is_aligned(angle):
         raise Refused(u"The section box is in line with {} already.".format(reference.name))
+    goal, warnings = angles.turned(corners_of(box), center, angle), []
 
     def work():
-        box.Transform = Transform.CreateRotationAtPoint(XYZ.BasisZ, angle, center).Multiply(box.Transform)
+        box.Transform = Transform.CreateRotationAtPoint(XYZ.BasisZ, angle, XYZ(*center)).Multiply(box.Transform)
         _, why = refused(lambda: view.SetSectionBox(box))
         if why:
             raise Refused(u"Revit can't turn the section box: {}".format(why))
-        doc.Regenerate()
-        made = view.GetSectionBox()
-        if (not angles.is_aligned(angles.turn(side_of(made), reference.direction), CLOSE) or center_of(made).DistanceTo(center) > CLOSE
-                or (made.Max - made.Min).DistanceTo(size) > CLOSE):
+
+    def all_of_it():
+        in_transaction(doc, TITLE, work, warnings)
+        # By its corners, as Revit is free to call its sides something else, and after the commit, because an add-in can still change it then.
+        if not angles.are_same(corners_of(view.GetSectionBox()), goal):
             raise Refused(u"Revit didn't turn the section box the way it should, so it stays as it was.")
-    in_transaction(doc, TITLE, work, [])
+    in_one_step(doc, TITLE, all_of_it)
+    return warnings
 
 
 def main():
@@ -80,13 +80,11 @@ def main():
         forms.alert(why, title=TITLE)
         return
     try:
-        try:
-            with SelectionGuide(TITLE, steps=1, uidoc=uidoc) as guide:
-                reference = references.pick(guide, uidoc)
-        except InvalidOperationException as error:
-            log(u"Align Section Box: {}", error)
-            raise Refused(u"Nothing can be picked in this view now.")
-        align(doc, view, reference)
+        with SelectionGuide(TITLE, steps=1, uidoc=uidoc) as guide:
+            reference = references.pick(guide, uidoc)
+        warnings = align(doc, view, reference)
+        if warnings:
+            forms.alert(u"\n\n".join([u"The section box is in line with {}. Revit says about that:".format(reference.name)] + warnings), title=TITLE)
     except OperationCanceledException:
         return
     except (Refused, angles.NoDirection) as reason:

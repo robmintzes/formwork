@@ -241,8 +241,8 @@ production use.
 
 ## Generated tool registration: Align Scope Box and Align Section Box
 
-The opt-in `align-scope-box` and `align-section-box` surfaces register `align-scope-box` and `align-section-box` (PushButtons, views, Low
-risk, sandbox) in the generated firm's **Views** panel. They require `web-host`, `ui-kit` and `pyrevit-sample`. Their source templates
+The opt-in `align-scope-box` and `align-section-box` surfaces register `align-scope-box` (Medium risk) and `align-section-box` (Low risk;
+both PushButtons, views, sandbox) in the generated firm's **Views** panel. They require `web-host`, `ui-kit` and `pyrevit-sample`. Their source templates
 are `formwork_engine/templates/align_boxes/`; the generated bundles are `AlignScopeBox.pushbutton` and `AlignSectionBox.pushbutton` in
 `extensions/<extension>.extension/<tab>.tab/Views.panel`. They turn a box in plan until it is in line with what the user clicks, in a
 single undoable step; live Revit verification is required before production use.

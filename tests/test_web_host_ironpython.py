@@ -671,9 +671,9 @@ def turned(tool, *clicks):
     return round(math.degrees(doc.box.turned if tool is scope else math.atan2(frame.Y, frame.X)), 6)
 box = Clicked(doc.box)
 said = [turned(scope, Clicked(doc.wall, "side", XYZ(9, 9, 4)), box), turned(scope, Canceled(), Clicked(doc.source.wall, link=doc.link), box), turned(scope, Canceled(), Clicked(doc.source.wall, link=doc.link), box),
-        turned(scope, Clicked(doc.arc, "none"), box), turned(section, Clicked(doc.grid)), turned(section, Clicked(doc.wall, "top", XYZ(9, 9, 9)))]
+        turned(scope, Clicked(doc.arc), box), turned(section, Clicked(doc.grid)), turned(section, Clicked(doc.wall, "top", XYZ(9, 9, 9)))]
 doc.uidoc.Selection.selected = [doc.wall.Id]
-said.append(turned(section))
+said += [turned(section), turned(section, Clicked(doc.table, "edge", doc.table.frame.OfPoint(XYZ(-2, -1.5, 2.5)))), turned(section, Clicked(doc.wall, "refused", XYZ(0, 5, 0)))]
 result = {"alerts": [each.encode("unicode_escape") for each in alerts], "said": said, "steps": steps, "left": len(doc.uidoc.Selection.selected), "events": doc.events[-1]}
 """
 
@@ -2002,10 +2002,11 @@ class IronPythonWebHostTests(unittest.TestCase):
         self._prepare_workspace()
         scope, section = [next(self.workspace.glob("extensions/*.extension/*.tab/Views.panel/" + name + ".pushbutton")) for name in ("AlignScopeBox", "AlignSectionBox")]
         found, details = self._run(runtime, ALIGN_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "scope": str(scope), "section": str(section)})
-        self.assertEqual(found["said"], [20, 30, 30, 11.309932, 12, 12, 20], details)
+        self.assertEqual(found["said"], [20, 30, 30, 11.309932, 12, 12, 20, 25, 25], details)
         self.assertEqual([each.encode("ascii").decode("unicode_escape") for each in found["alerts"]], [
-            "Ebene Ü is in line with Walls: Core (in Möbel 東) already.", "It lies flat, so it has no direction in plan. Click an upright face or an edge instead."], details)
-        self.assertEqual((found["left"], found["events"]), (0, "commit Align Section Box"), details)
+            "Ebene Ü is in line with Walls: Core (in Möbel 東) already.", "It lies flat, so it has no direction in plan. Click an upright face or an edge instead.",
+            "Revit doesn't say clearly which way this one runs. Click another edge of it, or a wall, a grid or a line instead."], details)
+        self.assertEqual((found["left"], found["events"]), (0, "one step: Align Section Box"), details)
 
     def test_align_boxes_on_netfx(self) -> None:
         self._align_run(ironpython.NETFX)
