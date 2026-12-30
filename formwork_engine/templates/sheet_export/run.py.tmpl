@@ -20,7 +20,7 @@ RECENT = 10                     # sheets that say how fast it goes now
 
 def _alike(words):
     """An error without what differs from file to file: quoted names, paths and numbers."""
-    return " ".join(re.sub(r"'[^']*'|\"[^\"]*\"|\S*[0-9\\/.]\S*", " ", words.lower()).split())
+    return " ".join(re.sub(r"'[^']*'|\"[^\"]*\"|\S*(?:[0-9\\/]|\.\w)\S*", " ", words.lower()).split())
 
 
 class Run(object):

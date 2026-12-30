@@ -74,7 +74,7 @@ def choices_in(sent):
 
 def safe(text):
     """A name that Windows takes for a file: what it forbids becomes a dash. "" when nothing is left of it."""
-    name = " ".join(FORBIDDEN.sub(u"-", text).split()).rstrip(". ")
+    name = FORBIDDEN.sub(u"-", " ".join(text.split())).rstrip(". ")
     return u"_" + name if RESERVED.match(name) else name
 
 

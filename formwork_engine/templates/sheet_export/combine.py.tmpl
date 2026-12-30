@@ -285,7 +285,7 @@ class Source(object):
         raise NotCombined("its objects name each other in a circle")
 
     def pages(self):
-        """[(number of the page's object, its entries with what it has from the ones above it)] in order."""
+        """[((number, generation) of the page's object, its entries with what it has from the ones above it)] in order."""
         root = self.resolve(self.trailer["/Root"])
         if not isinstance(root, dict) or not isinstance(root.get("/Pages"), Ref):
             raise NotCombined("its list of pages is missing")
@@ -302,7 +302,7 @@ class Source(object):
             given = dict(above, **dict((key, node[key]) for key in INHERITED if key in node))
             kids = self.resolve(node.get("/Kids"))
             if getattr(self.resolve(node.get("/Type")), "text", "") == "/Page" or kids is None:
-                found.append((ref.number, dict(given, **node)))
+                found.append(((ref.number, ref.generation), dict(given, **node)))
             elif isinstance(kids, list):
                 waiting += [(kid, given) for kid in reversed(kids)]
             else:
@@ -339,16 +339,16 @@ class Combined(object):
     def add(self, source):
         """Copy the pages of a ``Source`` with all that they name. Returns how many there are."""
         pages, numbers, waiting = source.pages(), {}, []
-        entries = dict((number, each) for number, each in pages)
-        for number, _ in pages:
-            numbers[number] = self._new()
-            self.pages.append(numbers[number])
+        for key, _ in pages:
+            numbers[key] = self._new()
+            self.pages.append(numbers[key])
 
         def ref(value):
-            if value.number not in numbers:
-                numbers[value.number] = self._new()
-                waiting.append(value)
-            return "{} 0 R".format(numbers[value.number])
+            key = value.number, value.generation
+            if key not in numbers:
+                numbers[key] = self._new()
+                waiting.append(key)
+            return "{} 0 R".format(numbers[key])
 
         def text(value):
             if isinstance(value, Name):
@@ -358,18 +358,18 @@ class Combined(object):
             if isinstance(value, list):
                 return "[" + " ".join([text(each) for each in value]) + "]"
             return "<<" + " ".join([key + " " + text(value[key]) for key in sorted(value)]) + ">>"
-        for number, _ in pages:
-            page = dict((key, value) for key, value in entries[number].items() if key not in NOT_KEPT)
+        for number, entries in pages:
+            page = dict((key, value) for key, value in entries.items() if key not in NOT_KEPT)
             self._put(numbers[number], [text(dict(page, **{"/Parent": Name("2 0 R"), "/Type": Name("/Page")}))])
         while waiting:
             asked = waiting.pop()
-            value, data = source.get(asked.number, asked.generation)
+            value, data = source.get(*asked)
             if isinstance(value, dict) and getattr(value.get("/Type"), "text", "") in ("/Pages", "/Catalog"):
                 raise NotCombined("a page in it leads to the whole file")
             if data is None:
-                self._put(numbers[asked.number], [text(value)])
+                self._put(numbers[asked], [text(value)])
             else:       # its length is written into it, as one that is an object of its own would only be read again
-                self._put(numbers[asked.number], [text(dict(value, **{"/Length": Name(str(len(data)))})), "\nstream\n", data, "\nendstream"])
+                self._put(numbers[asked], [text(dict(value, **{"/Length": Name(str(len(data)))})), "\nstream\n", data, "\nendstream"])
         return len(pages)
 
     def finish(self, maker):

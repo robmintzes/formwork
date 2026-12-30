@@ -19,19 +19,25 @@ from formwork_engine.profile import Profile
 from tests.support import inplace_to_loadable, revit_export
 
 made: dict[str, Profile] = {}
+kept: list[tempfile.TemporaryDirectory] = []
 CHOICES = {"sheets": [], "set": "", "formats": ["pdf"], "folder": "", "template": "{Sheet Number} - {Sheet Name}", "pdf_setup": "", "dwg_setup": "", "one_dwg": True, "raster_all": False, "raster": [],
            "combine": False, "combined_name": "Tower Combined", "delete_singles": False, "open_folder": False, "by_format": True, "typed": {}}
 
 
 @functools.lru_cache(maxsize=None)
-def generated(name: str) -> tuple[tuple[str, bytes], ...]:
-    """The generated Python of this profile's web kit and of the tool, by where it goes on the path."""
+def python_folder(name: str) -> str:
+    """The generated Python of this profile's web kit and of the tool, in one folder for the whole process: Python keeps what it has compiled there."""
+    kept.append(tempfile.TemporaryDirectory(prefix="formwork-export-python-"))
     profile = made[name]
     library = layout.web_host_dir(profile.config.technical).rsplit("/", 1)[0] + "/"
     folder = TOOL.button_dir(profile) + "/"
-    return tuple((file.path[len(prefix):].replace("script.py", "export_script.py"), file.content)
-                 for file in web_host.render(profile).files + render_tool(profile, TOOL).files
-                 for prefix in (library, folder) if file.path.startswith(prefix) and file.path.endswith((".py", ".json")))
+    for file in web_host.render(profile).files + render_tool(profile, TOOL).files:
+        for prefix in (library, folder):
+            if file.path.startswith(prefix) and file.path.endswith((".py", ".json")):
+                target = Path(kept[-1].name, file.path[len(prefix):].replace("script.py", "export_script.py"))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(file.content)
+    return kept[-1].name
 
 
 class Window(inplace_to_loadable.Window):
@@ -70,16 +76,12 @@ def loaded(profile: Profile, doc, alerts: list | None = None, held=()):
     before = dict(sys.modules)
     with tempfile.TemporaryDirectory(prefix="formwork-export-") as directory:
         made[technical.namespace] = profile
-        python = Path(directory, "python")
-        for path, content in generated(technical.namespace):
-            target = python / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(content)
+        python = python_folder(technical.namespace)
         for name in list(sys.modules):
             if name.split(".")[0] == package or name.startswith((prefix, "export_script")):
                 del sys.modules[name]
         sys.modules.update(stubs)
-        sys.path.insert(0, str(python))
+        sys.path.insert(0, python)
         try:
             script = importlib.import_module("export_script")
             script.logged, script.opened, script.stubs = [], [], stubs
@@ -93,7 +95,7 @@ def loaded(profile: Profile, doc, alerts: list | None = None, held=()):
             script.os = types.SimpleNamespace(**{**{key: getattr(script.os, key) for key in ("path", "listdir")}, "startfile": script.opened.append})
             yield script
         finally:
-            sys.path.remove(str(python))
+            sys.path.remove(python)
             for name in set(sys.modules) - set(before):
                 del sys.modules[name]
             sys.modules.update(before)
