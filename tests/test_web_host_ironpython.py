@@ -636,6 +636,47 @@ result = {"text": dumps({"taken": taken, "unique": project["worksets"][0]["uniqu
                          "events": last}).encode("unicode_escape")}
 """
 
+# Align Scope Box and Align Section Box, all of their Python, on the stand-in Revit: clicks in the model and in a link that is turned, names that aren't ASCII, and one that is of no use. The modules are the same,
+# so the second tool finds them loaded, as it can in pyRevit.
+ALIGN_SCRIPT = r"""import imp, math, os, sys, types
+
+sys.path[:0] = [case["lib"], case["support"], case["scope"]]
+import revit_align
+from revit_align import Canceled, Clicked, XYZ
+doc, alerts, steps = revit_align.project(), [], []
+found = revit_align.modules(doc, alerts)
+found["Autodesk.Revit.DB"].ElementId = revit_align.revit_links.ElementId
+found["Autodesk.Revit.DB"].ElementId.InvalidElementId = revit_align.NONE
+found["pyrevit.revit"].uidoc = doc.uidoc
+sys.modules.update(dict((name, module) for name, module in found.items() if not name.startswith("System")))        # that is the real one
+class Guide(object):
+    def __init__(self, title, steps=1, uidoc=None):
+        pass
+    def __enter__(self):
+        return self
+    def __exit__(self, *error):
+        return False
+    def step(self, index, text, hint=None):
+        steps.append(hint)
+kit = types.ModuleType("bimxbert_ui.selection_guide")
+kit.SelectionGuide = Guide
+sys.modules.update({"bimxbert_ui": types.ModuleType("bimxbert_ui"), "bimxbert_ui.selection_guide": kit})
+scope = imp.load_source("align_scope", os.path.join(case["scope"], "script.py"))
+section = imp.load_source("align_section", os.path.join(case["section"], "script.py"))
+doc.source.Title, doc.box._name = u"M\u00f6bel \u6771", u"Ebene \u00dc"
+def turned(tool, *clicks):
+    doc.uidoc.Selection.clicks = list(clicks)
+    tool.main()
+    frame = doc.view.GetSectionBox().Transform.BasisX
+    return round(math.degrees(doc.box.turned if tool is scope else math.atan2(frame.Y, frame.X)), 6)
+box = Clicked(doc.box)
+said = [turned(scope, Clicked(doc.wall, "side", XYZ(9, 9, 4)), box), turned(scope, Canceled(), Clicked(doc.source.wall, link=doc.link), box), turned(scope, Canceled(), Clicked(doc.source.wall, link=doc.link), box),
+        turned(scope, Clicked(doc.arc, "none"), box), turned(section, Clicked(doc.grid)), turned(section, Clicked(doc.wall, "top", XYZ(9, 9, 9)))]
+doc.uidoc.Selection.selected = [doc.wall.Id]
+said.append(turned(section))
+result = {"alerts": [each.encode("unicode_escape") for each in alerts], "said": said, "steps": steps, "left": len(doc.uidoc.Selection.selected), "events": doc.events[-1]}
+"""
+
 # Material Legend's whole Python but the window, on the stand-in Revit: a real Guid and String, .NET lists, a record that is kept as
 # text, and names that aren't ASCII. The second run reads what the first one marked.
 LEGEND_SCRIPT = r"""import sys
@@ -1955,6 +1996,22 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_copy_scope_boxes_on_netcore(self) -> None:
         self._boxes_run(ironpython.NETCORE)
+
+    def _align_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        scope, section = [next(self.workspace.glob("extensions/*.extension/*.tab/Views.panel/" + name + ".pushbutton")) for name in ("AlignScopeBox", "AlignSectionBox")]
+        found, details = self._run(runtime, ALIGN_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "scope": str(scope), "section": str(section)})
+        self.assertEqual(found["said"], [20, 30, 30, 11.309932, 12, 12, 20], details)
+        self.assertEqual([each.encode("ascii").decode("unicode_escape") for each in found["alerts"]], [
+            "Ebene Ü is in line with Walls: Core (in Möbel 東) already.", "It lies flat, so it has no direction in plan. Click an upright face or an edge instead."], details)
+        self.assertEqual((found["left"], found["events"]), (0, "commit Align Section Box"), details)
+
+    def test_align_boxes_on_netfx(self) -> None:
+        self._align_run(ironpython.NETFX)
+
+    def test_align_boxes_on_netcore(self) -> None:
+        self._align_run(ironpython.NETCORE)
 
     def _legend_run(self, runtime: str) -> None:
         self._engine(runtime)
