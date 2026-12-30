@@ -1,1 +1,1639 @@
-placeholder
+"use strict";
+/* Sheet Export: the window (generated, managed file).
+   The page holds the choices and sends all of them with each call. Python answers one call at a time, and nothing that this
+   page asks arrives while Revit writes a file: the page has its own clocks, and says at once what it was told. A run is told
+   in events. */
+(function () {
+  var bridge = window.{{ ns }}, ui = window.{{ ns }}ui;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var TYPE_MS = 200;          // after the last letter
+  var GUARD_MS = 500;         // after the button becomes another, it takes no press
+  var TICK_MS = 1000;
+  var LONG_MS = 600000;       // a file that takes longer than this, and much longer than the others, can be a frozen Revit
+  var SEEN = 80;              // how much of the row at work is enough to be seen
+  var MANY_ROWS = 4;          // a sentence that this many sheets have is said once, over the list
+  var ONE_COLUMN = "(max-width: 760px)";
+  var FAILED_CALLS = { data: "The project can't be read.", plan: "The file names could not be checked.", execute: "The export could not start." };
+  var ARMED = "Press Escape again to close. The names you typed will be gone.";
+  var BROKEN = "The page stopped working, so nothing can be done from here. Close this window and run the tool again.";
+  var BROKEN_RUNNING = "The page stopped working. The export goes on. Close stops it after the file that Revit has now.";
+  var NO_SHEET = "No sheet is open in Revit. Open one there, then choose this again.";
+
+  var S = {
+    data: null, which: "own", whichWhy: "", chosen: {}, anchor: null, query: "",
+    formats: "pdf", folder: "", pdf_setup: "", dwg_setup: "", one_dwg: true, raster_all: false, raster: {}, combine: false,
+    combined_name: "", combined_first: "", delete_singles: false, by_format: true, open_folder: true,
+    naming: 0, template: "", own: "", cursor: null, typed: {}, edit: null, examples: {},
+    plan: null, planKey: "", unlooked: 0, onlyProblems: false,
+    mode: "plan", run: null, result: null, lastKey: "", follow: true, dismissed: {},
+    failure: "", failed: "", notice: "", held: null, broken: "", armed: false, said: "", spoken: "", flipped: null, away: false, drawn: {}
+  };
+  // What waits to be asked of Python. One call at a time, so that the answers come in order.
+  var Q = { busy: "", timer: null, plan: false, active: false, browse: false, execute: false, examples: [] };
+  var trs = {};               // {id of a sheet, or "" for the combined PDF: its row in the list}
+  var picks = {};             // {id of a sheet: its box in the rail}
+  var menus = {};
+
+  function has(object, key) { return Object.prototype.hasOwnProperty.call(object, key); }
+  function reasonOf(error) { return (error && error.message) || String(error); }
+  function sentence(words) { return /[.!?…]$/.test(words) ? words : words + "."; }
+  function num(number) { return String(number).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+  function count(number, one, many) { return num(number) + " " + (number === 1 ? one : many || one + "s"); }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function text(node, words) { if (node.textContent !== words) node.textContent = words; }
+  function show(node, on) { if (node.hidden === on) node.hidden = !on; }
+  function lock(element, on) { if (on) element.setAttribute("aria-disabled", "true"); else element.removeAttribute("aria-disabled"); }
+  function isLocked(element) { return element.getAttribute("aria-disabled") === "true"; }
+  function mark(element, name, on) { element.classList[on ? "add" : "remove"](name); }
+  function make(tag, className, words, parent) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (words) node.textContent = words;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function button(className, words, parent) {
+    var node = make("button", className, words, parent);
+    node.type = "button";
+    return node;
+  }
+  function oneColumn() { return window.matchMedia(ONE_COLUMN).matches; }
+  function focusOn(node) { node.focus({ preventScroll: true }); }
+  // The same words twice in a row are heard twice: the kit sets them as they are, and the same text again says nothing.
+  function say(words) {
+    S.said = words === S.said ? words + " " : words;
+    ui.announce(S.said);
+  }
+
+  /* ================================================================
+     Errors
+     ================================================================ */
+  function report(message, stack) {
+    if (!bridge || !bridge.hosted) { console.error("client_error:", message, stack); return; }
+    bridge.call("client_error", { message: String(message), stack: String(stack || "") }).catch(function () {});
+  }
+  // Nothing on the page can be trusted now, so only Close is left.
+  function stop(message) {
+    if (S.broken) return;
+    if (S.mode === "run" && message === BROKEN) message = BROKEN_RUNNING;
+    S.broken = message;
+    clearTimeout(Q.timer);
+    if (S.run) clearTimeout(S.run.timer);
+    $("main-body").inert = true;
+    text($("action-note"), message);
+    text($("short-note"), message);
+    mark($("foot"), "problem", true);
+    show($("btn-goto"), false);
+    show($("btn-goto-short"), false);
+    text($("tool-state"), "Stopped");
+    lock($("btn-run"), true);
+    lock($("btn-close"), false);
+    say(message);
+    $("btn-close").focus();
+  }
+  function breakDown(error) {
+    report(reasonOf(error), error && error.stack);
+    stop(BROKEN);
+  }
+  window.addEventListener("error", function (event) {
+    report(event.message, event.error && event.error.stack);
+    stop(BROKEN);
+  });
+  window.addEventListener("unhandledrejection", function (event) { breakDown(event.reason); });
+
+  /* ================================================================
+     The choices
+     ================================================================ */
+  function formatsOf(which) { return which === "both" ? ["pdf", "dwg"] : [which]; }
+  function chosenSheets() { return S.data.sheets.filter(function (sheet) { return S.chosen[sheet.id]; }); }
+  function typedNow() {
+    var found = {};
+    Object.keys(S.typed).forEach(function (id) {
+      if (Object.keys(S.typed[id]).length) found[id] = S.typed[id];
+    });
+    return found;
+  }
+  function choices() {
+    var known = {};
+    S.data.sheets.forEach(function (sheet) { known[sheet.id] = true; });
+    return {
+      sheets: chosenSheets().map(function (sheet) { return sheet.id; }),
+      set: S.which.indexOf("set:") === 0 ? S.which.slice(4) : "",
+      formats: formatsOf(S.formats),
+      folder: S.folder, template: S.template,
+      pdf_setup: S.pdf_setup, dwg_setup: S.dwg_setup, one_dwg: S.one_dwg,
+      raster_all: S.raster_all, raster: Object.keys(S.raster).filter(function (id) { return known[id]; }).sort(),
+      combine: S.combine, combined_name: S.combined_name, delete_singles: S.delete_singles,
+      open_folder: S.open_folder, by_format: S.by_format, typed: typedNow()
+    };
+  }
+  function keyNow() { return S.data ? JSON.stringify(choices()) : ""; }
+  function current() { return !!S.plan && !Q.timer && S.planKey === keyNow(); }
+  function typedAny() {
+    return !!S.data && chosenSheets().some(function (sheet) { return S.typed[sheet.id] && Object.keys(S.typed[sheet.id]).length; });
+  }
+
+  // Every change of a choice asks for the plan again: at once after a click, and after a moment while letters come.
+  function changed(typing) {
+    var quiet = S.mode === "run";
+    if (quiet) return;
+    S.result = null;
+    S.run = null;
+    S.mode = "plan";
+    S.held = null;
+    Q.execute = false;
+    S.failure = S.failed = S.notice = "";
+    S.armed = false;
+    clearTimeout(Q.timer);
+    Q.timer = null;
+    if (typing) {
+      Q.timer = setTimeout(function () {
+        Q.timer = null;
+        Q.plan = true;
+        pump();
+      }, TYPE_MS);
+    } else Q.plan = true;
+    paint();
+    pump();
+  }
+
+  /* ================================================================
+     Calls, one at a time
+     ================================================================ */
+  function call(method, args, then, fail) {
+    Q.busy = method;
+    bridge.call(method, args).then(function (result) {
+      Q.busy = "";
+      if (S.broken) return;
+      then(result);
+      pump();
+    }, function (error) {
+      Q.busy = "";
+      report(method + " failed: " + reasonOf(error), error.stack);
+      if (S.broken) return;
+      fail(reasonOf(error));
+      pump();
+    }).catch(breakDown);
+  }
+  // What the user waits for comes first, and looking at the sheets last.
+  function pump() {
+    if (S.broken || Q.busy || S.mode === "run" || !S.data) return;
+    if (Q.active) askActive();
+    else if (Q.browse) askBrowse();
+    else if (Q.plan) askPlan();
+    else if (Q.execute) askExecute();
+    else if (Q.examples.length) askExample();
+    else if (S.unlooked > 0 && !Q.timer && !S.failure) askLook();
+  }
+  function askPlan() {
+    var sent = choices(), key = JSON.stringify(sent);
+    Q.plan = false;
+    call("plan", { choices: sent }, function (made) {
+      takeThere(made.there);
+      // Only the answer to the last choices counts.
+      if (key !== keyNow()) {
+        if (!Q.timer) Q.plan = true;
+        return;
+      }
+      takePlan(made, key);
+    }, function (reason) {
+      if (key !== keyNow()) {
+        if (!Q.timer) Q.plan = true;
+        return;
+      }
+      S.failure = reason;
+      S.failed = "plan";
+      S.held = null;
+      paint();
+      say(FAILED_CALLS.plan + " " + sentence(reason));
+    });
+  }
+  function takePlan(made, key) {
+    var held = S.held;
+    S.plan = made;
+    S.planKey = key;
+    S.unlooked = made.unlooked;
+    S.held = null;
+    if (S.failed === "plan") S.failure = S.failed = "";
+    if (!made.blocked) S.onlyProblems = false;
+    paint();
+    var words = headline();
+    if (words !== S.spoken && S.mode === "plan" && !S.result) {
+      S.spoken = words;
+      say(words);
+    }
+    if (held) {
+      // What runs is what was seen.
+      if (made.ready && made.files === held.files && made.replaces === held.replaces) Q.execute = true;
+      else say("The list changed, so nothing was exported. Check it, then press Export again.");
+    }
+  }
+  function askLook() {
+    call("look", undefined, function (result) {
+      S.unlooked = result.left;
+      if (!result.left) Q.plan = true;
+      paintLooking();
+    }, function (reason) {
+      S.unlooked = 0;
+      S.notice = "The sheets could not be checked for CAD and point clouds. " + sentence(reason);
+      paint();
+      say(S.notice);
+    });
+  }
+  // The project has changed: take what is new, and keep what is chosen and typed.
+  function takeThere(there) {
+    if (!there) return;
+    ["sheets", "sets", "active", "pdf_setups", "dwg_setups", "sheet_parameters", "project_parameters"].forEach(function (key) {
+      S.data[key] = there[key];
+    });
+    var known = {};
+    S.data.sheets.forEach(function (sheet) { known[sheet.id] = true; });
+    if (S.which === "all") S.chosen = known;
+    else if (S.which.indexOf("set:") === 0) {
+      var set = setNamed(S.which.slice(4));
+      if (set) S.chosen = idsOf(set.sheets);
+      else S.which = "own";
+    }
+    Object.keys(S.chosen).forEach(function (id) { if (!known[id]) delete S.chosen[id]; });
+    S.examples = {};
+    paint();
+  }
+  function idsOf(list) {
+    var found = {};
+    list.forEach(function (id) { found[id] = true; });
+    return found;
+  }
+  function setNamed(name) { return S.data.sets.filter(function (each) { return each.name === name; })[0]; }
+  function sheetById(id) { return S.data.sheets.filter(function (each) { return each.id === id; })[0]; }
+
+  /* ----- the open sheet, the folder ----- */
+  function askActive() {
+    Q.active = false;
+    call("active_sheet", undefined, function (id) {
+      if (!id) {
+        S.whichWhy = NO_SHEET;
+        paint();
+        say(NO_SHEET);
+        return;
+      }
+      S.data.active = id;
+      S.which = "open";
+      S.whichWhy = "";
+      S.chosen = idsOf([id]);
+      changed(false);
+      revealSheet(id);
+    }, function (reason) {
+      S.notice = "Revit can't say which sheet is open. " + sentence(reason);
+      paint();
+      say(S.notice);
+    });
+  }
+  function revealSheet(id) { if (picks[id]) picks[id].item.scrollIntoView({ block: "nearest" }); }
+  function askBrowse() {
+    Q.browse = false;
+    call("browse", { folder: S.folder }, function (path) {
+      lock($("btn-browse"), false);
+      if (!path) return;
+      S.folder = path;
+      $("folder").value = path;
+      changed(false);
+    }, function (reason) {
+      lock($("btn-browse"), false);
+      S.notice = "A folder could not be picked. " + sentence(reason);
+      paint();
+      say(S.notice);
+    });
+  }
+
+  /* ----- what each of the firm's names makes ----- */
+  function exampleKey(sheet, template) { return sheet + "\n" + template; }
+  function firstChosen() {
+    if (S.plan && S.plan.rows.length) return S.plan.rows[0].id;
+    var first = S.data ? chosenSheets()[0] || S.data.sheets[0] : null;
+    return first ? first.id : "";
+  }
+  function askExamples() {
+    var sheet = firstChosen();
+    if (!sheet || S.mode === "run") return;
+    Q.examples = S.data.names.map(function (each) { return each.template; }).filter(function (template) {
+      return !has(S.examples, exampleKey(sheet, template));
+    }).map(function (template) { return { sheet: sheet, template: template }; });
+    pump();
+  }
+  function askExample() {
+    var next = Q.examples.shift(), sent = choices();
+    sent.sheets = [next.sheet];
+    sent.set = "";
+    sent.template = next.template;
+    sent.combine = false;
+    sent.typed = {};
+    function kept(words) {
+      S.examples[exampleKey(next.sheet, next.template)] = words;
+      paintNamesMenu();
+      // Python looks at the sheets of the last plan, so the whole one is asked for again.
+      if (!Q.examples.length) Q.plan = true;
+    }
+    call("plan", { choices: sent }, function (made) {
+      takeThere(made.there);
+      var row = made.rows[0];
+      kept(!row ? "" : row.problems.length ? row.problems[0] : row.files[sent.formats[0] || "pdf"].name);
+    }, function () { kept(""); });
+  }
+
+  /* ================================================================
+     Words
+     ================================================================ */
+  function clock(ms) {
+    var total = Math.max(0, Math.floor(ms / 1000)), hours = Math.floor(total / 3600), minutes = Math.floor(total / 60) % 60, seconds = total % 60;
+    var two = function (value) { return (value < 10 ? "0" : "") + value; };
+    return (hours ? hours + ":" + two(minutes) : String(minutes)) + ":" + two(seconds);
+  }
+  function took(seconds) { return seconds < 60 ? Math.max(1, Math.round(seconds)) + " s" : clock(seconds * 1000); }
+  function upper(format) { return format.toUpperCase(); }
+  function view() { return S.mode === "run" ? "run" : S.result ? "result" : "plan"; }
+  function headline() {
+    var mode = view(), plan = S.plan;
+    if (!S.data && mode === "plan") return S.failure ? "The project could not be read" : "Reading the project…";
+    if (mode === "run") {
+      var progress = S.run.progress;
+      if (!progress) return "Starting the export…";
+      if (progress.phase === "combine") return "Combining the PDFs";
+      if (progress.phase === "report") return "Writing the report";
+      return num(progress.done) + " of " + count(progress.of, "file");
+    }
+    if (mode === "result") return S.result.title;
+    if (!plan) return S.failure ? "The file names are not checked" : "Checking the file names…";
+    if (plan.blocked) {
+      if (plan.rows.length === 1) return "The sheet has a problem";
+      return num(plan.blocked) + " of " + count(plan.rows.length, "sheet") + (plan.blocked === 1 ? " has" : " have") + " a problem";
+    }
+    if (plan.problems.length) return plan.problems[0].replace(/\.$/, "");
+    return count(plan.files, "file is", "files are") + " ready";
+  }
+  function replaceWords(plan) {
+    return plan.replaces === 1 ? "1 file will replace one that is there." : num(plan.replaces) + " files will replace ones that are there.";
+  }
+  function footNote() {
+    var plan = S.plan;
+    if (S.armed) return { words: ARMED, problem: true };
+    if (S.failure) {
+      var again = /try again\.?$/i.test(S.failure) ? "" : " Press Try again.";
+      return { words: sentence(S.failure) + again, problem: true };
+    }
+    if (!S.data && S.mode !== "run") return { words: "Reading the project…" };
+    if (S.mode === "run") {
+      // The clock of a Stop is beside the button that was pressed: silence would look like a dead button.
+      if (S.run.stopping !== null) {
+        return { words: "Stopping after the file that Revit has now. " + clock(Date.now() - S.run.stopping) + (S.run.closing ? ". Then close the window again." : "") };
+      }
+      if (frozenNow()) return { words: "Revit may have frozen.", problem: true };
+      return { words: "Revit doesn't react until the export has ended. Close stops the export first." };
+    }
+    if (S.notice) return { words: S.notice, problem: true };
+    if (!plan) return { words: "Checking the file names…" };
+    if (!plan.ready) {
+      return { words: plan.blocked ? "Fix the sheets with a problem, or leave them out." : plan.problems[0], problem: false };
+    }
+    if (plan.replaces) return { words: replaceWords(plan) };
+    return { words: "Nothing in the project changes. Revit doesn't react while it exports." };
+  }
+  function stateWords() {
+    if (S.mode === "run") return S.run.stopping !== null ? "Stopping…" : "Exporting…";
+    if (S.result) return S.result.title;
+    if (S.failure) return S.failed === "data" ? "Project not read" : S.failed === "plan" ? "Names not checked" : "Not started";
+    if (!S.data) return "Reading the project…";
+    return "Nothing exported yet";
+  }
+
+  /* ================================================================
+     The rail
+     ================================================================ */
+  function menuItem(menu, words, detail, value) {
+    var item = button("ws-menu__item", "", menu);
+    item.setAttribute("role", "menuitem");
+    item.setAttribute("data-value", value);
+    make("span", "se-item__words", words, item);
+    if (detail !== null) make("span", "se-item__detail", detail, item);
+    return item;
+  }
+  function openWords() {
+    var active = S.data && S.data.active ? sheetById(S.data.active) : null;
+    return "The open sheet" + (active ? " (" + active.number + ")" : "");
+  }
+  function whichWords() {
+    if (S.which === "open") {
+      var one = chosenSheets()[0];
+      return "The open sheet" + (one ? " (" + one.number + ")" : "");
+    }
+    if (S.which === "all") return "All sheets";
+    return S.which === "own" ? "My own choice" : S.which.slice(4);
+  }
+  function paintWhich() {
+    var menu = $("which-menu"), key = JSON.stringify([openWords(), S.data.sets.map(function (set) { return set.name; })]);
+    if (S.drawn.which !== key) {
+      S.drawn.which = key;
+      clear(menu);
+      menuItem(menu, openWords(), null, "open");
+      menuItem(menu, "All sheets", null, "all");
+      S.data.sets.forEach(function (set) { menuItem(menu, set.name, null, "set:" + set.name); });
+      menuItem(menu, "My own choice", null, "own");
+    }
+    text($("which-words"), whichWords());
+    text($("which-why"), S.whichWhy);
+    show($("which-why"), !!S.whichWhy);
+  }
+  function chooseWhich(value) {
+    S.whichWhy = "";
+    if (value === "open") { Q.active = true; pump(); return; }
+    if (value === "all") S.chosen = idsOf(S.data.sheets.map(function (sheet) { return sheet.id; }));
+    else if (value.indexOf("set:") === 0) {
+      var set = setNamed(value.slice(4));
+      if (!set) return;
+      S.chosen = idsOf(set.sheets);
+    }
+    S.which = value;
+    changed(false);
+  }
+
+  function matching() {
+    var words = S.query.toLowerCase().split(/\s+/).filter(Boolean);
+    return S.data.sheets.filter(function (sheet) {
+      var said = (sheet.number + " " + sheet.name).toLowerCase();
+      return words.every(function (word) { return said.indexOf(word) >= 0; });
+    });
+  }
+  function buildSheets() {
+    var list = $("sheet-list"), key = JSON.stringify(S.data.sheets);
+    if (S.drawn.sheets === key) return;
+    S.drawn.sheets = key;
+    var held = document.activeElement, id = held && list.contains(held) ? held.getAttribute("data-id") : null;
+    var scrolled = list.scrollTop;
+    clear(list);
+    picks = {};
+    S.data.sheets.forEach(function (sheet) {
+      var item = make("li", "", "", list), label = make("label", "se-pick", "", item), input = make("input", "", "", label);
+      input.type = "checkbox";
+      input.setAttribute("data-id", sheet.id);
+      make("span", "se-pick__number", sheet.number, label);
+      make("span", "se-pick__name", sheet.name, label);
+      picks[sheet.id] = { item: item, input: input };
+    });
+    list.scrollTop = scrolled;
+    if (id && picks[id]) focusOn(picks[id].input);
+  }
+  function paintSheets() {
+    buildSheets();
+    var shown = matching(), seen = idsOf(shown.map(function (sheet) { return sheet.id; })), on = 0;
+    S.data.sheets.forEach(function (sheet) {
+      var pick = picks[sheet.id];
+      pick.input.checked = !!S.chosen[sheet.id];
+      show(pick.item, !!seen[sheet.id]);
+    });
+    shown.forEach(function (sheet) { if (S.chosen[sheet.id]) on += 1; });
+    var all = $("chk-all");
+    all.checked = !!shown.length && on === shown.length;
+    all.indeterminate = on > 0 && on < shown.length;
+    all.disabled = !shown.length;
+    text($("all-words"), S.query.trim() ? "All that are found" : "All sheets");
+    text($("count-words"), num(chosenSheets().length) + " of " + num(S.data.sheets.length) + " chosen");
+    show($("none-found"), !shown.length);
+    text($("none-found"), S.data.sheets.length ? "No sheet has that in its number or name." : "The project has no sheets that can be exported.");
+  }
+  function pickSheet(id, on, range) {
+    var order = matching().map(function (sheet) { return sheet.id; });
+    var from = range && S.anchor !== null ? order.indexOf(S.anchor) : -1, to = order.indexOf(id);
+    (from < 0 ? [id] : order.slice(Math.min(from, to), Math.max(from, to) + 1)).forEach(function (each) {
+      if (on) S.chosen[each] = true;
+      else delete S.chosen[each];
+    });
+    if (from < 0) S.anchor = id;
+    S.which = "own";
+    S.whichWhy = "";
+    changed(false);
+  }
+  function pickShown(on) {
+    matching().forEach(function (sheet) {
+      if (on) S.chosen[sheet.id] = true;
+      else delete S.chosen[sheet.id];
+    });
+    S.which = "own";
+    S.whichWhy = "";
+    changed(false);
+  }
+
+  function paintSetup(form) {
+    var select = $(form + "-setup"), saved = S.data[form + "_setups"], chosen = S[form + "_setup"], firm = S.data[form + "_setup"];
+    var gone = chosen && saved.indexOf(chosen) < 0;
+    var key = JSON.stringify([saved, gone ? chosen : ""]);
+    if (S.drawn[form] !== key) {
+      S.drawn[form] = key;
+      clear(select);
+      function option(value, words) {
+        var node = make("option", "", words, select);
+        node.value = value;
+      }
+      option("", "Revit's own settings");
+      saved.forEach(function (name) { option(name, name); });
+      if (gone) option(chosen, chosen + " (no longer in the project)");
+    }
+    select.value = chosen;
+    var other = !!firm && saved.indexOf(firm) >= 0 && chosen !== firm;
+    show($(form + "-firm"), other);
+    text($(form + "-firm"), other ? "The firm's setup is " + firm + "." : "");
+  }
+  function setValue(id, value) {
+    var node = $(id);
+    if (node.value !== value) node.value = value;
+  }
+  function paintFiles() {
+    var pdf = S.formats !== "dwg", dwg = S.formats !== "pdf";
+    ["pdf", "dwg", "both"].forEach(function (name) { $("format-" + name).checked = S.formats === name; });
+    setValue("folder", S.folder);
+    show($("pdf-box"), pdf);
+    show($("combine-box"), pdf);
+    show($("dwg-box"), dwg);
+    show($("by-format-row"), pdf && dwg);
+    show($("combine-more"), pdf && S.combine);
+    paintSetup("pdf");
+    paintSetup("dwg");
+    $("raster-all").checked = S.raster_all;
+    $("one-dwg").checked = S.one_dwg;
+    $("combine").checked = S.combine;
+    setValue("combined-name", S.combined_name);
+    $("delete-singles").checked = S.delete_singles;
+    $("by-format").checked = S.by_format;
+    $("open-folder").checked = S.open_folder;
+    text($("one-dwg-words"), S.one_dwg ? "Views and links are drawn into the sheet's DWG." : "Views and links become DWGs of their own, beside the sheet's DWG.");
+  }
+
+  function paintNamesMenu() {
+    var menu = $("names-menu");
+    if (!S.data) return;
+    var sheet = firstChosen();
+    var details = S.data.names.map(function (each) {
+      var made = S.examples[exampleKey(sheet, each.template)];
+      return made === undefined ? each.template : made;
+    });
+    var key = JSON.stringify(S.data.names);
+    if (S.drawn.names !== key) {
+      S.drawn.names = key;
+      clear(menu);
+      S.data.names.forEach(function (each, index) { menuItem(menu, each.name, "", String(index)).tabIndex = -1; });
+      menuItem(menu, "My own", "Write your own template", "own").tabIndex = -1;
+    }
+    var shown = menu.querySelectorAll(".se-item__detail");
+    details.forEach(function (words, index) { text(shown[index], words); });
+  }
+  function paintNames() {
+    text($("names-words"), S.naming === "own" ? "My own" : S.data.names[S.naming].name);
+    setValue("template", S.template);
+    paintNamesMenu();
+    var row = S.plan && S.plan.rows[0];
+    var file = row ? row.files.pdf || row.files.dwg : null;
+    var words = !row ? "" : file && file.name ? "For " + row.number + ": " + file.name : "For " + row.number + ": no name yet.";
+    text($("example"), words);
+    show($("example"), !!words);
+  }
+  function chooseName(value) {
+    if (value === "own") {
+      S.naming = "own";
+      if (S.own) S.template = S.own;
+      else S.own = S.template;
+      changed(false);
+      $("template").focus();
+      return;
+    }
+    S.naming = Number(value);
+    S.template = S.data.names[S.naming].template;
+    changed(false);
+  }
+  function paintInsertMenu() {
+    var menu = $("insert-menu"), key = JSON.stringify([S.data.sheet_parameters, S.data.project_parameters]);
+    if (S.drawn.insert === key) return;
+    S.drawn.insert = key;
+    clear(menu);
+    menuItem(menu, "Sheet Number", null, "{Sheet Number}");
+    menuItem(menu, "Sheet Name", null, "{Sheet Name}");
+    menuItem(menu, "Date", null, "{date:%Y-%m-%d}");
+    [["Sheet parameters", "sheet", S.data.sheet_parameters], ["Project parameters", "project", S.data.project_parameters]].forEach(function (group) {
+      if (!group[2].length) return;
+      make("div", "se-menu__group", group[0], menu).setAttribute("role", "presentation");
+      group[2].forEach(function (name) { menuItem(menu, name, null, "{" + group[1] + ":" + name + "}"); });
+    });
+  }
+  function noteCursor() {
+    var field = $("template");
+    if (typeof field.selectionStart === "number") S.cursor = [field.selectionStart, field.selectionEnd];
+  }
+  function insert(token) {
+    var at = S.cursor && S.cursor[1] <= S.template.length ? S.cursor : [S.template.length, S.template.length];
+    S.template = S.template.slice(0, at[0]) + token + S.template.slice(at[1]);
+    S.naming = "own";
+    S.own = S.template;
+    S.cursor = [at[0] + token.length, at[0] + token.length];
+    changed(false);
+    var field = $("template");
+    field.focus();
+    if (field.setSelectionRange) field.setSelectionRange(S.cursor[0], S.cursor[1]);
+  }
+
+  function paintRail() {
+    paintWhich();
+    paintSheets();
+    paintFiles();
+    paintNames();
+    paintInsertMenu();
+    ["step-sheets", "step-files", "step-names"].forEach(function (id) { $(id).inert = S.mode === "run"; });
+  }
+
+  /* ================================================================
+     The list of files
+     ================================================================ */
+  // What the list is of: the plan, or what the run was started with.
+  function listed() {
+    if (S.run) return { rows: S.run.rows, formats: S.run.formats, combined: S.run.combined };
+    if (!S.plan) return { rows: [], formats: [], combined: null };
+    var sent = JSON.parse(S.planKey);
+    return { rows: S.plan.rows, formats: sent.formats, combined: S.plan.combined };
+  }
+  function notesOf(row, formats, allReplace) {
+    var found = [];
+    // Python says it once for each format, when both have it.
+    row.problems.filter(function (words, index) { return row.problems.indexOf(words) === index; }).forEach(function (words) {
+      found.push({ kind: "problem", text: words });
+    });
+    var replaced = formats.filter(function (format) { return row.files[format].replaces; });
+    if (replaced.length && !allReplace) {
+      found.push({ kind: "note", text: replaced.length < formats.length ? "Replaces the " + upper(replaced[0]) + " that is there." : replaced.length > 1 ? "Replaces the ones that are there." : "Replaces the one that is there." });
+    }
+    if (row.changed) found.push({ kind: "note", text: "Windows doesn't allow some characters, so the name has others in their place." });
+    (row.cautions || []).forEach(function (each) { found.push({ kind: each.warns ? "warn" : "note", text: each.text }); });
+    return found;
+  }
+  // A sentence that many sheets have is said once, over the list. Returns {shared: [...], of: {id: [notes of the row]}}.
+  function sortNotes(list) {
+    var rows = list.rows, formats = list.formats;
+    var allReplace = !!rows.length && rows.every(function (row) {
+      return formats.every(function (format) { return row.files[format].replaces; });
+    });
+    var found = {}, order = [], by = {}, of = {};
+    rows.forEach(function (row) {
+      of[row.id] = notesOf(row, formats, allReplace);
+      of[row.id].forEach(function (note) {
+        var key = note.kind + "\n" + note.text;
+        if (!has(found, key)) { found[key] = { kind: note.kind, text: note.text, numbers: [] }; order.push(key); }
+        found[key].numbers.push(row.number);
+      });
+    });
+    order.forEach(function (key) { if (found[key].numbers.length >= MANY_ROWS) by[key] = found[key]; });
+    rows.forEach(function (row) {
+      var rest = [], pointed = {};
+      of[row.id].forEach(function (note) {
+        var shared = by[note.kind + "\n" + note.text];
+        if (!shared) { rest.push(note); return; }
+        if (shared.numbers.length === rows.length && note.kind !== "problem") return;
+        if (!pointed[note.kind]) {
+          pointed[note.kind] = true;
+          rest.push({ kind: note.kind, text: note.kind === "note" ? "More above the list." : "see above the list." });
+        }
+      });
+      of[row.id] = rest;
+    });
+    return { shared: order.filter(function (key) { return by[key]; }).map(function (key) { return by[key]; }), of: of, total: rows.length };
+  }
+  var PREFIX = { problem: "Problem: ", warn: "Warning: ", note: "" };
+  var SHARED = { problem: "Problem on ", warn: "Warning on ", note: "" };
+  function sharedWords(each, total) {
+    var numbers = each.numbers, who = numbers.length === total ? "all sheets" : count(numbers.length, "sheet") + " (" +
+      numbers.slice(0, 3).join(", ") + (numbers.length > 3 ? " and " + num(numbers.length - 3) + " more" : "") + ")";
+    var said = SHARED[each.kind] + who + ": " + each.text;
+    return said.charAt(0).toUpperCase() + said.slice(1);
+  }
+  function fileOf(row, format) { return S.run ? S.run.files[row.id + "|" + format] : undefined; }
+  function deleted(path) { return !!S.result && (S.result.deleted || []).indexOf(path) >= 0; }
+  function fileState(row, format) {
+    var file = fileOf(row, format);
+    if (file) {
+      if (file.status === "ok") {
+        return { status: "ok", words: "Done, " + took(file.seconds) + (file.how === "raster" ? ", raster" : "") + (deleted(file.path) ? ", then deleted" : ""), note: file.note, path: file.path, name: file.name };
+      }
+      if (file.status === "failed") return { status: "failed", words: "Failed", note: file.note, path: "", name: file.name };
+      return { status: "skipped", words: "Left out", note: file.note, path: "", name: file.name };
+    }
+    if (S.mode !== "run") return { status: "none", words: "Not exported", note: "", path: "", name: "" };
+    var now = S.run.now;
+    if (now && now.id === row.id && now.format === format) return { status: "now", words: "Being exported", note: "", path: "", name: "" };
+    return { status: "waiting", words: "Waiting", note: "", path: "", name: "" };
+  }
+  // The combined PDF, as a row of the list.
+  function combinedState() {
+    var made = S.run.files["|pdf"];
+    if (made) return { status: "ok", words: "Done, " + took(made.seconds), note: made.note, path: made.path, name: made.name };
+    if (S.result) {
+      var why = S.result.combined ? S.result.combined.why : "";
+      return { status: why ? "failed" : "none", words: "Not made", note: why, path: "", name: "" };
+    }
+    var progress = S.run.progress;
+    if (progress && progress.phase === "combine") return { status: "now", words: "Being combined", note: "", path: "", name: "" };
+    return { status: "waiting", words: "Waiting", note: "", path: "", name: "" };
+  }
+
+  function baseOf(name, format) {
+    var end = "." + format;
+    return name.slice(-end.length).toLowerCase() === end ? name.slice(0, -end.length) : name;
+  }
+  // A name that was typed shows at once, before Python has checked it.
+  function nameShown(row, format) {
+    var file = row.files[format], typed = S.typed[row.id] && S.typed[row.id][format];
+    if (current() || !typed) return { name: file.name, typed: !!file.typed && !!typed };
+    return { name: typed + "." + format, typed: true };
+  }
+  function nameCell(cell, row, format) {
+    var shown = nameShown(row, format);
+    var name = button("se-name" + (shown.typed ? " se-name--typed" : "") + (shown.name ? "" : " se-name--none"), shown.name || "No name", cell);
+    name.setAttribute("data-at", "name " + row.id + " " + format);
+    name.setAttribute("data-id", row.id);
+    name.setAttribute("data-format", format);
+    name.setAttribute("aria-label", upper(format) + " file of sheet " + row.number + ": " + (shown.name || "no name") + (shown.typed ? ", typed by you" : "") + ". Press to type another name.");
+    if (shown.typed) make("span", "se-typed", "Typed by you", cell);
+  }
+  function stateCell(cell, state, label, sheet) {
+    var file = label || state.name;
+    if (state.status === "ok" && state.path && !deleted(state.path) && S.result) {
+      var open = button("se-name se-open", file, cell);
+      open.setAttribute("data-at", "open " + state.path);
+      open.setAttribute("data-path", state.path);
+      open.setAttribute("aria-label", "Open " + file);
+    } else make("span", "se-file", file, cell);
+    make("span", "se-state se-state--" + state.status, state.words, cell);
+    if (state.note) make("span", "se-state__note", state.note, cell);
+  }
+  function rasterCell(cell, row) {
+    var label = make("label", "se-raster", "", cell), input = make("input", "", "", label);
+    input.type = "checkbox";
+    input.checked = S.raster_all || (view() === "plan" ? !!S.raster[row.id] : !!row.raster);
+    input.disabled = S.raster_all || S.mode === "run";
+    input.setAttribute("data-at", "raster " + row.id);
+    input.setAttribute("data-id", row.id);
+    input.setAttribute("aria-label", "Raster for sheet " + row.number);
+  }
+  function addCell(tr, tag, className, label) {
+    var cell = make(tag, className, "", tr);
+    cell.setAttribute("role", tag === "th" ? "rowheader" : "cell");
+    if (tag === "th") cell.setAttribute("scope", "row");
+    if (label) cell.setAttribute("data-label", label);
+    return cell;
+  }
+  function fillRow(tr, row, list, notes, mode, withNotes) {
+    var head = addCell(tr, "th", "se-col-sheet");
+    make("span", "se-number", row.number, head);
+    make("span", "se-title", row.name, head);
+    if (list.formats.indexOf("pdf") >= 0) {
+      var pdf = addCell(tr, "td", "se-col-pdf", "PDF file");
+      if (mode === "plan") nameCell(pdf, row, "pdf");
+      else stateCell(pdf, fileState(row, "pdf"), fileState(row, "pdf").name || row.files.pdf.name);
+      rasterCell(addCell(tr, "td", "se-col-raster", "Raster"), row);
+    }
+    if (list.formats.indexOf("dwg") >= 0) {
+      var dwg = addCell(tr, "td", "se-col-dwg", "DWG file");
+      if (mode === "plan") nameCell(dwg, row, "dwg");
+      else stateCell(dwg, fileState(row, "dwg"), fileState(row, "dwg").name || row.files.dwg.name);
+    }
+    if (withNotes) {
+      var cell = addCell(tr, "td", "se-col-note");
+      (notes || []).forEach(function (note) { make("p", "se-note se-note--" + note.kind, PREFIX[note.kind] + note.text, cell); });
+    }
+  }
+  function fillCombined(tr, list, mode, withNotes) {
+    var head = addCell(tr, "th", "se-col-sheet");
+    make("span", "se-number", "Combined PDF", head);
+    var pdf = addCell(tr, "td", "se-col-pdf", "PDF file");
+    if (mode === "plan") {
+      var name = button("se-name", list.combined.name, pdf);
+      name.setAttribute("data-at", "name  pdf");
+      name.setAttribute("data-id", "");
+      name.setAttribute("data-format", "pdf");
+      name.setAttribute("aria-label", "Combined PDF: " + list.combined.name + ". Press to type another name.");
+    } else stateCell(pdf, combinedState(), combinedState().name || list.combined.name);
+    addCell(tr, "td", "se-col-raster", "");
+    if (list.formats.indexOf("dwg") >= 0) addCell(tr, "td", "se-col-dwg", "");
+    if (withNotes) {
+      var cell = addCell(tr, "td", "se-col-note");
+      if (list.combined.replaces) make("p", "se-note se-note--note", "Replaces the one that is there.", cell);
+      if (list.combined.renamed) make("p", "se-note se-note--note", "Renamed, so that it doesn't take the name of a sheet's PDF.", cell);
+    }
+  }
+  // The rows stay where they are: only what has changed is drawn again, and the keyboard stays on what it was on.
+  function drawRow(tr, key, fill) {
+    if (tr.seKey === key) return;
+    var held = document.activeElement, at = held && tr.contains(held) ? held.getAttribute("data-at") : null;
+    tr.seKey = key;
+    clear(tr);
+    fill(tr);
+    if (at) {
+      var again = tr.querySelectorAll("[data-at]");
+      for (var i = 0; i < again.length; i += 1) if (again[i].getAttribute("data-at") === at) { focusOn(again[i]); break; }
+    }
+  }
+  function paintTable() {
+    var list = listed(), mode = view(), body = $("rows");
+    var sorted = mode === "plan" ? sortNotes(list) : { shared: [], of: {}, total: 0 };
+    var combined = list.formats.indexOf("pdf") >= 0 ? list.combined : null;
+    var withNotes = mode === "plan" && (list.rows.some(function (row) { return (sorted.of[row.id] || []).length; }) || !!(combined && (combined.replaces || combined.renamed)));
+    var rows = list.rows.map(function (row) { return { id: row.id, row: row }; });
+    if (combined) rows.push({ id: "", row: null });
+    var keep = {};
+    rows.forEach(function (each, index) {
+      keep[each.id] = true;
+      var tr = trs[each.id];
+      if (!tr) {
+        tr = trs[each.id] = document.createElement("tr");
+        tr.setAttribute("role", "row");
+        tr.setAttribute("data-row", each.id);
+      }
+      if (body.children[index] !== tr) body.insertBefore(tr, body.children[index] || null);
+      var states = mode === "plan" ? [] : list.formats.map(function (format) { return each.row ? fileState(each.row, format) : combinedState(); });
+      var names = mode === "plan" && each.row ? list.formats.map(function (format) { return nameShown(each.row, format); }) : [];
+      var key = JSON.stringify([mode, list.formats, withNotes, each.row || combined, sorted.of[each.id], states, names, S.raster_all, !!S.raster[each.id]]);
+      // The field that is being typed in stays as it is.
+      if (!(S.edit && S.edit.id === each.id && tr.seKey !== undefined)) {
+        drawRow(tr, key, function (node) {
+          if (each.row) fillRow(node, each.row, list, sorted.of[each.id], mode, withNotes);
+          else fillCombined(node, list, mode, withNotes);
+        });
+      }
+      mark(tr, "se-row--problem", mode === "plan" && !!each.row && each.row.problems.length > 0);
+      mark(tr, "se-row--now", mode === "run" && !!each.row && !!S.run.now && S.run.now.id === each.id);
+      show(tr, !S.onlyProblems || mode !== "plan" || (!!each.row && each.row.problems.length > 0));
+    });
+    Object.keys(trs).forEach(function (id) {
+      if (keep[id]) return;
+      if (trs[id].parentNode) trs[id].parentNode.removeChild(trs[id]);
+      delete trs[id];
+    });
+    var pdf = list.formats.indexOf("pdf") >= 0;
+    show($("head-pdf"), pdf);
+    show($("head-raster"), pdf);
+    show($("head-dwg"), list.formats.indexOf("dwg") >= 0);
+    show($("head-note"), withNotes);
+    mark($("table"), "se-table--notes", withNotes);
+    show($("table"), rows.length > 0);
+    paintShared(sorted);
+  }
+  function paintShared(sorted) {
+    var lines = sorted.shared.map(function (each) { return { kind: each.kind, text: sharedWords(each, sorted.total) }; });
+    if (S.run) S.run.notes.forEach(function (note) { lines.push({ kind: note.warns ? "warn" : "note", text: (note.warns ? "Warning: " : "") + note.text }); });
+    var holder = $("notes"), key = JSON.stringify(lines);
+    if (S.drawn.notes !== key) {
+      S.drawn.notes = key;
+      clear(holder);
+      lines.forEach(function (line) { make("li", "se-note se-note--" + line.kind, line.text, holder); });
+    }
+    show(holder, lines.length > 0);
+  }
+
+  /* ----- typing over a name ----- */
+  function startEdit(name) {
+    if (view() !== "plan" || S.edit) return;
+    var id = name.getAttribute("data-id"), format = name.getAttribute("data-format"), cell = name.parentNode;
+    var row = id ? S.plan.rows.filter(function (each) { return each.id === id; })[0] : null;
+    var shown = id ? nameShown(row, format).name : S.plan.combined.name;
+    var base = baseOf(shown, format);
+    clear(cell);
+    var box = make("span", "se-edit", "", cell), input = make("input", "se-input se-edit__field", "", box);
+    input.type = "text";
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("spellcheck", "false");
+    input.setAttribute("aria-label", id ? upper(format) + " file name of sheet " + row.number + ", without ." + format : "Name of the combined PDF, without .pdf");
+    input.value = base;
+    make("span", "se-edit__end", "." + format, box);
+    make("span", "se-edit__help", "Enter keeps it, Escape doesn't. Leave it empty for the template.", cell);
+    S.edit = { id: id, format: format, base: base, input: input };
+    input.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); endEdit(true, true); }
+      else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); endEdit(false, true); }
+    });
+    input.addEventListener("blur", function () { if (S.edit && S.edit.input === input) endEdit(true, false); });
+    input.focus();
+    input.select();
+  }
+  function endEdit(keep, refocus) {
+    var edit = S.edit;
+    if (!edit) return;
+    var value = edit.input.value.trim(), id = edit.id, format = edit.format;
+    S.edit = null;
+    if (trs[id]) trs[id].seKey = "";
+    var end = "." + format;
+    if (value.slice(-end.length).toLowerCase() === end) value = value.slice(0, -end.length).trim();
+    var changes = keep && value !== edit.base;
+    if (changes) {
+      if (!id) {
+        S.combined_name = value || S.combined_first;
+        setValue("combined-name", S.combined_name);
+      } else {
+        S.typed[id] = S.typed[id] || {};
+        if (value) S.typed[id][format] = value;
+        else delete S.typed[id][format];
+      }
+      changed(false);
+    } else paint();
+    if (refocus && trs[id]) {
+      var again = trs[id].querySelector("[data-format=" + format + "]");
+      if (again) focusOn(again);
+    }
+  }
+  function useTemplate() {
+    S.typed = {};
+    changed(false);
+    focusOn($("headline"));
+    say("All names are from the template again.");
+  }
+
+  /* ================================================================
+     The right pane
+     ================================================================ */
+  function paintUnfinished() {
+    var holder = $("unfinished"), list = (S.data ? S.data.unfinished || [] : []).filter(function (each, index) { return !S.dismissed[index]; });
+    var key = JSON.stringify(list);
+    if (S.drawn.unfinished !== key) {
+      S.drawn.unfinished = key;
+      clear(holder);
+      (S.data ? S.data.unfinished || [] : []).forEach(function (each, index) {
+        if (S.dismissed[index]) return;
+        var box = make("section", "se-notice se-unfinished", "", holder);
+        box.setAttribute("aria-label", "An export that did not finish");
+        make("p", "se-notice__first", each.sentence, box);
+        each.more.forEach(function (words) { make("p", "", words, box); });
+        var bar = make("div", "se-actions", "", box);
+        if (each.report) {
+          var open = button("btn btn--secondary", "Open the report", bar);
+          open.setAttribute("data-path", each.report);
+          open.setAttribute("data-at", "report " + index);
+        }
+        var away = button("ws-tool se-link", "Dismiss", bar);
+        away.setAttribute("data-dismiss", String(index));
+      });
+    }
+    show(holder, list.length > 0);
+  }
+  function paintLooking() {
+    var on = view() === "plan" && !!S.plan && S.unlooked > 0;
+    show($("looking"), on);
+    text($("looking"), on ? "Still looking at " + count(S.unlooked, "sheet") + " for CAD and point clouds." : "");
+  }
+  function paintHead() {
+    text($("headline"), headline());
+    paintLooking();
+    var plan = view() === "plan" ? S.plan : null;
+    var words = !plan ? [] : plan.blocked ? plan.problems : plan.problems.slice(1);
+    var key = JSON.stringify(words), holder = $("problems");
+    if (S.drawn.problems !== key) {
+      S.drawn.problems = key;
+      clear(holder);
+      words.forEach(function (each) { make("li", "", each, holder); });
+    }
+    show(holder, words.length > 0);
+  }
+  function paintResult() {
+    var result = view() === "result" ? S.result : null;
+    show($("result"), !!result);
+    if (!result) return;
+    text($("result-sentence"), result.sentence);
+    var failed = S.run ? Object.keys(S.run.files).map(function (key) { return S.run.files[key]; }).filter(function (file) { return file.status === "failed"; }) : [];
+    var holder = $("failures"), key = JSON.stringify(failed);
+    if (S.drawn.failures !== key) {
+      S.drawn.failures = key;
+      clear(holder);
+      failed.forEach(function (file) {
+        var item = make("li", "", "", holder);
+        make("strong", "", file.name, item);
+        make("span", "", file.note, item);
+      });
+    }
+    show(holder, failed.length > 0);
+    show($("btn-combined"), !!(result.combined && result.combined.path));
+    show($("btn-report"), result.reports.length > 0);
+    show($("btn-folder"), !!result.folder);
+  }
+  function paintPane() {
+    var problem = S.failure ? FAILED_CALLS[S.failed] + " " + sentence(S.failure) : "";
+    text($("preview-problem"), problem);
+    show($("preview-problem"), !!problem);
+    paintUnfinished();
+    paintHead();
+    paintProgress();
+    paintResult();
+    paintTable();
+    var plan = view() === "plan" ? S.plan : null;
+    show($("only-row"), !!plan && plan.blocked > 0 && plan.rows.length > 1);
+    $("only-problems").checked = S.onlyProblems;
+    show($("btn-template-all"), !!plan && typedAny());
+    show($("tools"), !$("only-row").hidden || !$("btn-template-all").hidden);
+  }
+
+  /* ================================================================
+     The foot
+     ================================================================ */
+  function labelNow() {
+    if (S.mode === "run") return S.run.stopping !== null ? "Stopping…" : "Stop";
+    if (S.failure) return "Try again";
+    if (S.result || (!!S.lastKey && S.lastKey === keyNow())) return "Export again";
+    return S.plan && S.plan.ready ? "Export " + count(S.plan.files, "file") : "Export";
+  }
+  function paintFoot() {
+    var note = footNote(), run = $("btn-run"), stopping = S.mode === "run";
+    if (S.drawn.stopButton !== stopping) {
+      if (S.drawn.stopButton !== undefined) S.flipped = Date.now();
+      S.drawn.stopButton = stopping;
+    }
+    text($("action-note"), note.words);
+    mark($("foot"), "problem", !!note.problem);
+    text($("short-note"), note.words);
+    text($("run-label"), labelNow());
+    text($("run-icon"), stopping ? "■" : "↗");
+    lock(run, stopping ? S.run.stopping !== null : S.failure ? false : !S.data || !S.plan || !S.plan.ready);
+    text($("tool-state"), stateWords());
+    paintGoto();
+  }
+  // What the foot or the progress speaks of, while it is out of sight.
+  function gotoTarget() {
+    var mode = view(), list = listed();
+    if (mode === "plan") {
+      if (!S.plan || !S.plan.blocked) return null;
+      var bad = list.rows.filter(function (row) { return row.problems.length; })[0];
+      return bad && trs[bad.id] ? { node: trs[bad.id], words: "Show the first one" } : null;
+    }
+    if (mode === "run" && frozenNow()) return { node: $("frozen"), words: "Show what to do" };
+    var keys = S.run ? Object.keys(S.run.files).filter(function (key) { return S.run.files[key].status === "failed"; }) : [];
+    if (!keys.length) return null;
+    var row = trs[S.run.files[keys[0]].id];
+    return row ? { node: mode === "result" ? $("failures") : row, words: "Show what failed" } : null;
+  }
+  function inView(node) {
+    var box = node.getBoundingClientRect(), top = 0, bottom = window.innerHeight;
+    if (oneColumn()) bottom = Math.min(bottom, $("btn-close").getBoundingClientRect().top);
+    else {
+      var pane = $("sheet").getBoundingClientRect();
+      top = pane.top;
+      bottom = pane.bottom;
+    }
+    return box.top < bottom && box.bottom > top;
+  }
+  // The foot of a low window has a link of its own, as the note with the other one is at the end of the page there.
+  function paintGoto() {
+    if (S.broken) return;
+    var target = gotoTarget(), on = !!target && !inView(target.node);
+    ["btn-goto", "btn-goto-short"].forEach(function (id) {
+      var go = $(id);
+      if (on) text(go, target.words);
+      if (on || document.activeElement !== go) show(go, on);
+    });
+  }
+  function goToTarget() {
+    var target = gotoTarget();
+    if (!target) return;
+    S.follow = false;
+    target.node.scrollIntoView({ block: "nearest" });
+    var first = target.node.querySelector("button");
+    if (first && view() === "plan") focusOn(first);
+    else focusOn($("headline"));
+    paintGoto();
+  }
+
+  function gone(node) {
+    if (node.isConnected === false) return true;
+    for (var each = node; each; each = each.parentNode) if (each.hidden || each.inert) return true;
+    return false;
+  }
+  // What had the focus can be gone or locked. It never goes to a button that starts something.
+  function keepFocus(held) {
+    var active = document.activeElement;
+    if (!held || held === document.body || !gone(held)) return;
+    if (active && active !== document.body && active !== held && !gone(active)) return;
+    focusOn($("headline"));
+  }
+  function paint() {
+    if (S.broken) return;
+    var held = document.activeElement, sheet = $("sheet"), scrolled = sheet.scrollTop;
+    var keeps = oneColumn() && held && held !== document.body && $("main-body").contains(held) ? held : null;
+    var before = keeps ? keeps.getBoundingClientRect().top : 0;
+    mark($("sheet"), "se-running", S.mode === "run");
+    if (S.data) paintRail();
+    paintPane();
+    paintFoot();
+    sheet.scrollTop = scrolled;
+    var moved = keeps && keeps.isConnected !== false ? keeps.getBoundingClientRect().top - before : 0;
+    if (moved) window.scrollBy(0, moved);
+    keepFocus(held);
+  }
+
+  /* ================================================================
+     The project
+     ================================================================ */
+  function loadData(then) {
+    S.failure = S.failed = "";
+    paint();
+    Q.busy = "init_data";
+    bridge.call("init_data").then(function (data) {
+      Q.busy = "";
+      if (S.broken) return;
+      if (data.running) { joinRun(); return; }
+      takeData(data);
+      if (then) then();
+      paint();
+      if (!then) say("Ready. " + headline() + ".");
+      pump();
+    }, function (error) {
+      Q.busy = "";
+      report("init_data failed: " + reasonOf(error), error.stack);
+      if (S.broken) return;
+      S.failure = reasonOf(error);
+      S.failed = "data";
+      paint();
+      say(FAILED_CALLS.data + " " + sentence(S.failure));
+    }).catch(breakDown);
+  }
+  function takeData(data) {
+    S.data = data;
+    S.dismissed = {};
+    S.folder = data.folder;
+    S.raster = idsOf(data.raster);
+    S.combined_name = S.combined_first = data.combined_name;
+    S.naming = 0;
+    S.template = data.names[0].template;
+    ["pdf", "dwg"].forEach(function (form) {
+      var firm = data[form + "_setup"];
+      S[form + "_setup"] = firm && data[form + "_setups"].indexOf(firm) >= 0 ? firm : "";
+    });
+    S.which = data.active ? "open" : "own";
+    S.chosen = data.active ? idsOf([data.active]) : {};
+    $("main-body").inert = false;
+    Q.plan = true;
+    if (data.active) setTimeout(function () { revealSheet(data.active); }, 0);
+  }
+
+  /* ================================================================
+     The run
+     ================================================================ */
+  function newRun(rows, formats, combined) {
+    return { rows: rows, formats: formats, combined: combined, files: {}, notes: [], progress: null, now: null, nowSince: 0, since: Date.now(),
+      slowest: 0, stopping: null, closing: false, warned: false, timer: null, blind: false, key: "" };
+  }
+  function startRun(sent) {
+    var run = S.run = newRun(S.plan.rows, sent.formats, S.plan.combined);
+    run.key = JSON.stringify(sent);
+    S.mode = "run";
+    S.result = null;
+    S.notice = "";
+    S.follow = true;
+    S.onlyProblems = false;
+    S.unlooked = 0;
+    Q.examples = [];
+    paint();
+    focusOn($("headline"));
+    toPane();
+    tick();
+    say("Exporting " + count(S.plan.files, "file") + ". Revit doesn't react until the export has ended.");
+  }
+  // A page that was loaded again while an export runs hears how it goes, and waits for the end.
+  function joinRun() {
+    $("main-body").inert = false;
+    var run = S.run = newRun([], [], null);
+    run.blind = true;
+    S.mode = "run";
+    paint();
+    focusOn($("headline"));
+    tick();
+    say("An export is running.");
+  }
+  function askExecute() {
+    var sent = choices();
+    Q.execute = false;
+    if (!S.plan || !S.plan.ready || S.planKey !== JSON.stringify(sent)) return;
+    startRun(sent);
+    var run = S.run;
+    function back() {
+      clearTimeout(run.timer);
+      S.run = null;
+      S.mode = "plan";
+    }
+    call("execute", { choices: sent }, function (answer) {
+      if (answer.started || S.run !== run) return;
+      back();
+      if (answer.plan) {
+        takeThere(answer.plan.there);
+        takePlan(answer.plan, keyNow());
+        say("Something is in the way now, so nothing was exported.");
+        return;
+      }
+      S.failure = answer.why;
+      S.failed = "execute";
+      paint();
+      say(FAILED_CALLS.execute + " " + sentence(answer.why));
+    }, function (reason) {
+      if (S.run !== run || run.progress) return;
+      back();
+      S.failure = reason;
+      S.failed = "execute";
+      paint();
+      say(FAILED_CALLS.execute + " " + sentence(reason));
+    });
+  }
+  function toPane() {
+    if (oneColumn()) $("headline").scrollIntoView({ block: "start" });
+    else $("sheet").scrollTop = 0;
+  }
+  // The row at work stays in view until the user scrolls. One whose top can be seen already is left where it is, with the
+  // progress above it.
+  function follow() {
+    if (!S.follow || !S.run.now || !trs[S.run.now.id]) return;
+    var row = trs[S.run.now.id], top = row.getBoundingClientRect().top;
+    var one = oneColumn(), covered = one ? 0 : $("top").offsetHeight || 0;
+    var pane = one ? { top: 0, bottom: $("btn-close").getBoundingClientRect().top } : $("sheet").getBoundingClientRect();
+    $("sheet").style.setProperty("--top", covered + "px");
+    if (top < pane.top + covered || top > pane.bottom - SEEN) row.scrollIntoView({ block: "nearest" });
+  }
+  function userScrolls() { S.follow = false; }
+
+  function sheetsEnded() {
+    var run = S.run;
+    return run.rows.filter(function (row) {
+      return run.formats.every(function (format) { return run.files[row.id + "|" + format]; });
+    }).length;
+  }
+  // About how long is left, from how long the sheets so far have taken.
+  function timeLeft() {
+    var run = S.run, progress = run.progress;
+    if (!progress || progress.phase !== "export") return "";
+    var each = progress.recent || progress.average;
+    if (!each) return "";
+    var total = run.rows.length || progress.sheets, ended = run.rows.length ? sheetsEnded() : progress.sheets_done;
+    if (total <= ended) return "";
+    var spent = run.now ? (Date.now() - run.nowSince) / 1000 : 0;
+    if (run.now) {
+      run.formats.forEach(function (format) {
+        var file = run.files[run.now.id + "|" + format];
+        if (file) spent += file.seconds;
+      });
+    }
+    var left = each * (total - ended) - Math.min(spent, each);
+    if (left < 60) return "Less than a minute left";
+    var minutes = Math.round(left / 60);
+    return "About " + (minutes < 90 ? count(minutes, "minute") : count(Math.round(minutes / 60), "hour")) + " left";
+  }
+  function frozenNow() {
+    var run = S.run, now = run.now;
+    if (!now) return false;
+    return Date.now() - run.nowSince > Math.max(LONG_MS, 5000 * run.slowest, 120000 * (now.views || 0));
+  }
+  function paintProgress() {
+    var on = S.mode === "run";
+    show($("progress"), on);
+    if (!on) return;
+    var run = S.run, progress = run.progress;
+    var share = progress && progress.of ? progress.done / progress.of : 0;
+    var percent = Math.round(share * 100);
+    $("progress-bar").setAttribute("aria-valuenow", String(percent));
+    $("progress-bar").setAttribute("aria-valuetext", progress ? num(progress.done) + " of " + count(progress.of, "file") : "Starting");
+    $("progress-fill").style.width = percent + "%";
+    var words = "";
+    if (progress && progress.phase === "combine") words = "Putting the single PDFs into one.";
+    else if (progress && progress.phase === "report") words = "Nearly done.";
+    else if (run.now) words = "Revit has " + run.now.number + " as " + upper(run.now.format) + " now.";
+    text($("now-words"), words);
+    var left = run.stopping !== null ? "" : timeLeft();
+    text($("time-words"), clock(Date.now() - run.since) + " so far" + (left ? ". " + left + "." : ""));
+    var frozen = frozenNow();
+    show($("frozen"), frozen);
+    if (frozen) {
+      text($("frozen-words"), run.now.number + " as " + upper(run.now.format) + " has been at work for " + clock(Date.now() - run.nowSince) + ".");
+      if (!run.warned) {
+        run.warned = true;
+        say("Revit may have frozen at " + run.now.number + ".");
+      }
+    }
+    var failed = Object.keys(run.files).filter(function (key) { return run.files[key].status === "failed"; }).length;
+    show($("failed-so-far"), failed > 0);
+    text($("failed-so-far"), failed ? count(failed, "file") + " failed so far. The list says why." : "");
+  }
+  function tick() {
+    if (S.mode !== "run" || S.broken) return;
+    var run = S.run;
+    clearTimeout(run.timer);
+    run.timer = setTimeout(function () {
+      if (S.run !== run || S.mode !== "run") return;
+      paintProgress();
+      paintFoot();
+      tick();
+    }, TICK_MS);
+  }
+
+  function onProgress(progress) {
+    if (S.broken || S.mode !== "run") return;
+    var run = S.run, now = progress.now;
+    if (run.blind && !run.progress) run.since = Date.now() - progress.seconds * 1000;
+    run.progress = progress;
+    var moved = now && (!run.now || run.now.id !== now.id || run.now.format !== now.format);
+    if (moved) {
+      run.nowSince = Date.now();
+      run.warned = false;
+    }
+    run.now = now;
+    paint();
+    if (moved) follow();
+  }
+  function onFile(file) {
+    if (S.broken || S.mode !== "run") return;
+    var run = S.run;
+    run.files[file.id + "|" + file.format] = file;
+    if (file.id && file.status !== "skipped") run.slowest = Math.max(run.slowest, file.seconds);
+    if (run.now && run.now.id === file.id && run.now.format === file.format) run.now = null;
+    paint();
+  }
+  function onNote(note) {
+    if (S.broken || S.mode !== "run") return;
+    S.run.notes.push(note);
+    paint();
+    say(note.text);
+  }
+  function onStopping() {
+    if (S.broken || S.mode !== "run") return;
+    var run = S.run;
+    run.closing = true;
+    if (run.stopping === null) run.stopping = Date.now();
+    paint();
+    say("Stopping after this file. Close the window again when it has ended.");
+  }
+  function onFinished(result) {
+    if (S.broken || S.mode !== "run") return;
+    var run = S.run, held = document.activeElement;
+    clearTimeout(run.timer);
+    run.now = null;
+    S.mode = "result";
+    S.result = result;
+    S.lastKey = run.key;
+    function told() {
+      paint();
+      if (!held || held === document.body || held === $("btn-run") || gone(held)) focusOn($("headline"));
+      // Somebody who has scrolled to something is left there.
+      if (S.follow) toPane();
+      say(sentence(result.title) + " " + result.sentence);
+    }
+    if (run.blind) {
+      loadData(function () { S.result = result; S.mode = "result"; S.run = run; told(); });
+      return;
+    }
+    // What is in the folder now is other than before.
+    Q.plan = true;
+    told();
+    pump();
+  }
+  function pressStop() {
+    var run = S.run;
+    if (run.stopping !== null) return;
+    run.stopping = Date.now();
+    paint();
+    say("Stopping after the file that Revit has now.");
+    bridge.call("stop").catch(function (error) {
+      report("stop failed: " + reasonOf(error), error.stack);
+      if (S.broken || S.run !== run || S.mode !== "run") return;
+      run.stopping = null;
+      S.notice = "";
+      paint();
+      say("Stop didn't get through. " + sentence(reasonOf(error)) + " Press Stop again.");
+    });
+  }
+
+  /* ================================================================
+     Buttons and keys
+     ================================================================ */
+  function retry() {
+    var failed = S.failed, plan = S.plan;
+    S.failure = S.failed = "";
+    focusOn($("headline"));
+    if (failed === "data") loadData();
+    else {
+      // The export starts from a plan that is new, and only when it says the same.
+      if (failed === "execute" && plan) S.held = { files: plan.files, replaces: plan.replaces };
+      Q.plan = true;
+      paint();
+      pump();
+    }
+  }
+  function press(event) {
+    // A press that was meant for what the button was before runs nothing.
+    if (S.broken || (event && event.detail > 1) || (S.flipped !== null && Date.now() - S.flipped < GUARD_MS)) return;
+    if (S.mode === "run") { pressStop(); return; }
+    if (S.failure) { retry(); return; }
+    if (isLocked($("btn-run"))) { say($("action-note").textContent); return; }
+    // What runs is what was seen: a change that isn't answered yet is waited for.
+    if (Q.timer) {
+      clearTimeout(Q.timer);
+      Q.timer = null;
+      Q.plan = true;
+    }
+    if (current() && !Q.plan && Q.busy !== "plan") Q.execute = true;
+    else {
+      S.held = { files: S.plan.files, replaces: S.plan.replaces };
+      if (!current() && Q.busy !== "plan") Q.plan = true;
+    }
+    pump();
+  }
+  function close() {
+    bridge.close().catch(function (error) {
+      report("close failed: " + reasonOf(error), error.stack);
+      if (S.broken) return;
+      S.notice = "The window could not be closed. " + sentence(reasonOf(error));
+      paint();
+      say(S.notice);
+    });
+  }
+  function openPath(path) {
+    bridge.call("open_path", { path: path }).then(function (answer) {
+      if (S.broken || !answer.why) return;
+      S.notice = "It can't be opened. " + sentence(answer.why);
+      paint();
+      say(S.notice);
+    }, function (error) {
+      report("open_path failed: " + reasonOf(error), error.stack);
+      if (S.broken) return;
+      S.notice = "It can't be opened. " + sentence(reasonOf(error));
+      paint();
+      say(S.notice);
+    }).catch(breakDown);
+  }
+  function disarm() {
+    if (!S.armed) return;
+    S.armed = false;
+    paint();
+  }
+  // What is open closes first. Names that were typed go with the window, so then Escape is asked for twice.
+  function escape(event) {
+    if (event.defaultPrevented || S.broken) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (ui.closeMenus()) return;
+    if (S.edit) { endEdit(false, true); return; }
+    var search = $("search");
+    if (document.activeElement === search && search.value) {
+      search.value = S.query = "";
+      paint();
+      return;
+    }
+    if (S.mode === "run") { say("The export goes on. Press Stop to end it."); return; }
+    if (!S.armed && typedAny()) {
+      S.armed = true;
+      paint();
+      say(ARMED);
+      return;
+    }
+    close();
+  }
+
+  function on(id, name, handler) { $(id).addEventListener(name, handler); }
+  function checked(id, then) { on(id, "change", function () { then($(id).checked); }); }
+  function wire() {
+    menus.which = ui.wireMenuButton($("btn-which"), $("which-menu"), { onChoose: function (item) { chooseWhich(item.getAttribute("data-value")); } });
+    menus.names = ui.wireMenuButton($("btn-names"), $("names-menu"), { onChoose: function (item) { chooseName(item.getAttribute("data-value")); } });
+    menus.insert = ui.wireMenuButton($("btn-insert"), $("insert-menu"), { onChoose: function (item) { insert(item.getAttribute("data-value")); } });
+    on("btn-names", "click", askExamples);
+    on("btn-names", "keydown", function (event) { if (/^(ArrowDown|ArrowUp|Enter| )$/.test(event.key)) askExamples(); });
+
+    on("search", "input", function () {
+      S.query = $("search").value;
+      S.anchor = null;
+      paint();
+    });
+    on("sheet-list", "click", function (event) {
+      var input = event.target;
+      if (input.tagName && input.tagName.toLowerCase() === "input") pickSheet(input.getAttribute("data-id"), input.checked, event.shiftKey);
+    });
+    on("chk-all", "change", function () { pickShown($("chk-all").checked); });
+    on("formats", "change", function (event) { S.formats = event.target.value; changed(false); });
+    on("folder", "input", function () { S.folder = $("folder").value; changed(true); });
+    on("btn-browse", "click", function (event) {
+      if (event.detail > 1 || isLocked($("btn-browse"))) return;
+      lock($("btn-browse"), true);
+      Q.browse = true;
+      pump();
+    });
+    on("pdf-setup", "change", function () { S.pdf_setup = $("pdf-setup").value; changed(false); });
+    on("dwg-setup", "change", function () { S.dwg_setup = $("dwg-setup").value; changed(false); });
+    checked("raster-all", function (value) { S.raster_all = value; changed(false); });
+    checked("one-dwg", function (value) { S.one_dwg = value; changed(false); });
+    checked("combine", function (value) { S.combine = value; changed(false); });
+    checked("delete-singles", function (value) { S.delete_singles = value; changed(false); });
+    checked("by-format", function (value) { S.by_format = value; changed(false); });
+    checked("open-folder", function (value) { S.open_folder = value; changed(false); });
+    on("combined-name", "input", function () { S.combined_name = $("combined-name").value; changed(true); });
+    on("template", "input", function () {
+      S.template = S.own = $("template").value;
+      S.naming = "own";
+      noteCursor();
+      changed(true);
+    });
+    ["keyup", "click", "select", "blur"].forEach(function (name) { on("template", name, noteCursor); });
+    checked("only-problems", function (value) {
+      S.onlyProblems = value;
+      paint();
+      say(value ? "Only sheets with a problem are listed." : "All chosen sheets are listed.");
+    });
+    on("btn-template-all", "click", useTemplate);
+
+    on("rows", "click", function (event) {
+      var name = event.target.closest("button");
+      if (!name || event.detail > 1) return;
+      var path = name.getAttribute("data-path");
+      if (path) openPath(path);
+      else startEdit(name);
+    });
+    on("rows", "keydown", function (event) {
+      if (event.key !== "F2") return;
+      var name = event.target.closest("button");
+      if (!name || name.getAttribute("data-path")) return;
+      event.preventDefault();
+      startEdit(name);
+    });
+    on("rows", "change", function (event) {
+      var id = event.target.getAttribute("data-id");
+      if (event.target.type !== "checkbox" || !id) return;
+      if (event.target.checked) S.raster[id] = true;
+      else delete S.raster[id];
+      changed(false);
+    });
+    on("unfinished", "click", function (event) {
+      var pressed = event.target.closest("button");
+      if (!pressed) return;
+      var path = pressed.getAttribute("data-path"), index = pressed.getAttribute("data-dismiss");
+      if (path) openPath(path);
+      else {
+        S.dismissed[index] = true;
+        paint();
+        focusOn($("headline"));
+      }
+    });
+    on("btn-folder", "click", function () { openPath(S.result.folder); });
+    on("btn-combined", "click", function () { openPath(S.result.combined.path); });
+    on("btn-report", "click", function () { openPath(S.result.reports[0]); });
+    on("btn-names-again", "click", function () {
+      S.result = null;
+      S.run = null;
+      S.mode = "plan";
+      paint();
+      focusOn($("headline"));
+    });
+
+    on("btn-run", "click", press);
+    on("btn-close", "click", close);
+    on("btn-goto", "click", goToTarget);
+    on("btn-goto-short", "click", goToTarget);
+    on("sheet", "scroll", paintGoto);
+    on("sheet", "pointerdown", function (event) { if (event.target === $("sheet")) userScrolls(); });
+    window.addEventListener("wheel", userScrolls, true);
+    window.addEventListener("touchmove", userScrolls, true);
+    window.addEventListener("keydown", function (event) {
+      if (/^(PageUp|PageDown|ArrowUp|ArrowDown|Home|End)$/.test(event.key)) userScrolls();
+    }, true);
+    window.addEventListener("scroll", paintGoto);
+    window.addEventListener("resize", paintGoto);
+    // Anything else that is done takes back the first Escape.
+    window.addEventListener("click", disarm, true);
+    window.addEventListener("keydown", function (event) { if (event.key !== "Escape") disarm(); }, true);
+    window.addEventListener("blur", disarm);
+    // A key that is held down presses once.
+    window.addEventListener("keydown", function (event) {
+      if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+    }, true);
+    bridge.on("export_progress", onProgress);
+    bridge.on("export_file", onFile);
+    bridge.on("export_note", onNote);
+    bridge.on("export_stopping", onStopping);
+    bridge.on("export_finished", onFinished);
+    bridge.onCloseRequest(close);
+    // In Revit, Escape reaches the page as this event and not as a key.
+    window.addEventListener("{{ ns }}:escape", escape);
+    window.addEventListener("keydown", function (event) { if (event.key === "Escape") escape(event); });
+    window.addEventListener("blur", function () { S.away = true; });
+    // The window stays open while the user works in Revit: what is in the folder, or in the project, can be other now.
+    window.addEventListener("focus", function () {
+      if (!S.away) return;
+      S.away = false;
+      if (S.broken || S.mode === "run" || !S.data || S.failure) return;
+      Q.plan = true;
+      pump();
+    });
+  }
+
+  ui.wireResizablePane($("pane-divider"), { layout: $("main-body"), pane: $("control-rail"), property: "--ws-rail",
+    storageKey: "{{ ns }}.sheetExport.rail", initial: 340, min: 290, max: 480, mainMin: 440 });
+  ui.wireSegments($("control-rail"));
+  wire();
+  $("main-body").inert = true;
+  if (!bridge.hosted) {
+    stop("This window needs Revit. Run Sheet Export from its button.");
+    return;
+  }
+  say("Reading the project.");       // also makes the announcer before the first result
+  loadData();
+}());
