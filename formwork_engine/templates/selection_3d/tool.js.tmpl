@@ -293,7 +293,8 @@
     clearTimeout(S.timer);
     S.timer = null;
     paint();
-    setTimeout(function () { if (S.busy === "make") say("Making the view."); }, MAKING_MS);        // something wrong is said right away
+    clearTimeout(S.saying);
+    S.saying = setTimeout(function () { if (S.busy === "make") say("Making the view."); }, MAKING_MS);        // something wrong is said right away
     bridge.call("execute", asked).then(function (result) {
       if (S.broken) return;
       if (result.made) {
