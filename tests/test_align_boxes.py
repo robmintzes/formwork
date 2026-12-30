@@ -18,7 +18,7 @@ from formwork_engine.adapters import align_boxes, layout, web_host
 from formwork_engine.adapters.tool_port import render_template, render_tool, template_values
 from tests.support import revit_align
 from tests.support.inplace_to_loadable import Guide
-from tests.support.revit_align import Canceled, Clicked, CurveElement, Edge, FamilyInstance, GeometryInstance, ImportInstance, Line, ReferencePlane, Transform, XYZ, at
+from tests.support.revit_align import Canceled, Clicked, CurveElement, Edge, FamilyInstance, GeometryInstance, ImportInstance, Line, PlanarFace, ReferencePlane, Transform, XYZ, at
 from tests.test_tool_ports import profile
 
 TOOLS = {"scope": align_boxes.SCOPE_BOX, "section": align_boxes.SECTION_BOX}
@@ -119,6 +119,13 @@ class AngleTests(unittest.TestCase):
         for point, distance in (((5, 1), 1), ((-3, 4), 5), ((11, 5), 1), ((10, 13), 3)):
             self.assertAlmostEqual(angles.from_path(point, path), distance)
         self.assertEqual(angles.from_path((0, 0), []), float("inf"))
+
+    def test_how_far_a_point_is_from_a_shape(self) -> None:
+        outer, hole = [(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)], [(4, 4), (6, 4), (6, 6), (4, 6), (4, 4)]
+        for point, distance in (((1, 5), 0), ((5, 5), 1), ((-2, 5), 2), ((13, 14), 5), ((4.5, 3), 0)):
+            self.assertAlmostEqual(angles.from_loops(point, [outer, hole]), distance)
+        self.assertAlmostEqual(angles.from_loops((3, 1), [[(0, 0, 0), (9, 0, 0), (9, 0, 5), (0, 0, 5), (0, 0, 0)]]), 1, msg="one that stands upright")
+        self.assertEqual(angles.from_loops((3, 1), []), float("inf"))
 
     def test_boxes_are_compared_by_their_corners(self) -> None:
         box = [(x, y, z) for x in (0, 20) for y in (0, 10) for z in (0, 9)]
@@ -243,10 +250,27 @@ class References:
                 self.assertTurned(35, Clicked(thing, "seat", at(30, 20, 0, 5).Multiply(chair.Transform).OfPoint(XYZ(0.5, 0, 0))))
 
     def test_a_drawing_with_very_many_blocks(self) -> None:
-        drawing = ImportInstance(self.doc, "Imports", "Base.dwg", at(30, 20, 0, 5), [GeometryInstance(at(x, 50)) for x in range(3000)])
-        drawing.parts = {"line": Edge(Line(XYZ(-1, 0, 0), XYZ(1, 0, 0)))}
-        self.assertTurned(5, Clicked(drawing, "line", at(30, 20, 0, 5).OfPoint(XYZ(0.5, 0, 0))))
-        self.assertEqual(len(self.script.references._frames(drawing, Transform.Identity)), 500)
+        def drawing(number):
+            made = ImportInstance(self.doc, "Imports", "Base.dwg", at(30, 20, 0, 5), [GeometryInstance(at(x, 50)) for x in range(number)])
+            made.parts = {"line": Edge(Line(XYZ(-1, 0, 0), XYZ(1, 0, 0)))}
+            return Clicked(made, "line", at(30, 20, 0, 5).OfPoint(XYZ(0.5, 0, 0)))
+        self.assertTurned(5, drawing(3000))
+        self.assertStays("^Revit doesn't say clearly", drawing(6000))
+
+    def test_a_place_that_cant_be_looked_at_could_be_the_right_one(self) -> None:
+        for name in ("GetTotalTransform", "get_Geometry"):
+            with mock.patch.object(FamilyInstance, name, mock.Mock(side_effect=revit_align.Refusal("no"))):
+                self.assertStays("^Revit doesn't say clearly", Clicked(self.doc.table, "in place", self.doc.table.frame.OfPoint(XYZ(2, 1.5, 2.5))))
+
+    def test_a_slanted_face_is_clicked_inside(self) -> None:
+        self.doc.table.parts["slanted"] = PlanarFace(XYZ(0, 0, 1), XYZ(0, -0.6, 0.8), 3.0)
+        point = self.doc.table.frame.OfPoint(XYZ(0.5, 0.4, 0))
+        self.show_plan()
+        self.assertTurned(25, Clicked(self.doc.table, "slanted", XYZ(point.X, point.Y, -9)))
+
+    def test_a_circle_in_a_family(self) -> None:
+        self.doc.table.parts["round"] = Edge(mock.Mock(spec=Line, IsBound=False))
+        self.assertStays("^It is closed", Clicked(self.doc.table, "round", XYZ(30, 20, 0)))
 
     def test_what_revit_cant_find_isnt_taken_for_something_else(self) -> None:
         for part in ("gone", "refused"):
@@ -415,6 +439,10 @@ class ScopeBoxTests(References, ToolCase):
         self.doc.slips, self.doc.refuses_turns = 0.0, True
         self.assertStays("^Revit can't turn Level 1: Can't rotate element into this position.$", Clicked(self.doc.wall))
 
+    def test_a_very_small_turn_that_revit_leaves_out(self) -> None:
+        self.doc.turns_by = 0.0
+        self.assertStays("^Revit didn't turn Level 1", Clicked(CurveElement(self.doc, self.doc.line(0, 0, math.degrees(2e-6)))))
+
     def test_there_are_no_scope_boxes(self) -> None:
         self.doc.hidden = [self.doc.box, self.doc.turned]
         self.script.main()
@@ -458,6 +486,10 @@ class SectionBoxTests(References, ToolCase):
         self.doc.ActiveView = self.doc.grid
         self.assertStays("^Open a 3D view with a section box first", Clicked(self.doc.wall))
         self.assertEqual(self.selection.asked, [], "it is said before the click")
+
+    def test_a_very_small_turn_that_revit_leaves_out(self) -> None:
+        self.doc.view.ignores = True
+        self.assertStays("^Revit didn't turn the section box", Clicked(CurveElement(self.doc, self.doc.line(0, 0, math.degrees(2e-6)))))
 
     def test_revit_can_call_the_sides_something_else(self) -> None:
         self.doc.view.stands_on_its_side = True

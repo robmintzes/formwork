@@ -145,6 +145,9 @@ class Edge(object):
     def __init__(self, curve):
         self.curve = curve
 
+    def AsCurveFollowingFace(self, face):
+        return self.curve
+
     def AsCurve(self):
         return self.curve
 
@@ -166,8 +169,8 @@ class PlanarFace(Face):
 
     @property
     def EdgeLoops(self):
-        across = XYZ(-self.FaceNormal.Y, self.FaceNormal.X) if abs(self.FaceNormal.Z) < 0.9 else XYZ(1, 0)
-        up = XYZ(0, 0, 1) if abs(self.FaceNormal.Z) < 0.9 else XYZ(0, 1)
+        across = XYZ(-self.FaceNormal.Y, self.FaceNormal.X).Normalize() if abs(self.FaceNormal.Z) < 0.99 else XYZ(1, 0)
+        up = self.FaceNormal.CrossProduct(across)
         corners = [self.Origin + across * self.reach * a + up * self.reach * b for a, b in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
         return [[Edge(Line(start, end)) for start, end in zip(corners, corners[1:] + corners[:1])]]
 
