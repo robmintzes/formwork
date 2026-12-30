@@ -2088,6 +2088,138 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R33",
+      "title": "Curve Boolean",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/BooleanWindow.xaml",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/tool.html.tmpl",
+            "formwork_engine/templates/curve_boolean/tool.css.tmpl",
+            "formwork_engine/templates/curve_boolean/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/CanvasPicker.xaml",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: picking and drawing in Revit's own view."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/appearance_geometry.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/boolean_geometry.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/regions.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/boolean_preview.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: picking and drawing in Revit's own view."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/boolean_window.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/script.py.tmpl",
+            "formwork_engine/templates/curve_boolean/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/curve_boolean.py",
+            "formwork_engine/templates/curve_boolean/spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/canvas_drawing.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/canvas_picker.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: picking and drawing in Revit's own view."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/fill_hover.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: picking and drawing in Revit's own view."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/curve_boolean.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/curve_boolean.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/offset_geometry.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/offsets.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/preview_geometry.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: picking and drawing in Revit's own view."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/revit_adapter.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/curves.py.tmpl",
+            "formwork_engine/templates/curve_boolean/writer.py.tmpl",
+            "formwork_engine/templates/curve_boolean/plan.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/revit_appearance.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/curves.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/viewport_geometry.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: picking and drawing in Revit's own view."
+        }
+      ]
     }
   ]
 }

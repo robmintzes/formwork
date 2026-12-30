@@ -708,6 +708,50 @@ result = {"text": dumps({"what": rules.what(items), "names": [view.Name, second.
                          "problem": rules.problem_of_name(u"a|\u00f6", reader.names_of_views(doc), reader.DB.NamingUtils.IsValidName), "offset": lengths.text(lengths.first)}).encode("unicode_escape")}
 """
 
+# Curve Boolean's whole Python but the window, on the stand-in Revit: regions of a square, a circle and an ellipse, complex numbers for where round things meet, an offset, and names that aren't ASCII.
+BOOLEAN_SCRIPT = r"""import sys, types
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_regions
+doc = revit_regions.project()
+found = revit_regions.modules(doc)
+del found["System.Collections.Generic"], found["System.Collections"], found["System"]           # the real ones
+sys.modules.update(found)
+import bimxbert_boolean_curves as curves
+import bimxbert_boolean_plan as plans
+import bimxbert_boolean_regions as regions
+import bimxbert_boolean_writer as writer
+from bimxbert_web.bridge import dumps
+
+doc.fills[0]._name = u"M\u00f6bel \u6771"
+measures = curves.Measures(doc)
+fills, styles = curves.fills_of(doc), curves.styles_of(doc)
+def made(elements, **sent):
+    selected = curves.Selected(doc, doc.view, elements)
+    arrangement = regions.Arrangement(selected.sources)
+    settings = plans.settings_in(sent, len(arrangement.regions), [each["id"] for each in fills], [each["id"] for each in styles], curves.outputs_of(doc, selected.frame, fills)[0])
+    shapes = plans.shapes(arrangement, settings, measures.read(settings["offset"]), selected.offset)
+    page = plans.regions_for_page(arrangement, measures.area)
+    new, notes = writer.make(doc, "Curve Boolean", selected, shapes, settings)
+    return [each["area"] for each in page], plans.in_words(shapes, settings["output"]), notes
+lines = made(doc.all_lines, selected=[0, 1, 2, 3])
+fill = [each["id"] for each in fills if each["name"] == u"M\u00f6bel \u6771"][0]
+filled = made(doc.all_lines, selected=[3], output="fills", fill=fill, offset="6\"", delete=True)
+round_ones = made(revit_regions.draw(doc, revit_regions.ellipse(0, 0, 12, 6), revit_regions.ellipse(6, 0, 4, 9)), selected=[0, 1], output="masks")
+try:
+    made(revit_regions.draw(doc, revit_regions.ellipse(0, 0, 12, 6)), selected=[0], offset="1'")
+    why = ""
+except regions.NoRegions as reason:
+    why = u"{}".format(reason)
+try:
+    measures.read(u"\u00fc")
+except regions.NoRegions as reason:
+    wrong = u"{}".format(reason)
+region = [each for each in doc.all() if isinstance(each, revit_regions.FilledRegion)][0]
+result = {"text": dumps({"lines": lines, "filled": filled, "round": round_ones, "why": why, "wrong": wrong, "names": [each["name"] for each in fills], "gone": [line.IsValidObject for line in doc.all_lines],
+                         "size": round(sum(curve.Length for curve in region.loops[0]), 6), "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
 # Material Legend's whole Python but the window, on the stand-in Revit: a real Guid and String, .NET lists, a record that is kept as
 # text, and names that aren't ASCII. The second run reads what the first one marked.
 LEGEND_SCRIPT = r"""import sys
@@ -2062,6 +2106,25 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_3d_by_selection_on_netcore(self) -> None:
         self._selection_run(ironpython.NETCORE)
+
+    def _boolean_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Elements.panel/CurveBoolean.pushbutton"))
+        result, details = self._run(runtime, BOOLEAN_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual((found["lines"], found["filled"]), ([["89.72 SF", "6.28 SF", "6.28 SF", "4.00 SF"], "7 lines", []], [["89.72 SF", "6.28 SF", "6.28 SF", "4.00 SF"], "1 filled region", []]), details)
+        self.assertEqual((found["size"], found["gone"], found["names"][0]), (12.0, [False] * 9, "Carpet"), details)
+        self.assertIn("Möbel 東", found["names"], details)
+        self.assertRegex(found["why"], "elliptical edge", details)
+        self.assertRegex(found["wrong"], "^Enter the offset as a length", details)
+        self.assertEqual((len(found["round"][0]), found["round"][1], found["events"]), (5, "1 masking region", "commit Curve Boolean"), details)
+
+    def test_curve_boolean_on_netfx(self) -> None:
+        self._boolean_run(ironpython.NETFX)
+
+    def test_curve_boolean_on_netcore(self) -> None:
+        self._boolean_run(ironpython.NETCORE)
 
     def _legend_run(self, runtime: str) -> None:
         self._engine(runtime)
