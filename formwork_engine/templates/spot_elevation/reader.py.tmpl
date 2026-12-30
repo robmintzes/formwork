@@ -94,8 +94,7 @@ def level_of(element):
 
 def _path(stable):
     """The name of a reference without its last part, which says whether it is a face, an edge or an edge's end."""
-    parts = stable.split(":")
-    return ":".join(parts[:-1]) if parts[-1].startswith(("SURFACE", "LINEAR")) else stable
+    return stable.rpartition(":")[0]
 
 
 def _pieces(geometry, frame):

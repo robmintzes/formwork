@@ -79,6 +79,14 @@ class Edge(object):
     def __init__(self, stable, start, end):
         self.Reference, self.curve = Reference(stable), Line(start, end)
         self.curve.IsInside = lambda parameter: 1e-9 < parameter < self.curve.Length - 1e-9
+        self.curve.Project = self._project
+
+    def _project(self, point):
+        """As if the line had no ends."""
+        start = self.curve.GetEndPoint(0)
+        along = (self.curve.GetEndPoint(1) - start) * (1 / self.curve.Length)
+        parameter = (point - start).DotProduct(along)
+        return plain(XYZPoint=start + along * parameter, Parameter=parameter)
 
     def AsCurve(self):
         return self.curve
@@ -164,8 +172,8 @@ class View(Element):
 # -- the symbol's family ----------------------------------------------------------------------------------------------
 
 class Family(Element):
-    """``labels`` are its types, each of which shows one text of its own. ``has_switches`` is whether parameters show them."""
-    IsEditable, has_switches = True, True
+    """``labels`` are its types, each of which shows one text of its own. ``has_switches`` is whether parameters show them, and ``has_extras`` whether parameters of other kinds show the texts that are no labels."""
+    IsEditable, has_switches, has_extras = True, True, False
 
     def __init__(self, doc, name, labels):
         Element.__init__(self, doc, name)
@@ -197,10 +205,8 @@ class TextElement(Element):
 
 
 class FamilyParameter(object):
-    IsInstance = False
-
-    def __init__(self, name, kind="yesno"):
-        self.Definition = plain(Name=name, GetDataType=staticmethod(lambda: kind))
+    def __init__(self, name, kind="yesno", is_instance=False):
+        self.Definition, self.IsInstance = plain(Name=name, GetDataType=staticmethod(lambda: kind)), is_instance
 
 
 class FamilyType(object):
@@ -224,6 +230,8 @@ class Manager(object):
     def AddParameter(self, name, group, kind, is_instance):
         assert (group, kind, is_instance) == ("visibility", "yesno", False)
         self.Parameters.append(FamilyParameter(name))
+        for kind in self.Types:
+            kind.values[self.Parameters[-1]] = 1            # a new Yes/No parameter is checked everywhere
         return self.Parameters[-1]
 
     def NewType(self, name):
@@ -247,9 +255,15 @@ class FamilyDocument(revit_curves.Document):
                 parameter = FamilyParameter(label)
                 manager.Parameters.append(parameter)
                 manager.links.append((element.visible, parameter))
-        manager.Parameters.append(FamilyParameter("Offset", "length"))
-        for label in family.texts:
-            manager.Types.append(FamilyType(label, dict((parameter, int(parameter.Definition.Name == label)) for parameter in manager.Parameters[:-1])))
+        offset = FamilyParameter("Offset", "length")
+        for number, label in enumerate(family.texts):
+            manager.Types.append(FamilyType(label, dict((parameter, int(parameter.Definition.Name == label)) for parameter in manager.Parameters)))
+            manager.Types[-1].values[offset] = number
+        manager.Parameters.append(offset)
+        for name, parameter in (("Always there", None), ("For each one", FamilyParameter("Shown", is_instance=True)), ("With a length", offset)):         # texts that are no labels
+            element = TextElement(self, name)
+            if family.has_extras and parameter is not None:
+                manager.links.append((element.visible, parameter))
 
     def LoadFamily(self, doc, options):
         """Each type shows what its parameters say."""
@@ -261,9 +275,11 @@ class FamilyDocument(revit_curves.Document):
             return old
         doc.elements.pop(old.Id.Value)
         made = Family(doc, old._name, [])
+        made.has_extras = old.has_extras
         made.symbols = list(old.symbols)
         for kind in manager.Types:
-            shown = [text.Text for text in self.all() if isinstance(text, TextElement) and kind.values.get(manager.GetAssociatedFamilyParameter(text.visible))]
+            drivers = [(text.Text, manager.GetAssociatedFamilyParameter(text.visible)) for text in self.all() if isinstance(text, TextElement)]
+            shown = [text for text, driver in drivers if driver is not None and driver.Definition.GetDataType() == "yesno" and not driver.IsInstance and kind.values.get(driver)]
             assert len(shown) == 1, (kind.Name, shown)
             made.texts[kind.Name] = shown[0]
             if kind.Name not in [doc.GetElement(key)._name for key in made.symbols]:
@@ -286,7 +302,7 @@ def _copy_text(doc, key, vector):
 
 class SpotDimensionType(Element):
     """``base`` is whether it measures from a level that each spot can have of its own."""
-    StyleType = "SpotElevation"
+    StyleType, accuracy = "SpotElevation", None
 
     def __init__(self, doc, name, symbol=None, arrow=False, base=True, color=0):
         Element.__init__(self, doc, name)
@@ -306,7 +322,11 @@ class SpotDimensionType(Element):
         return made
 
     def GetUnitsFormatOptions(self):
-        return plain(UseDefault=True)
+        if self.accuracy is None:
+            return plain(UseDefault=True)
+        unit = plain(TypeId="inches")
+        return plain(UseDefault=False, GetUnitTypeId=staticmethod(lambda: unit), GetSymbolTypeId=staticmethod(lambda: unit), Accuracy=self.accuracy, RoundingMethod="Nearest", SuppressLeadingZeros=False, SuppressTrailingZeros=False,
+                     SuppressSpaces=False, UseDigitGrouping=False, UsePlusPrefix=False)
 
     def GetAlternateUnitsFormatOptions(self):
         return None
@@ -319,7 +339,7 @@ class Spot(Element):
         Element.__init__(self, doc, "Spot")
         self.view, self.stable, self.point, self.kind, self.level = view, stable, point, kind, None
         self.LeaderHasShoulder, self.LeaderShoulderPosition, self.LeaderEndPosition = False, bend, end
-        self.TextPosition, self.height = end + XYZ(-0.5, 0, -0.1), doc.heights.get(stable, point.Z)
+        self._text, self.is_reset, self.height = end + XYZ(-0.5, 0, -0.1), False, doc.heights.get(stable, point.Z)
         self.turned_over = end.Z < point.Z
 
     def GetTypeId(self):
@@ -328,11 +348,21 @@ class Spot(Element):
     def ChangeTypeId(self, key):
         self.kind = self.Document.GetElement(key)
 
+    @property
+    def TextPosition(self):
+        assert self.IsTextPositionAdjustable()
+        return self._text
+
+    @TextPosition.setter
+    def TextPosition(self, point):
+        assert self.IsTextPositionAdjustable()
+        self._text = point
+
     def IsTextPositionAdjustable(self):
-        return True
+        return self.Document.moves_text
 
     def ResetTextPosition(self):
-        self.TextPosition = self.LeaderEndPosition + XYZ(self.Document.text_side, 0, -0.1)
+        self.TextPosition, self.is_reset = self.LeaderEndPosition + XYZ(self.Document.text_side, 0, -0.1), True
 
     def _set_level(self, key):
         self.level = self.Document.GetElement(key)
@@ -417,7 +447,7 @@ def project():
     """An elevation of a counter in a family, a ceiling, and a stool that is only drawn there; three levels; a symbol with three labels; and four types of spot elevations: with an arrowhead, without one, one that measures from the
     project's base, and one without a symbol."""
     doc = revit_curves.Document("Harbor Library")
-    doc.IsReadOnly, doc.tried, doc.unmeasurable, doc.heights, doc.loads_nothing, doc.text_side = False, [], set(), {}, False, 0.5
+    doc.IsReadOnly, doc.tried, doc.unmeasurable, doc.heights, doc.loads_nothing, doc.text_side, doc.moves_text = False, [], set(), {}, False, 0.5, True
     doc.ActiveView = doc.view = View(doc, "East")
     doc.levels = [Level(doc, name, height) for name, height in (("Level 2", 14.0), ("Level 1", 0.0), ("Basement", -10.0))]
     doc.symbol = Family(doc, "Level Target", ["T.O. Counter", "SOFFIT", "Bar"])

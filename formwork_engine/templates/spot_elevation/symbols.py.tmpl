@@ -51,7 +51,7 @@ def _switched(source):
     return found
 
 
-def _add(source, label, name, switched, shown):
+def _add(source, label, name, switched, shown, now):
     manager = source.FamilyManager
     kinds = list(manager.Types)
     template = dict((eid_int(text.Id), text) for text, _ in switched)[words.text_to_copy([(eid_int(text.Id), parameter.Definition.Name) for text, parameter in switched], shown)]
@@ -63,6 +63,8 @@ def _add(source, label, name, switched, shown):
     for kind in kinds:
         manager.CurrentType = kind
         manager.Set(parameter, 0)
+    if now is not None:
+        manager.CurrentType = now           # the new type takes over the rest of what this one has
     manager.CurrentType = manager.NewType(name)
     for _, other in switched:
         manager.Set(other, 0)
@@ -86,7 +88,7 @@ def add(doc, family, label, shown_by):
             raise Refused(u"The symbol {} has a parameter with the name {} already. Choose another label.".format(called, taken))
         now = next((kind for kind in source.FamilyManager.Types if words.key_of(kind.Name) == words.key_of(shown_by)), None)
         shown = dict((parameter.Definition.Name, int(now.AsInteger(parameter) or 0)) for _, parameter in switched) if now is not None else {}
-        in_transaction(source, u"Add a label", lambda: _add(source, label, name, switched, shown), [])
+        in_transaction(source, u"Add a label", lambda: _add(source, label, name, switched, shown, now), [])
         loaded = source.LoadFamily(doc, Overwrite())
     finally:
         source.Close(False)
