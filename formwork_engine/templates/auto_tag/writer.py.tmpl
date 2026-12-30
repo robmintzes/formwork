@@ -291,7 +291,8 @@ def _delete(doc, tags):
     wanted = [tag.Id for tag in tags]
     # What Revit keeps for itself, as a part of a tag, has no category.
     parts = [key for tag in tags for key in tag.GetDependentElements(None) if getattr(doc.GetElement(key), "Category", None) is None]
-    more = [key for key in doc.Delete(List[DB.ElementId](wanted)) if key not in wanted and key not in parts]
+    own = set([eid_int(key) for key in wanted + parts])             # numbers, because a run can have made thousands
+    more = [key for key in doc.Delete(List[DB.ElementId](wanted)) if eid_int(key) not in own]
     if more:
         raise _More(more)
 

@@ -12,10 +12,7 @@ from {{ package }}.log import log
 __author__ = {{ author_literal }}
 
 AROUND = 1.0 / 3        # feet on paper around a tag that is shown
-
-
-def open_ids(uidoc):
-    return set(eid_int(each.ViewId) for each in uidoc.GetOpenUIViews())
+NOT_BACK = "Revit did not go back to the view that was open before."
 
 
 def show(uidoc, view):
@@ -46,13 +43,15 @@ class Tour(object):
     def open(self, view):
         """Open a view, and close the one that this has opened before. Raises a sentence when Revit doesn't open it. Only what is open right before and right after says whose a view is: the user
         can open and close some meanwhile."""
-        number, home, last, before = eid_int(view.Id), eid_int(self.home), self.opened, open_ids(self.uidoc)
+        number, home, last, before = eid_int(view.Id), eid_int(self.home), self.opened, [eid_int(each.ViewId) for each in self.uidoc.GetOpenUIViews()]
         show(self.uidoc, view)
+        after = [eid_int(each.ViewId) for each in self.uidoc.GetOpenUIViews()]
         there = dict((eid_int(each.ViewId), each.ViewId) for each in self.uidoc.GetOpenUIViews())
         others = [key for key in there if key not in before and key != number]
         is_ours = number not in before
         # Of a user who is in a view on a sheet, Revit names that view instead of the sheet. Once another view is opened it names the sheet, which was open all the time: that is where to go back to.
-        if home in before and home not in there:
+        # The same view can be open in a window of its own as well.
+        if before.count(home) > after.count(home):
             self.home, is_ours = there[others[0] if others else number], is_ours and bool(others)
         elif number == home and others:         # that same view, now in a window of its own
             self.home, is_ours = there[others[0]], True
@@ -76,18 +75,21 @@ class Tour(object):
         return None
 
     def end(self):
-        """Back to where the user was, with nothing left open that wasn't. Not when the project is closed, or another one is in front: then Revit has no view of it to change."""
-        opened, self.opened = self.opened, None
+        """Back to where the user was, with nothing left open that wasn't. Not when the project is closed, or another one is in front: then Revit has no view of it to change. False when Revit
+        doesn't go back."""
+        opened, self.opened, is_back = self.opened, None, True
         if not self.doc.IsValidObject or self.uidoc.ActiveView is None:
-            return
+            return is_back
         view = self.doc.GetElement(self.home)
         if view is not None and self.uidoc.ActiveView.Id != self.home:
             try:
                 show(self.uidoc, view)
             except ValueError as error:
                 log(u"Tag Doctor: {}", error)
+                is_back = False
         if opened is not None:
             close(self.uidoc, opened)
+        return is_back
 
 
 def select(uidoc, elements):

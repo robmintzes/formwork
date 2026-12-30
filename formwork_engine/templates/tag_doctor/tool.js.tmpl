@@ -900,7 +900,7 @@
   function endRead(run, how, reason) {
     S.ending = true;
     paint();
-    function next() {
+    function next(ended) {
       if (!live(run)) return;
       getList(run, "results", function () {
         var read = S.progress.read, of = S.progress.of, at = document.activeElement;
@@ -913,6 +913,7 @@
           S.failure = reason;
           S.failed = "read";
         } else if (how === "stopped") S.lead = "What is read stays in the list.";
+        S.notice = ended ? ended.note : "";
         paint();
         if (waiting) toPane("headline-block");
         say(how === "failed" ? PROBLEMS.read + " " + sentence(reason) :

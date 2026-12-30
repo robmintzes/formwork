@@ -853,6 +853,16 @@ class NamingChangeTests(unittest.TestCase):
                 if action == UPDATE:
                     self.assertEqual(fields(found), ["Name"])
 
+    def test_a_row_that_only_has_the_name_of_a_material_says_so(self):
+        """The library had no prefix once, so a new row with a Mark takes a material that somebody has made and called Glass."""
+        history, takes_over = [naming(), naming(prefix="")], "This is Glass in the project, which has no Mark. If it is something else, give that material another name first."
+        for given, material, notes in ((naming(), "Glass", [takes_over]), (naming(), "_GL-05_Glass", []), (naming(prefix=""), "Glass", [takes_over])):
+            with self.subTest(material=material, prefix=given["prefix"]):
+                [found] = plain([row("GL-05", "Glass")], [mat(1, material)], given, history)
+                self.assertEqual((found["material_id"], found["action"], [each["text"] for each in found["attention"]], blocks(found)), (1, UPDATE, notes, []))
+        [found] = plain([row("GL-05", "Glass")], [mat(1, "Glass", "GL-05")], naming(), history)
+        self.assertEqual((found["material_id"], found["attention"]), (1, []))
+
     def test_a_reserved_name_is_not_taken_by_another_row(self):
         oak = [mat(1, "_White Oak")]
         cases = [

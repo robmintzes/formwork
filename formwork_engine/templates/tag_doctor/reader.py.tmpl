@@ -31,8 +31,9 @@ CROPPED = "They lie outside the annotation crop of their view."
 NOT_DRAWN = "Revit doesn't draw them in their view: turned off in Visibility/Graphics, by a filter or by a phase."
 CLOSED = "What they were on is gone, or on a workset that is closed. Open all worksets to find out."
 NESTED = u"They are on something in a link inside {}. Revit doesn't tell a tool more about those."
-CONTRADICTION = "Revit gives no reference to what they are on, and doesn't say that it is gone either."
+CONTRADICTION = "Revit doesn't find what they are on, and doesn't say that it is gone either."
 LOST_WITH_LINKS = "They are on nothing now, while a link isn't loaded: they could belong in there."
+LOST_WITH_NESTED = u"They are on nothing now, and {} brings links of its own along: they could belong in there."
 
 
 def plain(point):
@@ -166,11 +167,12 @@ def has_closed_worksets(doc):
 
 class Project(object):
     """A project while its tags are looked at: its links, views and materials, each looked up once. ``read`` are the numbers of views whose tags were read when they were drawn, so that they
-    needn't be drawn again, and ``undrawn`` the ids of tags that Revit has drawn last while they were out of their place."""
+    needn't be drawn again, ``undrawn`` the ids of tags that Revit has drawn last while they were out of their place, and ``unseen`` {(number of a view, number of a tag or note)} what Revit didn't
+    show in a view once it had drawn it. What is found out goes in there, too, because it is still so when the view is closed again."""
 
-    def __init__(self, doc, uidoc, read=(), undrawn=()):
+    def __init__(self, doc, uidoc, read=(), undrawn=(), unseen=None):
         self.doc, self.now, self.closed = doc, drawn_now(doc, uidoc), has_closed_worksets(doc)
-        self.drawn, self.undrawn = self.now | set(read), undrawn
+        self.drawn, self.undrawn, self.unseen = self.now | set(read), undrawn, set() if unseen is None else unseen
         self._links, self._views, self._shown, self._beside, self._twice, self._marks, self._tagged = {}, {}, {}, {}, None, None, None
         links = [self.link(link.Id) for link in DB.FilteredElementCollector(doc).OfClass(DB.RevitLinkInstance)]
         self.links = [link for link in links if link["doc"] is not None]
@@ -212,13 +214,16 @@ class Project(object):
         return [view for view, frame in frames if at is None or frame is None or not is_outside(at, frame, 0)]
 
     def shows(self, view, key):
-        """Whether Revit draws a tag in a view. Only known of a view that is drawn and that nobody has isolated anything in."""
-        number = eid_int(view.Id)
-        if number not in self.now or view.IsTemporaryHideIsolateActive():
-            return True
-        if number not in self._shown:
-            self._shown[number] = set(eid_int(each) for each in DB.FilteredElementCollector(self.doc, view.Id).ToElementIds())
-        return eid_int(key) in self._shown[number]
+        """Whether Revit draws a tag in a view. Only known of a view that is or was drawn, and not found out while somebody has isolated anything in it."""
+        number, pair = eid_int(view.Id), (eid_int(view.Id), eid_int(key))
+        if number in self.now and not view.IsTemporaryHideIsolateActive():
+            if number not in self._shown:
+                self._shown[number] = set(eid_int(each) for each in DB.FilteredElementCollector(self.doc, view.Id).ToElementIds())
+            if pair[1] in self._shown[number]:
+                self.unseen.discard(pair)
+            else:
+                self.unseen.add(pair)
+        return pair not in self.unseen
 
     def is_twice(self, room):
         """Whether Revit warns that a room or area shares its walls with another."""
@@ -327,6 +332,39 @@ def head_of(tag):
     return refused(lambda: tag.TagHeadPosition)[0]
 
 
+def points_of(tag):
+    """(the points that a tag is drawn by, or None when Revit doesn't tell one that there has to be, and why): its head, and where each leader ends and bends. Moving a tag moves a leader that
+    ends free, too."""
+    head = head_of(tag)
+
+    def leaders():
+        if isinstance(tag, DB.SpatialElementTag):
+            return [tag.LeaderEnd, tag.LeaderElbow if tag.HasElbow else None]
+        found, is_free = [], tag.LeaderEndCondition == DB.LeaderEndCondition.Free
+        for reference in tag.GetTaggedReferences():
+            found += [tag.GetLeaderEnd(reference) if is_free else None, refused(lambda: tag.GetLeaderElbow(reference) if tag.HasLeaderElbow(reference) else None)[0]]
+        return found
+    if head is None:
+        return None, "Revit doesn't say where it is"
+    found, why = refused(leaders) if refused(lambda: tag.HasLeader)[0] else ([], "")
+    return ([head] + found, "") if found is not None else (None, why)
+
+
+def _numbers_on(tag):
+    """[(number of the link, of the element in it, of the element here)] of what a tag is on, also of what is gone. A room or an area here is known by its unique id already."""
+    if isinstance(tag, DB.SpatialElementTag):
+        keys = [tag.TaggedRoomId] if tag.IsTaggingLink else []
+    else:
+        keys = tag.GetTaggedElementIds()
+    return sorted((eid_int(key.LinkInstanceId), eid_int(key.LinkedElementId), eid_int(key.HostElementId)) for key in keys)
+
+
+def trail_of(tag):
+    """What tells a tag from the same one after somebody has put it on something else or pulled at its leader: the same element in another copy of a link has the same name."""
+    points = points_of(tag)[0] or []
+    return refused(lambda: _numbers_on(tag))[0], [tuple(round(each, 6) for each in plain(point)) if point is not None else None for point in points]
+
+
 def _hidden(project, tag, view, at):
     """Why a view doesn't show a tag, or a note, in a sentence, or ""."""
     if tag.IsHidden(view):
@@ -342,7 +380,7 @@ def _hidden(project, tag, view, at):
 def _facts(tag, view, at):
     """What rules.py wants of a tag of which nothing is known yet."""
     return {"id": tag.UniqueId, "kind": "element", "category": "", "type": "Tag", "view": view.UniqueId, "owner": "{}".format(owner_of(view)), "at": at, "leader": False, "text": None, "drawn": True,
-            "hidden": "", "why": "", "on": [], "empty": [], "filled": False, "sure": True, "place": "", "near": None}
+            "hidden": "", "why": "", "on": [], "empty": [], "filled": False, "sure": True, "place": "", "near": None, "trail": None}
 
 
 def nothing_of(tag, shown):
@@ -364,6 +402,9 @@ def look(project, tag, shown):
                  type=u"{} : {}".format(kind.FamilyName, name_of(kind)) if isinstance(kind, DB.FamilySymbol) else name_of(tag),
                  drawn=eid_int(view.Id) in project.drawn and tag.UniqueId not in project.undrawn, hidden=hidden)
     found.update(_of_room(project, tag) if isinstance(tag, DB.SpatialElementTag) else _of_element(project, tag, found))
+    wrong = rules.judge(found)
+    if wrong is not None and wrong["action"]:
+        found["trail"] = trail_of(tag)          # only asked before anything is done with it
     return found
 
 
@@ -372,9 +413,19 @@ def can_be_beside(facts):
     return not facts["why"] and facts["kind"] == "element" and not any(each["there"] for each in facts["on"]) and not facts["leader"] and facts["at"] is not None
 
 
-def _named(project, tag):
-    """What a tag has been on, by the numbers that Revit keeps even of one that is orphaned: whether any of it is still there."""
-    for key in refused(lambda: list(tag.GetTaggedElementIds()))[0] or []:
+def _out_of_sight(project, is_known):
+    """Why what a tag was on could be there without anybody seeing it, or "". It may be there again once a link is loaded or a workset is opened. ``is_known`` is whether Revit still says what it was."""
+    if not project.all_loaded:
+        return LOST_WITH_LINKS
+    return CLOSED if project.any_closed else LOST_WITH_NESTED.format(project.any_nested[0]) if project.any_nested and not is_known else ""
+
+
+def _is_there(project, tag):
+    """Whether anything that a tag has been on may still be there, by the numbers that Revit keeps even of one that is orphaned."""
+    keys, _ = refused(lambda: list(tag.GetTaggedElementIds()))
+    if keys is None:
+        return True
+    for key in keys:
         if key.LinkInstanceId != NONE:
             element, _, _, why = _look_up(project, key.LinkInstanceId, key.LinkedElementId)
         else:
@@ -407,33 +458,33 @@ def _of_element(project, tag, seen):
         elif element is not None and asks:
             more, is_filled = _empty_of(doc, element, kind == "keynote")
             empty, filled = empty + more, filled or is_filled
-    if not things or is_orphaned:
-        # What it was on may be there again once a link is loaded or a workset is opened. Nothing is lost that isn't sure to be.
-        if not project.all_loaded or project.any_closed:
-            return {"kind": kind, "why": CLOSED if project.all_loaded else LOST_WITH_LINKS}
-        if not things and project.any_nested:
-            return {"kind": kind, "why": NESTED.format(project.any_nested[0])}
-        if not things and (not is_orphaned or _named(project, tag)):
-            return {"kind": kind, "why": CONTRADICTION}
-        if things and all(each["there"] for each in things):
-            things.append(_thing(None, None))           # Revit only names what is left: the tag still belongs there
+    is_lost = not any(each["there"] for each in things)
+    if is_lost or is_orphaned:
+        why = _out_of_sight(project, bool(things))
+        if not why and is_lost and (not is_orphaned or _is_there(project, tag)):
+            why = CONTRADICTION         # nothing is lost without Revit saying so
+        if why:
+            return {"kind": kind, "why": why}
+        if not is_lost:
+            things.append(_thing(None, None))           # Revit may only name what is left: the tag still belongs there
     return {"kind": kind, "on": things, "empty": empty, "filled": filled, "sure": sure}
 
 
 def _of_room(project, tag):
-    kind = "area" if isinstance(tag, DB.AreaTag) else "room"
+    kind, is_known = "area" if isinstance(tag, DB.AreaTag) else "room", True
     if kind == "area":
         if tag.IsTaggingLink:
             return {"kind": kind, "why": "They are on areas in a link, and Revit doesn't say on which."}
         room, doc, link, why = tag.Area, project.doc, "", ""
     elif tag.IsTaggingLink:
         there = tag.TaggedRoomId
+        is_known = there.LinkInstanceId != NONE
         room, doc, link, why = _look_up(project, there.LinkInstanceId, there.LinkedElementId)
     else:
         # Not tag.Room: in Revit 2026 that gave IronPython something else for some tags.
         room, doc, link, why = _look_up(project, tag.TaggedLocalRoomId)
-    if not why and room is None and (not project.all_loaded or project.any_closed):
-        why = CLOSED if project.all_loaded else LOST_WITH_LINKS
+    if not why and room is None:
+        why = _out_of_sight(project, is_known) or ("" if tag.IsOrphaned else CONTRADICTION)
     if why or room is None:
         return {"kind": kind, "why": why}
     empty = [{"value": name, "of": said(doc, room)} for name, which in (("Name", DB.BuiltInParameter.ROOM_NAME), ("Number", DB.BuiltInParameter.ROOM_NUMBER)) if not text_in(room, which)[1]]

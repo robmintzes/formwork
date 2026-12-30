@@ -870,6 +870,58 @@ class CopyTests(ToolCase):
         self.assertEqual(self.write(), "1 label added")
         self.assertEqual(copy.lines(), ["D2 (existing)"])
 
+    def test_an_edited_label_in_a_copy_stays_when_its_component_has_nothing_to_say(self):
+        """It was held as long as the component had a value, and went as an old label when it had none."""
+        self.write("Fire Rating")
+        self.note("45 min")._text = "45 MIN (SEE SPEC)"
+        part = revit.copy_of(self.part(GLASS), self.view, 30, -10)
+        copy = revit.copy_of(self.note("45 MIN (SEE SPEC)"), self.view, 30, -10)
+        part.kind = revit.FamilyType(self.doc, "Single Glass", "36\" x 96\" NR", [("Type Mark", "D2N"), ("Fire Rating", "")])
+        self.changed()
+        [old] = self.preview()["old"]
+        self.assertEqual((old["text"], old["goes"], "45 MIN (SEE SPEC)" in old["held"]), ("45 MIN (SEE SPEC)", False, True))
+        self.apply()
+        self.assertIn(copy.Id.Value, self.doc.elements)
+
+    def test_a_copy_of_a_line_that_the_label_does_not_have_anymore(self):
+        """Somebody copied one line and left it there. It isn't a line of the label that was moved."""
+        styles = dict((name, self.style("3/32\" Arial")) for name in ("Type Mark", "Width", "Height"))
+        self.write("Type Mark", "Width", styles=styles)
+        width = min([note for note in self.notes() if note.lines() == ["3'-0\""]], key=lambda note: abs(note._coord.X - 10))
+        mine = revit.copy_of(width, self.view, 4, 2)
+        self.changed()
+        self.assertEqual(self.preview()["strays"], 1)
+        self.write("Height")
+        self.changed()
+        model = self.preview()
+        self.assertEqual((model["strays"], model["primary"]["enabled"], mine.Id.Value in self.doc.elements), (1, False, True), "all of it is done")
+
+    def test_a_line_that_was_moved_by_itself_in_a_duplicated_legend(self):
+        """It is still a line of the label that was copied along with it."""
+        styles = dict((name, self.style("3/32\" Arial")) for name in ("Type Mark", "Width"))
+        self.write("Type Mark", "Width", styles=styles)
+        copy = revit.duplicate(self.view, "Phase 2")
+        self.window_on(copy)
+        self.note("D2", copy).drag(1, 0.5)
+        self.changed()
+        before = len(self.notes(copy))
+        self.assertEqual(self.preview()["strays"], 0)
+        self.write()
+        self.assertEqual((len(self.notes(copy)), self.preview()["strays"], self.row("Single Glass")["status"]), (before, 0, "same"))
+
+    def test_a_new_line_does_not_go_where_one_was_that_is_gone(self):
+        styles = dict((name, self.style("3/32\" Arial")) for name in ("Type Mark", "Width", "Height"))
+        self.write("Type Mark", "Width", styles=styles)
+        self.note("D2").drag(5, 3)
+        self.write("Width", "Height", styles=styles)
+        self.preview()
+        self.assertEqual((self.row("Single Glass")["status"], self.row("Single Glass")["moved"]), ("same", False), "it goes under the line that stays")
+        for note in [note for note in self.notes() if 9 < note._coord.X < 14]:
+            note.drag(5, 3)
+        self.write("Type Mark", styles=styles)
+        self.preview()
+        self.assertEqual((self.row("Single Glass")["status"], self.row("Single Glass")["moved"]), ("same", True), "when none stays, the label is still where it was put")
+
     def test_the_settings_of_somebody_elses_copy_do_not_count(self):
         self.write("Type Mark")
         copy = revit.duplicate(self.view, "Other")

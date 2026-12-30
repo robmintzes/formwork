@@ -28,6 +28,7 @@ Edits that you haven't applied are lost with both, and the window asks first.
 A row belongs to the material in the project that has its **Mark**. The name doesn't matter, but for these:
 
 - **A row without a Mark** belongs to the material without a Mark that is called as the row's Name says.
+- **A row whose Mark no material has** takes a material without a Mark that is called as the row's Name says, also when somebody made that one for something else. The list says so under the row.
 - **Somebody cleared the Mark in Revit:** the name still has it, so the tool finds the material, and puts the Mark back.
 - **Two materials have the Mark:** the one that is called as the library says is the row's. The other is a leftover. When neither is,
   the row can't be applied until you have retired one or changed its Mark in Revit.
@@ -120,7 +121,9 @@ list goes by is compared with what was planned, before anything goes by it. The 
 deletes what it has made itself. The library may be ahead of the project, because it wins the next time. When it can't be written after
 Revit has changed the project, the window keeps the edits and which material each row is, and asks before it closes.
 
-**Live check before production:** a library from a CSV, from a plain workbook with formulas and a second sheet, and from a real export;
+**Live check before production:** first of all one run with the real Excel, because every new version is compared with what was planned; a library that the tool made for another project before; a cell with a
+line break; a cloud model, and a central file that is opened directly, each with a new material; a library in a synced folder such as OneDrive, where no file may be left after a run, and
+one with a path of more than 200 characters; a library from a CSV, from a plain workbook with formulas and a second sheet, and from a real export;
 new, changed, renamed and up to date materials, against Manage > Materials; each pattern and color, solid fill, a pattern that is
 there as a model and as a drafting one, shading with and without the render appearance; the standard, and back to it; a Mark
 changed in the window and one changed in Excel; a Mark cleared in Revit; two materials with one Mark; retired and deleted

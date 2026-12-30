@@ -94,9 +94,9 @@ def in_a_row(names):
 def leftover_text(path):
     """What to do about files of an earlier run beside a library, or "". The tool can't know which of them is needed or newer, so it never
     says to delete one that can have Marks which the project has already, before somebody has compared them."""
-    name, said = library.display_name(path), []
-    beside = dict([(kind, [library.display_name(each) for each in library.leftover_files(path) if library.leftover_kind(each) == kind])
-                   for kind in ("pending", "conflict", "temp", "backup", "import")])
+    name, said, beside = library.display_name(path), [], dict([(kind, []) for kind in ("pending", "conflict", "temp", "backup", "import")])
+    for each in library.leftover_files(path):
+        beside[library.leftover_kind(each)].append(library.display_name(each))
     imported = beside.pop("import")
     left = [each for kind in ("pending", "conflict", "temp", "backup") for each in beside[kind]]
     if left and not os.path.exists(path):

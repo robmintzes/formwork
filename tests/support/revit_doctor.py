@@ -312,7 +312,20 @@ class IndependentTag(Tag):
 class SpatialElementTag(Tag):
     TagText = property(lambda self: Tag.TagText.fget(self))
     IsTaggingLink = property(lambda self: bool(self.on) and self.on[0].LinkedElementId != NONE)
-    LeaderEnd, HasElbow, LeaderElbow = property(lambda self: self.end), property(lambda self: self.elbow is not None), property(lambda self: self.elbow)
+    HasElbow = property(lambda self: self.elbow is not None)
+
+    @property
+    def LeaderEnd(self):
+        if not self.HasLeader:
+            raise Refusal("The tag has no leader.")
+        return self.end
+
+    @property
+    def LeaderElbow(self):
+        if self.elbow is None:
+            raise Refusal("The leader has no elbow.")
+        return self.elbow
+    IsOrphaned = property(lambda self: self._there()[0][1] is None)
 
 
 class RoomTag(SpatialElementTag):
@@ -326,7 +339,9 @@ class RoomTag(SpatialElementTag):
 
     @property
     def TaggedRoomId(self):
-        return LinkElementId(self.on[0].ElementId, self.on[0].LinkedElementId)
+        """Of one that is gone Revit doesn't even say in which link it was."""
+        source, room = self._there()[0]
+        return LinkElementId(NONE, NONE) if source is not None and room is None else LinkElementId(self.on[0].ElementId, self.on[0].LinkedElementId)
 
     @property
     def IsInRoom(self):
@@ -547,7 +562,9 @@ class Document(revit_curves.Document):
             raise Refusal("ElementId cannot be deleted.")
         gone = [key] + [each for each in getattr(self.elements[key.Value], "dependents", []) if each.Value in self.elements]
         for each in gone:
-            self.elements.pop(each.Value).IsValidObject = False
+            element = self.elements.pop(each.Value)
+            element.IsValidObject = False
+            element.__dict__.pop("Category", None)          # nobody can ask what is deleted
         return gone
 
 

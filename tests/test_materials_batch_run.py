@@ -9,7 +9,9 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import sys
+import time
 import unittest
+from unittest import mock
 
 from tests.support import materials_batch as support, revit_materials as revit, workbooks
 from tests.test_tool_ports import PROFILES, profile
@@ -1112,6 +1114,83 @@ class LibraryTests(ToolCase):
         before = Path(self.path).read_bytes()
         self.assertEqual((self.apply()["status"], Path(self.path).read_bytes()), ("failed", before), "nothing is left to write")
 
+    def test_what_revit_took_is_told_until_the_library_has_it(self):
+        """Excel failed after Revit had taken a Mark, and the next run leaves that row out."""
+        only = "Only the project has this yet: CP-01 Carpet tile is CP-20 Carpet tile now."
+
+        def locks():
+            self.doc.others[self.doc.made[2].Id.Value] = "ana.reyes"
+            self.call("edit_look", ["CP-01"], "shading", {"color": "1,2,3"})
+
+        def frees():
+            self.doc.others.clear()
+        for hold, release in ((locks, frees), (lambda: self.call("edit_name", "CP-01", "Carpet {tile}"), lambda: self.call("edit_name", "CP-01", "Carpet tile"))):
+            self.open(TWO, doc=revit.project(workshared=True))
+            self.doc.made[1].locked = True
+            self.call("edit_mark", "WD-02", "WD-20")
+            self.call("edit_mark", "CP-01", "CP-20")
+            self.script.excel.fails = {number: RuntimeError("No.") for number in (2, 3)}
+            self.assertEqual((self.apply()["status"], self.state["done"]["warnings"]), ("library", [only]))
+            self.doc.made[1].locked = False
+            hold()
+            done = self.apply()
+            self.assertEqual((len(done["applied"]), done["warnings"], sorted(self.in_library())), (1, [only], ["CP-01", "WD-20"]), "another row is in the library, and this one isn't")
+            self.call("edit_name", "WD-20", "Walnut")
+            self.assertEqual(self.apply()["warnings"], [only], "it is told each time")
+            release()
+            self.call("edit_name", "WD-20", "Walnut, dark")
+            done = self.apply()
+            self.assertEqual((done["warnings"], sorted(self.in_library())), ([], ["CP-20", "WD-20"]))
+            self.call("edit_name", "WD-20", "Walnut")
+            self.assertEqual(self.apply()["warnings"], [])
+
+    def owes(self):
+        """Revit has CP-20, and the library still says CP-01."""
+        self.open(TWO)
+        self.call("edit_mark", "CP-01", "CP-20")
+        self.doc.made[1].locked = True
+        self.call("edit_mark", "WD-02", "WD-20")
+        self.script.excel.fails = {number: RuntimeError("No.") for number in (2, 3)}
+        self.assertEqual(self.apply()["status"], "library")
+
+    def test_a_row_that_cannot_be_applied_is_no_reason_to_write_the_library(self):
+        self.owes()
+        self.call("edit_name", "CP-01", "Carpet {tile}")
+        before = Path(self.path).read_bytes()
+        done = self.apply()
+        self.assertEqual((done["status"], done["applied"], Path(self.path).read_bytes()), ("failed", [], before), "Revit refuses the other one again")
+        self.assertEqual(done["warnings"], ["Only the project has this yet: CP-01 Carpet tile is CP-20 Carpet tile now."])
+
+    def test_a_row_that_somebody_deletes_in_excel_is_no_longer_owed(self):
+        self.owes()
+        sheets = workbooks.sheets_of(self.module["source"], self.path)
+        sheets["Materials"] = [line for line in sheets["Materials"] if line[0] != "CP-01"]
+        workbooks.save(self.path, [(name, lines, "veryHidden") if name.startswith("_") else (name, lines) for name, lines in sheets.items()])
+        self.call("reload")
+        self.call("edit_mark", "WD-02", "WD-20")
+        done = self.apply()
+        self.assertEqual((done["status"], done["warnings"], sorted(self.in_library())), ("failed", [], ["WD-02"]))
+
+    def test_what_another_add_in_took_back_is_not_in_the_project(self):
+        self.open(TWO)
+        self.call("edit_mark", "WD-02", "WD-20")
+        self.call("edit_mark", "CP-01", "CP-20")
+        self.doc.meddles = lambda material: material.values.update(ALL_MODEL_MARK="WD-02") if material.values["ALL_MODEL_MARK"] == "WD-20" else None
+        self.script.excel.fails = {number: RuntimeError("No.") for number in (2, 3)}
+        done = self.apply()
+        self.assertEqual((done["status"], [each for each in done["warnings"] if each.startswith("Only")]), ("library", ["Only the project has this yet: CP-01 Carpet tile is CP-20 Carpet tile now."]))
+
+    def test_the_folder_of_the_library_is_listed_once(self):
+        """It can be large, and on a slow network, and the window looks at it each time it gets the focus."""
+        self.open(TWO)
+        for number in range(3):
+            (self.folder / f"Finishes.pending.{number + 2}.xlsx").write_text("", encoding="utf-8")
+        found = self.module["library"]
+        real, asked = found.os.listdir, []
+        with mock.patch.object(found.os, "listdir", lambda folder: asked.append(folder) or real(folder)):
+            said = self.module["run"].leftover_text(self.path)
+        self.assertEqual((len(asked), said.count("Finishes.pending.")), (1, 3))
+
     def test_what_revit_took_is_written_when_the_central_model_does_not_answer(self):
         self.open(TWO, doc=revit.project(workshared=True))
         self.doc.made[1].locked = True
@@ -1498,7 +1577,12 @@ class RememberTests(ToolCase):
 
     def test_a_remembered_library_that_cannot_be_read(self):
         self.open(TWO)
-        Path(self.path).write_text("not an Excel file", encoding="utf-8")
+        for _ in range(100):            # a virus scanner can hold a new file for a moment
+            try:
+                Path(self.path).write_text("not an Excel file", encoding="utf-8")
+                break
+            except OSError:
+                time.sleep(0.1)
         self.window = self.script.MaterialsBatchWindow(self.doc)
         self.call("init_data")
         self.assertIn("Finishes.xlsx can't be opened", self.call("open_remembered")["error"])

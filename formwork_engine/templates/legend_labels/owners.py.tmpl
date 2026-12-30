@@ -101,11 +101,13 @@ def owners(snapshot):
     for index, one in enumerate(sets):
         if index in given:
             continue
-        # A line that somebody has moved by itself is still a line of the label beside it, when that doesn't have this line.
+        # A line that somebody has moved by itself is still a line of the label beside it, when that doesn't have this line, and was written when it was. An older one is a copy of a line that the
+        # label has lost since.
         near = [(max(abs(one["way"][axis] - way[axis]) for axis in (0, 1)), uid, way) for uid, made_for, way in homes if made_for == one["component"]]
         for far, uid, way in sorted(near)[:1]:
-            lines = [note["line"] for note in found[uid]] + [line for other in given if given[other][0] == uid for line in sets[other]["notes"]]
-            if far <= _reach(one["record"]["box"]) and "" not in list(one["notes"]) + lines and not set(lines) & set(one["notes"]) and not any(
+            label = found[uid] + [note for other in given if given[other][0] == uid for note in sets[other]["notes"].values()]
+            lines, when = [note["line"] for note in label], [note["record"]["when"] for note in label]
+            if far <= _reach(one["record"]["box"]) and one["record"]["when"] in when and "" not in list(one["notes"]) + lines and not set(lines) & set(one["notes"]) and not any(
                     is_edited(note) for note in one["notes"].values()):
                 given[index] = uid, way
     for index, one in enumerate(sets):

@@ -38,8 +38,10 @@ class TagDoctorWindow(WebToolWindow):
         self.project, self.sheets, self.shown, self.places = None, {}, {}, {}
         self.queue, self.lost, self.papers, self.of = [], [], [], 0         # the tags still to look at, those that could be beside something, the notes, and how many tags there were
         self.tags, self.notes, self.model = {}, [], None                    # what was seen of them, and rules.build's answer, or None while that is out of date
-        # Whether all was looked at, the numbers of the views whose tags were read, and the ids of tags that were refreshed since: those have to be drawn in their place first.
-        self.finished, self.read, self.undrawn = False, set(), set()
+        # Whether all was looked at, the numbers of the views whose tags were read, the ids of tags that were refreshed since, which have to be drawn in their place first, and what Revit didn't show in
+        # a view that it had drawn: reader.Project's ``unseen``.
+        self.finished, self.read, self.undrawn, self.unseen = False, set(), set(), set()
+        self.is_back = True         # whether Revit went back to the user's view after the last reading
         self.tour, self.revision, self.changed = None, 0, False
         WebToolWindow.__init__(self)
         self.Width, self.Height = 1180, 780
@@ -98,9 +100,10 @@ class TagDoctorWindow(WebToolWindow):
         """Begin to look at the tags in ``scope``: {"of": how many there are}. Whatever was seen before is forgotten, but for which sheets were read, as long as nothing in the project has changed."""
         self._at_home()
         self.read_stop()
-        self.read = set() if self.changed else self.read
+        if self.changed:
+            self.read, self.unseen = set(), set()
         self.model, self.finished, self.changed, self.sheets = None, False, False, reader.sheets_of(self.doc)
-        self.project, there = reader.Project(self.doc, self.uidoc, self.read, self.undrawn), reader.views_in(self.doc, scope, self.uidoc.ActiveView, self.sheets)
+        self.project, there = self._project(), reader.views_in(self.doc, scope, self.uidoc.ActiveView, self.sheets)
         self.shown, self.places = reader.shown_in(there, self.sheets), reader.view_facts(self.project, there, self.sheets)
         self.queue, self.lost, self.papers, self.tags, self.notes = reader.tags_in(self.doc, self.shown), [], None, {}, []
         self.of = len(self.queue)
@@ -135,15 +138,21 @@ class TagDoctorWindow(WebToolWindow):
         elif self.papers is None:
             self.papers = reader.notes_in(self.doc, self.shown)
         elif self.papers:
-            note = self.papers.pop()
-            try:
-                seen = reader.look_at_note(self.project, note, self.shown[eid_int(note.OwnerViewId)]) if note.IsValidObject else None
-            except Exception as error:
-                log(u"Tag Doctor: a text note can't be looked at: {}", error)
-                seen = None
+            seen = self._look_at_note(self.papers.pop())
             self.notes += [seen] if seen is not None else []
         else:
             self.finished = True
+
+    def _project(self):
+        return reader.Project(self.doc, self.uidoc, self.read, self.undrawn, self.unseen)
+
+    def _look_at_note(self, note):
+        """What there is to say of a text note, or None when nobody sees it."""
+        try:
+            return reader.look_at_note(self.project, note, self.shown[eid_int(note.OwnerViewId)]) if note is not None and note.IsValidObject else None
+        except Exception as error:
+            log(u"Tag Doctor: a text note can't be looked at: {}", error)
+            return None
 
     def _look(self, tag):
         """See what there is to say of a tag. One that none of the views shows isn't counted."""
@@ -211,22 +220,26 @@ class TagDoctorWindow(WebToolWindow):
             return {"blank": 0}
         blank = 0
         self.project.look_again(self.uidoc)
+        fresh = set(view.UniqueId for views in self.shown.values() for view in views if eid_int(view.Id) in self.project.now - self.read)
         for key in self.tour.stops[self.tour.at]["tags"]:
             tag = self.doc.GetElement(key)
             if tag is not None:
                 self.undrawn.discard(key)
                 self._look(tag)
                 blank += key in self.tags and rules.state_of(self.tags[key]["text"]) == "nothing"
+        # Whether Revit shows a note is only known now, too.
+        self.notes = [note for note in [self._look_at_note(self.doc.GetElement(note["id"])) if fresh.intersection(note["views"]) else note for note in self.notes] if note is not None]
+        self.model = None
         self.read |= self.project.now
         return {"blank": blank}
 
     @expose
     def read_stop(self):
-        """Go back to the view that the user was in, and close what was opened to read."""
+        """Go back to the view that the user was in, and close what was opened to read: {"stopped": whether there was anything to stop, "note": what there is to say of the last reading, or ""}."""
         tour, self.tour = self.tour, None
         if tour is not None:
-            tour.end()
-        return {"stopped": tour is not None}
+            self.is_back = tour.end()
+        return {"stopped": tour is not None, "note": "" if self.is_back else views.NOT_BACK}
 
     def show(self):
         try:
@@ -270,12 +283,12 @@ class TagDoctorWindow(WebToolWindow):
         if not ids or any(key not in rows or rows[key]["action"] != action for key in ids):
             raise ValueError("The list has changed. Look at it again, then press the button.")
         self.read_stop()
-        self.project, before = reader.Project(self.doc, self.uidoc, self.read, self.undrawn), self.changed
+        self.project, before = self._project(), self.changed
         log("Tag Doctor: {} {}", action, len(ids))
         done = writer.act(self.doc, self.uidoc, action, [{"id": key, "name": self._place(rows[key]), "facts": self.tags[key]} for key in ids], self._again)
         if action == rules.REFRESH:             # Revit may have drawn them last while they were out of their place
-            self.undrawn.update(ids)
-        self.project = reader.Project(self.doc, self.uidoc, self.read, self.undrawn)
+            self.undrawn.update(set(ids) - set(row["id"] for row in done["rows"]))
+        self.project = self._project()
         for key in list(ids) + [row["id"] for row in done["rows"]]:         # what they say now
             tag = self.doc.GetElement(key) if key else None
             self.model = None
