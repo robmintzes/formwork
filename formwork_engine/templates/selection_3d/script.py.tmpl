@@ -118,13 +118,14 @@ class SelectionWindow(WebToolWindow):
         name         a suggestion for the view's name
         offset       how far the box reaches beyond the selection, as text in the project's units: what it was the last time
         places       [{"key", "name"}]: the folders of the Project Browser that have 3D views, and with them the views' type. With a single one there is nothing to choose
+        folders      whether they are that. In a project without 3D views they are the types that a view can have
         place        the key of the one to begin with
         links        whether a linked model is loaded, in which more can be picked"""
         self._at_home()
         kept, offset = rules.kept_for(remembered.read(STORE), self.key)
         places = reader.places_of(self.doc)
         return dict(self._selection(), offset=self.lengths.text(self.lengths.first if offset is None else offset), places=[{"key": place["key"], "name": place["name"]} for place in places],
-                    place=rules.first_place(places, kept), links=reader.has_links(self.doc))
+                    folders=any(place["view"] is not None for place in places), place=rules.first_place(places, kept), links=reader.has_links(self.doc))
 
     @expose
     def check(self, name="", offset=""):
