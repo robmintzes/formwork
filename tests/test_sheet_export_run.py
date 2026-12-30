@@ -24,6 +24,7 @@ def refuse(words):
     return trouble
 
 
+@unittest.skipUnless(os.name == "nt", "The tool writes files by Windows' rules, and Revit runs nowhere else")
 class ExportCase(unittest.TestCase):
     def setUp(self) -> None:
         self.doc, self.alerts, self.held = revit_export.tower(), [], set()

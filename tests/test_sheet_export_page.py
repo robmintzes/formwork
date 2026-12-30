@@ -6,6 +6,7 @@ in a browser."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -30,7 +31,7 @@ from tests.test_tool_kit_menus import STAND_IN
 from tests.test_tool_ports import PROFILES, assets, profile
 
 PAGE_FILES = ("tool.html", "tool.css", "tool.js")
-NODE = shutil.which("node")
+NODE = shutil.which("node") if os.name == "nt" else None         # what answers the page is the tool's own Python, which has Windows' rules for files
 
 
 def rendered(name="bimxbert"):
