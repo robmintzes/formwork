@@ -1,0 +1,173 @@
+# -*- coding: utf-8 -*-
+"""Custom Spot Elevation: which labels there are, which one fits what was clicked, and what things are called, without Revit.
+
+The firm's words are in ``labels.json``: the labels that are offered, which ones can have T.O. or B.O. before them, and for which elements each is suggested. A label is a type of the spot symbol's family: it is written
+in capitals, and its name is what it says.
+"""
+from __future__ import absolute_import, division, print_function
+import json
+import re
+
+__author__ = {{ author_literal }}
+
+FORBIDDEN = u'\\:{}[]|;<>?`~'             # what Revit takes in no name
+LONGEST = 60                               # letters of a label
+MOST = 4                                    # labels that are suggested
+PLAIN = u" - No Arrowhead"
+CODE = re.compile(r"^\s*[A-Z]{2,4}\s+-\s+")         # such as "CG - " before a family's name. "Bed - King" is no code
+WORD = re.compile(r"[a-z0-9]+")
+
+try:
+    TEXT = (str, unicode)       # noqa: F821 - IronPython 2.7
+except NameError:
+    TEXT = (str,)
+
+
+# -- names ---------------------------------------------------------------------------------------------
+
+def tidy(text):
+    return u" ".join((text or u"").split())
+
+
+def safe(text):
+    """A name that Revit takes."""
+    return tidy(u"".join(u"-" if letter in FORBIDDEN else letter for letter in text))
+
+
+def key_of(name):
+    """What makes two names the same: capitals and spaces don't."""
+    return safe(name or u"").lower()
+
+
+def same_in(name, names):
+    """The one of ``names`` that is the same, or None."""
+    return next((each for each in names if key_of(each) == key_of(name)), None)
+
+
+def free_name(name, taken):
+    """This name, or with a number when it is taken."""
+    found, number = name, 1
+    while same_in(found, taken) is not None:
+        number += 1
+        found = u"{} ({})".format(name, number)
+    return found
+
+
+# -- the firm's words --------------------------------------------------------------------------------------
+
+def _texts(value):
+    return isinstance(value, list) and all(isinstance(each, TEXT) and each.strip() for each in value)
+
+
+def vocabulary_in(text):
+    """What ``labels.json`` says: {"prefixes": [], "labels": {label: whether it can have a prefix}, "rules": [{"words", "exclude", "categories", "suggest"}]}. Raises ValueError with a sentence."""
+    def wrong(why):
+        return ValueError(u"labels.json of Custom Spot Elevation can't be used: {}".format(why))
+    try:
+        found = json.loads(text)
+    except ValueError as error:
+        raise wrong(error)
+    if not isinstance(found, dict) or not _texts(found.get("prefixes", [])) or not isinstance(found.get("labels"), dict) or not isinstance(found.get("rules", []), list):
+        raise wrong(u"it needs \"prefixes\", a list, \"labels\", such as {\"COUNTER\": true}, and \"rules\", a list.")
+    labels = dict((tidy(label).upper(), bool(takes)) for label, takes in found["labels"].items())
+    rules = []
+    for rule in found.get("rules", []):
+        if not isinstance(rule, dict) or not all(_texts(rule.get(key, [])) for key in ("words", "exclude", "categories", "suggest")) or not (rule.get("words") or rule.get("categories")):
+            raise wrong(u"each rule needs \"suggest\", and \"words\" or \"categories\": lists of texts.")
+        missing = [label for label in rule.get("suggest", []) if tidy(label).upper() not in labels]
+        if missing:
+            raise wrong(u"a rule suggests {}, which isn't in \"labels\".".format(missing[0]))
+        rules.append(dict((key, [tidy(each) for each in rule.get(key, [])]) for key in ("words", "exclude", "categories", "suggest")))
+    return {"prefixes": [tidy(each).upper() for each in found.get("prefixes", [])], "labels": labels, "rules": rules}
+
+
+# -- what fits -----------------------------------------------------------------------------------------------
+
+def _words(text):
+    return WORD.findall((text or u"").lower())
+
+
+def _has(words, phrase):
+    wanted = _words(phrase)
+    return bool(wanted) and any(words[at:at + len(wanted)] == wanted for at in range(len(words) - len(wanted) + 1))
+
+
+def suggested(vocabulary, family, kind, category):
+    """The labels that fit an element best, the best first. ``family`` and ``kind`` are the names of its family and type, ``category`` is the name of Revit's own category, such as "OST_Casework". Rules that go by words and
+    category come before those that go by one of them."""
+    words, found = _words(CODE.sub(u"", family or u"")) + _words(CODE.sub(u"", kind or u"")), []
+    for at, rule in enumerate(vocabulary["rules"]):
+        if rule["categories"] and category not in rule["categories"] or any(_has(words, phrase) for phrase in rule["exclude"]) or rule["words"] and not any(_has(words, phrase) for phrase in rule["words"]):
+            continue
+        found.append((0 if rule["words"] and rule["categories"] else 1 if rule["words"] else 2, at, rule))
+    labels = []
+    for _, _, rule in sorted(found, key=lambda each: each[:2]):
+        labels += [tidy(label).upper() for label in rule["suggest"] if tidy(label).upper() not in labels]
+    return labels[:MOST]
+
+
+# -- labels ------------------------------------------------------------------------------------------------------
+
+def split(label, vocabulary):
+    """(prefix or "", the rest). A label of the firm that takes no prefix, such as T.O. FIN FLOOR, is one as a whole."""
+    text = tidy(label).upper()
+    if vocabulary["labels"].get(same_in(text, vocabulary["labels"])) is not False:
+        for prefix in vocabulary["prefixes"]:
+            if text.startswith(prefix + u" "):
+                return prefix, text[len(prefix) + 1:]
+    return u"", text
+
+
+def all_labels(vocabulary, there):
+    """[{"label", "takes": whether it can have a prefix, "there": whether the symbol has it already, with a prefix or without}], by name: the firm's, and those that the symbol's family has."""
+    found = dict((label, {"label": label, "takes": takes, "there": False}) for label, takes in vocabulary["labels"].items())
+    for each in there:
+        name = split(each, vocabulary)[1]
+        known = found.setdefault(same_in(name, found) or name, {"label": name, "takes": True, "there": False})
+        known["there"] = True
+    return [found[label] for label in sorted(found, key=lambda label: label.lower())]
+
+
+def label_in(text, prefix, vocabulary):
+    """What is written on the drawing. Raises ValueError with a sentence when a label can't be that."""
+    if not tidy(text):
+        return u""
+    typed, rest = split(text, vocabulary)
+    takes = vocabulary["labels"].get(same_in(rest, vocabulary["labels"]), True)
+    prefix = typed or (prefix if prefix in vocabulary["prefixes"] and takes else u"")
+    label = u"{} {}".format(prefix, rest) if prefix else rest
+    if len(label) > LONGEST:
+        raise ValueError(u"A label can have up to {} letters.".format(LONGEST))
+    if not safe(label).strip(u"- .") or any(ord(letter) < 32 for letter in label):
+        raise ValueError(u"A label needs a letter or a number.")
+    return label
+
+
+# -- types of spot elevations -----------------------------------------------------------------------------------------
+
+def type_for(label, base, types):
+    """Which type shows a label in the style of the type ``base``: (the key of one that is there, "") or (None, the name of a new one). ``types`` are [(name, whether it shows the label in that style, key)]."""
+    shows = [(name, key) for name, does, key in types if does]
+    if shows:
+        return next((key for name, key in shows if key_of(name) == key_of(label)), shows[0][1]), u""
+    taken = [name for name, _, _ in types]
+    return None, safe(label) if same_in(label, taken) is None else free_name(u"{} - {}".format(safe(label), base), taken)
+
+
+def plain_name(base, taken):
+    """The name of a copy of a type that has no arrowhead."""
+    return free_name(base if base.endswith(PLAIN) else base + PLAIN, taken)
+
+
+def text_to_copy(switched, shown):
+    """Which text of the symbol's family a new label is a copy of, so that it stands in the same place: the one that the symbol's type shows, or else the first. ``switched`` are [(key, name of its parameter)], ``shown`` {name of a
+    parameter: 0 or 1}."""
+    return next((key for key, name in switched if shown.get(name) == 1), switched[0][0])
+
+
+# -- levels ----------------------------------------------------------------------------------------------------------------
+
+def level_under(levels, height):
+    """The key of the highest level that isn't above a height, or of the lowest one. ``levels`` are [(key, height)]."""
+    below = [each for each in levels if each[1] <= height + 1e-6]
+    return max(below, key=lambda each: each[1])[0] if below else min(levels, key=lambda each: each[1])[0] if levels else None
