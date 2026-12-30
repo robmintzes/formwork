@@ -1,0 +1,242 @@
+# -*- coding: utf-8 -*-
+"""Curve Boolean: lines, filled regions or masking regions from the areas that curves enclose.
+
+Generated, managed file. The user selects curves before the window opens, and can select others from it. The page shows the regions and sends what is chosen with each call. The result is made while the window is
+open, so that a refusal costs no work. After Curve Boolean by Rockwell Group Design Technology.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+from pyrevit import DB, forms, revit
+from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+from System.Collections.Generic import List
+from {{ package }} import remembered
+from {{ package }}.bridge import expose
+from {{ package }}.changes import Refused
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.log import log
+from {{ ui_package }}.selection_guide import SelectionGuide
+import {{ ns }}_boolean_curves as curves
+import {{ ns }}_boolean_plan as plans
+import {{ ns }}_boolean_regions as regions
+import {{ ns }}_boolean_writer as writer
+
+__author__ = {{ author_literal }}
+__title__ = "Curve Boolean"
+TITLE = "Curve Boolean"
+STORE = "curve-boolean"
+HERE = os.path.dirname(os.path.abspath(__file__))
+SELECT = "Select lines, arcs and ellipses that enclose regions"
+PICK_NOWHERE = "Nothing can be picked in this view. Open the view that the curves are drawn in."
+
+
+# -- picking ---------------------------------------------------------------------------------------------
+
+class CurveFilter(ISelectionFilter):
+    def AllowElement(self, element):
+        return curves.is_curve(element)
+
+    def AllowReference(self, reference, point):
+        return False
+
+
+def pick(uidoc):
+    """The curves that the user picks, or [] when they don't want to."""
+    try:
+        with SelectionGuide(TITLE, steps=1, uidoc=uidoc) as guide:
+            guide.step(1, SELECT, multi=True)
+            return [uidoc.Document.GetElement(each.ElementId) for each in uidoc.Selection.PickObjects(ObjectType.Element, CurveFilter(), SELECT)]
+    except OperationCanceledException:
+        return []
+
+
+# -- the window --------------------------------------------------------------------------------------------
+
+class CurveBooleanWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes an open menu first
+
+    def __init__(self, uidoc, elements):
+        self.uidoc, self.doc, self.view = uidoc, uidoc.Document, uidoc.Document.ActiveView
+        self._read(elements)
+        self.measures, self.changed = curves.Measures(self.doc), False       # and whether the project has changed since the curves were read
+        self.revision, self.model = 0, None         # the number of the last preview, and its (settings, shapes) when it can be made
+        self.new, self.notes = [], []
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 1240, 800
+        self.MinWidth, self.MinHeight = 390, 560
+
+    def _read(self, elements):
+        """Raises NoRegions when nothing can be made of them, with the ones from before still there."""
+        selected = curves.Selected(self.doc, self.view, elements)
+        self.selected, self.arrangement = selected, regions.Arrangement(selected.sources)
+
+    def project_changed(self, sender, args):
+        """Revit's DocumentChanged. The window stays open while the user works."""
+        if args.GetDocument().Equals(self.doc):
+            self.changed = True
+
+    def _at_home(self):
+        if not self.doc.IsValidObject:
+            raise ValueError("The project this window was opened from is closed. Close this window, too.")
+        if self.new:
+            raise ValueError("This has been made already.")
+
+    def _lists(self):
+        return curves.fills_of(self.doc), curves.styles_of(self.doc)
+
+    @expose
+    def init_data(self):
+        """What the page starts with, and all of it again after other curves were picked or the ones there have changed:
+        regions      [{"id", "loops": [[curve]]: the outline and the holes, "at": a point inside, "area": in words}], the largest first
+        curves       [[curve]]: the ones that were selected
+        outputs      "lines", and "fills" and "masks" where Revit can make them
+        note         why one of them is missing, in a sentence, or ""
+        fills        [{"id", "name", "color": "#rrggbb" or "", "solid"}] of the types of filled regions
+        styles       [{"id", "name"}] of the lines around regions. Without one, Revit takes thin lines
+        kind         "detail", "model" or "symbolic": what lines are made
+        settings     to begin with: all that ``preview`` takes
+
+        A curve is {"type": "line", "a", "b"} or {"type": "conic", "center", "x", "y", "start", "end"}: the points center + x cos t + y sin t, in feet, y up."""
+        self._at_home()
+        fills, styles = self._lists()
+        outputs, note = curves.outputs_of(self.doc, self.selected.frame, fills)
+        kept = remembered.read(STORE)
+        by_name = dict((key, dict((each["name"], each["id"]) for each in there)) for key, there in (("fill", fills), ("style", styles)))
+        settings = plans.settings_in({"output": kept.get("output") if kept.get("output") in outputs else plans.LINES, "combine": kept.get("combine") is not False,
+                                      "fill": by_name["fill"].get(kept.get("fill"), fills[0]["id"] if fills else None), "style": by_name["style"].get(kept.get("style"))},
+                                     len(self.arrangement.regions), [each["id"] for each in fills], [each["id"] for each in styles], outputs)
+        return {"regions": plans.regions_for_page(self.arrangement, self.measures.area), "curves": [plans.loop_for_page([edge]) for edge in self.selected.sources], "outputs": outputs, "note": note, "fills": fills,
+                "styles": styles, "kind": self.selected.kind, "settings": settings}
+
+    @expose
+    def preview(self, settings=None):
+        """What these settings would make. ``settings`` is {"selected": [ids of regions], "output", "combine", "delete", "fill", "given": {id of a region: id of a fill type}, "style", "offset": text}. The model:
+        revision     the number to send to ``execute``
+        can_run
+        problem      why not, in a sentence, or ""
+        shapes       [{"fill": id of a type or None, "loops": [[curve]]}] of what is made
+        what         in a few words, such as "3 filled regions", or ""
+        area, around the area of all of it and the length of its edges, in words, or "" """
+        self._at_home()
+        fills, styles = self._lists()
+        settings = plans.settings_in(settings, len(self.arrangement.regions), [each["id"] for each in fills], [each["id"] for each in styles], curves.outputs_of(self.doc, self.selected.frame, fills)[0])
+        self.model, self.revision, problem, made = None, self.revision + 1, u"", []
+        try:
+            made = plans.shapes(self.arrangement, settings, self.measures.read(settings["offset"]), self.selected.offset)
+            curves.shortest_problem(self.doc, made)
+            self.model = settings, made
+        except (regions.NoRegions, Refused) as reason:
+            problem = u"{}".format(reason)
+        loops = [loop for _, group in made for loop in group]
+        return {"revision": self.revision, "can_run": self.model is not None, "problem": problem, "shapes": [{"fill": kind, "loops": [plans.loop_for_page(loop) for loop in group]} for kind, group in made],
+                "what": plans.in_words(made, settings["output"]) if made else u"", "area": self.measures.area(sum(edge.area() for loop in loops for edge in loop)) if made else u"",
+                "around": self.measures.length(sum(edge.length for loop in loops for edge in loop)) if made else u""}
+
+    @expose
+    def pick_again(self):
+        """Hide the window, let the user pick other curves, and come back: {"picked": False} when they don't, {"picked": False, "why"} when nothing can be made of them, and then the ones from before still count, or
+        {"picked": True}: ask for ``init_data`` and a new ``preview``."""
+        self._at_home()
+        with self.step_aside():
+            try:
+                found = pick(self.uidoc)
+            except InvalidOperationException as error:
+                log(u"Curve Boolean: picking failed: {}", error)
+                raise ValueError(PICK_NOWHERE)
+        if not found:
+            return {"picked": False}
+        try:
+            self._read(found)
+        except regions.NoRegions as reason:
+            return {"picked": False, "why": u"{}".format(reason)}
+        self.model, self.changed = None, False
+        return {"picked": True}
+
+    @expose
+    def execute(self, revision=None):
+        """Make what the model with this revision showed: {"made": in a few words}. Then the page closes the window. {"made": "", "why"} when Revit doesn't, or {"made": "", "why", "again": True} when the curves have
+        changed: ask for ``init_data`` and a new ``preview``. Nothing is made then. Raises unless it was the last model, and one that can be made."""
+        self._at_home()
+        if self.model is None or revision != self.revision:
+            raise ValueError("The preview has changed. Look at it again, then press the button.")
+        why = self._changed()
+        if why:
+            return {"made": u"", "why": why, "again": True}
+        settings, made = self.model
+        try:
+            self.new, self.notes = writer.make(self.doc, TITLE, self.selected, made, settings)
+        except Refused as reason:
+            return {"made": u"", "why": u"{}".format(reason)}
+        fills, styles = [dict((each["id"], each["name"]) for each in there) for there in self._lists()]
+        # The fill and the style by name: their numbers differ from project to project.
+        remembered.write(STORE, {"output": settings["output"], "combine": settings["combine"], "fill": fills.get(settings["fill"]), "style": styles.get(settings["style"])})
+        return {"made": plans.in_words(made, settings["output"])}
+
+    def _changed(self):
+        """Why the curves aren't what the page shows anymore, or "". They are read again then, when they are still there."""
+        if self.uidoc.Document.ActiveView.Id != self.view.Id:
+            return u"Go back to the view {} in Revit first.".format(self.view.Name)
+        if not self.changed:
+            return u""
+        before, elements = self.selected.shape, [self.doc.GetElement(key) for key in self.selected.ids]
+        if None in elements:
+            return u"Some of the selected curves were deleted in Revit. Pick others."
+        try:
+            self._read(elements)
+        except regions.NoRegions as reason:
+            return u"{}".format(reason)
+        self.changed = False
+        return u"" if self.selected.shape == before else u"The curves have changed in Revit. Look at the regions again."
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Curve Boolean client error: {}", message or "(no message)")
+        if stack:
+            log("Curve Boolean client stack: {}", stack)
+        return {"logged": True}
+
+
+# -- the command -------------------------------------------------------------------------------------------
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None or doc.IsReadOnly or doc.IsModifiable:
+        forms.alert("Open a project or a family that can be changed first.", title=TITLE)
+        return
+    why = curves.why_not_here(doc.ActiveView)
+    if why:
+        forms.alert(why, title=TITLE)
+        return
+    try:
+        there = [doc.GetElement(key) for key in uidoc.Selection.GetElementIds()]
+        elements = [element for element in there if curves.is_curve(element)] or pick(uidoc)
+        if not elements:
+            return
+        window = CurveBooleanWindow(uidoc, elements)
+    except InvalidOperationException as error:
+        log(u"Curve Boolean: picking failed: {}", error)
+        forms.alert(PICK_NOWHERE, title=TITLE)
+        return
+    except (regions.NoRegions, WebView2HostError) as reason:
+        forms.alert(u"{}".format(reason), title=TITLE)
+        return
+    application, watch = doc.Application, window.project_changed
+    application.DocumentChanged += watch
+    try:
+        window.show()
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+        return
+    finally:
+        application.DocumentChanged -= watch
+    if window.new:
+        uidoc.Selection.SetElementIds(List[DB.ElementId]([element.Id for element in window.new if element.IsValidObject]))
+        if window.notes:
+            forms.alert(u"\n\n".join([u"This is made. There is something to know about it:"] + window.notes), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

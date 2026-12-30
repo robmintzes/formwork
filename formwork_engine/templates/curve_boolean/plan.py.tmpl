@@ -1,0 +1,110 @@
+# -*- coding: utf-8 -*-
+"""Curve Boolean: what the page has chosen, and what comes of it, without Revit.
+
+``offset(loops, feet)`` is curves.py's: only Revit offsets curves. A region is known by its number in ``Arrangement.regions``.
+"""
+from __future__ import absolute_import, division, print_function
+
+from {{ package }}.words import counted
+import {{ ns }}_boolean_offsets as offsets
+from {{ ns }}_boolean_regions import NoRegions, TAU
+
+__author__ = {{ author_literal }}
+
+LINES, FILLS, MASKS = "lines", "fills", "masks"
+WHAT = {LINES: ("line", None), FILLS: ("filled region", None), MASKS: ("masking region", None)}
+NOTHING = u"Click the regions to use."
+NO_FILL = u"Choose a fill type for every region."
+ROUND = u"Regions with an elliptical edge can't be offset. Set the offset to 0."
+UNLIKE = u"With this offset, the new lines can't take the style of the old ones. Use filled regions, or set the offset to 0."
+
+
+def settings_in(sent, count, fills, styles, outputs):
+    """What the page sent, complete: {"selected": [numbers of regions, in order], "output": "lines", "fills" or "masks", "combine", "delete": whether the curves that were selected go, "fill": id of the type of the regions
+    that weren't given one, or None, "given": {number of a region: id of a type}, "style": id of the lines around regions, or None for Revit's own, "offset": text}. What is no longer there is left out. Raises ValueError when it is something else."""
+    sent = {} if sent is None else sent
+    if not isinstance(sent, dict) or not isinstance(sent.get("selected", []), list) or not isinstance(sent.get("given", {}), dict) or sent.get("output", LINES) not in WHAT:
+        raise ValueError("Curve Boolean can't use what the page sent. Close the window and open it again.")
+    given = dict((int(number), kind) for number, kind in sent.get("given", {}).items() if kind in fills)
+    output = sent.get("output", LINES)
+    return {"selected": sorted(set(number for number in sent.get("selected", []) if number in range(count))), "output": output if output in outputs else LINES, "combine": bool(sent.get("combine", True)),
+            "delete": bool(sent.get("delete", False)), "fill": sent.get("fill") if sent.get("fill") in fills else None, "given": given, "style": sent.get("style") if sent.get("style") in styles else None,
+            "offset": u"{}".format(sent.get("offset", u"") or u"").strip()}
+
+
+def _by_type(settings):
+    """[(id of a fill type, or None, [numbers of regions])]: with "combine", those of one type together."""
+    if settings["output"] != FILLS:
+        return [(None, settings["selected"])]
+    found = []
+    for number in settings["selected"]:
+        kind = settings["given"].get(number, settings["fill"])
+        if kind is None:
+            raise NoRegions(NO_FILL)
+        there = [each for each in found if each[0] == kind]
+        if there:
+            there[0][1].append(number)
+        else:
+            found.append((kind, [number]))
+    return found
+
+
+def shapes(arrangement, settings, feet, offset):
+    """[(id of a fill type, or None, [the outer loop, then its holes])] of what is made. Raises NoRegions with a sentence when nothing can be."""
+    if not settings["selected"]:
+        raise NoRegions(NOTHING)
+    made = [(kind, group) for kind, numbers in _by_type(settings) for group in arrangement.region_groups(numbers, settings["combine"])]
+    if not feet:
+        return made
+    if any(edge.axes is not None for _, group in made for loop in group for edge in loop):
+        raise NoRegions(ROUND)
+    moved = []
+    for kind, group in made:
+        loops = [offset(loop, feet) for loop in group]
+        if settings["output"] == LINES:             # each line has the style of the one it comes from, so nobody may be in doubt which that is
+            if any(len(new) != len(old) for new, old in zip(loops, group)):
+                raise NoRegions(UNLIKE)
+            for new, old in zip(loops, group):
+                for one, other in zip(new, old):
+                    one.source = other.source
+                    if not offsets.is_offset_of(other, one, feet):
+                        raise NoRegions(UNLIKE)
+        offsets.validate_group(loops, group, feet)
+        moved.append((kind, loops))
+    offsets.validate_disjoint([group for _, group in moved])
+    return moved
+
+
+def pieces(made):
+    """How many lines are drawn around all of it."""
+    return sum(len(loop) for _, group in made for loop in group)
+
+
+def in_words(made, output):
+    """Such as "3 filled regions"."""
+    return counted(pieces(made) if output == LINES else len(made), WHAT[output][0])
+
+
+# -- for the page ------------------------------------------------------------------------------------------
+
+def _curve(edge):
+    """{"type": "line", "a", "b"} or {"type": "conic", "center", "x", "y", "start", "end"}: the points center + x cos t + y sin t."""
+    if edge.center is None:
+        return {"type": "line", "a": list(edge.a), "b": list(edge.b)}
+    x, y = edge.axes or ((edge.radius, 0.0), (0.0, edge.radius))
+    return {"type": "conic", "center": list(edge.center), "x": list(x), "y": list(y), "start": edge.start, "end": edge.start + edge.sweep}
+
+
+def loop_for_page(loop):
+    return [_curve(edge) for edge in loop]
+
+
+def regions_for_page(arrangement, area):
+    """[{"id", "loops": its outline and its holes, "at": a point inside, "area": in words}]"""
+    return [{"id": number, "loops": [loop_for_page(loop) for loop in [region.outer] + region.holes], "at": list(region.label_point()), "area": area(region.area)}
+            for number, region in enumerate(arrangement.regions)]
+
+
+def is_whole(edge):
+    """Whether it is a full circle or ellipse."""
+    return edge.center is not None and abs(abs(edge.sweep) - TAU) < 1e-9

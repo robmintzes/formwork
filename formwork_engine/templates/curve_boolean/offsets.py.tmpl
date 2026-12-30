@@ -1,0 +1,64 @@
+# -*- coding: utf-8 -*-
+"""Curve Boolean: whether an offset of a region is still that region, without Revit. Revit offsets each edge by itself, and what comes out can cross itself or be turned inside out."""
+from __future__ import absolute_import, division, print_function
+
+from {{ ns }}_boolean_regions import NoRegions, cross, distance, dot, inside, intersections, sub
+
+__author__ = {{ author_literal }}
+
+TOO_FAR = u"The offset is too large for this shape. Make it smaller."
+
+
+def is_offset_of(original, offset_edge, offset, tolerance=1e-6):
+    if original.axes is not None or offset_edge.axes is not None:
+        return False            # the offset of an ellipse is no ellipse
+    if original.center is None and offset_edge.center is None:
+        a, b = sub(original.b, original.a), sub(offset_edge.b, offset_edge.a)
+        return (dot(a, b) > 0 and abs(cross(a, b)) <= tolerance * original.length * offset_edge.length
+                and abs(cross(a, sub(offset_edge.point(.5), original.a)) / original.length + offset) <= tolerance)
+    if original.center is not None and offset_edge.center is not None:
+        radius = original.radius + offset * (1 if original.sweep > 0 else -1)
+        return (distance(original.center, offset_edge.center) <= tolerance
+                and original.sweep * offset_edge.sweep > 0 and abs(offset_edge.radius - radius) <= tolerance)
+    return False
+
+
+def contains(group, point):
+    return inside(group[0], point) and not any(inside(hole, point) for hole in group[1:])
+
+
+def validate_group(group, original, offset, tolerance=1e-7):
+    for index, loop in enumerate(group):
+        before = sum(edge.area() for edge in original[index])
+        after = sum(edge.area() for edge in loop)
+        if not loop or before * after <= 0 or abs(after) <= tolerance ** 2:
+            raise NoRegions(TOO_FAR)
+        if (abs(after) - abs(before)) * offset * (1 if index == 0 else -1) < -tolerance:
+            raise NoRegions(TOO_FAR)
+        for i, edge in enumerate(loop):
+            if distance(edge.b, loop[(i + 1) % len(loop)].a) > tolerance:
+                raise NoRegions(TOO_FAR)
+            for j in range(i + 1, len(loop)):
+                hits = intersections(edge, loop[j], tolerance)
+                adjacent = j == i + 1 or (i == 0 and j == len(loop) - 1)
+                if hits and (not adjacent or any(
+                        not any(distance(p, a) <= tolerance and distance(p, b) <= tolerance
+                                for a in (edge.a, edge.b) for b in (loop[j].a, loop[j].b)) for p in hits)):
+                    raise NoRegions(TOO_FAR)
+    for i, loop in enumerate(group):
+        for other in group[i + 1:]:
+            if any(intersections(a, b, tolerance) for a in loop for b in other):
+                raise NoRegions(TOO_FAR)
+    for i, hole in enumerate(group[1:]):
+        if not inside(group[0], hole[0].point(.5)) or any(
+                inside(other, hole[0].point(.5)) for j, other in enumerate(group[1:]) if i != j):
+            raise NoRegions(TOO_FAR)
+
+
+def validate_disjoint(groups, tolerance=1e-7):
+    for i, group in enumerate(groups):
+        for other in groups[i + 1:]:
+            if (any(intersections(a, b, tolerance) for loop in group for loop2 in other for a in loop for b in loop2)
+                    or any(contains(other, edge.point(.5)) for edge in group[0])
+                    or any(contains(group, edge.point(.5)) for edge in other[0])):
+                raise NoRegions(u"With this offset, the regions would overlap. Make it smaller or negative, or combine regions next to each other.")
