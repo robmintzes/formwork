@@ -122,7 +122,8 @@ class RegionTests(unittest.TestCase):
             self.assertGreater(min(edge.length for edge in there.edges), 0.1)
 
     def test_outlines_that_nearly_touch(self) -> None:
-        there = Arrangement(square(0, 0, 10) + square(10.00005, 0, 10))
+        gap = 10.00005
+        there = Arrangement(path((10, 0), (10, 10), (0, 10), (0, 0), (10, 0)) + path((gap, 10), (gap, 0), (gap + 10, 0), (gap + 10, 10), (gap, 10)))
         self.assertEqual(([round(region.area, 6) for region in there.regions], [len(region.holes) for region in there.regions], len(there.region_groups([0, 1]))), ([100, 100], [0, 0], 2))
         there = Arrangement(square(0, 0, 10) + square(3, 3, 4) + square(3.00005, 3.00005, 3.9999))
         self.assertEqual([(round(region.area, 4), len(region.holes)) for region in there.regions], [(84, 1), (15.9992, 0), (0.0008, 1)])
