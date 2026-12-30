@@ -212,7 +212,7 @@ class Measures(object):
         value = clr.Reference[Double]()
         if not text:
             return 0.0
-        if not DB.UnitFormatUtils.TryParse(self.units, DB.SpecTypeId.Length, text, value) or math.isnan(value.Value) or math.isinf(value.Value):
+        if not DB.UnitFormatUtils.TryParse(self.units, DB.SpecTypeId.Length, text, value):
             raise NoRegions(u"Enter the offset as a length, such as {} or -{}.".format(self.length(1 / 12.0, True), self.length(1 / 12.0, True)))
         return float(value.Value)
 

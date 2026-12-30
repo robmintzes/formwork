@@ -36,13 +36,7 @@ def contains(group, point):
 
 def validate_group(group, original, offset, tolerance=1e-7):
     for index, loop in enumerate(group):
-        before = sum(edge.area() for edge in original[index])
-        after = sum(edge.area() for edge in loop)
-        if not loop or before * after <= 0 or abs(after) <= tolerance ** 2:
-            raise NoRegions(TOO_FAR)
-        if (abs(after) - abs(before)) * offset * (1 if index == 0 else -1) < -tolerance:
-            raise NoRegions(TOO_FAR)
-        if not all(comes_from(edge, original[index], offset) for edge in loop):         # with too large an offset, a small shape comes out the other way around
+        if not loop or not all(comes_from(edge, original[index], offset) for edge in loop):         # with too large an offset, a small shape comes out the other way around
             raise NoRegions(TOO_FAR)
         for i, edge in enumerate(loop):
             if distance(edge.b, loop[(i + 1) % len(loop)].a) > tolerance:

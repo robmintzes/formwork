@@ -67,7 +67,6 @@ def _delete(doc, elements):
 
 def make(doc, title, selected, made, settings):
     """Make ``made``, as plans.shapes gives it: ([new elements], [what there is to say about it]). Raises Refused, with nothing changed."""
-    curves.shortest_problem(doc, made)
     kept = why_kept(doc, selected.elements) if settings["delete"] else u""
     if kept:
         raise Refused(u"The selected curves can't be deleted. {} Uncheck that, or change it first.".format(kept))
@@ -75,7 +74,7 @@ def make(doc, title, selected, made, settings):
 
     def expected(message):
         """New lines lie on the old ones, and on each other where two regions meet. Everybody knows that who made them, so it is no news."""
-        if settings["output"] != plans.LINES or message.GetFailureDefinitionId() != DB.BuiltInFailures.OverlapFailures.CurvesOverlap:
+        if message.GetFailureDefinitionId() != DB.BuiltInFailures.OverlapFailures.CurvesOverlap:
             return False
         ours = set(eid_int(element.Id) for element in new + selected.elements if element.IsValidObject)
         named = [eid_int(key) for key in list(message.GetFailingElementIds()) + list(message.GetAdditionalElementIds())]
