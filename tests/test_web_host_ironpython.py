@@ -14,6 +14,7 @@ import zipfile
 
 from formwork_engine.workspace import init_workspace, render_workspace
 from tests.support import ironpython
+from tests.test_sheet_export_combine import Reader
 
 REPO = Path(__file__).resolve().parents[1]
 WEBVIEW_ASSEMBLIES = ("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.Wpf.dll")
@@ -795,6 +796,7 @@ import bimxbert_doctor_views as views
 import bimxbert_doctor_writer as writer
 from bimxbert_web import remembered
 from bimxbert_web.bridge import dumps
+from bimxbert_web.projects import key_of
 
 def link(name, number, firm, *worksets):
     source = revit_doctor.Document(name)
@@ -803,7 +805,7 @@ def link(name, number, firm, *worksets):
     return name, reader.signs_of(source, name)
 others = dict([link(u"K" + umlaut + u"LN_24102", "", ""), link("ARCH", "", "Ellis Vance"), link("FFE", "", u"b" + unichr(246) + u"hm & co", "Core", "Shell", "Stairs"), link("LAND", "", "", umlaut.lower() + u"b - Beete"), link("SITE", "", "")])
 remembered.FOLDER = case["folder"]
-where = reader.key_of(doc)
+where = key_of(doc)
 for name, whose in (("SITE", "theirs"), (u"K" + umlaut + u"LN", "ours")):
     remembered.write("doctor", owners.with_answer(remembered.read("doctor"), where, name, whose, remembered.fits))
 answers = owners.answers_in(remembered.read("doctor"), where)
@@ -844,6 +846,146 @@ for action in ("refresh", "reattach", "delete"):
 third = model()[4]
 result = {"text": dumps({"first": first["counts"], "second": second["counts"], "third": third["counts"], "titles": [cause["title"] for cause in second["causes"]], "stops": stops, "done": done,
                          "whose": whose, "answers": answers, "project": where, "prints": [row["prints"] for row in second["rows"]], "log": doc.uidoc.log[:3], "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
+# Sheet Export with the real .NET around it: files, folders, processes and memory. Revit is made up, and writes small PDFs. Names have letters that aren't ASCII.
+EXPORT_SCRIPT = r"""import io, json, os, sys, types
+import clr
+clr.AddReference("WindowsBase")
+import System.Windows.Threading
+sys.path[:0] = [case["lib"], case["tool"]]
+kitchen = u"K" + unichr(252) + u"che " + unichr(26481)
+
+class Named(object):
+    def __init__(self, **values):
+        self.__dict__.update(values)
+class ElementId(object):
+    InvalidElementId = None
+    def __init__(self, value):
+        self.Value = value
+class ViewSheet(object):
+    IsPlaceholder = IsTemplate = AreImportCategoriesHidden = ArePointCloudsHidden = False
+    CanBePrinted = IsValidObject = True
+    ViewType = "Sheet"
+    def __init__(self, key, number, name):
+        self.Id, self.SheetNumber, self.Name = ElementId(key), number, name
+    def GetOrderedParameters(self):
+        return [Named(Id=ElementId(9), Definition=Named(Name=u"Gr" + unichr(246) + u"sse"), StorageType="String", AsString=lambda: u"A" + unichr(8320))]
+    def GetAllPlacedViews(self):
+        return []
+    def GetAllViewports(self):
+        return Named(Count=0)
+class Options(object):
+    Combine, FileName, StopOnError, AlwaysUseRaster, MergedViews = True, "", False, False, False
+    def Dispose(self):
+        pass
+class PDFExportOptions(Options):
+    pass
+class DWGExportOptions(Options):
+    pass
+class Collector(object):
+    def __init__(self, doc):
+        self.doc = doc
+    def OfClass(self, kind):
+        return [each for each in self.doc.sheets if isinstance(each, kind)]
+def pdf(words):
+    parts = ["<</Type /Catalog /Pages 2 0 R>>", "<</Type /Pages /Kids [3 0 R] /Count 1>>", "<</Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Resources <<>> /Contents 4 0 R>>",
+             "<</Length %d>>\nstream\n%s\nendstream" % (len(words), words)]
+    text, places = "%PDF-1.4\n", []
+    for number, part in enumerate(parts):
+        places.append(len(text))
+        text += "%d 0 obj\n%s\nendobj\n" % (number + 1, part)
+    return text + "xref\n0 5\n0000000000 65535 f \n" + "".join(["%010d 00000 n \n" % place for place in places]) + "trailer\n<</Size 5 /Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % len(text)
+class Doc(object):
+    Title, PathName, IsValidObject, IsModifiable, IsModelInCloud, IsWorkshared, ActiveView = u"Haus " + kitchen, u"C:\\" + kitchen + u"\\Haus.rvt", True, False, False, False, None
+    Application = Named(VersionNumber="2026")
+    ProjectInformation = Named(GetOrderedParameters=lambda: [])
+    def __init__(self):
+        self.sheets, self.calls = [ViewSheet(11, "A-1", kitchen), ViewSheet(12, "A-2", "Bath"), ViewSheet(13, "A-3", "Fails")], []
+    def GetElement(self, key):
+        return None
+    def Export(self, folder, *rest):
+        ids, options = rest[-2], rest[-1]
+        sheet = [each for each in self.sheets if each.Id is ids[0]][0]
+        self.calls.append(sheet.SheetNumber)
+        if sheet.Name == "Fails":
+            raise System.InvalidOperationException("The printer says " + kitchen)
+        if isinstance(options, PDFExportOptions):
+            with open(os.path.join(folder, options.FileName + ".pdf"), "wb") as stream:
+                stream.write(pdf("BT ET %% " + "".join(map(chr, range(128, 256)))))
+        else:
+            with io.open(os.path.join(folder, rest[0] + ".dwg"), "w", encoding="utf-8") as stream:
+                stream.write(sheet.Name)
+        return True
+
+import System
+nothing = Named(ListNames=lambda doc: [], FindByName=lambda doc, name: None)
+db = types.ModuleType("pyrevit.DB")
+for name, value in dict(ElementId=ElementId, ViewSheet=ViewSheet, ImportInstance=type("I", (object,), {}), PointCloudInstance=type("P", (object,), {}), ViewSheetSet=type("S", (object,), {}), FilteredElementCollector=Collector,
+                        PDFExportOptions=PDFExportOptions, DWGExportOptions=DWGExportOptions, ExportPDFSettings=nothing, ExportDWGSettings=nothing, StorageType=Named(String="String"),
+                        ViewType=Named(**dict((key, key) for key in ("FloorPlan", "CeilingPlan", "Elevation", "Section", "ThreeD", "AreaPlan", "EngineeringPlan", "Detail"))),
+                        BuiltInParameter=Named(SHEET_NUMBER=1, SHEET_NAME=2)).items():
+    setattr(db, name, value)
+doc = Doc()
+host = types.ModuleType("bimxbert_web.host")
+class Window(object):
+    def __init__(self):
+        self.waiting, self.heard, self._disposed = [], [], False
+        self.Dispatcher = Named(BeginInvoke=lambda priority, work: self.waiting.append(work))
+    def post_event(self, name, data=None):
+        self.heard.append((name, json.loads(dumps(data))))
+host.WebToolWindow, host.WebView2HostError = Window, Exception
+revit = types.ModuleType("pyrevit.revit")
+revit.doc = doc
+pyrevit = types.ModuleType("pyrevit")
+pyrevit.DB, pyrevit.revit, pyrevit.forms = db, revit, types.ModuleType("pyrevit.forms")
+sys.modules.update({"pyrevit": pyrevit, "pyrevit.DB": db, "pyrevit.revit": revit, "pyrevit.forms": pyrevit.forms, "bimxbert_web.host": host})
+from bimxbert_web.bridge import dumps
+import imp
+script = imp.load_source("export_script", os.path.join(case["tool"], "script.py"))
+script.remembered.FOLDER = os.path.join(case["folder"], "remembered")
+script.records.FOLDER = os.path.join(case["folder"], "records")
+with io.open(os.path.join(case["tool"], "settings.json"), "r", encoding="utf-8-sig") as stream:
+    settings = script.names.settings_in(stream.read())
+
+def run(**more):
+    window = script.SheetExportWindow(doc, settings)
+    data = window.init_data()
+    choices = json.loads(dumps(dict({"sheets": ["11", "12", "13"], "formats": ["pdf", "dwg"], "folder": case["out"], "template": u"{number} {name}", "combine": True, "combined_name": "Set", "open_folder": False}, **more)))
+    plan = window.plan(choices)
+    while window.look()["left"]:
+        pass
+    begun = window.execute(choices)
+    while window.waiting:
+        window.waiting.pop(0)()
+    return data, plan, begun, window
+data, plan, begun, window = run()
+first = window.heard[-1][1]
+again = run(sheets=["11", "12"], delete_singles=True, template=u"{number} {Gr" + unichr(246) + u"sse}")
+known = [script.is_running(*script.this_process()), script.is_running(script.this_process()[0], "1"), script.is_running(999999, "1")]
+# As when Revit froze: a note of a process that is gone, in the middle of a DWG
+target = plan["rows"][0]["files"]["dwg"]["path"]
+gone = script.records.Records((999999, "1"), window.key)
+working = script.files.working_folder(os.path.dirname(target))
+script.files.set_aside(target, working)
+with io.open(target, "w", encoding="utf-8") as stream:
+    stream.write(u"half")
+gone.begin(sheet="11", number="A-1", name=kitchen, format="dwg", how="", path=target, working=working, index=1, of=2, title=doc.Title, year="2026", reports=case["out"], cad=[{"name": kitchen, "view": "x", "linked": True}])
+later = script.SheetExportWindow(doc, settings).init_data()
+with io.open(target, "r", encoding="utf-8") as stream:
+    restored = stream.read()
+memory = script.writer.Outside.memory()
+script.writer.ENOUGH = 1e6
+low = script.writer.Outside.memory()
+script.writer.Outside.rest()
+def there():
+    found = []
+    for folder, folders, names in os.walk(case["out"]):
+        found += [os.path.relpath(os.path.join(folder, name), case["out"]) for name in names + folders]
+    return sorted(found)
+result = {"text": dumps({"title": data["title"], "problems": plan["problems"], "begun": begun, "result": first, "events": [name for name, _ in window.heard], "files": [each for name, each in window.heard if name == "export_file"],
+                         "again": again[3].heard[-1][1], "folder": again[0]["folder"], "known": known, "unfinished": later["unfinished"], "restored": restored, "memory": memory, "low": low, "there": there(),
+                         "left": os.path.exists(working)}).encode("unicode_escape")}
 """
 
 # BIM Help, with names that aren't ASCII in the mail. Nothing is opened: only whether Windows could be asked.
@@ -1897,6 +2039,37 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_tag_doctor_on_netcore(self) -> None:
         self._doctor_run(ironpython.NETCORE)
+
+    def _export_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Output.panel/SheetExport.pushbutton"))
+        out = self.workspace / "exports é" / runtime
+        out.mkdir(parents=True)
+        result, details = self._run(runtime, EXPORT_SCRIPT, {"lib": str(self.lib), "tool": str(tool), "folder": str(self.workspace / "export state" / runtime), "out": str(out)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        kitchen = "Küche 東"
+        self.assertEqual((found["title"], found["problems"], found["begun"], found["folder"]), ("Haus " + kitchen, [], {"started": 6}, str(out)), details)
+        self.assertEqual([(each["name"], each["status"], each["note"]) for each in found["files"]], [
+            (f"A-1 {kitchen}.pdf", "ok", ""), (f"A-1 {kitchen}.dwg", "ok", ""), ("A-2 Bath.pdf", "ok", ""), ("A-2 Bath.dwg", "ok", ""), ("A-3 Fails.pdf", "failed", f"The printer says {kitchen}."),
+            ("A-3 Fails.dwg", "failed", f"The printer says {kitchen}."), ("Set.pdf", "ok", "Without A-3.")], details)
+        self.assertEqual((found["result"]["status"], found["result"]["sentence"], found["events"][-1]), ("partly", "4 files exported, 2 failed. The combined PDF is without A-3.", "export_finished"), details)
+        self.assertEqual((found["again"]["status"], len(found["again"]["deleted"])), ("done", 2), details)
+        combined = Reader((out / "PDF" / "Set.pdf").read_bytes())
+        self.assertEqual([combined.objects[combined.ref(page, "/Contents")].rpartition("% ")[2][:128] for page in combined.pages], ["".join(map(chr, range(128, 256)))] * 2, details)
+        self.assertEqual(found["known"], [True, False, False], details)
+        self.assertEqual((found["restored"], found["left"], len(found["unfinished"])), (kitchen, False, 1), details)
+        self.assertIn(f"CAD that may be on it: {kitchen}.", found["unfinished"][0]["more"], details)
+        self.assertEqual(found["memory"], "", details)
+        self.assertRegex(found["low"], r"^Only [0-9.]+ GB of memory are left, and Revit uses [0-9]+ GB\.", details)
+        self.assertEqual([name for name in found["there"] if not name.startswith("_Export Reports\\") and "stopped" not in name], [
+            "DWG", f"DWG\\A-1 A₀.dwg", f"DWG\\A-1 {kitchen}.dwg", "DWG\\A-2 A₀.dwg", "DWG\\A-2 Bath.dwg", "PDF", f"PDF\\A-1 {kitchen}.pdf", "PDF\\A-2 Bath.pdf", "PDF\\Set.pdf", "_Export Reports"], details)
+
+    def test_sheet_export_on_netfx(self) -> None:
+        self._export_run(ironpython.NETFX)
+
+    def test_sheet_export_on_netcore(self) -> None:
+        self._export_run(ironpython.NETCORE)
 
     def _help_run(self, runtime: str) -> None:
         self._engine(runtime)
