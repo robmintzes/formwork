@@ -652,15 +652,15 @@
   function paintGoes() {
     var on = S.mode !== "run" && !!S.plan && S.plan.ready && !!S.folder.trim();
     var path = S.folder.trim().replace(/([^:\\\/])[\\\/]+$/, "$1");
-    var apart = S.formats === "both" && S.by_format ? ", in the folders PDF and DWG." : ".";
+    var apart = S.formats === "both" && S.by_format ? ", in PDF and DWG folders." : ".";
     ["goes", "goes-foot"].forEach(function (id) {
       var holder = $(id);
       show(holder, on);
       if (!on) return;
       var seen = holder.querySelector(".se-goes__seen");
-      text(seen, "They go to " + shortPath(path) + apart);
+      text(seen, "Folder: " + shortPath(path) + apart);
       seen.title = path;
-      text(holder.querySelector(".sr-only"), "They go to " + path + apart);
+      text(holder.querySelector(".sr-only"), "Folder: " + path + apart);
       text(holder.querySelector(".se-goes__new"), folderIsNew() ? " This folder isn't there yet. Export makes it." : "");
     });
   }

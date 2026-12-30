@@ -708,20 +708,20 @@ assert.deepEqual(choices().raster, []);
 await open();
 const out = $("folder").value;
 for (const id of ["goes", "goes-foot"]) {
-  assert.ok(shown(id), id); assert.equal(heard(id), "They go to " + out + ".");
+  assert.ok(shown(id), id); assert.equal(heard(id), "Folder: " + out + ".");
   assert.equal($(id).querySelector(".se-goes__seen").title, out); assert.equal($(id).querySelector("button").getAttribute("aria-label"), "Change the folder");
 }
 format("both"); await settle();
-assert.equal(heard("goes"), "They go to " + out + ", in the folders PDF and DWG.");
-assert.ok(seen("goes").endsWith(", in the folders PDF and DWG."));
+assert.equal(heard("goes"), "Folder: " + out + ", in PDF and DWG folders.");
+assert.ok(seen("goes").endsWith(", in PDF and DWG folders."));
 tap($("by-format")); await settle();
-assert.equal(heard("goes"), "They go to " + out + ".");
+assert.equal(heard("goes"), "Folder: " + out + ".");
 // Of a long path the middle gives way, not the end; the whole one is its title and what is heard.
 const long = out + "\\a-very-long-name-of-a-client\\a-very-long-name-of-a-project-and-its-phase\\Issued\\2026-12-30";
 typeIn($("folder"), long); await settle();
-assert.ok(seen("goes").startsWith("They go to " + long.slice(0, 3) + "…\\"), seen("goes"));
+assert.ok(seen("goes").startsWith("Folder: " + long.slice(0, 3) + "…\\"), seen("goes"));
 assert.ok(seen("goes").endsWith("\\Issued\\2026-12-30."), seen("goes")); assert.ok(seen("goes").length < 75, seen("goes"));
-assert.equal(heard("goes"), "They go to " + long + "."); assert.equal($("goes").querySelector(".se-goes__seen").title, long);
+assert.equal(heard("goes"), "Folder: " + long + "."); assert.equal($("goes").querySelector(".se-goes__seen").title, long);
 typeIn($("folder"), "\\\\server\\share\\a-very-long-name-of-a-client\\a-very-long-name-of-a-project\\Issued"); await settle();
 assert.equal(seen("goes"), "They go to \\\\server\\share\\…\\Issued.");
 // Change puts the keyboard into the folder's field.
