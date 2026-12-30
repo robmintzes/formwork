@@ -16,8 +16,10 @@ from tests.support import curve_boolean, revit_curves, revit_regions
 from tests.support.revit_regions import Canceled, Line, View, XYZ, box, circle, draw, ellipse
 from tests.test_tool_ports import profile
 
-regions = types.ModuleType("regions")
+regions, offsets = types.ModuleType("bimxbert_boolean_regions"), types.ModuleType("offsets")
 exec(compile(render_template(TOOL, "regions.py", template_values(profile("bimxbert"), TOOL)), "regions.py", "exec"), regions.__dict__)
+with mock.patch.dict("sys.modules", {"bimxbert_boolean_regions": regions}):
+    exec(compile(render_template(TOOL, "offsets.py", template_values(profile("bimxbert"), TOOL)), "offsets.py", "exec"), offsets.__dict__)
 Segment, Arrangement, NoRegions, TAU = regions.Segment, regions.Arrangement, regions.NoRegions, regions.TAU
 
 
@@ -51,6 +53,22 @@ class RegionTests(unittest.TestCase):
             self.assertEqual(len(found), len(areas))
             for one, other in zip(found, sorted(areas, reverse=True)):
                 self.assertAlmostEqual(one, other, 5)
+
+    def test_arcs_of_one_circle_that_overlap(self) -> None:
+        def arc(start, sweep):
+            a, b = [(3 * math.cos(math.radians(angle)), 3 * math.sin(math.radians(angle))) for angle in (start, start + sweep)]
+            return Segment(a, b, 0, (0, 0), math.radians(sweep))
+        for sweeps in (((0, 250), (200, 200)), ((0, 250), (40, -200)), ((10, 300), (200, 250), (0, 45))):
+            found = Arrangement([arc(*each) for each in sweeps])
+            self.assertEqual([round(region.area, 6) for region in found.regions], [round(9 * math.pi, 6)])
+
+    def test_a_line_that_ends_inside(self) -> None:
+        found = Arrangement(square(0, 0, 10) + path((0, 5), (5, 5), (5, 7)))
+        self.assertEqual((len(found.regions), len(found.regions[0].outer), found.regions[0].area), (1, 5, 100))
+
+    def test_a_point_as_high_as_a_corner(self) -> None:
+        region = Arrangement(path((0, 5), (5, 0), (10, 5), (5, 10), (0, 5))).regions[0]
+        self.assertEqual([region.contains(point) for point in ((5, 5), (-5, 5), (15, 5), (4, 10), (6, 0))], [True, False, False, False, False])
 
     def test_random_drawings_add_up(self) -> None:
         """All regions together are as large as what is inside of any of the curves, measured by throwing darts."""
@@ -86,6 +104,36 @@ class RegionTests(unittest.TestCase):
         there = Arrangement(square(0, 0, 10) + square(2, 2, 2))
         self.assertEqual([len(loops) for loops in there.region_groups([0])], [2])
         self.assertEqual([len(loops) for loops in there.region_groups([0, 1])], [1])
+
+
+class OffsetTests(unittest.TestCase):
+    def refused(self, group, original, offset) -> str:
+        with self.assertRaises(NoRegions) as caught:
+            offsets.validate_group(group, original, offset)
+        return str(caught.exception)
+
+    def test_what_comes_out_has_to_be_the_same_shape(self) -> None:
+        outline, hole = square(0, 0, 10), [edge.reverse() for edge in square(4, 4, 2)][::-1]
+        offsets.validate_group([square(-0.5, -0.5, 11), [edge.reverse() for edge in square(4.5, 4.5, 1)][::-1]], [outline, hole], 0.5)
+        for group, original, offset in (([[]], [outline], 1), ([square(1, 1, 8)[:3]], [outline], -1), ([square(0, 0, 10)], [outline], 1), ([[edge.reverse() for edge in square(-1, -1, 12)][::-1]], [outline], 1),
+                                        ([square(3, 3, 4), [edge.reverse() for edge in square(1, 1, 8)][::-1]], [outline, hole], -3), ([square(-3, -3, 16)], [square(-3, -3, 16)], 0.1)):
+            self.assertRegex(self.refused(group, original, offset), "too large for this shape")
+
+    def test_a_hole_that_reaches_the_outline(self) -> None:
+        def hole(*of):
+            return [edge.reverse() for edge in square(*of)][::-1]
+        self.assertRegex(self.refused([square(1, 1, 8), hole(0.5, 3, 4)], [square(0, 0, 10), hole(1.5, 4, 2)], -1), "too large for this shape")
+
+    def test_round_corners_are_fine(self) -> None:
+        corner = Segment((-1, 0), (0, -1), 0, (0, 0), math.pi / 2)
+        self.assertTrue(offsets.comes_from(corner, square(0, 0, 10), 1.0))
+        self.assertFalse(offsets.comes_from(corner, square(5, 5, 10), 1.0))
+
+    def test_regions_stay_apart(self) -> None:
+        offsets.validate_disjoint([[square(0, 0, 2)], [square(3, 0, 2)]])
+        for others in ([square(1, 1, 2)], [square(0.5, 0.5, 1)], [square(-1, -1, 5)]):
+            with self.assertRaisesRegex(NoRegions, "would overlap"):
+                offsets.validate_disjoint([[square(0, 0, 2)], others])
 
 
 class BooleanCase(unittest.TestCase):
@@ -188,7 +236,17 @@ class WindowTests(BooleanCase):
             self.assertEqual(answer["made"], "")
             self.assertRegex(answer["why"], "^The selected curves can't be deleted. .*" + why)
             self.doc.square[0].Pinned, self.doc.square[0].GroupId, self.doc.square[0].attached = False, revit_curves.NONE, []
+        self.doc.IsWorkshared, self.doc.borrowed = True, [self.doc.square[1].Id]
+        self.assertRegex(self.make(window, [0], delete=True)["why"], "One of them is being edited by someone else.")
+        self.doc.IsWorkshared, real = False, self.doc.Delete
+        self.doc.Delete = lambda which: real(which)[1:]
+        self.assertRegex(self.make(window, [0], delete=True)["why"], "did not delete all of the selected curves")
+        self.doc.Delete = real
         self.assertEqual(self.make(window, [0], delete=False)["made"], "11 lines", "none of that matters when they stay")
+
+    def test_dimensions_that_revit_makes_by_itself_may_go(self) -> None:
+        self.doc.square[0].attached.append(revit_curves.Thing(self.doc, "Automatic", "OST_WeakDims"))
+        self.assertEqual(self.make(self.window(), [3], output="fills", delete=True)["made"], "1 filled region")
 
     def test_what_goes_too_without_a_word_calls_it_off(self) -> None:
         self.doc.goes_too = [self.doc.round[0]]
@@ -213,6 +271,35 @@ class WindowTests(BooleanCase):
         self.assertRegex(self.preview(window, [0, 1], output="fills", offset="3\"", combine=False)["problem"], "would overlap")
         self.assertRegex(self.preview(self.window(*draw(self.doc, ellipse(0, 0, 4, 2))), [0], offset="1'")["problem"], "elliptical edge")
         self.assertRegex(self.preview(self.window(), [0], offset="1'")["problem"], "Revit can't offset this shape")
+
+    def test_lines_with_an_offset_keep_their_style(self) -> None:
+        there = draw(self.doc, *box(0, 0, 5, 5), circle(20, 20, 3))
+        there[-1].LineStyle = self.doc.styles[-1]
+        window = self.window(*there)
+        self.make(window, [0], offset="3\"")
+        self.assertEqual(({line.LineStyle._name for line in window.new}, {round(line.GeometryCurve.Radius, 6) for line in window.new}), ({"Medium Lines"}, {3.25}))
+
+    def test_lines_that_cant_keep_their_style(self) -> None:
+        window = self.window()
+        real = window.selected.offset
+        for change in (lambda loop: loop[:-1], lambda loop: loop[1:] + loop[:1]):
+            window.selected.offset = lambda loop, feet: change(real(loop, feet))
+            self.assertRegex(self.preview(window, [3], offset="3\"")["problem"], "can't take the style of the old ones")
+
+    def test_arcs_that_run_the_other_way(self) -> None:
+        half = circle(0, 0, 4, 0.0, math.pi)
+        half.YDirection, half.Normal = half.YDirection * -1.0, half.Normal * -1.0
+        window = self.window(*draw(self.doc, half, Line(XYZ(-4, 0), XYZ(4, 0))))
+        self.assertEqual(window.init_data()["regions"][0]["area"], "{:.2f} SF".format(8 * math.pi))
+        self.make(window, [0])
+        self.assertEqual({round(line.GeometryCurve.Evaluate(0.5, True).Y, 4) <= 0 for line in window.new}, {True})
+
+    def test_an_ellipse_as_a_hole(self) -> None:
+        window = self.window(*(self.doc.square + draw(self.doc, ellipse(5, 5, 3, 2))))
+        self.assertEqual(self.make(window, [0], output="masks")["made"], "1 masking region")
+        for curve in self.regions()[0].loops[1]:
+            point = curve.Evaluate(0.5, True) - XYZ(5, 5)
+            self.assertAlmostEqual((point.X / 3) ** 2 + (point.Y / 2) ** 2, 1, 6)
 
     def test_an_ellipse_stays_one(self) -> None:
         for turned in (1, -1):
@@ -255,14 +342,21 @@ class WindowTests(BooleanCase):
     def test_only_the_last_preview_can_be_made(self) -> None:
         window = self.window()
         first = self.preview(window, [0])["revision"]
-        self.preview(window, [])
-        for revision in (first, window.revision, None):
-            with self.assertRaisesRegex(ValueError, "The preview has changed"):
-                window.execute(revision)
+        for selected in ([], [1]):
+            self.preview(window, selected)
+            for revision in (first, None) + ((window.revision,) if not selected else ()):
+                with self.assertRaisesRegex(ValueError, "The preview has changed"):
+                    window.execute(revision)
+        self.selection.picks = [self.doc.square]
+        window.pick_again()
+        with self.assertRaisesRegex(ValueError, "The preview has changed"):
+            window.execute(window.revision)
 
     def test_curves_that_change_meanwhile(self) -> None:
         window = self.window()
         revision = self.preview(window, [3])["revision"]
+        window.project_changed(None, types.SimpleNamespace(GetDocument=lambda: revit_regions.project()))
+        self.assertFalse(window.changed, "that is another project")
         window.project_changed(None, types.SimpleNamespace(GetDocument=lambda: self.doc))
         self.doc.round[0].GeometryCurve = circle(10, 5, 3)
         answer = window.execute(revision)
@@ -413,6 +507,14 @@ class OldFamilyTests(BooleanCase):
         data = window.init_data()
         self.assertEqual((data["outputs"], data["note"]), (["lines"], "Revit makes filled regions in such a family since 2023. Revit makes masking regions for add-ins since 2024."))
         self.assertEqual(self.preview(window, [3], output="fills")["what"], "4 lines")
+
+
+class OldProjectTests(BooleanCase):
+    made = {"year": "2022"}
+
+    def test_a_project_in_revit_2022(self) -> None:
+        data = self.window().init_data()
+        self.assertEqual((data["outputs"], data["note"]), (["lines", "fills"], "Revit makes masking regions for add-ins since 2024."))
 
 
 class PlainTests(BooleanCase):

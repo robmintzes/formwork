@@ -1244,9 +1244,28 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   open view.
 - **Verification:** `tests/test_selection_3d.py` on a stand-in for Revit; `tests/test_selection_3d_page.py`; its Python on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 
+## R33 - Curve Boolean (2026-12-30)
+
+- **Authorization:** Rob, 2026-12-30. MIT: no third-party code in it.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R33). SHA-256:
+  - `script.py`: `630cd35d8dcde9fb5d040be58388cc47e84b7733107ffb3de39434b3a6a0ef7a`
+  - `boolean_geometry.py`: `3e323a44bd69dbe3c5c306dfe5837dd61a7644eab65a564f1edc0942966f073e`
+  - `offset_geometry.py`: `0eddf35496aa300e73a2ded64b70adb6e4645f183e49a5073241b194c5136d5d`
+  - `revit_adapter.py`: `7d59e2ce564ee8810d64ca7334a02c507c7ce9aec5ca7dc7dc0b2a9175a43ee6`
+- **Kept as it is:** the geometry that finds the regions and follows their edges, with plainer words when it can't. Lines, arcs and ellipses stay exact.
+- **Kept:** up to 200 curves of one kind on one plane; regions that are taken in and out by a click; lines, filled regions and masking regions; a type for all regions and others for single ones; combining; an offset by Revit; the line around
+  regions; deleting the selected curves when asked to, and never anything that hangs on them.
+- **Not taken:** picking regions in Revit's own view, and the preview that is drawn there with DirectContext3D. The window has a drawing that is panned and zoomed instead. A fill is shown by its color and not by its pattern.
+- **Written anew:** new lines are drawn by the kit, as in Segment Slicer, so that they also take over worksets, reference settings and family parameters.
+- **Changed:** Revit's warnings are shown, and only errors take the result back. The source took everything back at any warning but the one about overlapping lines. An offset so large that a small shape comes out turned around is refused.
+  When curves change in Revit while the window is open, their regions are shown again; the source asked to start over. What was chosen is remembered.
+- **Verification:** `tests/test_curve_boolean.py`, also with random drawings that are measured by throwing darts, on a stand-in for Revit; `tests/test_curve_boolean_page.py`; its Python on pyRevit's IronPython on both .NET runtimes. **The
+  port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R32, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R33, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

@@ -31,7 +31,13 @@ class View(Element):
         return self._name
 
 
-Ellipse.CreateCurve = staticmethod(lambda center, across, up, x, y, start, end: Ellipse(center, across, up, start, end, x, y))
+def _part_of_ellipse(center, across, up, x, y, start, end):
+    if not start < end:
+        raise BadArgument("The start parameter must be less than the end parameter.")
+    return Ellipse(center, across, up, start, end, x, y)
+
+
+Ellipse.CreateCurve = staticmethod(_part_of_ellipse)
 
 
 class CurveLoop(object):
