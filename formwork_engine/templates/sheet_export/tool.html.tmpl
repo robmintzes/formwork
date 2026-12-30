@@ -19,7 +19,6 @@
   <div class="ws-header__tools">
     <span class="ws-status" id="tool-state">Reading the project…</span>
     <button class="ws-motion" id="btn-motion" type="button" aria-pressed="true"><span class="ws-motion__switch" aria-hidden="true"><span class="ws-motion__thumb"></span></span><span id="motion-label">Motion on</span></button>
-    <span class="usage" data-usage="reusable"></span>
   </div>
   <img class="ws-wordmark" src="https://{{ assets_host }}/wordmark-light.svg" alt="{{ logo_alt }}">
 </header>
@@ -29,7 +28,7 @@
       <section class="ws-step" id="step-sheets" aria-labelledby="title-sheets">
         <h2 id="title-sheets"><span class="ws-step__index" aria-hidden="true">01</span> Sheets</h2>
         <span class="ws-field__label" id="which-label">Which</span>
-        <button class="se-menubtn" id="btn-which" type="button" aria-describedby="which-why"><span id="which-words"></span><span class="se-menubtn__mark" aria-hidden="true">▾</span></button>
+        <button class="se-menubtn" id="btn-which" type="button" aria-labelledby="which-label which-words" aria-describedby="which-why"><span id="which-words"></span><span class="se-menubtn__mark" aria-hidden="true">▾</span></button>
         <div class="ws-menu se-menu" id="which-menu" aria-labelledby="which-label"></div>
         <p class="se-quiet se-quiet--ink" id="which-why" hidden></p>
         <input class="se-input se-search" id="search" type="search" autocomplete="off" spellcheck="false" aria-label="Search the sheets" placeholder="Search by number or name">
@@ -37,6 +36,7 @@
           <label class="se-pick"><input type="checkbox" id="chk-all"><span id="all-words">All sheets</span></label>
           <span class="se-quiet" id="count-words"></span>
         </div>
+        <button class="se-skip" id="btn-skip-sheets" type="button">Skip the list of sheets</button>
         <ul class="se-sheets" id="sheet-list" aria-label="Sheets. Shift and a click chooses all up to there."></ul>
         <p class="se-quiet" id="none-found" hidden></p>
       </section>
@@ -55,6 +55,7 @@
             <input class="se-input" id="folder" type="text" autocomplete="off" spellcheck="false">
             <button class="btn btn--secondary se-browse" id="btn-browse" type="button">Browse</button>
           </div>
+          <p class="se-quiet se-quiet--ink" id="folder-new" hidden>This folder isn't there yet. Export makes it.</p>
         </div>
         <div id="pdf-box">
           <div class="ws-field">
@@ -91,11 +92,12 @@
       <section class="ws-step se-last" id="step-names" aria-labelledby="title-names">
         <h2 id="title-names"><span class="ws-step__index" aria-hidden="true">03</span> File names</h2>
         <span class="ws-field__label" id="names-label">Named as</span>
-        <button class="se-menubtn" id="btn-names" type="button" aria-describedby="example"><span id="names-words"></span><span class="se-menubtn__mark" aria-hidden="true">▾</span></button>
+        <button class="se-menubtn" id="btn-names" type="button" aria-labelledby="names-label names-words" aria-describedby="example"><span id="names-words"></span><span class="se-menubtn__mark" aria-hidden="true">▾</span></button>
         <div class="ws-menu se-menu se-menu--names" id="names-menu" aria-labelledby="names-label"></div>
         <div class="ws-field">
           <label for="template">Template</label>
           <input class="se-input" id="template" type="text" autocomplete="off" spellcheck="false" aria-describedby="example">
+          <p class="ws-problem" id="template-problem" hidden></p>
         </div>
         <button class="ws-tool se-link" id="btn-insert" type="button">Put a parameter in <span aria-hidden="true">▾</span></button>
         <div class="ws-menu se-menu" id="insert-menu" aria-label="Parameters"></div>
@@ -111,7 +113,10 @@
       <div class="se-top" id="top">
       <div class="se-head">
         <h2 id="headline" tabindex="-1">Reading the project…</h2>
-        <p class="se-quiet" id="looking" hidden></p>
+        <div class="se-goes se-goes--head" id="goes" hidden>
+          <p class="se-goes__line"><span class="se-goes__seen" aria-hidden="true"></span><span class="sr-only"></span><span class="se-goes__new"></span></p>
+          <button class="ws-tool se-link" type="button" aria-label="Change the folder">Change</button>
+        </div>
         <ul class="se-problems" id="problems" hidden></ul>
       </div>
       <section class="se-progress" id="progress" aria-label="How far the export is" hidden>
@@ -119,8 +124,8 @@
         <p class="se-progress__now" id="now-words"></p>
         <p class="se-quiet se-quiet--ink" id="time-words"></p>
         <div class="se-notice" id="frozen" hidden>
-          <p><strong>Revit may have frozen.</strong> <span id="frozen-words"></span></p>
-          <p>If nothing happens, you can end Revit in Task Manager. The next time you open Sheet Export, it says which sheet it was.</p>
+          <p><strong>Revit may have frozen.</strong> <span id="frozen-words"></span> A large sheet can take this long, so wait if you can.</p>
+          <p>If you end Revit in Task Manager, the files that are done stay, but changes that aren't saved are lost. The next time you open Sheet Export, it says which sheet it was.</p>
         </div>
         <p class="se-failed-so-far" id="failed-so-far" hidden></p>
       </section>
@@ -129,17 +134,23 @@
         <p class="se-result__sentence" id="result-sentence"></p>
         <ul class="se-failures" id="failures" aria-label="Files that failed" hidden></ul>
         <div class="se-actions">
+          <button class="btn btn--secondary" id="btn-choose" type="button" hidden></button>
           <button class="btn btn--secondary" id="btn-folder" type="button">Open the folder</button>
           <button class="btn btn--secondary" id="btn-combined" type="button" hidden>Open the combined PDF</button>
           <button class="btn btn--secondary" id="btn-report" type="button" hidden>Open the report</button>
           <button class="ws-tool se-link" id="btn-names-again" type="button">Show the names again</button>
+          <button class="ws-tool se-link" id="btn-dismiss" type="button" hidden>Dismiss</button>
         </div>
       </section>
       <ul class="se-notes" id="notes" hidden></ul>
+      <p class="se-line" id="raster-kept" hidden><span id="raster-kept-words"></span> <button class="ws-tool se-link" id="btn-raster-back" type="button">Set them back</button></p>
+      <p class="se-line se-savefirst" id="save-first" hidden>Save the project first: Revit doesn't react while it exports.</p>
       <div class="se-tools" id="tools" hidden>
         <label class="ws-check" id="only-row" hidden><input type="checkbox" id="only-problems"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Only sheets with a problem</span></label>
         <button class="ws-tool se-link" id="btn-template-all" type="button" hidden>Use the template for all</button>
+        <p class="se-removed" id="removed" hidden><span id="removed-words"></span> <button class="ws-tool se-link" id="btn-put-back" type="button">Put them back</button></p>
       </div>
+      <button class="se-skip" id="btn-skip-files" type="button" hidden>Skip the list of files</button>
       <table class="se-table" id="table" role="table" aria-label="Files of each sheet" hidden>
         <thead role="rowgroup">
           <tr role="row">
@@ -152,15 +163,21 @@
         </thead>
         <tbody id="rows" role="rowgroup"></tbody>
       </table>
+      <p class="se-skip" id="files-end" tabindex="-1" hidden>End of the list of files</p>
     </div>
   </section>
 </main>
-<footer class="ws-actions">
+<footer class="ws-actions" id="actions">
   <div class="ws-actions__note se-foot" id="foot">
     <span id="action-note">Reading the project…</span>
     <button class="ws-tool se-link" id="btn-goto" type="button" hidden></button>
   </div>
-  <div class="se-buttons">
+  <div class="se-buttons" id="buttons">
+    <div class="se-far" id="far" aria-hidden="true" hidden><span id="far-words"></span><span class="se-bar"><span class="se-bar__fill" id="far-fill"></span></span><span id="far-time"></span></div>
+    <div class="se-goes se-goes--foot" id="goes-foot" hidden>
+      <p class="se-goes__line"><span class="se-goes__seen" aria-hidden="true"></span><span class="sr-only"></span><span class="se-goes__new"></span></p>
+      <button class="ws-tool se-link" type="button" aria-label="Change the folder">Change</button>
+    </div>
     <p class="se-short" id="short-note" aria-hidden="true"></p>
     <button class="ws-tool se-link se-short-goto" id="btn-goto-short" type="button" hidden></button>
     <button class="btn btn--secondary" id="btn-close" type="button">Close</button>
