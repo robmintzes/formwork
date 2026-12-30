@@ -13,6 +13,7 @@
   var GUARD_MS = 500;         // after a list opens, its action button takes no press
   var ENDED_MS = 1000;        // after a loop ends, Escape may still be meant for it
   var MANY_VIEWS = 10;        // a refresh of more is looked at first
+  var MANY_LINKS = 6;         // of more, only those that the user is asked about are shown at first
   var ONE_COLUMN = "(max-width: 760px)";
   var ACTIONS = {
     refresh: { verb: "Refresh", doing: "refreshing", done: "refreshed" },
@@ -45,7 +46,7 @@
   var S = {
     data: null, scope: "", list: null, listScope: "", stamp: 0, changed: false, hasRead: false,
     loop: "", run: 0, progress: null, stopping: false, ending: false, waitTimer: null, everything: false, acting: null,
-    show: "all", group: "problem", open: {}, shown: {}, unchecked: {}, more: false,
+    show: "all", group: "problem", open: {}, shown: {}, unchecked: {}, more: false, allLinks: false,
     failure: "", failed: "", notice: "", lead: "", after: "", broken: "", guard: "", guardTimer: null,
     away: false, asking: false, naming: false, outcome: null, report: "", drawn: {}, parts: {},
     listWords: "", stoppedRead: false, ended: null, armed: false, said: "", pending: null
@@ -329,7 +330,9 @@
     switches.setAttribute("aria-labelledby", title.id);
     switches.setAttribute("aria-describedby", "why-" + number);
     make("span", "ws-segment__indicator", "", switches).setAttribute("aria-hidden", "true");
-    [["ours", "Yours"], ["theirs", "Another firm's"]].forEach(function (side) {
+    // Up and down would be meant for the rail, and an answer is remembered. Left, right and Space answer.
+    switches.addEventListener("keydown", function (event) { if (event.key === "ArrowUp" || event.key === "ArrowDown") event.preventDefault(); });
+    [["ours", "Your firm's"], ["theirs", "Another firm's"]].forEach(function (side) {
       var label = make("label", "", "", switches), input = make("input", "", "", label);
       input.type = "radio";
       input.name = "td-link-" + number;
@@ -342,9 +345,11 @@
     var why = make("p", "td-links__why" + (each.whose ? "" : " td-links__why--ask"), each.why + (each.whose ? "" : " Whose is it?"), item);
     why.id = "why-" + number;
   }
-  function openLinks() { return S.list ? S.list.links.filter(function (each) { return !each.whose; }) : []; }
+  // Those that the list depends on, and of which nobody can tell whose they are.
+  function openLinks() { return S.list ? S.list.links.filter(function (each) { return !each.whose && each.matters; }) : []; }
   function paintLinks() {
-    var links = S.list ? S.list.links : [], listed = !$("step-show").hidden, open = openLinks().length;
+    var links = S.list ? S.list.links : [], listed = !$("step-show").hidden, open = links.filter(function (each) { return !each.whose; }).length;
+    var shown = S.allLinks || links.length <= MANY_LINKS ? links : links.filter(function (each) { return each.asked; });
     show($("step-links"), links.length > 0);
     mark($("step-where"), "td-last", !listed && !links.length);
     mark($("step-show"), "td-last", !links.length);
@@ -352,22 +357,36 @@
     if (!links.length) return;
     text($("index-links"), listed ? "03" : "02");
     text($("links-words"), open ? "Tag Doctor can't tell if " + (links.length === 1 ? "this link is" : (open === 1 ? "one" : num(open)) + " of these links " + (open === 1 ? "is" : "are")) +
-      " yours. Say it once, and it is remembered for this project." : "Tag Doctor compares each link with this project. If it is wrong about one, say so here.");
-    var key = JSON.stringify(links);
+      " your firm's. Say it once: it is remembered for this project on this computer." : "Tag Doctor compares each link with this project. If it is wrong about one, say so here.");
+    show($("btn-more-links"), shown.length < links.length);
+    text($("btn-more-links"), "Show " + num(links.length - shown.length) + (shown.length ? " more" : " links"));
+    var key = JSON.stringify(shown);
     if (S.drawn.links === key) return;
     S.drawn.links = key;
     rebuild($("links"), function () {
-      links.forEach(function (each, number) { linkRow($("links"), each, number); });
+      shown.forEach(function (each, number) { linkRow($("links"), each, number); });
       ui.wireSegments($("links"));
     });
   }
-  // The question stands in the rail, which can be out of sight.
-  function toLinks() {
-    var open = openLinks()[0];
-    if (S.loop || S.broken || !open) return;
-    var first = controlAt($("links"), "link ours " + open.name);
-    first.closest("li").scrollIntoView({ block: "nearest" });
-    focusOn(first);
+  function linkNamed(name) { return S.list ? S.list.links.filter(function (each) { return each.name === name; })[0] : undefined; }
+  // The switches are in the rail, which can be out of sight.
+  function toLink(each) {
+    if (S.loop || S.broken || !each) return;
+    if (!controlAt($("links"), "link ours " + each.name)) {
+      S.allLinks = true;
+      paint();
+    }
+    var side = controlAt($("links"), "link " + (each.whose || "ours") + " " + each.name);
+    side.closest("li").scrollIntoView({ block: "nearest" });
+    ui.revealSetting(side);
+  }
+  // The answer is given where the pointer is, so what was pressed stays there, whatever comes and goes above it.
+  function inPlace(change) {
+    var held = document.activeElement, before = held && $("links").contains(held) ? held.getBoundingClientRect().top : null;
+    change();
+    var moved = before === null || !$("links").contains(document.activeElement) ? 0 : document.activeElement.getBoundingClientRect().top - before;
+    if (moved && oneColumn()) window.scrollBy(0, moved);
+    else if (moved) $("rail-scroll").scrollTop += moved;
   }
   function setOwner(name, whose) {
     if (S.broken || S.loop) return;
@@ -375,9 +394,11 @@
     S.notice = "";
     bridge.call("set_owner", { name: name, whose: whose }).then(function (list) {
       if (!live(run)) return;
-      takeList(list);
-      paint();
-      say(name + (whose === "ours" ? " is yours. " : " is another firm's. ") + sentence(headline().words));
+      inPlace(function () {
+        takeList(list);
+        paint();
+      });
+      say(name + (whose === "ours" ? " is your firm's. " : " is another firm's. ") + sentence(headline().words));
     }, function (error) {
       report("set_owner failed: " + reasonOf(error), error.stack);
       if (!live(run)) return;
@@ -517,6 +538,12 @@
     var title = make("h4", "td-card__title", cause.title, card);
     title.id = "title-" + number;
     if (fix) make("p", "td-card__fix", fix, card);
+    var there = cause.link && linkNamed(cause.link);
+    if (there) {
+      var whose = link("td-calls", there.whose ? "Not so? Say whose it is" : "Say whose it is", card);
+      whose.setAttribute("data-at", "whose " + cause.id);
+      whose.addEventListener("click", function () { toLink(linkNamed(cause.link)); });
+    }
     var parts = S.parts[cause.id] = { cause: cause, card: card, title: title.id }, open = !!S.open[cause.id];
     var can = cause.action ? canWords(cause) : "";
     if (can) make("p", "td-card__can", can, card);
@@ -655,7 +682,10 @@
     text($("headline-scope"), other ? "The list is for " + S.listWords + ". Look again to see " + scopeWords(S.scope) + "." : "");
     show($("headline-scope"), other);
     var open = S.loop ? [] : openLinks();
-    if (open.length) text($("links-ask"), "Tag Doctor can't tell if " + (open.length === 1 ? open[0].name + " is" : num(open.length) + " of the links are") + " yours.");
+    if (open.length) {
+      text($("links-ask"), "Tag Doctor can't tell if " + (open.length === 1 ? open[0].name + " is" : num(open.length) + " of the links are") +
+        " your firm's. What it says of the tags there depends on that.");
+    }
     show($("headline-links"), open.length > 0);
   }
   function everything() { return S.more || !S.list.reading.sheets; }
@@ -886,7 +916,7 @@
     S.open = {};
     S.shown = {};
     S.show = "all";
-    S.more = S.hasRead = S.stoppedRead = S.changed = false;
+    S.more = S.hasRead = S.stoppedRead = S.changed = S.allLinks = false;
     S.progress = { done: 0, of: null };
     paint();
     toPane("progress");
@@ -908,7 +938,8 @@
         paint();
         $("sheet").scrollTop = 0;
         toPane("headline-block");
-        say(sentence(headline().words) + " " + sentence(headline().quiet) + (S.list.reading ? " " + readingWords(S.list.reading) : ""));
+        say(sentence(headline().words) + " " + sentence(headline().quiet) + (S.list.reading ? " " + readingWords(S.list.reading) : "") +
+          (openLinks().length ? " " + $("links-ask").textContent : ""));
       });
     }, failedCall(run, "look")).catch(breakDown);
   }
@@ -1369,7 +1400,13 @@
       if (S.list && S.list.reading) read(everything());
     });
     on("btn-stop", "click", stopLoop);
-    on("btn-links", "click", toLinks);
+    on("btn-links", "click", function () { toLink(openLinks()[0]); });
+    on("btn-more-links", "click", function () {
+      var before = $("links").querySelectorAll("li").length;
+      S.allLinks = true;
+      paint();
+      focusOn($("links").querySelectorAll("li")[before].querySelector("input"));
+    });
     on("btn-look", "click", press);
     on("btn-close", "click", close);
     on("btn-goto", "click", toReport);

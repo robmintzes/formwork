@@ -181,7 +181,8 @@ def key_of(doc):
         cloud = doc.GetCloudModelPath()
         return u"cloud:{}/{}".format(cloud.GetProjectGUID(), cloud.GetModelGUID())
     central = doc.GetWorksharingCentralModelPath() if doc.IsWorkshared else None
-    return ((DB.ModelPathUtils.ConvertModelPathToUserVisiblePath(central) if central is not None else "") or doc.PathName or "").lower()
+    has_one = central is not None and not central.Empty             # a detached copy has none, and neither has a project whose worksets are new
+    return ((DB.ModelPathUtils.ConvertModelPathToUserVisiblePath(central) if has_one else "") or doc.PathName or "").lower()
 
 
 # -- what is looked up once --------------------------------------------------------------------

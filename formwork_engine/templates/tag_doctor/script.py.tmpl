@@ -44,8 +44,9 @@ class TagDoctorWindow(WebToolWindow):
         # Whether all was looked at, the numbers of the views whose tags were read, the ids of tags that were refreshed since, which have to be drawn in their place first, and what Revit didn't show in
         # a view that it had drawn: reader.Project's ``unseen``.
         self.finished, self.read, self.undrawn, self.unseen = False, set(), set(), set()
-        # Of the links: what Revit says of the project and of each, as owners.guess wants it, what the user said of them, and what comes out of both.
-        self.signs, self.answers, self.owners = (None, {}), {}, {}
+        # Of the links: what Revit says of the project and of each, as owners.guess wants it, what the user said of them, what comes out of both, and the names of those that the user was asked about
+        # when the tags were looked at. They come first in the list, and stay there once they are answered.
+        self.signs, self.answers, self.owners, self.asked = (None, {}), {}, {}, set()
         self.is_back = True         # whether Revit went back to the user's view after the last reading
         self.tour, self.revision, self.changed = None, 0, False
         WebToolWindow.__init__(self)
@@ -116,6 +117,7 @@ class TagDoctorWindow(WebToolWindow):
         self.signs = reader.signs_of(self.doc, self.doc.Title), dict((link["name"], reader.signs_of(link["doc"], link["name"])) for link in self.project.links)
         self.answers = dict(list(owners.answers_in(remembered.read(LINKS), self._key()).items()) + list(self.answers.items()))
         self.owners = owners.guess(self.signs[0], self.signs[1], self.answers)
+        self.asked = set(name for name, each in self.owners.items() if not each["whose"])
         remembered.write("tag-doctor", {"scope": scope})
         return {"of": self.of}
 
@@ -185,10 +187,11 @@ class TagDoctorWindow(WebToolWindow):
 
     @expose
     def results(self):
-        """The list: {"revision", "causes": [{"id", "finding", "title", "fix", "action": "refresh", "reattach", "delete" or "", "views": how many views they belong to, "time": about how
+        """The list: {"revision", "causes": [{"id", "finding", "title", "fix", "action": "refresh", "reattach", "delete" or "", "link": the one that the fix speaks of, "views": how many views they belong to, "time": about how
         long it takes to open those, "rows": [{"id", "tag", "prints": what it says, or None when nobody
         knows, "on", "owner": number of the view that it belongs to, "view": the name of the one that shows it, "sheet", "sheet_name", "what"}]}], "counts": {finding: how many}, "wrong": how many print wrong, "fine", "checked", "changed": whether the project has changed since,
-        "links": [{"name", "whose": "ours", "theirs" or "" when nobody can tell, "why"}] of those that tags are on,
+        "links": [{"name", "whose": "ours", "theirs" or "" when nobody can tell, "why", "asked": whether nobody could tell when the tags were looked at, "matters": whether the list depends on
+        whose it is}] of those that tags are on,
         "reading": what can still be read by opening sheets, or None: {"tags", "sheets", "time": in words, "more": tags in views that are on no sheet, "views": how many of those, "time_all"}}."""
         self._at_home()
         model = self._model()
@@ -199,7 +202,7 @@ class TagDoctorWindow(WebToolWindow):
         asked = "id", "tag", "prints", "on", "owner", "view", "sheet", "sheet_name", "what"
         causes = [dict(cause, rows=[dict((key, row[key]) for key in asked) for row in cause["rows"]]) for cause in model["causes"]]
         there = set(each["link"] for tag in self.tags.values() for each in tag["on"]) & set(self.owners)
-        links = [dict(self.owners[name], name=name) for name in sorted(there, key=natural)]
+        links = [dict(self.owners[name], name=name, asked=name in self.asked, matters=name in model["matters"]) for name in sorted(there, key=lambda name: (name not in self.asked, natural(name)))]
         return dict(dict((key, model[key]) for key in ("counts", "wrong", "fine", "checked")), revision=self.revision, causes=causes, changed=self.changed, reading=reading, links=links)
 
     # -- whose model a link is

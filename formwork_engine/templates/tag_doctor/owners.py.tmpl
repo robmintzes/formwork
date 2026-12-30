@@ -13,11 +13,17 @@ import re
 __author__ = {{ author_literal }}
 
 OURS, THEIRS = "ours", "theirs"
-ANSWERED = "You said so."
+ANSWERED, NOTHING = "You said so.", "Nothing to go by."
+FIRMS = {OURS: "your firm's", THEIRS: "another firm's"}
 DEFAULTS = "shared levels and grids", "workset1"        # what Revit itself calls the first two. In another language they only make for fewer guesses
-FEW = 3                                                 # names that can be the same by accident are fewer
-# Starts of names that say what is in a workset, and not whose it is.
-DISCIPLINES = "ar", "arc", "arch", "id", "int", "st", "str", "struct", "me", "mep", "mech", "el", "elec", "pl", "plumb", "fp", "ffe", "la", "land", "ci", "civ", "civil", "link", "links"
+HABIT = 3                                               # names with the same start: with fewer it is no habit of a firm
+MANY = 5                                                # names that are the same. Every firm has Walls, Floors and Furniture, so fewer say nothing
+# Starts that say what is in a workset, where in the building or where it comes from, and not whose it is.
+NO_FIRMS = (
+    "ar arc arch architecture architectural id int interior interiors ext exterior st str struct structure structural me mep mech mechanical el elec electrical pl plumb plumbing fp fire ffe furniture "
+    "lighting la land landscape ci civ civil site core shell bldg building tower wing level floor area zone phase link links linked lnk rvt cad dwg ifc xref model models shared").split()
+LEGAL = "llc", "llp", "lp", "inc", "ltd", "limited", "pc", "pllc", "plc", "corp", "co", "gmbh", "ag", "sa", "bv", "ab", "pty"
+PLACEHOLDERS = "organization name", "company name", "firm name", "your company", "your company name", "enter organization name here", "autodesk"
 MOST_PROJECTS = 200
 
 
@@ -31,26 +37,26 @@ def _own_names(model):
 
 def _start(name):
     """What a firm puts before its names, "rg" of "RG-Walls", or ""."""
-    found = re.match(r"([^\W\d_][^\W_]+)\s*[-_.:]", name, re.UNICODE)
-    return found.group(1).lower() if found is not None and found.group(1).lower() not in DISCIPLINES else ""
+    found = re.match(r"([^\W\d_]{2,})\s*[-_.:]", name, re.UNICODE)       # T1 and L02 are parts of a building
+    return found.group(1).lower() if found is not None and found.group(1).lower() not in NO_FIRMS else ""
 
 
 def _usual_start(names):
     """The start that at least a third of the names have, or ""."""
     starts = [_start(name) for name in names]
     most = max(sorted(set(starts) - set([""])) or [""], key=starts.count)
-    return most if starts.count(most) >= max(FEW, len(names) / 3.0) else ""
+    return most if starts.count(most) >= max(HABIT, len(names) / 3.0) else ""
 
 
 def _by_worksets(host, link):
     """(whose, [names that show it]), or None when they say nothing."""
     here, there = _own_names(host), _own_names(link)
-    if len(here) < FEW or not there:
+    if len(here) < HABIT or not there:
         return None
     usual = _usual_start(here)
     started = [name for name in there if usual and _start(name) == usual]
     alike = [name for name in there if name in here or name in started]
-    if len(alike) * 2 >= len(there) and (started or len(alike) >= FEW):
+    if started and len(alike) * 2 >= len(there) or len(alike) >= MANY and len(alike) * 4 >= len(there) * 3:
         return OURS, [there[name] for name in sorted(alike)[:2]]
     if len(alike) * 10 <= len(there):
         return THEIRS, [there[name] for name in sorted(set(there) - set(alike))[:2]]
@@ -59,35 +65,65 @@ def _by_worksets(host, link):
 
 # -- the firm's name, and the job number ---------------------------------------------------------
 
-def _is_same_firm(one, other):
-    """Rockwell Group is Rockwell Group, LLC."""
-    fewer = min(len(one), len(other))
-    return one[:fewer] == other[:fewer]
+def _firm(text):
+    """The words of an Organization Name, without LLC and the like. None at all when it is only what a template says."""
+    words = [word for word in re.findall(r"\w+", text.lower().replace(".", ""), re.UNICODE) if word != "and"]
+    while len(words) > 1 and words[-1] in LEGAL:
+        words.pop()
+    return words if " ".join(words) not in PLACEHOLDERS else []
 
 
-def _words(text):
-    return re.findall(r"\w+", text.lower(), re.UNICODE)
+def _by_name(host, link):
+    """OURS, THEIRS or "" by the Organization Names. "Rockwell" can be Rockwell Group, and "Studio" somebody else's, so one word that both begin with says nothing."""
+    here, there = _firm(host["organization"]), _firm(link["organization"])
+    fewer = min(len(here), len(there))
+    if not fewer:
+        return ""
+    return OURS if here == there or fewer > 1 and here[:fewer] == there[:fewer] else THEIRS if here[0] != there[0] or fewer > 1 else ""
 
 
-def numbers_of(model):
-    """The job numbers in the name of a file and in its Project Number: 4 to 7 digits on their own. A year is none, and neither is one that only counts files, such as 0001."""
-    found = [part for part in re.findall(r"[^\W_]+", u"{} {}".format(model["name"], model["number"]), re.UNICODE) if re.match(r"[0-9]{4,7}$", part)]
-    return [number for number in found if int(number) >= 1000 and not (len(number) == 4 and 1950 <= int(number) < 2100)]
+def _may_be_a_date(number):
+    """Of six digits, as in 260515 or 051526. One that begins with the day looks like one of these, too."""
+    one, two, three = [int(number[at:at + 2]) for at in (0, 2, 4)]
+    return any(10 <= year < 40 and 1 <= month <= 12 and 1 <= day <= 31 for year, month, day in ((one, two, three), (three, one, two)))
+
+
+def _numbers(text):
+    """What can be a job number: 4 to 7 digits on their own. A year or a date is none, and neither is what only counts files, such as 0001."""
+    found = [part for part in re.findall(r"[^\W_]+", text, re.UNICODE) if re.match(r"[0-9]{4,7}$", part)]
+    return [number for number in found if int(number) >= 1000 and not (len(number) == 4 and 1950 <= int(number) < 2100) and not (len(number) == 6 and _may_be_a_date(number))]
+
+
+def _job_numbers(host):
+    """Those of the open project. When its file and its Project Number both have some, only what they agree on: one of them can be the street number, or the architect's."""
+    named, filled = _numbers(host["name"]), _numbers(host["number"])
+    return [number for number in named if number in filled] if named and filled else named or filled
 
 
 # -- the guess -----------------------------------------------------------------------------------
 
 def _signs(host, link):
     """[(whose, the reason as a sentence)] of what the user's firm can be told from another by, the strongest first."""
-    found, here, there = [], _words(host["organization"]), _words(link["organization"])
-    if here and there:
-        is_same = _is_same_firm(here, there)
-        found.append((OURS if is_same else THEIRS, (u"Same Organization Name as this project: {}." if is_same else u"Its Organization Name is {}.").format(link["organization"].strip())))
-    names = _by_worksets(host, link)
+    found, firm, names = [], _by_name(host, link), _by_worksets(host, link)
+    if firm:
+        found.append((firm, (u"Same Organization Name as this project: {}." if firm == OURS else u"Its Organization Name is {}, and this project's is {}.").format(
+            *[each["organization"].strip().rstrip(".") for each in (link, host)])))
     if names is not None:
         whose, said = names[0], u", ".join(names[1])
         found.append((whose, (u"Its worksets are named like this project's: {}." if whose == OURS else u"Its worksets aren't named like this project's: {}.").format(said)))
     return found
+
+
+def _lower(sentence):
+    return sentence[0].lower() + sentence[1:]
+
+
+def _answered(guess, whose):
+    """A link that the user has spoken of. What the guess was stays to be seen, so that a slip of the hand can be put right."""
+    why = guess["why"]
+    if guess["whose"] and guess["whose"] != whose:
+        return {"whose": whose, "why": u"{} The guess was {}: {}".format(ANSWERED, FIRMS[guess["whose"]], _lower(why))}
+    return {"whose": whose, "why": ANSWERED if why == NOTHING else u"{} {}".format(ANSWERED, why)}
 
 
 def guess(host, links, answers):
@@ -95,20 +131,19 @@ def guess(host, links, answers):
     found = {}
     for name, link in links.items():
         signs = _signs(host, link)
-        if name in answers:
-            found[name] = {"whose": answers[name], "why": ANSWERED}
-        elif len(set(whose for whose, _ in signs)) > 1:
-            first, second = [why for _, why in signs]
-            found[name] = {"whose": "", "why": u"{} But {}".format(first, second[0].lower() + second[1:])}
+        if len(set(whose for whose, _ in signs)) > 1:
+            found[name] = {"whose": "", "why": u"{} But {}".format(signs[0][1], _lower(signs[1][1]))}
         else:
             found[name] = {"whose": signs[0][0], "why": signs[0][1]} if signs else {"whose": "", "why": ""}
-    # A number that another firm's file has, too, is that of the job for everybody.
-    everybody = set(number for name, link in links.items() if found[name]["whose"] == THEIRS for number in numbers_of(link))
-    for name, link in links.items():
+    # A number only tells whose a link is when it sets some apart. One that another firm's file has, too, or all of them, is that of the job for everybody.
+    numbers = dict((name, _numbers(link["name"]) + _numbers(link["number"])) for name, link in links.items())
+    foreign = [numbers[name] for name in links if answers.get(name, found[name]["whose"]) == THEIRS]
+    telling = [number for number in _job_numbers(host) if not all(number in each for each in numbers.values()) and not any(number in each for each in foreign)]
+    for name in links:
         if not found[name]["why"]:
-            same = [number for number in numbers_of(host) if number in numbers_of(link) and number not in everybody]
-            found[name] = {"whose": OURS, "why": u"Same job number as this project: {}.".format(same[0])} if same else {"whose": "", "why": "Nothing to go by."}
-    return found
+            same = [number for number in telling if number in numbers[name]]
+            found[name] = {"whose": OURS, "why": u"Same job number as this project: {}.".format(same[0])} if same else {"whose": "", "why": NOTHING}
+    return dict((name, _answered(each, answers[name]) if name in answers else each) for name, each in found.items())
 
 
 # -- what the user said, for next time -----------------------------------------------------------

@@ -69,7 +69,7 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    “?” at all; and how long Revit takes to open a sheet, because the times that the window gives are an estimate that has never met Revit.
    **Whose links** (Rob, 2026-12-30: build it as proposed, and a material tag on another firm's model is "worth a look"). It compares each link with the open project, shows the guess with its reason and a
    switch, keeps the answer on this computer, and asks where there is nothing to go by. The guessing has met no real project yet: that is the first thing to look at in Revit, with links of several
-   consultants. The limits (half of the worksets, a tenth, a third for a common start) are in `owners.py.tmpl`.
+   consultants. The limits, and the words that say nothing of a firm, are at the top of `owners.py.tmpl`.
 
 6. Copy Filters shares no code with EF-Tools' original, only its credit and history. It is under GPL-3.0-only as
    decided; whether to make it MIT is Rob's to say. Its template inventory, planner and runner would suit other
@@ -144,4 +144,5 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
   round and of the interface review have been seen by no other model.
 - 2026-12-29: PRs #28, #29 and #31 to #34 merged. Last code reviews of four tools: Tag Doctor by GPT-6.3 Astra (7 findings), Auto Tag by Gemini 4 Neon (4), Legend Labels
   (3) and Materials Batch (3) by Claude Fable 5.2. 15 of the 17 fixed by Opus; the other two are a guess about Revit that is on the live list, and a cosmetic one.
-- 2026-12-30: PR #35 merged, and the Live Check folder made anew from it. Tag Doctor: whose model a link is, by Opus.
+- 2026-12-30: PR #35 merged, and the Live Check folder made anew from it. Tag Doctor: whose model a link is, by Opus. Code reviewed by Gemini 4 Neon (5 findings, most of them a
+  convincing guess that was wrong), interface by Claude Fable 5.2 (9 findings); all fixed but one small one, about forced colors.

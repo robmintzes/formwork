@@ -108,11 +108,12 @@ class OwnerTests(ToolCase):
     def test_what_it_guesses(self):
         model = self.look()
         json.dumps(model)
-        self.assertEqual([link["name"] for link in model["links"]], ["ARCH", "Harbor_AOR_0101880", "Harbor_FFE", "Harbor_Guest Rooms_24102_R2026", "Harbor_Landscape"])
+        self.assertEqual([link["name"] for link in model["links"]], ["ARCH", "Harbor_Landscape", "Harbor_AOR_0101880", "Harbor_FFE", "Harbor_Guest Rooms_24102_R2026"], "first those that it asks about")
+        self.assertEqual([(link["asked"], link["matters"]) for link in model["links"]], [(True, False), (True, True)] + [(False, True)] * 3, "on ARCH is only a door, whose tag is fine")
         self.assertEqual(self.links(model), {
-            "ARCH": ("", "Nothing to go by."), "Harbor_AOR_0101880": ("theirs", "Its Organization Name is Ellis Vance Architects."),
+            "ARCH": ("", "Nothing to go by."), "Harbor_AOR_0101880": ("theirs", "Its Organization Name is Ellis Vance Architects, and this project's is Quill & Moor."),
             "Harbor_FFE": ("ours", "Its worksets are named like this project's: QM-Furniture, QM-Lighting."), "Harbor_Guest Rooms_24102_R2026": ("ours", "Same job number as this project: 24102."),
-            "Harbor_Landscape": ("", "Its Organization Name is Ellis Vance Architects. But its worksets are named like this project's: QM-Planting, QM-Walls.")})
+            "Harbor_Landscape": ("", "Its Organization Name is Ellis Vance Architects, and this project's is Quill & Moor. But its worksets are named like this project's: QM-Planting, QM-Walls.")})
         self.assertEqual((self.script.logged, self.doc.events), ([], []))
 
     def test_only_links_that_a_tag_is_on(self):
@@ -136,7 +137,8 @@ class OwnerTests(ToolCase):
         self.assertEqual(self.cause_of(model, aor.fine)[:3], ("foreign", "They show materials of Harbor_AOR_0101880, another firm's model.", ""))
         self.assertEqual(self.cause_of(model, aor.tag)[:2], ("part", "The material Paint - Harbor_AOR_0101880 has no Description."))
         self.assertEqual([fixes[each.tag.UniqueId] for each in (aor, ffe)],
-                         ["That is in Harbor_AOR_0101880, another firm's model: ask them to fill in the Description. Or tag a finish of your own.", "In Harbor_FFE, which is yours, fill in the Description."])
+                         ["That is in Harbor_AOR_0101880, another firm's model: ask them to fill in the Description. Or tag the finish on your own model instead.",
+                          "In Harbor_FFE, your firm's model, fill in the Description."])
         self.assertEqual([self.cause_of(model, more[name].tag) for name in ("Harbor_Guest Rooms_24102_R2026", "Harbor_Landscape")], [None, None], "the user's own, and one of which nobody can tell")
         self.assertEqual([(row["prints"], row["on"]) for cause in model["causes"] for row in cause["rows"] if row["id"] == aor.fine.UniqueId], [("PL-3SMOOTH", "Basic Wall : Partition, in Harbor_AOR_0101880")])
 
@@ -144,7 +146,7 @@ class OwnerTests(ToolCase):
         doc, room = self.doc, revit.SpatialElement(self.doc.more["Harbor_AOR_0101880"].source, "900", "Lift Lobby", (0, 0), area=0.0)
         tag = revit.RoomTag(doc, doc.kinds["RoomTags"], doc.views["first"], [Reference(room, doc.more["Harbor_AOR_0101880"].link)], (0, 0, 0), (NAME, NUMBER))
         for whose, fix in (("theirs", "That is in Harbor_AOR_0101880, another firm's model: ask them to close the walls or the separation lines around it."),
-                           ("ours", "In Harbor_AOR_0101880, which is yours, close the walls or the separation lines around it.")):
+                           ("ours", "In Harbor_AOR_0101880, your firm's model, close the walls or the separation lines around it.")):
             self.look()
             model = self.window.set_owner("Harbor_AOR_0101880", whose)
             self.assertEqual([(cause["title"], cause["fix"]) for cause in model["causes"] if [row["id"] for row in cause["rows"]] == [tag.UniqueId]], [("Room 900 Lift Lobby isn't enclosed.", fix)])
@@ -155,7 +157,9 @@ class OwnerTests(ToolCase):
         self.read()
         first = self.window.results()
         model = self.window.set_owner("Harbor_Landscape", "theirs")
-        self.assertEqual((self.links(model)["Harbor_Landscape"], self.cause_of(model, tag)[0], self.window.read != set()), (("theirs", "You said so."), "foreign", True), "what was read stays read")
+        self.assertEqual((self.links(model)["Harbor_Landscape"], self.cause_of(model, tag)[0], self.window.read != set()), (("theirs", "You said so. Its Organization Name is Ellis Vance Architects, and this project's is Quill & Moor. But its worksets are named like this project's: QM-Planting, QM-Walls."), "foreign", True),
+                         "what was read stays read")
+        self.assertEqual([link["name"] for link in model["links"]], [link["name"] for link in first["links"]], "it stays where it was")
         self.assertNotEqual(model["revision"], first["revision"])
         with self.assertRaisesRegex(ValueError, "The list has changed"):
             self.window.act("delete", [each.UniqueId for each in doc.lost], first["revision"])
@@ -175,13 +179,19 @@ class OwnerTests(ToolCase):
         self.look()
         self.window.set_owner("ARCH", "theirs")
         self.window.set_owner("Harbor_FFE", "theirs")
-        self.assertEqual([self.again()[name] for name in ("ARCH", "Harbor_FFE")], [("theirs", "You said so.")] * 2)
+        self.assertEqual([self.again()[name] for name in ("ARCH", "Harbor_FFE")],
+                         [("theirs", "You said so."), ("theirs", "You said so. The guess was your firm's: its worksets are named like this project's: QM-Furniture, QM-Lighting.")])
+        self.assertEqual([link["name"] for link in self.window.results()["links"] if link["asked"]], ["Harbor_Landscape"], "nobody asks about ARCH again")
         self.assertEqual(self.init["scope"], "sheets")
         doc.central = "\\\\server\\Harbor.rvt"
         self.assertEqual(self.again()["ARCH"][0], "", "another project, as far as anybody can tell")
         self.window.set_owner("ARCH", "ours")
         doc.PathName = "D:\\Local\\Harbor_someone.rvt"
         self.assertEqual(self.again()["ARCH"][0], "ours", "another copy of the same central model")
+        doc.central = ""
+        self.assertEqual(self.again()["ARCH"][0], "", "a detached copy that was saved: there is no central model, so it is known by its file")
+        self.window.set_owner("ARCH", "ours")
+        self.assertEqual(self.again()["ARCH"][0], "ours")
         doc.cloud = ("p", "m")
         self.assertEqual(self.again()["ARCH"][0], "")
         self.window.set_owner("ARCH", "theirs")
@@ -214,7 +224,7 @@ class OwnerTests(ToolCase):
         for name in ("Harbor_FFE", "Harbor_Landscape"):
             self.doc.more[name].source.IsWorkshared = False
         links = self.links(self.look())
-        self.assertEqual((links["Harbor_FFE"], links["Harbor_Landscape"]), (("", "Nothing to go by."), ("theirs", "Its Organization Name is Ellis Vance Architects.")))
+        self.assertEqual((links["Harbor_FFE"], links["Harbor_Landscape"]), (("", "Nothing to go by."), ("theirs", "Its Organization Name is Ellis Vance Architects, and this project's is Quill & Moor.")))
 
     def test_a_link_that_is_there_twice(self):
         """One file, so one answer."""

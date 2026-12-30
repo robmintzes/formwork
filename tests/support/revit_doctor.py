@@ -537,7 +537,7 @@ class Document(revit_curves.Document):
     def GetWorksharingCentralModelPath(self):
         if not self.IsWorkshared:
             raise Refusal("The document is not workshared.")
-        return plain(path=self.central) if self.central is not None else None
+        return plain(path=self.central, Empty=not self.central) if self.central is not None else None
 
     def add(self, element):
         key = revit_curves.Document.add(self, element)
@@ -636,6 +636,12 @@ class Collector(object):
         return iter(self.elements)
 
 
+def visible_path(path):
+    if path.Empty:
+        raise BadArgument("The path is empty.")
+    return path.path
+
+
 def modules(doc, alerts=None):
     found = revit_curves.modules(doc, alerts)
     db = found["Autodesk.Revit.DB"]
@@ -646,7 +652,7 @@ def modules(doc, alerts=None):
     db.BuiltInCategory = plain(**dict((name, name) for name in CATEGORIES))
     db.WorksetKind, db.AttachmentType, db.LeaderEndCondition = plain(UserWorkset="UserWorkset"), plain(Attachment="Attachment", Overlay="Overlay"), plain(Free="Free", Attached="Attached")
     db.FilteredWorksetCollector = lambda source: plain(OfKind=staticmethod(lambda kind: list(source.worksets)))
-    db.ModelPathUtils = plain(ConvertModelPathToUserVisiblePath=staticmethod(lambda path: path.path))
+    db.ModelPathUtils = plain(ConvertModelPathToUserVisiblePath=staticmethod(visible_path))
     db.BuiltInFailures = plain(RoomFailures=plain(**dict((name, plain(Guid=name)) for name in ("RoomsInSameRegion", "RoomsInSameRegionRooms", "RoomsInSameRegionAreas"))))
     db.ElementTransformUtils = plain(MoveElement=staticmethod(move_element))
     db.CheckoutStatus = plain(OwnedByOtherUser="OwnedByOtherUser")

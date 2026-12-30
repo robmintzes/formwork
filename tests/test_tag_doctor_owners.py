@@ -45,15 +45,16 @@ class GuessTests(OwnersCase):
         for worksets, whose, why in (
                 (("Shared Levels and Grids", "QM-Walls"), OURS, "Its worksets are named like this project's: QM-Walls."),
                 (("QM-Planting", "qm - Site", "Scratch"), OURS, "Its worksets are named like this project's: qm - Site, QM-Planting."),
+                (PLAIN[:2] + ("QM-Walls", "QM-Pipes", "Core", "Shell"), "", "Nothing to go by."),
                 (("Workset1", "ZZ_QM-Work"), THEIRS, "Its worksets aren't named like this project's: ZZ_QM-Work."),
                 (("Core", "Shell", "Stairs"), THEIRS, "Its worksets aren't named like this project's: Core, Shell."),
                 (("Core", "Shell", "QM-Walls"), "", "Nothing to go by."), (("Shared Levels and Grids", "Workset1"), "", "Nothing to go by."), (("Shared  levels and GRIDS", " "), "", "Nothing to go by.")):
             self.assertEqual(self.one(host, self.model("LINK", worksets)), (whose, why), worksets)
 
     def test_worksets_without_one(self):
-        host = self.model(worksets=PLAIN)
-        for worksets, whose in ((("walls", "Ceilings", "Millwork"), OURS), (("Walls", "Ceilings", "Millwork", "Core", "Shell", "Stairs"), OURS), (("Walls", "Ceilings"), ""),
-                                (("Walls", "Ceilings", "Millwork", "Core", "Shell", "Stairs", "Site"), ""), (("Core",), THEIRS), (("Core", "Walls"), ""),
+        """Every firm has Walls and Furniture, so it takes nearly all of them."""
+        host, five = self.model(worksets=PLAIN), ("walls", "Ceilings", "Millwork", "Furniture", "Lighting")
+        for worksets, whose in ((five, OURS), (five + ("Core",), OURS), (five + ("Core", "Shell"), ""), (five[:4], ""), (five[:3] + ("Core", "Shell", "Stairs"), ""), (("Core",), THEIRS), (("Core", "Walls"), ""),
                                 (("Walls",) + tuple("Part {}".format(number) for number in range(9)), THEIRS), (("Walls",) + tuple("Part {}".format(number) for number in range(8)), "")):
             self.assertEqual(self.one(host, self.model("LINK", worksets))[0], whose, worksets)
         few = ("Ceilings",) + tuple("Part {}".format(number) for number in range(9))
@@ -63,42 +64,76 @@ class GuessTests(OwnersCase):
         for here, there, whose in (
                 (("QM-A", "QM-B", "Core"), ("QM-C",), THEIRS), (("QM-A", "QM-B", "QM-C"), ("QM-D",), OURS),
                 (("QM-A", "QM-B", "QM-C") + PLAIN, ("QM-D",), OURS), (("QM-A", "QM-B", "QM-C", "Core") + PLAIN, ("QM-D",), THEIRS),      # a third of all, or less
-                (("ARCH-A", "ARCH-B", "ARCH-C"), ("ARCH-D", "ARCH-E"), THEIRS), (("A-1", "A-2", "A-3"), ("A-4",), THEIRS), (("01-A", "01-B", "01-C"), ("01-D",), THEIRS),
-                (("QM-A", "QM-B", "QM-C", "XY.1", "XY.2", "XY.3", "XY.4"), ("XY.9",), OURS), (("Ärzte: A", "Ärzte: B", "Ärzte: C"), ("ärzte:D",), OURS)):
+                (("QM-A", "QM-B", "QM-C", "XY.A", "XY.B", "XY.C", "XY.D"), ("XY.E",), OURS), (("Ärzte: A", "Ärzte: B", "Ärzte: C"), ("ärzte:D",), OURS),
+                (("QM-A", "QM-B", "QM-C") + PLAIN, PLAIN[:4] + ("QM-D", "Core"), OURS)):
             self.assertEqual(self.one(self.model(worksets=here), self.model("LINK", there))[0], whose, (here, there))
+        for start in ("ARCH-", "Interior - ", "RVT_", "A-", "01-", "T1-", "L02.", "Tower: "):           # what everybody on a job calls a part of it
+            here, there = [[start + name for name in names] for names in (("Walls", "Ceilings", "Floors", "Furniture"), ("Ducts", "Pipes", "Pumps"))]
+            self.assertNotEqual(self.one(self.model(worksets=here), self.model("LINK", there))[0], OURS, start)
 
     def test_the_name_of_the_firm(self):
-        host = self.model(organization="Quill & Moor")
-        for name, whose, why in (("QUILL + MOOR, LLC", OURS, "Same Organization Name as this project: QUILL + MOOR, LLC."), (" Quill ", OURS, "Same Organization Name as this project: Quill."),
-                                 ("Ellis Vance Architects ", THEIRS, "Its Organization Name is Ellis Vance Architects."), ("Quillon", THEIRS, "Its Organization Name is Quillon.")):
-            self.assertEqual(self.one(host, self.model("LINK", organization=name)), (whose, why))
+        for here, there, whose, why in (
+                ("Quill & Moor", "QUILL and MOOR, L.L.C.", OURS, "Same Organization Name as this project: QUILL and MOOR, L.L.C."), ("Quill & Moor Inc.", " Quill & Moor ", OURS, "Same Organization Name as this project: Quill & Moor."),
+                ("Quill & Moor", "Quill & Moor Interiors", OURS, "Same Organization Name as this project: Quill & Moor Interiors."), ("Studio", "Studio", OURS, "Same Organization Name as this project: Studio."),
+                ("Quill & Moor", "Ellis Vance Architects ", THEIRS, "Its Organization Name is Ellis Vance Architects, and this project's is Quill & Moor."),
+                ("Studio A", "Studio B.", THEIRS, "Its Organization Name is Studio B, and this project's is Studio A."), ("Quill", "Quillon", THEIRS, "Its Organization Name is Quillon, and this project's is Quill."),
+                ("Quill & Moor", "Quill & Vance", THEIRS, "Its Organization Name is Quill & Vance, and this project's is Quill & Moor."),
+                ("Quill", "Quill, L.L.C.", OURS, "Same Organization Name as this project: Quill, L.L.C."), ("Quill Inc", "Quill", OURS, "Same Organization Name as this project: Quill."),
+                ("Studio", "Studio Gang", "", "Nothing to go by."), ("Smith & Partners", "Smith", "", "Nothing to go by."), ("Company Name", "Company Name", "", "Nothing to go by."),
+                ("Quill & Moor", "Enter organization name here", "", "Nothing to go by."), ("Co", "Co.", OURS, "Same Organization Name as this project: Co.")):
+            self.assertEqual(self.one(self.model(organization=here), self.model("LINK", organization=there)), (whose, why))
+
+    def by_number(self, host, *links):
+        """Whose the links are, in their order. Each is a name, or (name, Project Number)."""
+        host, *links = [self.model(each) if isinstance(each, str) else self.model(each[0], number=each[1]) for each in (host,) + links]
+        found = self.guess(host, *links)
+        return [found[link["name"]]["whose"] for link in links]
 
     def test_the_job_number(self):
         for host, link, number in ((self.model("Harbor_24102_R2026"), self.model("Harbor_FFE_24102"), "24102"), (self.model("Harbor", number="24102.01"), self.model("24102-Guest Rooms"), "24102"),
                                    (self.model("Harbor 0101880"), self.model("X", number="0101880"), "0101880"), (self.model("Größe_1234"), self.model("1234 Größe"), "1234"),
-                                   (self.model("Harbor_02024"), self.model("FFE_02024"), "02024")):
-            self.assertEqual(self.one(host, link), (OURS, "Same job number as this project: {}.".format(number)))
+                                   (self.model("Harbor_02024"), self.model("FFE_02024"), "02024"), (self.model("Harbor_241502"), self.model("FFE_241502"), "241502")):
+            self.assertEqual(self.guess(host, link, self.model("ARC"))[link["name"]], {"whose": OURS, "why": "Same job number as this project: {}.".format(number)})
         for host, link in (("Harbor_24102", "Harbor_24103"), ("Harbor_2026", "FFE_2026"), ("Harbor_R2026", "FFE_R2026"), ("H-ZZ-0001", "A-ZZ-0001"), ("Harbor_123", "FFE_123"),
-                           ("Harbor_12345678", "FFE_12345678"), ("Harbor_24102b", "FFE_24102b")):
-            self.assertEqual(self.one(self.model(host), self.model(link))[0], "", (host, link))
+                           ("Harbor_12345678", "FFE_12345678"), ("Harbor_24102b", "FFE_24102b"), ("Harbor_260515", "FFE_260515"), ("Harbor_051526", "FFE_051526"), ("Harbor_310526", "FFE_310526"), ("Harbor_090526", "FFE_090526")):
+            self.assertEqual(self.by_number(host, link, "ARC"), ["", ""], (host, link))
 
-    def test_a_number_that_everybody_has(self):
-        """As where the client's number is in every file."""
-        host, ours, theirs = self.model("7741-QM", organization="Quill & Moor"), self.model("7741-FFE"), self.model("7741-ARC", organization="Ellis Vance")
-        self.assertEqual({name: each["whose"] for name, each in self.guess(host, ours, theirs).items()}, {"7741-FFE": "", "7741-ARC": THEIRS})
-        self.assertEqual({name: each["whose"] for name, each in self.guess(host, ours, theirs, **{"7741-ARC": OURS}).items()}, {"7741-FFE": OURS, "7741-ARC": OURS})
-        other = self.model("7741-MEP")
-        self.assertEqual({name: each["whose"] for name, each in self.guess(host, ours, other, **{"7741-MEP": THEIRS}).items()}, {"7741-FFE": "", "7741-MEP": THEIRS}, "the user knows")
+    def test_a_number_has_to_set_a_link_apart(self):
+        """The client's number is in every file on many jobs, and the street number on others."""
+        self.assertEqual(self.by_number("24102-QM-ZZ", ("24102-AOR-ZZ", "24102")), [""], "there is no other link to compare it with")
+        self.assertEqual(self.by_number("Harbor_24102_INT", "Harbor_24102_STR", "Harbor_24102_MEP"), ["", ""])
+        self.assertEqual(self.by_number("Harbor_24102_INT", "Harbor_24102_FFE", "Harbor_24102_Units", "Harbor_AOR"), [OURS, OURS, ""])
+        self.assertEqual(self.by_number(("1250_Broadway_INT", "24102"), "1250_Broadway_ARCH", "1250_Broadway_MEP", "Landscape", "24102_FFE"), [""] * 4, "its file and its Project Number don't agree")
+        self.assertEqual(self.by_number(("Harbor_24102", "24102"), "FFE_24102", "ARC"), [OURS, ""])
+        self.assertEqual(self.by_number(("Harbor_24102_1250 Broadway", "24102"), "FFE_24102", "ARC_1250 Broadway"), [OURS, ""])
+        self.assertEqual(self.by_number(("Harbor_24102", "0101880"), "FFE_24102", "ARC_0101880"), ["", ""], "an interior firm on the architect's title block")
+
+    def test_a_number_that_another_firm_has(self):
+        host, ours, theirs, other = self.model("7741-QM", organization="Quill & Moor"), self.model("7741-FFE"), self.model("7741-ARC", organization="Ellis Vance"), self.model("Landscape")
+        whose = lambda **answers: [each["whose"] for _, each in sorted(self.guess(host, ours, theirs, other, **answers).items())]           # noqa: E731
+        self.assertEqual(whose(), [THEIRS, "", ""])
+        self.assertEqual(whose(**{"7741-ARC": OURS}), [OURS, OURS, ""], "the user knows")
+        theirs["organization"] = ""
+        self.assertEqual(whose(), [OURS, OURS, ""])
+        self.assertEqual(whose(**{"7741-ARC": THEIRS}), [THEIRS, "", ""])
 
     def test_what_counts_most(self):
         host = self.model("Harbor_24102", NAMED, "Quill & Moor")
         both = self.one(host, self.model("LINK_24102", ("QM-Walls",), "Ellis Vance"))
-        self.assertEqual(both, ("", "Its Organization Name is Ellis Vance. But its worksets are named like this project's: QM-Walls."), "the number doesn't settle it")
+        self.assertEqual(both, ("", "Its Organization Name is Ellis Vance, and this project's is Quill & Moor. But its worksets are named like this project's: QM-Walls."), "the number doesn't settle it")
         self.assertEqual(self.one(host, self.model("LINK", ("Core",), "Quill & Moor")), ("", "Same Organization Name as this project: Quill & Moor. But its worksets aren't named like this project's: Core."))
-        self.assertEqual(self.one(host, self.model("LINK_24102", ("Core",), "Ellis Vance")), (THEIRS, "Its Organization Name is Ellis Vance."))
-        self.assertEqual(self.one(host, self.model("LINK_24102", ("Core",))), (THEIRS, "Its worksets aren't named like this project's: Core."))
-        said = self.guess(host, self.model("LINK", ("Core",), "Ellis Vance"), LINK=OURS, GONE=THEIRS)
-        self.assertEqual(said, {"LINK": {"whose": OURS, "why": "You said so."}})
+        self.assertEqual(self.one(host, self.model("LINK_24102", ("Core",), "Ellis Vance")), (THEIRS, "Its Organization Name is Ellis Vance, and this project's is Quill & Moor."))
+        self.assertEqual(self.guess(host, self.model("LINK_24102", ("Core",)), self.model("ARC"))["LINK_24102"], dict(whose=THEIRS, why= "Its worksets aren't named like this project's: Core."))
+
+    def test_an_answer_counts_more_and_the_guess_stays_to_be_seen(self):
+        host, vance = self.model("Harbor_24102", NAMED, "Quill & Moor"), "Its Organization Name is Ellis Vance, and this project's is Quill & Moor."
+        for link, answer, why in (
+                (self.model("LINK", (), "Ellis Vance"), OURS, "You said so. The guess was another firm's: its" + vance[3:]), (self.model("LINK", (), "Ellis Vance"), THEIRS, "You said so. " + vance),
+                (self.model("LINK", ("QM-Walls",)), THEIRS, "You said so. The guess was your firm's: its worksets are named like this project's: QM-Walls."), (self.model("LINK"), OURS, "You said so."),
+                (self.model("LINK", ("QM-Walls",), "Ellis Vance"), OURS, "You said so. " + vance + " But its worksets are named like this project's: QM-Walls."),
+                (self.model("LINK", number="24102"), THEIRS, "You said so."), (self.model("LINK", number="24102"), OURS, "You said so. Same job number as this project: 24102.")):
+            found = self.guess(host, link, self.model("ARC"), LINK=answer, GONE=THEIRS)
+            self.assertEqual(found, {"LINK": {"whose": answer, "why": why}, "ARC": {"whose": "", "why": "Nothing to go by."}})
 
 
 class MemoryTests(OwnersCase):

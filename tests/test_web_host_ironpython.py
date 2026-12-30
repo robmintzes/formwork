@@ -1880,7 +1880,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         result, details = self._run(runtime, DOCTOR_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool), "folder": str(self.workspace / "remembered" / runtime)})
         found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
         self.assertEqual({name: (each["whose"], each["why"]) for name, each in found["whose"].items()}, {
-            "KÖLN_24102": ("ours", "Same job number as this project: 24102."), "ARCH": ("theirs", "Its Organization Name is Ellis Vance."), "SITE": ("theirs", "You said so."),
+            "KÖLN_24102": ("ours", "Same job number as this project: 24102."), "ARCH": ("theirs", "Its Organization Name is Ellis Vance, and this project's is BÖHM & Co."), "SITE": ("theirs", "You said so."),
             "FFE": ("", "Same Organization Name as this project: böhm & co. But its worksets aren't named like this project's: Core."),
             "LAND": ("ours", "Its worksets are named like this project's: öb - Beete.")}, details)
         self.assertEqual((found["answers"], found["project"]), ({"SITE": "theirs", "KÖLN": "ours"}, "c:\\ö\\haus.rvt"), details)
