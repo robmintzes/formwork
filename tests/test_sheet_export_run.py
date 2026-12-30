@@ -368,6 +368,13 @@ class RunTests(ExportCase):
         self.assertEqual([(each["now"]["number"], each["now"]["format"]) for each in self.heard("export_progress") if each["now"]][-3:], [("A-9", "dwg"), ("A-10", "pdf"), ("A-101", "pdf")],
                          "what is left out isn't announced")
 
+    def test_an_apostrophe_is_no_quotation_mark(self) -> None:
+        numbers = ("A-000", "A-001", "A-9", "A-10", "A-101")
+        for words in ("It can't read {} and won't.", "The file 'Plan {}' can't be read. The disk doesn't answer."):
+            self.doc.trouble = {(number, "dwg"): refuse(words.format(name)) for number, name in zip(numbers, ("one", "two's", "three", "four", "five"))}
+            done = self.export(*numbers, formats=["dwg"])
+            self.assertEqual((done["failed"], done["skipped"]), (3, 2) if "'Plan" in words else (5, 0), "what is not quoted may be another reason")
+
     def test_different_errors_are_no_reason_to_give_up(self) -> None:
         self.doc.trouble = {(number, "pdf"): refuse(words) for number, words in (("A-000", "one"), ("A-001", "one"), ("A-9", "two"), ("A-10", "one"), ("A-101", "one"))}
         done = self.export("A-000", "A-001", "A-9", "A-10", "A-101", "A-102")
