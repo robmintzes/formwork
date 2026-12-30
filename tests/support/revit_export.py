@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 import types
 
 
@@ -162,6 +163,16 @@ def small_pdf(words, broken=False):
     return (text + ("" if broken else end)).encode("latin-1")
 
 
+def small_dwg(words):
+    """As much of a DWG as the tool looks at: how it begins, and its size."""
+    return "AC1032 {}\n".format(words).ljust(4096, "-").encode("latin-1")
+
+
+def says(path):
+    """What one of these DWGs says, or any other file."""
+    return Path(path).read_bytes().decode("latin-1").split("\n")[0].replace("AC1032 ", "")
+
+
 class Document:
     """``trouble`` is {number of a sheet: what goes wrong with it, once or each time}: a function that gets (the document, its options) and raises, or returns False to have Revit say that."""
 
@@ -203,10 +214,10 @@ class Document:
             Path(folder, name + ".pdf").write_bytes(small_pdf(sheet.SheetNumber + (" raster" if options.AlwaysUseRaster else "")))
         else:
             name = rest[0]
-            Path(folder, name + ".dwg").write_text("AC1032 {} {}".format(sheet.SheetNumber, options.layers))
+            Path(folder, name + ".dwg").write_bytes(small_dwg("{} {}".format(sheet.SheetNumber, options.layers)))
             Path(folder, name + ".pcp").write_text("plot")
             for view in [] if options.MergedViews else sheet.views:
-                Path(folder, "{}-{}.dwg".format(name, view.Name)).write_text("AC1032 " + view.Name)
+                Path(folder, "{}-{}.dwg".format(name, view.Name)).write_bytes(small_dwg(view.Name))
         return True
 
 
@@ -258,12 +269,12 @@ def system_io(held):
                 raise OSError(32, "The process cannot access the file because it is being used by another process.")
             free.Replace(new, old, backup)
 
-    def file_info(path):
-        there = Path(path).stat()
-        return types.SimpleNamespace(Length=there.st_size, LastWriteTimeUtc=types.SimpleNamespace(Ticks=there.st_mtime_ns))
-    module.links = set()                # folders that lead somewhere else
-    module.File, module.FileInfo, module.FileAttributes = File, file_info, types.SimpleNamespace(ReparsePoint=1024)
-    module.DirectoryInfo = lambda path: types.SimpleNamespace(Attributes=1024 if str(path) in module.links else 16)
+        @staticmethod
+        def Copy(source, target):
+            assert not Path(target).exists()
+            shutil.copyfile(source, target)
+
+    module.File = File
     return module
 
 

@@ -9,6 +9,7 @@ import re
 import time
 
 from {{ package }}.words import counted
+from {{ ns }}_export_names import some
 
 __author__ = {{ author_literal }}
 
@@ -91,6 +92,9 @@ class Run(object):
                     warned = True
                     self.note(words, True)
                 yield self.progress()
+        fell = [each["number"] for each in self.files if each["format"] == "pdf" and each["status"] == OK and each["note"]]
+        if fell:
+            self.note(u"{} raster, because Revit could not export {} as vector: {}.".format(u"One PDF is" if len(fell) == 1 else u"{} PDFs are".format(len(fell)), u"it" if len(fell) == 1 else u"them", some(fell)), True)
         if self.plan["combined"] is not None:
             self.phase = "combine"
             yield self.progress()
@@ -112,8 +116,8 @@ class Run(object):
         try:
             self.outside.begin(row, form, index, len(self.tasks))
             if form == "pdf":
-                how, reason, known = self.outside.pdf(row)
-                self._ended(row, form, OK, time.time() - began, reason, how, known=known)
+                how, reason, content = self.outside.pdf(row)
+                self._ended(row, form, OK, time.time() - began, reason, how, content=content)
             else:
                 others = self.outside.dwg(row)
                 drawings = len([each for each in others if each.lower().endswith(".dwg")])
@@ -127,10 +131,10 @@ class Run(object):
         finally:
             self.outside.end()
 
-    def _ended(self, row, form, status, seconds=0.0, note=u"", how="", others=(), known=None):
+    def _ended(self, row, form, status, seconds=0.0, note=u"", how="", others=(), content=None):
         file = row["files"][form]
         self.files.append({"id": row["id"], "number": row["number"], "sheet": row["name"], "format": form, "status": status, "seconds": seconds, "note": note, "how": how, "name": file["name"],
-                           "path": file["path"], "others": list(others), "known": known, "deleted": False})
+                           "path": file["path"], "others": list(others), "content": content, "deleted": False})
         self.outside.say("export_file", dict((key, self.files[-1][key]) for key in ("id", "number", "format", "status", "seconds", "note", "how", "name", "path")))
 
     # -- the combined PDF
@@ -162,7 +166,7 @@ class Run(object):
             return
         kept = []
         for each in good:
-            why = self.outside.delete_single(each["path"], each["known"])
+            why = self.outside.delete_single(each["path"], each["content"])
             each["deleted"] = not why
             if why:
                 self.outside.log(u"{} is still there: {}".format(each["path"], why))
@@ -174,20 +178,27 @@ class Run(object):
 
     def result(self, reports=(), report_why=""):
         """{"status": "done", "partly", "failed" or "stopped", "title", "sentence", "ok", "failed", "skipped", "others": how many other files Revit wrote with the DWGs, "combined": {"path", "missing",
-        "why"} or None, "deleted": [paths of single PDFs], "folder", "reports": [paths], "seconds"}"""
+        "why"} or None, "deleted": [paths of single PDFs], "not_done": [ids of the sheets that lack a file], "folder", "reports": [paths], "seconds"}"""
         ok, failed, skipped = [len([each for each in self.files if each["status"] == status]) for status in (OK, FAILED, SKIPPED)]
         others = [path for each in self.files for path in each["others"]]
         broken = bool(self.combined and self.combined["why"])
         status = STOPPED if self.was_stopped else NOTHING if not ok else PARTLY if failed or skipped or broken else DONE
-        parts = [u"{} exported".format(counted(ok, "file"))] + ([u"{} failed".format(failed)] if failed else []) + ([u"{} left out".format(skipped)] if skipped else [])
-        sentence = u", ".join(parts) + u"."
-        if self.combined is not None:
+        deleted = [each["path"] for each in self.files if each["deleted"]]
+        stay = ok - len(deleted)
+        parts = ([u"{} exported".format(counted(stay, "other file" if deleted else "file"))] if stay or not deleted else []) + ([u"{} failed".format(failed)] if failed else []) + (
+            [u"{} left out".format(skipped)] if skipped else [])
+        sentence = u", ".join(parts) + u"." if parts else u""
+        if deleted:                                 # they were exported, too, but nobody will find them
+            sentence = u"The combined PDF has all sheets. {} deleted, as you asked. ".format(u"One single PDF was" if len(deleted) == 1 else u"{} single PDFs were".format(len(deleted))) + sentence
+        elif self.combined is not None:
             missing = self.combined["missing"]
-            sentence += u" " + (self.combined["why"] or (u"The combined PDF is without {}, and is called incomplete.".format(u", ".join(missing)) if missing else u"The combined PDF has all of them."))
+            sentence += u" " + (self.combined["why"] or (u"The combined PDF lacks {}. It is named {}.".format(some(missing), re.split(r"[\\/]", self.combined["path"])[-1]) if missing
+                                                         else u"The combined PDF has all sheets."))
         if report_why:
             sentence += u" The report could not be written: {}".format(report_why)
-        return {"status": status, "title": {DONE: u"Exported", PARTLY: u"Exported, but not all of it", NOTHING: u"Nothing was exported", STOPPED: u"Stopped"}[status], "sentence": sentence,
-                "ok": ok, "failed": failed, "skipped": skipped, "others": len(set(others)), "combined": self.combined, "deleted": [each["path"] for each in self.files if each["deleted"]],
+        return {"status": status, "title": {DONE: u"Exported", PARTLY: u"Exported, but not all of it", NOTHING: u"Nothing was exported", STOPPED: u"Stopped"}[status], "sentence": sentence.strip(),
+                "ok": ok, "failed": failed, "skipped": skipped, "others": len(set(others)), "combined": self.combined, "deleted": deleted,
+                "not_done": [row["id"] for row in self.plan["rows"] if any(each["id"] == row["id"] and each["status"] != OK for each in self.files)],
                 "folder": self.choices["folder"], "reports": list(reports), "seconds": time.time() - self.began}
 
 

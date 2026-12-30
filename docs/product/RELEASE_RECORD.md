@@ -1195,14 +1195,17 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Changed, for other firms:** names and the standard setups are in `settings.json`, which a firm replaces. Rockwell's Aconex and ISO 19650 parameters and its "RG Plan" setup are not in it; the guide shows how to add such ones.
 - **Changed, because a file could get lost or be the wrong one:**
   - Every file is made in a working folder of its own, looked at there, and swapped with the one that is in its place. The source does that for PDFs. It deletes a DWG first and then exports, and takes the only DWG that is new in
-    the folder for the sheet's.
-  - The combined PDF is made from what Revit has written, as the run goes. The source reads the files again from the folder, hours later. One that lacks a sheet is called "incomplete" and never replaces a complete one.
-  - Single PDFs are only deleted when they are still as the run has left them, and not when a sheet is missing.
+    the folder for the sheet's. A DWG and the files that Revit writes with it are swapped together or not at all, and a file from before is only deleted when all of that has worked.
+  - Nothing is replaced that the window hasn't said, also when it comes into the folder while the run goes on. Files that Revit writes with a DWG only replace ones that begin with that DWG's name.
+  - The combined PDF is made from what Revit has written, as the run goes, on the user's own computer, and compared after it was copied. The source reads the files again from the folder, hours later. One that lacks a sheet is
+    called "incomplete" and never replaces another one.
+  - Single PDFs are only deleted when what is in them is still what Revit made, and not when a sheet is missing.
   - Only what the window has shown is exported, and a sheet that is renamed or revised while it runs is left out.
 - **No `uuid` in it:** in IronPython it brings `ctypes`, which has harmed Revit on .NET 10 (found there, 2026-10-10).
 - **Changed in the run:** what is on the sheets is looked up in short steps and not in one call. Errors count as alike without the names in them. A path that is too long for Windows is said before the run. A setup that says raster stays
   raster. Working folders that a frozen Revit left are put away the next time. A file that a virus scanner has for a moment is tried again. Sheets are in the order that people count in.
-- **Changed in the window:** the statistics and the log are gone; each file's result is in the list. The report has all of it.
+- **Changed in the window:** the statistics and the log are gone; each file's result is in the list. The report has all of it, in a folder of its own, always: it names folders and errors, and what is beside it goes to clients.
+  CAD and point clouds are named once for all sheets and not in each row.
 - **Verification:** `tests/test_sheet_export_combine.py`, `tests/test_sheet_export_names.py`; `tests/test_sheet_export_run.py` on a stand-in for Revit that writes real PDFs; `tests/test_sheet_export_page.py`; its Python on
   pyRevit's IronPython on both .NET runtimes, with the real file system. **The port has not been run in Revit.**
 

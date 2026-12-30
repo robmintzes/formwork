@@ -915,7 +915,7 @@ class Doc(object):
                 stream.write(pdf("BT ET %% " + "".join(map(chr, range(128, 256)))))
         else:
             with io.open(os.path.join(folder, rest[0] + ".dwg"), "w", encoding="utf-8") as stream:
-                stream.write(u"AC1032 " + sheet.Name)
+                stream.write(u"AC1032 " + sheet.Name + u"\n" + u"-" * 4096)
             with io.open(os.path.join(folder, "logo.png"), "w", encoding="utf-8") as stream:
                 stream.write(u"the same for all")
         return True
@@ -968,31 +968,35 @@ known = [script.is_running(*script.this_process()), script.is_running(script.thi
 # A file that another program has open
 target = plan["rows"][0]["files"]["dwg"]["path"]
 def held(share):
-    working = script.files.working_folder(os.path.dirname(target))
-    new = os.path.join(working, "new.dwg")
-    with io.open(new, "w", encoding="utf-8") as stream:
-        stream.write(u"new")
+    folder = os.path.dirname(target)
+    working, places = script.files.working_folder(folder), [os.path.join(folder, "logo.png"), os.path.join(folder, "new.png"), target]
+    pairs = [(os.path.join(working, name), place) for name, place in zip(("one", "two", "three"), places)]
+    for new, _ in pairs:
+        with io.open(new, "w", encoding="utf-8") as stream:
+            stream.write(u"new")
     lock = System.IO.File.Open(target, System.IO.FileMode.Open, System.IO.FileAccess.Read, share)
     try:
-        script.files.put(new, target)
+        script.files.put(pairs, [place.lower() for place in places])
         said = ""
     except script.files.NotWritten as error:
         said = u"{}".format(error)
     finally:
         lock.Close()
-    return said, script.files.put_away(working), os.path.exists(working)
+    with io.open(places[0], "r", encoding="utf-8") as stream:
+        logo = stream.read()
+    return said, logo, os.path.exists(places[1]), script.files.put_away(working), os.path.exists(working)
 script.files.WAITS = (0.01,)
 locked = held(System.IO.FileShare.Read)
 # As when Revit froze: a note of a process that is gone, while a file was on its way
 gone = script.records.Records((999999, "1"), window.key)
 working = script.files.working_folder(os.path.dirname(target))
-os.rename(target, os.path.join(working, "before"))
+os.rename(target, os.path.join(working, "~before " + os.path.basename(target)))
 with io.open(os.path.join(working, "half.dwg"), "w", encoding="utf-8") as stream:
     stream.write(u"half")
 gone.begin(sheet="11", number="A-1", name=kitchen, format="dwg", how="", path=target, working=[working], index=1, of=2, title=doc.Title, year="2026", reports=case["out"], cad=[{"name": kitchen, "view": "x", "linked": True}])
 later = script.SheetExportWindow(doc, settings).init_data()
 with io.open(target, "r", encoding="utf-8") as stream:
-    restored = stream.read()
+    restored = stream.read().split("\n")[0]
 memory = window.outside.memory()
 script.writer.ENOUGH = 1e6
 low = window.outside.memory()
@@ -2073,14 +2077,14 @@ class IronPythonWebHostTests(unittest.TestCase):
         self.assertEqual([(each["name"], each["status"], each["note"]) for each in found["files"]], [
             (f"A-1 {kitchen}.pdf", "ok", ""), (f"A-1 {kitchen}.dwg", "ok", ""), ("A-2 Bath.pdf", "ok", ""), ("A-2 Bath.dwg", "ok", ""), ("A-3 Fails.pdf", "failed", f"The printer says {kitchen}."),
             ("A-3 Fails.dwg", "failed", f"The printer says {kitchen}."), ("Set incomplete.pdf", "ok", "Without A-3.")], details)
-        self.assertEqual((found["result"]["status"], found["result"]["sentence"], found["events"][-1]), ("partly", "4 files exported, 2 failed. The combined PDF is without A-3, and is called incomplete.", "export_finished"), details)
+        self.assertEqual((found["result"]["status"], found["result"]["sentence"], found["events"][-1]), ("partly", "4 files exported, 2 failed. The combined PDF lacks A-3. It is named Set incomplete.pdf.", "export_finished"), details)
         self.assertEqual((found["again"]["status"], len(found["again"]["deleted"])), ("done", 2), details)
         combined = Reader((out / "PDF" / "Set.pdf").read_bytes())
         self.assertEqual([combined.objects[combined.ref(page, "/Contents")].rpartition("% ")[2][:128] for page in combined.pages], ["".join(map(chr, range(128, 256)))] * 2, details)
         self.assertEqual(found["known"], [True, False, False], details)
         self.assertEqual((found["restored"], found["left"], len(found["unfinished"])), ("AC1032 " + kitchen, False, 1), details)
-        self.assertRegex(found["locked"][0], rf"^A-1 {kitchen}\.dwg can't be replaced\. Close it where it is open, then try again\. \(.+\)$", details)
-        self.assertEqual((found["locked"][1:], found["ctypes"]), (["", False], False), details)
+        self.assertEqual(found["locked"][0], f"A-1 {kitchen}.dwg is open in another program. Close it there, then export again.", details)
+        self.assertEqual((found["locked"][1:], found["ctypes"]), (["the same for all", False, "", False], False), details)
         self.assertIn(f"CAD that may be on it: {kitchen}.", found["unfinished"][0]["more"], details)
         self.assertEqual(found["memory"], "", details)
         self.assertRegex(found["low"], r"^Only [0-9.]+ GB of memory are left, and Revit uses [0-9]+ GB\.", details)
