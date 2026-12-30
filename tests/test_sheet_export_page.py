@@ -723,7 +723,7 @@ assert.ok(seen("goes").startsWith("Folder: " + long.slice(0, 3) + "…\\"), seen
 assert.ok(seen("goes").endsWith("\\Issued\\2026-12-30."), seen("goes")); assert.ok(seen("goes").length < 75, seen("goes"));
 assert.equal(heard("goes"), "Folder: " + long + "."); assert.equal($("goes").querySelector(".se-goes__seen").title, long);
 typeIn($("folder"), "\\\\server\\share\\a-very-long-name-of-a-client\\a-very-long-name-of-a-project\\Issued"); await settle();
-assert.equal(seen("goes"), "They go to \\\\server\\share\\…\\Issued.");
+assert.equal(seen("goes"), "Folder: \\\\server\\share\\…\\Issued.");
 // Change puts the keyboard into the folder's field.
 for (const id of ["goes", "goes-foot"]) {
   $("headline").focus(); $("folder").scrolled = undefined;
