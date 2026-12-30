@@ -801,7 +801,7 @@ def link(name, number, firm, *worksets):
     source.ProjectInformation = revit_doctor.plain(Number=number, OrganizationName=firm)
     source.share(*worksets)
     return name, reader.signs_of(source, name)
-others = dict([link(u"K" + umlaut + u"LN_24102", "", ""), link("ARCH", "", "Ellis Vance"), link("FFE", "", u"b" + unichr(246) + u"hm & co", "Core"), link("LAND", "", "", umlaut.lower() + u"b - Beete"), link("SITE", "", "")])
+others = dict([link(u"K" + umlaut + u"LN_24102", "", ""), link("ARCH", "", "Ellis Vance"), link("FFE", "", u"b" + unichr(246) + u"hm & co", "Core", "Shell", "Stairs"), link("LAND", "", "", umlaut.lower() + u"b - Beete"), link("SITE", "", "")])
 remembered.FOLDER = case["folder"]
 where = reader.key_of(doc)
 for name, whose in (("SITE", "theirs"), (u"K" + umlaut + u"LN", "ours")):
@@ -1880,8 +1880,8 @@ class IronPythonWebHostTests(unittest.TestCase):
         result, details = self._run(runtime, DOCTOR_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool), "folder": str(self.workspace / "remembered" / runtime)})
         found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
         self.assertEqual({name: (each["whose"], each["why"]) for name, each in found["whose"].items()}, {
-            "KÖLN_24102": ("ours", "Same job number as this project: 24102."), "ARCH": ("theirs", "Its Organization Name is Ellis Vance, and this project's is BÖHM & Co."), "SITE": ("theirs", "You said so."),
-            "FFE": ("", "Same Organization Name as this project: böhm & co. But its worksets aren't named like this project's: Core."),
+            "KÖLN_24102": ("ours", "It has the same job number as this project: 24102."), "ARCH": ("theirs", "Its Organization Name is Ellis Vance, and this project's is BÖHM & Co."), "SITE": ("theirs", "You said so."),
+            "FFE": ("", "Same Organization Name as this project: böhm & co. But its worksets aren't named like this project's: Core, Shell."),
             "LAND": ("ours", "Its worksets are named like this project's: öb - Beete.")}, details)
         self.assertEqual((found["answers"], found["project"]), ({"SITE": "theirs", "KÖLN": "ours"}, "c:\\ö\\haus.rvt"), details)
         self.assertEqual([[found[name][key] for key in ("lost", "nothing", "part", "place", "covered", "typed", "hidden", "unread")] for name in ("first", "second", "third")],

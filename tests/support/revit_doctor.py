@@ -737,7 +737,7 @@ def add_links(doc):
     view, found = doc.views["lobby"], {}
     for place, (name, number, firm, worksets) in enumerate((
             ("Harbor_FFE", "", "", ("Shared Levels and Grids", "QM-Furniture", "QM-Lighting")), ("Harbor_Guest Rooms_24102_R2026", "", "", ()),
-            ("Harbor_AOR_0101880", "0101880", "Ellis Vance Architects", ("Shared Levels and Grids", "Core", "Shell")), ("Harbor_Landscape", "", "Ellis Vance Architects", ("QM-Walls", "QM-Planting")))):
+            ("Harbor_AOR_0101880", "0101880", "Ellis Vance Architects", ("Shared Levels and Grids", "Core", "Shell", "Stairs")), ("Harbor_Landscape", "", "Quill & Moor", ("Grading", "Paving", "Planting")))):
         source = Document(name)
         source.ProjectInformation = plain(Number=number, OrganizationName=firm)
         source.share(*worksets)

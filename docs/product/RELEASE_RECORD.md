@@ -1156,7 +1156,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Kept, because it was measured in Revit there** (2024 and 2025) and is in no documentation: that material tags have no text, or an old one, before their view is drawn; the two waits; that a tag that lost
   something in a link gives no reference; where a text note lies about its insertion point; that `ShowElements` asks in a box of its own.
 - **Whose model a link is (2026-12-30, on Rob's word):** the source goes by Rockwell's own names (`RG-` worksets, `Z-Link`, `RWG`), which mean nothing elsewhere. Here each link is compared with the open
-  project: Organization Name, how the worksets are named, and a job number that sets some links apart. Where there is nothing to go by, or the signs contradict each other, the tool asks; the source says "Others". Answers stay on the user's
+  project: Organization Name, how the worksets are named, and a job number, as far as these set some links apart. Where there is nothing to go by, or the signs contradict each other, the tool asks; the source says "Others". Answers stay on the user's
   computer; the source shares them through a store on Rockwell's network. A material tag on another firm's model is worth a look (Rob) and doesn't count as printing wrong; the source counts it.
 - **Not taken:** the rest that follows from it in the source: a line for every tag that reads a linked model, and the check for walls in one plane. Annotations that stand in for tags and the check of finish codes: they rest on Rockwell's prefixes. The Excel file, and the evidence mode.
 - **Written anew:** all of it.

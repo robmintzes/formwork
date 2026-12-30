@@ -47,6 +47,7 @@ class TagDoctorWindow(WebToolWindow):
         # Of the links: what Revit says of the project and of each, as owners.guess wants it, what the user said of them, what comes out of both, and the names of those that the user was asked about
         # when the tags were looked at. They come first in the list, and stay there once they are answered.
         self.signs, self.answers, self.owners, self.asked = (None, {}), {}, {}, set()
+        self.key = ""               # what the answers are remembered by, or "" when they only last as long as this window
         self.is_back = True         # whether Revit went back to the user's view after the last reading
         self.tour, self.revision, self.changed = None, 0, False
         WebToolWindow.__init__(self)
@@ -115,7 +116,8 @@ class TagDoctorWindow(WebToolWindow):
         self.queue, self.lost, self.papers, self.tags, self.notes = reader.tags_in(self.doc, self.shown), [], None, {}, []
         self.of = len(self.queue)
         self.signs = reader.signs_of(self.doc, self.doc.Title), dict((link["name"], reader.signs_of(link["doc"], link["name"])) for link in self.project.links)
-        self.answers = dict(list(owners.answers_in(remembered.read(LINKS), self._key()).items()) + list(self.answers.items()))
+        self.key = self._key()
+        self.answers = dict(list(owners.answers_in(remembered.read(LINKS), self.key).items()) + list(self.answers.items()))
         self.owners = owners.guess(self.signs[0], self.signs[1], self.answers)
         self.asked = set(name for name, each in self.owners.items() if not each["whose"])
         remembered.write("tag-doctor", {"scope": scope})
@@ -191,7 +193,7 @@ class TagDoctorWindow(WebToolWindow):
         long it takes to open those, "rows": [{"id", "tag", "prints": what it says, or None when nobody
         knows, "on", "owner": number of the view that it belongs to, "view": the name of the one that shows it, "sheet", "sheet_name", "what"}]}], "counts": {finding: how many}, "wrong": how many print wrong, "fine", "checked", "changed": whether the project has changed since,
         "links": [{"name", "whose": "ours", "theirs" or "" when nobody can tell, "why", "asked": whether nobody could tell when the tags were looked at, "matters": whether the list depends on
-        whose it is}] of those that tags are on,
+        whose it is}] of those that tags are on, "keeps": whether an answer is remembered when the window is closed,
         "reading": what can still be read by opening sheets, or None: {"tags", "sheets", "time": in words, "more": tags in views that are on no sheet, "views": how many of those, "time_all"}}."""
         self._at_home()
         model = self._model()
@@ -203,12 +205,11 @@ class TagDoctorWindow(WebToolWindow):
         causes = [dict(cause, rows=[dict((key, row[key]) for key in asked) for row in cause["rows"]]) for cause in model["causes"]]
         there = set(each["link"] for tag in self.tags.values() for each in tag["on"]) & set(self.owners)
         links = [dict(self.owners[name], name=name, asked=name in self.asked, matters=name in model["matters"]) for name in sorted(there, key=lambda name: (name not in self.asked, natural(name)))]
-        return dict(dict((key, model[key]) for key in ("counts", "wrong", "fine", "checked")), revision=self.revision, causes=causes, changed=self.changed, reading=reading, links=links)
+        return dict(dict((key, model[key]) for key in ("counts", "wrong", "fine", "checked")), revision=self.revision, causes=causes, changed=self.changed, reading=reading, links=links, keeps=bool(self.key))
 
     # -- whose model a link is
 
     def _key(self):
-        """What the answers are remembered by, or "" when they only last as long as this window."""
         try:
             return reader.key_of(self.doc)
         except Exception as error:
@@ -217,14 +218,14 @@ class TagDoctorWindow(WebToolWindow):
 
     @expose
     def set_owner(self, name="", whose=""):
-        """What the user says of a link, "ours" or "theirs". It is remembered for this project on this computer. Returns the new ``results``."""
+        """What the user says of a link, "ours" or "theirs". It is remembered for this project on this computer, when the project was ever saved. Returns the new ``results``."""
         self._at_home()
         if name not in self.owners or whose not in (owners.OURS, owners.THEIRS):
             raise ValueError("That link is no longer in the list. Look for tags again.")
         self.answers = dict(list(self.answers.items()) + [(name, whose)])
-        self.owners, self.model, project = owners.guess(self.signs[0], self.signs[1], self.answers), None, self._key()
-        if project:
-            remembered.write(LINKS, owners.with_answer(remembered.read(LINKS), project, name, whose, remembered.fits))
+        self.owners, self.model, self.key = owners.guess(self.signs[0], self.signs[1], self.answers), None, self._key()
+        if self.key:
+            remembered.write(LINKS, owners.with_answer(remembered.read(LINKS), self.key, name, whose, remembered.fits))
         return self.results()
 
     # -- reading what Revit only knows once it has drawn a view

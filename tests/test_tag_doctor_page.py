@@ -712,7 +712,7 @@ assert.ok(shown("step-links")); assert.equal($("index-links").textContent, "03")
 assert.deepEqual(links().map(li => li.querySelector(".td-links__name").textContent), ["ARCH", LAND, AOR, FFE, ROOMS]);
 assert.deepEqual(["ARCH", LAND, AOR, FFE, ROOMS].map(isSaid), ["", "", "theirs", "ours", "ours"]);
 assert.equal(why("ARCH"), "Nothing to go by. Whose is it?");
-assert.equal(why(LAND), "Its Organization Name is Ellis Vance Architects, and this project's is Quill & Moor. But its worksets are named like this project's: QM-Planting, QM-Walls. Whose is it?");
+assert.equal(why(LAND), "Same Organization Name as this project: Quill & Moor. But its worksets aren't named like this project's: Grading, Paving. Whose is it?");
 assert.equal(why(AOR), "Its Organization Name is Ellis Vance Architects, and this project's is Quill & Moor.");
 assert.equal(words("links-words"), "Tag Doctor can't tell if 2 of these links are your firm's. Say it once: it is remembered for this project on this computer.");
 // On ARCH is only a door whose tag is fine, so nothing depends on whose it is.
@@ -736,7 +736,7 @@ tap(side(LAND, "theirs"));
 assert.deepEqual(last("set_owner").kwargs, {name: LAND, whose: "theirs"});
 await serve("set_owner");
 nothingWaits("results");
-assert.equal(isSaid(LAND), "theirs"); assert.ok(why(LAND).startsWith("You said so. Its Organization Name is"));
+assert.equal(isSaid(LAND), "theirs"); assert.ok(why(LAND).startsWith("You said so. Same Organization Name as"));
 assert.deepEqual(links().map(li => li.querySelector(".td-links__name").textContent), ["ARCH", LAND, AOR, FFE, ROOMS], "nothing changes its place");
 assert.equal(document.activeElement, side(LAND, "theirs"));
 assert.ok(listed().includes("On another firm's model2"));
@@ -817,6 +817,8 @@ await lookFor(many);
 assert.equal(links().length, 2, "a new look, a new list");
 tap(card("It has no Mark.").querySelectorAll(".td-link").find(b => /whose/.test(b.textContent)));
 assert.equal(links().length, 8); assert.equal(document.activeElement, side("Link 7", "ours"));
+await lookFor(many.slice(2).concat(each(9, {whose: ""})));
+assert.deepEqual(links().map(li => li.querySelector(".td-links__name").textContent), ["Link 9"], "another answer has made it a question");
 await lookFor(many.slice(2).concat(each(9)));
 assert.equal(links().length, 0); assert.equal($("btn-more-links").textContent, "Show 7 links");
 await lookFor(many.slice(0, 6));
@@ -878,12 +880,15 @@ assert.ok(!shown("step-links")); assert.ok(!shown("headline-links")); assert.ok(
 ''')
         self.links_page(r'''
 await open();
-const list = links => ({revision: 1, changed: false, checked: 2, wrong: 0, fine: 2, reading: null, counts: {}, causes: [], links});
+const list = links => ({revision: 1, changed: false, checked: 2, wrong: 0, fine: 2, reading: null, counts: {}, causes: [], links, keeps: true});
 tap(primary()); await serve("start"); await served("go_on");
 await answer(waiting("results"), list([{name: "ARCH", whose: "", why: "Nothing to go by.", asked: true, matters: true}]));
 assert.ok(!shown("step-show")); assert.ok(shown("step-links")); assert.equal($("index-links").textContent, "02");
 assert.equal(words("links-words"), "Tag Doctor can't tell if this link is your firm's. Say it once: it is remembered for this project on this computer.");
 assert.ok(!$("step-where").classList.contains("td-last"));
+tap(primary()); await serve("start"); await served("go_on");
+await answer(waiting("results"), Object.assign(list([{name: "ARCH", whose: "", why: "Nothing to go by.", asked: true, matters: true}]), {keeps: false}));
+assert.equal(words("links-words"), "Tag Doctor can't tell if this link is your firm's. Say it once: it is remembered until you close this window.");
 tap(primary()); await serve("start"); await served("go_on");
 await answer(waiting("results"), list([]));
 assert.ok(!shown("step-links")); assert.ok($("step-where").classList.contains("td-last"));

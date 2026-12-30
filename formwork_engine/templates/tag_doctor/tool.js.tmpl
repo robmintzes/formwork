@@ -349,7 +349,7 @@
   function openLinks() { return S.list ? S.list.links.filter(function (each) { return !each.whose && each.matters; }) : []; }
   function paintLinks() {
     var links = S.list ? S.list.links : [], listed = !$("step-show").hidden, open = links.filter(function (each) { return !each.whose; }).length;
-    var shown = S.allLinks || links.length <= MANY_LINKS ? links : links.filter(function (each) { return each.asked; });
+    var shown = S.allLinks || links.length <= MANY_LINKS ? links : links.filter(function (each) { return each.asked || !each.whose; });
     show($("step-links"), links.length > 0);
     mark($("step-where"), "td-last", !listed && !links.length);
     mark($("step-show"), "td-last", !links.length);
@@ -357,7 +357,7 @@
     if (!links.length) return;
     text($("index-links"), listed ? "03" : "02");
     text($("links-words"), open ? "Tag Doctor can't tell if " + (links.length === 1 ? "this link is" : (open === 1 ? "one" : num(open)) + " of these links " + (open === 1 ? "is" : "are")) +
-      " your firm's. Say it once: it is remembered for this project on this computer." : "Tag Doctor compares each link with this project. If it is wrong about one, say so here.");
+      " your firm's. Say it once: it is remembered " + (S.list.keeps ? "for this project on this computer." : "until you close this window.") : "Tag Doctor compares each link with this project. If it is wrong about one, say so here.");
     show($("btn-more-links"), shown.length < links.length);
     text($("btn-more-links"), "Show " + num(links.length - shown.length) + (shown.length ? " more" : " links"));
     var key = JSON.stringify(shown);

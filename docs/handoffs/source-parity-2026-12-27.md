@@ -145,4 +145,5 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - 2026-12-29: PRs #28, #29 and #31 to #34 merged. Last code reviews of four tools: Tag Doctor by GPT-6.3 Astra (7 findings), Auto Tag by Gemini 4 Neon (4), Legend Labels
   (3) and Materials Batch (3) by Claude Fable 5.2. 15 of the 17 fixed by Opus; the other two are a guess about Revit that is on the live list, and a cosmetic one.
 - 2026-12-30: PR #35 merged, and the Live Check folder made anew from it. Tag Doctor: whose model a link is, by Opus. Code reviewed by Gemini 4 Neon (5 findings, most of them a
-  convincing guess that was wrong), interface by Claude Fable 5.2 (9 findings); all fixed but one small one, about forced colors.
+  convincing guess that was wrong), interface by Claude Fable 5.2 (9 findings); all fixed but one small one, about forced colors. Fable's re-check found 6 more, all in the guess or the
+  words around it, fixed with tests. No other model has seen those last fixes.
