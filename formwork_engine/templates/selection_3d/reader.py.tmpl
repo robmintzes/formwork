@@ -28,11 +28,21 @@ def has_links(doc):
     return any(link.GetLinkDocument() is not None for link in DB.FilteredElementCollector(doc).OfClass(DB.RevitLinkInstance))
 
 
-def _heights(room):
+def _shell(room):
+    """Points on the edges of a room's shell, which can reach further than its edge in plan: under a slanted wall, for example."""
+    try:
+        return [point for solid in room.ClosedShell if isinstance(solid, DB.Solid) for edge in solid.Edges for point in edge.Tessellate()]
+    except Exception as error:                              # some rooms have none
+        log(u"3D by Selection: room {} has no shell: {}", eid_int(room.Id), error)
+        return []
+
+
+def _heights(room, shell):
     """(lowest, highest) of a room. Its box doesn't always reach to where the room does, and neither does its shell."""
-    boxes = [box for box in (room.get_BoundingBox(None), room.ClosedShell.GetBoundingBox() if getattr(room, "ClosedShell", None) is not None else None) if box is not None]
-    if boxes and max(box.Max.Z for box in boxes) - min(box.Min.Z for box in boxes) > rules.LEAST:
-        return min(box.Min.Z for box in boxes), max(box.Max.Z for box in boxes)
+    box = room.get_BoundingBox(None)
+    ends = [point.Z for point in shell] + ([box.Min.Z, box.Max.Z] if box is not None else [])
+    if ends and max(ends) - min(ends) > rules.LEAST:
+        return min(ends), max(ends)
     low = (room.Level.ProjectElevation if room.Level is not None else 0.0) + getattr(room, "BaseOffset", 0.0)
     return low, low + (getattr(room, "UnboundedHeight", 0.0) or CEILING)
 
@@ -41,9 +51,10 @@ def _points_of_room(room):
     """Points on a room's edge, below and above. The box around it would be larger when the room is in a link that is turned."""
     if room.Location is None or room.Area <= NOWHERE:
         return []
-    low, high = _heights(room)
+    shell = _shell(room)
+    low, high = _heights(room, shell)
     edge = [point for loop in room.GetBoundarySegments(DB.SpatialElementBoundaryOptions()) or [] for segment in loop for point in segment.GetCurve().Tessellate()]
-    return [DB.XYZ(point.X, point.Y, z) for point in edge for z in (low, high)]
+    return shell + [DB.XYZ(point.X, point.Y, z) for point in edge for z in (low, high)]
 
 
 def _points_of(element):
@@ -123,26 +134,48 @@ def name_of(kind):
     return DB.Element.Name.GetValue(kind) or u""
 
 
+def _key_of(folder):
+    """The id of the parameter of a view that a folder goes by, or None when it is one of something else. Since Revit 2026, that can be the sheet that the view is on."""
+    if not hasattr(folder, "GetGroupingParameterIdPath"):
+        return folder.ElementId
+    path = list(folder.GetGroupingParameterIdPath())
+    return path[0] if len(path) == 1 else None
+
+
 def folders_of(doc, view):
-    """[(id of a parameter, name of the folder)]: where the Project Browser shows a view, from the top."""
+    """[(id of a parameter of the view, or None, name of the folder)]: where the Project Browser shows a view, from the top."""
     browser = DB.BrowserOrganization.GetCurrentBrowserOrganizationForViews(doc)
-    return [(folder.ElementId, folder.Name or u"") for folder in browser.GetFolderItems(view.Id)] if browser is not None else []
+    return [(_key_of(folder), folder.Name or u"") for folder in browser.GetFolderItems(view.Id)] if browser is not None else []
+
+
+def where_is(doc, view):
+    """[names of folders] of a view, or None when Revit doesn't tell. The browser has nothing to say about some views."""
+    try:
+        return [name for _, name in folders_of(doc, view)]
+    except Exception as error:
+        log(u"3D by Selection: nobody can tell where {} is in the browser: {}", view.Name, error)
+        return None
+
+
+def is_shown(doc, view):
+    """Whether the Project Browser shows a view, or leaves it out with a filter of its own."""
+    browser = DB.BrowserOrganization.GetCurrentBrowserOrganizationForViews(doc)
+    try:
+        return browser is None or browser.AreFiltersSatisfied(view.Id)
+    except Exception as error:
+        log(u"3D by Selection: nobody can tell whether the browser shows {}: {}", view.Name, error)
+        return True
 
 
 def places_of(doc):
-    """rules.places of the project's 3D views, or one place for each type when there is no view yet."""
+    """rules.places of the project's 3D views, or one place for each type when there is no view yet. Views that the browser leaves out only count when it shows none."""
     types, views = dict((eid_int(kind.Id), name_of(kind)) for kind in types_of(doc)), []
     for view in DB.FilteredElementCollector(doc).OfClass(DB.View3D):
         kind = eid_int(view.GetTypeId())
-        if view.IsTemplate or kind not in types:
-            continue
-        try:
-            path = [name for _, name in folders_of(doc, view)]
-        except Exception as error:                          # the browser says nothing about some views
-            log(u"3D by Selection: nobody can tell where {} is in the browser: {}", view.Name, error)
-            continue
-        views.append({"id": eid_int(view.Id), "path": path, "type": kind, "type_name": types[kind]})
-    return rules.places(views) or [{"key": u"|" + name, "name": name, "view": None, "type": kind, "of": 0} for kind, name in types.items()]
+        path = where_is(doc, view) if not view.IsTemplate and kind in types else None
+        if path is not None:
+            views.append({"id": eid_int(view.Id), "path": path, "type": kind, "type_name": types[kind], "shown": is_shown(doc, view)})
+    return rules.places([view for view in views if view["shown"]] or views) or [{"key": u"|" + name, "name": name, "view": None, "type": kind, "of": 0} for kind, name in types.items()]
 
 
 # -- lengths -------------------------------------------------------------------------------------------------

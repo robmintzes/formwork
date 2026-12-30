@@ -81,7 +81,12 @@ class RulesTests(SelectionCase):
             return {"id": key, "path": path, "type": kind, "type_name": "Type {}".format(kind)}
         found = self.rules.places([view(1, ["B", "x"], 1), view(2, ["A"], 1), view(3, ["A"], 2), view(4, ["A"], 2), view(5, [], 1)])
         self.assertEqual([(place["name"], place["view"], place["type"], place["of"]) for place in found], [("A (Type 1)", 2, 1, 1), ("A (Type 2)", 3, 2, 2), ("B / x", 1, 1, 1), ("Type 1", 5, 1, 1)])
-        self.assertEqual((self.rules.first_place(found, "B / x|Type 1"), self.rules.first_place(found, "gone"), self.rules.first_place([], "gone")), ("B / x|Type 1", "A|Type 2", ""))
+        self.assertEqual((self.rules.first_place(found, "B\nx\nType 1"), self.rules.first_place(found, "gone"), self.rules.first_place([], "gone")), ("B\nx\nType 1", "A\nType 2", ""))
+
+    def test_folders_with_a_slash_in_their_names(self) -> None:
+        views = [{"id": number, "path": path, "type": 1, "type_name": "3D View"} for number, path in enumerate((["A / B", "C"], ["A", "B / C"]))]
+        found = self.rules.places(views)
+        self.assertEqual(([place["name"] for place in found], len({place["key"] for place in found}), {place["view"] for place in found}), (["A / B / C"] * 2, 2, {0, 1}))
 
     def test_what_is_remembered(self) -> None:
         kept = self.rules.with_kept({}, "a", "one", 2.5, lambda settings: True)
@@ -133,6 +138,10 @@ class ReadingTests(SelectionCase):
         flat.box = flat.Level = None
         self.assertBox(self.look(flat)[1], (0, 0, 1), (4, 4, 9))
 
+    def test_a_room_under_a_slanted_wall(self) -> None:
+        self.doc.lobby.shell = (0.0, 14.0, 3.0)
+        self.assertBox(self.look(self.doc.lobby)[1], (-3, 0, 0), (30, 20, 14))
+
     def test_a_room_that_isnt_enclosed(self) -> None:
         self.doc.office.Area = 0.0
         self.assertEqual(self.look(self.doc.office)[1:], (None, 1), "Revit gives the edges of another room in the same place")
@@ -167,6 +176,13 @@ class ReadingTests(SelectionCase):
         self.assertEqual([(place["name"], place["view"]) for place in self.script.reader.places_of(self.doc)], [("02 - 3D View Coordination", None), ("3D View", None), ("Presentation 3D", None)])
 
 
+    def test_a_browser_with_a_filter(self) -> None:
+        self.doc.leaves_out = lambda view: not view.texts.get("View Category", "").startswith("02")
+        self.assertEqual([place["name"] for place in self.script.reader.places_of(self.doc)], ["02-Presentation / 02-Presentation 3D / Presentation 3D"])
+        self.doc.leaves_out = lambda view: True
+        self.assertEqual(len(self.script.reader.places_of(self.doc)), 4, "better one that is left out than none")
+
+
 class WindowTests(SelectionCase):
     def make(self, window=None, **choices) -> dict:
         window = window or self.window(self.doc.chair)
@@ -190,10 +206,78 @@ class WindowTests(SelectionCase):
         self.assertEqual(self.make(window, name=" Chair in 3D ", offset="1' 6\""), {"made": "Chair in 3D"})
         view = window.view
         self.assertEqual((view.box.Min.X, view.box.Min.Z, view.box.Max.Y), (8.5, -1.5, 13.5))
+        self.assertTrue(view.IsSectionBoxActive)
         self.assertEqual((view.type_id, view.texts), (self.doc.types[1].Id, {"View Category": "03-Coordination", "View SubCategory": "03-Coordination 3D"}))
         self.assertEqual((view.ViewTemplateId.Value, window.notes, self.doc.events[-1]), (-1, [], "commit 3D by Selection"))
         with self.assertRaisesRegex(ValueError, "made already"):
             window.execute("Another", "1'", "")
+
+    def test_a_view_without_its_box_is_no_result(self) -> None:
+        for wrong in (lambda view, box: None, lambda view, box: (setattr(view, "box", box), setattr(view, "_is_active", False)), lambda view, box: setattr(view, "box", types.SimpleNamespace(Transform=box.Transform, Min=box.Min, Max=box.Max * 2.0))):
+            window, before = self.window(self.doc.chair), set(self.doc.elements)
+            with mock.patch.object(revit_3d.View3D, "SetSectionBox", wrong):
+                self.assertEqual(self.make(window), {"made": "", "why": "Revit didn't give the view its section box."})
+            self.assertEqual(set(self.doc.elements), before)
+        real = revit_3d.View3D.GetSectionBox
+
+        def turned(view):
+            box, frame = real(view), revit_3d.revit_curves.revit_families.Transform()
+            frame.Origin = box.Min
+            return types.SimpleNamespace(Transform=frame, Min=box.Min - box.Min, Max=box.Max - box.Min)
+        with mock.patch.object(revit_3d.View3D, "GetSectionBox", turned):
+            self.assertEqual(self.make(self.window(self.doc.chair))["made"], "3D - Kim - 01", "Revit may give it from another origin")
+
+    def test_a_browser_that_is_sorted_by_the_template(self) -> None:
+        """What puts the view into its folder must not bring the template back."""
+        key = revit_3d.ElementId(-1005150)
+        real = self.script.writer._parameter
+
+        def parameter(view, wanted):
+            if wanted != key:
+                return real(view, wanted)
+            return types.SimpleNamespace(StorageType="ElementId", IsReadOnly=False, AsElementId=lambda: view.ViewTemplateId, Set=lambda value: setattr(view, "ViewTemplateId", value) or True, Definition=types.SimpleNamespace(Name="View Template"))
+        for view in self.doc.views():
+            view._template = self.doc.template.Id
+        folders = revit_3d.BrowserOrganization.GetFolderItems
+        with mock.patch.object(self.script.writer, "_parameter", parameter), mock.patch.object(
+                revit_3d.BrowserOrganization, "GetFolderItems", lambda browser, view: folders(browser, view) + [types.SimpleNamespace(ElementId=key, Name=str(browser.Document.GetElement(view).ViewTemplateId.Value))]):
+            window = self.window(self.doc.chair)
+            self.make(window)
+        self.assertEqual((window.view.ViewTemplateId.Value, window.notes), (-1, ["Revit shows it in another folder of the Project Browser than Clash - Level 1."]))
+
+    def test_a_browser_that_is_sorted_by_the_sheet(self) -> None:
+        """Since Revit 2026, a folder can go by a parameter of the sheet that a view is on. That is nothing to give to a view."""
+        self.doc.paths, self.doc.of_sheets = True, [self.doc.sorted_by[1]]
+        window = self.window(self.doc.chair)
+        self.make(window)
+        self.assertEqual((window.view.texts, len(window.notes)), ({"View Category": "03-Coordination", "View SubCategory": "03-Working"}, 1), "that is what its type gave it")
+
+    def test_a_browser_that_leaves_the_new_view_out(self) -> None:
+        self.doc.leaves_out = lambda view: view._name.startswith("3D - ")
+        window = self.window(self.doc.chair)
+        self.make(window)
+        self.assertEqual(window.notes, ["The Project Browser has a filter that leaves this view out."])
+
+    def test_a_browser_that_doesnt_know_the_new_view(self) -> None:
+        for name in ("GetFolderItems", "AreFiltersSatisfied"):
+            real = getattr(revit_3d.BrowserOrganization, name)
+
+            def refuse(browser, key, real=real):
+                if browser.Document.GetElement(key)._name.startswith("3D - "):
+                    raise revit_3d.BadArgument("elementId is not a valid Element identifier.")
+                return real(browser, key)
+            window = self.window(self.doc.chair)
+            with mock.patch.object(revit_3d.BrowserOrganization, name, refuse):
+                self.assertRegex(self.make(window)["made"], "^3D - Kim")
+            self.assertEqual(window.notes, [])
+
+    def test_something_that_goes_while_the_window_is_open(self) -> None:
+        window = self.window(self.doc.chair, self.doc.desk)
+        data = window.init_data()
+        del self.doc.elements[self.doc.desk.Id.Value]
+        self.assertEqual(window.execute(data["name"], data["offset"], data["place"]), {"made": "", "why": "Some of what you selected is no longer there. Look at what is left."})
+        self.assertEqual(window.init_data()["what"], "Furniture: Chair")
+        self.assertEqual(window.execute(data["name"], data["offset"], data["place"])["made"], "3D - Kim - 01")
 
     def test_a_folder_that_goes_by_the_first_letters(self) -> None:
         """The browser says "03", and the parameter has to say what the others say."""

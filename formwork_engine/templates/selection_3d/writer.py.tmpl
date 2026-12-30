@@ -7,8 +7,11 @@ from {{ package }}.changes import Refused, in_transaction, refused
 from {{ package }}.compat import eid, eid_int
 from {{ package }}.log import log
 import {{ ns }}_select3d_reader as reader
+import {{ ns }}_select3d_rules as rules
 
 __author__ = {{ author_literal }}
+
+SAME_PLACE = 0.001              # feet
 
 
 def _parameter(view, key):
@@ -36,25 +39,45 @@ def _put_beside(doc, view, other):
             log(u"3D by Selection: {} can't be set for the folder {}: {}", own.Definition.Name, name, why)
 
 
+def _without_template(view):
+    if view.ViewTemplateId != DB.ElementId.InvalidElementId:
+        view.ViewTemplateId = DB.ElementId.InvalidElementId
+
+
+def _is_around(view, box):
+    """Whether the view is cut by a section box, and by this one."""
+    there = view.GetSectionBox() if view.IsSectionBoxActive else None
+    if there is None:
+        return False
+    points = [there.Transform.OfPoint(DB.XYZ(*corner)) for corner in rules.corners(*[(end.X, end.Y, end.Z) for end in (there.Min, there.Max)])]
+    return all(abs(one - other) <= SAME_PLACE for ends in zip(rules.around([(point.X, point.Y, point.Z) for point in points]), box) for one, other in zip(*ends))
+
+
 def make(doc, title, name, place, box):
     """Make the view: (the view, [what there is to say about it]). ``place`` is one of reader.places_of. Raises Refused, with nothing made."""
     notes = []
 
     def work():
         view = DB.View3D.CreateIsometric(doc, eid(place["type"]))
-        if view.ViewTemplateId != DB.ElementId.InvalidElementId:            # its type gave it one, which would have a say in all that follows
-            view.ViewTemplateId = DB.ElementId.InvalidElementId
-        _, why = refused(lambda: setattr(view, "Name", name))
-        if why:
-            raise Refused(u"Revit doesn't take the name {}: {}".format(name, why))
+        _without_template(view)             # its type gave it one, which would have a say in all that follows
         other = doc.GetElement(eid(place["view"])) if place["view"] is not None else None
         if other is not None:
             _put_beside(doc, view, other)
+            _without_template(view)         # a browser can be sorted by it
+        _, why = refused(lambda: setattr(view, "Name", name))
+        if why:
+            raise Refused(u"Revit doesn't take the name {}: {}".format(name, why))
         around = DB.BoundingBoxXYZ()
         around.Min, around.Max = [DB.XYZ(*corner) for corner in box]
+        view.IsSectionBoxActive = True
         view.SetSectionBox(around)
         doc.Regenerate()
-        if other is not None and [folder for _, folder in reader.folders_of(doc, view)] != [folder for _, folder in reader.folders_of(doc, other)]:
+        if not _is_around(view, box):
+            raise Refused(u"Revit didn't give the view its section box.")
+        folders = reader.where_is(doc, view)
+        if not reader.is_shown(doc, view):
+            notes.append(u"The Project Browser has a filter that leaves this view out.")
+        elif other is not None and folders is not None and folders != reader.where_is(doc, other):
             notes.append(u"Revit shows it in another folder of the Project Browser than {}.".format(other.Name))
         return view
     warnings = []

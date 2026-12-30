@@ -50,7 +50,8 @@ class SpatialElement(Thing):
 
 
 class Room(SpatialElement):
-    """``outline`` are its corners in plan, in turn, or None when it isn't placed. ``shell`` is how high it really is, when that is more than its box says."""
+    """``outline`` are its corners in plan, in turn, or None when it isn't placed. ``shell`` is (how low, how high) it really is, when that is more than its box says, and how
+    far its left side leans outward at the top."""
     BaseOffset, UnboundedHeight = 0.0, 0.0
 
     def __init__(self, doc, number, name, outline, low=0.0, high=10.0, shell=None):
@@ -58,7 +59,15 @@ class Room(SpatialElement):
         Thing.__init__(self, doc, "Rooms", "{0} {1}".format(name, number), (min(xs), min(ys), low), (max(xs), max(ys), high))
         self.Number, self.own, self.outline = number, name, outline
         self.Location, self.Area, self.Level = object() if outline else None, 100.0 if outline else 0.0, plain(ProjectElevation=low)
-        self.ClosedShell = plain(GetBoundingBox=staticmethod(lambda: box((min(xs), min(ys), shell[0]), (max(xs), max(ys), shell[1])))) if shell else None
+        self.shell = shell
+
+    @property
+    def ClosedShell(self):
+        if self.shell is None:
+            raise revit_links.Refusal("The room has no shell.")
+        low, high, lean = tuple(self.shell) + (0.0,) * (3 - len(self.shell))
+        ends = [(XYZ(x, y, low), XYZ(x - (lean if x == min(self.outline)[0] else 0), y, high)) for x, y in self.outline]
+        return ["a mesh", revit_curves.Solid([], [plain(Tessellate=staticmethod(lambda ends=ends: list(ends))) for ends in ends])]
 
     def get_Parameter(self, which):
         return plain(AsString=staticmethod(lambda: self.own)) if which == "ROOM_NAME" else None
@@ -157,7 +166,7 @@ def modules(doc, alerts=None):
     """{name: module} for sys.modules: the Revit API, and pyrevit with this document active."""
     found = revit_3d.modules(doc, alerts)
     db, ui = found["Autodesk.Revit.DB"], found["Autodesk.Revit.UI.Selection"]
-    db.SpatialElement, db.SpatialElementBoundaryOptions, db.Reference = SpatialElement, lambda: None, Reference
+    db.SpatialElement, db.SpatialElementBoundaryOptions, db.Reference, db.Solid = SpatialElement, lambda: None, Reference, revit_curves.Solid
     db.CategoryType, db.StorageType = plain(Model="Model", Annotation="Annotation"), plain(String="String", Integer="Integer", ElementId="ElementId", Double="Double")
     db.BuiltInParameter = plain(ROOM_NAME="ROOM_NAME")
     ui.ISelectionFilter, ui.ObjectType = object, plain(LinkedElement="LinkedElement", Element="Element")
