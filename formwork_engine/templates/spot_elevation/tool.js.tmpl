@@ -14,7 +14,7 @@
   var BROKEN_PLACING = "The page stopped working while Revit was placing it. Check the view, then close this window and run the tool again.";
 
   var S = {
-    data: null, kind: null, level: null, label: null, prefix: "",
+    data: null, kind: null, level: null, label: null, prefix: "", prefixChosen: false,
     labels: [], labelsFor: undefined, shown: null, shownKey: "", shownPlace: "", firstPlace: "",
     busy: false, placing: false, early: false, failed: "", failedIn: "", why: "", broken: "",
     open: false, options: [], active: 0, said: null, countSaid: "", slowTimer: null, sayTimer: null, slow: false
@@ -82,6 +82,8 @@
     return !!label && (!found || found.takes);
   }
   function sentPrefix() { return takesPrefix(S.label) ? S.prefix : ""; }
+  // Until the user chooses a prefix, it is one that the symbol has this label with: a new label is for everybody.
+  function usualPrefix(found) { return S.prefixChosen ? S.prefix : (found && found.there[0]) || ""; }
   function place() { return S.kind + "|" + S.level; }
   function key() { return JSON.stringify([S.kind, S.level, S.label || "", sentPrefix()]); }
   function current() { return !!S.shown && S.shownKey === key(); }
@@ -234,6 +236,7 @@
         if (kind !== S.kind) { pump(); return; }
         S.labels = labels;
         S.labelsFor = kind;
+        S.prefix = usualPrefix(known(S.label || ""));
         paint();
         openList();
         pump();
@@ -294,6 +297,7 @@
     input.addEventListener("change", function () {
       if (!input.checked) return;
       S.label = label;
+      S.prefix = usualPrefix(known(label));
       $("search").value = "";
       closeList();
       change();
@@ -325,6 +329,7 @@
       input.addEventListener("change", function () {
         if (!input.checked) return;
         S.prefix = prefix;
+        S.prefixChosen = true;
         change();
       });
     });
@@ -378,19 +383,22 @@
   function optionsFor(words) {
     if (!S.data || !tidy(words)) return [];
     var typed = split(words);
+    function option(label, takes, before, usual) {
+      var prefix = takes ? typed.prefix || usual : "";
+      return { label: label, takes: takes, prefix: prefix, typed: !!typed.prefix, words: before + (prefix ? prefix + " " : "") + label };
+    }
     var found = S.labels.filter(function (each) {
       return each.label.indexOf(typed.all) >= 0 || (!!typed.rest && !!typed.prefix && each.takes && each.label.indexOf(typed.rest) >= 0);
     });
-    var sorted = found.filter(function (each) { return each.there; }).concat(found.filter(function (each) { return !each.there; }));
+    var sorted = found.filter(function (each) { return each.there.length; }).concat(found.filter(function (each) { return !each.there.length; }));
     var options = sorted.slice(0, MOST).map(function (each) {
-      var prefix = each.takes ? typed.prefix : "";
-      return { label: each.label, prefix: prefix, words: (prefix ? prefix + " " : "") + each.label };
+      return option(each.label, each.takes, "", usualPrefix(each));
     });
     var same = S.labels.some(function (each) {
       return each.label === typed.all || (!!typed.prefix && each.takes && each.label === typed.rest);
     });
     if (!same && typed.rest) {
-      options.push({ label: typed.rest, prefix: typed.prefix, words: "Use " + (typed.prefix ? typed.prefix + " " : "") + typed.rest });
+      options.push(option(typed.rest, true, "Use ", usualPrefix(null)));
     }
     return options;
   }
@@ -440,7 +448,10 @@
   // A label from the list joins the others and is chosen. The keyboard goes to it, where Enter places it.
   function take(option) {
     if (S.broken || S.placing) return;
-    if (option.prefix) S.prefix = option.prefix;
+    if (option.takes) {
+      S.prefix = option.prefix;
+      S.prefixChosen = S.prefixChosen || option.typed;
+    }
     if (!chipFor(option.label)) {
       var none = chipFor("");
       makeChip(option.label, option.label, none.parentNode);

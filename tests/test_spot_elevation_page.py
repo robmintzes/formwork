@@ -299,17 +299,17 @@ assert.deepEqual(chosen(), ["COUNTER"]); assert.equal(focus(), "chip COUNTER");
 assert.deepEqual(last("labels").kwargs, {kind: last("labels").kwargs.kind});
 assert.deepEqual(spoken, [], "nothing is said before the first answer");
 await serve("labels");
-assert.deepEqual([last("preview").kwargs.label, last("preview").kwargs.prefix], ["COUNTER", ""]);
+assert.deepEqual([last("preview").kwargs.label, last("preview").kwargs.prefix], ["COUNTER", "T.O."], "the symbol has it with this one");
 await serve();
-assert.deepEqual(drawn(), ["COUNTER", "3'-0\""]);
-assert.equal($("drawing").getAttribute("aria-label"), "What it will look like: COUNTER, 3'-0\"");
-assert.equal(newLine(), "COUNTER is new. It is added to the symbol Level Target once, for everybody in this project.");
-assert.ok(shown("prefix-row")); assert.ok(prefix("").checked);
+assert.deepEqual(drawn(), ["T.O. COUNTER", "3'-0\""]);
+assert.equal($("drawing").getAttribute("aria-label"), "What it will look like: T.O. COUNTER, 3'-0\"");
+assert.equal(newLine(), "");
+assert.ok(shown("prefix-row")); assert.ok(prefix("T.O.").checked);
 assert.equal($("more-summary").textContent, "Target, from Level 1");
 assert.ok(!shown("more-panel")); assert.equal($("more").getAttribute("aria-expanded"), "false");
 assert.ok(!locked(run())); assert.equal(problem(), ""); assert.equal(label(), "Place it");
 assert.equal(state(), "Nothing placed yet");
-assert.deepEqual(spoken, ["Ready. 3'-0\". " + newLine()]);
+assert.deepEqual(spoken, ["Ready. T.O. COUNTER, 3'-0\"."]);
 assert.equal($("matches").hidden, true);
 ''')
 
@@ -354,14 +354,17 @@ tap(run()); nothingWaits("execute"); assert.equal(focus(), "type"); assert.ok(sh
 await open();
 type("label number");
 assert.equal(rows().length, 7, "six, and what was typed");
-assert.equal(rows()[0], "LABEL NUMBER 1"); assert.equal(rows()[6], "Use LABEL NUMBER");
+assert.equal(rows()[0], "T.O. LABEL NUMBER 1"); assert.equal(rows()[6], "Use LABEL NUMBER");
 type("label number 2");
-assert.equal(rows().length, 6, "it is there, so nothing is offered"); assert.equal(rows()[0], "LABEL NUMBER 2");
+assert.equal(rows().length, 6, "it is there, so nothing is offered"); assert.equal(rows()[0], "T.O. LABEL NUMBER 2");
 ''', "long")
 
     def test_a_symbol_that_takes_no_new_label_says_so_when_pressed(self):
         self.run_page(r'''
 await open();
+tap(prefix("")); await serve();
+assert.equal(newLine(), "COUNTER is new. It is added to the symbol Level Target once, for everybody in this project.");
+tap(chip("COUNTER"));
 tap(run()); await serve("execute");
 assert.match(problem(), /no label can be added to it/); assert.ok(danger()); assert.equal(state(), "Not placed");
 assert.equal(focus(), "chip COUNTER"); assert.equal(label(), "Place it"); assert.ok(!$("main-body").inert);
@@ -388,8 +391,8 @@ assert.equal(sent("close_window").length, 1);
     def test_enter_right_away_waits_for_a_look_at_a_new_label(self):
         self.run_page(r'''
 await flush(); await serve("init_data");
-press("Enter"); await serve("labels"); await serve();
-nothingWaits("execute"); assert.match(newLine(), /^COUNTER is new\./);
+tap(prefix("B.O.")); press("Enter"); await serve("labels"); await serve();
+nothingWaits("execute"); assert.match(newLine(), /^B\.O\. COUNTER is new\./);
 press("Enter"); waiting("execute");
 ''')
 
@@ -497,9 +500,23 @@ tap(chip("COUNTER")); await serve();
 assert.ok(prefix("B.O.").checked, "the last prefix is still chosen"); assert.equal(drawn()[0], "B.O. COUNTER");
 ''')
 
+    def test_a_label_comes_with_the_prefix_that_the_symbol_has_it_with(self):
+        self.run_page(r'''
+await open();
+type("coun"); assert.deepEqual(rows(), ["T.O. COUNTER", "Use COUN"]);
+tap(chip("CABINET")); await serve();
+assert.ok(prefix("").checked, "it isn't there in any way"); assert.equal(drawn()[0], "CABINET");
+tap(chip("COUNTER")); await serve(); assert.equal(drawn()[0], "T.O. COUNTER");
+tap(prefix("B.O.")); await serve(); tap(chip("CABINET")); await serve();
+assert.equal(drawn()[0], "B.O. CABINET", "a prefix that was chosen stays");
+type("coun"); assert.deepEqual(rows(), ["B.O. COUNTER", "Use B.O. COUN"]);
+''')
+
     def test_the_prefix_comes_and_goes(self):
         self.run_page(r'''
 await open();
+tap(prefix("")); await serve();
+assert.equal(drawn()[0], "COUNTER"); assert.match(newLine(), /^COUNTER is new/);
 tap(prefix("T.O.")); await serve();
 assert.equal(drawn()[0], "T.O. COUNTER"); assert.equal(newLine(), "", "the symbol has T.O. Counter");
 assert.equal($("prefix").style["--i"], "1");
@@ -609,7 +626,7 @@ class PlacingTests(NodeCase):
         self.run_page(r'''
 await open();
 tap(run());
-assert.deepEqual(last("execute").kwargs, {kind: last("preview").kwargs.kind, level: last("preview").kwargs.level, label: "COUNTER", prefix: ""});
+assert.deepEqual(last("execute").kwargs, {kind: last("preview").kwargs.kind, level: last("preview").kwargs.level, label: "COUNTER", prefix: "T.O."});
 assert.equal(label(), "Placing it…"); assert.equal(state(), "Placing…");
 assert.ok(locked(run()) && locked($("btn-cancel")) && $("main-body").inert);
 assert.equal(spoken[spoken.length - 1], "Placing it.");
@@ -722,11 +739,11 @@ class SpokenTests(NodeCase):
     def test_only_what_is_new_is_said(self):
         self.run_page(r'''
 await open();
+tap(prefix("")); await serve();
+assert.match(spoken[spoken.length - 1], /^COUNTER is new/);
 const before = spoken.length;
 tap(prefix("T.O.")); await serve();
 assert.equal(spoken.length, before, "the button says it, and the height is the same");
-tap(prefix("")); await serve();
-assert.match(spoken[spoken.length - 1], /^COUNTER is new/);
 tap($("more")); choose($("level"), option("level", "Basement")); await serve();
 assert.equal(spoken[spoken.length - 1], "13'-0\".", "the height, and not the label again");
 assert.equal(spoken.filter(w => w.includes("13'-0\"")).length, 1);

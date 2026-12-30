@@ -63,8 +63,8 @@ class WordsTests(SpotCase):
 
     def test_labels_of_the_firm_and_of_the_symbol(self) -> None:
         found = self.words.all_labels(self.vocabulary, ["T.O. Counter", "Ledge", "B.O. LEDGE", "T.O. FIN FLOOR"])
-        there = {each["label"]: each["takes"] for each in found if each["there"]}
-        self.assertEqual((there, len(found), found[0]["label"]), ({"COUNTER": True, "LEDGE": True, "T.O. FIN FLOOR": False}, 20, "ARM"))
+        there = {each["label"]: (each["takes"], each["there"]) for each in found if each["there"]}
+        self.assertEqual((there, len(found), found[0]["label"]), ({"COUNTER": (True, ["T.O."]), "LEDGE": (True, ["", "B.O."]), "T.O. FIN FLOOR": (False, [""])}, 20, "ARM"))
 
     def test_which_type_shows_a_label(self) -> None:
         for types, answer in (([("COUNTER", True, 1), ("x", True, 2)], (1, "")), ([("COUNTER", False, 1), ("x", True, 2)], (2, "")), ([("Target", False, 1)], (None, "COUNTER")),

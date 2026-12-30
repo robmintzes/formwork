@@ -119,12 +119,10 @@ def split(label, vocabulary):
 
 
 def all_labels(vocabulary, there):
-    """[{"label", "takes": whether it can have a prefix, "there": whether the symbol has it already, with a prefix or without}], by name: the firm's, and those that the symbol's family has."""
-    found = dict((label, {"label": label, "takes": takes, "there": False}) for label, takes in vocabulary["labels"].items())
-    for each in there:
-        name = split(each, vocabulary)[1]
-        known = found.setdefault(same_in(name, found) or name, {"label": name, "takes": True, "there": False})
-        known["there"] = True
+    """[{"label", "takes": whether it can have a prefix, "there": [the prefixes that the symbol has it with already, "" for none]}], by name: the firm's, and those that the symbol's family has."""
+    found = dict((label, {"label": label, "takes": takes, "there": []}) for label, takes in vocabulary["labels"].items())
+    for prefix, name in sorted([split(each, vocabulary) for each in there], key=lambda each: ([u""] + vocabulary["prefixes"]).index(each[0])):
+        found.setdefault(same_in(name, found) or name, {"label": name, "takes": True, "there": []})["there"].append(prefix)
     return [found[label] for label in sorted(found, key=lambda label: label.lower())]
 
 

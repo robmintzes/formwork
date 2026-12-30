@@ -127,7 +127,7 @@ class SpotWindow(WebToolWindow):
 
     @expose
     def labels(self, kind=None):
-        """All labels for a type of spot elevations: [{"label", "takes": whether it can have a prefix, "there": whether its symbol has it already}], by name. [] for a type without a symbol."""
+        """All labels for a type of spot elevations: [{"label", "takes": whether it can have a prefix, "there": [the prefixes that its symbol has it with, "" for none]}], by name. [] for a type without a symbol."""
         self._at_home()
         family = self._family(kind)
         return words.all_labels(self.vocabulary, reader.labels_of(self.doc, family)) if family is not None else []
