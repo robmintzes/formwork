@@ -90,7 +90,7 @@ class Outside(object):
 
     def begin(self, row, form, index, of):
         self.records.begin(sheet=row["id"], number=row["number"], name=row["name"], format=form, how="", path=row["files"][form]["path"], index=index, of=of, title=self.title,
-                           year=self.year, reports=self.plan["folders"]["reports"], working=[self.set_folder] if self.set_folder else [], looked=False)
+                           year=self.year, reports=self.plan["folders"]["reports"], working=[], looked=False)
         self.project.look(row["id"])
         facts = self.project.known(row["id"])
         self.records.add(views=facts["views"], cad=facts["cad"], looked=True)
@@ -283,7 +283,7 @@ class Outside(object):
         folder, when, made = self.plan["folders"]["reports"], time.strftime("%Y-%m-%d %H%M%S"), []
         name = names.report_name(self.title, when, folder)
         try:
-            for ending, text in ((".txt", runs.story(run, result, self.title, self.year, when, self.left)), (".csv", runs.table(run))):
+            for ending, text in ((".txt", runs.story(run, result, self.title, self.year, when)), (".csv", runs.table(run))):
                 made.append(files.write_new(folder, name, ending, text))
         except Exception as error:
             return made, words(error)

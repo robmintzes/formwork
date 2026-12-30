@@ -90,6 +90,8 @@ class OpeningTests(ExportCase):
     def test_a_set_of_revit_2022_goes_by_number(self) -> None:
         revit_export.ViewSheetSet(self.doc, "Old", [self.doc.sheets[number] for number in ("ID-1", "A-10", "A-9")], ordered=False)
         self.doc.sets[0].OrderedViewList = []
+        twice = revit_export.ViewSheetSet(self.doc, "Twice", [self.doc.sheets["A-9"]] * 2)
+        self.assertEqual([each["sheets"] for each in self.open().init_data()["sets"] if each["name"] == twice.Name], [[self.id("A-9")]])
         found = dict((each["name"], each["sheets"]) for each in self.window.init_data()["sets"])
         self.assertEqual(found["Old"], [self.id(number) for number in ("A-9", "A-10", "ID-1")])
         self.assertEqual(found["Permit Set"], [self.id(number) for number in ("A-000", "A-9", "A-101", "A-201")])
@@ -309,6 +311,8 @@ class RunTests(ExportCase):
         self.doc.trouble, self.doc.calls = {("A-9", "pdf"): refuse("no")}, []
         self.export("A-9", raster_all=True)
         self.assertEqual((len(self.doc.calls), self.heard("export_file")[0]["note"]), (1, "no."), "raster isn't tried twice")
+        self.export("A-9", pdf_setup="All raster")
+        self.assertEqual((len(self.doc.calls), self.heard("export_file")[0]["note"]), (2, "no."), "also when the setup says raster")
 
     def test_a_sheet_that_only_works_as_raster(self) -> None:
         self.doc.trouble = {("A-9", "pdf"): lambda doc, options: options.AlwaysUseRaster or refuse("InternalException.")(doc, options)}
@@ -324,6 +328,9 @@ class RunTests(ExportCase):
         self.assertEqual(self.export("A-9")["status"], "done")
         self.assertEqual((self.heard("export_file")[0]["how"], self.heard("export_file")[0]["note"]), ("vector", ""))
         self.assertEqual([options.AlwaysUseRaster for _, _, options, _ in self.doc.calls], [False, False])
+        self.doc.trouble, self.doc.calls = {("A-9", "pdf"): refuse("Parameter name: Options.GetNamingRule()")}, []
+        self.assertEqual(self.export("A-9")["status"], "failed")
+        self.assertEqual([(options.Combine, options.AlwaysUseRaster) for _, _, options, _ in self.doc.calls], [(True, False), (False, False), (False, True)], "and then it is enough")
         with mock.patch.object(PDFExportOptions, "takes_rules", False):
             self.export("A-9")
         self.assertEqual(self.heard("export_file")[0]["note"], "Revit takes no name for this file.")
@@ -341,6 +348,8 @@ class RunTests(ExportCase):
         self.assertEqual((done["ok"], done["failed"], done["skipped"], done["status"]), (5, 3, 2, "partly"))
         self.assertEqual([each["text"] for each in self.heard("export_note")], ["Three DWG files in a row failed in the same way, so the rest of them is left out."])
         self.assertEqual(self.heard("export_file")[-1]["note"], "Left out, because three DWG files in a row failed in the same way.")
+        self.assertEqual([(each["now"]["number"], each["now"]["format"]) for each in self.heard("export_progress") if each["now"]][-3:], [("A-9", "dwg"), ("A-10", "pdf"), ("A-101", "pdf")],
+                         "what is left out isn't announced")
 
     def test_different_errors_are_no_reason_to_give_up(self) -> None:
         self.doc.trouble = {(number, "pdf"): refuse(words) for number, words in (("A-000", "one"), ("A-001", "one"), ("A-9", "two"), ("A-10", "one"), ("A-101", "one"))}
@@ -415,6 +424,15 @@ class RunTests(ExportCase):
         self.export("A-10", formats=["dwg"])
         self.assertEqual((self.out / "Issue" / "Image.png").read_text(), "of A-10", "in another run it takes the place of the one from before")
 
+    def test_two_sheets_can_need_the_same_file(self) -> None:
+        real = self.doc.Export
+
+        def export(folder, *rest):
+            Path(folder, "Logo.png").write_text("ours")
+            return real(folder, *rest)
+        self.doc.Export = export
+        self.assertEqual((self.export("A-9", "A-10", formats=["dwg"])["status"], (self.out / "Issue" / "Logo.png").read_text()), ("done", "ours"))
+
     def test_a_file_beside_one_never_takes_the_place_of_a_sheet(self) -> None:
         self.doc.sheets["A-10"].SheetNumber, self.doc.sheets["A-10"].Name = "A-201 - Lobby Elevations-Lobby", "East"
         self.export("A-201", "A-10", formats=["dwg"], one_dwg=False)
@@ -464,6 +482,11 @@ class RunTests(ExportCase):
         self.doc.change()
         self.window.idle()
         self.assertEqual(self.heard("export_file")[0]["status"], "ok", "a name that was typed doesn't depend on it")
+        self.begin("A-10", typed={self.id("A-10"): {"pdf": "Mine"}})
+        self.window.idle(1)
+        self.doc.sheets["A-10"].SheetNumber = "A-11"
+        self.window.idle()
+        self.assertEqual(self.heard("export_file")[0]["status"], "failed", "but it was typed for another number")
 
     def test_a_project_that_closes_meanwhile(self) -> None:
         self.begin("A-9")
@@ -678,6 +701,18 @@ class CombinedTests(ExportCase):
         self.assertEqual(self.heard("export_note")[0]["text"], "One single PDF is still there: A-9 - Schedules.pdf.")
         self.assertEqual([Path(path).name for path in self.heard("export_finished")[0]["deleted"]], ["A-10 - Details.pdf"])
 
+    def test_the_combined_one_never_looks_at_the_place_of_a_file(self) -> None:
+        put = self.script.files.put
+
+        def and_then_somebody_else(source, target):
+            known = put(source, target)
+            if target.endswith("A-9 - Schedules.pdf"):
+                Path(target).write_bytes(revit_export.small_pdf("OTHER JOB"))
+            return known
+        with mock.patch.object(self.script.files, "put", and_then_somebody_else):
+            self.export("A-9", "A-10", combine=True, delete_singles=True)
+        self.assertEqual((self.pages("Tower Combined.pdf"), self.pages("A-9 - Schedules.pdf")), (["A-9", "A-10"], ["OTHER JOB"]))
+
     def test_a_single_one_that_is_another_file_by_then(self) -> None:
         self.begin("A-9", "A-10", combine=True, delete_singles=True)
         self.window.idle(2)
@@ -827,6 +862,7 @@ class AfterwardsTests(ExportCase):
         story, table = [Path(path).read_text(encoding="utf-8-sig") for path in done["reports"]]
         self.assertIn("Exported, and deleted because the combined PDF has them\n\n  A-9 - Schedules.pdf".replace("\n\n", "\n"), story.replace("\r\n", "\n"))
         self.assertIn('"exported, then deleted"', table)
+        self.assertEqual(story.count("  A-9 - Schedules.pdf"), 1)
 
     def test_a_report_never_takes_the_place_of_another(self) -> None:
         with mock.patch.object(self.script.writer, "time", types.SimpleNamespace(strftime=lambda form: "now")):

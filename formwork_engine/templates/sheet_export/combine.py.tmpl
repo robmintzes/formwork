@@ -371,11 +371,8 @@ class Combined(object):
 
     def add(self, text):
         """Copy the pages of a PDF, as ``read`` gives it, with all that they name. Returns how many there are. After an error this file is of no use anymore."""
-        try:
-            with io.open(self.path, "ab") as self.stream:
-                return self._add(Source(text))
-        except RuntimeError:                # nested deeper than Python goes
-            raise NotCombined("its objects are nested too deeply")
+        with io.open(self.path, "ab") as self.stream:
+            return self._add(Source(text))
 
     def _add(self, source):
         pages, numbers, waiting = source.pages(), {}, []

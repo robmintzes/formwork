@@ -264,8 +264,8 @@ class SheetExportWindow(WebToolWindow):
     def _finish(self):
         """Write the report, and tell the page how it ended."""
         run, outside = self.run, self.outside
-        if outside.left:
-            run.note(u"{} could not be deleted. A file from before can be in there.".format(outside.left[0] if len(outside.left) == 1 else u"{} working folders".format(len(outside.left))), True)
+        for folder in outside.left:
+            run.note(u"{} could not be deleted. A file from before can be in there.".format(folder), True)
         reports, why = outside.report(run, run.result())
         self.steps, self._listed = None, {}
         result = run.result(reports, why)

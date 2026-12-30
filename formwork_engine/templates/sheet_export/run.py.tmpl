@@ -213,8 +213,8 @@ def table(run):
     return u"\r\n".join([u",".join(_cell(title) for title, _ in COLUMNS)] + [u",".join(_cell(each[key]) for _, key in COLUMNS) for each in lines]) + u"\r\n"
 
 
-def story(run, result, project, year, when, left=()):
-    """The same in words: what failed first. ``left`` are working folders that are still there."""
+def story(run, result, project, year, when):
+    """The same in words: what failed first."""
     choices = run.choices
     lines = [u"Sheet Export, {}".format(when), u"", u"{}. {}".format(result["title"], result["sentence"]), u"", u"Project: {}".format(project), u"Revit: {}".format(year),
              u"Folder: {}".format(choices["folder"]), u"Sheets: {}{}".format(len(run.plan["rows"]), u", from the set {}".format(choices["set"]) if choices["set"] else u""),
@@ -229,8 +229,6 @@ def story(run, result, project, year, when, left=()):
     lines.append(u"Time: {:.0f} s".format(result["seconds"]))
     if run.notes:
         lines += [u""] + [text for text, _ in run.notes]
-    if left:
-        lines += [u"", u"These working folders could not be deleted. A file from before can be in them:"] + [u"  " + folder for folder in left]
     for status, gone, title in ((FAILED, False, u"Failed"), (SKIPPED, False, u"Left out"), (OK, False, u"Exported"), (OK, True, u"Exported, and deleted because the combined PDF has them")):
         there = [each for each in run.files if each["status"] == status and each["deleted"] == gone]
         if there:

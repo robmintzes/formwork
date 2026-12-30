@@ -365,6 +365,13 @@ class CombineTests(unittest.TestCase):
             with self.subTest(name):
                 self.refused(text)
 
+    def test_objects_that_need_each_other_first_are_noticed_at_once(self) -> None:
+        """IronPython would go on until the memory is full, and Revit with it."""
+        for four, six in (("4", "1"), ("6", "4")):
+            objects = {**sheet("x"), 4: "<</Length {} 0 R>>\nstream\nx\nendstream".format(four), 6: "<</Length {} 0 R>>\nstream\nx\nendstream".format(six)}
+            self.assertEqual(self.refused(table(objects)), "its objects name each other in a circle")
+        self.assertEqual(self.refused(table({**sheet("x"), 5: "[" * 500 + "]" * 500})), "its objects are nested too deeply")
+
     def test_nothing_holds_the_file_between_two_sheets(self) -> None:
         target = self.folder / "all.pdf"
         whole = combine.Combined(str(target))
