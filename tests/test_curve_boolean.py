@@ -119,6 +119,11 @@ class OffsetTests(unittest.TestCase):
                                         ([square(3, 3, 4), [edge.reverse() for edge in square(1, 1, 8)][::-1]], [outline, hole], -3), ([square(-3, -3, 16)], [square(-3, -3, 16)], 0.1)):
             self.assertRegex(self.refused(group, original, offset), "too large for this shape")
 
+    def test_a_hole_that_reaches_the_outline(self) -> None:
+        def hole(*of):
+            return [edge.reverse() for edge in square(*of)][::-1]
+        self.assertRegex(self.refused([square(1, 1, 8), hole(0.5, 3, 4)], [square(0, 0, 10), hole(1.5, 4, 2)], -1), "too large for this shape")
+
     def test_round_corners_are_fine(self) -> None:
         corner = Segment((-1, 0), (0, -1), 0, (0, 0), math.pi / 2)
         self.assertTrue(offsets.comes_from(corner, square(0, 0, 10), 1.0))
