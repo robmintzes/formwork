@@ -18,7 +18,7 @@ from formwork_engine.adapters import align_boxes, layout, web_host
 from formwork_engine.adapters.tool_port import render_template, render_tool, template_values
 from tests.support import revit_align
 from tests.support.inplace_to_loadable import Guide
-from tests.support.revit_align import Canceled, Clicked, XYZ, at
+from tests.support.revit_align import Canceled, Clicked, CurveElement, Edge, FamilyInstance, GeometryInstance, ImportInstance, Line, ReferencePlane, Transform, XYZ, at
 from tests.test_tool_ports import profile
 
 TOOLS = {"scope": align_boxes.SCOPE_BOX, "section": align_boxes.SECTION_BOX}
@@ -99,8 +99,36 @@ class AngleTests(unittest.TestCase):
         self.assertAlmostEqual(abs(math.degrees(angles.turn(self.way(0), self.way(45)))), 45, 9)
 
     def test_what_is_in_line_is_left(self) -> None:
-        self.assertTrue(angles.is_aligned(0.0) and angles.is_aligned(-9e-7))
-        self.assertFalse(angles.is_aligned(2e-6))
+        self.assertTrue(angles.is_aligned(0.0) and angles.is_aligned(-9e-9))
+        self.assertFalse(angles.is_aligned(2e-8), "Revit itself calls less than that slightly off axis")
+
+    def test_only_a_clear_answer_counts(self) -> None:
+        flat = angles.NoDirection(angles.FLAT)
+        east, north, slanted = (1.0, 0.0), (0.0, 1.0), (0.6, 0.8)
+        for found, answer in (([(0.0, east)], east), ([(0.0, slanted), (0.06, east)], slanted), ([(0.04, east), (0.0, north)], east), ([(0.0, east), (0.0, slanted)], angles.UNCLEAR), ([(0.0, flat), (9, east)], angles.FLAT),
+                              ([(0.0, flat), (0.0, east)], angles.UNCLEAR), ([(0.06, east)], angles.UNCLEAR), ([(float("inf"), east), (float("inf"), slanted)], angles.UNCLEAR)):
+            if isinstance(answer, tuple):
+                self.assertEqual(angles.the_one(found), answer)
+            else:
+                with self.assertRaises(angles.NoDirection) as caught:
+                    angles.the_one(found)
+                self.assertEqual(str(caught.exception), answer)
+
+    def test_how_far_a_point_is_from_a_path(self) -> None:
+        path = [(0, 0, 5), (10, 0, 5), (10, 10, 99), (10, 10, 0)]
+        for point, distance in (((5, 1), 1), ((-3, 4), 5), ((11, 5), 1), ((10, 13), 3)):
+            self.assertAlmostEqual(angles.from_path(point, path), distance)
+        self.assertEqual(angles.from_path((0, 0), []), float("inf"))
+
+    def test_boxes_are_compared_by_their_corners(self) -> None:
+        box = [(x, y, z) for x in (0, 20) for y in (0, 10) for z in (0, 9)]
+        center = angles.middle(box)
+        self.assertEqual(center, (10, 5, 4.5))
+        turned = angles.turned(box, center, math.radians(20))
+        self.assertTrue(angles.are_same(turned[::-1], turned) and angles.are_same(angles.turned(box, center, math.radians(200)), turned))
+        for other in (angles.turned(box, center, math.radians(110)), angles.turned(box, center, math.radians(20.001)), box, turned[:4], [], turned + [(0, 0, 0)]):
+            self.assertEqual((angles.are_same(other, turned), angles.are_same(turned, other)), (False, False))
+        self.assertFalse(angles.are_same([], []))
 
     def test_which_way_a_line_runs(self) -> None:
         self.assertEqual(angles.between((0, 0, 0), (3, 4, 50)), (0.6, 0.8), "a sloped one as in plan")
@@ -112,8 +140,10 @@ class AngleTests(unittest.TestCase):
     def test_which_way_a_face_runs(self) -> None:
         self.assertEqual(angles.along_face((0, 1, 0)), (-1, 0))
         self.assertEqual(angles.along_face((3, 4, 5)), (-0.8, 0.6))
-        with self.assertRaisesRegex(angles.NoDirection, "lies flat"):
-            angles.along_face((0, 0, -1))
+        self.assertEqual(angles.along_face((0, 0.2, 0.98)), (-1, 0))
+        for normal in ((0, 0, -1), (0.01, 0, 1), (0, 0.09, 0.99)):
+            with self.assertRaisesRegex(angles.NoDirection, "lies flat"):
+                angles.along_face(normal)
 
 
 class ToolCase(unittest.TestCase):
@@ -173,6 +203,70 @@ class References:
                 self.setUp()
                 self.assertTurned(25, Clicked(self.doc.table, part, self.doc.table.frame.OfPoint(XYZ(*point))))
 
+    def show_plan(self) -> None:
+        """Align Section Box works in a 3D view only, where a click has a height. This is for what the two have in common."""
+        self.script.references.ViewPlan = type(self.doc.ActiveView)
+
+    def test_the_height_of_a_click_in_a_plan_means_nothing(self) -> None:
+        for part, point in (("edge", (-2, -1.5)), ("side", (1, -1.5)), ("in place", (2, 1.5))):
+            with self.subTest(part):
+                self.setUp()
+                self.show_plan()
+                there = self.doc.table.frame.OfPoint(XYZ(*point))
+                self.assertTurned(25, Clicked(self.doc.table, part, XYZ(there.X, there.Y, -60)))
+        self.setUp()
+        self.show_plan()
+        self.doc.table.frame, far, half = at(0, 0, 60, 25), 1.5 / math.cos(math.radians(12.5)), math.radians(12.5)
+        self.assertStays("^Revit doesn't say clearly", Clicked(self.doc.table, "edge", XYZ(far * math.sin(half), -far * math.cos(half), 0)))         # where the edge crosses itself as it lies in the family
+
+    def test_a_click_that_could_be_on_either(self) -> None:
+        self.doc.table.frame = at(0, 0, 0, 25)
+        self.doc.table.parts["through"] = Edge(Line(XYZ(-3, 0, 0), XYZ(3, 0, 0)))
+        self.assertStays("^Revit doesn't say clearly which way this one runs. Click another edge of it", Clicked(self.doc.table, "through", XYZ(0, 0, 0)))
+        self.alerts.clear()
+        self.assertTurned(25, Clicked(self.doc.table, "through", self.doc.table.frame.OfPoint(XYZ(2, 0, 0))))
+
+    def test_a_family_that_is_mirrored(self) -> None:
+        """Its own transform says nothing of that."""
+        self.doc.table.mirrored = Transform(XYZ(0, 0), XYZ(-1, 0), XYZ(0, 1), XYZ(0, 0, 1))
+        self.doc.table.parts["slanted"] = Edge(Line(XYZ(0, 0, 0), XYZ(4, 3, 0)))
+        there = self.doc.table.frame.OfPoint(XYZ(-2, 1.5, 0))
+        self.assertTurned(25 - math.degrees(math.atan2(3, 4)), Clicked(self.doc.table, "slanted", there))
+
+    def test_a_family_in_a_family_and_a_block_in_a_drawing(self) -> None:
+        for kind in (FamilyInstance, ImportInstance):
+            with self.subTest(kind.__name__):
+                self.setUp()
+                chair = GeometryInstance(at(4, 0, 0, 30), [object()])
+                thing = kind(self.doc, "Furniture", "Group", at(30, 20, 0, 5), [GeometryInstance(at(1, 1)), chair])
+                thing.parts = {"seat": Edge(Line(XYZ(-1, 0, 0), XYZ(1, 0, 0)))}
+                self.assertTurned(35, Clicked(thing, "seat", at(30, 20, 0, 5).Multiply(chair.Transform).OfPoint(XYZ(0.5, 0, 0))))
+
+    def test_a_drawing_with_very_many_blocks(self) -> None:
+        drawing = ImportInstance(self.doc, "Imports", "Base.dwg", at(30, 20, 0, 5), [GeometryInstance(at(x, 50)) for x in range(3000)])
+        drawing.parts = {"line": Edge(Line(XYZ(-1, 0, 0), XYZ(1, 0, 0)))}
+        self.assertTurned(5, Clicked(drawing, "line", at(30, 20, 0, 5).OfPoint(XYZ(0.5, 0, 0))))
+        self.assertEqual(len(self.script.references._frames(drawing, Transform.Identity)), 500)
+
+    def test_what_revit_cant_find_isnt_taken_for_something_else(self) -> None:
+        for part in ("gone", "refused"):
+            self.assertStays("^Revit doesn't say clearly", Clicked(self.doc.wall, part, XYZ(0, 5, 0)))
+        link = self.doc.link
+        with mock.patch.object(Clicked, "CreateReferenceInLink", mock.Mock(side_effect=revit_align.Refusal("no"))):
+            self.assertStays("^Revit doesn't say clearly", Clicked(link.source.table, "edge", XYZ(0, 0, 0), link=link))
+        gone = Clicked(link.source.wall, link=link)
+        link.source.elements.clear()
+        self.assertStays("^Revit doesn't say clearly", gone)
+
+    def test_a_reference_plane_goes_by_how_it_stands(self) -> None:
+        upright = ReferencePlane(self.doc, "Drawn in a section", XYZ(0, 0, 0), XYZ(0.1, 0, 9), normal=XYZ(-math.sin(math.radians(33)), math.cos(math.radians(33))))
+        self.assertTurned(33, Clicked(upright))
+        self.alerts.clear()
+        self.assertTurned(75, Clicked(ReferencePlane(self.doc.link.source, "Axis", XYZ(0, 0), XYZ(5, 5)), link=self.doc.link))
+        level = ReferencePlane(self.doc, "Ceiling", XYZ(0, 0, 9), XYZ(5, 5, 9), normal=XYZ(0, 0, 1))
+        self.assertStays("^It lies flat", Clicked(level))
+        self.assertStays("^It lies flat", Clicked(self.doc.level))
+
     def test_a_click_in_a_link(self) -> None:
         link = self.doc.link
         self.assertTurned(30, Clicked(link.source.wall, link=link))
@@ -182,12 +276,16 @@ class References:
         self.assertTurned(40, Clicked(link.source.table, "edge", desk, link=link))
 
     def test_a_click_on_a_link_as_a_whole_is_of_no_use(self) -> None:
-        link = self.doc.link
-        link.GetGeometryObjectFromReference, link.Location, link.Category = lambda reference: None, object(), None
-        self.assertStays("^It has no line to go by", Clicked(self.doc.link, point=XYZ(0, 0)))
+        self.assertStays("^That was a linked model as a whole. Start again, and press Esc once", Clicked(self.doc.link, point=XYZ(0, 0)))
 
     def test_a_click_that_doesnt_say_where_it_was(self) -> None:
-        self.assertTurned(25, Clicked(self.doc.table, "in place"))
+        self.assertStays("^Revit doesn't say clearly", Clicked(self.doc.table, "in place"))
+        self.alerts.clear()
+        self.doc.table.frame, self.doc.table.parts["slanted"] = at(30, 20), Edge(Line(XYZ(0, 0, 0), XYZ(4, 3, 0)))
+        self.assertTurned(math.degrees(math.atan2(3, 4)), Clicked(self.doc.table, "slanted"))
+        self.assertTurned(20, Clicked(self.doc.wall, "edge", XYZ(7, 7, 7)))
+        self.setUp()
+        self.assertTurned(20, Clicked(self.doc.wall, "side"))
 
     def test_esc_goes_on_to_the_links(self) -> None:
         link = self.doc.link
@@ -196,10 +294,12 @@ class References:
         self.assertEqual([hint for _, _, hint in self.script.guides[0].steps][:2], ["Esc to pick in a linked model", "Esc to cancel"])
 
     def test_without_links_esc_ends_it(self) -> None:
-        self.doc.link.source = None
+        self.doc.hidden = [self.doc.link]
         before = self.turn()
-        self.click(Canceled())
-        self.assertEqual((self.turn(), self.alerts, len(self.selection.asked), self.script.guides[0].steps[0][2]), (before, [], 1, "Esc to cancel"))
+        for _ in range(2):
+            self.click(Canceled())
+            self.assertEqual((self.turn(), self.alerts, len(self.selection.asked), self.script.guides[-1].steps[0][2]), (before, [], 1, "Esc to cancel"), "also when this view doesn't show them")
+            self.selection.asked, self.doc.hidden, self.doc.link.source = [], [], None
 
     def test_esc_twice_ends_it(self) -> None:
         before = self.turn()
@@ -210,9 +310,10 @@ class References:
         self.selection.selected = [self.doc.grid.Id]
         self.assertTurned(12)
         self.assertEqual(self.selection.selected, [])
-        for selected in ([self.doc.floor], [self.doc.grid, self.doc.wall]):
+        upright = CurveElement(self.doc, Line(XYZ(0, 0, 0), XYZ(0, 0, 9)))
+        for selected in ([self.doc.floor], [self.doc.grid, self.doc.wall], [upright]):
             self.setUp()
-            self.selection.selected = [self.doc.GetElement(each.Id).Id for each in selected]
+            self.selection.selected = [(self.doc.GetElement(each.Id) or CurveElement(self.doc, Line(XYZ(0, 0, 0), XYZ(0, 0, 9)))).Id for each in selected]
             self.assertTurned(20, Clicked(self.doc.wall))
             self.assertEqual(len(self.selection.selected), len(selected), "what isn't clear is left alone, and asked for")
 
@@ -235,6 +336,22 @@ class References:
 
     def test_a_view_where_nothing_can_be_picked(self) -> None:
         self.assertStays("^Nothing can be picked in this view", revit_align.Refusal("The user can't pick here."))
+        self.assertStays("^Nothing can be picked in this view", Canceled(), revit_align.Refusal("The user can't pick here."))
+
+    def test_what_revit_warns_of_is_said(self) -> None:
+        self.doc.failures = [("Align {} Box".format(self.which.capitalize()), ("Warning", "Grids are no longer at right angles."))]
+        self.click(Clicked(self.doc.wall))
+        self.assertRegex(self.alerts[0], "is in line with Walls: Generic 6. Revit says about that:\n\nGrids are no longer at right angles.$")
+        self.assertAlmostEqual(self.turn(), 20)
+
+    def test_an_add_in_that_changes_it_when_revit_commits(self) -> None:
+        def push(name):
+            self.doc.box.middle = self.doc.box.middle + XYZ(1, 0)
+            view = self.doc.view.box
+            view.Max = view.Max + XYZ(1, 0)
+        self.doc.at_commit = push
+        self.assertStays("^Revit didn't turn .* the way it should, so it stays as it was", Clicked(self.doc.wall))
+        self.assertRegex(self.doc.events[-1], "^taken back")
 
     def test_only_in_a_project(self) -> None:
         for change in (lambda: setattr(self.doc, "IsFamilyDocument", True), lambda: setattr(self.script.revit, "doc", None)):
@@ -269,7 +386,10 @@ class ScopeBoxTests(References, ToolCase):
     def test_only_scope_boxes_can_be_clicked(self) -> None:
         self.assertTurned(20, Clicked(self.doc.wall), Clicked(self.doc.grid), Clicked(self.doc.link))
         self.assertEqual(self.selection.passed, [False, False, True])
-        self.assertEqual([text for _, text, _ in self.script.guides[0].steps], ["Click a line, an edge or a face to align to", "Click the scope box to turn"])
+        self.assertEqual([text for _, text, _ in self.script.guides[0].steps], ["Click a line, an edge or a face to align to", "Click the scope box to bring in line with Walls: Generic 6"])
+        self.selection.selected = [self.doc.grid.Id]
+        self.click()
+        self.assertEqual([text for _, text, _ in self.script.guides[1].steps], ["Click the scope box to bring in line with Grid C"], "what was selected already is named")
 
     def test_a_reference_that_is_of_no_use_isnt_followed_by_another_click(self) -> None:
         self.assertStays("^It lies flat", Clicked(self.doc.wall, "top", XYZ(9, 9, 9)))
@@ -286,8 +406,9 @@ class ScopeBoxTests(References, ToolCase):
         self.assertStays("^Revit doesn't say how Level 1 lies", Clicked(self.doc.wall))
 
     def test_revit_doesnt_do_it(self) -> None:
-        self.doc.turns_by = 0.5
-        self.assertStays("^Revit didn't turn Level 1 the way it should, so it stays as it was", Clicked(self.doc.wall))
+        for part in (0.5, 5.5, 0.0):
+            self.doc.turns_by = part
+            self.assertStays("^Revit didn't turn Level 1 the way it should, so it stays as it was", Clicked(self.doc.wall))
         self.doc.turns_by, self.doc.slips = 1.0, 0.5
         self.assertStays("^Revit didn't turn Level 1 the way it should, so it stays as it was", Clicked(self.doc.wall))
         self.assertEqual(self.box.middle.X, 50, "and where it was")
@@ -295,10 +416,12 @@ class ScopeBoxTests(References, ToolCase):
         self.assertStays("^Revit can't turn Level 1: Can't rotate element into this position.$", Clicked(self.doc.wall))
 
     def test_there_are_no_scope_boxes(self) -> None:
-        for box in (self.doc.box, self.doc.turned):
-            del self.doc.elements[box.Id.Value]
+        self.doc.hidden = [self.doc.box, self.doc.turned]
         self.script.main()
-        self.assertEqual((self.alerts, self.selection.asked), (["There are no scope boxes in this project."], []))
+        self.doc.hidden, self.doc.is_schedule = [], True
+        self.script.main()
+        self.assertEqual((len(self.alerts), len(set(self.alerts)), self.selection.asked), (2, 1, []))
+        self.assertRegex(self.alerts[0], "^This view shows no scope boxes. Open a floor plan, and check Scope Boxes in Visibility/Graphics")
 
 
 class SectionBoxTests(References, ToolCase):
@@ -325,6 +448,8 @@ class SectionBoxTests(References, ToolCase):
         view = self.doc.view
         view.follows = self.doc.box
         self.assertStays("^The section box of this view follows the scope box Level 1. Turn that one with Align Scope Box, or", Clicked(self.doc.wall))
+        view.is_held = True
+        self.assertStays("or set Scope Box to None in the view template, which sets it.$", Clicked(self.doc.wall))
         view.follows = None
         view._is_active = False
         self.assertStays("^This view has no section box", Clicked(self.doc.wall))
@@ -333,6 +458,10 @@ class SectionBoxTests(References, ToolCase):
         self.doc.ActiveView = self.doc.grid
         self.assertStays("^Open a 3D view with a section box first", Clicked(self.doc.wall))
         self.assertEqual(self.selection.asked, [], "it is said before the click")
+
+    def test_revit_can_call_the_sides_something_else(self) -> None:
+        self.doc.view.stands_on_its_side = True
+        self.assertTurned(20, Clicked(self.doc.wall))
 
     def test_a_view_that_knows_nothing_of_scope_boxes(self) -> None:
         self.doc.view.get_Parameter = lambda which: None

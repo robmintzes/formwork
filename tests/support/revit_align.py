@@ -80,6 +80,8 @@ class Named(Element):
 
     def GetGeometryObjectFromReference(self, reference):
         assert reference.LinkedElementId == NONE            # Revit wants one that names something in this very model
+        if reference.part == "refused":
+            raise Refusal("The geometric information could not be taken for this element.")
         return self.parts.get(reference.part)
 
 
@@ -90,9 +92,17 @@ class Grid(Named):
 
 
 class ReferencePlane(Named):
-    def __init__(self, doc, name, start, end):
+    """It stands upright when it has no ``normal`` of its own. Its ends lie in the view that it was drawn in."""
+
+    def __init__(self, doc, name, start, end, normal=None):
         Named.__init__(self, doc, "Reference Planes", name)
-        self.BubbleEnd, self.FreeEnd = start, end
+        way = end - start
+        self.BubbleEnd, self.FreeEnd, self.Normal = start, end, normal or XYZ(-way.Y, way.X).Normalize()
+
+
+class Level(Named):
+    def __init__(self, doc, name):
+        Named.__init__(self, doc, "Levels", name)
 
 
 class CurveElement(Named):
@@ -101,15 +111,34 @@ class CurveElement(Named):
         self.GeometryCurve = curve
 
 
-class FamilyInstance(Named):
-    """``frame`` is where it stands. Its parts lie as in the family."""
+class GeometryInstance(object):
+    def __init__(self, frame, inside=()):
+        self.Transform, self.inside = frame, list(inside)
 
-    def __init__(self, doc, category, name, frame):
+    def GetSymbolGeometry(self):
+        return self.inside
+
+
+class Instance(Named):
+    """``frame`` is where it stands. Its parts lie as in the family, or in what is ``nested`` in it: [GeometryInstance]. ``mirrored`` is a frame that turns it around, which only its geometry tells."""
+
+    def __init__(self, doc, category, name, frame, nested=(), mirrored=None):
         Named.__init__(self, doc, category, name)
-        self.frame = frame
+        self.frame, self.nested, self.mirrored = frame, nested, mirrored
 
     def GetTotalTransform(self):
         return self.frame
+
+    def get_Geometry(self, options):
+        return [object(), GeometryInstance(self.frame.Multiply(self.mirrored) if self.mirrored else self.frame, self.nested)]
+
+
+class FamilyInstance(Instance):
+    pass
+
+
+class ImportInstance(Instance):
+    """A drawing."""
 
 
 class Edge(object):
@@ -135,12 +164,19 @@ class PlanarFace(Face):
         beside = point - self.FaceNormal * off - self.Origin
         return plain(Distance=abs(off)) if beside.GetLength() <= self.reach else None
 
+    @property
+    def EdgeLoops(self):
+        across = XYZ(-self.FaceNormal.Y, self.FaceNormal.X) if abs(self.FaceNormal.Z) < 0.9 else XYZ(1, 0)
+        up = XYZ(0, 0, 1) if abs(self.FaceNormal.Z) < 0.9 else XYZ(0, 1)
+        corners = [self.Origin + across * self.reach * a + up * self.reach * b for a, b in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+        return [[Edge(Line(start, end)) for start, end in zip(corners, corners[1:] + corners[:1])]]
+
 
 class Clicked(object):
     """What PickObject gives. ``part`` is which edge or face of the element it is on. Without a ``link`` it can be on a link as a whole."""
 
     def __init__(self, element, part=None, point=None, link=None):
-        self.part, self.GlobalPoint = part, point
+        self.part, self.GlobalPoint, self.ElementReferenceType = part, point, "SURFACE" if part else "NONE"
         self.ElementId, self.LinkedElementId = (link.Id, element.Id) if link is not None else (element.Id, NONE)
 
     def CreateReferenceInLink(self):
@@ -178,13 +214,21 @@ class Selection(object):
 
 
 class Collector(revit_links.Collector):
+    """``view`` is the id of a view, which shows all but what is in ``doc.hidden``. A schedule shows nothing."""
+
+    def __init__(self, doc, view=None):
+        revit_links.Collector.__init__(self, doc)
+        if view is not None and doc.is_schedule:
+            raise revit_links.BadArgument("viewId is not valid for element iteration.")
+        self.elements = [element for element in self.elements if view is None or element not in doc.hidden]
+
     def OfCategory(self, built_in):
         found = [element for element in self.elements if isinstance(element, ScopeBox)] if built_in == "OST_VolumeOfInterest" else []
         return plain(WhereElementIsNotElementType=staticmethod(lambda: found))
 
 
 class View3D(revit_3d.View3D):
-    IsTemplate, follows, shrinks, ignores, slips = False, None, False, False, 0.0
+    IsTemplate, follows, is_held, shrinks, ignores, slips, stands_on_its_side = False, None, False, False, False, 0.0, False
 
     def SetSectionBox(self, box):
         self.Document.must_be_open()
@@ -194,12 +238,15 @@ class View3D(revit_3d.View3D):
             return
         less, frame = (box.Max - box.Min) * (0.01 if self.shrinks else 0.0), box.Transform
         self.box = plain(Transform=Transform(frame.Origin + XYZ(self.slips, 0), frame.BasisX, frame.BasisY, frame.BasisZ), Min=box.Min + less, Max=box.Max - less)
+        if self.stands_on_its_side:                 # the same box, whose sides have changed their names
+            low, high = self.box.Min, self.box.Max
+            self.box = plain(Transform=Transform(frame.Origin, frame.BasisY, frame.BasisX.Negate(), frame.BasisZ), Min=XYZ(low.Y, -high.X, low.Z), Max=XYZ(high.Y, -low.X, high.Z))
 
     def GetSectionBox(self):
         return plain(Transform=self.box.Transform, Min=self.box.Min, Max=self.box.Max)         # another one each time, as in Revit
 
     def get_Parameter(self, which):
-        return plain(AsElementId=staticmethod(lambda: self.follows.Id if self.follows is not None else NONE)) if which == "VIEWER_VOLUME_OF_INTEREST_CROP" else None
+        return plain(AsElementId=staticmethod(lambda: self.follows.Id if self.follows is not None else NONE), IsReadOnly=self.is_held) if which == "VIEWER_VOLUME_OF_INTEREST_CROP" else None
 
 
 def section_view(doc, frame, size=(20, 10, 9)):
@@ -219,12 +266,13 @@ def rotate(doc, key, axis, angle):
     doc.turning.append((box, angle * doc.turns_by))
 
 
-def regenerate(doc):
-    """What was turned looks as before until then."""
-    revit_links.Document.Regenerate(doc)
-    for box, angle in doc.turning:
-        box.turned, box.middle = box.turned + angle, box.middle + XYZ(doc.slips, 0)
-    doc.turning = []
+class Transaction(revit_curves.Transaction):
+    def Commit(self):
+        """What was turned looks as before until then."""
+        for box, angle in self.doc.turning:
+            box.turned, box.middle = box.turned + angle, box.middle + XYZ(self.doc.slips, 0)
+        self.doc.turning = []
+        return revit_curves.Transaction.Commit(self)
 
 
 revit_links.Document.refuses_turns, revit_links.Document.turns_by, revit_links.Document.slips, ScopeBox.Pinned = False, 1.0, 0.0, False
@@ -234,10 +282,10 @@ def modules(doc, alerts=None):
     """{name: module} for sys.modules: the Revit API, and pyrevit with this document active."""
     found = revit_3d.modules(doc, alerts)
     db, ui = found["Autodesk.Revit.DB"], found["Autodesk.Revit.UI.Selection"]
-    for kind in (Transform, LocationCurve, Grid, ReferencePlane, CurveElement, FamilyInstance, Edge, Face, PlanarFace, View3D, Line, XYZ):
+    for kind in (Transform, LocationCurve, Grid, Level, ReferencePlane, CurveElement, Instance, GeometryInstance, Transaction, Edge, Face, PlanarFace, View3D, Line, XYZ):
         setattr(db, kind.__name__, kind)
     db.Curve, db.ElementId, db.FilteredElementCollector, db.RevitLinkInstance = revit_curves.Curve, plain(InvalidElementId=NONE), Collector, revit_links.RevitLinkInstance
-    db.ElementTransformUtils = plain(RotateElement=staticmethod(rotate))
+    db.ElementTransformUtils, db.ElementReferenceType = plain(RotateElement=staticmethod(rotate)), plain(REFERENCE_TYPE_NONE="NONE", REFERENCE_TYPE_SURFACE="SURFACE")
     ui.ISelectionFilter, ui.ObjectType = object, plain(PointOnElement="PointOnElement", LinkedElement="LinkedElement", Element="Element")
     found["Autodesk.Revit.Exceptions"].OperationCanceledException = Canceled
     return found
@@ -258,6 +306,7 @@ def project(workshared=False):
     doc.floor = Named(doc, "Floors", "Slab")
     doc.wall.parts = {"side": PlanarFace(XYZ(9, 9, 4), XYZ(-math.sin(math.radians(20)), math.cos(math.radians(20)))), "top": PlanarFace(XYZ(9, 9, 9), XYZ(0, 0, 1)), "edge": Edge(line(0, 5, 20, z=9.0)),
                       "upright": Edge(Line(XYZ(0, 5, 0), XYZ(0, 5, 9))), "round": Face()}
+    doc.level, doc.hidden, doc.is_schedule = Level(doc, "Level 1"), (), False
     doc.table = FamilyInstance(doc, "Furniture", "Table", at(30, 20, 0, 25))
     doc.table.parts = {"edge": Edge(Line(XYZ(-3, -1.5, 2.5), XYZ(3, -1.5, 2.5))), "side": PlanarFace(XYZ(0, -1.5, 1.25), XYZ(0, -1, 0), 3.0),
                        "in place": Edge(moved(Line(XYZ(-3, 1.5, 2.5), XYZ(3, 1.5, 2.5)), at(30, 20, 0, 25)))}
@@ -267,7 +316,8 @@ def project(workshared=False):
     source.table = FamilyInstance(source, "Furniture", "Desk", at(5, 5, 0, 10))
     source.table.parts = {"edge": Edge(Line(XYZ(-3, 0, 0), XYZ(3, 0, 0)))}
     doc.link = revit_links.RevitLinkInstance(doc, source, at(100, 50, 0, 30), "1")
-    doc.turning, doc.Regenerate = [], lambda: regenerate(doc)
+    doc.turning = []
     doc.uidoc = plain(Document=doc, Selection=Selection(doc))
     doc.ActiveView = doc.view = section_view(doc, at(5, 6, 4, 0))
+    doc.plan = revit_links.revit_crops.ViewPlan(doc, "Level 1")
     return doc
