@@ -10,7 +10,7 @@ import math
 from pyrevit import DB
 
 from {{ package }}.changes import Refused, refused
-from {{ package }}.compat import eid_int
+from {{ package }}.compat import built_in, eid_int
 from {{ package }}.line_elements import attached_to, in_words, kind_of, out_of_reach
 from {{ package }}.preview_frame import view_axes
 import {{ ns }}_slice_geometry as geometry
@@ -29,8 +29,7 @@ def is_curve(element):
 
 def why_unchanged(doc, element):
     """Why this curve can't be replaced, or None. The window says it of one curve or of many."""
-    category = element.Category
-    if element.CurveElementType not in PLAIN or (category is not None and category.BuiltInCategory == DB.BuiltInCategory.OST_SketchLines):
+    if element.CurveElementType not in PLAIN or built_in(element.Category) == DB.BuiltInCategory.OST_SketchLines:
         return "Sketch lines, room and area boundaries and other special lines can't be sliced."
     if element.Pinned:
         return "Pinned. Unpin first."

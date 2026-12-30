@@ -12,7 +12,7 @@ from __future__ import absolute_import, print_function
 
 from pyrevit import DB
 
-from {{ package }}.compat import eid_int
+from {{ package }}.compat import built_in, eid_int
 from {{ package }}.log import log
 import {{ ns }}_renumber_layout as layout
 import {{ ns }}_renumber_paths as paths
@@ -69,10 +69,10 @@ def numbered_categories(doc, view):
     found = {}
     for element in DB.FilteredElementCollector(doc, view.Id).WhereElementIsNotElementType():
         category = element.Category
-        if category is None or category.Name in found or category.BuiltInCategory in unwanted:
+        if category is None or category.Name in found or built_in(category) in unwanted:
             continue
         if category.CategoryType == DB.CategoryType.Model and category.AllowsBoundParameters:
-            found[category.Name] = category.BuiltInCategory
+            found[category.Name] = built_in(category)
     return sorted(found.items(), key=lambda pair: pair[0].lower())
 
 
