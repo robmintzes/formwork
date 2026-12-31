@@ -209,7 +209,8 @@ class TextElement(Element):
 
 
 class FamilyParameter(object):
-    IsDeterminedByFormula = False
+    """``result`` works its formula out, for a type."""
+    IsDeterminedByFormula, Formula, result = False, None, None
 
     def __init__(self, name, kind="yesno", is_instance=False):
         self.Definition, self.IsInstance = plain(Name=name, GetDataType=staticmethod(lambda: kind)), is_instance
@@ -220,7 +221,7 @@ class FamilyType(object):
         self.Name, self.values = name, values
 
     def AsInteger(self, parameter):
-        return self.values.get(parameter)
+        return self.values.get(parameter) if parameter.result is None else int(parameter.result(self))
 
 
 class Manager(object):
@@ -295,7 +296,7 @@ class FamilyDocument(revit_curves.Document):
         made.symbols = list(old.symbols)
         for kind in manager.Types:
             drivers = [(text.Text, manager.GetAssociatedFamilyParameter(text.visible)) for text in self.all() if isinstance(text, TextElement)]
-            shown = [text for text, driver in drivers if driver is not None and driver.Definition.GetDataType() == "yesno" and not driver.IsInstance and kind.values.get(driver)]
+            shown = [text for text, driver in drivers if driver is not None and driver.Definition.GetDataType() == "yesno" and not driver.IsInstance and kind.AsInteger(driver)]
             assert len(shown) == 1 or old.changes, (kind.Name, shown)
             made.texts[kind.Name] = shown[-1] if shown else ""
             if kind.Name not in [doc.GetElement(key)._name for key in made.symbols]:

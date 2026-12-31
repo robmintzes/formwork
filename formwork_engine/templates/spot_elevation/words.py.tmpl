@@ -70,9 +70,12 @@ def vocabulary_in(text):
     if not isinstance(found, dict) or not _texts(found.get("prefixes", [])) or not isinstance(found.get("labels"), dict) or not isinstance(found.get("rules", []), list):
         raise wrong(u"it needs \"prefixes\", a list, \"labels\", such as {\"COUNTER\": true}, and \"rules\", a list.")
     labels = dict((tidy(label).upper(), takes) for label, takes in found["labels"].items())
-    odd = [label for label, takes in sorted(found["labels"].items()) if takes not in (True, False) or isinstance(takes, float) or why_no_name(tidy(label))]
+    odd = [label for label, takes in sorted(found["labels"].items()) if not isinstance(takes, bool) or why_no_name(tidy(label))]
     if odd:
         raise wrong(u"the label \"{}\" needs true or false after it, and letters that Revit takes in a name.".format(odd[0]))
+    odd = [prefix for prefix in found.get("prefixes", []) if why_no_name(tidy(prefix))]
+    if odd:
+        raise wrong(u"the prefix \"{}\" needs letters that Revit takes in a name.".format(odd[0]))
     rules = []
     for rule in found.get("rules", []):
         if not isinstance(rule, dict) or not all(_texts(rule.get(key, [])) for key in ("words", "exclude", "categories", "suggest")) or not rule.get("suggest") or not (rule.get("words") or rule.get("categories")):

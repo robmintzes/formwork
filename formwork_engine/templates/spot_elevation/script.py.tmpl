@@ -86,13 +86,14 @@ class SpotWindow(WebToolWindow):
         kept = next((eid_int(kind.Id) for kind in reader.types_of(doc) if reader.name_of(kind) == remembered.read(STORE).get("type")), None)
         self.kind = kept or (eid_int(usual) if eid_int(usual) in there else there[0])
         self.tried = {}                             # {(id of a type, id of a level): writer.try_out's answer, or why there is none}
-        self.symbols = {}                           # {id of a symbol's family: symbols.read's answer}
+        self.symbols = {}                           # {id of a symbol's family: symbols.read's answer, or why there is none}
+        self.broken = u""                           # why nothing more may be done here, in a sentence
         first = self._try(self.kind, self.level)
         if first == writer.NOWHERE:
             raise Refused(first)
         if own is None and isinstance(first, dict):                             # Revit measures the thing, and the click can have been a little beside it
             self.level = words.level_under(self.levels, first["at"].Z)
-        self.spot, self.notes, self.added = None, [], u""         # and a sentence about a label that stays in the symbol, whatever becomes of the spot
+        self.spot, self.shown, self.notes, self.added = None, u"", [], []         # [(a label, the symbol that it was added to)], where it stays, whatever becomes of the spot
         WebToolWindow.__init__(self)
         self.Width, self.Height = 620, 720
         self.MinWidth, self.MinHeight = 390, 520
@@ -102,6 +103,8 @@ class SpotWindow(WebToolWindow):
             raise ValueError("The project this window was opened from is closed. Close this window, too.")
         if self.spot is not None:
             raise ValueError("The spot elevation is made already.")
+        if self.broken:
+            raise ValueError(self.broken)
 
     def _get(self, key):
         return self.doc.GetElement(eid(key)) if key is not None else None
@@ -111,8 +114,9 @@ class SpotWindow(WebToolWindow):
         if (kind, level) not in self.tried:
             try:
                 self.tried[kind, level] = writer.try_out(self.doc, self._get(eid_int(self.view_id)), self.places, self.head, self._get(kind), self._get(level))
-            except Unsure:
-                raise                               # something of the try may still be there, so there is no next one
+            except Unsure as reason:
+                self.broken = u"{}".format(reason)          # something of the try may still be there, so there is no next one
+                raise
             except Refused as reason:
                 self.tried[kind, level] = u"{}".format(reason)
         return self.tried[kind, level]
@@ -122,20 +126,23 @@ class SpotWindow(WebToolWindow):
         return symbol.Family if symbol is not None else None
 
     def _symbol(self, family):
-        """symbols.read of a family, which takes a moment. When Revit doesn't open it, its types are taken for what they are called."""
+        """symbols.read of a family, which takes a moment, or why Revit doesn't open it, in a sentence. Then nobody knows its labels: what a type is called isn't always what it shows."""
         key = eid_int(family.Id)
         if key not in self.symbols:
             try:
                 self.symbols[key] = symbols.read(self.doc, family)
             except Refused as reason:
                 log(u"Custom Spot Elevation: {}", reason)
-                self.symbols[key] = dict((name, (name, False)) for name in reader.kinds_of(self.doc, family))
+                self.symbols[key] = u"{}".format(reason)
         return self.symbols[key]
 
-    def _shows(self, family, label):
-        """The id of the type of a symbol's family that shows a label, or nothing for "". None when there is none."""
-        there, ids = self._symbol(family), reader.kinds_of(self.doc, family)
-        return next((ids[name] for name in sorted(there) if name in ids and words.key_of(there[name][0]) == words.key_of(label)), None)
+    def _shows(self, kind, label):
+        """The id of the type of a symbol's family that shows a label, or nothing for "". None when there is none. The one that ``kind`` has now comes first: another one can have the same text and another shape."""
+        symbol = reader.symbol_of(self.doc, self._get(kind))
+        there, ids, now = self._symbol(symbol.Family), reader.kinds_of(self.doc, symbol.Family), reader.name_of(symbol)
+        if not isinstance(there, dict):
+            return None
+        return next((ids[name] for name in sorted(there, key=lambda name: (name != now, name)) if name in ids and words.key_of(there[name][0]) == words.key_of(label)), None)
 
     @expose
     def init_data(self):
@@ -156,7 +163,8 @@ class SpotWindow(WebToolWindow):
         """All labels for a type of spot elevations: [{"label", "takes": whether it can have a prefix, "there": [the prefixes that its symbol has it with, "" for none]}], by name. [] for a type without a symbol."""
         self._at_home()
         family = self._family(kind)
-        return words.all_labels(self.vocabulary, [label for label, _ in self._symbol(family).values() if label]) if family is not None else []
+        there = self._symbol(family) if family is not None else None
+        return words.all_labels(self.vocabulary, [label for label, _ in there.values() if label] if isinstance(there, dict) else []) if family is not None else []
 
     @expose
     def preview(self, kind=None, level=None, label="", prefix=""):
@@ -167,7 +175,7 @@ class SpotWindow(WebToolWindow):
         found = {"label": words.label_in(label, prefix, self.vocabulary), "value": u"", "symbol": family is not None, "new": u"", "note": u"", "problem": u""}
         if found["label"] and family is None:
             found["problem"] = u"This type has no symbol, so it can't have a label. Choose another type under More, or no label."
-        elif family is not None and self._shows(family, found["label"]) is None:
+        elif family is not None and self._shows(kind, found["label"]) is None:
             found.update(self._lacks(family, reader.name_of(reader.symbol_of(self.doc, self._get(kind))), found["label"]))
         tried = self._try(kind, level)
         if not isinstance(tried, dict):
@@ -182,8 +190,10 @@ class SpotWindow(WebToolWindow):
         """What ``preview`` says when the symbol doesn't have a label yet, or none of its types is without one."""
         if not label:
             return {"symbol": False}
-        why = words.why_no_name(label)
-        if not why and not self._symbol(family).get(shown_by, (u"", False))[1]:
+        why, there = words.why_no_name(label), self._symbol(family)
+        if not why and not isinstance(there, dict):
+            why = there + u" So nobody knows its labels. Choose another type under More, or no label."
+        elif not why and not there.get(shown_by, (u"", False))[1]:
             why = u"{} isn't in the symbol {}, which takes no new labels. Choose another label, or another type under More.".format(label, family.Name)
         return {"problem": why} if why else {"new": family.Name}
 
@@ -197,14 +207,24 @@ class SpotWindow(WebToolWindow):
         try:
             if shown["new"]:
                 symbol = symbols.add(self.doc, family, shown["label"], reader.name_of(reader.symbol_of(self.doc, self._get(kind))))
-                self.symbols, self.added = {}, u"The label {} is in the symbol {} now, and stays there. Undo takes it out again.".format(shown["label"], shown["new"])
+                self.symbols = {}
+                self.added.append((shown["label"], shown["new"]))
             elif shown["symbol"]:
-                symbol = self._shows(family, shown["label"])
+                symbol = self._shows(kind, shown["label"])
             self.spot, self.notes = writer.place(self.doc, TITLE, self._get(eid_int(self.view_id)), self._try(kind, level), self.head, self._get(kind), self._get(level), shown["label"], symbol)
         except Refused as reason:
-            return {"made": u"", "why": u" ".join([each for each in (u"{}".format(reason), self.added) if each])}
+            if isinstance(reason, Unsure):
+                self.broken = u"{}".format(reason)
+            return {"made": u"", "why": u" ".join([each for each in (u"{}".format(reason), self.left()) if each])}
+        self.shown = shown["label"]
         remembered.write(STORE, {"type": reader.name_of(self._get(kind))})
         return {"made": shown["label"] or shown["value"] or TITLE}
+
+    def left(self):
+        """What there is to say about labels that were added to a symbol, and that no spot elevation shows, or ""."""
+        added = [each for each in self.added if self.spot is None or each[0] != self.shown]
+        said = [u"The label {} is in the symbol {} now, and stays there.".format(*each) for each in added]
+        return u" ".join(said + [u"Undo takes it out again." if len(added) == 1 else u"Undo takes them out again, one at a time."]) if said else u""
 
     @expose
     def client_error(self, message="", stack=""):
@@ -227,7 +247,7 @@ def why_not_here(doc):
 
 def main():
     doc, uidoc = revit.doc, revit.uidoc
-    why = why_not_here(doc)
+    window, why = None, why_not_here(doc)
     if why:
         forms.alert(why, title=TITLE)
         return
@@ -246,12 +266,11 @@ def main():
             raise Refused(u"Revit doesn't tell enough about what you clicked: {}".format(why))
         window.show()
     except (Refused, WebView2HostError, ValueError, IOError) as reason:
-        forms.alert(u"{}".format(reason), title=TITLE)
+        forms.alert(u"\n\n".join([each for each in (u"{}".format(reason), window.left() if window is not None else u"") if each]), title=TITLE)
         return
-    if window.spot is None and window.added:
-        forms.alert(u"No spot elevation was made. " + window.added, title=TITLE)
-    elif window.notes:
-        forms.alert(u"\n\n".join([u"The spot elevation is made."] + window.notes), title=TITLE)
+    notes = [each for each in window.notes + [window.left()] if each]
+    if notes:
+        forms.alert(u"\n\n".join([u"The spot elevation is made." if window.spot is not None else u"No spot elevation was made."] + notes), title=TITLE)
 
 
 if __name__ == "__main__":

@@ -34,9 +34,10 @@ The tool can only **add** labels to a family that is made like this:
 - Each label is a text of its own, all in the same place.
 - Each of these texts is shown or hidden by a Yes/No **type** parameter without a formula: select the text, and link **Visible** in its properties to the parameter.
 - Each type of the family has one of them checked. When a type shows another text beside its label, the type has the label's name.
+- No other text comes or goes with a label by way of a formula.
 
 A new label is a copy of the text that the type of your spot elevation shows now, so it has its place, font and size, and the new type has everything else that this type has. With any other family, the window offers the labels that are
-there, and says so when you type another one.
+there, and says so when you type another one. When Revit doesn't open the family, such as while it is open in the Family Editor, the tool can't read its labels, and makes a spot elevation without one.
 
 ## For developers
 

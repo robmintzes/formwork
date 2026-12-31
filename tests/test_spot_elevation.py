@@ -55,7 +55,7 @@ class WordsTests(SpotCase):
     def test_the_firms_words_can_be_wrong(self) -> None:
         good = {"prefixes": ["T/"], "labels": {"Counter": True}, "rules": [{"words": ["counter"], "suggest": ["counter"]}]}
         self.assertEqual(self.words.vocabulary_in(json.dumps(good))["labels"], {"COUNTER": True})
-        for change, why in (("{", "can't be used"), ([], "it needs"), ({**good, "prefixes": "T/"}, "it needs"), ({**good, "labels": ["x"]}, "it needs"), ({**good, "rules": 5}, "it needs"), ({**good, "labels": {"A": "false"}}, "the label \"A\" needs true or false"), ({**good, "labels": {" ": True}}, "the label \" \" needs"), ({**good, "labels": {"A: B": True}}, "letters that Revit takes"),
+        for change, why in (("{", "can't be used"), ([], "it needs"), ({**good, "prefixes": "T/"}, "it needs"), ({**good, "labels": ["x"]}, "it needs"), ({**good, "rules": 5}, "it needs"), ({**good, "labels": {"A": "false"}}, "the label \"A\" needs true or false"), ({**good, "labels": {"A": 1}}, "the label \"A\" needs true or false"), ({**good, "prefixes": ["T:"]}, "the prefix \"T:\" needs letters"), ({**good, "labels": {" ": True}}, "the label \" \" needs"), ({**good, "labels": {"A: B": True}}, "letters that Revit takes"),
                             ({**good, "rules": [{"words": ["counter"]}]}, "each rule needs"), ({**good, "rules": [{"suggest": ["COUNTER"]}]}, "each rule needs"),
                             ({**good, "rules": [{"words": ["a"], "suggest": ["TABLE"]}]}, "a rule suggests TABLE, which isn't in")):
             with self.assertRaisesRegex(ValueError, "^labels.json of Custom Spot Elevation can't be used: .*" + why if why != "can't be used" else why):
@@ -204,6 +204,10 @@ class WindowTests(SpotCase):
         manager = self.doc.opened[-1].FamilyManager
         self.assertEqual({parameter.Definition.Name for parameter, value in manager.Types[-1].values.items() if value and parameter.Definition.GetDataType() == "yesno"}, {"LEDGE", "Show TYP."})
 
+    def test_a_text_that_is_always_there(self) -> None:
+        self.doc.symbol.changes = (lambda source: revit_spots.TextElement(source, "TYP."),)
+        self.assertEqual(self.window().execute(self.target, self.level_1, "ledge")["made"], "LEDGE")
+
     def test_symbols_that_take_no_labels(self) -> None:
         def formula(source):
             for parameter in source.FamilyManager.Parameters:
@@ -227,9 +231,36 @@ class WindowTests(SpotCase):
         self.assertEqual(self.window().preview(self.target, self.level_1, "ledge")["problem"], "", "the only text is the label, whatever its type is called")
         self.doc.symbol.changes, self.doc.symbol.IsEditable = (), False
         window = self.window()
-        self.assertEqual({each["label"] for each in window.labels(self.target) if each["there"]}, {"BAR", "COUNTER", "SOFFIT"}, "what its types are called")
-        self.assertRegex(window.preview(self.target, self.level_1, "ledge")["problem"], "takes no new labels")
-        self.assertEqual(window.execute(self.target, self.level_1, "bar")["made"], "BAR")
+        self.assertEqual({each["label"] for each in window.labels(self.target) if each["there"]}, set(), "a type can be called something else than what it shows")
+        for label in ("bar", "ledge"):
+            self.assertEqual(window.preview(self.target, self.level_1, label)["problem"], "Revit doesn't open the symbol Level Target: The family is not editable. So nobody knows its labels. Choose another type under More, or no label.")
+        self.assertEqual((window.execute(self.target, self.level_1)["made"], self.spots()[0].kind.get_Parameter(PARAMETERS.SPOT_ELEV_SYMBOL).value), ("3'-0\"", revit_curves.NONE))
+
+    def test_texts_that_go_by_each_other(self) -> None:
+        """The first says so before, as its formula names the label. The other one goes by it in a roundabout way, which only shows once the label is there."""
+        def goes_by(formula):
+            def change(source):
+                soffit = next(each for each in source.FamilyManager.Parameters if each.Definition.Name == "SOFFIT")
+                element, parameter = revit_spots.TextElement(source, "VERIFY"), revit_spots.FamilyParameter("Verify")
+                parameter.IsDeterminedByFormula, parameter.Formula, parameter.result = True, formula, lambda kind: not kind.values[soffit]
+                source.FamilyManager.links.append((element.visible, parameter))
+            return change
+        window = self.window()
+        for formula, before, why in (("not(SOFFIT)", "takes no new labels", "takes no new labels"), ("not(Any)", "^$", "^Other texts in the symbol Level Target would come or go with a new label")):
+            self.doc.symbol.changes, window.symbols = (goes_by(formula),), {}
+            self.assertRegex(window.preview(self.target, self.level_1, "ledge")["problem"], before)
+            self.assertRegex(window.execute(self.target, self.level_1, "ledge")["why"], why)
+        self.assertEqual((window.added, self.spots(), sorted(self.doc.symbol.texts)), ([], [], ["Bar", "SOFFIT", "T.O. Counter"]))
+
+    def test_symbols_with_the_same_text_and_another_shape(self) -> None:
+        def same(source):
+            for element in [each for each in source.all() if isinstance(each, revit_spots.TextElement)]:
+                element.Text = "COUNTER"
+        self.doc.symbol.changes, window = (same,), self.window()
+        now = self.doc.kinds[0].get_Parameter(PARAMETERS.SPOT_ELEV_SYMBOL).value
+        self.assertGreater(self.doc.GetElement(now)._name, "Bar", "another one comes first by name")
+        window.execute(self.target, self.level_1, "counter")
+        self.assertEqual(self.spots()[0].kind.get_Parameter(PARAMETERS.SPOT_ELEV_SYMBOL).value, now)
 
     def test_a_type_that_isnt_called_what_it_shows(self) -> None:
         self.doc.symbol.texts["Bar"] = "B.O. SHELF"
@@ -263,7 +294,7 @@ class WindowTests(SpotCase):
         refused("Ledge", "^Revit didn't add the label to the symbol Level Target: The family is in use.")
         self.doc.refuses_family, self.doc.loads_nothing = "", True
         refused("Ledge", "the new label isn't in it")
-        self.assertEqual((all(each.closed for each in self.doc.opened), self.spots(), len(self.kinds()), window.added), (True, [], 4, ""))
+        self.assertEqual((all(each.closed for each in self.doc.opened), self.spots(), len(self.kinds()), window.added), (True, [], 4, []))
         self.doc.loads_nothing = False
         self.assertEqual(window.execute(self.target, self.level_1, "Ledge")["made"], "LEDGE", "and it can be tried again")
 
@@ -431,6 +462,29 @@ class MeasuringTests(SpotCase):
                 self.window()
         self.assertEqual(self.doc.tried, ["counter:SURFACE"])
 
+    def test_a_window_that_doesnt_know_what_is_left_does_nothing_more(self) -> None:
+        window = self.window()
+        tried = len(self.doc.tried)
+        with mock.patch.object(revit_curves.revit_families.TransactionGroup, "RollBack", lambda group: "Error"):
+            with self.assertRaisesRegex(self.script.Unsure, "did not confirm"):
+                window.preview(self.target, self.level_2)
+        for ask in (lambda: window.preview(self.target, self.level_1), lambda: window.execute(self.target, self.level_1), window.init_data):
+            with self.assertRaisesRegex(ValueError, "did not confirm that it took everything back"):
+                ask()
+        self.assertEqual(len(self.doc.tried), tried + 1)
+
+    def test_a_spot_that_revit_doesnt_take_back_ends_it_too(self) -> None:
+        window = self.window()
+        with mock.patch.object(self.script.writer, "_lay_out", mock.Mock(side_effect=self.script.Unsure("Look at the project."))):
+            self.assertEqual(window.execute(self.target, self.level_1, "bar"), {"made": "", "why": "Look at the project."})
+        with self.assertRaisesRegex(ValueError, "^Look at the project.$"):
+            window.execute(self.target, self.level_1, "bar")
+
+    def test_a_place_that_revit_measures_somewhere_else(self) -> None:
+        self.doc.heights = {"counter:SURFACE": 3.1}
+        self.window().execute(self.plain, self.level_1)
+        self.assertEqual((self.spots()[0].stable, self.doc.tried[:2]), ("counter:1:LINEAR", ["counter:SURFACE", "counter:1:LINEAR"]))
+
     def test_the_other_sides_of_what_was_clicked_come_first(self) -> None:
         self.doc.ceiling.geometry = [revit_spots.Solid([revit_spots.Face("x:1:SURFACE", XYZ(0, 0, 9.015)), revit_spots.Face("x:2:SURFACE", XYZ(0, 0, 9.018)), revit_spots.Face("x:6:SURFACE", XYZ(0, 0, 9.05)), revit_spots.Face("x:-9999:SURFACE", XYZ(0, 0, 9)), revit_spots.Face(None, XYZ(0, 0, 9)),
                                                         revit_spots.Face("x:5:SURFACE", XYZ(3, 0, 9))],
@@ -512,7 +566,27 @@ class CommandTests(SpotCase):
             window.execute(self.target, self.level_1, "ledge")
         self.does = fail
         self.clicks(click(self.doc.counter, "counter:SURFACE", 5, 3), HEAD)
-        self.assertEqual(self.alerts, ["No spot elevation was made. The label LEDGE is in the symbol Level Target now, and stays there. Undo takes it out again."])
+        said = "The label LEDGE is in the symbol Level Target now, and stays there. Undo takes it out again."
+        self.assertEqual(self.alerts.pop(), "No spot elevation was made.\n\n" + said)
+
+        def crash(window):
+            fail(window)
+            raise self.script.WebView2HostError("The window is gone.")
+        self.doc.failures, self.does = [], crash
+        self.clicks(click(self.doc.counter, "counter:SURFACE", 5, 3), HEAD)
+        self.assertRegex(self.alerts.pop(), "^The window is gone.$", "it was there from before")
+
+    def test_labels_that_stay_when_another_one_is_used(self) -> None:
+        def change_ones_mind(window):
+            for label in ("ledge", "shelf"):
+                self.doc.failures = [("Custom Spot Elevation", ("Error", "Placement failed."))]
+                self.why = window.execute(self.target, self.level_1, label)["why"]
+            self.doc.failures = []
+            window.execute(self.target, self.level_1, self.label)
+        both = "The label LEDGE is in the symbol Level Target now, and stays there. The label SHELF is in the symbol Level Target now, and stays there. Undo takes them out again, one at a time."
+        self.does, self.label = change_ones_mind, "counter"
+        self.clicks(click(self.doc.counter, "counter:SURFACE", 5, 3), HEAD)
+        self.assertEqual((self.why, self.alerts.pop().split("\n\n")[2]), ("Revit took the change back: Placement failed. " + both, both))
 
     def test_what_revit_doesnt_tell(self) -> None:
         clicked = click(self.doc.counter, "counter:SURFACE", 5, 3)

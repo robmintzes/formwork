@@ -94,6 +94,8 @@ def try_out(doc, view, places, head, kind, level):
         value = doc.GetElement(key).get_Parameter(DB.BuiltInParameter.SPOT_ELEV_SINGLE_OR_UPPER_VALUE)
         value = value.AsDouble() if value is not None else None
         at = DB.XYZ(point.X, point.Y, value + level.ProjectElevation) if is_relative and value is not None else point
+        if abs(at.Z - point.Z) > reader.HIGHER:
+            raise Refused(u"Revit measures another height, {} feet instead of {}.".format(at.Z, point.Z))
         return {"stable": stable, "point": point, "value": value, "at": at, "relative": is_relative}
     for stable, point in places:
         try:

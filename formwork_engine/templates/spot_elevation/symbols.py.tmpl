@@ -70,9 +70,17 @@ def _label_of(texts, kind):
 
 
 def _can_have_more(texts, kind):
-    """Whether there can be another label like the one of this type: it has to be clear which text that is, and a parameter that can be set has to show it."""
+    """Whether there can be another label like the one of this type: it has to be clear which text that is, a parameter that can be set has to show it, and no other text may go by that one with a formula."""
     label = _label_of(texts, kind)
-    return label is not None and label[1] is not None and _is_switch(label[1]) and not label[1].IsDeterminedByFormula
+    if label is None or label[1] is None or not _is_switch(label[1]) or label[1].IsDeterminedByFormula:
+        return False
+    return not any(driver is not None and label[1].Definition.Name in (driver.Formula or u"") for _, driver in texts)
+
+
+def _shown_by_each(source):
+    """{name of a type: the ids of the texts that it shows}"""
+    texts = _texts(source)
+    return dict((kind.Name, set(eid_int(text.Id) for text, _ in _shown(texts, kind))) for kind in source.FamilyManager.Types)
 
 
 def read(doc, family):
@@ -102,8 +110,8 @@ def _in_use(doc, family):
 
 
 def _add(source, label, old, now):
-    """``old`` is the (text, parameter) of the type ``now``, which the new one is like but for that."""
-    manager = source.FamilyManager
+    """``old`` is the (text, parameter) of the type ``now``, which the new one is like but for that. Raises Refused when anything else would be shown or hidden with it, here or in the types that are there."""
+    manager, wanted = source.FamilyManager, _shown_by_each(source)
     kinds = list(manager.Types)
     made = [source.GetElement(key) for key in DB.ElementTransformUtils.CopyElement(source, old[0].Id, DB.XYZ.Zero)]
     text = next(each for each in made if isinstance(each, DB.TextElement))
@@ -117,6 +125,10 @@ def _add(source, label, old, now):
     manager.CurrentType = manager.NewType(label)
     manager.Set(old[1], 0)
     manager.Set(parameter, 1)
+    source.Regenerate()
+    wanted[label] = wanted[now.Name] - set([eid_int(old[0].Id)]) | set([eid_int(text.Id)])
+    if _shown_by_each(source) != wanted:
+        raise Refused(u"Other texts in the symbol {} would come or go with a new label. Choose another label, or another type under More.".format(source.Title))
 
 
 def add(doc, family, label, shown_by):
