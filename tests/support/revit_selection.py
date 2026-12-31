@@ -49,6 +49,29 @@ class SpatialElement(Thing):
     pass
 
 
+class Area(SpatialElement):
+    pass
+
+
+class Several(Thing):
+    """``members`` are what is in it."""
+
+    def __init__(self, doc, name, members, category="Model Groups", low=None, high=None):
+        Thing.__init__(self, doc, category, name, low, high)
+        self.members = members
+
+    def GetMemberIds(self):
+        return [each.Id for each in self.members]
+
+
+class Group(Several):
+    pass
+
+
+class AssemblyInstance(Several):
+    pass
+
+
 class Room(SpatialElement):
     """``outline`` are its corners in plan, in turn, or None when it isn't placed. ``shell`` is (how low, how high) it really is, when that is more than its box says, and how
     far its left side leans outward at the top."""
@@ -166,6 +189,7 @@ def modules(doc, alerts=None):
     """{name: module} for sys.modules: the Revit API, and pyrevit with this document active."""
     found = revit_3d.modules(doc, alerts)
     db, ui = found["Autodesk.Revit.DB"], found["Autodesk.Revit.UI.Selection"]
+    db.Area, db.Group, db.AssemblyInstance, db.Architecture = Area, Group, AssemblyInstance, plain(Room=Room)
     db.SpatialElement, db.SpatialElementBoundaryOptions, db.Reference, db.Solid = SpatialElement, lambda: None, Reference, revit_curves.Solid
     db.CategoryType, db.StorageType = plain(Model="Model", Annotation="Annotation"), plain(String="String", Integer="Integer", ElementId="ElementId", Double="Double")
     db.BuiltInParameter = plain(ROOM_NAME="ROOM_NAME")

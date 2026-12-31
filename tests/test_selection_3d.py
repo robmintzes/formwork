@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from tests.support import revit_3d, selection_3d
-from tests.support.revit_selection import Canceled, Datum, Reference, Room, Thing, project
+from tests.support.revit_selection import Area, AssemblyInstance, Canceled, Datum, Group, Reference, Room, Thing, project
 from tests.test_tool_ports import profile
 
 
@@ -124,6 +124,30 @@ class ReadingTests(SelectionCase):
         self.assertEqual((len(items), without), (1, 0), "a grid would make the box as large as the building")
         self.doc.chair.Category = None
         self.assertEqual(self.look(self.doc.chair)[0][0]["category"], "")
+
+    def test_groups_and_assemblies(self) -> None:
+        inner = Group(self.doc, "Table with chairs", [self.doc.chair, self.doc.tag, self.doc.grid])
+        for kind in (Group, AssemblyInstance):
+            outer = kind(self.doc, "Lounge", [inner, self.doc.desk], low=(-900, -900, -900), high=(900, 900, 900))
+            items, around, without = self.look(outer)
+            self.assertBox(around, (10, 10, 0), (20, 13, 3))
+            self.assertEqual((items[0]["name"], len(items), without), ("Lounge", 1, 0))
+        empty = Group(self.doc, "Notes", [self.doc.tag], low=(1, 1, 1), high=(2, 2, 2))
+        self.assertBox(self.look(empty)[1], (1, 1, 1), (2, 2, 2))
+
+    def test_areas_and_spaces(self) -> None:
+        self.assertEqual(self.look(Area(self.doc, "Areas", "Tenant", (0, 0, 0), (9, 9, 0))), ([], None, 0))
+        space = Room(self.doc, "7", "Plant", [(0, 0), (4, 0), (4, 4)])
+        space.Category = types.SimpleNamespace(Name="Spaces", CategoryType="Model")
+        with mock.patch.object(self.script.reader.DB, "Architecture", types.SimpleNamespace(Room=Area)):
+            items, around, _ = self.look(space)
+        self.assertBox(around, (0, 0, 0), (4, 4, 10))
+        self.assertEqual((items[0]["room"], self.rules.what(items)), (False, "Spaces: Plant 7"))
+
+    def test_what_nobody_can_look_up_is_counted(self) -> None:
+        nested = Thing(self.doc, "Furniture", "In a link of the link", (0, 0, 0), (1, 1, 1))
+        items, _, without = self.look(self.doc.chair, (self.doc.link, nested))
+        self.assertEqual((len(items), without), (1, 1))
 
     def test_a_room_reaches_as_high_as_it_does(self) -> None:
         items, around, _ = self.look(self.doc.lobby)
@@ -244,6 +268,23 @@ class WindowTests(SelectionCase):
             window = self.window(self.doc.chair)
             self.make(window)
         self.assertEqual((window.view.ViewTemplateId.Value, window.notes), (-1, ["Revit shows it in another folder of the Project Browser than Clash - Level 1."]))
+
+    def test_a_number_that_the_others_dont_have(self) -> None:
+        """A text can be made empty, and nothing else can."""
+        given = []
+        own = types.SimpleNamespace(StorageType="Integer", IsReadOnly=False, AsInteger=lambda: 5, Set=given.append, Definition=types.SimpleNamespace(Name="Order"))
+        theirs = types.SimpleNamespace(StorageType="Integer", AsInteger=lambda: None)
+        view, other = object(), object()
+        with mock.patch.object(self.script.reader, "folders_of", lambda doc, view: [(1, "x")]), mock.patch.object(self.script.writer, "_parameter", lambda which, key: theirs if which is other else own):
+            self.script.writer._put_beside(self.doc, view, other)
+            self.assertEqual(given, [])
+            own.StorageType, own.AsString = "String", lambda: "a"
+            self.script.writer._put_beside(self.doc, view, other)
+        self.assertEqual(given, [""])
+
+    def test_revit_refuses_the_view(self) -> None:
+        with mock.patch.object(revit_3d.View3D, "SetSectionBox", mock.Mock(side_effect=revit_3d.Refusal("The box is too large."))):
+            self.assertEqual(self.make(self.window(self.doc.chair)), {"made": "", "why": "Revit didn't make the view: The box is too large."})
 
     def test_a_browser_that_is_sorted_by_the_sheet(self) -> None:
         """Since Revit 2026, a folder can go by a parameter of the sheet that a view is on. That is nothing to give to a view."""
@@ -435,6 +476,19 @@ class CommandTests(SelectionCase):
         self.script.main()
         self.assertEqual((self.alerts, len(self.uidoc.opened)), (["3D - Kim - 01 is made.\n\nRevit shows it in another folder of the Project Browser than Clash - Level 1."], 1))
 
+    def test_a_view_that_revit_doesnt_open(self) -> None:
+        self.does = self.create
+        self.select(self.doc.chair)
+        with mock.patch.object(type(self.uidoc), "GetOpenUIViews", mock.Mock(side_effect=revit_3d.Refusal("no"))):
+            self.script.main()
+        self.assertEqual(self.alerts, ["3D - Kim - 01 is made.\n\nRevit didn't open it. It is in the Project Browser."])
+
+    def test_a_project_without_types_of_3d_views(self) -> None:
+        for kind in self.doc.types:
+            del self.doc.elements[kind.Id.Value]
+        self.script.main()
+        self.assertRegex(self.alerts[0], "^This project has no type of 3D view")
+
     def test_only_in_a_project_that_can_change(self) -> None:
         self.doc.IsReadOnly = True
         self.script.main()
@@ -455,6 +509,12 @@ class CommandTests(SelectionCase):
 
 class OldRevitTests(SelectionCase):
     old = True
+
+    def test_something_selected_that_is_gone(self) -> None:
+        self.select(self.doc.chair, self.doc.desk)
+        del self.doc.elements[self.doc.desk.Id.Value]
+        self.script.main()
+        self.assertEqual(len(self.script.windows[0].picked.keys), 1)
 
     def test_revit_2022_knows_what_is_selected_in_the_project(self) -> None:
         self.select(self.doc.chair, (self.doc.link, self.doc.source.wall))
