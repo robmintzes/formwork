@@ -118,6 +118,17 @@ class FinishTests(LevelsCase):
         self.assertEqual((done["sentence"], done["failed"]), ("1 level renamed, 1 made.", [{"name": "Level 1", "why": "Revit says no."}]))
         self.assertEqual(sorted(self.new()), ["Level 2 FFL", "Level 2 TOS"], "and the one that failed is as it was")
 
+    def test_a_name_that_revit_refuses(self) -> None:
+        self.doc.refuses_name = "Level 1 FFL"
+        done = self.run_it("finish", "Level 1", "Level 2")
+        self.assertEqual((done["failed"], sorted(self.new())), ([{"name": "Level 1", "why": "This name is reserved."}], ["Level 2 FFL", "Level 2 TOS"]))
+        choices = {**OFFSET, "floor": "Level 1", "height": "20'"}
+        self.doc.level("Level 1")._name = "Ground"
+        window = self.open("pair", "Level 2 TOS")
+        window.plan(choices)
+        before = self.doc.levels()
+        self.assertEqual((window.execute(choices), self.doc.levels()), ({"why": "Revit refused it: This name is reserved."}, before))
+
     def test_nothing_is_left_when_all_fail(self) -> None:
         window = self.open("finish", "Level 1", "Level 2")
         window.plan(OFFSET)
