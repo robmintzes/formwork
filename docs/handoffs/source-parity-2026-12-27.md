@@ -97,6 +97,8 @@ Rob, 2026-12-30, on the 15 buttons that were left:
 11. **Custom Spot Elevation** adds a label to the family of the spot symbol when the user asks for one that isn't there. It only can when the family is made like Rockwell's: each label a text that a Yes/No parameter of the type shows. With any other
    symbol, it offers the labels that are there. In Revit, look first at Rockwell's symbol with a label that is new, at the time that reading the symbol takes, and at the number in the window against the one on the drawing. No other model has seen the fixes
    of the second round, of the code or of the page.
+12. **Level Pair, Add Finish Levels, Add Slab Levels** (R35, `robmintzes/level-tools`, on top of `robmintzes/revit-standards`): names, heads, global parameter and workset are the firm's now, set in the wizard, and a project can differ. In Revit,
+   look first at whether the hidden record with a project's names survives synchronizing, at the length of the copied levels, and at what the global parameter moves.
 
 ## Incremental Edit Log
 

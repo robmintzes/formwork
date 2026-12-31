@@ -2130,6 +2130,189 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R35",
+      "title": "Level Pair, Add Finish Levels and Add Slab Levels",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels",
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton",
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/FFL-Level.pushbutton",
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/TOS-Level.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/DuoLevel.xaml",
+          "targets": [
+            "formwork_engine/templates/level_tools/tool.html.tmpl",
+            "formwork_engine/templates/level_tools/tool.css.tmpl",
+            "formwork_engine/templates/level_tools/tool.js.tmpl"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/level_tools/pair-doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py",
+            "formwork_engine/templates/level_tools/pair-spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/duo_model.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/plan.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/window.py.tmpl",
+            "formwork_engine/templates/level_tools/writer.py.tmpl",
+            "formwork_engine/templates/level_tools/pair.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/FFL-Level.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/level_tools/finish-doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/FFL-Level.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py",
+            "formwork_engine/templates/level_tools/finish-spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/FFL-Level.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/FFL-Level.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/FFL-Level.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/finish.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/TOS-Level.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/level_tools/slab-doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/TOS-Level.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py",
+            "formwork_engine/templates/level_tools/slab-spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/TOS-Level.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/TOS-Level.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/TOS-Level.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/slab.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/__init__.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/window.py.tmpl"
+          ],
+          "note": "Nothing in it."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/adopt_flow.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/window.py.tmpl",
+            "formwork_engine/templates/level_tools/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/borrow.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/naming.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/names.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/pick_source.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/window.py.tmpl"
+          ],
+          "note": "Written anew: Esc goes on to the linked models, as in the other tools."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/planning.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/plan.py.tmpl",
+            "formwork_engine/templates/level_tools/names.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/report.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/window.py.tmpl",
+            "formwork_engine/templates/level_tools/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/revit_ops.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/reader.py.tmpl",
+            "formwork_engine/templates/level_tools/writer.py.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }
