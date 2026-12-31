@@ -11,7 +11,7 @@ from pyrevit import DB
 from System.Collections.Generic import List
 
 from .changes import Refused, edited_by_another, refused
-from .compat import eid_int
+from .compat import built_in, eid_int
 from .log import log
 
 SAME_PLACE = 0.001              # feet
@@ -55,11 +55,11 @@ def attached_to(doc, element):
             continue
         other = doc.GetElement(key)
         category = None if other is None else other.Category
-        built_in = None if category is None else category.BuiltInCategory
-        if built_in == DB.BuiltInCategory.OST_WeakDims:
+        its = built_in(category)
+        if its == DB.BuiltInCategory.OST_WeakDims:
             hidden.add(eid_int(key))
             continue
-        if built_in == DB.BuiltInCategory.OST_Constraints:
+        if its == DB.BuiltInCategory.OST_Constraints:
             counts["lock or alignment"] += 1
         elif isinstance(other, DB.Dimension):
             counts["dimension"] += 1

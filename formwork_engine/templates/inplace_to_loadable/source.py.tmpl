@@ -11,7 +11,7 @@ import re
 
 from pyrevit import DB
 
-from {{ package }}.compat import eid_int
+from {{ package }}.compat import built_in, eid_int
 import {{ ns }}_inplace_choices as choices
 
 __author__ = {{ author_literal }}
@@ -105,8 +105,8 @@ def family_names(doc):
 
 def category_names(element):
     """The category's name as Revit shows it, and in English for a template from the English folders."""
-    built_in = str(element.Category.BuiltInCategory)     # such as OST_SpecialtyEquipment
-    english = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", built_in[len("OST_"):]) if built_in.startswith("OST_") else ""
+    own = str(built_in(element.Category))     # such as OST_SpecialtyEquipment
+    english = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", own[len("OST_"):]) if own.startswith("OST_") else ""
     return [element.Category.Name, english]
 
 
