@@ -298,11 +298,7 @@ window.{{ ns }}regions = function (canvas, handlers) {
     gesture.last = to;
     setHot(gesture.over);
   });
-  window.addEventListener("mouseup", function (event) {
-    var gesture = D.gesture;
-    D.gesture = null;
-    if (gesture && event.button === 0 && gesture.id === null && !gesture.moved && canvas.contains(event.target)) handlers.outside();
-  });
+  window.addEventListener("mouseup", function () { D.gesture = null; });
   window.addEventListener("blur", function () { D.gesture = null; });
   canvas.addEventListener("mousemove", function (event) { if (!D.gesture && D.data) setHot(regionAt(event.target)); });
   canvas.addEventListener("mouseleave", function () { setHot(null); });

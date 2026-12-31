@@ -726,7 +726,7 @@ class WindowTests(BooleanCase):
         window = self.window()
         revision = self.preview(window, [3], delete=True)["revision"]
         self.doc.round[0].GeometryCurve = circle(10, 5, 3)
-        self.assertEqual(self.again(window, revision), "The curves have changed in Revit. Look at the areas again.")
+        self.assertEqual(self.again(window, revision), "The curves have changed in Revit. Choose the areas again.")
         self.assertEqual(window.init_data()["regions"][1]["area"], "14.14 SF")
         self.assertEqual(self.make(window, [3])["made"], "4 lines")
         window = self.window(*self.doc.square)
@@ -739,7 +739,7 @@ class WindowTests(BooleanCase):
         revision = self.preview(window, [0])["revision"]
         for line, there in zip(self.doc.square, box(50, 50, 60, 60)):
             line.GeometryCurve = there
-        self.assertEqual(self.again(window, revision), "The curves have changed in Revit. Look at the areas again.")
+        self.assertEqual(self.again(window, revision), "The curves have changed in Revit. Choose the areas again.")
         self.make(window, [0])
         self.assertEqual(min(line.GeometryCurve.GetEndPoint(0).X for line in window.new), 50)
 

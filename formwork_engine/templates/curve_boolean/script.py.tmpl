@@ -103,7 +103,7 @@ class CurveBooleanWindow(WebToolWindow):
             self._read(self.view, elements)
         except regions.NoRegions as reason:
             return u"{}".format(reason)
-        return u"The curves have changed in Revit. Look at the areas again."
+        return u"The curves have changed in Revit. Choose the areas again."
 
     def _at_home(self):
         if not self.doc.IsValidObject:

@@ -146,7 +146,8 @@
     var chosen = {};
     S.settings.selected.forEach(function (id) { chosen[id] = true; });
     return {
-      chosen: chosen, only: $("chk-only").checked, shapes: S.model ? S.model.shapes : [], name: nameOf,
+      // Without a result there is nothing else to show.
+      chosen: chosen, only: $("chk-only").checked && S.settings.selected.length > 0, shapes: S.model ? S.model.shapes : [], name: nameOf,
       typeOf: function (id) {
         if (S.settings.output !== "fills") return null;
         return S.settings.given[id] === undefined ? S.settings.fill : S.settings.given[id];
@@ -330,8 +331,6 @@
     lock($("btn-close"), S.executing && !S.stuck);
     text("btn-close", S.stuck ? "Close" : "Cancel");
     text("tool-state", stateWords());
-    show("why", !!S.why);
-    text("why", S.why);
     show("hint", !!S.data && !S.settings.selected.length && !S.loading && S.failed !== "data");
   }
   // In one column the page is scrolled as a whole: what the user is at stays in place when something above it changes.
@@ -403,7 +402,7 @@
     clearTimeout(S.sayTimer);
     if (opening) {
       S.said = model.can_run ? makes() : model.problem;
-      // What is said over the drawing has been announced, and stays for the eye.
+      // Why a press did nothing has been announced, and stays in the foot.
       if (!S.why) ui.announce(count(S.data.regions.length, "area") + " found. " + NOTHING);
     } else {
       S.sayTimer = setTimeout(sayChange, SAY_MS);
@@ -491,7 +490,7 @@
       $("btn-close").focus();           // never on a button that starts something
     }).catch(breakDown);
   }
-  function sayOver(words) {
+  function sayWhy(words) {
     S.why = words;
     paint();
     ui.announce(words);
@@ -510,7 +509,7 @@
         S.shown = -1;
         load(false);
       } else if (result && result.why) {
-        sayOver(sentence(result.why) + " " + STILL);
+        sayWhy(sentence(result.why) + " " + STILL);
       } else {
         paint();
         ui.announce(UNCHANGED);
@@ -519,7 +518,7 @@
     }, function (error) {
       S.picking = false;
       report("pick_again failed: " + reasonOf(error), error.stack);
-      sayOver(sentence(reasonOf(error)));
+      sayWhy(sentence(reasonOf(error)));
       $("btn-pick").focus();
     }).catch(breakDown);
   }
@@ -564,7 +563,7 @@
     S.executing = false;
     $("main-body").inert = false;
     ui.setState("ready");
-    sayOver(words);
+    sayWhy(words);
     $("canvas-wrap").focus({ preventScroll: true });       // never on the button that makes
   }
   function execute() {
@@ -680,10 +679,8 @@
     storageKey: "{{ ns }}.curveBoolean.rail", initial: 340, min: 290, max: 520, mainMin: 420 });
   S.drawing = window.{{ ns }}regions($("canvas-wrap"), {
     press: press, sweep: sweep,
-    // All of them, but never over what is chosen already: that could not be taken back.
-    outside: function () { if (S.settings && !S.settings.selected.length) takeAll(); },
-    // In one column the wheel scrolls the page, until the drawing has been clicked or has the keyboard.
-    wheelToPage: function () { return oneColumn() && document.activeElement !== $("canvas-wrap"); },
+    // In one column the wheel scrolls the page. With Ctrl it zooms.
+    wheelToPage: oneColumn,
     keys: function (on) { toggleClass($("key-words"), "sr-only", !on); }
   });
   S.drawing.resize();

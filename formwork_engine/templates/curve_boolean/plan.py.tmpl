@@ -15,7 +15,7 @@ LINES, FILLS, MASKS = "lines", "fills", "masks"
 WHAT = {LINES: ("line", None), FILLS: ("filled region", None), MASKS: ("masking region", None)}
 NOTHING = u"Click the areas you want to use."
 NO_FILL = u"Choose a fill type for every area."
-ROUND = u"Regions with an elliptical edge can't be offset. Set the offset to 0."
+ROUND = u"Areas with an elliptical edge can't be offset. Set the offset to 0."
 
 
 def settings_in(sent, count, fills, styles, outputs):
@@ -98,4 +98,3 @@ def regions_for_page(arrangement, area):
     """[{"id", "loops": its outline and its holes, "at": a point inside, "area": in words}]"""
     return [{"id": number, "loops": [loop_for_page(loop) for loop in [region.outer] + region.holes], "at": list(region.label_point()), "area": area(region.area)}
             for number, region in enumerate(arrangement.regions)]
-

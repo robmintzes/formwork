@@ -147,7 +147,7 @@ async function outside() { mouse($("canvas-wrap"), "mousedown", [2, 2]); mouse($
 async function choose(...ids) { for (const id of ids) await press(id); while (pending().includes("preview")) await serve("preview"); }
 const dialog = () => document.body.querySelectorAll(".ws-dialog")[0] || null;
 const escape = () => { const event = new CustomEvent("bimxbert:escape", {cancelable: true}); window.dispatchEvent(event); return event.defaultPrevented; };
-const banner = () => $("why").hidden ? "" : $("why").textContent;
+const banner = () => problem() ? note() : "";
 const lastSaid = () => spoken[spoken.length - 1];
 '''
 
@@ -448,19 +448,17 @@ assert.ok(chosen().includes(0), "what lies between is crossed too: " + chosen())
 assert.ok(chosen().includes(3) && chosen().includes(2));
 ''')
 
-    def test_outside_takes_all_only_while_nothing_is_chosen(self):
+    def test_a_click_outside_takes_nothing_and_the_buttons_take_all_or_none(self):
         self.run_page(r'''
 await open();
 await outside();
-assert.deepEqual(chosen(), [0, 1, 2, 3]);
-await serve("preview");
-assert.equal(label(), "Make 6 lines"); assert.equal($("count-words").textContent, "4 of 4 areas chosen.");
-tap($("btn-none")); await serve("preview");
+assert.deepEqual(chosen(), []); assert.equal(pending().length, 0);
 await choose(1, 3);
 await outside();
 assert.deepEqual(chosen(), [1, 3], "one stray click does not undo what was chosen");
 assert.equal(pending().length, 0);
-tap($("btn-all")); await serve("preview"); assert.deepEqual(chosen(), [0, 1, 2, 3], "the button still adds the rest");
+tap($("btn-all")); await serve("preview"); assert.deepEqual(chosen(), [0, 1, 2, 3], "the button adds the rest");
+assert.equal(label(), "Make 6 lines"); assert.equal($("count-words").textContent, "4 of 4 areas chosen.");
 tap($("btn-none"));
 assert.deepEqual(chosen(), []); await serve("preview"); assert.ok(locked(run()));
 tap($("btn-all"));
@@ -521,6 +519,10 @@ assert.equal(sent("preview").length, 2, "only the picture changes");
 assert.equal(shapes().length, 1);
 await press(3);
 assert.deepEqual(chosen(), [1, 3]);
+tap($("btn-none"));
+assert.ok(!svg().classList.contains("cb-only"), "nothing is chosen, so the curves are there to choose from");
+await press(1);
+assert.ok(svg().classList.contains("cb-only"));
 tap($("chk-only"));
 assert.ok(!svg().classList.contains("cb-only"));
 ''')
@@ -589,20 +591,15 @@ await press(1);
 assert.ok(unseen(), "a click is not the keyboard");
 ''')
 
-    def test_the_wheel_scrolls_the_page_in_one_column_until_the_drawing_is_used(self):
+    def test_the_wheel_scrolls_the_page_in_one_column_and_zooms_with_ctrl(self):
         self.run_page(r'''
 await open();
 const fit = camera();
 assert.ok(!wheel().defaultPrevented, "the page scrolls"); assert.deepEqual(camera(), fit);
 assert.ok(wheel({ctrlKey: true}).defaultPrevented); assert.ok(camera().scale > fit.scale, "with Ctrl it zooms");
+const before = camera();
 await press(1);
-let before = camera().scale;
-assert.ok(wheel().defaultPrevented); assert.ok(camera().scale > before, "after a click");
-moveFocus($("offset"));
-assert.ok(!wheel().defaultPrevented);
-keyboard = true; moveFocus($("canvas-wrap"));
-before = camera().scale;
-assert.ok(wheel().defaultPrevented); assert.ok(camera().scale > before, "with the keyboard");
+assert.ok(!wheel().defaultPrevented, "also after a click, which is how areas are chosen"); assert.deepEqual(camera(), before);
 ''', before="narrow = true;")
         self.run_page(r'''
 await open();
@@ -1007,12 +1004,11 @@ assert.equal(said.pick_again.result.picked, false);
 assert.ok(said.pick_again.result.why);
 assert.equal(banner(), said.pick_again.result.why + " The curves from before are still here.");
 assert.equal(lastSaid(), banner());
-assert.equal(note(), banner()); assert.ok(problem());
 assert.equal(regionPaths().length, 1); assert.equal(pending().length, 0);
 assert.ok(!locked($("btn-pick")));
 await press(0);
-assert.equal(banner(), "", "it goes with the next choice");
 while (pending().length) await serve("preview");
+assert.equal(banner(), "", "it goes with the next choice");
 const before = [label(), note(), chosen().join()];
 tap($("btn-pick")); await serve("pick_again");
 assert.deepEqual(said.pick_again.result, {picked: false});
@@ -1111,7 +1107,7 @@ assert.notEqual(regionPaths().map(node => node.getAttribute("d")).join(), was);
 assert.deepEqual(chosen(), [], "the regions are others");
 assert.equal(asked().output, "masks"); assert.equal(asked().delete, true, "all other choices stay");
 await serve("preview");
-assert.equal(banner(), "The curves have changed in Revit. Look at the areas again.");
+assert.equal(banner(), "The curves have changed in Revit. Choose the areas again.");
 assert.equal(note(), banner()); assert.ok(problem());
 assert.ok(locked(run()) && !$("main-body").inert);
 assert.equal(sent("close_window").length, 0);
