@@ -69,7 +69,11 @@ const regionPaths = () => svg().querySelectorAll("path.cb-region").sort((a, b) =
 const regionNode = id => regionPaths()[id];
 const shapes = () => svg().querySelectorAll("path.cb-shape");
 const curves = () => svg().querySelectorAll("path.cb-curve");
-const marks = () => svg().querySelectorAll("g.cb-mark").map(node => Number(node.getAttribute("data-id"))).sort((a, b) => a - b);
+const seen = selector => svg().querySelectorAll(selector).filter(node => !node.classList.contains("cb-off"))
+  .map(node => Number(node.getAttribute("data-id"))).sort((a, b) => a - b);
+const marks = () => seen("g.cb-mark");
+const dots = () => seen("path.cb-stipple");
+const wheel = more => dispatch($("canvas-wrap"), "wheel", Object.assign({deltaY: -100, deltaMode: 0, clientX: 400, clientY: 250, ctrlKey: false}, more));
 const numbers = () => svg().querySelectorAll("text.cb-number").filter(node => !node.hidden);
 const chosen = () => regionPaths().filter(node => node.classList.contains("cb-chosen")).map(node => Number(node.getAttribute("data-id")));
 function covers(node, point) {
@@ -283,6 +287,23 @@ class RenderTests(unittest.TestCase):
         short = re.search(r"@media \(max-width: 760px\) and \(max-height: 560px\) \{(.*?)\n\}", css, flags=re.S).group(1)
         self.assertIn(".cb .ws-actions { display: contents; }", short)
         self.assertRegex(short, r"\.cb-buttons \{ position: sticky; bottom: 0;")
+        # A problem stands in that foot, above the two buttons.
+        self.assertRegex(short, r"\.cb \.ws-actions:has\(\.problem\) \{ display: flex;")
+        self.assertRegex(short, r"\.cb \.ws-actions:has\(\.problem\) \.ws-actions__note \{ order: -1; flex: 0 0 100%;")
+
+    def test_the_hint_and_the_dots_take_no_click(self):
+        css = rendered()["tool.css"]
+        self.assertRegex(css, r"\.cb-hint \{[^}]*pointer-events: none")
+        self.assertRegex(css, r"\.cb-mark, \.cb-stipple \{ pointer-events: none; \}")
+        self.assertIn(".cb-off { display: none; }", css)
+
+    def test_what_a_screen_reader_hears_says_areas(self):
+        page = rendered()["tool.html"]
+        labels = re.findall(r'aria-label="([^"]*)"', page)
+        for label in ("Areas and what to make of them", "All areas", "None of the areas", "Areas"):
+            self.assertIn(label, labels)
+        self.assertIsNone(re.search(r"(?<!illed )(?<!asking )\b[Rr]egions?\b", " ".join(re.findall(r">([^<>]+)<", page) + labels)))
+        self.assertIn("Combine areas next to each other", page)
 
     @unittest.skipUnless(shutil.which("node"), "Node required")
     def test_the_scripts_parse_for_both_profiles(self):
@@ -311,18 +332,18 @@ assert.ok(!$("main-body").inert);
 assert.equal(regionPaths().length, 4); assert.equal(curves().length, 9); assert.equal(shapes().length, 0);
 regionPaths().forEach(node => assert.equal(node.getAttribute("fill-rule"), "evenodd"));
 assert.deepEqual(chosen(), []); assert.deepEqual(marks(), []); assert.equal(numbers().length, 0, "no numbers until the keyboard is used");
-assert.equal($("count-words").textContent, "0 of 4 regions chosen.");
+assert.equal($("count-words").textContent, "0 of 4 areas chosen.");
 assert.equal(label(), "Make lines"); assert.ok(locked(run()) && !run().disabled);
-assert.equal(note(), "Click the regions to use."); assert.ok(!problem(), "choosing none is no mistake");
+assert.equal(note(), "Click the areas you want to use."); assert.ok(!problem(), "choosing none is no mistake");
 assert.equal(state(), "Nothing made yet");
 assert.equal(output(), "lines");
 assert.ok(!$("out-fills").disabled && !$("lbl-fills").hidden && !$("lbl-masks").hidden && !shown("output-note"));
 assert.equal($("lines-words").textContent, "Detail lines, in the style of the curves they are pieces of.");
 assert.ok(shown("lines-words") && !shown("fill-block") && !shown("style-block"));
 assert.ok($("chk-combine").checked && !$("chk-delete").checked && !shown("delete-words"));
-assert.equal($("combine-words").textContent, "One outline goes around regions that touch.");
+assert.equal($("combine-words").textContent, "One outline goes around areas that touch.");
 assert.equal($("offset").value, "0"); assert.equal(banner(), "");
-assert.deepEqual(spoken, ["4 regions found. Click the regions to use."]);
+assert.deepEqual(spoken, ["4 areas found. Click the areas you want to use."]);
 assert.equal(sent("client_error").length, 0);
 ''')
 
@@ -330,7 +351,7 @@ assert.equal(sent("client_error").length, 0);
         self.run_page(r'''
 await open();
 assert.equal(regionPaths().length, 49); assert.equal(curves().length, 12);
-assert.equal($("count-words").textContent, "0 of 49 regions chosen.");
+assert.equal($("count-words").textContent, "0 of 49 areas chosen.");
 ''', query="flower")
         self.run_page(r'''
 await open();
@@ -342,13 +363,13 @@ await open();
 assert.equal(output(), "lines");
 assert.ok($("lbl-fills").hidden && $("lbl-masks").hidden && !$("lbl-lines").hidden);
 assert.equal($("output-note").textContent, data.note); assert.ok(shown("output-note"));
-assert.ok(data.note.includes("since 2024"));
+assert.ok(data.note.includes("Revit 2024 or later"), data.note);
 assert.equal($("lines-words").textContent, "Symbolic lines, in the style of the curves they are pieces of.");
 ''', query="old")
         self.run_page(r'''
 await open();
 assert.ok($("lbl-fills").hidden && !$("lbl-masks").hidden);
-assert.equal($("output-note").textContent, "There is no filled region type here yet.");
+assert.equal($("output-note").textContent, "This project has no filled region types yet.");
 assert.equal(asked().fill, null);
 tap($("out-masks")); await serve("preview");
 assert.ok(shown("style-block") && !shown("fill-block"));
@@ -387,7 +408,7 @@ class ChoosingTests(NodeCase):
 await open();
 await press(1);
 assert.deepEqual(chosen(), [1]); assert.deepEqual(marks(), [1], "a sign that does not rely on color");
-assert.equal($("count-words").textContent, "1 of 4 regions chosen.");
+assert.equal($("count-words").textContent, "1 of 4 areas chosen.");
 assert.deepEqual(asked().selected, [1]);
 await serve("preview");
 assert.equal(label(), "Make 2 lines"); assert.ok(!locked(run()));
@@ -397,7 +418,7 @@ await press(1);
 assert.deepEqual(chosen(), []); assert.deepEqual(marks(), []);
 await serve("preview");
 assert.ok(locked(run())); assert.equal(shapes().length, 0);
-assert.equal(note(), "Click the regions to use.");
+assert.equal(note(), "Click the areas you want to use.");
 ''')
 
     def test_dragging_takes_in_all_that_it_crosses_or_out(self):
@@ -427,13 +448,19 @@ assert.ok(chosen().includes(0), "what lies between is crossed too: " + chosen())
 assert.ok(chosen().includes(3) && chosen().includes(2));
 ''')
 
-    def test_outside_takes_all_and_so_does_the_button_and_none_takes_them_back(self):
+    def test_outside_takes_all_only_while_nothing_is_chosen(self):
         self.run_page(r'''
 await open();
 await outside();
 assert.deepEqual(chosen(), [0, 1, 2, 3]);
 await serve("preview");
-assert.equal(label(), "Make 6 lines"); assert.equal($("count-words").textContent, "4 of 4 regions chosen.");
+assert.equal(label(), "Make 6 lines"); assert.equal($("count-words").textContent, "4 of 4 areas chosen.");
+tap($("btn-none")); await serve("preview");
+await choose(1, 3);
+await outside();
+assert.deepEqual(chosen(), [1, 3], "one stray click does not undo what was chosen");
+assert.equal(pending().length, 0);
+tap($("btn-all")); await serve("preview"); assert.deepEqual(chosen(), [0, 1, 2, 3], "the button still adds the rest");
 tap($("btn-none"));
 assert.deepEqual(chosen(), []); await serve("preview"); assert.ok(locked(run()));
 tap($("btn-all"));
@@ -511,6 +538,94 @@ assert.ok(covers(regionNode(0), atOf(0)) && !covers(regionNode(0), atOf(3)), "a 
 ''', query="round")
 
 
+    def test_an_area_too_small_for_a_check_mark_has_dots(self):
+        self.run_page(r'''
+await open();
+await choose(0, 1, 2, 3);
+assert.deepEqual(marks(), [0, 1, 2, 3]); assert.deepEqual(dots(), []);
+assert.ok(svg().querySelectorAll("pattern").some(node => node.getAttribute("id") === "cb-stipple"));
+// How wide and high an area is on the screen now.
+const roomy = id => {
+  const points = [];
+  data.regions[id].loops.forEach(loop => loop.forEach(curve => { for (let k = 0; k <= 40; k++) points.push(onScreen(along(curve, k / 40))); }));
+  return [0, 1].every(axis => Math.max(...points.map(p => p[axis])) - Math.min(...points.map(p => p[axis])) >= 24);
+};
+for (let i = 0; i < 20; i++) tap($("btn-zoom-out"));
+const small = [0, 1, 2, 3].filter(id => !roomy(id));
+assert.ok(small.length && small.length < 4, "some of each: " + small);
+assert.deepEqual(dots(), small, "what has no mark has dots, which take no color to see");
+assert.deepEqual(marks(), [0, 1, 2, 3].filter(roomy));
+assert.equal(chosen().length, 4);
+tap($("btn-fit"));
+assert.deepEqual(marks(), [0, 1, 2, 3]); assert.deepEqual(dots(), []);
+''')
+
+    def test_the_drawing_says_what_to_do_first(self):
+        self.run_page(r'''
+assert.ok(!shown("hint"));
+await open();
+assert.ok(shown("hint"));
+assert.equal($("hint").textContent, "Click the areas you want to use");
+assert.ok(!$("canvas-wrap").contains($("hint")));
+await choose(1);
+assert.ok(!shown("hint"));
+tap($("btn-none"));
+assert.ok(shown("hint"));
+''')
+
+    def test_the_sentences_about_keys_show_while_the_drawing_has_the_keyboard(self):
+        self.run_page(r'''
+await open();
+const unseen = () => $("key-words").classList.contains("sr-only");
+assert.equal($("click-words").textContent, "Click an area to use it, or drag across several.");
+assert.ok(unseen() && !$("key-words").hidden, "out of sight, and still read with the drawing");
+assert.equal($("canvas-wrap").getAttribute("aria-describedby"), "canvas-keys");
+assert.ok(/drag across several\.\s*Keys: arrows go from area to area, Space takes one in or out\. Zoom: .* Pan: /.test($("canvas-keys").textContent), $("canvas-keys").textContent);
+keyboard = true; moveFocus($("canvas-wrap"));
+assert.ok(!unseen());
+moveFocus(document.body);
+assert.ok(unseen());
+await press(1);
+assert.ok(unseen(), "a click is not the keyboard");
+''')
+
+    def test_the_wheel_scrolls_the_page_in_one_column_until_the_drawing_is_used(self):
+        self.run_page(r'''
+await open();
+const fit = camera();
+assert.ok(!wheel().defaultPrevented, "the page scrolls"); assert.deepEqual(camera(), fit);
+assert.ok(wheel({ctrlKey: true}).defaultPrevented); assert.ok(camera().scale > fit.scale, "with Ctrl it zooms");
+await press(1);
+let before = camera().scale;
+assert.ok(wheel().defaultPrevented); assert.ok(camera().scale > before, "after a click");
+moveFocus($("offset"));
+assert.ok(!wheel().defaultPrevented);
+keyboard = true; moveFocus($("canvas-wrap"));
+before = camera().scale;
+assert.ok(wheel().defaultPrevented); assert.ok(camera().scale > before, "with the keyboard");
+''', before="narrow = true;")
+        self.run_page(r'''
+await open();
+const before = camera().scale;
+assert.ok(wheel().defaultPrevented); assert.ok(camera().scale > before, "two columns: always");
+''')
+
+    def test_the_zoom_ends_at_a_quarter_and_at_64_times_the_size_that_fits(self):
+        self.run_page(r'''
+await open();
+const fit = camera().scale, is = times => assert.ok(Math.abs(camera().scale / fit - times) < 1e-9, camera().scale / fit + " != " + times);
+for (let i = 0; i < 30; i++) tap($("btn-zoom-in"));
+is(64);
+const at = camera();
+keydown("+"); wheel(); tap($("btn-zoom-in"));
+assert.deepEqual(camera(), at, "the view stays where it is");
+tap($("btn-zoom-out")); assert.ok(camera().scale < at.scale);
+for (let i = 0; i < 40; i++) tap($("btn-zoom-out"));
+is(0.25);
+keydown("-"); wheel({deltaY: 100}); is(0.25);
+''')
+
+
 @unittest.skipUnless(shutil.which("node"), "Node required")
 class KeyboardTests(NodeCase):
     def test_the_drawing_is_one_tab_stop_that_goes_from_region_to_region(self):
@@ -526,14 +641,14 @@ assert.ok(cursor(), "a region has the keyboard");
 assert.equal(cursor().getAttribute("role"), "option");
 assert.ok(svg().classList.contains("cb-keys")); assert.equal(numbers().length, 4, "numbered while the keyboard is there");
 assert.equal(numbers().map(n => n.textContent).sort().join(), "1,2,3,4");
-assert.ok(/^Region 1 of 4, [\d.]+ SF, not chosen$/.test(cursor().getAttribute("aria-label")), cursor().getAttribute("aria-label"));
+assert.ok(/^Area 1 of 4, [\d.]+ SF, not chosen$/.test(cursor().getAttribute("aria-label")), cursor().getAttribute("aria-label"));
 assert.equal(svg().querySelectorAll("path.cb-cursor").length, 1);
 keydown("ArrowRight");
-assert.ok(cursor().getAttribute("aria-label").startsWith("Region 2 of 4, "));
-keydown("ArrowDown"); assert.ok(cursor().getAttribute("aria-label").startsWith("Region 3 of 4, "));
-keydown("ArrowUp"); keydown("ArrowLeft"); assert.ok(cursor().getAttribute("aria-label").startsWith("Region 1 of 4, "));
-keydown("ArrowLeft"); assert.ok(cursor().getAttribute("aria-label").startsWith("Region 4 of 4, "), "round");
-keydown("Home"); keydown("End"); assert.ok(cursor().getAttribute("aria-label").startsWith("Region 4 of 4, "));
+assert.ok(cursor().getAttribute("aria-label").startsWith("Area 2 of 4, "));
+keydown("ArrowDown"); assert.ok(cursor().getAttribute("aria-label").startsWith("Area 3 of 4, "));
+keydown("ArrowUp"); keydown("ArrowLeft"); assert.ok(cursor().getAttribute("aria-label").startsWith("Area 1 of 4, "));
+keydown("ArrowLeft"); assert.ok(cursor().getAttribute("aria-label").startsWith("Area 4 of 4, "), "round");
+keydown("Home"); keydown("End"); assert.ok(cursor().getAttribute("aria-label").startsWith("Area 4 of 4, "));
 const id = Number(cursor().getAttribute("data-id"));
 const event = keydown(" ");
 assert.ok(event.defaultPrevented, "space does not scroll the page");
@@ -584,7 +699,7 @@ assert.equal(asked().output, "fills");
 assert.ok(shown("fill-block") && shown("style-block") && !shown("lines-words"));
 assert.equal($("sel-fill").querySelectorAll("option").map(o => o.textContent).join(), "Carpet,Wood 2,Wood 10");
 assert.equal(Number($("sel-fill").value), fill("Carpet"));
-assert.equal($("sel-style").querySelectorAll("option").map(o => o.textContent).join(), "Revit's thin lines,Medium Lines,Thin Lines");
+assert.equal($("sel-style").querySelectorAll("option").map(o => o.textContent).join(), "As Revit draws it,Medium Lines,Thin Lines");
 assert.equal($("sel-style").value, "");
 await serve("preview");
 assert.equal(label(), "Make 1 filled region");
@@ -620,7 +735,7 @@ await open();
 await choose(0, 1, 2, 3);
 assert.equal(label(), "Make 6 lines");
 tap($("chk-combine"));
-assert.equal($("combine-words").textContent, "Each region gets its own outline.");
+assert.equal($("combine-words").textContent, "Each area gets its own outline.");
 assert.equal(asked().combine, false);
 await serve("preview");
 assert.equal(label(), "Make " + model.what); assert.notEqual(model.what, "6 lines");
@@ -631,7 +746,7 @@ assert.equal(label(), "Make " + model.what); assert.notEqual(model.what, "6 line
 await open();
 await choose(1);
 tap($("chk-delete"));
-assert.equal($("delete-words").textContent, "All 9 curves go, also those that no region uses. One Undo brings them back.");
+assert.equal($("delete-words").textContent, "All 9 curves go, also those that no area uses. One Undo brings them back.");
 assert.ok(shown("delete-words"));
 assert.equal(asked().delete, true);
 await serve("preview");
@@ -667,7 +782,7 @@ assert.ok(!shown("another-block") && shown("types-block"), "the types that are i
 await press(2);
 await serve("preview");
 const rows = () => $("types").querySelectorAll("li").map(li => li.textContent);
-assert.deepEqual(rows(), ["Carpet, 1 region", "Wood 10, 2 regions"]);
+assert.deepEqual(rows(), ["Carpet, 1 area", "Wood 10, 2 areas"]);
 assert.equal($("types").querySelectorAll("svg").length, 2);
 assert.equal(new Set(model.shapes.map(shape => shape.fill)).size, 2);
 moveFocus($("btn-one-type"));
@@ -677,6 +792,49 @@ assert.ok(!shown("types-block"));
 assert.equal(document.activeElement, $("chk-another"), "the button goes, the keyboard does not");
 await serve("preview");
 assert.deepEqual(chosen(), [1, 2, 3]);
+''')
+
+    def test_another_type_says_how_to_take_areas_out_again(self):
+        self.run_page(r'''
+await open();
+tap($("out-fills")); await serve("preview");
+const give = "Click an area to give it this type. Uncheck the box above to take areas out again.";
+const use = "Click an area to use it, or drag across several.";
+assert.equal($("chk-another-row").textContent.trim(), "Give some areas another fill type");
+assert.equal($("other-words").textContent, give);
+assert.equal($("click-words").textContent, use);
+tap($("chk-another"));
+assert.equal($("click-words").textContent, give);
+assert.equal($("space-words").textContent, "Space gives it this type");
+escape();
+assert.equal($("click-words").textContent, use);
+assert.equal($("space-words").textContent, "Space takes one in or out");
+''')
+
+    def test_the_offset_says_what_a_length_looks_like_here(self):
+        self.run_page(r'''
+await open();
+assert.ok(data.example);
+assert.equal($("offset-words").textContent, "A length, such as " + data.example + ". Positive is larger, negative is smaller.");
+''')
+
+    def test_the_button_says_that_the_curves_go_until_other_curves_are_picked(self):
+        self.run_page(r'''
+await open();
+tap($("chk-delete")); await serve("preview");
+assert.equal(label(), "Make lines, delete 9 curves"); assert.ok(locked(run()));
+await choose(1);
+assert.equal(label(), "Make 2 lines, delete 9 curves");
+tap($("btn-pick")); await serve("pick_again");
+await serve("init_data"); await serve("preview");
+assert.ok(!$("chk-delete").checked && !shown("delete-words"), "it was meant for the curves from before");
+assert.equal(asked().delete, false); assert.equal(label(), "Make lines");
+// A pick that can't be used leaves the old curves, and what was said about them.
+tap($("chk-delete")); await serve("preview");
+tap($("btn-pick")); await serve("pick_again");
+assert.equal(said.pick_again.result.picked, false);
+assert.ok($("chk-delete").checked);
+assert.equal(label(), "Make lines, delete 4 curves");
 ''')
 
     def test_a_region_that_is_taken_out_loses_its_type(self):
@@ -835,7 +993,7 @@ assert.deepEqual(chosen(), []); assert.deepEqual(asked().selected, []);
 assert.equal(asked().output, "fills"); assert.equal(asked().fill, fill("Wood 2")); assert.equal(asked().combine, false);
 assert.equal(document.activeElement, $("btn-pick"));
 assert.ok(!locked($("btn-pick")));
-assert.equal($("count-words").textContent, "0 of 1 region chosen.");
+assert.equal($("count-words").textContent, "0 of 1 area chosen.");
 ''')
 
     def test_curves_that_make_nothing_leave_the_old_ones_and_backing_out_changes_nothing(self):
@@ -847,8 +1005,9 @@ tap($("btn-pick")); await serve("pick_again"); await serve("init_data"); await s
 tap($("btn-pick")); await serve("pick_again");
 assert.equal(said.pick_again.result.picked, false);
 assert.ok(said.pick_again.result.why);
-assert.equal(banner(), said.pick_again.result.why);
+assert.equal(banner(), said.pick_again.result.why + " The curves from before are still here.");
 assert.equal(lastSaid(), banner());
+assert.equal(note(), banner()); assert.ok(problem());
 assert.equal(regionPaths().length, 1); assert.equal(pending().length, 0);
 assert.ok(!locked($("btn-pick")));
 await press(0);
@@ -922,12 +1081,17 @@ assert.equal(said.execute.result.made, "");
 assert.ok(said.execute.result.why.startsWith("Revit can't make one of the regions"), said.execute.result.why);
 assert.equal(banner(), said.execute.result.why);
 assert.equal(lastSaid(), banner());
+assert.equal(note(), banner(), "also in the foot, which is in sight at every size"); assert.ok(problem());
 assert.ok(!$("main-body").inert && !locked(run()) && !locked($("btn-close")));
 assert.equal(document.activeElement, $("canvas-wrap"), "never on the button that makes");
+tap($("chk-only"));
+assert.equal(note(), banner(), "until something changes");
 assert.equal(chosen().join(), "1");
 assert.equal(pending().length, 0, "the preview is as good as before");
 assert.equal(label(), "Make 1 masking region");
 assert.equal(sent("close_window").length, 0);
+await press(3); await serve("preview");
+assert.equal(banner(), ""); assert.ok(!problem() && note() !== said.execute.result.why, note());
 ''', query="refuses")
 
     def test_curves_that_changed_are_read_again(self):
@@ -947,7 +1111,8 @@ assert.notEqual(regionPaths().map(node => node.getAttribute("d")).join(), was);
 assert.deepEqual(chosen(), [], "the regions are others");
 assert.equal(asked().output, "masks"); assert.equal(asked().delete, true, "all other choices stay");
 await serve("preview");
-assert.equal(banner(), "The curves have changed in Revit. Look at the regions again.");
+assert.equal(banner(), "The curves have changed in Revit. Look at the areas again.");
+assert.equal(note(), banner()); assert.ok(problem());
 assert.ok(locked(run()) && !$("main-body").inert);
 assert.equal(sent("close_window").length, 0);
 ''', query="changes")
@@ -962,6 +1127,7 @@ await serve("execute");
 assert.ok(said.execute.result.why.startsWith("Go back to the view Level 1"), said.execute.result.why);
 assert.equal(pending().length, 0, "what the page shows is still right"); assert.equal(chosen().join(), "1");
 assert.equal(banner(), said.execute.result.why); assert.ok(!locked(run()));
+assert.equal(note(), banner()); assert.ok(problem());
 await python("!same-view");
 tap(run());
 await serve("execute");
@@ -993,7 +1159,7 @@ tap(run());
 await fail("execute", "Revit is busy");
 assert.equal(banner(), "Nothing was made: Revit is busy.");
 assert.equal(lastSaid(), banner());
-assert.ok(note().startsWith("Makes "), "the foot does not say that it is still being made: " + note());
+assert.equal(note(), banner(), "the foot does not say that it is still being made"); assert.ok(problem());
 assert.ok(!$("main-body").inert && !locked($("btn-close")));
 assert.equal(document.activeElement, $("canvas-wrap"));
 assert.equal(pending().join(), "preview");
@@ -1012,6 +1178,7 @@ tap(run());
 await serve("execute");
 await fail("close_window", "no");
 assert.equal(note(), "This is made, but the window did not close by itself. Close it.");
+assert.equal(state(), "Made"); assert.equal($("btn-close").textContent, "Close");
 assert.ok(!locked($("btn-close")) && locked(run()));
 assert.equal(document.activeElement, $("btn-close"));
 ''')
@@ -1041,7 +1208,7 @@ assert.equal(chosen().join(), "1");
 assert.equal(escape(), true);
 assert.ok(dialog());
 assert.equal(dialog().querySelector(".ws-dialog__title").textContent, "Close Curve Boolean?");
-assert.equal(dialog().querySelector(".ws-dialog__body").textContent, "The region you chose isn't made yet.");
+assert.equal(dialog().querySelector(".ws-dialog__body").textContent, "Nothing is made yet from the area you chose.");
 assert.equal(sent("close_window").length, 0);
 assert.equal(escape(), true, "it closes the question first");
 assert.equal(dialog(), null);
@@ -1058,7 +1225,7 @@ await open();
 await choose(1, 3);
 moveFocus($("canvas-wrap"));
 dispatch($("canvas-wrap"), "keydown", {key: "Escape"});
-assert.equal(dialog().querySelector(".ws-dialog__body").textContent, "The regions you chose aren't made yet.");
+assert.equal(dialog().querySelector(".ws-dialog__body").textContent, "Nothing is made yet from the areas you chose.");
 ''')
 
     def test_cancel_and_the_close_box_close_without_asking(self):
@@ -1097,6 +1264,7 @@ await flush();
 const broken = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
 assert.equal(note(), broken); assert.equal(state(), "Stopped");
 assert.ok($("main-body").inert && locked(run()) && !locked($("btn-close")));
+assert.ok(!shown("hint"), "nothing is asked of a window that stopped");
 assert.equal(document.activeElement, $("btn-close"));
 assert.equal(lastSaid(), broken);
 assert.ok(sent("client_error").length >= 1);

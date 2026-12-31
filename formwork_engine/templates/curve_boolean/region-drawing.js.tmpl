@@ -5,6 +5,7 @@
    moves; lines keep their width at any zoom. What is chosen is the page's, not the drawing's. */
 window.{{ ns }}regions = function (canvas, handlers) {
   var PAD = 32, STEP = 4, SLOP = 3, EDGE = 16;
+  var ROOM = 24;                      // an area this wide and high on screen, in px, has room for a check mark
   var drawing = canvas.querySelector("svg"), space = drawing.namespaceURI;
   var camera = { scale: 1, tx: 0, ty: 0 };
   var D = {
@@ -24,7 +25,7 @@ window.{{ ns }}regions = function (canvas, handlers) {
 
   var defs = el("defs", null, drawing);
   var world = el("g", null, drawing), overlay = el("g", { "aria-hidden": "true" }, drawing);
-  var regionLayer = el("g", null, world), curveLayer = el("g", { "aria-hidden": "true" }, world),
+  var regionLayer = el("g", null, world), stippleLayer = el("g", { "aria-hidden": "true" }, world), curveLayer = el("g", { "aria-hidden": "true" }, world),
     shapeLayer = el("g", { "aria-hidden": "true" }, world), hotLayer = el("g", { "aria-hidden": "true" }, world),
     cursorLayer = el("g", { "aria-hidden": "true" }, world);
   var markLayer = el("g", null, overlay), numberLayer = el("g", null, overlay);
@@ -96,12 +97,16 @@ window.{{ ns }}regions = function (canvas, handlers) {
       ty: size[1] / 2 + ((box[1] + box[3]) / 2 - D.origin[1]) * scale };
   }
   function setCamera(to) { camera.scale = to.scale; camera.tx = to.tx; camera.ty = to.ty; }
+  function roomy(region) { return Math.min(region.box[2] - region.box[0], region.box[3] - region.box[1]) * camera.scale >= ROOM; }
+  // The check marks and the numbers go where their areas are now. An area that is too small for a mark has dots instead.
   function place() {
-    [markLayer, numberLayer].forEach(function (layer) {
+    [stippleLayer, markLayer, numberLayer].forEach(function (layer) {
       Array.prototype.forEach.call(layer.children, function (node) {
         var region = D.regions[Number(node.getAttribute("data-id"))];
         if (!region) return;
-        var p = toScreen(region.at), below = layer === numberLayer && D.view.chosen[region.id] && !D.view.only ? 22 : 0;
+        if (layer !== numberLayer) toggle(node, "cb-off", roomy(region) === (layer === stippleLayer));
+        if (layer === stippleLayer) return;
+        var p = toScreen(region.at), below = layer === numberLayer && D.view.chosen[region.id] && !D.view.only && roomy(region) ? 22 : 0;
         node.setAttribute("transform", "translate(" + p[0].toFixed(2) + " " + (p[1] + below).toFixed(2) + ")");
       });
     });
@@ -138,15 +143,17 @@ window.{{ ns }}regions = function (canvas, handlers) {
       if (region.node.getAttribute("aria-label") !== name) region.node.setAttribute("aria-label", name);
     });
   }
-  // A check mark on each region that is in, so that it does not take color to see it.
+  // A check mark on each area that is in, or dots where it is too small for one, so that it does not take color to see it.
   function paintMarks() {
     clear(markLayer);
+    clear(stippleLayer);
     if (D.view.only) return;
     D.regions.forEach(function (region) {
       if (!D.view.chosen[region.id]) return;
       var group = el("g", { "class": "cb-mark", "data-id": region.id }, markLayer);
       el("circle", { r: 8 }, group);
       el("path", { d: "M-4 0L-1.5 3L4.5 -3.5" }, group);
+      el("path", { "class": "cb-stipple", "data-id": region.id, d: region.d, "fill-rule": "evenodd", fill: "url(#cb-stipple)" }, stippleLayer);
     });
   }
   // Numbers only while the keyboard is at the drawing.
@@ -218,11 +225,13 @@ window.{{ ns }}regions = function (canvas, handlers) {
       el("rect", { width: 7, height: 7, fill: fill.color, "fill-opacity": ".2" }, pattern);
       el("path", { d: "M1.5 0V7", stroke: fill.color, "stroke-width": "3" }, pattern);
     });
-    [regionLayer, curveLayer, shapeLayer, hotLayer, cursorLayer, markLayer, numberLayer].forEach(clear);
+    var dots = el("pattern", { id: "cb-stipple", patternUnits: "userSpaceOnUse", width: 5, height: 5 }, defs);
+    el("circle", { "class": "cb-dot", cx: 2.5, cy: 2.5, r: 1.2 }, dots);
+    [regionLayer, stippleLayer, curveLayer, shapeLayer, hotLayer, cursorLayer, markLayer, numberLayer].forEach(clear);
     D.hot = D.gesture = null;
     D.shapeKey = "";
     D.regions = data.regions.map(function (found) {
-      var region = { id: found.id, at: found.at, area: found.area, d: loopsOf(found.loops) };
+      var region = { id: found.id, at: found.at, area: found.area, d: loopsOf(found.loops), box: bounds([].concat.apply([], found.loops)) };
       region.node = el("path", { "class": "cb-region", id: "cb-region-" + found.id, "data-id": found.id, d: region.d,
         "fill-rule": "evenodd", role: "option", "vector-effect": "non-scaling-stroke" }, regionLayer);
       return region;
@@ -252,6 +261,7 @@ window.{{ ns }}regions = function (canvas, handlers) {
     if (D.keys === on) return;
     D.keys = on;
     toggle(drawing, "cb-keys", on);
+    handlers.keys(on);
     paintNumbers();
     paintCursor();
     place();
@@ -331,8 +341,16 @@ window.{{ ns }}regions = function (canvas, handlers) {
   canvas.addEventListener("focusin", function () { if (canvas.matches(":focus-visible")) byKeys(true); });
   canvas.addEventListener("focusout", function () { byKeys(false); });
 
-  window.CanvasNavigation.attach(canvas, {
+  // How far the view goes: from a quarter of the size that fits to 64 times it.
+  function limits() {
+    if (!D.data) return [0, Infinity];
+    var fit = fitCamera().scale;
+    return [fit / 4, fit * 64];
+  }
+  var navigation = window.CanvasNavigation.attach(canvas, {
     camera: camera,
+    limits: limits,
+    wheelToPage: handlers.wheelToPage,
     // A double middle-click, or F.
     frame: function () { if (D.data) { setCamera(fitCamera()); D.framed = true; } },
     render: function () {
@@ -353,12 +371,8 @@ window.{{ ns }}regions = function (canvas, handlers) {
       render();
     },
     zoom: function (factor) {
-      var size = sizeOr(), x = size[0] / 2, y = size[1] / 2;
-      camera.tx = x - (x - camera.tx) * factor;
-      camera.ty = y - (y - camera.ty) * factor;
-      camera.scale *= factor;
-      D.fitted = false;
-      render();
+      var size = sizeOr();
+      navigation.zoom(factor, size[0] / 2, size[1] / 2);
     },
     resize: function () {
       var now = [canvas.clientWidth, canvas.clientHeight], old = D.size;

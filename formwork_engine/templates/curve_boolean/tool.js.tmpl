@@ -11,7 +11,10 @@
   var OUTPUTS = ["lines", "fills", "masks"];
   var NOUNS = { lines: "lines", fills: "filled regions", masks: "masking regions" };
   var KINDS = { detail: "Detail lines", model: "Model lines", symbolic: "Symbolic lines" };
-  var NOTHING = "Click the regions to use.";
+  var NOTHING = "Click the areas you want to use.";
+  var STILL = "The curves from before are still here.";
+  var CLICK = "Click an area to use it, or drag across several.";
+  var GIVE = "Click an area to give it this type. Uncheck the box above to take areas out again.";
   var UNCHANGED = "Nothing changed. Your curves are as they were.";
   var BROKEN = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
   var BROKEN_MAKING = "The page stopped working while Revit was making this. Check the project; one Undo takes it back. " +
@@ -63,6 +66,7 @@
     clearTimeout(S.timer);
     stopWaiting();
     $("main-body").inert = true;
+    show("hint", false);
     text("note-words", message);
     toggleClass($("action-note"), "problem", true);
     text("tool-state", "Stopped");
@@ -87,7 +91,7 @@
   function isChosen(id) { return S.settings.selected.indexOf(id) >= 0; }
   function fillOf(id) { return S.data.fills.filter(function (each) { return each.id === id; })[0]; }
   function painting() { return S.another && S.settings.output === "fills"; }
-  // Whether the user can change something now. After a reading that failed, the regions on screen may not be Python's.
+  // Whether the user can change something now. After a reading that failed, the areas on screen may not be Python's.
   function free() { return S.ready && !S.broken && !S.executing && !S.picking && !S.loading && S.failed !== "data"; }
   // Puts a region in or takes it out. Returns whether that changed anything.
   function put(id, on) {
@@ -135,7 +139,7 @@
   }
   function nameOf(id, number, of) {
     var region = S.data.regions[id], on = isChosen(id), type = on && S.settings.output === "fills" && S.settings.given[id];
-    return "Region " + number + " of " + of + ", " + region.area + ", " + (on ? "chosen" : "not chosen") +
+    return "Area " + number + " of " + of + ", " + region.area + ", " + (on ? "chosen" : "not chosen") +
       (type && fillOf(type) ? ", " + fillOf(type).name : "");
   }
   function view() {
@@ -210,16 +214,16 @@
     rows.forEach(function (row) {
       var item = make("li", "", "", $("types"));
       swatch(item, row.fill);
-      make("span", "", row.fill.name + ", " + count(row.regions, "region"), item);
+      make("span", "", row.fill.name + ", " + count(row.regions, "area"), item);
     });
   }
   // What the controls show.
   function paintRail() {
     var data = S.data, settings = S.settings, output = settings.output, offered = data.outputs;
     var fills = output === "fills", chosen = settings.selected.length, total = data.regions.length;
-    text("count-words", chosen + " of " + count(total, "region") + " chosen.");
+    text("count-words", chosen + " of " + count(total, "area") + " chosen.");
     $("chk-combine").checked = settings.combine;
-    text("combine-words", settings.combine ? "One outline goes around regions that touch." : "Each region gets its own outline.");
+    text("combine-words", settings.combine ? "One outline goes around areas that touch." : "Each area gets its own outline.");
     OUTPUTS.forEach(function (name) {
       show("lbl-" + name, offered.indexOf(name) >= 0);
       $("out-" + name).checked = name === output;
@@ -246,15 +250,18 @@
         sample($("swatch-other"), fillOf(S.other));
       }
     }
-    options($("sel-style"), [{ name: "Revit's thin lines", value: "" }].concat(data.styles.map(function (style) { return { name: style.name, value: String(style.id) }; })));
+    options($("sel-style"), [{ name: "As Revit draws it", value: "" }].concat(data.styles.map(function (style) { return { name: style.name, value: String(style.id) }; })));
     $("sel-style").value = settings.style === null ? "" : String(settings.style);
     paintTypes();
+    text("click-words", painting() ? GIVE : CLICK);
+    text("space-words", painting() ? "Space gives it this type" : "Space takes one in or out");
+    text("offset-words", "A length, such as " + data.example + ". Positive is larger, negative is smaller.");
     if ($("offset").value !== settings.offset && document.activeElement !== $("offset")) $("offset").value = settings.offset;
     $("chk-delete").checked = settings["delete"];
     show("delete-words", settings["delete"]);
     var curves = data.curves.length;
     text("delete-words", curves === 1 ? "The curve goes. One Undo brings it back."
-      : "All " + curves + " curves go, also those that no region uses. One Undo brings them back.");
+      : "All " + curves + " curves go, also those that no area uses. One Undo brings them back.");
   }
   // The offset is marked when what keeps the preview from being made is about it.
   function paintOffset() {
@@ -286,6 +293,7 @@
       return [S.failure + " Press the button to try again" + (S.failed === "data" ? ", or close this window and run the tool again." : "."), true];
     }
     if (!S.ready || S.loading) return ["Reading the curves…", false];
+    if (S.why) return [S.why, true];                  // why a press did nothing, until something changes
     if (S.shown !== S.seq && S.early) return ["The preview is updating. Check it, then press the button again.", false];
     if (S.slow) return ["Updating the preview…", false];
     if (S.shown !== S.seq) return null;
@@ -294,11 +302,11 @@
   }
   function buttonLabel() {
     if (S.failure) return "Try again";
-    if (S.model && S.model.can_run) return "Make " + S.model.what;
-    return "Make " + NOUNS[S.settings ? S.settings.output : "lines"];
+    var words = "Make " + (S.model && S.model.can_run ? S.model.what : NOUNS[S.settings ? S.settings.output : "lines"]);
+    return S.data && S.settings["delete"] ? words + ", delete " + count(S.data.curves.length, "curve") : words;
   }
   function stateWords() {
-    if (S.executing) return "Making…";
+    if (S.executing) return S.stuck ? "Made" : "Making…";
     if (S.picking) return "Picking in Revit";
     if (S.failure) return S.failed === "data" ? "Curves not read" : "Preview not current";
     if (!S.ready || S.loading) return "Reading the curves…";
@@ -320,9 +328,11 @@
     else if (S.shown === S.seq) lock(button, !S.model.can_run);
     lock($("btn-pick"), S.executing || S.picking || S.loading);
     lock($("btn-close"), S.executing && !S.stuck);
+    text("btn-close", S.stuck ? "Close" : "Cancel");
     text("tool-state", stateWords());
     show("why", !!S.why);
     text("why", S.why);
+    show("hint", !!S.data && !S.settings.selected.length && !S.loading && S.failed !== "data");
   }
   // In one column the page is scrolled as a whole: what the user is at stays in place when something above it changes.
   function inPlace(change) {
@@ -394,7 +404,7 @@
     if (opening) {
       S.said = model.can_run ? makes() : model.problem;
       // What is said over the drawing has been announced, and stays for the eye.
-      if (!S.why) ui.announce(count(S.data.regions.length, "region") + " found. " + NOTHING);
+      if (!S.why) ui.announce(count(S.data.regions.length, "area") + " found. " + NOTHING);
     } else {
       S.sayTimer = setTimeout(sayChange, SAY_MS);
     }
@@ -428,7 +438,7 @@
   /* ================================================================
      The curves
      ================================================================ */
-  // What was chosen before stays, where it can, and the regions only when they are the very same.
+  // What was chosen before stays, where it can, and the areas only when they are the very same.
   function takeData(data, again) {
     var before = S.data, settings = S.settings;
     var same = again && before && JSON.stringify(before.regions) === JSON.stringify(data.regions);
@@ -453,7 +463,7 @@
       S.drawing.show(data);
     }
   }
-  // Asks for the regions, then a preview of them. ``again`` is after the curves may have changed.
+  // Asks for the areas, then a preview of them. ``again`` is after the curves may have changed.
   function load(again) {
     S.loading = true;
     S.failure = S.failed = "";
@@ -494,12 +504,13 @@
     bridge.call("pick_again").then(function (result) {
       S.picking = false;
       if (result && result.picked) {
+        S.settings["delete"] = false;                 // it was meant for the curves from before
         S.first = true;
         S.early = false;
         S.shown = -1;
         load(false);
       } else if (result && result.why) {
-        sayOver(result.why);
+        sayOver(sentence(result.why) + " " + STILL);
       } else {
         paint();
         ui.announce(UNCHANGED);
@@ -591,7 +602,7 @@
   }
   function askToClose() {
     var one = S.settings.selected.length === 1;
-    ui.ask({ title: "Close Curve Boolean?", body: (one ? "The region you chose isn't" : "The regions you chose aren't") + " made yet.",
+    ui.ask({ title: "Close Curve Boolean?", body: "Nothing is made yet from the " + (one ? "area" : "areas") + " you chose.",
       confirm: "Close", cancel: "Keep working" }).then(function (yes) { if (yes) close(); }).catch(breakDown);
   }
   // Escape lets go of one thing at a time. The kit closes an open menu or question before this hears of it.
@@ -667,7 +678,14 @@
   ui.keepWorkspaceOrder($("main-body"));
   ui.wireResizablePane($("pane-divider"), { layout: $("main-body"), pane: $("control-rail"), property: "--ws-rail",
     storageKey: "{{ ns }}.curveBoolean.rail", initial: 340, min: 290, max: 520, mainMin: 420 });
-  S.drawing = window.{{ ns }}regions($("canvas-wrap"), { press: press, sweep: sweep, outside: takeAll });
+  S.drawing = window.{{ ns }}regions($("canvas-wrap"), {
+    press: press, sweep: sweep,
+    // All of them, but never over what is chosen already: that could not be taken back.
+    outside: function () { if (S.settings && !S.settings.selected.length) takeAll(); },
+    // In one column the wheel scrolls the page, until the drawing has been clicked or has the keyboard.
+    wheelToPage: function () { return oneColumn() && document.activeElement !== $("canvas-wrap"); },
+    keys: function (on) { toggleClass($("key-words"), "sr-only", !on); }
+  });
   S.drawing.resize();
   wire();
   $("main-body").inert = true;
