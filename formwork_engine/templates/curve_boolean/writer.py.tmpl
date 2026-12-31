@@ -75,9 +75,9 @@ def _make_regions(doc, selected, made, settings):
         loops = List[DB.CurveLoop]([selected.whole(loop) for loop in group])
         region, why = refused(lambda: DB.FilledRegion.Create(doc, eid(kind), where, loops) if settings["output"] == plans.FILLS else DB.FilledRegion.CreateMaskingRegion(doc, where, loops))
         if region is None and offsets.is_pinched(group):
-            raise Refused(u"Revit can't make a region whose hole only touches its edge, or another hole, in a corner. Take a region next to that corner in or out, or make lines.")
+            raise Refused(u"Revit can't make a region whose hole only touches its edge, or another hole, in a corner. Take an area next to that corner in or out, or make lines.")
         if region is None:
-            raise Refused(u"Revit can't make one of the regions: {}".format(why or u"it gives no reason."))
+            raise Refused(u"Revit can't make one of the regions: {} Choose other areas, or make lines instead.".format(why or u"it gives no reason."))
         if settings["style"] is not None:
             region.SetLineStyleId(eid(settings["style"]))
         regions.append((region, [curve for loop in loops for curve in loop]))

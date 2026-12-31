@@ -136,7 +136,7 @@ class RegionTests(unittest.TestCase):
                 self.assertTrue(region.contains(region.label_point()))
 
     def test_curves_that_dont_enclose_anything(self) -> None:
-        for curves, why in ((path((0, 0), (5, 0), (5, 5)), "don't enclose a region"), ([], "up to 200"), ([ring(0, 0, 1)] * 201, "up to 200"), ([Segment((0, 0), (0, 0))], "too short")):
+        for curves, why in ((path((0, 0), (5, 0), (5, 5)), "don't enclose an area"), ([], "up to 200"), ([ring(0, 0, 1)] * 201, "up to 200"), ([Segment((0, 0), (0, 0))], "too short")):
             with self.assertRaisesRegex(NoRegions, why):
                 Arrangement(curves)
         with self.assertRaisesRegex(NoRegions, "so close to each other"):
@@ -435,10 +435,14 @@ class WindowTests(BooleanCase):
         self.assertEqual([(each["name"], each["color"], each["solid"]) for each in data["fills"]], [("Carpet", "#c83c3c", True), ("Wood 2", "#785028", False), ("Wood 10", "", False)])
         self.assertEqual([each["name"] for each in data["styles"]], ["Medium Lines", "Thin Lines"])
         self.assertEqual((data["settings"]["output"], data["settings"]["selected"], data["settings"]["fill"], data["settings"]["combine"], data["settings"]["delete"]), ("lines", [], data["fills"][0]["id"], True, False))
+        first = data["example"]
+        self.doc.unit = "millimeters"
+        examples = first, self.window().init_data()["example"]
+        self.assertEqual(examples, ("0'-1\"", "25 mm"))
 
     def test_what_would_be_made(self) -> None:
         window = self.window()
-        self.assertEqual({key: self.preview(window, [])[key] for key in ("can_run", "problem", "what", "area")}, {"can_run": False, "problem": "Click the regions to use.", "what": "", "area": ""})
+        self.assertEqual({key: self.preview(window, [])[key] for key in ("can_run", "problem", "what", "area")}, {"can_run": False, "problem": "Click the areas you want to use.", "what": "", "area": ""})
         found = self.preview(window, [0, 1, 2, 3, 77])
         self.assertEqual((found["can_run"], found["what"], found["area"], len(found["shapes"]), len(found["shapes"][0]["loops"])), (True, "6 lines", "106.28 SF", 1, 1))
         found = self.preview(window, [0, 3], output="fills", combine=False)
@@ -453,7 +457,7 @@ class WindowTests(BooleanCase):
         found = self.preview(window, [0, 1, 2], output="fills", fill=carpet, given={"1": wood, "2": 12345})
         self.assertEqual([shape["fill"] for shape in found["shapes"]], [carpet, carpet, wood], "those of one type are only one region when they touch")
         found = self.preview(window, [0, 1], output="fills", fill=None, given={"0": wood})
-        self.assertEqual(found["problem"], "Choose a fill type for every region.")
+        self.assertEqual(found["problem"], "Choose a fill type for every area.")
 
     def test_lines_have_the_style_of_the_curve_they_are_a_piece_of(self) -> None:
         window, before = self.window(), len(self.doc.elements)
@@ -628,7 +632,7 @@ class WindowTests(BooleanCase):
     def test_regions_that_touch_in_a_corner(self) -> None:
         window = self.window(*draw(self.doc, *box(0, 0, 10, 10), *box(2, 2, 5, 5), *box(5, 5, 8, 8)))
         self.assertRegex(self.make(window, [0], output="fills")["why"], "^Revit can't make a region whose hole only touches")
-        self.assertRegex(self.preview(window, [0], output="fills", offset="1\"")["problem"], "^Where two parts of a region only meet in a corner")
+        self.assertRegex(self.preview(window, [0], output="fills", offset="1\"")["problem"], "^Where two parts of an area only meet in a corner")
         self.assertEqual(self.make(window, [0])["made"], "12 lines")
 
     def test_a_line_style_that_is_gone(self) -> None:
@@ -674,7 +678,7 @@ class WindowTests(BooleanCase):
     def test_revit_refuses(self) -> None:
         window, before = self.window(), len(self.doc.elements)
         self.doc.refuses_regions = "The loops intersect."
-        self.assertEqual(self.make(window, [0], output="fills"), {"made": "", "why": "Revit can't make one of the regions: The loops intersect."})
+        self.assertEqual(self.make(window, [0], output="fills"), {"made": "", "why": "Revit can't make one of the regions: The loops intersect. Choose other areas, or make lines instead."})
         self.doc.refuses_regions, self.doc.failures = "", [("Curve Boolean", ("Error", "Can't make it."))]
         self.assertRegex(self.make(window, [0], output="fills")["why"], "Can't make it.")
         self.assertEqual(len(self.doc.elements), before)
@@ -722,7 +726,7 @@ class WindowTests(BooleanCase):
         window = self.window()
         revision = self.preview(window, [3], delete=True)["revision"]
         self.doc.round[0].GeometryCurve = circle(10, 5, 3)
-        self.assertEqual(self.again(window, revision), "The curves have changed in Revit. Look at the regions again.")
+        self.assertEqual(self.again(window, revision), "The curves have changed in Revit. Look at the areas again.")
         self.assertEqual(window.init_data()["regions"][1]["area"], "14.14 SF")
         self.assertEqual(self.make(window, [3])["made"], "4 lines")
         window = self.window(*self.doc.square)
@@ -735,7 +739,7 @@ class WindowTests(BooleanCase):
         revision = self.preview(window, [0])["revision"]
         for line, there in zip(self.doc.square, box(50, 50, 60, 60)):
             line.GeometryCurve = there
-        self.assertEqual(self.again(window, revision), "The curves have changed in Revit. Look at the regions again.")
+        self.assertEqual(self.again(window, revision), "The curves have changed in Revit. Look at the areas again.")
         self.make(window, [0])
         self.assertEqual(min(line.GeometryCurve.GetEndPoint(0).X for line in window.new), 50)
 
@@ -743,7 +747,7 @@ class WindowTests(BooleanCase):
         window = self.window(*self.doc.square)
         revision = self.preview(window, [0])["revision"]
         self.doc.square[0].GeometryCurve = Line(XYZ(0, -3), XYZ(10, -3))
-        self.assertRegex(self.again(window, revision), "don't enclose a region")
+        self.assertRegex(self.again(window, revision), "don't enclose an area")
 
     def test_curves_that_became_something_else(self) -> None:
         window = self.window()
@@ -809,7 +813,7 @@ class WindowTests(BooleanCase):
         self.selection.picks = [self.doc.square + [self.doc.view], Canceled(), self.doc.square[:3], self.script.InvalidOperationException("no")]
         self.assertEqual((window.pick_again(), len(window.init_data()["regions"]), self.selection.refused), ({"picked": True}, 1, [self.doc.view]))
         self.assertEqual(window.pick_again(), {"picked": False})
-        self.assertRegex(window.pick_again()["why"], "don't enclose a region")
+        self.assertRegex(window.pick_again()["why"], "don't enclose an area")
         self.assertEqual((len(window.init_data()["regions"]), window.hidden), (1, 3), "those from before still count")
         with self.assertRaisesRegex(ValueError, "Nothing can be picked in this view"):
             window.pick_again()
@@ -888,7 +892,7 @@ class CommandTests(BooleanCase):
             self.script.main()
         self.assertEqual((len(self.script.windows), len(self.alerts)), (1, 2))
         self.assertRegex(self.alerts[0], "^Nothing can be picked in this view")
-        self.assertRegex(self.alerts[1], "don't enclose a region")
+        self.assertRegex(self.alerts[1], "don't enclose an area")
 
     def test_what_there_is_to_say(self) -> None:
         self.does, self.selection.selected, self.doc.failures = self.create, [each.Id for each in self.doc.all_lines], [("Curve Boolean", ("Warning", "Line is slightly off axis."))]
@@ -952,6 +956,11 @@ class FamilyTests(BooleanCase):
         window = self.window(*draw(self.doc, *box(0, 0, 3, 3), *box(0, 0, 3, 3)))
         self.assertRegex(self.make(window, [0], delete=True)["why"], "lie on each other", "one of them may only show at another detail level")
 
+    def test_a_family_without_fill_types(self) -> None:
+        for fill in self.doc.fills:
+            del self.doc.elements[fill.Id.Value]
+        self.assertEqual(self.window().init_data()["note"], "This family has no filled region types yet.")
+
     def test_a_slanted_plane(self) -> None:
         self.doc.ActiveView = View(self.doc, "Slanted", "Section", XYZ(1, 0, 0), XYZ(0, 0.6, 0.8))
         corners = [XYZ(0, 0, 0), XYZ(4, 0, 0), XYZ(4, 0.6, 0.8), XYZ(0, 0.6, 0.8)]
@@ -965,7 +974,7 @@ class OldFamilyTests(BooleanCase):
     def test_what_revit_2022_cant_make(self) -> None:
         window = self.window()
         data = window.init_data()
-        self.assertEqual((data["outputs"], data["note"]), (["lines"], "Revit makes filled regions in such a family since 2023. Revit makes masking regions for add-ins since 2024."))
+        self.assertEqual((data["outputs"], data["note"]), (["lines"], "Filled regions in a family like this one need Revit 2023 or later. Masking regions need Revit 2024 or later in this tool."))
         self.assertEqual(self.preview(window, [3], output="fills")["what"], "4 lines")
 
 
@@ -974,7 +983,7 @@ class OldProjectTests(BooleanCase):
 
     def test_a_project_in_revit_2022(self) -> None:
         data = self.window().init_data()
-        self.assertEqual((data["outputs"], data["note"]), (["lines", "fills"], "Revit makes masking regions for add-ins since 2024."))
+        self.assertEqual((data["outputs"], data["note"]), (["lines", "fills"], "Masking regions need Revit 2024 or later in this tool."))
         self.doc.square[0].attached.append(revit_curves.Thing(self.doc, "Automatic", "OST_WeakDims"))
         self.assertEqual(self.make(self.window(), [3], delete=True)["made"], "4 lines")
         self.assertFalse(self.script.curves.is_curve(revit_curves.Thing(self.doc, "Other", "OST_Lines")))
@@ -991,7 +1000,7 @@ class PlainTests(BooleanCase):
         for fill in self.doc.fills:
             del self.doc.elements[fill.Id.Value]
         data = self.window().init_data()
-        self.assertEqual((data["outputs"], data["note"], data["settings"]["fill"]), (["lines"], "There is no filled region type here yet. Revit makes masking regions for add-ins since 2024.", None))
+        self.assertEqual((data["outputs"], data["note"], data["settings"]["fill"]), (["lines"], "This project has no filled region types yet. Masking regions need Revit 2024 or later in this tool.", None))
 
 
 if __name__ == "__main__":

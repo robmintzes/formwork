@@ -153,15 +153,15 @@ def outputs_of(doc, frame, fills):
         return [plans.LINES], u"In a family, Revit only makes regions that are parallel to its level, its front or its side."
     year, found, why = int(doc.Application.VersionNumber), [plans.LINES], u""
     if is_model_family(doc) and year < 2023:
-        why = u"Revit makes filled regions in such a family since 2023."
+        why = u"Filled regions in a family like this one need Revit 2023 or later."
     elif fills:
         found.append(plans.FILLS)
     else:
-        why = u"There is no filled region type here yet."
+        why = u"This {} has no filled region types yet.".format(u"family" if doc.IsFamilyDocument else u"project")
     if year >= 2024:
         found.append(plans.MASKS)
     else:
-        why = u" ".join([each for each in (why, u"Revit makes masking regions for add-ins since 2024.") if each])
+        why = u" ".join([each for each in (why, u"Masking regions need Revit 2024 or later in this tool.") if each])
     return found, why
 
 
@@ -201,6 +201,7 @@ class Measures(object):
 
     def __init__(self, doc):
         self.units = doc.GetUnits()
+        self.example = self.length(25 / 304.8 if doc.DisplayUnitSystem == DB.DisplayUnit.METRIC else 1 / 12.0, True)
 
     def length(self, feet, for_editing=False):
         return DB.UnitFormatUtils.Format(self.units, DB.SpecTypeId.Length, feet, for_editing)
@@ -214,7 +215,7 @@ class Measures(object):
         if not text:
             return 0.0
         if not DB.UnitFormatUtils.TryParse(self.units, DB.SpecTypeId.Length, text, value):
-            raise NoRegions(u"Enter the offset as a length, such as {} or -{}.".format(self.length(1 / 12.0, True), self.length(1 / 12.0, True)))
+            raise NoRegions(u"Enter the offset as a length, such as {} or -{}.".format(self.example, self.example))
         return float(value.Value)
 
 

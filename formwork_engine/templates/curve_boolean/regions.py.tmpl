@@ -668,7 +668,7 @@ class Arrangement(object):
                 owner.hole_halfedges.append(hs)
         self.regions.sort(key=lambda r: (-r.area, r.outer[0].a))
         if not self.regions:
-            raise NoRegions(u"These curves don't enclose a region. Look for gaps where they should meet.")
+            raise NoRegions(u"These curves don't enclose an area. Look for gaps where they should meet.")
 
     def _node(self, p):
         x, y = [int(math.floor(value / (2 * self.tolerance))) for value in p]
@@ -691,7 +691,7 @@ class Arrangement(object):
         choices.sort(key=angles.get)
         there = [angles[h] for h in choices]
         if any(b - a < 4 * self.tolerance / far for a, b in zip(there, there[1:] + [there[0] + TAU])):
-            raise NoRegions(u"Two curves run so close to each other that it isn't clear where a region ends. Move them apart, or delete one.")
+            raise NoRegions(u"Two curves run so close to each other that it isn't clear where an area ends. Move them apart, or delete one.")
 
     def _parts(self, active):
         """[for each node, the number of the island it belongs to]"""

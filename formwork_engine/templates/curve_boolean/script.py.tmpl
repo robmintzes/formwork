@@ -28,7 +28,7 @@ __title__ = "Curve Boolean"
 TITLE = "Curve Boolean"
 STORE = "curve-boolean"
 HERE = os.path.dirname(os.path.abspath(__file__))
-SELECT = "Select lines, arcs and ellipses that enclose regions"
+SELECT = "Select lines, arcs and ellipses that enclose areas"
 PICK_NOWHERE = "Nothing can be picked in this view. Open the view that the curves are drawn in."
 
 
@@ -94,7 +94,7 @@ class CurveBooleanWindow(WebToolWindow):
             return u"Some of the selected curves were deleted in Revit. Pick others."
         if edited_option(self.doc) != self.option:
             self.option = edited_option(self.doc)           # said once
-            return u"Another design option is being edited in Revit now. Look at the regions again."
+            return u"Another design option is being edited in Revit now. Look at the areas again."
         try:
             now = curves.Selected(self.doc, self.view, elements)
             if now.shape == self.selected.shape:
@@ -103,7 +103,7 @@ class CurveBooleanWindow(WebToolWindow):
             self._read(self.view, elements)
         except regions.NoRegions as reason:
             return u"{}".format(reason)
-        return u"The curves have changed in Revit. Look at the regions again."
+        return u"The curves have changed in Revit. Look at the areas again."
 
     def _at_home(self):
         if not self.doc.IsValidObject:
@@ -124,6 +124,7 @@ class CurveBooleanWindow(WebToolWindow):
         fills        [{"id", "name", "color": "#rrggbb" or "", "solid"}] of the types of filled regions
         styles       [{"id", "name"}] of the lines around regions. Without one, Revit takes thin lines
         kind         "detail", "model" or "symbolic": what lines are made
+        example      a length as the project writes it, for the offset
         settings     to begin with: all that ``preview`` takes
 
         A curve is {"type": "line", "a", "b"} or {"type": "conic", "center", "x", "y", "start", "end"}: the points center + x cos t + y sin t, in feet, y up."""
@@ -136,7 +137,7 @@ class CurveBooleanWindow(WebToolWindow):
                                       "fill": by_name["fill"].get(kept.get("fill"), fills[0]["id"] if fills else None), "style": by_name["style"].get(kept.get("style"))},
                                      len(self.arrangement.regions), [each["id"] for each in fills], [each["id"] for each in styles], outputs)
         return {"regions": plans.regions_for_page(self.arrangement, self.measures.area), "curves": [plans.loop_for_page([edge]) for edge in self.selected.sources], "outputs": outputs, "note": note, "fills": fills,
-                "styles": styles, "kind": self.selected.kind, "settings": settings}
+                "styles": styles, "kind": self.selected.kind, "example": self.measures.example, "settings": settings}
 
     @expose
     def preview(self, settings=None):
