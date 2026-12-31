@@ -119,7 +119,7 @@ def many(doc, number):
 class PreviewHost:
     """The tool behind the browser preview: nine sheets, two setups of each kind and a set. Files really go to a temporary folder, small ones. ``?many`` has two hundred sheets. ``?froze`` is after Revit froze
     at a sheet. ``?fails`` has a sheet that fails, one that only works as raster, and DWGs that all fail; ``?locked`` a file that is open elsewhere; ``?empty`` no sheets at all; ``?plain`` no setups and no
-    set. A PDF takes a second or two, and A-201 much longer."""
+    set; ``?before`` files from an earlier export. A PDF takes a second or two, and A-201 much longer."""
 
     def __init__(self, profile: Profile, query: str = ""):
         self.doc = doc = revit_export.tower()
@@ -147,6 +147,12 @@ class PreviewHost:
         if query == "locked":
             (script.folder / "A-101 - Finish Plan - Level 1.pdf").write_bytes(b"%PDF-1.4 old")
             script.stubs["System.IO"].held.add(str(script.folder / "A-101 - Finish Plan - Level 1.pdf"))
+        if query == "before":           # in the folder itself for one format, and in the folder of each format for both
+            for name in ("A-101 - Finish Plan - Level 1.pdf", "A-201 - Lobby Elevations.pdf", "Tower Combined.pdf", "A-201 - Lobby Elevations.dwg", "A-201 - Lobby Elevations.pcp",
+                         "A-201 - Lobby Elevations-Lobby 3D.dwg"):
+                for folder in (script.folder, script.folder / ("PDF" if name.endswith(".pdf") else "DWG")):
+                    folder.mkdir(exist_ok=True)
+                    (folder / name).write_bytes(b"from before")
         if query == "froze":
             gone = script.records.Records((99, "1"), script.key_of(doc))
             gone.begin(sheet="{}".format(doc.sheets["A-201"].Id.Value), number="A-201", name="Lobby Elevations", format="pdf", how="vector", path="", index=5, of=9, title="Tower", year="2026", reports="", looked=True,
