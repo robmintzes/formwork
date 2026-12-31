@@ -551,6 +551,7 @@ class RunTests(ExportCase):
         with mock.patch.object(self.script.files.File, "Move", staticmethod(meanwhile)):
             self.export("A-9", formats=["dwg"])
         self.assertEqual((says(issue / (name + ".pcp")), says(issue / (name + ".dwg")), self.replaced()), ("synced just now", "issued", {name + ".pcp": "issued"}), "all three are there")
+        self.assertEqual(self.heard("export_file")[0]["note"], "{0}.dwg is open in another program. Close it there, then export again. In {1} now, from before: {0}.pcp.".format(name, self.replaced_folders()[0]))
 
     def test_only_files_that_the_list_has_named_are_replaced_beside_a_dwg(self) -> None:
         issue, ours, other = self.out / "Issue", "A-201 - Lobby Elevations-Lobby 3D.dwg", "A-201 - Lobby Elevations-Lobby - East.dwg"
@@ -800,7 +801,7 @@ class ReplacingTests(ExportCase):
         with mock.patch.object(self.script.files.File, "Move", staticmethod(meanwhile)):
             self.export("A-9")
         self.assertRegex(self.heard("export_file")[0]["note"], "^A-9 - Schedules.pdf has changed since the list was made, so it isn't replaced")
-        self.assertIn(b"%PDF-1.4 with somebody's comments", [path.read_bytes() for path in [self.pdf, *self.folder.glob("_Export Reports/Replaced */*.pdf")] if path.exists()], "it is never lost")
+        self.assertEqual((self.pdf.read_bytes(), self.replaced_folders()), (b"%PDF-1.4 with somebody's comments", []), "with what somebody wrote")
 
     def test_somebody_puts_a_file_there_on_the_way(self) -> None:
         move = self.script.files.File.Move
@@ -845,8 +846,47 @@ class ReplacingTests(ExportCase):
         away = files.put([(str(new), str(self.pdf))], {str(self.pdf).lower(): files.version_of(str(self.pdf))}, lambda: str(kept), journal.extend)
         self.assertEqual({path.name: says(path) for path in kept.iterdir()}, {"A-9 - Schedules.pdf": "of the other computer", "A-9 - Schedules 2.pdf": "%PDF-1.4 from before"})
         self.assertEqual((away, journal[0][:2]), ([(str(self.pdf), str(kept / "A-9 - Schedules 2.pdf"), 20)], [str(self.pdf), str(kept / "A-9 - Schedules 2.pdf")]))
+        new.write_text("newer")
+        move = files.File.Move
+
+        def no_way(path, place):
+            if ".fw-" in path or str(kept) in path:
+                raise OSError(5, "Access is denied")
+            move(path, place)
+        with mock.patch.object(files.File, "Move", staticmethod(no_way)), self.assertRaises(files.NotWritten) as reason:
+            files.put([(str(new), str(self.pdf))], {str(self.pdf).lower(): files.version_of(str(self.pdf))}, lambda: str(kept), journal.extend)
+        self.assertRegex(str(reason.exception), r"Kept now, from before: A-9 - Schedules 3\.pdf\.$", "the name that it has there")
 
     # What the fourth review found: each of these lost a file, or said something that wasn't so.
+
+    def test_a_move_looks_at_the_file_again_before_each_try(self) -> None:
+        files, move, tries = self.script.files, self.script.files.File.Move, []
+        version, place = files.version_of(str(self.pdf)), str(self.folder / "there.pdf")
+
+        def busy(path, target):
+            tries.append(1)
+            self.pdf.write_text("somebody's")
+            raise OSError(32, "The process cannot access the file")
+        with mock.patch.object(files.File, "Move", staticmethod(busy)), mock.patch.object(files, "WAITS", (0, 0, 0)), self.assertRaises(files.Changed):
+            files._move(str(self.pdf), place, version)
+        self.assertEqual((len(tries), says(self.pdf)), (1, "somebody's"), "that one isn't touched")
+        with self.assertRaises(files.Changed):
+            files._move(str(self.folder / "none.pdf"), place, None)
+        version, attributes, gone = files.version_of(str(self.dwg)), files.File.GetAttributes, []
+
+        def lost(path, target):
+            move(path, target)
+            gone.append(1)
+            raise OSError(59, "An unexpected network error occurred")
+
+        def once(path):
+            if len(gone) == 1:
+                gone.append(1)
+                raise OSError(53, "The network path was not found")
+            return attributes(path)
+        with mock.patch.object(files.File, "Move", staticmethod(lost)), mock.patch.object(files.File, "GetAttributes", staticmethod(once)), mock.patch.object(files, "WAITS", (0, 0)):
+            files._move(str(self.dwg), place, version)
+        self.assertEqual((says(place), self.dwg.exists()), ("from before", False), "it was done, though nobody could see it at first")
 
     def test_another_file_gets_there_while_it_waits_to_try_again(self) -> None:
         """On the way back, too: a sync writes the new companion again just when it is to be taken away."""
@@ -947,6 +987,9 @@ class ReplacingTests(ExportCase):
             self.export("A-9")
         self.assertEqual(self.open().init_data()["unfinished"][0]["more"], ["Files from before that it had replaced are in {}.".format(self.replaced_folders()[0])])
         self.assertEqual((self.open().init_data()["unfinished"], list(Path(self.script.records.FOLDER).glob("note-*"))), ([], []))
+        with mock.patch.object(self.script.files, "write_new", mock.Mock(side_effect=OSError(53, "The network path was not found"))):
+            self.export("A-10", combine=True, only_combined=True, folder=str(self.out / "Else"))
+        self.assertEqual(self.open().init_data()["unfinished"], [], "nothing from before has moved")
 
     def test_a_file_beside_a_dwg_is_only_replaced_by_its_own_sheet(self) -> None:
         for name in ("Logo.png", "A-10 - Details-Logo.png"):
@@ -1227,6 +1270,18 @@ class CombinedTests(ExportCase):
         self.assertEqual(done["status"], "partly")
         self.assertRegex(done["combined"]["why"], r"^set-[0-9a-f]{12}\.pdf did not arrive in .*\.fw-[0-9a-f]{6} as it was made\.$")
         self.assertEqual((self.files(), self.working(), self.sets()), (["A-10 - Details.pdf", "A-9 - Schedules.pdf"], [], []))
+
+    def test_a_file_that_somebody_puts_beside_the_copy_of_it(self) -> None:
+        move = self.script.files.File.Move
+
+        def meanwhile(path, place):
+            if place.endswith("Tower Combined.pdf"):
+                Path(path).with_name("theirs.txt").write_text("theirs")
+            move(path, place)
+        with mock.patch.object(self.script.files.File, "Move", staticmethod(meanwhile)):
+            self.assertEqual(self.export("A-9", combine=True)["status"], "done")
+        self.assertIn("theirs.txt", [Path(name).name for name in self.files()])
+        self.assertRegex(self.heard("export_note")[-1]["text"], "could not be deleted: it has something in it that isn't from Sheet Export: theirs.txt.$")
 
     def test_a_page_that_doesnt_get_into_it(self) -> None:
         combining, choices = self.script.writer.combining, {"combine": True}
@@ -1585,6 +1640,27 @@ class FreezeTests(ExportCase):
         self.assertEqual(more[1:3], ["Missing: A-9 - Schedules.pdf.", "In {}, changed by somebody since: A-9 - Schedules.pdf.".format(folder)], "nobody is told to put that one back")
         found, _ = self.script.records.whereabouts([[str(issue / "A.dwg"), str(kept), [1, 2], [3, 4]], [str(issue / "B.dwg"), "", [1, 2], None], [str(kept), "", [1, 2], None]])
         self.assertEqual(found, ["It ended while files were taking their places.", "Missing: A.dwg, B.dwg.", "Changed by somebody since: A-9 - Schedules.pdf.", "In {}, changed by somebody since: A-9 - Schedules.pdf.".format(folder)])
+
+    def test_what_is_said_of_two_that_belong_together(self) -> None:
+        files, whereabouts = self.script.files, self.script.records.whereabouts
+        paths = {name: str(self.out / name) for name in ("a.dwg", "b.dwg", "kept a.dwg", "kept b.dwg")}
+        for path in paths.values():
+            Path(path).write_text(Path(path).name)
+        version = {name: files.version_of(path) for name, path in paths.items()}
+        a, b = [paths["a.dwg"], paths["kept a.dwg"], [1, 1], version["a.dwg"]], [paths["b.dwg"], paths["kept b.dwg"], [1, 1], version["kept b.dwg"]]
+        os.unlink(b[0])
+        self.assertEqual(whereabouts([a, b])[0], ["It ended while files were taking their places.", "As before: a.dwg.", "Missing: b.dwg.", "In {}, from before: kept b.dwg. Put them back by hand if you need them.".format(self.out)],
+                         "a copy of one that is back needs no word")
+        Path(b[0]).write_text("somebody's")
+        self.assertEqual(whereabouts([[paths["a.dwg"], "", version["a.dwg"], None], [b[0], "", [1, 1], None]])[0], ["It ended while files were taking their places.", "New already: a.dwg.", "Changed by somebody since: b.dwg."])
+
+    def test_a_folder_that_somebody_has_emptied_since(self) -> None:
+        issue = self.out / "Issue"
+        issue.mkdir()
+        (issue / "A-9 - Schedules.pdf").write_text("issued")
+        self.ended("A-9", at="Issue\\A-9 - Schedules.pdf")
+        (self.replaced_folders()[0] / "A-9 - Schedules.pdf").unlink()
+        self.assertEqual(self.open().init_data()["unfinished"][0]["more"], ["The sheet is set to raster now."])
 
     def test_the_name_that_an_old_file_really_has(self) -> None:
         issue = self.out / "Issue"
