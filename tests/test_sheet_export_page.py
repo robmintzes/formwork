@@ -264,8 +264,10 @@ const seen = id => $(id).querySelector(".se-goes__seen").textContent;
 const heard = id => $(id).querySelector(".sr-only").textContent;
 const newWords = id => $(id).querySelector(".se-goes__new").textContent;
 const failures = () => $("failures").querySelectorAll("li").map(li => li.querySelectorAll("strong, span").map(n => n.textContent));
-const warning = id => { const found = $(id).querySelector(".se-warn"); return found ? found.textContent : ""; };
 const SAVE = "Save the project first: Revit doesn't react while it exports.";
+const ONE = "1 file will replace one that is there. The old one moves to _Export Reports.";
+const many = n => n + " files will replace ones that are there. The old ones move to _Export Reports.";
+const SINGLES = "There will be no single PDFs. If the combined one lacks a sheet, they go into a folder of their own.";
 const NINE = ["A-000 - Cover", "A-001 - General Notes", "A-101 - Finish Plan - Level 1", "A-102 - Ceiling Plan - Level 1", "A-201 - Lobby Elevations"];
 const listedProblems = () => $("problems").hidden ? [] : $("problems").querySelectorAll("li").map(li => li.textContent);
 
@@ -436,9 +438,8 @@ class RenderTests(unittest.TestCase):
         self.assertRegex(css, r"\.se-note--warn \{ border-left: 3px dashed")
         for state_of in ("now", "ok", "failed", "skipped"):
             self.assertRegex(css, r'\.se-state--%s::before \{ content: ' % state_of)
-        # What is replaced is a warning in the foot: a sign and a bar, and the words say the rest.
-        self.assertRegex(css, r"\.se-warn \{[^}]*border-left: 3px dashed")
-        self.assertRegex(css, r'\.se-warn::before \{ content: "\\26A0')
+        # What is replaced is kept, so the foot says it plainly: no sign and no bar of a warning.
+        self.assertNotIn("se-warn", css + rendered()["tool.js"])
         script = rendered()["tool.js"]
         self.assertIn('var PREFIX = { problem: "Problem: ", warn: "Warning: ", note: "" };', script)
 
@@ -453,6 +454,8 @@ class RenderTests(unittest.TestCase):
                 self.assertRegex(slim, r"\.ws-actions \{ display: contents; \}")
                 self.assertRegex(slim, r"\.se-buttons \{ position: sticky; bottom: 0;")
                 self.assertRegex(slim, r"\.se-short \{ display: block;")
+                # The foot can be six lines high: what has the keyboard is scrolled to above it.
+                self.assertIn("scroll-padding-bottom: 210px", slim)
                 # What the short line says is not shown a second time in the page; a screen reader still reads it there.
                 self.assertRegex(slim, r"\.se \.se-foot--twice \{ position: absolute; width: 1px; height: 1px;[^}]*clip-path: inset\(50%\)")
                 self.assertIn("overflow-wrap: anywhere", css)
@@ -704,7 +707,8 @@ assert.ok(!shown("combine-more"));
 tap($("combine")); await settle();
 assert.ok(shown("combine-more")); assert.equal($("combined-name").value, "Tower Combined"); assert.equal(choices().combine, true);
 assert.deepEqual(rows().map(r => r.querySelector(".se-number").textContent), ["A-101", "Combined PDF"]);
-tap($("delete-singles")); await settle(); assert.equal(choices().delete_singles, true);
+tap($("only-combined")); await settle(); assert.equal(choices().only_combined, true); assert.ok(!("delete_singles" in choices()));
+assert.equal($("only-combined").parentNode.textContent, "Only the combined PDF, no single ones");
 ''')
 
     def test_raster_for_one_sheet_travels_with_the_choices(self):
@@ -1011,7 +1015,7 @@ await control("write", "A-000 - Cover.pdf");
 await open();
 which("All sheets"); await settle();
 assert.deepEqual(notesOf("A-000"), ["Replaces the one that is there."]);
-assert.equal(note(), "1 file will replace one that is there. " + SAVE); assert.equal(label(), "Export 9 files, replace 1");
+assert.equal(note(), ONE + " " + SAVE); assert.equal(label(), "Export 9 files, replace 1");
 assert.deepEqual(notesOf("ID-1"), ["Windows doesn't allow some characters, so a dash stands in their place."]);
 assert.ok(shown("head-note"));
 ''')
@@ -1036,7 +1040,7 @@ which("Permit Set"); await settle();
 assert.equal(headline(), "4 files are ready");
 await control("write", "A-101 - Finish Plan - Level 1.pdf");
 await hit(); await settle();
-assert.ok(note().startsWith("More files are in the folder now, so nothing was exported yet."), note());
+assert.equal(note(), "Files in the folder have changed, so nothing was exported yet. Check which ones are replaced, then press Export again.");
 assert.ok(notesOf("A-101").includes("Replaces the one that is there."));
 assert.equal(label(), "Export 4 files, replace 1");
 await hit(); await settle(); await finish();
@@ -1049,7 +1053,7 @@ await control("write", "A-000 - Cover.pdf");
 await control("write", "A-001 - General Notes.pdf");
 await open();
 which("All sheets"); await settle();
-assert.equal(note(), "2 files will replace ones that are there. " + SAVE);
+assert.equal(note(), many(2) + " " + SAVE);
 tap(nameButtons("A-101")[0]); field("A-101").value = "Kept";
 const other = nameButtons("A-102")[0];
 $("headline").focus(); await flush();
@@ -1077,11 +1081,12 @@ assert.ok(!$("names-menu").hidden);
     def test_it_says_to_save_first_and_over_the_list_when_the_slim_foot_has_no_room(self):
         self.run_page(r'''
 await open();
-assert.equal(note(), SAVE); assert.equal($("short-note").textContent, SAVE); assert.ok(!shown("save-first")); assert.equal(warning("action-note"), "");
+assert.equal(note(), SAVE); assert.equal($("short-note").textContent, SAVE); assert.ok(!shown("save-first"));
 await control("write", "A-101 - Finish Plan - Level 1.pdf"); await control("no_cache"); comeBack(); await settle();
-assert.equal(note(), "1 file will replace one that is there. " + SAVE);
-assert.equal($("short-note").textContent, "1 file will replace one that is there.");
-assert.equal(warning("action-note"), "1 file will replace one that is there."); assert.equal(warning("short-note"), warning("action-note"));
+assert.equal(note(), ONE + " " + SAVE);
+assert.equal($("short-note").textContent, ONE);
+// Nothing is lost, so it is no warning.
+assert.ok(!problem()); assert.equal($("action-note").querySelectorAll("*").length, 0);
 assert.ok(shown("save-first")); assert.equal($("save-first").textContent, SAVE);
 ''')
 
@@ -1091,7 +1096,7 @@ for (const name of NINE) await control("write", name + ".pdf");
 await open();
 which("All sheets"); await settle();
 assert.equal(label(), "Export 9 files, replace 5");
-assert.equal(note(), "5 files will replace ones that are there. " + SAVE); assert.equal(warning("action-note"), "5 files will replace ones that are there.");
+assert.equal(note(), many(5) + " " + SAVE); assert.ok(!problem());
 for (const number of ["A-000", "A-001", "A-101", "A-102", "A-201"]) assert.deepEqual(notesOf(number).filter(t => t.startsWith("Replaces")), ["Replaces the one that is there."], number);
 assert.ok(!above().some(t => /Replaces/.test(t)), "never folded into one over the list");
 assert.ok(!notesOf("A-000").includes("More above the list."));
@@ -1099,24 +1104,61 @@ which("Permit Set"); await settle();
 assert.equal(label(), "Export 4 files, replace 3");
 ''')
 
-    def test_single_pdfs_that_will_be_deleted_are_said_in_the_foot(self):
+    def test_that_there_will_be_no_single_pdfs_is_said_in_the_foot(self):
         self.run_page(r'''
 await control("no_cache");
 await open();
 which("All sheets"); await settle();
-tap($("combine")); await settle(); tap($("delete-singles")); await settle();
-const gone = "The 9 single PDFs are deleted once the combined PDF has all of them.";
-assert.equal(note(), gone + " " + SAVE); assert.equal($("short-note").textContent, gone); assert.ok(shown("save-first")); assert.equal(warning("action-note"), "");
+tap($("combine")); await settle(); tap($("only-combined")); await settle();
+assert.equal(note(), SINGLES + " " + SAVE); assert.equal($("short-note").textContent, SINGLES); assert.ok(shown("save-first"));
 for (const name of NINE) await control("write", name + ".pdf");
 comeBack(); await settle();
-const replacing = "The 9 single PDFs, 5 of which replace ones that are there, are deleted once the combined PDF has all of them.";
-assert.equal(note(), replacing + " " + SAVE); assert.equal(warning("action-note"), replacing);
-assert.equal($("short-note").textContent, replacing);
-// The combined PDF replaces one, too: that is not one of the single PDFs.
+// No single one goes into the folder, so none of those there is replaced.
+assert.equal(note(), SINGLES + " " + SAVE); assert.equal(label(), "Export 9 files"); assert.deepEqual(notesOf("A-000"), []);
 await control("write", "Tower Combined.pdf"); comeBack(); await settle();
-assert.equal(warning("action-note"), "6 files will replace ones that are there. " + replacing);
-which("The open sheet (A-101)"); await serve("active_sheet"); await settle();
-assert.equal(warning("action-note"), "2 files will replace ones that are there. The single PDF, which replaces one that is there, is deleted once the combined PDF has it.");
+assert.equal(note(), ONE + " " + SINGLES + " " + SAVE); assert.equal(label(), "Export 9 files, replace 1");
+tap($("combine")); await settle();
+assert.equal(note(), many(5) + " " + SAVE, "without a combined one the single ones are written");
+''')
+
+    def test_what_revit_may_replace_beside_a_dwg_is_said_at_the_row_and_in_the_foot(self):
+        self.run_page(r'''
+await open();
+which("All sheets"); await settle();
+format("dwg"); await settle();
+const said = () => notesOf("A-201").filter(t => t.startsWith("May also"));
+assert.deepEqual(said(), ["May also replace 1 file that belongs to it: A-201 - Lobby Elevations.pcp."]);
+assert.equal(note(), ONE + " Revit may also replace 1 file that belongs to the DWGs. " + SAVE);
+tap($("one-dwg")); await settle();
+assert.deepEqual(said(), ["May also replace 2 files that belong to it: A-201 - Lobby Elevations-Lobby 3D.dwg, A-201 - Lobby Elevations.pcp."]);
+assert.equal(note(), ONE + " Revit may also replace 2 files that belong to the DWGs. " + SAVE);
+assert.equal(label(), "Export 9 files, replace 1");
+format("pdf"); await settle();
+assert.deepEqual(said(), []); assert.equal(note(), many(2) + " " + SAVE);
+''', query="before")
+
+    def test_of_many_files_beside_a_dwg_three_are_named_and_the_foot_says_it_alone(self):
+        self.run_page(r'''
+const base = "A-101 - Finish Plan - Level 1";
+for (const end of ["-a.dwg", "-b.dwg", "-c.dwg", "-d.dwg", ".pcp"]) await control("write", base + end);
+await open();
+format("dwg"); await settle(); tap($("one-dwg")); await settle();
+assert.deepEqual(notesOf("A-101"), ["May also replace 5 files that belong to it: " + base + "-a.dwg, " + base + "-b.dwg, " + base + "-c.dwg and 2 more."]);
+assert.equal(note(), "Revit may also replace 5 files that belong to the DWGs. " + SAVE); assert.equal($("short-note").textContent, "Revit may also replace 5 files that belong to the DWGs.");
+assert.equal(label(), "Export 1 file");
+''')
+
+    def test_it_does_not_export_when_there_is_more_to_replace_beside_a_dwg(self):
+        self.run_page(r'''
+await control("no_cache");
+await open();
+format("dwg"); await settle();
+typeIn($("folder"), $("folder").value);
+await control("write", "A-101 - Finish Plan - Level 1.pcp");
+await wait(1500);
+await hit(); await settle();
+assert.equal(sent("execute").length, 0);
+assert.equal(spoken[spoken.length - 1], "The list changed, so nothing was exported. Check it, then press Export again.");
 ''')
 
     def test_sheets_that_are_raster_from_last_time_are_said_and_can_be_set_back(self):
@@ -1261,7 +1303,7 @@ await wait(1500);
 await hit(); await settle();
 nothingWaits("execute"); assert.equal(sent("execute").length, 0);
 assert.equal(spoken[spoken.length - 1], "The list changed, so nothing was exported. Check it, then press Export again.");
-assert.equal(note(), "1 file will replace one that is there. " + SAVE);
+assert.equal(note(), ONE + " " + SAVE);
 await hit(); await serve("execute");
 assert.equal(sent("execute").length, 1);
 ''')
@@ -1318,28 +1360,37 @@ assert.equal(spoken.filter(w => w.startsWith("Exported, but not all of it.")).le
 assert.ok(!spoken.some(w => /Done, 4 s|of 18 files/.test(w)), "not every file is said");
 assert.equal(document.activeElement, $("headline"));
 assert.ok(!$("step-files").inert);
-assert.equal(note(), "Export again replaces the 17 files from this export. " + SAVE, "an incomplete set never takes the place of a complete one");
+assert.equal(note(), many(17) + " Revit may also replace 9 files that belong to the DWGs. " + SAVE, "an incomplete set never takes the place of a complete one");
 ''')
 
-    def test_after_a_run_the_same_export_is_no_warning(self):
+    def test_after_a_run_the_same_export_says_what_it_replaces_as_plainly_as_before(self):
         self.run_page(r'''
 await open();
 which("All sheets"); await settle();
 await begin(); await finish();
-const again = "Export again replaces the 9 files from this export.";
-assert.equal(note(), again + " " + SAVE); assert.equal($("short-note").textContent, again);
-assert.equal(warning("action-note"), ""); assert.equal(warning("short-note"), ""); assert.ok(!problem());
+assert.equal(note(), many(9) + " " + SAVE); assert.equal($("short-note").textContent, many(9)); assert.ok(!problem());
 assert.ok(shown("save-first"), "a low window has room for one of the two");
+assert.ok(!shown("btn-replaced"), "nothing was replaced");
 tap($("btn-names-again")); await flush();
-assert.equal(note(), again + " " + SAVE);
-tap(rasterBox("A-000")); await settle();
-assert.equal(warning("action-note"), "9 files will replace ones that are there.", "as soon as something is changed");
-tap(rasterBox("A-000")); await settle();
-assert.equal(note(), again + " " + SAVE);
+assert.equal(note(), many(9) + " " + SAVE);
 which("The open sheet (A-101)"); await serve("active_sheet"); await settle();
 await begin(); await finish();
-assert.equal(note(), "Export again replaces the file from this export. " + SAVE);
+assert.equal(note(), ONE + " " + SAVE); assert.equal(label(), "Export again");
 ''')
+
+    def test_the_replaced_files_can_be_opened_after_a_run(self):
+        self.run_page(r'''
+await open();
+which("All sheets"); await settle();
+tap($("combine")); await settle();
+assert.equal(label(), "Export 9 files, replace 3");
+await begin(); await finish();
+assert.ok(shown("btn-replaced")); assert.equal($("btn-replaced").textContent, "Open the replaced files");
+assert.match($("result-sentence").textContent, /3 files from before are in _Export Reports\\Replaced .* now \(1 KB\)\./);
+tap($("btn-replaced")); assert.match(last("open_path").kwargs.path, /_Export Reports[\\\/]Replaced [^\\\/]+$/);
+assert.deepEqual((await serve("open_path")).result, {why: ""});
+format("dwg"); await settle(); assert.ok(!shown("btn-replaced"), "folded");
+''', query="before")
 
     def test_a_sheet_that_only_worked_as_raster_is_set_to_raster(self):
         self.run_page(r'''
@@ -1347,7 +1398,7 @@ await open();
 which("All sheets"); await settle();
 await begin(); await finish();
 assert.ok(!shown("raster-kept"), "while the result is there");
-assert.equal(label(), "Export all 9 again"); assert.equal(warning("action-note"), "", "the same export, with what was set here");
+assert.equal(label(), "Export all 9 again", "the same export, with what was set here");
 assert.equal(choices().raster.length, 1);
 tap($("btn-names-again")); await flush();
 assert.equal(words("raster-kept-words"), "1 sheet is set to raster, because it failed as vector: A-102.");
@@ -1443,7 +1494,7 @@ assert.ok(twice());
 await open();
 await begin(); await finish();
 assert.deepEqual(failures(), [["A-101 - Finish Plan - Level 1.pdf", "It is open in another program. Close it there, then export again."]]);
-assert.equal(warning("action-note"), "1 file will replace one that is there.", "the run did not make it, so it is still warned of");
+assert.equal(note(), ONE + " " + SAVE, "the file is still there"); assert.ok(!shown("btn-replaced"));
 ''', query="locked")
 
     def test_stop_says_so_at_once_counts_and_leaves_out_the_rest(self):
@@ -1676,15 +1727,40 @@ tap(file); await serve("open_path");
 assert.equal(note(), "It can't be opened. No program opens it.");
 ''', errors=True)
 
-    def test_a_single_pdf_that_was_deleted_is_not_opened(self):
+    def test_a_sheet_that_only_the_combined_pdf_has_says_so_and_is_no_link(self):
         self.run_page(r'''
+await control("seconds", 3);
 await open();
-tap($("combine")); await settle();
-tap($("delete-singles")); await settle();
+which("All sheets"); await settle();
+tap($("combine")); await settle(); tap($("only-combined")); await settle();
 await begin(); await finish();
-assert.equal(statesOf("A-101")[0].endsWith(", then deleted"), true);
-assert.ok(!rowOf("A-101").querySelector(".se-open"));
+assert.deepEqual(statesOf("A-101"), ["Done, 3 s, in the combined PDF"]);
+assert.ok(!rowOf("A-101").querySelector(".se-open")); assert.equal(rowOf("A-101").querySelector(".se-file").textContent, "A-101 - Finish Plan - Level 1.pdf");
 assert.ok(rowOf("Combined PDF").querySelector(".se-open"));
+// Every file was heard of twice. It counts once, and nothing is read out for each.
+assert.equal($("result-sentence").textContent, "The combined PDF has all 9 sheets.");
+assert.equal(state(), "Exported"); assert.equal(label(), "Export again");
+assert.ok(!spoken.some(w => /in the combined PDF|of 18/.test(w)), spoken.join(" | "));
+assert.equal(spoken.filter(w => w.startsWith("Exported.")).length, 1);
+''')
+
+    def test_single_pdfs_in_a_folder_of_their_own_are_copied_and_then_opened_from_there(self):
+        self.run_page(r'''
+await control("trouble", "A-001", "pdf", "The printer driver reported an error.");
+await open();
+which("All sheets"); await settle();
+tap($("combine")); await settle(); tap($("only-combined")); await settle();
+await begin();
+for (let i = 0; i < 40 && headline() !== "Copying the single PDFs"; i += 1) await steps(1);
+assert.equal(headline(), "Copying the single PDFs"); assert.equal($("far-words").textContent, "Copying the single PDFs");
+assert.equal($("now-words").textContent, "Putting them into a folder of their own.");
+assert.equal($("progress-bar").getAttribute("aria-valuetext"), "9 of 9 files");
+await finish();
+assert.ok(statesOf("A-000")[0].startsWith("Done") && !/combined/.test(statesOf("A-000")[0]));
+tap(rowOf("A-000").querySelector(".se-open"));
+assert.match(last("open_path").kwargs.path, /Single PDFs [^\\\/]+[\\\/]A-000 - Cover\.pdf$/);
+assert.deepEqual((await serve("open_path")).result, {why: ""});
+assert.deepEqual(failures().length, 1);
 ''')
 
     def test_a_change_goes_back_to_the_plan_and_export_again_only_when_nothing_changed(self):
@@ -1814,7 +1890,7 @@ await deliver([{event: "export_progress", data: {done: 3, of: 9, sheets_done: 3,
 assert.equal(headline(), "3 of 9 files"); assert.equal($("now-words").textContent, "Revit has A-9 as PDF now.");
 assert.match($("time-words").textContent, /^1:15 so far\. About 3 minutes left\.$/);
 await hit(); waiting("stop");
-await deliver([{event: "export_finished", data: {status: "stopped", title: "Stopped", sentence: "3 files exported, 6 left out.", ok: 3, failed: 0, skipped: 6, others: 0, combined: null, deleted: [], folder: "D:\\out", reports: ["D:\\out\\r.txt"], seconds: 80}}]);
+await deliver([{event: "export_finished", data: {status: "stopped", title: "Stopped", sentence: "3 files exported, 6 left out.", ok: 3, failed: 0, skipped: 6, others: 0, combined: null, singles: null, replaced: null, folder: "D:\\out", reports: ["D:\\out\\r.txt"], seconds: 80}}]);
 await serve("init_data"); await settle();
 assert.equal(headline(), "Stopped"); assert.equal($("result-sentence").textContent, "3 files exported, 6 left out.");
 assert.ok(shown("btn-folder")); assert.ok(!shown("btn-combined"));

@@ -180,9 +180,6 @@
 .se .ws-actions__note { font-size: var(--fs-text); font-variant-numeric: tabular-nums; }
 .se .ws-actions__note:not(.problem) { color: var(--ink); }
 .se .ws-actions__note.problem .se-link { color: inherit; }
-/* A warning: a sign and a bar, not color alone. */
-.se-warn { padding-left: 8px; border-left: 3px dashed {{ color_status_warning_fg }}; font-weight: {{ font_weight_strong }}; }
-.se-warn::before { content: "\26A0\FE0E  "; }
 .se-buttons { display: flex; flex: 0 0 auto; align-items: center; gap: 24px; }
 .se-short, .se .se-short-goto { display: none; }
 .se .ws-primary { justify-content: center; min-width: 200px; }
@@ -190,7 +187,7 @@
 /* System colors only: the marks keep their shapes. */
 @media (forced-colors: active) {
   .se-notice, .se-bar, .se-sheets, .se-menubtn, .se-problems, .se-failures { border-color: CanvasText; }
-  .se-note--problem, .se-note--warn, .se-warn, .se-result--folded { border-left-color: CanvasText; }
+  .se-note--problem, .se-note--warn, .se-result--folded { border-left-color: CanvasText; }
   .se-bar__fill { forced-color-adjust: none; background: Highlight; }
   .se .btn--secondary { border-color: ButtonText; }
   .se .btn[aria-disabled="true"], .se [inert] .btn { border-color: GrayText; background: Canvas; color: GrayText; }
@@ -247,7 +244,7 @@
 /* A short window, or 200% zoom: a slim foot stays in view, with the two buttons and a line about what the button does. The
    note is in the page, where the foot was. When the line says it, the note is only for a screen reader. */
 @media (max-width: 760px) and (max-height: 560px) {
-  html:has(body.se) { scroll-padding-bottom: 170px; }
+  html:has(body.se) { scroll-padding-bottom: 210px; }
   .se .ws-actions { display: contents; }
   .se .ws-actions__note { order: 0; flex: none; padding: 8px 18px; border-top: {{ stroke_hairline }} solid var(--line-strong); }
   .se .se-foot--twice { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; border: 0; clip-path: inset(50%); }

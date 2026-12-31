@@ -26,15 +26,16 @@
   var BROKEN = "The page stopped working, so nothing can be done from here. Close this window and run the tool again.";
   var BROKEN_RUNNING = "The page stopped working. The export goes on. Close stops it after the file that Revit has now.";
   var NO_SHEET = "No sheet is open in Revit. Open one there, then choose this again.";
+  var NO_SINGLES = "There will be no single PDFs. If the combined one lacks a sheet, they go into a folder of their own.";
 
   var S = {
     data: null, which: "own", whichWhy: "", chosen: {}, anchor: null, query: "",
     formats: "pdf", folder: "", pdf_setup: "", dwg_setup: "", one_dwg: true, raster_all: false, raster: {}, combine: false,
-    combined_name: "", combined_first: "", delete_singles: false, by_format: true, open_folder: true,
+    combined_name: "", combined_first: "", only_combined: false, by_format: true, open_folder: true,
     naming: 0, template: "", own: "", cursor: null, typed: {}, edit: null, examples: {},
     plan: null, planKey: "", unlooked: 0, onlyProblems: false,
     mode: "plan", run: null, result: null, failures: [], last: "", lastFiles: 0, incomplete: false, lastKey: "", follow: true, dismissed: {},
-    kept: {}, fell: {}, made: {}, removed: null, told: false,
+    kept: {}, fell: {}, removed: null, told: false,
     failure: "", failed: "", notice: "", held: null, broken: "", armed: "", said: "", spoken: "", flipped: null, away: false, drawn: {}
   };
   // What waits to be asked of Python. One call at a time, so that the answers come in order.
@@ -139,7 +140,7 @@
       folder: S.folder, template: S.template,
       pdf_setup: S.pdf_setup, dwg_setup: S.dwg_setup, one_dwg: S.one_dwg,
       raster_all: S.raster_all, raster: Object.keys(S.raster).filter(function (id) { return known[id]; }).sort(),
-      combine: S.combine, combined_name: S.combined_name, delete_singles: S.delete_singles,
+      combine: S.combine, combined_name: S.combined_name, only_combined: S.only_combined,
       open_folder: S.open_folder, by_format: S.by_format, typed: typedNow()
     };
   }
@@ -242,7 +243,7 @@
     }
     if (held) {
       // What runs is what was seen.
-      if (made.ready && made.files === held.files && made.replaces === held.replaces) Q.execute = true;
+      if (made.ready && made.files === held.files && made.replaces === held.replaces && made.may_replace === held.may_replace) Q.execute = true;
       else say("The list changed, so nothing was exported. Check it, then press Export again.");
     }
   }
@@ -387,6 +388,7 @@
       var progress = S.run.progress;
       if (!progress) return "Starting the export…";
       if (progress.phase === "combine") return "Combining the PDFs";
+      if (progress.phase === "singles") return "Copying the single PDFs";
       if (progress.phase === "report") return "Writing the report";
       return num(progress.done) + " of " + count(progress.of, "file");
     }
@@ -399,38 +401,23 @@
     if (plan.problems.length) return plan.problems[0].replace(/\.$/, "");
     return count(plan.files, "file is", "files are") + " ready";
   }
+  // What is in the way of a file isn't lost: it moves into _Export Reports. So this is news and no warning.
   function replaceWords(plan) {
-    return plan.replaces === 1 ? "1 file will replace one that is there." : num(plan.replaces) + " files will replace ones that are there.";
-  }
-  // The single PDFs that are deleted when the combined one has them, and how many of them replace a file that is there.
-  function singlesGone() {
-    var plan = S.plan;
-    if (!plan || !plan.combined) return null;
-    var sent = JSON.parse(S.planKey);
-    if (!sent.delete_singles || sent.formats.indexOf("pdf") < 0) return null;
-    var all = plan.rows.length, replacing = plan.rows.filter(function (row) { return row.files.pdf.replaces; }).length;
-    var who = all === 1 ? "The single PDF" : "The " + num(all) + " single PDFs";
-    if (replacing) {
-      who += all === 1 ? ", which replaces one that is there," : ", " + num(replacing) + " of which " + (replacing === 1 ? "replaces one that is there," : "replace ones that are there,");
+    var said = [];
+    if (plan.replaces) {
+      said.push(plan.replaces === 1 ? "1 file will replace one that is there. The old one moves to _Export Reports."
+        : num(plan.replaces) + " files will replace ones that are there. The old ones move to _Export Reports.");
     }
-    return { words: who + (all === 1 ? " is deleted once the combined PDF has it." : " are deleted once the combined PDF has all of them."), replacing: replacing };
+    if (plan.may_replace) said.push("Revit may also replace " + count(plan.may_replace, "file") + " that " + (plan.may_replace === 1 ? "belongs" : "belong") + " to the DWGs.");
+    return said;
   }
-  // With the choices of the last run, and nothing to replace but what that run made, there is nothing to warn of.
-  function againWords(plan) {
-    if (!plan.replaces || !S.lastKey || S.lastKey !== keyNow()) return "";
-    var there = plan.rows.reduce(function (found, row) {
-      return found.concat(Object.keys(row.files).map(function (format) { return row.files[format]; }));
-    }, plan.combined ? [plan.combined] : []).filter(function (file) { return file.replaces; });
-    if (!there.every(function (file) { return has(S.made, file.path.toLowerCase()); })) return "";
-    return "Export again replaces the " + (plan.replaces === 1 ? "file" : num(plan.replaces) + " files") + " from this export.";
-  }
-  // Before a run: what is replaced or deleted, as a warning when a file from before goes, and to save first. A low window's
-  // foot has room for one of the two, and then the advice to save stands over the list (see paintFoot).
+  // Before a run: what is replaced, that there will be no single PDFs, and to save first. A low window's foot has room for
+  // what happens only, and then the advice to save stands over the list (see paintFoot).
   function readyNote(plan) {
-    var gone = singlesGone(), again = againWords(plan), replaced = plan.replaces > (gone ? gone.replacing : 0) ? replaceWords(plan) : "";
-    var warn = again ? "" : [replaced, gone && gone.replacing ? gone.words : ""].filter(Boolean).join(" ");
-    var also = [again, gone && (again || !gone.replacing) ? gone.words : ""].filter(Boolean).join(" ");
-    return { warn: warn, words: also ? also + " " + SAVE : SAVE, short: also || (warn ? "" : SAVE), gaveWay: !!(warn || also) };
+    var said = replaceWords(plan);
+    if (plan.combined && JSON.parse(S.planKey).only_combined) said.push(NO_SINGLES);
+    var words = said.join(" ");
+    return { words: words ? words + " " + SAVE : SAVE, short: words || SAVE, gaveWay: !!words };
   }
   function footNote() {
     var plan = S.plan;
@@ -632,7 +619,7 @@
     $("one-dwg").checked = S.one_dwg;
     $("combine").checked = S.combine;
     setValue("combined-name", S.combined_name);
-    $("delete-singles").checked = S.delete_singles;
+    $("only-combined").checked = S.only_combined;
     $("by-format").checked = S.by_format;
     $("open-folder").checked = S.open_folder;
     text($("one-dwg-words"), S.one_dwg ? "Views and links are drawn into the sheet's DWG." : "Views and links become DWGs of their own, beside the sheet's DWG.");
@@ -775,6 +762,11 @@
     if (replaced.length) {
       found.push({ kind: "note", own: true, text: replaced.length < formats.length ? "Replaces the " + upper(replaced[0]) + " that is there." : replaced.length > 1 ? "Replaces the ones that are there." : "Replaces the one that is there." });
     }
+    // What Revit can write beside a DWG, of what an earlier export has left there.
+    var beside = formats.indexOf("dwg") >= 0 ? row.files.dwg.beside : [];
+    if (beside.length) {
+      found.push({ kind: "note", own: true, text: "May also replace " + count(beside.length, "file") + " that " + (beside.length === 1 ? "belongs" : "belong") + " to it: " + some(beside) + "." });
+    }
     if (row.changed) found.push({ kind: "note", text: "Windows doesn't allow some characters, so a dash stands in their place." });
     (row.cautions || []).forEach(function (each) { found.push({ kind: each.warns ? "warn" : "note", text: each.text }); });
     return found;
@@ -815,12 +807,13 @@
     return said.charAt(0).toUpperCase() + said.slice(1);
   }
   function fileOf(row, format) { return S.run ? S.run.files[row.id + "|" + format] : undefined; }
-  function deleted(path) { return S.mode === "result" && (S.result.deleted || []).indexOf(path) >= 0; }
   function fileState(row, format) {
     var file = fileOf(row, format);
     if (file) {
       if (file.status === "ok") {
-        return { status: "ok", words: "Done, " + took(file.seconds) + (file.how === "raster" ? ", raster" : "") + (deleted(file.path) ? ", then deleted" : ""), note: file.note, path: file.path, name: file.name };
+        // One that only the combined PDF has is no file to open.
+        var words = "Done, " + took(file.seconds) + (file.how === "raster" ? ", raster" : "") + (file.inside ? ", in the combined PDF" : "");
+        return { status: "ok", words: words, note: file.note, path: file.inside ? "" : file.path, name: file.name };
       }
       if (file.status === "failed") return { status: "failed", words: "Failed", note: file.note, path: "", name: file.name };
       return { status: "skipped", words: "Left out", note: file.note, path: "", name: file.name };
@@ -866,7 +859,7 @@
   }
   function stateCell(cell, state, label, sheet) {
     var file = label || state.name;
-    if (state.status === "ok" && state.path && !deleted(state.path) && S.mode === "result") {
+    if (state.status === "ok" && state.path && S.mode === "result") {
       var open = button("se-name se-open", file, cell);
       open.setAttribute("data-at", "open " + state.path);
       open.setAttribute("data-path", state.path);
@@ -1189,6 +1182,7 @@
     show($("btn-choose"), left > 0);
     if (left) text($("btn-choose"), left === 1 ? "Choose only the sheet that isn't done" : "Choose only the " + num(left) + " sheets that aren't done");
     show($("btn-combined"), !folded && !!(result.combined && result.combined.path));
+    show($("btn-replaced"), !folded && !!result.replaced);
     show($("btn-report"), !folded && result.reports.length > 0);
     show($("btn-folder"), !folded && !!result.folder);
     show($("btn-names-again"), !folded);
@@ -1233,15 +1227,6 @@
     if (!S.plan || !S.plan.ready) return "Export";
     return "Export " + count(S.plan.files, "file") + (S.plan.replaces ? ", replace " + num(S.plan.replaces) : "");
   }
-  // A warning has a sign and a bar as well as its color (see tool.css).
-  function setNote(node, warn, words) {
-    var key = warn + "\n" + words;
-    if (node.seKey === key) return;
-    node.seKey = key;
-    node.textContent = "";
-    if (warn) make("span", "se-warn", warn, node);
-    if (words) make("span", "", (warn ? " " : "") + words, node);
-  }
   // In one column the pane is below three steps: how far a run is stays in view in the foot.
   function paintFar() {
     var on = S.mode === "run" && !!S.run.progress;
@@ -1257,9 +1242,9 @@
       if (S.drawn.stopButton !== undefined) S.flipped = Date.now();
       S.drawn.stopButton = stopping;
     }
-    setNote($("action-note"), note.warn || "", note.words);
+    text($("action-note"), note.words);
     mark($("foot"), "problem", !!note.problem);
-    setNote($("short-note"), note.warn || "", note.short === undefined ? note.words : note.short);
+    text($("short-note"), note.short === undefined ? note.words : note.short);
     // While all goes its way, how far it is says enough in a low window. Else its short line says it, and the note in the
     // page would say it again (see tool.css).
     show($("short-note"), !note.usual && !!$("short-note").textContent);
@@ -1442,7 +1427,7 @@
       if (answer.started || S.run !== run) return;
       back();
       if (answer.plan) {
-        S.notice = answer.plan.ready ? "More files are in the folder now, so nothing was exported yet. Check which ones are replaced, then press Export again." : "";
+        S.notice = answer.plan.ready ? "Files in the folder have changed, so nothing was exported yet. Check which ones are replaced, then press Export again." : "";
         takeThere(answer.plan.there);
         takePlan(answer.plan, keyNow());
         say(S.notice || "Something is in the way now, so nothing was exported.");
@@ -1532,6 +1517,7 @@
     $("progress-fill").style.width = percent() + "%";
     var words = "";
     if (progress && progress.phase === "combine") words = "Putting the single PDFs into one.";
+    else if (progress && progress.phase === "singles") words = "Putting them into a folder of their own.";
     else if (progress && progress.phase === "report") words = "Nearly done.";
     else if (run.now) words = "Revit has " + run.now.number + " as " + upper(run.now.format) + " now.";
     text($("now-words"), words);
@@ -1606,12 +1592,9 @@
     run.now = null;
     function take() {
       var files = Object.keys(run.files).map(function (key) { return run.files[key]; }), unchanged = run.key === keyNow();
-      S.made = {};
+      // A PDF that came out as raster, with a word why, is one that failed as vector: it is set to raster from now on.
       files.forEach(function (file) {
-        if (file.status !== "ok") return;
-        S.made[file.path.toLowerCase()] = true;
-        // A PDF that came out as raster, with a word why, is one that failed as vector: it is set to raster from now on.
-        if (file.id && file.how === "raster" && file.note) S.raster[file.id] = S.fell[file.id] = true;
+        if (file.status === "ok" && file.id && file.how === "raster" && file.note) S.raster[file.id] = S.fell[file.id] = true;
       });
       // What was set here counts as the last export's own choice.
       S.lastKey = unchanged ? keyNow() : run.key;
@@ -1666,7 +1649,7 @@
     if (failed === "data") loadData();
     else {
       // The export starts from a plan that is new, and only when it says the same.
-      if (failed === "execute" && plan) S.held = { files: plan.files, replaces: plan.replaces };
+      if (failed === "execute" && plan) S.held = { files: plan.files, replaces: plan.replaces, may_replace: plan.may_replace };
       Q.plan = true;
       paint();
       pump();
@@ -1686,7 +1669,7 @@
     }
     if (current() && !Q.plan && Q.busy !== "plan") Q.execute = true;
     else {
-      S.held = { files: S.plan.files, replaces: S.plan.replaces };
+      S.held = { files: S.plan.files, replaces: S.plan.replaces, may_replace: S.plan.may_replace };
       if (!current() && Q.busy !== "plan") Q.plan = true;
     }
     pump();
@@ -1782,7 +1765,7 @@
     checked("raster-all", function (value) { S.raster_all = value; changed(false); });
     checked("one-dwg", function (value) { S.one_dwg = value; changed(false); });
     checked("combine", function (value) { S.combine = value; changed(false); });
-    checked("delete-singles", function (value) { S.delete_singles = value; changed(false); });
+    checked("only-combined", function (value) { S.only_combined = value; changed(false); });
     checked("by-format", function (value) { S.by_format = value; changed(false); });
     checked("open-folder", function (value) { S.open_folder = value; changed(false); });
     on("combined-name", "input", function () { S.combined_name = $("combined-name").value; changed(true); });
@@ -1849,6 +1832,7 @@
     });
     on("btn-folder", "click", function () { openPath(S.result.folder); });
     on("btn-combined", "click", function () { openPath(S.result.combined.path); });
+    on("btn-replaced", "click", function () { openPath(S.result.replaced.folder); });
     on("btn-report", "click", function () { openPath(S.result.reports[0]); });
     on("btn-choose", "click", chooseNotDone);
     on("btn-dismiss", "click", function () {

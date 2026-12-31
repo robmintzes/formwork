@@ -82,7 +82,7 @@
               <label for="combined-name">Name of the combined PDF</label>
               <input class="se-input" id="combined-name" type="text" autocomplete="off" spellcheck="false">
             </div>
-            <label class="ws-check"><input type="checkbox" id="delete-singles"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Then delete the single PDFs</span></label>
+            <label class="ws-check"><input type="checkbox" id="only-combined"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Only the combined PDF, no single ones</span></label>
           </div>
         </div>
         <label class="ws-check" id="by-format-row" hidden><input type="checkbox" id="by-format" checked><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>A folder for each format</span></label>
@@ -137,6 +137,7 @@
           <button class="btn btn--secondary" id="btn-choose" type="button" hidden></button>
           <button class="btn btn--secondary" id="btn-folder" type="button">Open the folder</button>
           <button class="btn btn--secondary" id="btn-combined" type="button" hidden>Open the combined PDF</button>
+          <button class="btn btn--secondary" id="btn-replaced" type="button" hidden>Open the replaced files</button>
           <button class="btn btn--secondary" id="btn-report" type="button" hidden>Open the report</button>
           <button class="ws-tool se-link" id="btn-names-again" type="button">Show the names again</button>
           <button class="ws-tool se-link" id="btn-dismiss" type="button" hidden>Dismiss</button>
