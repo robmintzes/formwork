@@ -1184,7 +1184,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   - `adaptive_export_runtime.py`: `730ab9c049d35d2e0801593ec7d30e6c89071438f46af0f4e64276568931b304`
   - `adaptive_export_ui.html`: `cbecb95168acb73c8db09b9dc285897b9a64495af0cfc439d513c5764ebe61f7`
 - **Kept:** the open sheet, a set or a choice; PDF, DWG or both with the project's saved setups; names from any parameter, checked before anything is written; single names typed over; raster for a sheet, and by itself when
-  vector fails; one DWG for each sheet; a combined PDF and deleting the single ones; a Stop between two files; giving up a format after three alike errors; the report; the note that tells after a freeze which sheet it was; folder and raster sheets
+  vector fails; one DWG for each sheet; a combined PDF, also without single ones; a Stop between two files; giving up a format after three alike errors; the report; the note that tells after a freeze which sheet it was; folder and raster sheets
   remembered for each project.
 - **Kept, because it was learned in Revit there** (2025) and is in no documentation: `FileName` only counts with `Combine`, and one sheet for each call makes that harmless; without it a `/` in a sheet's name fails; a page can't
   send a Stop while a call runs, so a run goes step by step; how a frozen Revit's journal ends; which files Revit writes beside a DWG.
@@ -1194,12 +1194,15 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   it. Revit itself makes a picture of the views that need it.
 - **Changed, for other firms:** names and the standard setups are in `settings.json`, which a firm replaces. Rockwell's Aconex and ISO 19650 parameters and its "RG Plan" setup are not in it; the guide shows how to add such ones.
 - **Changed, because a file could get lost or be the wrong one:**
-  - Every file is made in a working folder of its own, looked at there, and swapped with the one that is in its place. The source does that for PDFs. It deletes a DWG first and then exports, and takes the only DWG that is new in
-    the folder for the sheet's. A DWG and the files that Revit writes with it are swapped together or not at all, and a file from before is only deleted when all of that has worked.
-  - Nothing is replaced that the window hasn't said, also when it comes into the folder while the run goes on. Files that Revit writes with a DWG only replace ones that begin with that DWG's name.
+  - **No file from before is deleted or written over.** Every file is made in a working folder of its own and looked at there. One that is in its place moves to `_Export Reports/Replaced <when>` and stays there. Rob decided that on
+    2026-12-31, after three reviews had each found another way to lose a file that was hidden while a new one took its place, and deleted then. The source deletes a DWG first and then exports, and takes the only DWG that is new
+    in the folder for the sheet's.
+  - A DWG and the files that Revit writes with it take their places together or not at all. A note says before what is going to happen. After a freeze, the window says what is where, and moves nothing.
+  - Nothing is replaced that the window hasn't said: not a file that comes into the folder or is changed while the run goes on, and beside a DWG only what the list has named.
   - The combined PDF is made from what Revit has written, as the run goes, on the user's own computer, and compared after it was copied. The source reads the files again from the folder, hours later. One that lacks a sheet is
     called "incomplete" and never replaces another one.
-  - Single PDFs are only deleted when what is in them is still what Revit made, and not when a sheet is missing.
+  - Single PDFs that nobody wants to have are made on the user's own computer and never get into the folder. In the source they replace those that are there, and are deleted then. When the combined one lacks a sheet, they go into a
+    new folder of their own.
   - Only what the window has shown is exported, and a sheet that is renamed or revised while it runs is left out.
 - **No `uuid` in it:** in IronPython it brings `ctypes`, which has harmed Revit on .NET 10 (found there, 2026-10-10).
 - **Changed in the run:** what is on the sheets is looked up in short steps and not in one call. Errors count as alike without the names in them. A path that is too long for Windows is said before the run. A setup that says raster stays

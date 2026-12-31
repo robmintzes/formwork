@@ -236,5 +236,4 @@ firm's **Output** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. 
 `formwork_engine/templates/sheet_export/`; its generated bundle is
 `extensions/<extension>.extension/<tab>.tab/Output.panel/SheetExport.pushbutton`. It exports sheets to PDF, DWG or both and combines
 the PDFs. It changes nothing in the project. Medium risk, because it replaces files of the same name in the folder that the user
-chooses, and deletes single PDFs when asked to, once the combined one has them all; live Revit verification is required before
-production use.
+chooses. The old ones move to `_Export Reports` and are never deleted; live Revit verification is required before production use.

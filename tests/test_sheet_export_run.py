@@ -1414,6 +1414,14 @@ class FreezeTests(ExportCase):
         self.assertEqual(more[:5], ["It ended while files were taking their places.", "New already: {0}-Lobby - East.dwg, {0}-Lobby 3D.dwg.".format(name), "As before: {}.dwg.".format(name), "Missing: {}.pcp.".format(name),
                                     "In {}, from before: {}-Lobby 3D.dwg. Put them back by hand if you need them.".format(self.replaced_folders()[0], name)])
 
+    def test_a_new_file_with_the_dwg_from_before(self) -> None:
+        issue = self.out / "Issue"
+        issue.mkdir()
+        for each in ("A-9 - Schedules.dwg", "A-9 - Schedules.pcp"):
+            (issue / each).write_text("issued")
+        self.ended("A-9", at="Issue\\A-9 - Schedules.pcp", formats=["dwg"])
+        self.assertEqual(self.open().init_data()["unfinished"][0]["more"][:3], ["It ended while files were taking their places.", "New already: A-9 - Schedules.pcp.", "As before: A-9 - Schedules.dwg."])
+
     def test_new_files_without_the_dwg_that_they_are_for(self) -> None:
         self.ended("A-201", at="Issue\\A-201 - Lobby Elevations-Lobby 3D.dwg", formats=["dwg"], one_dwg=False)
         self.assertEqual(self.open().init_data()["unfinished"][0]["more"][2], "Missing: A-201 - Lobby Elevations.pcp, A-201 - Lobby Elevations.dwg.")
