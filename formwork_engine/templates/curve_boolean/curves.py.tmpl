@@ -12,7 +12,7 @@ from {{ package }}.line_elements import kind_of
 from {{ package }}.log import log
 from {{ package }}.words import natural
 import {{ ns }}_boolean_plan as plans
-from {{ ns }}_boolean_regions import NoRegions, Segment, TAU, arc_sweep, ellipse_angle
+from {{ ns }}_boolean_regions import NoRegions, Segment, TAU, arc_sweep, closed, ellipse_angle
 
 __author__ = {{ author_literal }}
 
@@ -132,7 +132,7 @@ class Selected(object):
     def offset(self, loop, feet):
         """A loop that is larger all around by ``feet``, or a hole that is smaller. Raises NoRegions when Revit can't make it."""
         try:
-            return [read(curve, self.frame) for curve in DB.CurveLoop.CreateViaOffset(self.whole(loop), feet, self.frame.normal)]
+            return closed([read(curve, self.frame) for curve in DB.CurveLoop.CreateViaOffset(self.whole(loop), feet, self.frame.normal)])
         except NoRegions:
             raise
         except Exception as error:

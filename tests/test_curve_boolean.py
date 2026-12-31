@@ -40,6 +40,51 @@ def oval(x, y, across, up, turned=0.0):
     return Segment((x + a[0], y + a[1]), (x + a[0], y + a[1]), 0, (x, y), TAU, (a, b))
 
 
+def drafted(luck) -> list:
+    """[(center of a conic or first point, second point or None, radii, start, sweep)]: rectangles whose lines may go too far, circles, ellipses, arcs with their chord, and single lines."""
+    made = []
+    for _ in range(luck.randint(1, 5)):
+        what, x, y = luck.choice(["rectangle", "rectangle", "circle", "ellipse", "arc", "line"]), luck.randint(-6, 6), luck.randint(-6, 6)
+        if what == "rectangle":
+            right, top, over = x + luck.randint(1, 9), y + luck.randint(1, 9), luck.choice([0, 0, 1])
+            made += [((x - over, y), (right + over, y)), ((right, y - over), (right, top + over)), ((right + over, top), (x - over, top)), ((x, top + over), (x, y - over))]
+        elif what == "line":
+            made.append(((x, y), (x + luck.randint(-9, 9), y + luck.randint(1, 9))))
+        elif what == "arc":
+            radius, start, sweep = luck.randint(1, 5), luck.randint(0, 3) * math.pi / 2, luck.randint(1, 3) * math.pi / 2
+            made += [((x, y), None, (radius, radius), start, sweep)] + [tuple((x + radius * math.cos(angle), y + radius * math.sin(angle)) for angle in (start, start + sweep))]
+        else:
+            across = luck.randint(1, 6)
+            made.append(((x, y), None, (across, across if what == "circle" else luck.randint(1, 6)), luck.choice([0.0, 1.0]), TAU))
+    return made
+
+
+def laid_out(made, turn=0.0, aside=0.0, back=False) -> list:
+    def at(x, y):
+        return aside + math.cos(turn) * x - math.sin(turn) * y, -aside + math.sin(turn) * x + math.cos(turn) * y
+    found = []
+    for number, (first, second, *more) in enumerate(made):
+        if second is not None:
+            edge = Segment(at(*first), at(*second), number)
+        else:
+            (across, up), start, sweep = more
+            ends = [at(first[0] + across * math.cos(angle), first[1] + up * math.sin(angle)) for angle in (start, start + sweep)]
+            axes = None if across == up else ((across * math.cos(turn), across * math.sin(turn)), (-up * math.sin(turn), up * math.cos(turn)))
+            edge = Segment(ends[0], ends[0] if sweep == TAU else ends[1], number, at(*first), sweep, axes)
+        found.append(edge.reverse() if back else edge)
+    return found
+
+
+def areas_of(curves) -> list:
+    try:
+        there = Arrangement(curves)
+    except NoRegions as reason:
+        assert "don't enclose" in str(reason), reason
+        return []
+    assert abs(sum(edge.area() for group in there.region_groups(range(len(there.regions))) for loop in group for edge in loop) - sum(region.area for region in there.regions)) < 1e-4
+    return sorted(region.area for region in there.regions)
+
+
 class RegionTests(unittest.TestCase):
     def areas(self, *curves):
         return [round(region.area, 6) for region in Arrangement([edge for each in curves for edge in (each if isinstance(each, list) else [each])]).regions]
@@ -96,6 +141,55 @@ class RegionTests(unittest.TestCase):
                 Arrangement(curves)
         with self.assertRaisesRegex(NoRegions, "so close to each other"):
             Arrangement(square(0, 0, 10) + path((0, 0), (10, 0.000001), (0, 1)))
+
+    def test_a_rectangle_beside_one_with_a_line_that_goes_too_far(self) -> None:
+        """In the sixteenth digit, the corner of the second one was higher than the middle of the first one, and that made the first one a hole of it."""
+        there = Arrangement(path((0, 0), (0, 14), (-1, 14), (-1, 0), (0, 0)) + path((3, 0), (7, 0)) + path((7, 0), (7, 25)) + path((7, 7), (3, 7), (3, 0)))
+        self.assertEqual(([round(region.area, 6) for region in there.regions], len(there.region_groups([0, 1]))), ([28, 14], 2))
+        # The same in the bend of one that reaches around it.
+        around = path((-5, -1), (-5, -2), (12, -2), (12, 20), (7, 20)) + path((7, 0), (7, 25)) + path((7, 7), (3, 7), (3, -1), (-5, -1))
+        there = Arrangement(path((0, 0), (0, 14), (-1, 14), (-1, 0), (0, 0)) + around)
+        self.assertEqual([(round(region.area, 6), len(region.holes)) for region in there.regions], [(154, 0), (14, 0)])
+
+    def test_where_curves_touch_there_is_one_place(self) -> None:
+        """Also where a circle begins there, and where a third curve goes through."""
+        for number in range(40):
+            turn = number * 0.157
+            for start in (math.pi / 2, 0.0, 1.0):
+                made = [((2, -6), None, (7, 7), start, TAU), ((-4, 1), (9, 1)), ((2, -3), (2, 6)), ((9, 1), (2, 6)), ((-4, 1), (2, 6))]
+                there = Arrangement(laid_out(made, turn, 30 * number))
+                self.assertGreater(min(edge.length for edge in there.edges), 0.5, (number, start))
+                self.assertEqual(len(there.regions), 3, (number, start))
+
+    def test_crossings_with_another_one_half_way_between(self) -> None:
+        for curves, count in (([ring(0, 0, 5), oval(0, 0, 7, 1)], 5), ([oval(0, 0, 5, 3), ring(-2, 0, 3)], 4)):
+            for each in (curves, curves[::-1]):
+                self.assertEqual(len(Arrangement(each).regions), count)
+
+    def test_a_triangle_inside_of_a_flat_ellipse(self) -> None:
+        for halves in (2, 1):
+            whole = Segment((10 * math.cos(-0.45), math.sin(-0.45)), (10 * math.cos(-0.45), math.sin(-0.45)), 0, (0, 0), TAU, ((10, 0), (0, 1)))
+            curves = [whole.portion(0, .5), whole.portion(.5, 1)] if halves == 2 else [whole.portion(0, .5), Segment(whole.point(.5), whole.a)]
+            corner = whole.a
+            others = [(corner[0] + math.cos(math.radians(angle)), corner[1] + math.sin(math.radians(angle))) for angle in (24, 30)]
+            curves += path(corner, others[0], others[1], corner)
+            for number, edge in enumerate(curves):
+                edge.source = number
+            there = Arrangement(curves)
+            self.assertAlmostEqual(sum(region.area for region in there.regions), 10 * math.pi / (1 if halves == 2 else 2), 6)
+            self.assertEqual(len(there.region_groups([0, 1])), 1)
+
+    def test_the_order_the_direction_and_the_angle_of_curves_dont_matter(self) -> None:
+        """On whole numbers, things line up, touch and overshoot, as in a drafter's drawing."""
+        for case in range(60):
+            luck = random.Random(case)
+            made = drafted(luck)
+            order = luck.sample(made, len(made))
+            first = areas_of(laid_out(made))
+            for other in (laid_out(order), laid_out(made, back=True), laid_out(order, luck.uniform(0, 7), luck.uniform(-200, 200))):
+                self.assertEqual(len(first), len(areas_of(other)), case)
+                for one, two in zip(first, areas_of(other)):
+                    self.assertAlmostEqual(one, two, 3, case)
 
     def test_curves_that_touch(self) -> None:
         there = Arrangement([ring(0, 0, 2), ring(1, 0, 1), ring(4, 0, 2)])
@@ -285,6 +379,8 @@ class OffsetTests(unittest.TestCase):
     def test_regions_stay_apart(self) -> None:
         offsets.validate_disjoint([[square(0, 0, 2)], [square(3, 0, 2)]])
         offsets.validate_disjoint([[square(0, 0, 10), [edge.reverse() for edge in square(2, 2, 6)][::-1]], [square(3, 3, 4)]])
+        with self.assertRaisesRegex(NoRegions, "would overlap"):            # the box of a circle is a little larger, so nobody knows by the boxes which one is inside
+            offsets.validate_disjoint([[square(-10.02, -10.02, 20.04), [ring(0, 0, 9.97).reverse()]], [[ring(0, 0, 10.005)]]])
         for others in ([square(1, 1, 2)], [square(0.5, 0.5, 1)], [square(-1, -1, 5)]):
             with self.assertRaisesRegex(NoRegions, "would overlap"):
                 offsets.validate_disjoint([[square(0, 0, 2)], others])
@@ -401,12 +497,47 @@ class WindowTests(BooleanCase):
         def turn_around(name):
             for region in self.regions():
                 region.loops = region.loops[:1]
-        for change, output, why in ((lose_lines, "lines", "One of the new lines was changed or deleted"), (lose_lines, "fills", "One of the new regions was changed or deleted"), (turn_around, "fills", "One of the new regions was changed or deleted")):
+
+        def grow(name):
+            for region in self.regions():
+                region.loops = region.loops + [box(1, 1, 2, 2)]
+
+        def retype(name):
+            for region in self.regions():
+                region.kind = self.doc.fills[0].Id
+        for change, output, why in ((lose_lines, "lines", "One of the new lines was changed or deleted"), (lose_lines, "fills", "One of the new regions was changed or deleted"), (turn_around, "fills", "One of the new regions was changed or deleted"), (grow, "fills", "One of the new regions was changed or deleted"),
+                                    (retype, "fills", "One of the new regions was changed or deleted")):
             window, self.doc.at_commit = self.window(), change
             self.assertRegex(self.make(window, [0], output=output, delete=True)["why"], why)
             self.assertEqual((set(self.doc.elements), all(line.IsValidObject for line in self.doc.all_lines), self.doc.events[-1]), (before, True, "taken back: Curve Boolean"))
         self.doc.at_commit = None
         self.assertEqual(self.make(window, [0], delete=True)["made"], "10 lines", "and it can be tried again")
+
+    def test_a_region_that_was_moved(self) -> None:
+        def move(name):
+            for region in self.regions():
+                region.loops = [box(500, 0, 510, 10), box(502, 2, 504, 4)]
+        self.doc.at_commit = move
+        self.assertRegex(self.make(self.window(*(self.doc.square + self.doc.inner)), [0], output="fills")["why"], "One of the new regions was changed or deleted")
+
+    def test_an_offset_is_closed_to_the_last_digit(self) -> None:
+        window = self.window(*draw(self.doc, *[Line(XYZ(a, b), XYZ(c, d)) for a, b, c, d in ((0, 0, 7.1, 1.3), (7.1, 1.3, 5.7, 8.9), (5.7, 8.9, 0, 0))]))
+        loop = window.selected.offset(window.arrangement.region_groups([0])[0][0], 0.1)
+        self.assertEqual([edge.a for edge in loop], [loop[at - 1].b for at in range(3)])
+        real = self.script.curves.read
+        with mock.patch.object(self.script.curves, "read", lambda curve, frame, source=0: (lambda edge: edge.between((edge.a[0] + 1e-12, edge.a[1]), edge.b))(real(curve, frame, source))):
+            loop = window.selected.offset(window.arrangement.region_groups([0])[0][0], 0.1)
+        self.assertEqual([edge.a for edge in loop], [loop[at - 1].b for at in range(3)])
+
+    def test_revit_may_give_a_region_another_beginning(self) -> None:
+        """And it moves the curves of model lines onto the plane of the view."""
+        def cut(name):
+            for region in self.regions():
+                loop = [Line(XYZ(a.X, a.Y, 7), XYZ(b.X, b.Y, 7)) for a, b in [(curve.GetEndPoint(1), curve.GetEndPoint(0)) for curve in region.loops[0]]]
+                first = loop[0]
+                region.loops = [[Line(first.Evaluate(0.3, True), first.GetEndPoint(1))] + loop[1:] + [Line(first.GetEndPoint(0), first.Evaluate(0.3, True))]]
+        self.doc.at_commit = cut
+        self.assertEqual(self.make(self.window(*self.doc.square), [0], output="fills")["made"], "1 filled region")
 
     def test_curves_that_have_more_to_lose(self) -> None:
         window = self.window()
@@ -425,7 +556,8 @@ class WindowTests(BooleanCase):
         self.assertRegex(self.make(window, [0], delete=True)["why"], "lie on each other, and the new lines can only have the settings of one")
         self.make(window, [0], delete=False)
         self.assertEqual(window.notes, ["Some of the selected curves lie on each other, and the new lines can only have the settings of one of them."])
-        self.assertEqual(self.make(self.window(*there), [0], output="fills", delete=True)["made"], "1 filled region")
+        window = self.window(*there)
+        self.assertEqual((self.make(window, [0], output="fills", delete=True)["made"], window.notes), ("1 filled region", []))
 
     def test_curves_that_cant_be_deleted(self) -> None:
         window = self.window()
@@ -628,10 +760,7 @@ class WindowTests(BooleanCase):
         revision = self.preview(window, [3])["revision"]
         self.doc.edited_option = self.doc.view.Id
         self.assertRegex(self.again(window, revision), "Another design option is being edited")
-        self.assertRegex(self.again(window, self.preview(window, [3])["revision"]), "Another design option is being edited")
-        self.selection.picks = [self.doc.square]
-        window.pick_again()
-        self.assertEqual(self.make(window, [0])["made"], "4 lines")
+        self.assertEqual(self.make(window, [3])["made"], "4 lines", "it is said once")
 
     def test_revit_is_busy_or_elsewhere(self) -> None:
         window, other = self.window(), revit_regions.project()
@@ -643,7 +772,9 @@ class WindowTests(BooleanCase):
             self.assertRegex(window.execute(revision)["why"], "Go back to the project")
         self.doc.IsReadOnly = True
         self.assertEqual(window.execute(revision), {"made": "", "why": "Finish what you are doing in Revit first."})
-        self.doc.IsReadOnly = False
+        self.doc.IsReadOnly, self.doc.IsInEditMode = False, lambda: True
+        self.assertEqual(window.execute(revision), {"made": "", "why": "Finish what you are doing in Revit first."}, "a sketch, for example")
+        self.doc.IsInEditMode = lambda: False
         self.assertEqual(window.execute(revision)["made"], "4 lines", "and then the page is still right")
 
     def test_another_view_is_open(self) -> None:
@@ -794,7 +925,20 @@ class FamilyTests(BooleanCase):
         window = self.window()
         for choice in ({"selected": [3], "output": "fills"}, {"selected": [1]}):
             self.assertRegex(self.make(window, delete=True, **choice)["why"], "One of them is driven by a family parameter")
-        self.assertEqual(self.make(window, [3], delete=True)["made"], "4 lines", "the new line is, too")
+        self.doc.FamilyManager.refuses = True
+        self.assertRegex(self.make(window, [3], delete=True)["why"], "^Revit doesn't link the new lines to the family parameter Show inner, so")
+        self.assertTrue(self.doc.inner[0].IsValidObject)
+        other = self.window()
+        self.assertEqual((self.make(other, [3])["made"], len(other.notes)), ("4 lines", 1), "without deleting, it is only said")
+        self.doc.FamilyManager.refuses = False
+        real = self.doc.FamilyCreate.NewSymbolicCurve
+
+        def draw_with_parameters(curve, plane):
+            line = real(curve, plane)
+            line.Parameters[0].Definition = self.doc.inner[0].Parameters[0].Definition
+            return line
+        self.doc.FamilyCreate.NewSymbolicCurve = draw_with_parameters
+        self.assertEqual(self.make(window, [3], delete=True), {"made": "4 lines"}, "the new line is, too")
 
     def test_curves_on_each_other_in_a_family(self) -> None:
         window = self.window(*draw(self.doc, *box(0, 0, 3, 3), *box(0, 0, 3, 3)))

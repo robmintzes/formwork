@@ -74,7 +74,7 @@ def selected(uidoc):
     """What is selected already, as references. Revit 2022 says nothing of what is selected in a link."""
     if hasattr(uidoc.Selection, "GetReferences"):
         return list(uidoc.Selection.GetReferences())
-    return [DB.Reference(uidoc.Document.GetElement(key)) for key in uidoc.Selection.GetElementIds()]
+    return [DB.Reference(element) for element in [uidoc.Document.GetElement(key) for key in uidoc.Selection.GetElementIds()] if element is not None]
 
 
 # -- the window --------------------------------------------------------------------------------------------
@@ -179,11 +179,16 @@ class SelectionWindow(WebToolWindow):
 # -- the command -------------------------------------------------------------------------------------------
 
 def go_to(uidoc, view):
-    """Open the new view, with all of it in sight."""
-    uidoc.ActiveView = view
-    for each in uidoc.GetOpenUIViews():
-        if each.ViewId == view.Id:
-            each.ZoomToFit()
+    """Open the new view, with all of it in sight. What there is to say when Revit doesn't, or nothing."""
+    try:
+        uidoc.ActiveView = view
+        for each in uidoc.GetOpenUIViews():
+            if each.ViewId == view.Id:
+                each.ZoomToFit()
+        return []
+    except Exception as error:
+        log(u"3D by Selection: the view isn't opened: {}", error)
+        return [u"Revit didn't open it. It is in the Project Browser."]
 
 
 def main():
@@ -193,6 +198,9 @@ def main():
         return
     if doc.IsReadOnly:
         forms.alert("This project is read-only, so no view can be made in it.", title=TITLE)
+        return
+    if not reader.types_of(doc):
+        forms.alert("This project has no type of 3D view. Transfer one from another project first.", title=TITLE)
         return
     picked = reader.Picked(doc)
     picked.add(selected(uidoc))
@@ -216,9 +224,9 @@ def main():
         forms.alert(u"{}".format(error), title=TITLE)
         return
     if window.view is not None:
-        go_to(uidoc, window.view)
-        if window.notes:
-            forms.alert(u"\n\n".join([u"{} is made.".format(window.view.Name)] + window.notes), title=TITLE)
+        notes = window.notes + go_to(uidoc, window.view)
+        if notes:
+            forms.alert(u"\n\n".join([u"{} is made.".format(window.view.Name)] + notes), title=TITLE)
 
 
 if __name__ == "__main__":

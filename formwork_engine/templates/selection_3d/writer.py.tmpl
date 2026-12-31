@@ -34,7 +34,11 @@ def _put_beside(doc, view, other):
         if theirs is None or own is None or own.IsReadOnly or _value(own) == _value(theirs):
             continue            # such as the type, which is the same by now
         value = _value(theirs)
-        _, why = refused(lambda: own.Set(value if value is not None else u""))
+        if value is None:
+            value = u""
+            if own.StorageType != DB.StorageType.String:
+                continue
+        _, why = refused(lambda: own.Set(value))
         if why:
             log(u"3D by Selection: {} can't be set for the folder {}: {}", own.Definition.Name, name, why)
 
@@ -81,6 +85,8 @@ def make(doc, title, name, place, box):
             notes.append(u"Revit shows it in another folder of the Project Browser than {}.".format(other.Name))
         return view
     warnings = []
-    view = in_transaction(doc, title, work, warnings)
+    view, why = refused(lambda: in_transaction(doc, title, work, warnings))
+    if why is not None:
+        raise Refused(u"Revit didn't make the view: {}".format(why))
     log(u"3D by Selection: made {} ({})", name, eid_int(view.Id))
     return view, notes + [u"Revit: {}".format(text) for text in warnings]
