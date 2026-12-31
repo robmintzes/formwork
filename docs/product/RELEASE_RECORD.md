@@ -1283,7 +1283,9 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Changed, for other firms:** the labels and rules are in `labels.json`, which a workspace replaces. The source's notes on where they come from are left out. It works with every symbol for spot elevations, and
   says why when no label can be added to one.
 - **Changed:** the window makes the spot elevation while it is open, so that a refusal costs no clicks. The window shows the label and the number as they will be, and says before that a label is new. When the symbol has a label only with a
-  prefix, that prefix is chosen. Revit's warnings are shown.
+  prefix, that prefix is chosen. Revit's warnings are shown. The symbol's family is read, so that a label is what a type shows and not what it is called, and the window says before the press when a symbol takes no new ones. In the
+  source, a spot elevation without a label shows the one that its type has. What Revit refuses without a word, a symbol, an arrowhead or a level, is looked up afterwards. A face or an edge near the click has to be within half an inch in
+  height. Numbers are written as the type writes them.
 - **Verification:** `tests/test_spot_elevation.py` on a stand-in for Revit; `tests/test_spot_elevation_page.py`; its Python on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 
 ## Not imported (remaining material)

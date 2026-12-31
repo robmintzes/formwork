@@ -790,14 +790,15 @@ label = words.label_in(u"m\u00f6bel \u6771", "T.O.", vocabulary)
 symbol = reader.symbol_of(doc, kind)
 new = symbols.add(doc, symbol.Family, label, reader.name_of(symbol))
 spot, notes = writer.place(doc, "Custom Spot Elevation", doc.view, tried, head, kind, level, label, new)
-there = reader.labels_of(doc, reader.symbol_of(doc, kind).Family)
-second, others = writer.place(doc, "Custom Spot Elevation", doc.view, tried, head, kind, level, label, there[words.same_in(label, there)].Id)
+family = reader.symbol_of(doc, kind).Family
+there = [shown for shown, _ in symbols.read(doc, family).values()]
+second, others = writer.place(doc, "Custom Spot Elevation", doc.view, tried, head, kind, level, label, reader.kinds_of(doc, family)[label])
 wrong = ""
 try:
     words.vocabulary_in(u'{"prefixes": 5}')
 except ValueError as reason:
     wrong = u"{}".format(reason)
-result = {"text": dumps({"what": what, "suggested": suggested, "label": label, "notes": notes, "others": others, "type": spot.kind._name, "again": second.GetTypeId() == spot.GetTypeId(), "height": tried["height"], "wrong": wrong,
+result = {"text": dumps({"what": what, "suggested": suggested, "label": label, "notes": notes, "others": others, "type": spot.kind._name, "again": second.GetTypeId() == spot.GetTypeId(), "height": tried["at"].Z, "wrong": wrong,
                          "labels": [each["label"] for each in words.all_labels(vocabulary, there) if each["there"]], "events": doc.events[-1]}).encode("unicode_escape")}
 """
 

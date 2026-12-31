@@ -172,8 +172,9 @@ class View(Element):
 # -- the symbol's family ----------------------------------------------------------------------------------------------
 
 class Family(Element):
-    """``labels`` are its types, each of which shows one text of its own. ``has_switches`` is whether parameters show them, and ``has_extras`` whether parameters of other kinds show the texts that are no labels."""
-    IsEditable, has_switches, has_extras = True, True, False
+    """``labels`` are its types, each of which shows one text of its own. ``has_switches`` is whether parameters show them, and ``has_extras`` whether parameters of other kinds show the texts that are no labels.
+    ``changes`` are functions that get the family's document when it is opened."""
+    IsEditable, has_switches, has_extras, changes = True, True, False, ()
 
     def __init__(self, doc, name, labels):
         Element.__init__(self, doc, name)
@@ -198,13 +199,15 @@ class Symbol(FamilySymbol):
 class TextElement(Element):
     def __init__(self, doc, text):
         Element.__init__(self, doc, "Text")
-        self.Text, self.visible = text, Parameter("IS_VISIBLE_PARAM", 1)
+        self.Text, self.visible = text, Parameter("IS_VISIBLE_PARAM", 0 if text in ("Always there", "For each one", "With a length") else 1)
 
     def get_Parameter(self, which):
         return self.visible if which == PARAMETERS.IS_VISIBLE_PARAM else None
 
 
 class FamilyParameter(object):
+    IsDeterminedByFormula = False
+
     def __init__(self, name, kind="yesno", is_instance=False):
         self.Definition, self.IsInstance = plain(Name=name, GetDataType=staticmethod(lambda: kind)), is_instance
 
@@ -239,6 +242,8 @@ class Manager(object):
         return self.Types[-1]
 
     def Set(self, parameter, value):
+        if parameter.IsDeterminedByFormula:
+            raise Refusal("The parameter is determined by a formula.")
         self.CurrentType.values[parameter] = value
 
 
@@ -247,7 +252,7 @@ class FamilyDocument(revit_curves.Document):
 
     def __init__(self, family):
         revit_curves.Document.__init__(self, family._name, family=True)
-        self.family, self.FamilyManager, self.closed = family, Manager(), []
+        self.family, self.FamilyManager, self.closed, self.Title = family, Manager(), [], family._name
         manager = self.FamilyManager
         for label, text in family.texts.items():
             element = TextElement(self, text)
@@ -260,6 +265,8 @@ class FamilyDocument(revit_curves.Document):
             manager.Types.append(FamilyType(label, dict((parameter, int(parameter.Definition.Name == label)) for parameter in manager.Parameters)))
             manager.Types[-1].values[offset] = number
         manager.Parameters.append(offset)
+        for change in family.changes:
+            change(self)
         for name, parameter in (("Always there", None), ("For each one", FamilyParameter("Shown", is_instance=True)), ("With a length", offset)):         # texts that are no labels
             element = TextElement(self, name)
             if family.has_extras and parameter is not None:
@@ -268,20 +275,26 @@ class FamilyDocument(revit_curves.Document):
     def LoadFamily(self, doc, options):
         """Each type shows what its parameters say."""
         assert not doc.IsModifiable and not self.IsModifiable
-        overwrite = plain(Value=False)()
+        overwrite, source = plain(Value=False)(), plain(Value="Family")()
         assert options.OnFamilyFound(True, overwrite) and overwrite.Value
+        assert options.OnSharedFamilyFound(object(), True, source, overwrite) and (source.Value, overwrite.Value) == ("Project", False)
+        if doc.refuses_family:
+            raise Refusal(doc.refuses_family)
         manager, old = self.FamilyManager, self.family
         if doc.loads_nothing:
             return old
         doc.elements.pop(old.Id.Value)
         made = Family(doc, old._name, [])
+        del doc.elements[made.Id.Value]
+        made.Id = old.Id
+        doc.elements[made.Id.Value] = made
         made.has_extras = old.has_extras
         made.symbols = list(old.symbols)
         for kind in manager.Types:
             drivers = [(text.Text, manager.GetAssociatedFamilyParameter(text.visible)) for text in self.all() if isinstance(text, TextElement)]
             shown = [text for text, driver in drivers if driver is not None and driver.Definition.GetDataType() == "yesno" and not driver.IsInstance and kind.values.get(driver)]
-            assert len(shown) == 1, (kind.Name, shown)
-            made.texts[kind.Name] = shown[0]
+            assert len(shown) == 1 or old.changes, (kind.Name, shown)
+            made.texts[kind.Name] = shown[-1] if shown else ""
             if kind.Name not in [doc.GetElement(key)._name for key in made.symbols]:
                 made.symbols.append(Symbol(doc, made, kind.Name).Id)
         for key in made.symbols:
@@ -292,6 +305,7 @@ class FamilyDocument(revit_curves.Document):
     def Close(self, keep):
         assert not keep
         self.closed.append(True)
+        return True
 
 
 def _copy_text(doc, key, vector):
@@ -318,7 +332,10 @@ class SpotDimensionType(Element):
         if name in [each._name for each in self.Document.all() if isinstance(each, SpotDimensionType)]:
             raise BadArgument("The name is in use.")
         made = SpotDimensionType(self.Document, name, base=self.base)
-        made.Parameters = [copy.copy(each) for each in self.Parameters]
+        made.Parameters, made.accuracy = [copy.copy(each) for each in self.Parameters], self.accuracy
+        for each in made.Parameters:
+            if each.Definition.Name in self.Document.stubborn:
+                each.Set = lambda value: False
         return made
 
     def GetUnitsFormatOptions(self):
@@ -365,12 +382,14 @@ class Spot(Element):
         self.TextPosition, self.is_reset = self.LeaderEndPosition + XYZ(self.Document.text_side, 0, -0.1), True
 
     def _set_level(self, key):
+        if key in self.Document.no_levels:
+            return False
         self.level = self.Document.GetElement(key)
         return True
 
     def get_Parameter(self, which):
         if which == PARAMETERS.SPOT_ELEV_RELATIVE_BASE:
-            return plain(IsReadOnly=not self.kind.base, Set=staticmethod(self._set_level))
+            return plain(IsReadOnly=not self.kind.base, Set=staticmethod(self._set_level), AsElementId=staticmethod(lambda: self.level.Id if self.level is not None else NONE))
         if which == PARAMETERS.SPOT_ELEV_SINGLE_OR_UPPER_VALUE:
             return plain(AsDouble=staticmethod(lambda: self.height - (self.level.ProjectElevation if self.level is not None else 0.0)))
         return None
@@ -426,7 +445,16 @@ def modules(doc, alerts=None):
     db.ElementTransformUtils = plain(CopyElement=staticmethod(_copy_text))
     db.Plane = plain(CreateByNormalAndOrigin=staticmethod(lambda normal, origin: plain(Normal=normal, Origin=origin)))
     db.SketchPlane = plain(Create=staticmethod(lambda doc, plane: plain(plane=plane)))
-    db.UnitFormatUtils = plain(Format=staticmethod(lambda units, spec, feet, for_editing: revit_crops.write_length(feet, False)))
+
+    class FormatValueOptions(object):
+        own = None
+
+        def SetFormatOptions(self, own):
+            self.own = own
+
+    def write(units, spec, feet, for_editing, options):
+        return revit_crops.write_length(feet, False) if options.own.UseDefault else "{0:.2f} m".format(feet * 0.3048)
+    db.UnitFormatUtils, db.FormatValueOptions, db.FamilySource = plain(Format=staticmethod(write)), FormatValueOptions, plain(Project="Project", Family="Family")
     if not hasattr(getattr(getattr(db, "Element", None), "Name", None), "GetValue"):
         db.Element = plain(Name=plain(GetValue=staticmethod(lambda element: element._name)))
     names = dict((number, name) for name, number in CATEGORIES.items())
@@ -447,6 +475,7 @@ def project():
     """An elevation of a counter in a family, a ceiling, and a stool that is only drawn there; three levels; a symbol with three labels; and four types of spot elevations: with an arrowhead, without one, one that measures from the
     project's base, and one without a symbol."""
     doc = revit_curves.Document("Harbor Library")
+    doc.stubborn, doc.no_levels, doc.refuses_family = (), [], ""
     doc.IsReadOnly, doc.tried, doc.unmeasurable, doc.heights, doc.loads_nothing, doc.text_side, doc.moves_text = False, [], set(), {}, False, 0.5, True
     doc.ActiveView = doc.view = View(doc, "East")
     doc.levels = [Level(doc, name, height) for name, height in (("Level 2", 14.0), ("Level 1", 0.0), ("Basement", -10.0))]
@@ -457,7 +486,13 @@ def project():
     doc.usual = doc.kinds[0]
     doc.GetDefaultElementTypeId = lambda group: doc.usual.Id
     doc.Create = plain(NewSpotElevation=staticmethod(new_spot(doc)))
-    doc.EditFamily = lambda family: doc.opened.append(FamilyDocument(family)) or doc.opened[-1]
+
+    def edit(family):
+        if not family.IsEditable:
+            raise BadArgument("The family is not editable.")
+        doc.opened.append(FamilyDocument(family))
+        return doc.opened[-1]
+    doc.EditFamily = edit
     doc.opened = []
     top = Face("counter:SURFACE", XYZ(0, 0, 3), 1.0)
     doc.counter = Thing(doc, "Casework", FamilySymbol(doc, "CG - Base Cabinet", "36 Counter"), [GeometryInstance(Frame(XYZ(5, 0, 0)), [Solid([top], [Edge("counter:1:LINEAR", XYZ(-1, 0, 3), XYZ(1, 0, 3))])])], level=doc.levels[1])

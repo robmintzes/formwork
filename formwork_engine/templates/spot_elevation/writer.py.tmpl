@@ -7,7 +7,7 @@ side that the type says. So the label sits a hair above the point, on a short sh
 from __future__ import absolute_import, division, print_function
 
 from pyrevit import DB
-from {{ package }}.changes import Refused, in_transaction, refused
+from {{ package }}.changes import Refused, Unsure, in_transaction, refused, taken_back
 from {{ package }}.compat import eid_int
 from {{ package }}.log import log
 import {{ ns }}_spot_reader as reader
@@ -20,6 +20,10 @@ SHOULDER = 0.375 / 12           # feet on paper
 NOWHERE = (u"Revit can't measure there. Click a face or a straight edge of something that is built in 3D. Lines that a family only draws in this view don't count, for Revit's own Spot Elevation neither.")
 # What a type looks like, but for what is changed here, and who edits it.
 NOT_ITS_LOOK = "ALL_MODEL_TYPE_NAME", "SYMBOL_NAME_PARAM", "SPOT_ELEV_SYMBOL", "SPOT_ELEV_LEADER_ARROWHEAD", "ELEM_PARTITION_PARAM", "EDITED_BY"
+
+
+class NoLevel(Refused):
+    """It could be measured there, but not from this level."""
 
 
 # -- one spot ------------------------------------------------------------------------------------------------
@@ -36,18 +40,21 @@ def _shoulder(view, head, point):
 
 
 def _draw(doc, view, stable, point, head, kind, level):
-    """(the spot, whether it measures from ``level``)"""
-    reference = DB.Reference.ParseFromStableRepresentation(doc, stable)
-    spot, why = refused(lambda: doc.Create.NewSpotElevation(view, reference, point, _shoulder(view, head, point), head, point, True))
+    """(the spot, whether it measures from ``level``). Raises NoLevel when it should and doesn't."""
+    spot, why = refused(lambda: doc.Create.NewSpotElevation(view, DB.Reference.ParseFromStableRepresentation(doc, stable), point, _shoulder(view, head, point), head, point, True))
     if spot is None:
         raise Refused(u"Revit can't put a spot elevation there: {}".format(why or u"it gives no reason."))
     if spot.GetTypeId() != kind.Id:
         spot.ChangeTypeId(kind.Id)
     doc.Regenerate()
     base = spot.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_RELATIVE_BASE) if level is not None else None
-    is_relative = base is not None and not base.IsReadOnly and bool(refused(lambda: base.Set(level.Id))[0])
+    if base is None or base.IsReadOnly:
+        return spot, False
+    refused(lambda: base.Set(level.Id))
     doc.Regenerate()
-    return spot, is_relative
+    if spot.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_RELATIVE_BASE).AsElementId() != level.Id:
+        raise NoLevel(u"Revit doesn't measure from {} there. Choose another level.".format(level.Name))
+    return spot, True
 
 
 def _lay_out(doc, view, spot, head, point):
@@ -71,28 +78,31 @@ def _lay_out(doc, view, spot, head, point):
 # -- a try ---------------------------------------------------------------------------------------------------------
 
 def try_out(doc, view, places, head, kind, level):
-    """{"stable", "point": where Revit can measure, "height": what it measures, in the project's own feet, "relative": whether this type measures from a level}: makes a spot at each of ``places`` until one works, and takes it back. Raises Refused
-    when none does. What was read from the project before is of no use afterwards."""
+    """{"stable", "point": where Revit can measure, "value": the number that it gives, in feet, or None, "at": the point at the height that was measured, which can be a little beside the click, "relative": whether this type measures
+    from a level}: makes a spot at each of ``places`` until one works, and takes it back. Raises Refused when none does. What was read from the project before is of no use afterwards."""
     ids = view.Id, kind.Id, level.Id if level is not None else None
-    for stable, point in places:
-        group = DB.TransactionGroup(doc, "Custom Spot Elevation")
-        try:
-            group.Start()
-            view, kind, level = [doc.GetElement(key) if key is not None else None for key in ids]
 
-            def work():
-                spot, is_relative = _draw(doc, view, stable, point, level_with(view, head, point), kind, level)
-                return spot.Id, is_relative
-            key, is_relative = in_transaction(doc, "Custom Spot Elevation", work, [])
-            value = doc.GetElement(key).get_Parameter(DB.BuiltInParameter.SPOT_ELEV_SINGLE_OR_UPPER_VALUE)
-            height = value.AsDouble() + level.ProjectElevation if is_relative and value is not None else point.Z
-            return {"stable": stable, "point": point, "height": height, "relative": is_relative}
+    def once(stable, point):
+        view, kind, level = [doc.GetElement(key) if key is not None else None for key in ids]
+
+        def work():
+            spot, is_relative = _draw(doc, view, stable, point, level_with(view, head, point), kind, level)
+            return spot.Id, is_relative
+        key, is_relative = in_transaction(doc, "Custom Spot Elevation", work, [])
+        value = doc.GetElement(key).get_Parameter(DB.BuiltInParameter.SPOT_ELEV_SINGLE_OR_UPPER_VALUE)
+        value = value.AsDouble() if value is not None else None
+        at = DB.XYZ(point.X, point.Y, value + level.ProjectElevation) if is_relative and value is not None else point
+        return {"stable": stable, "point": point, "value": value, "at": at, "relative": is_relative}
+    for stable, point in places:
+        try:
+            found, why = refused(lambda: taken_back(doc, "Custom Spot Elevation", lambda: once(stable, point)))
+        except (Unsure, NoLevel):
+            raise
         except Refused as reason:
-            log(u"Custom Spot Elevation: not at {}: {}", stable, reason)
-        finally:
-            if group.HasStarted() and not group.HasEnded():
-                group.RollBack()
-            group.Dispose()
+            found, why = None, reason
+        if found is not None:
+            return found
+        log(u"Custom Spot Elevation: not at {}: {}", stable, why)
     raise Refused(NOWHERE)
 
 
@@ -120,27 +130,28 @@ def _look(kind):
 
 def _copy(doc, kind, name, symbol):
     made = kind.Duplicate(name)
-    if symbol is not None:
-        made.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_SYMBOL).Set(symbol)
-    arrow = made.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_LEADER_ARROWHEAD)
-    if arrow is not None and not arrow.IsReadOnly:
-        arrow.Set(DB.ElementId.InvalidElementId)
+    for what, value in (("SPOT_ELEV_SYMBOL", symbol), ("SPOT_ELEV_LEADER_ARROWHEAD", DB.ElementId.InvalidElementId)):
+        parameter = made.get_Parameter(getattr(DB.BuiltInParameter, what))
+        if parameter is not None and parameter.AsElementId() != value:
+            refused(lambda: parameter.Set(value))
+    doc.Regenerate()
+    if reader.symbol_id_of(made) != symbol or reader.has_arrowhead(made):           # Revit can say no without a word
+        raise Refused(u"Revit doesn't give a copy of the type {} this symbol without an arrowhead. Choose another type.".format(reader.name_of(kind)))
     return made
 
 
 def type_for(doc, kind, label, symbol):
-    """(the type to use, the name of it when it is new, or ""). ``symbol`` is the id of the label's type in the symbol's family, or None for a spot without a label. No type that is there is changed: when one has an arrowhead, or another
+    """(the type to use, the name of it when it is new, or ""). ``symbol`` is the id of the type in the symbol's family that shows ``label``, or of none. No type that is there is changed: when one has an arrowhead, or another
     symbol, a copy is made, and used again the next time."""
-    types, look = reader.types_of(doc), _look(kind)
-    wanted = symbol if symbol is not None else reader.symbol_id_of(kind)
-    alike = [each for each in types if reader.symbol_id_of(each) == wanted and not reader.has_arrowhead(each) and _look(each) == look]
-    if symbol is None:
-        if not reader.has_arrowhead(kind):
+    types, look, is_same = reader.types_of(doc), _look(kind), reader.symbol_id_of(kind) == symbol
+    alike = [each for each in types if reader.symbol_id_of(each) == symbol and not reader.has_arrowhead(each) and _look(each) == look]
+    if not label:
+        if is_same and not reader.has_arrowhead(kind):
             return kind, u""
         if alike:
             return alike[0], u""
-        name = words.plain_name(reader.name_of(kind), [reader.name_of(each) for each in types])
-        return _copy(doc, kind, name, None), name
+        name = words.name_without(reader.name_of(kind), [reader.name_of(each) for each in types], words.PLAIN if is_same else words.WITHOUT)
+        return _copy(doc, kind, name, symbol), name
     keys = set(eid_int(each.Id) for each in alike)
     key, name = words.type_for(label, reader.name_of(kind), [(reader.name_of(each), eid_int(each.Id) in keys, eid_int(each.Id)) for each in types])
     return next((each for each in types if eid_int(each.Id) == key), None) or _copy(doc, kind, name, symbol), name
@@ -149,17 +160,20 @@ def type_for(doc, kind, label, symbol):
 # -- for good ---------------------------------------------------------------------------------------------------------------------
 
 def place(doc, title, view, tried, head, kind, level, label, symbol):
-    """Make the spot elevation: (the spot, [what there is to say about it]). ``tried`` is try_out's answer for this type and level. Raises Refused, with nothing made."""
+    """Make the spot elevation: (the spot, [what there is to say about it]). ``tried`` is try_out's answer for this type and level, and ``symbol`` as for type_for. Raises Refused, with nothing made."""
     notes, warnings = [], []
 
     def work():
         final, name = type_for(doc, kind, label, symbol)
         if name:
             notes.append(u"The type {} is new. It is used again the next time.".format(name))
-        at = level_with(view, head, tried["point"])
+        at = level_with(view, head, tried["at"])
         spot, is_relative = _draw(doc, view, tried["stable"], tried["point"], at, final, level)
-        if level is not None and not is_relative:
-            notes.append(u"This type doesn't measure from a level, so {} doesn't count.".format(level.Name))
-        _lay_out(doc, view, spot, at, tried["point"])
+        if is_relative != tried["relative"]:
+            raise Refused(u"The type {} doesn't measure from where {} does. Choose another type.".format(reader.name_of(final), reader.name_of(kind)))
+        _lay_out(doc, view, spot, at, tried["at"])
         return spot
-    return in_transaction(doc, title, work, warnings), notes + [u"Revit: {}".format(text) for text in warnings]
+    spot, why = refused(lambda: in_transaction(doc, title, work, warnings))
+    if why is not None:
+        raise Refused(u"Revit didn't make the spot elevation: {}".format(why))
+    return spot, notes + [u"Revit: {}".format(text) for text in warnings]

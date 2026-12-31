@@ -55,32 +55,36 @@ class WordsTests(SpotCase):
     def test_the_firms_words_can_be_wrong(self) -> None:
         good = {"prefixes": ["T/"], "labels": {"Counter": True}, "rules": [{"words": ["counter"], "suggest": ["counter"]}]}
         self.assertEqual(self.words.vocabulary_in(json.dumps(good))["labels"], {"COUNTER": True})
-        for change, why in (("{", "can't be used"), ([], "it needs"), ({**good, "prefixes": "T/"}, "it needs"), ({**good, "labels": ["x"]}, "it needs"), ({**good, "rules": 5}, "it needs"), ({**good, "rules": [{"suggest": ["COUNTER"]}]}, "each rule needs"),
+        for change, why in (("{", "can't be used"), ([], "it needs"), ({**good, "prefixes": "T/"}, "it needs"), ({**good, "labels": ["x"]}, "it needs"), ({**good, "rules": 5}, "it needs"), ({**good, "labels": {"A": "false"}}, "the label \"A\" needs true or false"), ({**good, "labels": {" ": True}}, "the label \" \" needs"), ({**good, "labels": {"A: B": True}}, "letters that Revit takes"),
+                            ({**good, "rules": [{"words": ["counter"]}]}, "each rule needs"), ({**good, "rules": [{"suggest": ["COUNTER"]}]}, "each rule needs"),
                             ({**good, "rules": [{"words": ["a"], "suggest": ["TABLE"]}]}, "a rule suggests TABLE, which isn't in")):
             with self.assertRaisesRegex(ValueError, "^labels.json of Custom Spot Elevation can't be used: .*" + why if why != "can't be used" else why):
                 self.words.vocabulary_in(change if isinstance(change, str) else json.dumps(change))
 
     def test_what_is_written_on_the_drawing(self) -> None:
-        for text, prefix, label in (("counter", "T.O.", "T.O. COUNTER"), ("COUNTER", "", "COUNTER"), (" b.o.  soffit ", "T.O.", "B.O. SOFFIT"), ("FINISH CEILING", "T.O.", "FINISH CEILING"), ("t.o. fin floor", "", "T.O. FIN FLOOR"),
+        for text, prefix, label in (("t.o. finish ceiling", "", "T.O. FINISH CEILING"), ("counter", "T.O.", "T.O. COUNTER"), ("COUNTER", "", "COUNTER"), (" b.o.  soffit ", "T.O.", "B.O. SOFFIT"), ("FINISH CEILING", "T.O.", "FINISH CEILING"), ("t.o. fin floor", "", "T.O. FIN FLOOR"),
                                     ("ledge", "B.O.", "B.O. LEDGE"), ("ledge", "X", "LEDGE"), ("", "T.O.", "")):
             self.assertEqual(self.words.label_in(text, prefix, self.vocabulary), label)
-        for text, why in (("x" * 61, "up to 60 letters"), ("[]", "needs a letter"), ("- .", "needs a letter"), ("a\x07b", "needs a letter")):
-            with self.assertRaisesRegex(ValueError, why):
-                self.words.label_in(text, "", self.vocabulary)
+        for text, why in (("X" * 61, "up to 60 letters"), ("[]", "Revit takes none of these"), ("A: B", "Revit takes none of these"), ("- .", "needs a letter"), ("a\x07b", "needs a letter"), ("T.O. BAR (2)", "^$")):
+            self.assertRegex(self.words.why_no_name(text), why)
+
+    def test_which_text_is_the_label(self) -> None:
+        for shown, name, answer in ((["SOFFIT"], "x", 0), (["TYP.", "Soffit "], "SOFFIT", 1), (["TYP.", "N.I.C."], "SOFFIT", None), (["SOFFIT", "soffit"], "SOFFIT", None), ([], "SOFFIT", None)):
+            self.assertEqual(self.words.label_among(shown, name), answer)
 
     def test_labels_of_the_firm_and_of_the_symbol(self) -> None:
         found = self.words.all_labels(self.vocabulary, ["T.O. Counter", "B.O. LEDGE", "T.O. LEDGE", "Ledge", "T.O. FIN FLOOR"])
         there = {each["label"]: (each["takes"], each["there"]) for each in found if each["there"]}
         self.assertEqual((there, len(found), found[0]["label"]), ({"COUNTER": (True, ["T.O."]), "LEDGE": (True, ["", "T.O.", "B.O."]), "T.O. FIN FLOOR": (False, [""])}, 20, "ARM"))
-        found = self.words.all_labels({"prefixes": [], "labels": {"BAR: TOP": True}}, ["Bar- top"])
-        self.assertEqual(found, [{"label": "BAR: TOP", "takes": True, "there": [""]}], "Revit takes no colon in the name of a type")
+        found = self.words.all_labels(self.vocabulary, ["T.O. Finish Ceiling"])
+        self.assertEqual([each for each in found if "CEILING" in each["label"]], [{"label": "FINISH CEILING", "takes": False, "there": []}, {"label": "T.O. FINISH CEILING", "takes": True, "there": [""]}], "it is there, whatever the firm says")
 
     def test_which_type_shows_a_label(self) -> None:
         for types, answer in (([("x", True, 2), ("COUNTER", True, 1)], (1, "")), ([("COUNTER", False, 1), ("x", True, 2)], (2, "")), ([("Target", False, 1)], (None, "COUNTER")),
                               ([("counter", False, 1)], (None, "COUNTER - Target")), ([("counter", False, 1), ("COUNTER - Target", False, 2)], (None, "COUNTER - Target (2)"))):
             self.assertEqual(self.words.type_for("COUNTER", "Target", types), answer)
-        self.assertEqual([self.words.plain_name("A", taken) for taken in ([], ["a - no arrowhead"])], ["A - No Arrowhead", "A - No Arrowhead (2)"])
-        self.assertEqual(self.words.plain_name("A - No Arrowhead", ["A - No Arrowhead"]), "A - No Arrowhead (2)")
+        self.assertEqual([self.words.name_without("A", taken, " - No Label") for taken in ([], ["a - no label"])], ["A - No Label", "A - No Label (2)"])
+        self.assertEqual(self.words.name_without("A - No Label", ["A - No Label"], " - No Label"), "A - No Label (2)")
 
     def test_the_level_under_a_height(self) -> None:
         for height, level in ((9, 1), (0, 1), (-3, 2), (-50, 2), (20, 3)):
@@ -105,11 +109,11 @@ class WindowTests(SpotCase):
 
     def test_what_would_be_made(self) -> None:
         window = self.window()
-        empty = {"label": "", "value": "3'-0\"", "new": "", "note": "", "problem": ""}
-        for given, found in (((self.target, self.level_1), {}), ((self.target, self.basement, "soffit", "B.O."), {"label": "B.O. SOFFIT", "value": "13'-0\"", "new": "Level Target"}), ((self.target, self.level_1, "counter", "T.O."), {"label": "T.O. COUNTER"}),
-                             ((self.bare, self.level_1, "x"), {"label": "X", "problem": "This type has no symbol, so it can't have a label. Choose another type."}),
-                             ((self.project_based, self.level_1), {"value": "", "note": "This type measures from the project's base point or the survey point, and not from a level."}),
-                             ((self.target, self.level_1, "?" * 5), {"problem": "A label needs a letter or a number."})):
+        empty = {"label": "", "value": "3'-0\"", "symbol": True, "new": "", "note": "", "problem": ""}
+        for given, found in (((self.target, self.level_1), {"symbol": False}), ((self.target, self.basement, "soffit", "B.O."), {"label": "B.O. SOFFIT", "value": "13'-0\"", "new": "Level Target"}), ((self.target, self.level_1, "counter", "T.O."), {"label": "T.O. COUNTER"}),
+                             ((self.bare, self.level_1, "x"), {"label": "X", "symbol": False, "problem": "This type has no symbol, so it can't have a label. Choose another type under More, or no label."}),
+                             ((self.project_based, self.level_1, "bar"), {"label": "BAR", "note": "This type measures from the project's base point or the survey point, and not from a level."}),
+                             ((self.target, self.level_1, "?" * 5), {"label": "?" * 5, "problem": "Revit takes none of these in the name of a label: \\ : { } [ ] | ; < > ? ` ~"})):
             self.assertEqual(window.preview(*given), {**empty, **found}, given)
         tried = len(self.doc.tried)
         window.preview(self.target, self.level_1, "a")
@@ -117,7 +121,7 @@ class WindowTests(SpotCase):
 
     def test_what_is_wrong_makes_nothing(self) -> None:
         window = self.window()
-        self.assertEqual(window.execute(self.target, self.level_1, "?" * 5), {"made": "", "why": "A label needs a letter or a number."})
+        self.assertEqual(window.execute(self.target, self.level_1, "- "), {"made": "", "why": "A label needs a letter or a number."})
         self.assertEqual(self.spots(), [])
 
     def test_types_of_other_things_arent_offered(self) -> None:
@@ -131,7 +135,8 @@ class WindowTests(SpotCase):
         self.assertEqual((spot.kind._name, spot.level._name, spot.stable, spot.turned_over), ("T.O. COUNTER", "Level 1", "counter:SURFACE", False))
         self.assertEqual(self.doc.GetElement(spot.kind.get_Parameter(PARAMETERS.SPOT_ELEV_SYMBOL).value)._name, "T.O. Counter")
         self.assertEqual(spot.kind.get_Parameter(PARAMETERS.SPOT_ELEV_LEADER_ARROWHEAD).value, revit_curves.NONE)
-        self.assertEqual((window.notes, self.doc.opened, self.kinds()), (["The type T.O. COUNTER is new. It is used again the next time."], [], ["No Symbol", "Project", "T.O. COUNTER", "Target", "Target Plain"]))
+        self.assertEqual(({each.closed == [True] for each in self.doc.opened}, len(self.doc.opened)), ({True}, 1), "the symbol was only looked at")
+        self.assertEqual((window.notes, self.kinds()), (["The type T.O. COUNTER is new. It is used again the next time."], ["No Symbol", "Project", "T.O. COUNTER", "Target", "Target Plain"]))
         with self.assertRaisesRegex(ValueError, "made already"):
             window.preview(self.target, self.level_1)
         self.window().execute(self.target, self.level_1, "counter", "T.O.")
@@ -155,13 +160,13 @@ class WindowTests(SpotCase):
         self.assertEqual(window.execute(self.target, self.level_1, "ledge", "B.O.")["made"], "B.O. LEDGE")
         self.assertIsNot(self.doc.symbol, old)
         self.assertEqual(self.doc.symbol.texts, {"T.O. Counter": "T.O. COUNTER", "SOFFIT": "SOFFIT", "Bar": "BAR", "B.O. LEDGE": "B.O. LEDGE"})
-        self.assertEqual((self.doc.opened[0].closed, self.spots()[0].kind._name), ([True], "B.O. LEDGE"))
-        manager = self.doc.opened[0].FamilyManager
+        self.assertEqual(([each.closed for each in self.doc.opened], self.spots()[0].kind._name), ([[True]] * 2, "B.O. LEDGE"))
+        manager = self.doc.opened[1].FamilyManager
         self.assertEqual({parameter.Definition.Name for parameter in manager.Parameters}, {"T.O. Counter", "SOFFIT", "Bar", "Offset", "B.O. LEDGE"})
         made = {parameter.Definition.Name: value for parameter, value in manager.Types[-1].values.items()}
         self.assertEqual(made, {"T.O. Counter": 0, "SOFFIT": 0, "Bar": 0, "B.O. LEDGE": 1, "Offset": 1}, "the rest is as in SOFFIT, which this type of spot elevations shows")
         self.window().execute(self.plain, self.level_1, "B.O. ledge")
-        self.assertEqual(len(self.doc.opened), 1)
+        self.assertEqual((len(self.doc.opened), len(self.doc.symbol.texts)), (3, 4))
 
     def test_a_new_label_is_a_copy_of_the_one_that_is_shown(self) -> None:
         copied = []
@@ -173,7 +178,66 @@ class WindowTests(SpotCase):
 
     def test_other_texts_in_the_symbol_are_no_labels(self) -> None:
         self.doc.symbol.has_switches, self.doc.symbol.has_extras = False, True
-        self.assertRegex(self.window().execute(self.target, self.level_1, "ledge")["why"], "has no text that a Yes/No parameter of its type shows or hides")
+        for word in ("ledge", "shelf"):
+            found = self.window().preview(self.target, self.level_1, word)
+            self.assertEqual(found["problem"], word.upper() + " isn't in the symbol Level Target, and this symbol takes no new labels. Choose one that it has, or another type under More.")
+
+    def switched(self, *texts):
+        """More texts in the symbol that a Yes/No parameter of the type shows, in all types."""
+        def change(source):
+            for text in texts:
+                element, parameter = revit_spots.TextElement(source, text), revit_spots.FamilyParameter("Show " + text)
+                source.FamilyManager.links.append((element.visible, parameter))
+                source.FamilyManager.Parameters.append(parameter)
+                for kind in source.FamilyManager.Types:
+                    kind.values[parameter] = 1
+        self.doc.symbol.changes = (change,)
+
+    def test_another_text_beside_the_label_stays(self) -> None:
+        self.switched("TYP.")
+        window = self.window()
+        self.assertEqual({each["label"] for each in window.labels(self.target) if each["there"]}, {"BAR", "COUNTER", "SOFFIT"})
+        self.assertEqual(window.execute(self.target, self.level_1, "ledge")["made"], "LEDGE")
+        manager = self.doc.opened[-1].FamilyManager
+        self.assertEqual({parameter.Definition.Name for parameter, value in manager.Types[-1].values.items() if value and parameter.Definition.GetDataType() == "yesno"}, {"LEDGE", "Show TYP."})
+
+    def test_symbols_that_take_no_labels(self) -> None:
+        def formula(source):
+            for parameter in source.FamilyManager.Parameters:
+                parameter.IsDeterminedByFormula = True
+
+        def rename(source):
+            for element in [each for each in source.all() if isinstance(each, revit_spots.TextElement) and each.Text != "TYP."]:
+                element.Text = "THE " + element.Text
+
+        def beside(parameter):
+            def change(source):
+                element = revit_spots.TextElement(source, "TYP.")
+                source.FamilyManager.links.append((element.visible, parameter))
+                for kind in source.FamilyManager.Types:
+                    kind.values[parameter] = 0
+            return change
+        for changes in ((formula,), (self.switched("TYP.") or self.doc.symbol.changes[0], rename), (beside(revit_spots.FamilyParameter("Each", is_instance=True)), rename), (beside(revit_spots.FamilyParameter("Long", "length")), rename)):
+            self.doc.symbol.changes = changes
+            self.assertRegex(self.window().preview(self.target, self.level_1, "ledge")["problem"], "takes no new labels")
+        self.doc.symbol.changes = (rename,)
+        self.assertEqual(self.window().preview(self.target, self.level_1, "ledge")["problem"], "", "the only text is the label, whatever its type is called")
+        self.doc.symbol.changes, self.doc.symbol.IsEditable = (), False
+        window = self.window()
+        self.assertEqual({each["label"] for each in window.labels(self.target) if each["there"]}, {"BAR", "COUNTER", "SOFFIT"}, "what its types are called")
+        self.assertRegex(window.preview(self.target, self.level_1, "ledge")["problem"], "takes no new labels")
+        self.assertEqual(window.execute(self.target, self.level_1, "bar")["made"], "BAR")
+
+    def test_a_type_that_isnt_called_what_it_shows(self) -> None:
+        self.doc.symbol.texts["Bar"] = "B.O. SHELF"
+        window = self.window()
+        self.assertEqual([(each["label"], each["there"]) for each in window.labels(self.target) if each["there"]], [("COUNTER", ["T.O."]), ("SHELF", ["B.O."]), ("SOFFIT", [""])])
+        self.assertEqual(window.preview(self.target, self.level_1, "shelf", "B.O.")["new"], "")
+        window.execute(self.target, self.level_1, "shelf", "B.O.")
+        self.assertEqual(self.doc.GetElement(self.spots()[0].kind.get_Parameter(PARAMETERS.SPOT_ELEV_SYMBOL).value)._name, "Bar")
+        self.assertRegex(self.window().execute(self.target, self.level_1, "bar")["why"], "has something else with the name Bar already")
+        self.doc.symbol.changes = (lambda source: setattr(source.FamilyManager.Types[-1], "Name", "Shelf"),)
+        self.assertRegex(self.window().execute(self.target, self.level_1, "shelf")["why"], "has something else with the name Shelf already")
 
     def test_a_label_that_cant_be_added(self) -> None:
         window = self.window()
@@ -182,28 +246,66 @@ class WindowTests(SpotCase):
             answer = window.execute(self.target, self.level_1, label)
             self.assertEqual(answer["made"], "")
             self.assertRegex(answer["why"], why)
-        refused("Offset", "has a parameter with the name Offset already")
-        self.doc.symbol.has_switches = False
-        refused("Ledge", "^The symbol Level Target has no text that a Yes/No parameter of its type shows or hides")
-        self.doc.symbol.has_switches, self.doc.symbol.IsEditable = True, False
-        refused("Ledge", "doesn't let the symbol Level Target be edited")
-        self.doc.symbol.IsEditable, self.doc.IsWorkshared, self.doc.borrowed = True, True, [self.doc.symbol.symbols[1]]
+        refused("Offset", "has something else with the name Offset already")
+        self.doc.IsWorkshared, self.doc.borrowed = True, [self.doc.symbol.symbols[1]]
         refused("Ledge", "^Somebody else is editing the symbol Level Target")
-        self.doc.IsWorkshared, self.doc.loads_nothing = False, True
+        self.doc.IsWorkshared, self.doc.symbol.IsEditable = False, False
+        refused("Ledge", "^Revit doesn't open the symbol Level Target: The family is not editable")
+        self.doc.symbol.IsEditable, self.doc.symbol.has_switches = True, False
+        refused("Ledge", "^No label can be added to the symbol Level Target.$")
+        self.doc.symbol.has_switches, self.doc.refuses_family = True, "The family is in use."
+        refused("Ledge", "^Revit didn't add the label to the symbol Level Target: The family is in use.")
+        self.doc.refuses_family, self.doc.loads_nothing = "", True
         refused("Ledge", "the new label isn't in it")
-        self.assertEqual((len(self.doc.opened), all(each.closed for each in self.doc.opened), self.spots(), len(self.kinds())), (3, True, [], 4))
+        self.assertEqual((all(each.closed for each in self.doc.opened), self.spots(), len(self.kinds()), window.added), (True, [], 4, ""))
         self.doc.loads_nothing = False
         self.assertEqual(window.execute(self.target, self.level_1, "Ledge")["made"], "LEDGE", "and it can be tried again")
 
+    def test_a_label_that_stays_though_the_spot_failed(self) -> None:
+        window = self.window()
+        self.doc.failures = [("Custom Spot Elevation", ("Error", "Placement failed."))]
+        self.assertRegex(window.execute(self.target, self.level_1, "ledge")["why"], "Placement failed. The label LEDGE is in the symbol Level Target now, and stays there. Undo takes it out again.$")
+        self.doc.failures = []
+        opened = len(self.doc.opened)
+        self.assertEqual((window.preview(self.target, self.level_1, "ledge")["new"], window.execute(self.target, self.level_1, "ledge")["made"]), ("", "LEDGE"))
+        self.assertEqual(len(self.doc.opened), opened + 1, "it is only read again")
+
+    def test_revit_says_no_without_a_word(self) -> None:
+        for name in ("SPOT_ELEV_SYMBOL", "SPOT_ELEV_LEADER_ARROWHEAD"):
+            self.doc.stubborn = (name,)
+            self.assertEqual(self.window().execute(self.target, self.level_1, "counter", "T.O.")["why"], "Revit doesn't give a copy of the type Target this symbol without an arrowhead. Choose another type.")
+            self.assertEqual((self.spots(), len(self.kinds())), ([], 4))
+
     def test_a_spot_without_a_label(self) -> None:
         window = self.window()
+        self.doc.kinds[3].accuracy = 0.5
         self.assertEqual(window.execute(self.target, self.level_1), {"made": "3'-0\""})
-        self.assertEqual((self.spots()[0].kind._name, window.notes), ("Target - No Arrowhead", ["The type Target - No Arrowhead is new. It is used again the next time."]))
+        self.assertEqual((self.spots()[0].kind._name, window.notes), ("Target - No Label", ["The type Target - No Label is new. It is used again the next time."]))
+        self.assertEqual(self.spots()[0].kind.get_Parameter(PARAMETERS.SPOT_ELEV_SYMBOL).value, revit_curves.NONE, "the symbol of the type would show SOFFIT")
         self.window().execute(self.target, self.level_1)
-        bar = next(self.doc.GetElement(key) for key in self.doc.symbol.symbols if self.doc.GetElement(key)._name == "Bar")
-        SpotDimensionType(self.doc, "Another like Plain", bar)
+        self.assertEqual((self.spots()[1].kind._name, len(self.kinds())), ("Target - No Label", 5))
         self.window().execute(self.plain, self.level_1)
-        self.assertEqual([spot.kind._name for spot in self.spots()[1:]], ["Target - No Arrowhead", "Target Plain"], "a type without an arrowhead is used as it is")
+        self.assertEqual(self.spots()[2].kind.get_Parameter(PARAMETERS.SPOT_ELEV_SYMBOL).value, revit_curves.NONE, "also when the type has no arrowhead")
+
+    def test_a_symbol_that_has_no_label_stays(self) -> None:
+        def nothing(source):
+            for element in [each for each in source.all() if isinstance(each, revit_spots.TextElement)]:
+                element.visible.value = 0
+        target = Family(self.doc, "Plain Target", ["Target"])
+        target.has_switches, target.changes = False, (nothing,)
+        symbol = self.doc.GetElement(target.symbols[0])
+        for arrow, name in ((True, "Round"), (False, "Round Plain")):
+            kind = SpotDimensionType(self.doc, name, symbol, arrow=arrow, color=9)
+            window = self.window()
+            self.assertEqual((window.preview(kind.Id.Value, self.level_1)["symbol"], [each for each in window.labels(kind.Id.Value) if each["there"]]), (True, []))
+            window.execute(kind.Id.Value, self.level_1)
+            self.assertEqual(self.spots()[-1].kind.get_Parameter(PARAMETERS.SPOT_ELEV_SYMBOL).value, symbol.Id)
+            self.assertEqual(self.spots()[-1].kind._name, name + (" - No Arrowhead" if arrow else ""))
+
+    def test_a_type_that_writes_numbers_in_its_own_way(self) -> None:
+        self.doc.kinds[1].accuracy = 0.01
+        window = self.window()
+        self.assertEqual([window.preview(kind, self.level_1, "bar")["value"] for kind in (self.target, self.plain)], ["3'-0\"", "0.91 m"])
 
     def test_types_that_look_different_arent_used(self) -> None:
         symbol = next(self.doc.GetElement(key) for key in self.doc.symbol.symbols if self.doc.GetElement(key)._name == "SOFFIT")
@@ -221,8 +323,23 @@ class WindowTests(SpotCase):
 
     def test_a_type_that_measures_from_somewhere_else(self) -> None:
         window = self.window()
-        window.execute(self.project_based, self.level_2)
-        self.assertEqual((self.spots()[0].level, window.notes), (None, ["This type doesn't measure from a level, so Level 2 doesn't count."]))
+        window.execute(self.project_based, self.level_2, "bar")
+        self.assertEqual((self.spots()[0].level, window.notes), (None, []))
+
+    def test_a_level_that_revit_doesnt_measure_from(self) -> None:
+        self.doc.no_levels = [self.doc.GetElement(revit_curves.ElementId(self.level_1)).Id]
+        window = self.window()
+        self.assertEqual(window.preview(self.target, self.level_1, "bar")["problem"], "Revit doesn't measure from Level 1 there. Choose another level.")
+        self.assertEqual(len(self.doc.tried), 1, "and it isn't looked for elsewhere")
+        self.assertEqual(window.execute(self.target, self.level_1, "bar")["made"], "")
+        self.assertEqual(window.execute(self.target, self.level_2, "bar")["made"], "BAR")
+
+    def test_a_type_that_turns_out_to_measure_from_somewhere_else(self) -> None:
+        window = self.window()
+        tried = window._try(self.target, self.level_1)
+        tried["relative"] = False
+        self.assertRegex(window.execute(self.target, self.level_1, "bar")["why"], "^The type BAR doesn't measure from where Target does|^The type Target Plain doesn't measure from where Target does")
+        self.assertEqual(self.spots(), [])
 
     def test_revit_refuses(self) -> None:
         window = self.window()
@@ -265,15 +382,40 @@ class MeasuringTests(SpotCase):
         self.assertEqual(self.spots()[0].stable, "counter:1:LINEAR")
         self.assertEqual(self.doc.tried[:2], ["counter:SURFACE", "counter:1:LINEAR"])
 
+    def test_a_place_that_revit_cant_even_name(self) -> None:
+        real = revit_spots.Reference.ParseFromStableRepresentation
+
+        def parse(doc, stable):
+            if stable == "counter:SURFACE":
+                raise revit_spots.BadArgument("The string is not a reference.")
+            return real(doc, stable)
+        with mock.patch.object(revit_spots.Reference, "ParseFromStableRepresentation", staticmethod(parse)):
+            self.window().execute(self.plain, self.level_1, "bar")
+        self.assertEqual(self.spots()[0].stable, "counter:1:LINEAR")
+
+    def test_revit_refuses_more_than_the_place(self) -> None:
+        window = self.window()
+        with mock.patch.object(revit_spots.Spot, "ChangeTypeId", mock.Mock(side_effect=revit_spots.BadArgument("This type is not valid."))):
+            self.assertRegex(window.preview(self.plain, self.level_1, "bar")["problem"], "^Revit can't measure there")
+        with mock.patch.object(self.script.writer, "_lay_out", mock.Mock(side_effect=revit_spots.Refusal("There is no leader."))):
+            self.assertEqual(window.execute(self.target, self.level_1, "bar"), {"made": "", "why": "Revit didn't make the spot elevation: There is no leader."})
+
+    def test_a_try_that_isnt_taken_back_ends_it(self) -> None:
+        self.doc.unmeasurable = {"counter:SURFACE"}
+        with mock.patch.object(revit_curves.revit_families.TransactionGroup, "RollBack", lambda group: "Error"):
+            with self.assertRaisesRegex(self.script.Unsure, "did not confirm"):
+                self.window()
+        self.assertEqual(self.doc.tried, ["counter:SURFACE"])
+
     def test_the_other_sides_of_what_was_clicked_come_first(self) -> None:
-        self.doc.ceiling.geometry = [revit_spots.Solid([revit_spots.Face("x:1:SURFACE", XYZ(0, 0, 9.01)), revit_spots.Face("x:2:SURFACE", XYZ(0, 0, 9.05)), revit_spots.Face("x:-9999:SURFACE", XYZ(0, 0, 9)), revit_spots.Face(None, XYZ(0, 0, 9)),
+        self.doc.ceiling.geometry = [revit_spots.Solid([revit_spots.Face("x:1:SURFACE", XYZ(0, 0, 9.015)), revit_spots.Face("x:2:SURFACE", XYZ(0, 0, 9.018)), revit_spots.Face("x:6:SURFACE", XYZ(0, 0, 9.05)), revit_spots.Face("x:-9999:SURFACE", XYZ(0, 0, 9)), revit_spots.Face(None, XYZ(0, 0, 9)),
                                                         revit_spots.Face("x:5:SURFACE", XYZ(3, 0, 9))],
-                                                       [revit_spots.Edge("x:3:LINEAR", XYZ(0.05, 0, 9), XYZ(5, 0, 9))])]
-        self.doc.ceiling.drawn = [revit_spots.Solid([revit_spots.Face("x:4:SURFACE", XYZ(0, 0, 9.06))])]
+                                                       [revit_spots.Edge("x:3:LINEAR", XYZ(0.05, 0, 9), XYZ(5, 0, 9)), revit_spots.Edge("x:7:LINEAR", XYZ(0.09, 0, 9), XYZ(5, 0, 9)), revit_spots.Edge("x:2:LINEAR", XYZ(0.045, 0, 9), XYZ(5, 0, 9))])]
+        self.doc.ceiling.drawn = [revit_spots.Solid([revit_spots.Face("x:4:SURFACE", XYZ(0, 0, 9.04))])]
         self.doc.view.Scale = 1
         found = self.script.reader.places(self.doc, self.doc.view, click(self.doc.ceiling, "x:2:LINEAR/1", 0, 9))
-        self.assertEqual([name for name, _ in found], ["x:2:LINEAR/1", "x:2:SURFACE", "x:1:SURFACE", "x:3:LINEAR", "x:4:SURFACE"])
-        self.assertEqual((found[3][1].X, found[4][1].Z), (0.05, 9.06), "the end of the edge, and what only this view cuts, up to an inch away")
+        self.assertEqual([name for name, _ in found], ["x:2:LINEAR/1", "x:2:SURFACE", "x:1:SURFACE", "x:4:SURFACE", "x:2:LINEAR", "x:3:LINEAR"])
+        self.assertEqual((found[5][1].X, found[3][1].Z), (0.05, 9.04), "the end of the edge, and what only this view cuts, up to an inch away, but half an inch higher")
         self.assertEqual(self.script.logged, [])
 
     def test_a_line_that_only_the_view_shows(self) -> None:
@@ -299,6 +441,8 @@ class MeasuringTests(SpotCase):
         self.doc.heights = {"ceiling:SURFACE": 14.02}
         window = self.window(click(self.doc.ceiling, "ceiling:SURFACE", 5, 13.98))
         self.assertEqual((window.level, window.preview(self.target, self.level_1)["value"]), (self.level_2, "14'-0 1/4\""))
+        window.execute(self.target, self.level_2, "soffit")
+        self.assertAlmostEqual(self.spots()[0].LeaderEndPosition.Z, 14.021, msg="a hair above what was measured, or Revit turns the symbol over")
 
     def test_the_things_own_level_comes_before_the_one_below(self) -> None:
         self.doc.counter.LevelId = self.doc.levels[0].Id
@@ -324,7 +468,7 @@ class MeasuringTests(SpotCase):
         for level in self.doc.levels:
             del self.doc.elements[level.Id.Value]
         window = self.window(click(self.doc.ceiling, "ceiling:SURFACE", 5, 9))
-        self.assertEqual((window.level, window.execute(self.target, None)["made"]), (None, "Custom Spot Elevation"))
+        self.assertEqual((window.level, window.execute(self.target, None)["made"]), (None, "9'-0\""))
 
 
 class CommandTests(SpotCase):
@@ -337,6 +481,20 @@ class CommandTests(SpotCase):
         self.clicks(click(self.doc.counter, "counter:SURFACE", 5, 3), HEAD)
         self.assertEqual((len(self.spots()), self.alerts), (1, ["The spot elevation is made.\n\nThe type T.O. COUNTER is new. It is used again the next time."]))
         self.assertIsNone(self.doc.view.SketchPlane, "the view had no work plane, and has none now")
+
+    def test_a_label_that_stays_when_the_window_is_closed(self) -> None:
+        def fail(window):
+            self.doc.failures = [("Custom Spot Elevation", ("Error", "Placement failed."))]
+            window.execute(self.target, self.level_1, "ledge")
+        self.does = fail
+        self.clicks(click(self.doc.counter, "counter:SURFACE", 5, 3), HEAD)
+        self.assertEqual(self.alerts, ["No spot elevation was made. The label LEDGE is in the symbol Level Target now, and stays there. Undo takes it out again."])
+
+    def test_what_revit_doesnt_tell(self) -> None:
+        clicked = click(self.doc.counter, "counter:SURFACE", 5, 3)
+        clicked.ConvertToStableRepresentation = mock.Mock(side_effect=revit_spots.Refusal("The reference is not valid."))
+        self.clicks(clicked, HEAD)
+        self.assertEqual(self.alerts, ["Revit doesn't tell enough about what you clicked: The reference is not valid."])
 
     def test_a_work_plane_that_is_there_stays(self) -> None:
         self.doc.view.SketchPlane = plane = object()

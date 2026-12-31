@@ -14,6 +14,8 @@ __author__ = {{ author_literal }}
 
 VIEW_ONLY = ":-9999:"           # in the name of a reference: a line of a family that only a view shows. Revit can't measure on it
 MOST_TRIED = 12                  # faces and edges near the click
+NEXT_TO = 0.01                   # feet: as near as that is as good as another
+HIGHER = 0.5 / 12                # feet: what lies further above or below than that is another thing, however near it is on paper
 OWN_LEVEL = ("INSTANCE_REFERENCE_LEVEL_PARAM", "WALL_BASE_CONSTRAINT", "FAMILY_BASE_LEVEL_PARAM", "INSTANCE_SCHEDULE_ONLY_LEVEL_PARAM", "FAMILY_LEVEL_PARAM", "LEVEL_PARAM")
 
 
@@ -40,9 +42,9 @@ def symbol_of(doc, kind):
     return doc.GetElement(symbol_id_of(kind))
 
 
-def labels_of(doc, family):
-    """{name: type} of a symbol's family. Each type is a label."""
-    return dict((name_of(kind), kind) for kind in [doc.GetElement(key) for key in family.GetFamilySymbolIds()])
+def kinds_of(doc, family):
+    """{name: id of the type} of a symbol's family."""
+    return dict((name_of(doc.GetElement(key)), key) for key in family.GetFamilySymbolIds())
 
 
 def has_arrowhead(kind):
@@ -144,13 +146,20 @@ def places(doc, view, picked):
             except Exception as error:
                 log(u"Custom Spot Elevation: a face or an edge can't be looked at: {}", error)
                 continue
-            if there is not None and frame.OfPoint(there).DistanceTo(point) <= radius and name not in [each[1] for each in near]:
-                near.append(((_path(name) != _path(stable), frame.OfPoint(there).DistanceTo(point)), name, frame.OfPoint(there)))
+            if there is None or name in [each[1] for each in near]:
+                continue
+            there = frame.OfPoint(there)
+            far = there.DistanceTo(point)
+            if far <= radius and abs(there.Z - point.Z) <= HIGHER:
+                near.append(((int(far / NEXT_TO), _path(name) != _path(stable), far), name, there))
     return found + [(name, there) for _, name, there in sorted(near, key=lambda each: (each[0], each[1]))[:MOST_TRIED] if name != stable]
 
 
 # -- lengths ------------------------------------------------------------------------------------------------------------------
 
-def length(doc, feet):
-    """As the project writes it."""
-    return DB.UnitFormatUtils.Format(doc.GetUnits(), DB.SpecTypeId.Length, feet, False)
+def length(doc, feet, kind):
+    """As a type of spot elevations writes it: as the project does, or in a way of its own."""
+    options, own = DB.FormatValueOptions(), kind.GetUnitsFormatOptions()
+    if own is not None:
+        options.SetFormatOptions(own)
+    return DB.UnitFormatUtils.Format(doc.GetUnits(), DB.SpecTypeId.Length, feet, False, options)
