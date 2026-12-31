@@ -96,6 +96,7 @@ class PreviewHost:
             doc.usual = doc.kinds[3]
         if query == "long":
             doc.symbol.symbols += [revit_spots.Symbol(doc, doc.symbol, f"T.O. LABEL NUMBER {number}").Id for number in range(1, 201)]
+            doc.symbol.texts.update((f"T.O. LABEL NUMBER {number}",) * 2 for number in range(1, 201))
             doc.counter.kind.FamilyName = "Reception Desk With Counter, Transaction Shelf and Undercounter Storage - Left Hand"
         doc.symbol.has_switches = query != "locked"
         self._loaded = loaded(profile, doc)
