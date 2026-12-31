@@ -231,6 +231,12 @@ class PreviewFrameTests(unittest.TestCase):
         # An elevation of a plan curve keeps the tool's own frame.
         self.assertIsNone(module.view_axes((1, 0, 0), (0, 0, 1), (0, 0, 1)))
 
+    def test_a_category_is_asked_the_way_that_revit_2022_knows(self):
+        """``Category.BuiltInCategory`` came with Revit 2023. compat.built_in knows what to do before that."""
+        for path in sorted((ROOT / "formwork_engine/templates").rglob("*.py.tmpl")):
+            found = re.findall(r"(?<!DB)\.BuiltInCategory\b", path.read_text(encoding="utf-8"))
+            self.assertTrue(path.name == "compat.py.tmpl" or not found, path)
+
     def test_wpf_is_loaded_before_a_tool_imports_from_it(self):
         """IronPython finds System.Windows only once somebody has loaded WPF. ``pyrevit`` does that. Without it, the first button that is pressed after
         Revit has started fails, and works once another one was pressed."""

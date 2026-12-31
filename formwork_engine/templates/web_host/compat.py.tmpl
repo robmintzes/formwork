@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Revit API compatibility helpers for the web host (generated, managed file).
 
-``ElementId`` changed shape across Revit releases. Use these helpers in tool
+``ElementId`` changed shape across Revit releases, and ``Category`` got a member. Use these helpers in tool
 code that crosses a version boundary; the module imports cleanly under CPython
 because the Revit API is imported lazily.
 """
@@ -19,6 +19,24 @@ def eid_int(element_id):
         return int(element_id.Value)
     except AttributeError:
         return int(element_id.IntegerValue)
+
+
+def built_in(category):
+    """Return a category's ``BuiltInCategory``, or None when there is no category.
+
+    ``Category.BuiltInCategory`` exists from Revit 2023. In 2022 the category's number says the same; the number of a
+    category that somebody made is no member of the enumeration, and equals none.
+    """
+    if category is None:
+        return None
+    try:
+        return category.BuiltInCategory
+    except AttributeError:
+        import clr
+        from Autodesk.Revit.DB import BuiltInCategory
+        from System import Enum
+
+        return Enum.ToObject(clr.GetClrType(BuiltInCategory), eid_int(category.Id))
 
 
 _EID_MODE = None  # resolved once per session: "int64" (2024+) or "int32" (older)

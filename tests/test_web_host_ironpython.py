@@ -1193,6 +1193,23 @@ thread.Join()
 """
 
 # The shared transactions, with real .NET errors in the place of Revit's: what a user reads is one sentence.
+# What Revit 2022 doesn't have, with an enumeration of .NET in the place of Revit's.
+COMPAT_SCRIPT = r"""import sys, types, System
+
+sys.path.insert(0, case["lib"])
+revit = types.ModuleType("Autodesk.Revit.DB")
+revit.BuiltInCategory = System.DayOfWeek
+sys.modules.update({"Autodesk": types.ModuleType("Autodesk"), "Autodesk.Revit": types.ModuleType("Autodesk.Revit"), "Autodesk.Revit.DB": revit})
+from bimxbert_web.compat import built_in
+
+class Id(object):
+    def __init__(self, number): self.IntegerValue = number
+class Category(object):
+    def __init__(self, number): self.Id = Id(number)
+found = built_in(Category(3))
+result = {"same": found == System.DayOfWeek.Wednesday, "in": found in set([System.DayOfWeek.Wednesday]), "text": str(found), "own": built_in(Category(77)) == System.DayOfWeek.Wednesday, "own_text": str(built_in(Category(77)))}
+"""
+
 CHANGES_SCRIPT = r"""import sys, types, System
 
 sys.path[:0] = [case["lib"], case["support"]]
@@ -1789,6 +1806,18 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_copy_scope_boxes_on_netcore(self) -> None:
         self._boxes_run(ironpython.NETCORE)
+
+    def _compat_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        result, details = self._run(runtime, COMPAT_SCRIPT, {"lib": str(self.lib)})
+        self.assertEqual(result, {"same": True, "in": True, "text": "Wednesday", "own": False, "own_text": "77"}, details)
+
+    def test_a_category_in_revit_2022_on_netfx(self) -> None:
+        self._compat_run(ironpython.NETFX)
+
+    def test_a_category_in_revit_2022_on_netcore(self) -> None:
+        self._compat_run(ironpython.NETCORE)
 
     def _legend_run(self, runtime: str) -> None:
         self._engine(runtime)
