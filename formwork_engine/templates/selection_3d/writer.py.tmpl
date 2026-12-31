@@ -28,8 +28,11 @@ def _value(parameter):
 
 
 def _put_beside(doc, view, other):
-    """Give a view what decides about its folder in the Project Browser, as another one has it. A folder can go by the first letters of a parameter, so its name isn't enough."""
+    """Give a view what decides about its folder in the Project Browser, as another one has it. A folder can go by the first letters of a parameter, so its name isn't enough. The template is left out: what it says would
+    stay when it is taken off again."""
     for key, name in reader.folders_of(doc, other):
+        if key is None or eid_int(key) == int(DB.BuiltInParameter.VIEW_TEMPLATE):
+            continue
         theirs, own = _parameter(other, key), _parameter(view, key)
         if theirs is None or own is None or own.IsReadOnly or _value(own) == _value(theirs):
             continue            # such as the type, which is the same by now
@@ -43,18 +46,13 @@ def _put_beside(doc, view, other):
             log(u"3D by Selection: {} can't be set for the folder {}: {}", own.Definition.Name, name, why)
 
 
-def _without_template(view):
-    if view.ViewTemplateId != DB.ElementId.InvalidElementId:
-        view.ViewTemplateId = DB.ElementId.InvalidElementId
-
-
 def _is_around(view, box):
     """Whether the view is cut by a section box, and by this one."""
     there = view.GetSectionBox() if view.IsSectionBoxActive else None
     if there is None:
         return False
     points = [there.Transform.OfPoint(DB.XYZ(*corner)) for corner in rules.corners(*[(end.X, end.Y, end.Z) for end in (there.Min, there.Max)])]
-    return all(abs(one - other) <= SAME_PLACE for ends in zip(rules.around([(point.X, point.Y, point.Z) for point in points]), box) for one, other in zip(*ends))
+    return all(any(point.DistanceTo(DB.XYZ(*corner)) <= SAME_PLACE for point in points) for corner in rules.corners(*box))
 
 
 def make(doc, title, name, place, box):
@@ -63,11 +61,11 @@ def make(doc, title, name, place, box):
 
     def work():
         view = DB.View3D.CreateIsometric(doc, eid(place["type"]))
-        _without_template(view)             # its type gave it one, which would have a say in all that follows
+        if view.ViewTemplateId != DB.ElementId.InvalidElementId:
+            view.ViewTemplateId = DB.ElementId.InvalidElementId         # its type gave it one, which would have a say in all that follows
         other = doc.GetElement(eid(place["view"])) if place["view"] is not None else None
         if other is not None:
             _put_beside(doc, view, other)
-            _without_template(view)         # a browser can be sorted by it
         _, why = refused(lambda: setattr(view, "Name", name))
         if why:
             raise Refused(u"Revit doesn't take the name {}: {}".format(name, why))
