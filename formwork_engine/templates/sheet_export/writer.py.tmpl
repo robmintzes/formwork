@@ -55,6 +55,7 @@ class Outside(object):
         self.kept_in, self.replaced = "", []        # the folder for files from before, once there is one, and those that are in it: [(their place, where they are, their size)]
         self.alone, self.singles = names.is_alone(choices), ""          # whether only the combined PDF is wanted, and where the single ones wait on this computer until it is there
         self.beside = {}                            # {path of a file that Revit wrote beside a DWG, in small letters: the sheet's number}
+        self.waiting = {}                           # {name of a single PDF that waits on this computer: its files.version_of}
         self.own = set(each["path"].lower() for row in plan["rows"] for each in row["files"].values())
         self.set, self.set_why = None, ""           # the combined PDF while it is made, and why there won't be one
         self.in_set = []                            # the numbers of the sheets that are in it
@@ -106,15 +107,15 @@ class Outside(object):
             self.records.tell(replaced=self.kept_in)
         return self.kept_in
 
-    def _take(self, pairs):
+    def _take(self, pairs, relied=()):
         """Have files take their places, and keep in mind where the ones from before are."""
         away = ()
         try:
-            away = files.put(pairs, self.plan["approved"], self._keep, lambda moves: self.records.add(moves=moves))
+            away = files.put(pairs, self.plan["approved"], self._keep, self.records.plan_moves, relied)
         except files.NotWritten as reason:
             away = reason.away
-            if not reason.is_as_it_was:             # only the report says it otherwise, and Revit can freeze before that is written
-                self.records.tell(troubles=self.records.run.get("troubles", []) + [u"{}".format(reason)])
+            if reason.stuck:
+                self.records.tell(stuck=self.records.run.get("stuck", []) + list(reason.stuck))
             raise
         finally:
             self.replaced += away
@@ -125,11 +126,17 @@ class Outside(object):
         self.records.add(working=[made])
         return made
 
-    def _put_away(self, working):
-        why = files.put_away(working)
+    @staticmethod
+    def _made(working):
+        """{name: files.version_of} of what Revit has just written into a working folder."""
+        return dict((name, version) for version, name in files.listing(working).values())
+
+    def _put_away(self, working, made):
+        """``made`` is what ``_made`` found there, or None when Revit didn't get that far: then all of it is Revit's."""
+        why = files.put_away(working, lambda name, version: made is None or made.get(name) == version)
         if why:
             log(u"Sheet Export: {} is still there: {}", working, why)
-            self.left.append(working)
+            self.left.append((working, why))
 
     # -- PDF
 
@@ -153,16 +160,18 @@ class Outside(object):
 
     def _write_pdf(self, sheet, target, options):
         """Have Revit write a PDF, and put it in its place."""
-        working = self._working(target)
+        working, own = self._working(target), None
         try:
             self.records.add(how="raster" if options.AlwaysUseRaster else "vector")
             if not self.doc.Export(working, List[DB.ElementId]([sheet.Id]), options):
                 raise RuntimeError(u"Revit could not export the sheet, and gives no reason.")
-            made = files.the_pdf(working)
+            own, made = self._made(working), files.the_pdf(working)
             text = self._text_for_set(sheet.SheetNumber, made)
             self._take([(made, target)])
+            if self.alone:
+                self.waiting[os.path.basename(target)] = own[os.path.basename(made)]
         finally:
-            self._put_away(working)
+            self._put_away(working, own)
         if text:
             self._add_to_set(sheet.SheetNumber, text)
 
@@ -212,26 +221,32 @@ class Outside(object):
         """Write a sheet's DWG: [paths of the other files that Revit wrote with it]"""
         sheet, target = self._sheet(row), row["files"]["dwg"]["path"]
         folder, name = os.path.split(target)
-        options, working = self._dwg_options(), self._working(target)
+        options, working, own = self._dwg_options(), self._working(target), None
         try:
             if not self.doc.Export(working, os.path.splitext(name)[0], List[DB.ElementId]([sheet.Id]), options):
                 raise files.NotWritten(u"Revit could not export the sheet, and gives no reason.")
+            own = self._made(working)
             made, others = files.the_dwg(working, name, options.MergedViews)
-            beside = [os.path.join(folder, os.path.basename(other)) for other in others]
-            new = [(other, place) for other, place in zip(others, beside) if place.lower() in self.own or not files.are_same(other, place)]
-            for _, place in new:
-                self._may_be_there(place)
-            self._take(new + [(made, target)])                                      # the sheet's own last, so that what it asks for is there
+            beside, new, relied = [os.path.join(folder, os.path.basename(other)) for other in others], [], []
+            for other, place in zip(others, beside):
+                version = files.version_of(place)
+                if version is not None and place.lower() not in self.own and files.are_same(other, place):
+                    relied.append((place, version))                                 # two sheets can have the same picture
+                else:
+                    self._may_be_there(place, row["files"]["dwg"]["beside"])
+                    new.append((other, place))
+            self._take(new + [(made, target)], relied)                              # the sheet's own last, so that what it asks for is there
             self.beside.update((place.lower(), row["number"]) for place in beside)
             return beside
         finally:
             options.Dispose()
-            self._put_away(working)
+            self._put_away(working, own)
 
-    def _may_be_there(self, place):
-        """Raise NotWritten when a file that Revit wrote with a DWG would take the place of one that the list hasn't named. The DWG asks for it by its name, so it can't get a new one."""
+    def _may_be_there(self, place, named):
+        """Raise NotWritten when a file that Revit wrote with a DWG would take the place of one that the list hasn't ``named`` with it. The DWG asks for it by its name, so it can't get a new one."""
         of, path = self.beside.get(place.lower()), place.lower()
-        whose = u"sheet {}".format(of) if of is not None else u"another sheet" if path in self.own else u"the folder" if path not in self.plan["approved"] and os.path.exists(place) else u""
+        is_named = os.path.basename(path) in [name.lower() for name in named]
+        whose = u"sheet {}".format(of) if of is not None else u"another sheet" if path in self.own else u"the folder" if not is_named and os.path.exists(place) else u""
         if whose:
             raise files.NotWritten(u"Revit wrote {} with it, and {} has another file of that name. Export this sheet into a folder of its own.".format(os.path.basename(place), whose))
 
@@ -272,14 +287,17 @@ class Outside(object):
             self.give_up_set()
             raise files.NotWritten(u"The PDFs were not combined, because these didn't get into it: {}.".format(u", ".join([each for each in numbers if each not in self.in_set]) or u"nobody knows which"))
         target, working = files.free(self.plan["combined"]["part"]) if is_part else self.plan["combined"]["path"], ""
+        own = None
         self.records.begin(combined=True, format="pdf", path=target, title=self.title, year=self.year, reports=self.plan["folders"]["reports"], working=[])
         try:
             self.set.finish("Sheet Export")
             working = self._working(target)
-            self._take([(files.copy_of(self.set.path, working), target)])
+            copy = files.copy_of(self.set.path, working)
+            own = self._made(working)
+            self._take([(copy, target)])
         finally:
             if working:
-                self._put_away(working)
+                self._put_away(working, own)
             self.give_up_set()
             self.records.end()
         return target
@@ -294,7 +312,7 @@ class Outside(object):
 
     def drop_singles(self):
         """The combined PDF has them all."""
-        why = files.delete_singles(self.singles)
+        why = files.delete_singles(self.singles, self.waiting)
         if why:
             log(u"Sheet Export: {} is still there: {}", self.singles, why)
         self.records.tell(singles="")
@@ -305,15 +323,15 @@ class Outside(object):
 
     copy_single = staticmethod(files.copy_of)
 
-    def finish(self):
-        """The report has been written, or can't be. Folders go that nothing got into."""
+    def finish(self, is_reported):
+        """The report has been written, or ``is_reported`` is False. Folders go that nothing got into. What isn't as it should be is told again the next time, as long as it is so."""
         for folder in (self.kept_in, self.singles):
             try:
                 if folder and os.path.isdir(folder) and not os.listdir(folder):
                     os.rmdir(folder)                # Windows refuses it when there is anything in it
             except Exception as error:
                 log(u"Sheet Export: {} is still there: {}", folder, error)
-        self.records.finish()
+        self.records.finish(bool(self.records.run.get("stuck")), is_reported or not self.replaced)
 
     # -- memory
 
@@ -350,7 +368,7 @@ class Outside(object):
         name = names.report_name(self.title, when, folder)
         try:
             for ending, text in ((".txt", runs.story(run, result, self.title, self.year, when)), (".csv", runs.table(run))):
-                made.append(files.write_new(folder, name, ending, text))
+                made.append(files.write_new(folder, name, ending, (u"\ufeff" + text).encode("utf-8")))         # with a mark, or Excel would take it for another alphabet
         except Exception as error:
             return made, words(error)
         return made, ""

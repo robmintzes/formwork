@@ -161,6 +161,9 @@ class PlanTests(unittest.TestCase):
             name = "x" * room + more
             made = plan(there=[("D:\\Out", name + ".pdf")], template=name, sheets=SHEETS[:1])
             self.assertEqual((made["rows"][0]["problems"], made["replaces"]), ([each.format(name) for each in why], 1))
+        name = "x" * (room - 20)
+        made = plan(there=[("D:\\Out", name + "-Level 1 - Finishes and more.dwg")], template=name, sheets=SHEETS[:1], formats=["dwg"], one_dwg=False)
+        self.assertRegex(made["rows"][0]["problems"][0], "-Level 1 - Finishes and more.dwg is there already and can't be kept, because its path would be too long for Windows, by [0-9]+\\.$", "what belongs to a DWG has to fit, too")
         room = 259 - len("D:\\Out\\Single PDFs 2026-12-31 1430 2\\.pdf")
         self.assertTrue(plan(template="x" * room, sheets=SHEETS[:1], combine=True, only_combined=True)["ready"])
         self.assertEqual(plan(template="x" * (room + 1), sheets=SHEETS[:1], combine=True, only_combined=True)["rows"][0]["problems"], ["The path of the PDF is too long for Windows, by 1."])

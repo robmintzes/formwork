@@ -131,6 +131,8 @@ class Run(object):
         except Exception as error:
             words = self.outside.words(error)
             self._ended(row, form, FAILED, time.time() - began, words)
+            if getattr(error, "stuck", ()):         # nobody may miss that in a list of three hundred
+                self.note(words, True)
             self.outside.log(u"{} failed: {}".format(file["path"], words))
             return words
         finally:
@@ -187,7 +189,7 @@ class Run(object):
                 yield
             self.outside.drop_singles()
         except Exception as error:
-            self.singles["why"] = u"Not all single PDFs could be copied into the folder. {} For a week, they are in {}, too.".format(self.outside.words(error), self.outside.singles)
+            self.singles["why"] = u"Not all single PDFs could be copied into the folder. {} All of them are in {}. Delete that folder when you don't need it.".format(self.outside.words(error), self.outside.singles)
             self.note(self.singles["why"], True)
 
     # -- what became of it

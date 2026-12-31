@@ -240,7 +240,8 @@ def plan(choices, sheets, value_of, there, now=None):
             beside = [name for name in (_beside(file["name"], order, found) if file["name"] else []) if ntpath.join(into["dwg"], name).lower() not in taken and not (
                 choices["one_dwg"] and name.endswith(".dwg"))]          # with all in one, Revit makes no DWGs beside it
             file["beside"] = [found[name][1] for name in beside]
-            approved.update((ntpath.join(into["dwg"], name).lower(), found[name][0]) for name in beside)
+            for name in file["beside"]:
+                _is_in_the_way(ntpath.join(into["dwg"], name), found, into["reports"], approved, row["problems"])
             may_replace.update(beside)
     for row in rows:                                        # what is so for both formats is said once
         row["problems"] = [words for at, words in enumerate(row["problems"]) if words not in row["problems"][:at]]

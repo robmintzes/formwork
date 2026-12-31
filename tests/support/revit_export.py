@@ -308,6 +308,11 @@ def system_io(held):
             os.rename(path, place)          # on Windows not over another one
 
         @staticmethod
+        def Replace(new, old, backup):
+            assert backup is None and Path(old).exists() and Path(old).suffix == ".json", "only the tool's own notes are ever written over"
+            os.replace(new, old)
+
+        @staticmethod
         def Copy(source, target):
             assert not Path(target).exists()
             shutil.copy2(source, target)

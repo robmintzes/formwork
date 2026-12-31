@@ -979,9 +979,11 @@ def told(path):
         return files.version_of(path)
     except Exception as error:
         return files.first_line(error)
+def anything(name, version):
+    return True
 listed = files.listing(os.path.dirname(target))
 looks = [listed[os.path.basename(target).lower()] == (files.version_of(target), os.path.basename(target)), told(target + "x"), told(os.path.dirname(target)), told(u"Q:\\nowhere\\a.pdf") != None,
-         files.put_away(u"Q:\\nowhere\\.fw-123456") != "", files.put_away(os.path.join(case["out"], ".fw-123456")), files.listing(case["out"])["dwg"]]
+         files.put_away(u"Q:\\nowhere\\.fw-123456", anything) != "", files.put_away(os.path.join(case["out"], ".fw-123456"), anything), files.listing(case["out"])["dwg"]]
 # Three files that belong together: one from before, one that is new, and one that another program has open, or that has changed
 def together(share, change=None):
     folder = os.path.dirname(target)
@@ -1002,7 +1004,7 @@ def together(share, change=None):
         if lock is not None:
             lock.Close()
     left = [says(place) if os.path.exists(place) else None for place in places]
-    return [said, left, files.put_away(working), os.path.exists(working), sorted(os.listdir(kept)), len(away), [each[3] is not None for each in journal]]
+    return [said, left, files.put_away(working, anything), os.path.exists(working), sorted(os.listdir(kept)), len(away), [each[3] is not None for each in journal]]
 files.WAITS = (0.01,)
 locked, changed, done = together(System.IO.FileShare.Read), together(None, target), None
 write(target, u"AC1032 " + kitchen)
@@ -1010,13 +1012,28 @@ done = together(None)
 # As when Revit froze: a note of a process that is gone, while a file was on its way
 gone = script.records.Records((999999, "1"), window.key)
 working, kept = files.working_folder(os.path.dirname(target)), os.path.join(files.new_folder(case["out"], u"Replaced " + kitchen), os.path.basename(target))
-write(os.path.join(working, "half.dwg"), u"half")
+write(os.path.join(working, os.path.basename(target)), u"half")
 version = files.version_of(target)
 System.IO.File.Move(target, kept)
 gone.begin(sheet="11", number="A-1", name=kitchen, format="dwg", how="", path=target, working=[], index=1, of=2, title=doc.Title, year="2026", reports=case["out"], cad=[{"name": kitchen, "view": "x", "linked": True}])
 gone.add(working=[working], moves=[[target, kept, [4, 5], version]])
 gone.tell(replaced=os.path.dirname(kept))
 later = script.SheetExportWindow(doc, settings).init_data()
+# A report whose name somebody takes at the same moment, a note that is written over, and one that isn't the tool's in a working folder
+write(os.path.join(case["out"], u"Report " + kitchen + u".txt"), u"theirs")
+free, tries = files.free, []
+def taken(path):
+    tries.append(path)
+    return path if len(tries) == 1 else free(path)
+files.free = taken
+report = files.write_new(case["out"], u"Report " + kitchen, ".txt", u"ours".encode("utf-8"))
+files.free = free
+note = os.path.join(case["folder"], "a", "note.json")
+for words in (u"one", u"two"):
+    files.write_over(note, words.encode("utf-8"))
+other = files.working_folder(case["out"])
+write(os.path.join(other, kitchen + u".txt"), u"theirs")
+own = [os.path.basename(report), says(report), says(os.path.join(case["out"], u"Report " + kitchen + u".txt")), says(note), os.listdir(os.path.dirname(note)), files.put_away(other, lambda name, version: False)]
 restored = [os.path.exists(target), says(kept)]
 memory = window.outside.memory()
 script.writer.ENOUGH = 1e6
@@ -1030,7 +1047,7 @@ def there():
     return sorted(found)
 result = {"text": dumps({"title": data["title"], "problems": plan["problems"], "begun": begun, "result": first, "events": [name for name, _ in window.heard], "files": [each for name, each in window.heard if name == "export_file"],
                          "again": again[3].heard[-1][1], "folder": again[0]["folder"], "known": known, "unfinished": later["unfinished"], "restored": restored, "memory": memory, "low": low, "there": there(),
-                         "left": os.path.exists(working), "looks": looks, "locked": locked, "changed": changed, "done": done, "ctypes": "ctypes" in sys.modules}).encode("unicode_escape")}
+                         "left": os.path.exists(working), "looks": looks, "own": own, "locked": locked, "changed": changed, "done": done, "ctypes": "ctypes" in sys.modules}).encode("unicode_escape")}
 """
 
 # BIM Help, with names that aren't ASCII in the mail. Nothing is opened: only whether Windows could be asked.
@@ -2103,6 +2120,7 @@ class IronPythonWebHostTests(unittest.TestCase):
         combined = Reader((out / "PDF" / "Set.pdf").read_bytes())
         self.assertEqual([combined.objects[combined.ref(page, "/Contents")].rpartition("% ")[2][:128] for page in combined.pages], ["".join(map(chr, range(128, 256)))] * 2, details)
         self.assertEqual(found["known"], [True, False, False], details)
+        self.assertEqual(found["own"], [f"Report {kitchen} 2.txt", "ours", "theirs", "two", ["note.json"], f"it has something in it that isn't from Sheet Export: {kitchen}.txt"], details)
         self.assertEqual(found["looks"], [True, None, "There is a folder named DWG.", True, True, "", [None, "DWG"]], details)
         self.assertEqual(found["locked"], [f"A-1 {kitchen}.dwg is open in another program. Close it there, then export again.", ["the same for all", None, f"AC1032 {kitchen}"], "", False, [], 0, [True, False, True]], details)
         self.assertEqual(found["changed"], [f"A-1 {kitchen}.dwg has changed since the list was made, so it isn't replaced.", ["the same for all", None, "changed"], "", False, [], 0, []], details)
@@ -2114,7 +2132,7 @@ class IronPythonWebHostTests(unittest.TestCase):
             f"Files from before that it had replaced are in {before}.", f"CAD that may be on it: {kitchen}."], details)
         self.assertEqual(found["memory"], "", details)
         self.assertRegex(found["low"], r"^Only [0-9.]+ GB of memory are left, and Revit uses [0-9]+ GB\.", details)
-        self.assertEqual([name for name in found["there"] if not name.startswith(("_Export Reports\\", "Before ", "Replaced ")) and "stopped" not in name], [
+        self.assertEqual([name for name in found["there"] if not name.startswith(("_Export Reports\\", "Before ", "Replaced ", "Report ", ".fw-")) and "stopped" not in name], [
             "DWG", "DWG\\A-1 A₀.dwg", "DWG\\A-2 A₀.dwg", "DWG\\A-2 Bath.dwg", "DWG\\logo.png", "DWG\\new.png", "PDF", f"PDF\\A-1 {kitchen}.pdf", "PDF\\A-2 Bath.pdf", "PDF\\Set incomplete.pdf",
             "PDF\\Set.pdf", "_Export Reports"], details)
 

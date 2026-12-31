@@ -271,10 +271,10 @@ class SheetExportWindow(WebToolWindow):
     def _finish(self):
         """Write the report, and tell the page how it ended."""
         run, outside = self.run, self.outside
-        for folder in outside.left:
-            run.note(u"{} could not be deleted. Only what Revit wrote is in there.".format(folder), True)
+        for folder, why in outside.left:
+            run.note(u"{} could not be deleted: {}".format(folder, why if why[-1:] == "." else why + u"."), True)
         reports, why = outside.report(run, run.result())
-        outside.finish()
+        outside.finish(not why)
         self.steps, self._listed = None, {}
         result = run.result(reports, why)
         self.may_open.update([result["folder"]] + reports + [each["path"] for each in run.files] + [each["path"] for each in (run.combined,) if each and each["path"]] + [

@@ -26,8 +26,9 @@ WEEK = 7 * 24 * 3600.0
 
 
 class NotWritten(Exception):
-    """Why a file isn't there, in a sentence. ``away`` are files from before that are not in their places: [(their place, where they are, their size)]. ``is_as_it_was`` is whether everything else is."""
-    away, is_as_it_was = (), True
+    """Why a file isn't there, in a sentence. ``away`` are files from before that are not in their places: [(their place, where they are, their size)]. ``stuck`` is what ``put`` told its journal, when not all of it
+    is as it was before."""
+    away, stuck = (), ()
 
 
 class Changed(Exception):
@@ -56,14 +57,14 @@ def _patiently(work):
     for wait in WAITS:
         try:
             return work()
-        except NotWritten:
+        except (NotWritten, Changed):
             raise
         except Exception:
             time.sleep(wait)
     return work()
 
 
-def _random(length):
+def random_name(length):
     """Not with uuid: that brings ctypes along, which has harmed Revit on .NET 10."""
     return binascii.hexlify(os.urandom(length // 2)).decode("ascii")
 
@@ -104,7 +105,7 @@ def listing(folder):
 def working_folder(folder):
     """A new, empty folder in ``folder``, for this tool alone."""
     while True:
-        path = os.path.join(folder, ".fw-" + _random(6))
+        path = os.path.join(folder, ".fw-" + random_name(6))
         if not os.path.exists(path):
             os.mkdir(path)
             return path
@@ -117,20 +118,28 @@ def new_folder(folder, name):
     return path
 
 
-def put_away(path, is_known=True):
-    """Delete a working folder with the files in it, which Revit has made there. Returns "", or why it is still there. When a frozen Revit left it, it isn't ``is_known`` what is in there: then nothing goes that is older
-    than the folder itself, by the same clock, but for the combined PDF, which keeps the time that it had. Refuses any other folder."""
+def put_away(path, is_own):
+    """Delete a working folder with the files in it that Revit has made there. Returns "", or why it is still there. ``is_own(name, version_of)`` says of a file whether it is one of those. Any other stays, and the
+    folder with it. Refuses any other folder."""
     if WORKING.match(os.path.basename(path)) is None:
         raise ValueError(u"{} is not a working folder of Sheet Export, so it stays.".format(path))
+    return _emptied(path, is_own)
+
+
+def _emptied(path, is_own):
+    """Delete a folder of this tool with its own files in it. Returns "", or why it is still there."""
     try:
         if not is_there(path):
             return ""
-        about = DirectoryInfo(path)
-        if not is_known and any(version is None or version[1] < about.CreationTimeUtc.Ticks for name, (version, _) in listing(path).items() if SET.match(name) is None):
-            return u"it has files that are older than the export"
-        for name in os.listdir(path):
-            _patiently(lambda: File.Delete(os.path.join(path, name)))
-        _patiently(lambda: os.rmdir(path))
+        others = []
+        for version, name in sorted(listing(path).values(), key=lambda each: each[1]):
+            if version is not None and is_own(name, version):
+                _patiently(lambda: File.Delete(os.path.join(path, name)))
+            else:
+                others.append(name)
+        if others:
+            return u"it has something in it that isn't from Sheet Export: {}".format(u", ".join(others))
+        _patiently(lambda: os.rmdir(path))              # Windows refuses it when there is anything in it
         return ""
     except Exception as error:
         return first_line(error)
@@ -141,7 +150,7 @@ def why_not(folder):
     try:
         if not os.path.isdir(folder):
             os.makedirs(folder)
-        return put_away(working_folder(folder)) and u"Files can be written into {}, but not deleted.".format(folder)
+        return put_away(working_folder(folder), lambda *_: False) and u"Files can be written into {}, but not deleted.".format(folder)
     except Exception as error:
         return u"{} can't be written to: {}".format(folder, words(error))
 
@@ -149,20 +158,17 @@ def why_not(folder):
 # -- the combined PDF while it is made -----------------------------------------------------------------
 
 def _own_place(folder, name):
-    """A path in this computer's own folder of the tool. What a frozen Revit has left there goes a week after something was last written to it."""
+    """A path in this computer's own folder of the tool. A combined PDF that a frozen Revit has left there goes a week after something was last written to it."""
     if not os.path.isdir(folder):
         os.makedirs(folder)
     for each in os.listdir(folder):
         path = os.path.join(folder, each)
         try:
-            if os.path.getmtime(path) < time.time() - WEEK:
-                if SET.match(each):
-                    delete_set(path)
-                elif SINGLES.match(each):
-                    delete_singles(path)
+            if SET.match(each) and os.path.getmtime(path) < time.time() - WEEK:
+                delete_set(path)
         except Exception:               # another Revit has just deleted it
             continue
-    return os.path.join(folder, name.format(_random(12)))
+    return os.path.join(folder, name.format(random_name(12)))
 
 
 def new_set(folder):
@@ -188,21 +194,11 @@ def delete_set(path):
         return first_line(error)
 
 
-def delete_singles(path):
-    """The same for a folder of ``new_singles``, with all that is in it."""
+def delete_singles(path, own):
+    """The same for a folder of ``new_singles``, with the files in it that are still as they were made: ``own`` is {name: version_of}."""
     if SINGLES.match(os.path.basename(path)) is None:
         raise ValueError(u"{} is not a folder that Sheet Export was working in, so it stays.".format(path))
-    try:
-        for name in os.listdir(path):
-            each = os.path.join(path, name)
-            if WORKING.match(name):
-                put_away(each)
-            else:
-                _patiently(lambda: File.Delete(each))
-        _patiently(lambda: os.rmdir(path))
-        return ""
-    except Exception as error:
-        return first_line(error)
+    return _emptied(path, lambda name, version: own.get(name) == version)
 
 
 def copy_of(path, folder):
@@ -255,17 +251,22 @@ def are_same(one, other):
 # -- putting files in their places ---------------------------------------------------------------------
 
 def _move(path, place, version):
-    """Give a file another place, where nothing may be. Raises when it can't, or Changed when it isn't that ``version`` anymore."""
-    if version_of(path) != version:
-        raise Changed()
+    """Give a file another place, where nothing may be. Returns when that ``version`` of it is there. Raises when it can't, or Changed when it isn't that one anymore, or when another one has got there."""
+    def has_gone():                     # a server can do it, and the answer gets lost
+        return version_of(path) is None and version_of(place) == version
 
-    def work():
+    def work():                         # looks anew each time: while it waits, somebody can put another file there
+        if version is None or version_of(path) != version:
+            if version is not None and has_gone():
+                return
+            raise Changed()
         try:
             File.Move(path, place)      # Windows refuses it when there is something
         except Exception:
-            if version_of(path) is None and version_of(place) == version:
-                return                  # a server can do it, and the answer gets lost
-            raise
+            if not has_gone():
+                raise
+        if version_of(place) != version:
+            raise Changed()             # somebody wrote to it at that very moment
     _patiently(work)
 
 
@@ -290,48 +291,72 @@ def _before(target, approved):
 
 
 def _undo(moves):
-    """Take moves back, [(from, to, version)], the last one first. Returns {from: whether it is certain that the file is there} of those that can't be: somebody has changed it since, something else is in its old
-    place, or nobody can tell."""
+    """Take moves back, [(from, to, version, whether it is a file from before)], the last one first. A new file only leaves its place when it is still the one that was put there. One from before goes back also when
+    somebody has written to it meanwhile. Returns {from: True when the file is certainly not back, or False when nobody can tell}."""
     stuck = {}
-    for path, place, version in reversed(moves):
-        is_certain = False
+    for path, place, version, is_old in reversed(moves):
         try:
-            if version_of(place) is not None:       # else it never went
-                is_certain = True
-                _move(place, path, version)
+            now = version_of(place)
+            if now is not None and (is_old or now == version):
+                _move(place, path, now)
+        except Changed:
+            _give_back(path, place)
         except Exception:
-            stuck[path] = is_certain
+            pass                        # what has become of it is looked up now, at both ends
+        try:
+            here, there = version_of(path), version_of(place)
+            if is_old and here is None or is_old and here != version and there is not None:
+                stuck[path] = there is not None         # at neither end: then nobody can tell
+            elif not is_old and there == version:
+                stuck[path] = True
+        except Exception:
+            stuck[path] = False
     return stuck
 
 
-def put(pairs, approved, keep, journal):
+def _give_back(path, place):
+    """Another file has come along into the working folder, because somebody put it in the place at that very moment. It isn't this tool's."""
+    try:
+        _move(path, place, version_of(path))
+    except Exception:
+        pass                            # it stays in the working folder then, and that stays, too: see put_away
+
+
+def put(pairs, approved, keep, journal, relied=()):
     """Have files, [(path in a working folder, its place)], take their places: all of them or none. A file that is there moves into the folder that ``keep()`` gives, and stays there. Only those do that are in
     ``approved``, {path in small letters: the version_of it that the user has heard of}. ``journal`` hears before the first move what is going to happen: [[place, where the one from before goes or "", version of the
-    new one, that of the old one or None]]. Returns the files from before: [(their place, where they are now, their size)]. Otherwise raises NotWritten, and all is as it was, or the sentence says what isn't."""
+    new one, that of the old one or None]], and raises when that can't be written down. ``relied`` are files that are in their places already, [(place, version_of)], and have to be there in the end. Returns the files
+    from before: [(their place, where they are now, their size)]. Otherwise raises NotWritten, and all is as it was, or the sentence says what isn't."""
     steps = [(path, place, version_of(path), _before(place, approved)) for path, place in pairs]
+    for _, place, new, _ in steps:
+        if new is None:
+            raise NotWritten(u"The new {} was taken away before it got to its place.".format(os.path.basename(place)))
     folder = keep() if any(old is not None for _, _, _, old in steps) else ""
     steps = [(path, place, free(os.path.join(folder, os.path.basename(place))) if old is not None else "", new, old) for path, place, new, old in steps]
-    journal([[place, kept, new, old] for _, place, kept, new, old in steps])
+    rows = [[place, kept, new, old] for _, place, kept, new, old in steps]
+    journal(rows)
     moves = []
     try:
         for path, place, kept, new, old in steps:
             if old is not None:
-                moves.append((place, kept, old))
+                moves.append((place, kept, old, True))
                 _move(place, kept, old)
-                if version_of(kept) != old:         # somebody wrote to it at that very moment
-                    raise Changed()
-            moves.append((path, place, new))
+            moves.append((path, place, new, False))
             _move(path, place, new)
+        for place, version in relied:
+            if version_of(place) != version:
+                raise NotWritten(u"{}, which belongs to it, was changed or taken away meanwhile.".format(os.path.basename(place)))
     except Exception as error:
-        raise _not_put(steps, _undo(moves), _why(error, moves[-1], steps))
+        raise _not_put(steps, _undo(moves), _why(error, moves[-1]), rows)
     return [(place, kept, old[0]) for _, place, kept, _, old in steps if old is not None]
 
 
-def _why(error, move, steps):
+def _why(error, move):
     """Why a move didn't work, in a sentence."""
-    path, place, _ = move
-    is_old = path in [target for _, target, _, _, _ in steps]
+    path, place, _, is_old = move
     name = os.path.basename(path if is_old else place)
+    if isinstance(error, NotWritten):
+        return u"{}".format(error)
     if isinstance(error, Changed):
         return (u"{} has changed since the list was made, so it isn't replaced." if is_old else u"{} was changed by something else on its way to its place.").format(name)
     if _is_in_use(error):
@@ -339,7 +364,7 @@ def _why(error, move, steps):
     return u"{} can't be {}. {}".format(name, u"replaced" if is_old else u"put in its place", words(error))
 
 
-def _not_put(steps, stuck, why):
+def _not_put(steps, stuck, why, rows):
     """The NotWritten for files that didn't take their places, with what is not as it was before."""
     new = [os.path.basename(place) for path, place, _, _, _ in steps if stuck.get(path)]
     away = [(place, kept, old[0]) for _, place, kept, _, old in steps if old is not None and stuck.get(place)]
@@ -348,12 +373,12 @@ def _not_put(steps, stuck, why):
     if new:
         parts.append(u"New already: {}.".format(u", ".join(new)))
     if away:
-        parts.append(u"In {} now, from before: {}.".format(os.path.dirname(away[0][1]), u", ".join(os.path.basename(place) for place, _, _ in away)))
+        parts.append(u"In {} now, from before: {}.".format(os.path.dirname(away[0][1]), u", ".join(os.path.basename(kept) for _, kept, _ in away)))
     if unclear:
         folders = sorted(set(os.path.dirname(kept) for _, _, kept, _, _ in steps if kept))
         parts.append(u"Nobody can tell now what became of {}. Look there again{}.".format(u", ".join(unclear), u", and in {}".format(folders[0]) if folders else u""))
     made = NotWritten(u" ".join(parts))
-    made.away, made.is_as_it_was = away, not stuck
+    made.away, made.stuck = away, rows if stuck else ()
     return made
 
 
@@ -366,9 +391,30 @@ def free(path):
     return found
 
 
-def write_new(folder, name, ending, text):
-    """Write a text under a name that is free. It has a mark at its start, or Excel would take it for another alphabet. Returns its path."""
-    path = free(os.path.join(folder, name + ending))
-    with io.open(path, "w", encoding="utf-8-sig", newline="") as stream:
-        stream.write(text)
-    return path
+def write_new(folder, name, ending, data):
+    """Write a file, of bytes, under a name that is free, also when somebody else takes that name at the same moment. Returns its path."""
+    while True:
+        path = free(os.path.join(folder, name + ending))
+        try:
+            handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0))       # which never opens one that is there
+        except Exception:
+            if os.path.exists(path):
+                continue
+            raise
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+        return path
+
+
+def write_over(path, data):
+    """Write one of this tool's own notes on this computer, so that there is always a whole one: the one from before, or this one."""
+    if not os.path.isdir(os.path.dirname(path)):
+        os.makedirs(os.path.dirname(path))
+    if not os.path.exists(path):
+        with io.open(path, "wb") as stream:
+            stream.write(data)
+        return
+    other = path + ".new"
+    with io.open(other, "wb") as stream:
+        stream.write(data)
+    _patiently(lambda: File.Replace(other, path, None))
