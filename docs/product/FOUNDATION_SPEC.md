@@ -93,6 +93,8 @@ none has had its live Revit check.
 | `grid-bubbles` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `crop-adjust` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `copy-scope-boxes` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
+| `align-scope-box` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
+| `align-section-box` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `3d-by-workset` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `3d-by-scope-box` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `material-legend` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
@@ -907,6 +909,7 @@ fragment, a guide and light and dark icons, and nothing it shares with another t
 | `changes.py` | Transactions that do all of their work or none, and calls that Revit may turn down |
 | `line_elements.py` | Draws lines in the place of a model, detail or symbolic line, with its settings |
 | `words.py` | Names in the order people count in, and counted nouns |
+| `projects.py` | What a project is known by: its central model, or its file |
 | `remembered.py` | Keeps a tool's settings for the next time, for one user on one computer |
 
 A window opens no larger than the primary screen's work area, whatever size the tool asks for.

@@ -175,16 +175,6 @@ def signs_of(doc, name):
     return found
 
 
-def key_of(doc):
-    """What a project is remembered by: its central model, or its file. "" for one that was never saved."""
-    if doc.IsModelInCloud:
-        cloud = doc.GetCloudModelPath()
-        return u"cloud:{}/{}".format(cloud.GetProjectGUID(), cloud.GetModelGUID())
-    central = doc.GetWorksharingCentralModelPath() if doc.IsWorkshared else None
-    has_one = central is not None and not central.Empty             # a detached copy has none, and neither has a project whose worksets are new
-    return ((DB.ModelPathUtils.ConvertModelPathToUserVisiblePath(central) if has_one else "") or doc.PathName or "").lower()
-
-
 # -- what is looked up once --------------------------------------------------------------------
 
 def has_closed_worksets(doc):

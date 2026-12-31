@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-align-scope-box] {{ tab_display }} scope box direction
+
+## [TB-{{ tab_id }}-align-scope-box-views] Views Panel
+
+```yaml
+tools:
+  - id: align-scope-box
+    display_name: Align Scope Box
+    type: PushButton
+    category: views
+    risk: Medium
+    requires_confirmation: false
+    lifecycle_stage: sandbox
+    description: Turn a scope box in plan, about its center and by the smallest angle, until it is in line with a clicked wall, grid, line, edge or face, also one in a link. One undoable step.
+    source_path: {{ button_path }}
+```

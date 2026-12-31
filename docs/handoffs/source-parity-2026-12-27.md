@@ -1,7 +1,7 @@
 # Source parity and tool ports
 
-Merged to `main` on Rob's word: PRs #11, #12, #14 to #29 and #31 to #34 on 2026-12-29, and #35 on 2026-12-30, with merge commits, so the commit ids in the records stay
-valid. Every tool that Rob has cleared is in. Open since then: `robmintzes/link-owner`, whose model a link is in Tag Doctor.
+Merged to `main` on Rob's word: PRs #11, #12, #14 to #29 and #31 to #34 on 2026-12-29, and #35 and #36 on 2026-12-30, with merge commits, so the commit ids in the records stay
+valid. That was the first wave, 21 buttons. The second one is below.
 
 ## Goal
 
@@ -22,6 +22,16 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - **Pattern Studio is in,** with pyRevit's engine as it is. A clean-room replacement was started
   and stopped the same day; it stays on `robmintzes/pattern-engine`, unmerged.
 
+## The second wave
+
+Rob, 2026-12-30, on the 15 buttons that were left:
+
+- **Go:** Sheet Export ("absolutely yes"), Align Scope Box and Align Section Box, 3D by Selection, Curve Boolean, Custom Spot Elevation, the level tools (FFL/TOS Pair, Create FFL, Create TOS), Show RG Grids & Levels Only.
+- **With a condition:** for the level tools and the grids one, Rockwell's names, level heads, offset parameter and workset have to become settings that any firm can adapt. Rob wants to work out how together: show the
+  design before building.
+- **Not ready, wait for Rob:** Template Modifier, Move View, Align Viewport, Model Exporter, Wall Studio.
+- One pull request for each tool or pair. Order: the Align pair, 3D by Selection, Curve Boolean, Custom Spot Elevation; then the ones with settings, and Sheet Export.
+
 ## State
 
 - `tools/source_parity.py` compares every ported file with its pin; the map is
@@ -33,7 +43,7 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 
 ## Open
 
-1. **Live runs, ready to do, on throwaway models.** `D:/Live Check/BIMxBert` holds the PR #35 version, and Rob's pyRevit
+1. **Live runs, ready to do, on throwaway models.** `D:/Live Check/BIMxBert` holds the PR #36 version, and Rob's pyRevit
    loads that folder (settings backed up beside the original as
    `pyRevit_config.ini.bak-2026-12-27-before-bimxbert-live-check`). In Revit 2024 to 2027: Web Tool
    Demo first, then Array Along Path, Copy Filters, InPlace to Loadable, Renumber Along Path,
@@ -76,6 +86,10 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
    view-template tools, which is when the question starts to matter. Rob asked for the pros and cons of moving all of
    Formwork to GPL-3.0; the advice given was to keep the split (it would reach the tools firms build on the kit, and
    is hard to undo).
+7. **Sheet Export** (R30, `robmintzes/sheet-export`, PR #37) isn't in yet. Three reviews found ways to lose an issued file, all of them where it replaces one. On Rob's word of 2026-12-31 it will keep every file it
+   replaces, gets one more review, and goes in after the others. The original has the same bugs: design-technology #894.
+8. **Align Scope Box and Align Section Box:** no other model has seen the fixes of the second round. In Revit, look first at a wall in a family that is mirrored, at a line in a linked drawing, and at
+   what the grids and crops of a scope box do when it turns. The original chooses the wrong direction in the same cases: design-technology #895.
 
 ## Incremental Edit Log
 
@@ -147,3 +161,4 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 - 2026-12-30: PR #35 merged, and the Live Check folder made anew from it. Tag Doctor: whose model a link is, by Opus. Code reviewed by Gemini 4 Neon (5 findings, most of them a
   convincing guess that was wrong), interface by Claude Fable 5.2 (9 findings); all fixed but one small one, about forced colors. Fable's re-check found 6 more, all in the guess or the
   words around it, fixed with tests. No other model has seen those last fixes.
+- 2026-12-30: Align Scope Box and Align Section Box, which are one tool with two buttons and have no window. All of it by Opus. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon.

@@ -217,7 +217,7 @@ class OwnerTests(ToolCase):
         """A guess is never worth a list."""
         def refuse(*_):
             raise RuntimeError("No.")
-        with mock.patch.object(type(self.doc), "ProjectInformation", property(refuse, lambda *_: None), create=True), mock.patch.object(self.script.reader, "key_of", refuse):
+        with mock.patch.object(type(self.doc), "ProjectInformation", property(refuse, lambda *_: None), create=True), mock.patch.object(self.script, "key_of", refuse):
             links = self.links(self.look())
             self.window.set_owner("ARCH", "ours")
         self.assertEqual((links["Harbor_AOR_0101880"], links["Harbor_FFE"][0]), (("theirs", "Its worksets aren't named like this project's: Core, Shell."), "ours"))

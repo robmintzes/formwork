@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-align-section-box] {{ tab_display }} section box direction
+
+## [TB-{{ tab_id }}-align-section-box-views] Views Panel
+
+```yaml
+tools:
+  - id: align-section-box
+    display_name: Align Section Box
+    type: PushButton
+    category: views
+    risk: Low
+    requires_confirmation: false
+    lifecycle_stage: sandbox
+    description: Turn the section box of the active 3D view in plan, about its center and by the smallest angle, until it is in line with a clicked wall, grid, line, edge or face, also one in a link. One undoable step.
+    source_path: {{ button_path }}
+```

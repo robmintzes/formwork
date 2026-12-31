@@ -1,0 +1,238 @@
+# -*- coding: utf-8 -*-
+"""Align Scope Box and Align Section Box: what the user picks to align to.
+
+A click on anything in the model gives the edge, the line or the flat face under it. Revit can't pick in the model and in a link with the same click, so Esc goes on to the links when there are any, and there an
+element's own line counts. One element that is selected already is taken without a click.
+"""
+from __future__ import absolute_import, division, print_function
+
+from Autodesk.Revit.DB import (
+    Curve, CurveElement, Edge, ElementId, ElementReferenceType, Face, FilteredElementCollector, GeometryInstance, Grid, Instance, Level, LocationCurve, Options, PlanarFace, ReferencePlane, RevitLinkInstance, Transform,
+    ViewPlan)
+from Autodesk.Revit.Exceptions import ArgumentException, InvalidOperationException, OperationCanceledException
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+from System.Collections.Generic import List
+from {{ package }}.log import log
+import {{ ns }}_align_angles as angles
+
+__author__ = {{ author_literal }}
+
+NO_LINE = u"It has no line to go by. Click one of its edges or faces instead."
+CURVED = u"That face is curved. Click one of its straight edges, or a flat face."
+WHOLE_LINK = u"That was a linked model as a whole. Start again, and press Esc once to click something in a linked model."
+NOWHERE = u"Nothing can be picked in this view. Open a plan or a 3D view."
+IN_MODEL, IN_LINK = "Click a line, an edge or a face to align to", "Click a wall, a grid or a line in a linked model"
+MOST_FRAMES = 5000              # places that are looked at. A drawing can have more blocks than that, and then nobody knows whether the right one is among them
+
+
+class Reference(object):
+    """What to align to: its ``direction`` in plan, and its ``name`` to say."""
+
+    def __init__(self, direction, name):
+        self.direction, self.name = direction, name
+
+
+def name_of(element, link=None):
+    """Such as "Grid C" or "Walls: Generic 6 (in Base Building)"."""
+    kind = u"Grid" if isinstance(element, Grid) else u"Reference plane" if isinstance(element, ReferencePlane) else element.Category.Name if element.Category is not None else u"Element"
+    own = getattr(element, "Name", None) or u""
+    text = u"{}{}{}".format(kind, u" " if isinstance(element, (Grid, ReferencePlane)) else u": ", own) if own else kind
+    return u"{} (in {})".format(text, link) if link else text
+
+
+def _triple(point):
+    return point.X, point.Y, point.Z
+
+
+# -- the line that an element stands for ------------------------------------------------------------------
+
+def _along(curve, frame):
+    """The direction of a curve that lies in ``frame``, which brings it to its place in the model."""
+    if not curve.IsBound:
+        raise angles.NoDirection(angles.CLOSED)
+    return angles.between(*[_triple(frame.OfPoint(curve.GetEndPoint(end))) for end in (0, 1)])
+
+
+def of_element(element, frame=None, link=None):
+    """By the element's own line: a grid, a reference plane, a line, and what is drawn along one, such as a wall, a beam or a duct. ``frame`` brings what is in a link to its place in the model."""
+    frame = frame or Transform.Identity
+    if isinstance(element, ReferencePlane):         # its ends lie in the view that it was drawn in, which can be a section
+        direction = angles.along_face(_triple(frame.OfVector(element.Normal)))
+    elif isinstance(element, (Grid, CurveElement)):
+        direction = _along(element.Curve if isinstance(element, Grid) else element.GeometryCurve, frame)
+    elif isinstance(element.Location, LocationCurve):
+        direction = _along(element.Location.Curve, frame)
+    else:
+        raise angles.NoDirection(NO_LINE)
+    return Reference(direction, name_of(element, link))
+
+
+def has_line(element):
+    """Whether an element, or None, has a line that a box can be aligned to."""
+    try:
+        return bool(of_element(element))
+    except Exception:
+        return False
+
+
+# -- a click in the model -----------------------------------------------------------------------------------
+
+def _quietly(work):
+    """What a question to Revit returns, or None when it has no answer."""
+    try:
+        return work()
+    except Exception as error:
+        log(u"Align: Revit doesn't say: {}", error)
+        return None
+
+
+def _frames(element, base):
+    """All that can bring a piece of geometry of an element to its place in the model. Revit gives what is in a family, or in a CAD drawing, as it lies in there or as it lies in the model, and doesn't say which. A
+    family can have others in it, and it can be mirrored, which only the transforms of its geometry tell. Raises when it can't look at all of them: one that is missing could be the right one."""
+    found = [base]
+
+    def go_through(geometry, frame):
+        for each in geometry or []:
+            if isinstance(each, GeometryInstance):
+                if len(found) >= MOST_FRAMES:
+                    raise angles.NoDirection(angles.UNCLEAR)
+                found.append(frame.Multiply(each.Transform))
+                go_through(each.GetSymbolGeometry(), found[-1])
+    if isinstance(element, Instance):
+        found.append(base.Multiply(element.GetTotalTransform()))
+        go_through(element.get_Geometry(Options()), base)
+    return found
+
+
+def _outline(geometry):
+    """[paths of points] of a line, or of the edge of a face and its holes."""
+    if isinstance(geometry, Curve):
+        return [list(geometry.Tessellate())]
+    return [[point for edge in loop for point in edge.AsCurveFollowingFace(geometry).Tessellate()] for loop in geometry.EdgeLoops]
+
+
+def _distances(geometry, frames, point, from_above):
+    """How far a click is from an edge, a line or a face, for each frame that it could lie in. In a plan, Revit's point has no height that means anything."""
+    if from_above:
+        outline, measure = _outline(geometry), angles.from_path if isinstance(geometry, Curve) else None
+        placed = [[[_triple(frame.OfPoint(each)) for each in path] for path in outline] for frame in frames]
+        return [measure(_triple(point), paths[0]) if measure else angles.from_loops(_triple(point), paths) for paths in placed]
+    here = [frame.Inverse.OfPoint(point) for frame in frames]
+    if isinstance(geometry, Curve):
+        return [geometry.Distance(each) for each in here]
+    met = [geometry.Project(each) for each in here]             # None beside the face
+    return [each.Distance if each is not None else float("inf") for each in met]
+
+
+def _clear_direction(doc, element, base, geometry, point):
+    """The direction of a piece of geometry, when all the places in which it can be and in which the click is on it agree."""
+    frames = _frames(element, base)
+    distances = _distances(geometry, frames, point, isinstance(doc.ActiveView, ViewPlan)) if len(frames) > 1 and point is not None else [0.0] * len(frames)
+    return angles.the_one([(distance, _direction(geometry, frame)) for distance, frame in zip(distances, frames)])
+
+
+def _direction(geometry, frame):
+    """The direction of an edge, a line or a flat face, or why it has none."""
+    try:
+        return _along(geometry, frame) if isinstance(geometry, Curve) else angles.along_face(_triple(frame.OfVector(geometry.FaceNormal)))
+    except angles.NoDirection as reason:
+        return reason
+
+
+def of_click(doc, clicked):
+    """By the edge, the line or the flat face under a click, or by an element that is a line itself."""
+    element, base, link, inside = doc.GetElement(clicked.ElementId), Transform.Identity, None, clicked
+    if isinstance(element, RevitLinkInstance):
+        source, base = element.GetLinkDocument(), element.GetTotalTransform()
+        if source is None or clicked.LinkedElementId == ElementId.InvalidElementId:
+            raise angles.NoDirection(WHOLE_LINK)
+        element, link, inside = source.GetElement(clicked.LinkedElementId), source.Title, _quietly(clicked.CreateReferenceInLink)
+    if element is None:
+        raise angles.NoDirection(angles.UNCLEAR)
+    if isinstance(element, Level):
+        raise angles.NoDirection(angles.FLAT)
+    if isinstance(element, (Grid, ReferencePlane, CurveElement)):       # Revit could give a line of it that only lies in this view
+        return of_element(element, base, link)
+    geometry = _quietly(lambda: element.GetGeometryObjectFromReference(inside)) if inside is not None else None
+    if isinstance(geometry, Edge):
+        geometry = geometry.AsCurve()
+    log(u"Align: a click on {} gave {}", name_of(element, link), type(geometry).__name__)
+    if isinstance(geometry, Face) and not isinstance(geometry, PlanarFace):
+        raise angles.NoDirection(CURVED)
+    if isinstance(geometry, Curve) and not geometry.IsBound:
+        raise angles.NoDirection(angles.CLOSED)
+    if isinstance(geometry, (Curve, PlanarFace)):
+        try:
+            return Reference(_clear_direction(doc, element, base, geometry, clicked.GlobalPoint), name_of(element, link))
+        except angles.NoDirection:
+            raise
+        except Exception as error:
+            log(u"Align: Revit doesn't say how {} lies: {}", name_of(element, link), error)
+            raise angles.NoDirection(angles.UNCLEAR)
+    if clicked.ElementReferenceType != ElementReferenceType.REFERENCE_TYPE_NONE:            # Revit can't find what was clicked. A wall's own line is no help then: it could have been a slanted reveal
+        raise angles.NoDirection(angles.UNCLEAR)
+    return of_element(element, base, link)
+
+
+# -- picking -----------------------------------------------------------------------------------------------
+
+class InLink(ISelectionFilter):
+    """Only what has a line, in a link."""
+
+    def __init__(self, doc):
+        self.doc = doc
+
+    def AllowElement(self, element):
+        return isinstance(element, RevitLinkInstance)
+
+    def AllowReference(self, reference, point):
+        link = self.doc.GetElement(reference.ElementId)
+        source = link.GetLinkDocument() if isinstance(link, RevitLinkInstance) else None
+        element = source.GetElement(reference.LinkedElementId) if source is not None else None
+        return has_line(element)
+
+
+def in_view(doc, more):
+    """The elements that the open view shows, asked for by ``more(collector)``. None of them in a schedule and the like."""
+    try:
+        return list(more(FilteredElementCollector(doc, doc.ActiveView.Id)))
+    except ArgumentException as error:
+        log(u"Align: this view shows no elements: {}", error)
+        return []
+
+
+def picked(work):
+    """One pick in Revit. Raises OperationCanceledException when the user doesn't want to."""
+    try:
+        return work()
+    except InvalidOperationException as error:
+        log(u"Align: picking failed: {}", error)
+        raise angles.NoDirection(NOWHERE)
+
+
+def _selected(uidoc):
+    """The element that is selected, when it is just one and has a line. It isn't selected anymore afterwards."""
+    found = [uidoc.Document.GetElement(key) for key in uidoc.Selection.GetElementIds()]
+    if len(found) != 1 or not has_line(found[0]):
+        return None
+    uidoc.Selection.SetElementIds(List[ElementId]())
+    return found[0]
+
+
+def pick(guide, uidoc):
+    """The ``Reference`` that the user picks, as the first step of a SelectionGuide. Raises OperationCanceledException when they don't want to, and angles.NoDirection when it is of no use."""
+    doc, selected = uidoc.Document, _selected(uidoc)
+    if selected is not None:
+        return of_element(selected)
+    linked = any(link.GetLinkDocument() is not None for link in in_view(doc, lambda all_of_it: all_of_it.OfClass(RevitLinkInstance)))
+    guide.step(1, IN_MODEL, hint="Esc to pick in a linked model" if linked else "Esc to cancel")
+    try:
+        clicked = picked(lambda: uidoc.Selection.PickObject(ObjectType.PointOnElement, IN_MODEL))
+    except OperationCanceledException:
+        if not linked:
+            raise
+        guide.step(1, IN_LINK, hint="Esc to cancel")
+        clicked = picked(lambda: uidoc.Selection.PickObject(ObjectType.LinkedElement, InLink(doc), IN_LINK))
+        link = doc.GetElement(clicked.ElementId)
+        return of_element(link.GetLinkDocument().GetElement(clicked.LinkedElementId), link.GetTotalTransform(), link.GetLinkDocument().Title)
+    return of_click(doc, clicked)
