@@ -57,6 +57,9 @@
 .se-pick__number { flex: 0 0 auto; min-width: 46px; font-family: var(--mono); }
 .se-pick__name { min-width: 0; overflow-wrap: anywhere; }
 
+/* A scroller holds what is hidden from sight in it: else that is placed against the page, and makes the page very high. */
+.se .ws-rail__scroll, .se-sheet { position: relative; }
+
 /* The right pane. */
 .se .se-preview { overflow: hidden; padding: 16px 22px; }
 .se-preview > .ws-problem { margin: 0 0 10px; }
@@ -207,6 +210,9 @@
   .se .ws-step { margin-bottom: 12px; padding-bottom: 12px; }
   .se .ws-step h2 { margin-bottom: 6px; }
   .se .se-preview { padding-top: 8px; padding-bottom: 8px; }
+  /* How far a run is would hide the list here: it scrolls with it. */
+  .se-running .se-top { position: static; }
+  .se-running .se-table tr { scroll-margin-top: 8px; }
 }
 
 /* A narrow window: the three steps, then the files, and the page scrolls. */
@@ -239,11 +245,13 @@
   .se .se-buttons .ws-primary { flex: 1 1 200px; }
 }
 /* A short window, or 200% zoom: a slim foot stays in view, with the two buttons and a line about what the button does. The
-   note is in the page, where the foot was. */
+   note is in the page, where the foot was. When the line says it, the note is only for a screen reader. */
 @media (max-width: 760px) and (max-height: 560px) {
   html:has(body.se) { scroll-padding-bottom: 170px; }
   .se .ws-actions { display: contents; }
   .se .ws-actions__note { order: 0; flex: none; padding: 8px 18px; border-top: {{ stroke_hairline }} solid var(--line-strong); }
+  .se .se-foot--twice { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; border: 0; clip-path: inset(50%); }
+  .se .se-foot--twice .se-link { display: none; }
   .se .se-buttons { position: sticky; bottom: 0; z-index: 4; flex: 0 0 auto; flex-wrap: wrap; gap: 4px 16px; padding: 4px 18px 6px; border-top: {{ stroke_hairline }} solid var(--line-strong); background: var(--card); }
   .se-short { display: block; flex: 1 1 200px; margin: 0; font-size: var(--fs-mono); line-height: 1.35; color: var(--ink); }
   .se .se-short-goto { display: block; flex: 0 0 auto; margin-left: auto; padding-top: 0; padding-bottom: 0; }

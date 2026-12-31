@@ -17,10 +17,11 @@
   var SLOW_MS = 60000;        // and three times the average, before the file at work takes the estimate's place
   var ONE_COLUMN = "(max-width: 760px)";
   var SLIM = "(max-width: 760px) and (max-height: 560px)";
+  var SHORT = "(min-width: 761px) and (max-height: 500px)";   // two panes so low that nothing stays over the list
   var FAILED_CALLS = { data: "The project can't be read.", plan: "The file names could not be checked.", execute: "The export could not start." };
   var ARMED = { escape: "Press Escape again to close. The names you typed will be gone.", close: "Close again to close. The names you typed will be gone." };
   var SAVE = "Save the project first: Revit doesn't react while it exports.";
-  var STOPPING = "Stopping after the file that Revit has now.";
+  var STOPPING = "Stopping. Revit finishes a file it has begun.";
   var CLOSING = STOPPING + " Then close the window again.";
   var BROKEN = "The page stopped working, so nothing can be done from here. Close this window and run the tool again.";
   var BROKEN_RUNNING = "The page stopped working. The export goes on. Close stops it after the file that Revit has now.";
@@ -33,7 +34,7 @@
     naming: 0, template: "", own: "", cursor: null, typed: {}, edit: null, examples: {},
     plan: null, planKey: "", unlooked: 0, onlyProblems: false,
     mode: "plan", run: null, result: null, failures: [], last: "", lastFiles: 0, incomplete: false, lastKey: "", follow: true, dismissed: {},
-    kept: {}, removed: null, told: false,
+    kept: {}, fell: {}, made: {}, removed: null, told: false,
     failure: "", failed: "", notice: "", held: null, broken: "", armed: "", said: "", spoken: "", flipped: null, away: false, drawn: {}
   };
   // What waits to be asked of Python. One call at a time, so that the answers come in order.
@@ -97,6 +98,7 @@
     show($("short-note"), true);
     show($("far"), false);
     mark($("foot"), "problem", true);
+    mark($("foot"), "se-foot--twice", true);
     show($("btn-goto"), false);
     show($("btn-goto-short"), false);
     text($("tool-state"), "Stopped");
@@ -413,12 +415,21 @@
     }
     return { words: who + (all === 1 ? " is deleted once the combined PDF has it." : " are deleted once the combined PDF has all of them."), replacing: replacing };
   }
+  // With the choices of the last run, and nothing to replace but what that run made, there is nothing to warn of.
+  function againWords(plan) {
+    if (!plan.replaces || !S.lastKey || S.lastKey !== keyNow()) return "";
+    var there = plan.rows.reduce(function (found, row) {
+      return found.concat(Object.keys(row.files).map(function (format) { return row.files[format]; }));
+    }, plan.combined ? [plan.combined] : []).filter(function (file) { return file.replaces; });
+    if (!there.every(function (file) { return has(S.made, file.path.toLowerCase()); })) return "";
+    return "Export again replaces the " + (plan.replaces === 1 ? "file" : num(plan.replaces) + " files") + " from this export.";
+  }
   // Before a run: what is replaced or deleted, as a warning when a file from before goes, and to save first. A low window's
   // foot has room for one of the two, and then the advice to save stands over the list (see paintFoot).
   function readyNote(plan) {
-    var gone = singlesGone(), replaced = plan.replaces > (gone ? gone.replacing : 0) ? replaceWords(plan) : "";
-    var warn = [replaced, gone && gone.replacing ? gone.words : ""].filter(Boolean).join(" ");
-    var also = gone && !gone.replacing ? gone.words : "";
+    var gone = singlesGone(), again = againWords(plan), replaced = plan.replaces > (gone ? gone.replacing : 0) ? replaceWords(plan) : "";
+    var warn = again ? "" : [replaced, gone && gone.replacing ? gone.words : ""].filter(Boolean).join(" ");
+    var also = [again, gone && (again || !gone.replacing) ? gone.words : ""].filter(Boolean).join(" ");
     return { warn: warn, words: also ? also + " " + SAVE : SAVE, short: also || (warn ? "" : SAVE), gaveWay: !!(warn || also) };
   }
   function footNote() {
@@ -439,6 +450,7 @@
     }
     if (S.notice) return { words: S.notice, problem: true };
     if (!plan) return { words: "Checking the file names…" };
+    if (!S.data.sheets.length) return { words: "" };        // the headline says it
     if (!plan.ready) {
       if (sharedProblems().length) return { words: "Change how files are named." };
       return { words: plan.blocked ? "Fix the sheets with a problem, or leave them out." : plan.problems[0] };
@@ -554,8 +566,8 @@
     text($("all-words"), S.query.trim() ? "All that are found" : "All sheets");
     text($("count-words"), num(chosenSheets().length) + " of " + num(S.data.sheets.length) + " chosen");
     show($("btn-skip-sheets"), shown.length > 0);
-    show($("none-found"), !shown.length);
-    text($("none-found"), S.data.sheets.length ? "No sheet has that in its number or name." : "The project has no sheets that can be exported.");
+    show($("none-found"), !shown.length && S.data.sheets.length > 0);
+    text($("none-found"), "No sheet has that in its number or name.");
   }
   function pickSheet(id, on, range) {
     var order = matching().map(function (sheet) { return sheet.id; });
@@ -684,7 +696,7 @@
     text($("names-words"), S.naming === "own" ? "My own" : S.data.names[S.naming].name);
     setValue("template", S.template);
     paintNamesMenu();
-    var row = S.plan && S.plan.rows[0];
+    var row = S.plan && S.plan.rows.filter(function (each) { return !Object.keys(S.typed[each.id] || {}).length; })[0];
     var file = row ? row.files.pdf || row.files.dwg : null;
     var words = !row ? "" : file && file.name ? "For " + row.number + ": " + file.name : "For " + row.number + ": no name yet.";
     text($("example"), words);
@@ -849,7 +861,7 @@
     name.setAttribute("data-at", "name " + row.id + " " + format);
     name.setAttribute("data-id", row.id);
     name.setAttribute("data-format", format);
-    name.setAttribute("aria-label", upper(format) + " file of sheet " + row.number + ": " + (shown.name || "no name") + (shown.typed ? ", typed by you" : "") + ". Press to type another name.");
+    name.setAttribute("aria-label", upper(format) + " file of sheet " + row.number + ": " + (shown.name || "no name") + (shown.typed ? ", typed by you" : ""));
     if (shown.typed) make("span", "se-typed", "Typed by you", cell);
   }
   function stateCell(cell, state, label, sheet) {
@@ -866,8 +878,8 @@
   function rasterCell(cell, row) {
     var label = make("label", "se-raster", "", cell), input = make("input", "", "", label);
     input.type = "checkbox";
-    input.checked = S.raster_all || (S.mode === "plan" ? !!S.raster[row.id] : !!row.raster);
-    input.disabled = S.raster_all || S.mode !== "plan";
+    input.checked = S.raster_all || !!S.raster[row.id];
+    input.disabled = S.raster_all;
     input.setAttribute("data-at", "raster " + row.id);
     input.setAttribute("data-id", row.id);
     input.setAttribute("aria-label", "Raster for sheet " + row.number);
@@ -887,7 +899,7 @@
       var pdf = addCell(tr, "td", "se-col-pdf", "PDF file");
       if (mode === "plan") nameCell(pdf, row, "pdf");
       else stateCell(pdf, fileState(row, "pdf"), fileState(row, "pdf").name || row.files.pdf.name);
-      rasterCell(addCell(tr, "td", "se-col-raster", "Raster"), row);
+      if (mode === "plan") rasterCell(addCell(tr, "td", "se-col-raster", "Raster"), row);
     }
     if (list.formats.indexOf("dwg") >= 0) {
       var dwg = addCell(tr, "td", "se-col-dwg", "DWG file");
@@ -908,9 +920,9 @@
       name.setAttribute("data-at", "name  pdf");
       name.setAttribute("data-id", "");
       name.setAttribute("data-format", "pdf");
-      name.setAttribute("aria-label", "Combined PDF: " + list.combined.name + ". Press to type another name.");
+      name.setAttribute("aria-label", "Combined PDF: " + list.combined.name);
     } else stateCell(pdf, combinedState(), combinedState().name || list.combined.name);
-    addCell(tr, "td", "se-col-raster", "");
+    if (mode === "plan") addCell(tr, "td", "se-col-raster", "");
     if (list.formats.indexOf("dwg") >= 0) addCell(tr, "td", "se-col-dwg", "");
     if (withNotes) {
       var cell = addCell(tr, "td", "se-col-note");
@@ -969,11 +981,12 @@
     });
     var pdf = list.formats.indexOf("pdf") >= 0;
     show($("head-pdf"), pdf);
-    show($("head-raster"), pdf);
+    show($("head-raster"), pdf && mode === "plan");
     show($("head-dwg"), list.formats.indexOf("dwg") >= 0);
     show($("head-note"), withNotes);
     mark($("table"), "se-table--notes", withNotes);
     show($("table"), rows.length > 0);
+    describe($("table"), mode === "plan" ? "table-hint" : "");
     show($("btn-skip-files"), rows.length > 0);
     show($("files-end"), rows.length > 0);
     paintShared(sorted);
@@ -1103,19 +1116,22 @@
     }
     show(holder, words.length > 0);
   }
-  // Sheets whose raster is remembered from the last export, and still set.
-  function fromLastTime() { return chosenSheets().filter(function (sheet) { return S.kept[sheet.id] && S.raster[sheet.id]; }); }
+  // Sheets that are set to raster without a click here, and still set: from the last export, or because they failed as vector.
+  function setForYou() { return chosenSheets().filter(function (sheet) { return (S.kept[sheet.id] || S.fell[sheet.id]) && S.raster[sheet.id]; }); }
   function paintKept() {
-    var found = S.data && S.mode === "plan" && S.formats !== "dwg" && !S.raster_all ? fromLastTime() : [];
+    var found = S.data && S.mode === "plan" && S.formats !== "dwg" && !S.raster_all ? setForYou() : [];
     show($("raster-kept"), found.length > 0);
     if (!found.length) return;
-    text($("raster-kept-words"), (found.length === 1 ? "1 sheet is" : num(found.length) + " sheets are") + " set to raster from last time: " + some(found.map(function (sheet) { return sheet.number; })) + ".");
+    var fell = found.filter(function (sheet) { return S.fell[sheet.id]; }).length;
+    var why = !fell ? " from last time" : fell < found.length ? ", from last time or because they failed as vector" : ", because " + (fell === 1 ? "it" : "they") + " failed as vector";
+    text($("raster-kept-words"), (found.length === 1 ? "1 sheet is" : num(found.length) + " sheets are") + " set to raster" + why + ": " + some(found.map(function (sheet) { return sheet.number; })) + ".");
     text($("btn-raster-back"), found.length === 1 ? "Set it back" : "Set them back");
   }
   function setBack() {
-    fromLastTime().forEach(function (sheet) {
+    setForYou().forEach(function (sheet) {
       delete S.raster[sheet.id];
       delete S.kept[sheet.id];
+      delete S.fell[sheet.id];
     });
     changed(false);
     focusOn($("headline"));
@@ -1141,7 +1157,8 @@
       groups.forEach(function (files) {
         var item = make("li", "", "", holder), first = files[0];
         make("strong", "", files.length === 1 ? first.name : count(files.length, upper(first.format)) + " failed in the same way:", item);
-        make("span", "", first.note, item);
+        var again = files.length === 1 && first.note.indexOf(first.name + " ") === 0;
+        make("span", "", again ? "It" + first.note.slice(first.name.length) : first.note, item);
         if (files.length > 1) make("span", "", "Sheets " + files.map(function (file) { return file.number; }).join(", ") + ".", item);
       });
     }
@@ -1167,6 +1184,8 @@
     text($("result-sentence"), result.sentence);
     paintFailures();
     var left = folded ? 0 : notDone().length;
+    // When no sheet of the run is done, choosing those would choose what is chosen.
+    if (left && S.run && result.not_done.length === S.run.rows.length) left = 0;
     show($("btn-choose"), left > 0);
     if (left) text($("btn-choose"), left === 1 ? "Choose only the sheet that isn't done" : "Choose only the " + num(left) + " sheets that aren't done");
     show($("btn-combined"), !folded && !!(result.combined && result.combined.path));
@@ -1241,8 +1260,10 @@
     setNote($("action-note"), note.warn || "", note.words);
     mark($("foot"), "problem", !!note.problem);
     setNote($("short-note"), note.warn || "", note.short === undefined ? note.words : note.short);
-    // While all goes its way, how far it is says enough in a low window.
-    show($("short-note"), !note.usual);
+    // While all goes its way, how far it is says enough in a low window. Else its short line says it, and the note in the
+    // page would say it again (see tool.css).
+    show($("short-note"), !note.usual && !!$("short-note").textContent);
+    mark($("foot"), "se-foot--twice", !note.usual);
     show($("save-first"), S.mode !== "run" && !!note.gaveWay);
     paintFar();
     text($("run-label"), labelNow());
@@ -1292,7 +1313,7 @@
     target.node.scrollIntoView({ block: "nearest" });
     var first = target.node.querySelector("button");
     if (first && S.mode === "plan") focusOn(first);
-    else focusOn($("headline"));
+    else focusOn(target.node === $("frozen") ? target.node : $("headline"));
     paintGoto();
   }
 
@@ -1355,6 +1376,7 @@
     S.raster = idsOf(data.raster);
     // What a frozen sheet was set to is said by the notice of it, not as something from last time.
     S.kept = idsOf(data.raster);
+    S.fell = {};
     (data.unfinished || []).forEach(function (each) { if (each.raster) delete S.kept[each.sheet]; });
     S.combined_name = S.combined_first = data.combined_name;
     S.naming = 0;
@@ -1448,7 +1470,7 @@
   function follow() {
     if (!S.follow || !S.run.now || !trs[S.run.now.id]) return;
     var row = trs[S.run.now.id], top = row.getBoundingClientRect().top;
-    var one = oneColumn(), covered = one ? 0 : $("top").offsetHeight || 0;
+    var one = oneColumn(), covered = one || window.matchMedia(SHORT).matches ? 0 : $("top").offsetHeight || 0;
     var pane = one ? { top: 0, bottom: footTop() } : $("sheet").getBoundingClientRect();
     $("sheet").style.setProperty("--top", covered + "px");
     if (top < pane.top + covered || top > pane.bottom - SEEN) row.scrollIntoView({ block: "nearest" });
@@ -1467,6 +1489,7 @@
     if (found.length) return found.reduce(function (sum, file) { return sum + file.seconds; }, 0) / found.length;
     return (run.nowSince - run.since) / 1000 / run.progress.done;
   }
+  function othersTook() { return "The others took about " + clock(Math.max(1, Math.round(eachTook())) * 1000) + " each."; }
   // About how long is left, by the clock: the time so far for each file that has ended, times those that are left. A file that
   // takes far longer than the others is said instead: an estimate that counts on the others would be wrong.
   function timeLeft() {
@@ -1476,7 +1499,7 @@
     if (run.now) {
       var at = Date.now() - run.nowSince, each = eachTook();
       if (at > Math.max(SLOW_MS, 3000 * each)) {
-        return run.now.number + " has taken " + clock(at) + " so far. The others took about " + clock(Math.max(1, Math.round(each)) * 1000) + " each.";
+        return run.now.number + " has taken " + clock(at) + " so far. " + othersTook();
       }
     }
     var left = (Date.now() - run.since) / 1000 / progress.done * (progress.of - progress.done);
@@ -1485,8 +1508,10 @@
     return "About " + (minutes < 90 ? count(minutes, "minute") : count(Math.round(minutes / 60), "hour")) + " left.";
   }
   function timeWords() {
+    var so = clock(Date.now() - S.run.since) + " so far";
+    if (frozenNow()) return so + ".";           // the notice names the sheet
     var left = S.run.stopping !== null ? "" : timeLeft();
-    return clock(Date.now() - S.run.since) + " so far" + (left ? ". " + left : "");
+    return so + (left ? ". " + left : "");
   }
   function percent() {
     var progress = S.run.progress;
@@ -1514,7 +1539,7 @@
     var frozen = frozenNow();
     show($("frozen"), frozen);
     if (frozen) {
-      text($("frozen-words"), run.now.number + " as " + upper(run.now.format) + " has been at work for " + clock(Date.now() - run.nowSince) + ".");
+      text($("frozen-words"), run.now.number + " as " + upper(run.now.format) + " has been at work for " + clock(Date.now() - run.nowSince) + "." + (progress.done ? " " + othersTook() : ""));
       if (!run.warned) {
         run.warned = true;
         say($("frozen").textContent.replace(/\s+/g, " ").trim());
@@ -1579,9 +1604,17 @@
     var run = S.run, held = document.activeElement;
     clearTimeout(run.timer);
     run.now = null;
-    S.lastKey = run.key;
     function take() {
-      var files = Object.keys(run.files).map(function (key) { return run.files[key]; });
+      var files = Object.keys(run.files).map(function (key) { return run.files[key]; }), unchanged = run.key === keyNow();
+      S.made = {};
+      files.forEach(function (file) {
+        if (file.status !== "ok") return;
+        S.made[file.path.toLowerCase()] = true;
+        // A PDF that came out as raster, with a word why, is one that failed as vector: it is set to raster from now on.
+        if (file.id && file.how === "raster" && file.note) S.raster[file.id] = S.fell[file.id] = true;
+      });
+      // What was set here counts as the last export's own choice.
+      S.lastKey = unchanged ? keyNow() : run.key;
       S.mode = "result";
       S.result = result;
       S.failures = files.filter(function (file) { return file.status === "failed"; });
@@ -1644,7 +1677,7 @@
     if (S.broken || (event && event.detail > 1) || (S.flipped !== null && Date.now() - S.flipped < GUARD_MS)) return;
     if (S.mode === "run") { pressStop(); return; }
     if (S.failure) { retry(); return; }
-    if (isLocked($("btn-run"))) { say($("action-note").textContent); return; }
+    if (isLocked($("btn-run"))) { say($("action-note").textContent || headline()); return; }
     // What runs is what was seen: a change that isn't answered yet is waited for.
     if (Q.timer) {
       clearTimeout(Q.timer);
@@ -1772,7 +1805,7 @@
     on("btn-skip-files", "click", function () { $("files-end").focus(); });
     ["goes", "goes-foot"].forEach(function (id) {
       $(id).querySelector("button").addEventListener("click", function () {
-        $("folder").scrollIntoView({ block: "center" });
+        $("folder").scrollIntoView({ block: "nearest" });
         focusOn($("folder"));
       });
     });
@@ -1800,6 +1833,7 @@
       if (event.target.checked) S.raster[id] = true;
       else delete S.raster[id];
       delete S.kept[id];
+      delete S.fell[id];
       changed(false);
     });
     on("unfinished", "click", function (event) {
