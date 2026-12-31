@@ -192,7 +192,7 @@ def modules(doc, alerts=None):
     db.Area, db.Group, db.AssemblyInstance, db.Architecture = Area, Group, AssemblyInstance, plain(Room=Room)
     db.SpatialElement, db.SpatialElementBoundaryOptions, db.Reference, db.Solid = SpatialElement, lambda: None, Reference, revit_curves.Solid
     db.CategoryType, db.StorageType = plain(Model="Model", Annotation="Annotation"), plain(String="String", Integer="Integer", ElementId="ElementId", Double="Double")
-    db.BuiltInParameter = plain(ROOM_NAME="ROOM_NAME")
+    db.BuiltInParameter = plain(ROOM_NAME="ROOM_NAME", VIEW_TEMPLATE=revit_3d.VIEW_TEMPLATE)
     ui.ISelectionFilter, ui.ObjectType = object, plain(LinkedElement="LinkedElement", Element="Element")
     found["Autodesk.Revit.Exceptions"].OperationCanceledException = Canceled
     if doc is not None:

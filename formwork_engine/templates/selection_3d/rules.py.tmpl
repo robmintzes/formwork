@@ -122,7 +122,7 @@ def places(views):
         found.setdefault((path, view["type"]), []).append(view)
     made = []
     for (path, kind), there in found.items():
-        folder, type_name = u" / ".join(path), there[0]["type_name"]
+        folder, type_name = u" / ".join([u'"{}"'.format(each) if u" / " in each else each for each in path]), there[0]["type_name"]
         name = folder if len(types[path]) == 1 and folder else u"{} ({})".format(folder, type_name) if folder else type_name
         made.append({"key": u"\n".join(path + (type_name,)), "name": name, "view": there[0]["id"], "type": kind, "of": len(there)})       # a folder's name can have a "/" in it
     return sorted(made, key=lambda place: (place["name"].lower(), place["key"]))

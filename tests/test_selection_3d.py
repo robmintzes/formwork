@@ -86,7 +86,7 @@ class RulesTests(SelectionCase):
     def test_folders_with_a_slash_in_their_names(self) -> None:
         views = [{"id": number, "path": path, "type": 1, "type_name": "3D View"} for number, path in enumerate((["A / B", "C"], ["A", "B / C"]))]
         found = self.rules.places(views)
-        self.assertEqual(([place["name"] for place in found], len({place["key"] for place in found}), {place["view"] for place in found}), (["A / B / C"] * 2, 2, {0, 1}))
+        self.assertEqual(([place["name"] for place in found], len({place["key"] for place in found}), {place["view"] for place in found}), (['"A / B" / C', 'A / "B / C"'], 2, {0, 1}))
 
     def test_what_is_remembered(self) -> None:
         kept = self.rules.with_kept({}, "a", "one", 2.5, lambda settings: True)
@@ -251,15 +251,24 @@ class WindowTests(SelectionCase):
         with mock.patch.object(revit_3d.View3D, "GetSectionBox", turned):
             self.assertEqual(self.make(self.window(self.doc.chair))["made"], "3D - Kim - 01", "Revit may give it from another origin")
 
+        def on_its_corner(view):
+            """It reaches as far on each axis, and cuts off all corners."""
+            box, half = real(view), 0.5
+            middle, across, along = (box.Min + box.Max) * half, (box.Max.X - box.Min.X) * half, (box.Max.Y - box.Min.Y) * half
+            frame = revit_3d.revit_curves.revit_families.Transform(middle, revit_3d.XYZ(across, along, 0) * half, revit_3d.XYZ(-across, along, 0) * half)
+            return types.SimpleNamespace(Transform=frame, Min=revit_3d.XYZ(-1, -1, box.Min.Z - middle.Z), Max=revit_3d.XYZ(1, 1, box.Max.Z - middle.Z))
+        with mock.patch.object(revit_3d.View3D, "GetSectionBox", on_its_corner):
+            self.assertEqual(self.make(self.window(self.doc.chair))["why"], "Revit didn't give the view its section box.")
+
     def test_a_browser_that_is_sorted_by_the_template(self) -> None:
-        """What puts the view into its folder must not bring the template back."""
-        key = revit_3d.ElementId(-1005150)
+        """What puts the view into its folder must not bring the template back, not even for a moment."""
+        key = revit_3d.ElementId(revit_3d.VIEW_TEMPLATE)
         real = self.script.writer._parameter
 
         def parameter(view, wanted):
             if wanted != key:
                 return real(view, wanted)
-            return types.SimpleNamespace(StorageType="ElementId", IsReadOnly=False, AsElementId=lambda: view.ViewTemplateId, Set=lambda value: setattr(view, "ViewTemplateId", value) or True, Definition=types.SimpleNamespace(Name="View Template"))
+            return types.SimpleNamespace(StorageType="ElementId", IsReadOnly=False, AsElementId=lambda: view.ViewTemplateId, Set=lambda value: self.fail("It would leave its settings."), Definition=types.SimpleNamespace(Name="View Template"))
         for view in self.doc.views():
             view._template = self.doc.template.Id
         folders = revit_3d.BrowserOrganization.GetFolderItems
@@ -275,7 +284,7 @@ class WindowTests(SelectionCase):
         own = types.SimpleNamespace(StorageType="Integer", IsReadOnly=False, AsInteger=lambda: 5, Set=given.append, Definition=types.SimpleNamespace(Name="Order"))
         theirs = types.SimpleNamespace(StorageType="Integer", AsInteger=lambda: None)
         view, other = object(), object()
-        with mock.patch.object(self.script.reader, "folders_of", lambda doc, view: [(1, "x")]), mock.patch.object(self.script.writer, "_parameter", lambda which, key: theirs if which is other else own):
+        with mock.patch.object(self.script.reader, "folders_of", lambda doc, view: [(revit_3d.ElementId(1), "x")]), mock.patch.object(self.script.writer, "_parameter", lambda which, key: theirs if which is other else own):
             self.script.writer._put_beside(self.doc, view, other)
             self.assertEqual(given, [])
             own.StorageType, own.AsString = "String", lambda: "a"
@@ -479,9 +488,16 @@ class CommandTests(SelectionCase):
     def test_a_view_that_revit_doesnt_open(self) -> None:
         self.does = self.create
         self.select(self.doc.chair)
+        with mock.patch.object(type(self.uidoc), "ActiveView", mock.PropertyMock(side_effect=revit_3d.Refusal("no"))):
+            self.script.main()
+        self.assertEqual(self.alerts, ["3D - Kim - 01 is made.\n\nRevit didn't open it."])
+
+    def test_a_view_that_revit_doesnt_zoom(self) -> None:
+        self.does = self.create
+        self.select(self.doc.chair)
         with mock.patch.object(type(self.uidoc), "GetOpenUIViews", mock.Mock(side_effect=revit_3d.Refusal("no"))):
             self.script.main()
-        self.assertEqual(self.alerts, ["3D - Kim - 01 is made.\n\nRevit didn't open it. It is in the Project Browser."])
+        self.assertEqual(([], 1), (self.alerts, len(self.uidoc.opened)), "it is open all the same")
 
     def test_a_project_without_types_of_3d_views(self) -> None:
         for kind in self.doc.types:

@@ -179,16 +179,19 @@ class SelectionWindow(WebToolWindow):
 # -- the command -------------------------------------------------------------------------------------------
 
 def go_to(uidoc, view):
-    """Open the new view, with all of it in sight. What there is to say when Revit doesn't, or nothing."""
+    """Open the new view, with all of it in sight. What there is to say when Revit doesn't open it, or nothing."""
     try:
         uidoc.ActiveView = view
+    except Exception as error:
+        log(u"3D by Selection: the view isn't opened: {}", error)
+        return [u"Revit didn't open it."]
+    try:
         for each in uidoc.GetOpenUIViews():
             if each.ViewId == view.Id:
                 each.ZoomToFit()
-        return []
     except Exception as error:
-        log(u"3D by Selection: the view isn't opened: {}", error)
-        return [u"Revit didn't open it. It is in the Project Browser."]
+        log(u"3D by Selection: Revit doesn't zoom: {}", error)
+    return []
 
 
 def main():
