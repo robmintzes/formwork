@@ -98,4 +98,3 @@ def regions_for_page(arrangement, area):
     """[{"id", "loops": its outline and its holes, "at": a point inside, "area": in words}]"""
     return [{"id": number, "loops": [loop_for_page(loop) for loop in [region.outer] + region.holes], "at": list(region.label_point()), "area": area(region.area)}
             for number, region in enumerate(arrangement.regions)]
-
