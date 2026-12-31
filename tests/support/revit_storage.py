@@ -71,6 +71,7 @@ class DataStorage:
         return doc.stored[-1]
 
     def GetEntity(self, schema):
+        assert schema is not None
         return self.entities.get(schema.guid, Entity())
 
     def SetEntity(self, entity):
@@ -135,6 +136,11 @@ class TransactionGroup(_Change):
         return self._end("Committed")
 
 
+def _shared(doc):
+    assert doc.IsWorkshared, "Revit refuses to say who has what in a project that isn't workshared"
+    return doc
+
+
 def modules():
     """{name: module} for sys.modules: what the kit's changes.py and standards.py use of Revit and .NET."""
     def module(name, **values):
@@ -149,8 +155,8 @@ def modules():
     db = module("pyrevit.DB", TransactionStatus=plain("Started", "Committed", "RolledBack"), Transaction=Transaction, TransactionGroup=TransactionGroup, IFailuresPreprocessor=object,
                 FilteredElementCollector=lambda doc: types.SimpleNamespace(OfClass=lambda kind: list(doc.stored)), CheckoutStatus=plain("OwnedByOtherUser", "NotOwned"),
                 ModelUpdatesStatus=plain("UpdatedInCentral", "DeletedInCentral", "CurrentWithCentral"), WorksharingUtils=types.SimpleNamespace(
-                    GetCheckoutStatus=lambda doc, key: "OwnedByOtherUser" if key in doc.held else "NotOwned", GetWorksharingTooltipInfo=lambda doc, key: types.SimpleNamespace(Owner=doc.held[key]),
-                    GetModelUpdatesStatus=lambda doc, key: "UpdatedInCentral" if key in doc.newer else "CurrentWithCentral"))
+                    GetCheckoutStatus=lambda doc, key: "OwnedByOtherUser" if key in _shared(doc).held else "NotOwned", GetWorksharingTooltipInfo=lambda doc, key: types.SimpleNamespace(Owner=doc.held[key]),
+                    GetModelUpdatesStatus=lambda doc, key: "UpdatedInCentral" if key in _shared(doc).newer else "CurrentWithCentral"))
     kinds = ("ArgumentException", "InvalidOperationException", "CorruptModelException", "ModificationForbiddenException", "ModificationOutsideTransactionException", "RegenerationFailedException")
     errors = module("Autodesk.Revit.Exceptions", **{name: type(name, (Exception,), {}) for name in kinds})
     revit_db = module("Autodesk.Revit.DB", ExtensibleStorage=storage)

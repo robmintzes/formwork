@@ -1115,7 +1115,7 @@ function renderStandards(root) {
   for (const [key, label, standard, help] of LEVEL_FIELDS) {
     const path = ['revit_standards', 'levels', key];
     root.append(textField({
-      label: label + ' (optional)',
+      label,
       help,
       value: getIn(app.firm, path),
       pointer: '/' + path.join('/'),
@@ -1133,7 +1133,7 @@ function renderStandards(root) {
         showExample();
       },
     }).root);
-    if (key === 'slab_name') root.append(example);
+    if (key === 'slab_name') root.append(h('div', { class: 'field' }, example));
   }
   showExample();
   navRow(root);

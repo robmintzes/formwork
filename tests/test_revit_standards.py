@@ -124,6 +124,9 @@ class ProjectTests(Generated):
         found = self.standards.read(self.doc)
         self.assertEqual((found.values, found.own, found.trouble, found["workset"]), (LEVEL_STANDARDS, set(), "", "Shared Levels and Grids"))
         self.assertEqual((self.doc.stored, revit_storage.Schema.registered), ([], {}), "reading leaves nothing in a project")
+        self.doc.stored.append(revit_storage.DataStorage(self.doc))
+        self.assertEqual((self.standards.read(self.doc).own, self.standards.read(self.doc).trouble), (set(), ""), "a record of another add-in is none")
+        self.assertEqual((self.keep(workset="Ours").own, self.standards.read(self.doc)["workset"], len(self.doc.stored)), ({"workset"}, "Ours", 2))
 
     def test_a_project_keeps_what_differs(self) -> None:
         made = self.keep(slab_name=" {floor} SSL ", workset="Équipe: no" [:6])
