@@ -37,7 +37,7 @@
           <span class="se-quiet" id="count-words"></span>
         </div>
         <button class="se-skip" id="btn-skip-sheets" type="button">Skip the list of sheets</button>
-        <ul class="se-sheets" id="sheet-list" aria-label="Sheets. Shift and a click chooses all up to there."></ul>
+        <ul class="se-sheets" id="sheet-list" aria-label="Sheets"></ul>
         <p class="se-quiet" id="none-found" hidden></p>
       </section>
 
@@ -123,7 +123,7 @@
         <div class="se-bar" id="progress-bar" role="progressbar" aria-label="Files done" aria-valuemin="0" aria-valuemax="100"><span class="se-bar__fill" id="progress-fill"></span></div>
         <p class="se-progress__now" id="now-words"></p>
         <p class="se-quiet se-quiet--ink" id="time-words"></p>
-        <div class="se-notice" id="frozen" hidden>
+        <div class="se-notice" id="frozen" tabindex="-1" hidden>
           <p><strong>Revit may have frozen.</strong> <span id="frozen-words"></span> A large sheet can take this long, so wait if you can.</p>
           <p>If you end Revit in Task Manager, the files that are done stay, but changes that aren't saved are lost. The next time you open Sheet Export, it says which sheet it was.</p>
         </div>
@@ -164,6 +164,7 @@
         <tbody id="rows" role="rowgroup"></tbody>
       </table>
       <p class="se-skip" id="files-end" tabindex="-1" hidden>End of the list of files</p>
+      <p id="table-hint" hidden>Press to type another name.</p>
     </div>
   </section>
 </main>
