@@ -23,7 +23,7 @@ the same, and then you close the window again.
 - **A file with the same name is replaced, and the old one is kept.** It moves to `_Export Reports\Replaced 2026-12-31 1430` in the same folder, under its own name. The result says where, and how large all of them are.
   The tool never deletes them: do that yourself when you don't need them anymore. An old file only moves when the new one is complete. When an export fails, it is still in its place.
 - **These are never replaced:** a file that is open in another program or read-only, one that has come into the folder since the list was made, and one that somebody has changed since then. The result says which.
-- **In Autodesk Docs and OneDrive,** the history of versions stays with the old file, which has moved. The new one starts its own. To keep one history, export into another folder and upload the files there.
+- **In Autodesk Docs, OneDrive and the like,** the new file may start a history of versions of its own, because the old one has moved. If you need one history, export into an empty folder and upload the files from there.
 - **Characters that Windows forbids** become a dash in the file's name. The sheet keeps its name, and so does its title block.
 - **Raster** makes a PDF from a picture instead of lines, which Revit calls vector. It is larger and less sharp, but it works for a sheet that fails or freezes. When a sheet fails, the tool tries raster by itself and says so. Which sheets
   you set to raster is remembered for the project, and so is the folder.
@@ -83,7 +83,7 @@ together. When a move fails, the others are taken back, but only files that nobo
   same name? What are the files called that Revit writes beside a DWG? Only those can be replaced in a second export whose names are the DWG's own, followed by a dash or a dot: does the list name them?
 - **Combined:** twenty sheets, opened in Acrobat, Bluebeam and a browser, and printed; in the order of a set; with a sheet that fails in the middle.
 - **Replacing:** the same export twice: is all of the first one in `_Export Reports\Replaced ...`? Once with a PDF open in Acrobat, and with a DWG open in AutoCAD; in a folder on a server, in OneDrive and in Desktop Connector.
-  Change a PDF in the folder between the list and the export: does it stay?
+  In Desktop Connector and OneDrive: does the new file go on with the versions of the old one? Change a PDF in the folder between the list and the export: does it stay?
 - **Only the combined PDF,** with a sheet that fails: are the single ones in a folder of their own?
 - **Stop** after the third of ten sheets, and the close box while it runs: how long does each take, and does the window answer?
 - **Freezing:** end Revit in Task Manager in the middle of an export. Does the next window say which sheet it was, is the DWG from before still there or named in the notice, and is the working folder gone?
