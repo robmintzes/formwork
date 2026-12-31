@@ -205,11 +205,14 @@ def modules(doc, alerts=None):
     db.Plane = plain(CreateByNormalAndOrigin=staticmethod(lambda normal, origin: plain(Normal=normal, Origin=origin)))
     db.SketchPlane.Create = staticmethod(lambda doc, plane: plain(plane=plane, Id=NONE))
 
+    def is_metric():
+        return doc is not None and doc.DisplayUnitSystem == "METRIC"
+
     def write(units, spec, value, for_editing):
-        return "{0:.2f} SF".format(value) if spec == "area" else revit_crops.write_length(value, False)
+        return "{0:.2f} SF".format(value) if spec == "area" else revit_crops.write_length(value, is_metric())
 
     def parse(units, spec, text, value):
-        read = revit_crops.read_length(text, False)
+        read = revit_crops.read_length(text, is_metric())
         value.Value = read or 0.0
         return read is not None
     db.UnitFormatUtils = plain(Format=staticmethod(write), TryParse=staticmethod(parse))

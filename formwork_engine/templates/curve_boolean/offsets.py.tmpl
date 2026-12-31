@@ -9,7 +9,7 @@ __author__ = {{ author_literal }}
 
 SAME = 1e-6                     # feet
 TOO_FAR = u"The offset is too large for this shape. Make it smaller."
-CORNER = u"Where two parts of a region only meet in a corner, there can't be an offset. Set it to 0, or take one of the regions there out."
+CORNER = u"Where two parts of an area only meet in a corner, there can't be an offset. Set it to 0, or take one of the areas there out."
 
 
 def is_offset_of(original, edge, offset):
@@ -96,4 +96,4 @@ def validate_disjoint(groups, tolerance=1e-7):
             group, other = groups[number], groups[other_number]
             if (any(intersections(a, b, tolerance) for loop in group for loop2 in other for a in loop for b in loop2)
                     or contains(group, other[0][0].point(.5)) or contains(other, group[0][0].point(.5))):
-                raise NoRegions(u"With this offset, the regions would overlap. Make it smaller or negative, or combine regions next to each other.")
+                raise NoRegions(u"With this offset, the areas would overlap. Make it smaller or negative, or combine areas next to each other.")

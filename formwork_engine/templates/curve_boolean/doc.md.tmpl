@@ -7,7 +7,7 @@ Makes lines, filled regions or masking regions from the areas that curves enclos
 ## Use it
 
 1. Draw lines, arcs, circles or ellipses that cross or touch, in a plan, a section, an elevation, a drafting view or a legend. Select them and click the button, or click it first and select then.
-2. Click the regions to use. Click again to leave one out, or outside of all of them to take all.
+2. Click the areas to use, or drag across several. Click one again to leave it out. **All** takes every area, and **None** starts over.
 3. Choose what to make: lines, filled regions or masking regions.
 4. Press the button. The window closes, and what was made is selected.
 
@@ -15,17 +15,20 @@ Undo takes it all back in one step.
 
 ## Good to know
 
-- **Combine regions next to each other** makes one outline around them. Without it, each region gets its own.
+- **Combine areas next to each other** makes one outline around them. Without it, each area gets its own.
 - **Lines** take the style of the curves that they are pieces of. In a family, they also take the visibility settings and the family parameters. When Revit doesn't take one of them over, the tool says which.
-- **Filled regions** can each have a type of their own. Holes stay open.
-- **Offset** makes the shape larger all around, and its holes smaller. With a minus in front, it is the other way around. Shapes with a piece of an ellipse can't be offset, because what comes out is no ellipse.
-- **Your curves stay** unless you check that they go. Then all of the selected ones go, also those that no region uses. If something hangs on one of them, such as a dimension or a family parameter, the tool says so and changes nothing.
-- **No region?** Look for gaps where curves should meet. All curves have to be of one kind and on one plane that the view looks straight at.
+- **Filled regions** can have more than one type: check **Give some areas another fill type**, choose the type, and click the areas that get it. Uncheck the box to take areas in and out again. Holes stay open.
+- **Offset** makes the shape larger all around, and its holes smaller. With a minus in front, it is the other way around. Type it as you do in Revit: in a project in feet and inches, 6 is 6 feet, and 6" is 6 inches. Shapes with a piece of an ellipse
+  can't be offset, because what comes out is no ellipse.
+- **Your curves stay** unless you check that they go. Then all of the selected ones go, also those that no area uses. If something hangs on one of them, such as a dimension or a family parameter, the tool says so and changes nothing.
+- **Pick other curves** takes you back to Revit to select again. When nothing can be made of what you pick, the curves from before stay in the window.
+- **The drawing:** the wheel zooms, dragging with the middle button moves it, and **Fit** shows all of it again.
+- **No area?** Look for gaps where curves should meet. All curves have to be of one kind and on one plane that the view looks straight at.
 - **Holes that touch in a corner:** lines are fine, but Revit makes no filled or masking region of them.
-- **When curves change in Revit** while the window is open, nothing is made of the old ones: the window shows the regions again.
+- **When curves change in Revit** while the window is open, nothing is made of the old ones: the window shows the areas again.
 - **Splines** can't be used. **Spline to Arcs** turns one into arcs.
-- **In families that are models,** Revit makes filled regions since 2023, and only parallel to the level, the front or the side. Everywhere, it makes masking regions for add-ins since 2024.
-- The window shows a fill's color, and not its pattern.
+- **In families that are models,** filled regions need Revit 2023 or later, and have to be parallel to the level, the front or the side. Masking regions need Revit 2024 or later in this tool, also in projects.
+- **In the window,** stripes mean that a fill has a pattern. They aren't the pattern itself.
 
 ## For developers
 
