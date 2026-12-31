@@ -67,8 +67,6 @@ svg:not(.cb-only) .cb-shape { fill: none; }
 .cb-only .cb-region { opacity: 0; }
 .cb-only .cb-shape.cb-colored { fill-opacity: .85; }
 .cb-stale > svg { opacity: .45; }
-/* Why nothing was made or read, over the drawing. */
-.cb-why { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 2; margin: 0; padding: 8px 12px; border-left: 3px solid {{ color_status_danger_fg }}; background: {{ color_status_danger_bg }}; color: {{ color_status_danger_fg }}; font-size: var(--fs-mono); line-height: 1.45; pointer-events: none; }
 /* What to do first, inside the margin that the fitted drawing leaves free. A click goes through it. */
 .cb-hint { position: absolute; right: 0; bottom: 4px; left: 0; z-index: 1; width: fit-content; max-width: calc(100% - 16px); margin: 0 auto; padding: 2px 8px; background: var(--card); color: var(--ink); font-size: var(--fs-mono); line-height: 1.4; text-align: center; pointer-events: none; }
 .cb .ws-caption span { white-space: normal; }
