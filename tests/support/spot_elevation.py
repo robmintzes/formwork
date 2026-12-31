@@ -81,7 +81,7 @@ def vocabulary_of(script):
 
 class PreviewHost:
     """The tool behind the browser preview. It opens on a counter, for which COUNTER and CABINET are suggested. ``?ceiling`` opens on a ceiling, ``?unknown`` on something that no label is suggested for, ``?plain`` in a project whose only type has
-    no symbol, ``?long`` with a symbol that has two hundred labels, and ``?locked`` with a symbol that can't get a new label."""
+    no symbol, ``?long`` with a symbol that has two hundred labels, ``?locked`` with a symbol that can't get a new label, and ``?unread`` with a symbol that Revit doesn't open."""
 
     def __init__(self, profile: Profile, query: str = ""):
         self.doc = doc = revit_spots.project()
@@ -99,6 +99,7 @@ class PreviewHost:
             doc.symbol.texts.update((f"T.O. LABEL NUMBER {number}",) * 2 for number in range(1, 201))
             doc.counter.kind.FamilyName = "Reception Desk With Counter, Transaction Shelf and Undercounter Storage - Left Hand"
         doc.symbol.has_switches = query != "locked"
+        doc.symbol.IsEditable = query != "unread"
         self._loaded = loaded(profile, doc)
         self.script = script = self._loaded.__enter__()
         self.window = script.SpotWindow(doc, doc.view, vocabulary_of(script), clicked, head)

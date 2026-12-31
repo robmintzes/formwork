@@ -55,7 +55,27 @@ def start_without_symbol(host):
     host.window.kind = host.doc.kinds[3].Id.Value
 
 
-CONTROLS = {function.__name__: function for function in (have_label, refuse, close_project, start_without_symbol)}
+def lock(host):
+    """The symbol can't get a new label."""
+    host.doc.symbol.has_switches = False
+
+
+def lock_without_counter(host):
+    """It can't, and it has none of the labels that are suggested for a counter."""
+    lock(host)
+    family = host.doc.symbol
+    del family.texts["T.O. Counter"]
+    family.symbols = [key for key in family.symbols if host.doc.GetElement(key)._name != "T.O. Counter"]
+
+
+def lock_with_two_ways(host):
+    """It can't, and it has COUNTER both ways."""
+    lock(host)
+    have_label(host, "B.O. Counter")
+    host.doc.symbol.texts["B.O. Counter"] = "B.O. COUNTER"
+
+
+CONTROLS = {function.__name__: function for function in (have_label, refuse, close_project, start_without_symbol, lock, lock_without_counter, lock_with_two_ways)}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -65,6 +85,7 @@ El.prototype.getAnimations = function () { return []; };
 El.prototype.animate = () => ({cancel() {}});
 document.getAnimations = () => [];
 document.dispatchEvent = event => { document.on.filter(l => l.name === event.type).forEach(l => l.fn(event)); return true; };
+window.scrollTo = () => {};
 '''
 
 HELPERS = r'''
@@ -114,6 +135,7 @@ function tap(el) {
   keyboard = false;
   dispatch(el, "pointerdown");
   moveFocus(el);
+  dispatch(el, "pointerup");
   if (el.tagName === "input" && el.type === "radio") {
     const was = el.checked;
     el.checked = true;
@@ -150,15 +172,17 @@ const problem = () => $("problem").hidden ? "" : $("problem").textContent;
 const danger = () => !$("problem").hidden && $("problem").classList.contains("problem");
 const shown = id => !$(id).hidden;
 const chips = () => $("chips").querySelectorAll("input");
-const names = () => chips().map(c => c.getAttribute("data-label"));
+const names = () => shown("chips") ? chips().filter(c => !c.parentNode.hidden).map(c => c.getAttribute("data-label")) : [];
 const chip = name => chips().find(c => c.getAttribute("data-label") === name);
 const chosen = () => chips().filter(c => c.checked).map(c => c.getAttribute("data-label"));
 const prefix = name => $("prefix").querySelectorAll("input").find(c => c.getAttribute("data-prefix") === name);
+const prefixes = () => shown("prefix-row") ? $("prefix").querySelectorAll("input").filter(c => !c.parentNode.hidden).map(c => c.getAttribute("data-prefix")) : [];
 const rows = () => shown("matches") ? $("matches").children.map(row => row.textContent) : [];
 const activeRow = () => $("matches").children.filter(row => row.getAttribute("aria-selected") === "true").map(row => row.textContent).join();
 const drawn = () => [$("draw-label").textContent, $("draw-value").textContent];
-const newLine = () => shown("new-line") ? $("new-line").textContent : "";
-const notThere = (label, symbol = "Level Target") => label + " isn't in the symbol " + symbol + " yet. Place it adds it, for everybody who works in this project.";
+const newLine = () => shown("problem") && $("problem").classList.contains("sp-fresh") ? $("problem").textContent : "";
+const notThere = (label, symbol = "Level Target") => label + " is new to the symbol " + symbol + ". Placing it adds the label for everybody in this project.";
+const CLOSED = "The symbol Level Target takes no new labels.";
 const bare = () => $("drawing").classList.contains("sp-bare");
 const option = (menu, words) => $(menu).children.find(o => o.textContent === words).value;
 const focus = () => document.activeElement.getAttribute("data-label") !== null ? "chip " + document.activeElement.getAttribute("data-label") : document.activeElement.id;
@@ -326,9 +350,13 @@ await open();
 assert.deepEqual(names(), ["FINISH CEILING", "SOFFIT", ""]); assert.deepEqual(chosen(), ["FINISH CEILING"]);
 assert.ok(!shown("prefix-row"), "it takes none");
 assert.deepEqual(drawn(), ["FINISH CEILING", "9'-0\""]);
-assert.equal(newLine(), notThere("FINISH CEILING"));
+// That pressing adds a label for everybody is said in the foot, which is always in sight, and only there.
+assert.equal(newLine(), notThere("FINISH CEILING")); assert.equal($("new-line"), null);
+assert.ok(!danger()); assert.equal(run().getAttribute("aria-describedby"), "problem");
+assert.equal(label(), "Add label and place it"); assert.ok(!locked(run()));
+assert.equal(spoken[0], "Ready. 9'-0\". " + notThere("FINISH CEILING"));
 tap(chip("SOFFIT")); await serve();
-assert.ok(shown("prefix-row")); assert.equal(newLine(), "", "the symbol has it");
+assert.ok(shown("prefix-row")); assert.equal(newLine(), "", "the symbol has it"); assert.equal(problem(), ""); assert.equal(label(), "Place it");
 ''', "ceiling")
 
     def test_without_a_suggestion_nothing_is_chosen_and_the_search_has_the_keyboard(self):
@@ -364,7 +392,7 @@ tap(run()); nothingWaits("execute"); assert.equal(focus(), "type"); assert.ok(sh
 await open();
 assert.ok(!shown("labels"), "no buttons and no search"); assert.ok(!shown("prefix-row"));
 assert.ok(shown("no-symbols"));
-assert.equal($("no-symbols").textContent, "The spot elevations of this project have no symbol, so they can't carry a label.");
+assert.equal($("no-symbols").textContent, "This project's spot elevation types have no symbol, so there is no label to choose. Only the number is placed.");
 assert.equal(focus(), "btn-place"); assert.ok(!locked(run())); assert.equal(problem(), ""); assert.equal(newLine(), "");
 assert.ok(bare()); assert.deepEqual(drawn(), ["", "3'-0\""]);
 press("Enter"); assert.equal(last("execute").kwargs.label, "");
@@ -392,10 +420,14 @@ await open();
 type("label number");
 assert.equal(rows().length, 8, "six, what was typed, and that more fit");
 assert.equal(rows()[0], "T.O. LABEL NUMBER 1"); assert.equal(rows()[6], "Use LABEL NUMBER");
-assert.equal(rows()[7], "More fit. Type more letters.");
+assert.equal(rows()[7], "More labels match. Type more letters.");
 const more = $("matches").children[7];
 assert.equal(more.getAttribute("role"), "presentation", "not an option");
+// The line stays at the bottom of the list, so the list scrolls a row to above it and not under it.
+$("matches").clientHeight = 100; $("matches").scrollTop = 0; more.offsetHeight = 40;
+$("matches").children.slice(0, 7).forEach((row, at) => { row.offsetTop = 30 * at; row.offsetHeight = 30; });
 for (let i = 0; i < 9; i++) press("ArrowDown");
+assert.equal($("matches").scrollTop, 30 * 7 - 100 + 40);
 assert.equal(activeRow(), "Use LABEL NUMBER"); assert.equal($("search").getAttribute("aria-activedescendant"), "match-6");
 assert.equal(more.getAttribute("aria-selected"), null);
 dispatch(more, "click"); assert.equal($("search").value, "label number"); assert.ok(shown("matches"), "it can't be chosen");
@@ -413,18 +445,9 @@ await open();
 type("r");
 assert.equal(rows().length, 7, "six, and what was typed"); assert.equal(rows()[6], "Use R");
 type("s");
-assert.equal(rows()[rows().length - 1], "More fit. Type more letters.");
+assert.equal(rows()[rows().length - 1], "More labels match. Type more letters.");
 ''')
-
-    def test_a_label_that_the_symbol_takes_no_more_of_cant_be_placed(self):
-        self.run_page(r'''
-await open();
-tap(prefix("")); await serve();
-assert.equal(problem(), "COUNTER isn't in the symbol Level Target, which takes no new labels. Choose another label, or another type under More.");
-assert.ok(danger() && locked(run())); assert.equal(newLine(), "", "nothing about adding it");
-assert.equal(spoken[spoken.length - 1], problem());
-tap(run()); nothingWaits("execute"); assert.equal(focus(), "chip COUNTER");
-''', "locked")
+        self.assertRegex(rendered()["tool.css"], r"\.sp-matches__more \{ position: sticky; bottom: 0;")
 
     def test_a_refusal_is_never_beside_the_line_about_a_new_label(self):
         self.run_page(r'''
@@ -617,29 +640,164 @@ moveFocus($("search")); press("Enter"); waiting("execute");
 
 
 @unittest.skipUnless(NODE, "Node required")
+class ClosedSymbolTests(NodeCase):
+    def test_only_the_suggestions_that_the_symbol_has_are_buttons_and_nothing_new_can_be_used(self):
+        self.run_page(r'''
+await open();
+assert.deepEqual(names(), ["COUNTER", ""], "it has no BACKSPLASH and no CABINET");
+assert.deepEqual(chosen(), ["COUNTER"]); assert.equal(focus(), "chip COUNTER"); assert.deepEqual(drawn(), ["T.O. COUNTER", "3'-0\""]);
+assert.deepEqual(prefixes(), [], "it has it one way only"); assert.equal(last("preview").kwargs.prefix, "T.O.");
+assert.ok(!shown("closed") && shown("combo")); assert.equal(problem(), ""); assert.equal(label(), "Place it");
+type("ledge");
+assert.deepEqual(rows(), [CLOSED], "in place of Use LEDGE");
+assert.equal($("matches").children[0].getAttribute("role"), "presentation");
+assert.equal($("search").getAttribute("aria-activedescendant"), null);
+dispatch($("matches").children[0], "click"); press("ArrowDown"); press("Enter");
+assert.equal($("search").value, "ledge"); assert.deepEqual(names(), ["COUNTER", ""]); nothingWaits("preview"); nothingWaits("execute");
+assert.equal(spoken[spoken.length - 1], CLOSED);
+type("b.o. cou");                              // it doesn't have it that way
+assert.deepEqual(rows(), ["T.O. COUNTER", CLOSED]);
+await wait(600); assert.equal(spoken[spoken.length - 1], "1 label to choose. " + CLOSED);
+press("Enter"); assert.deepEqual(chosen(), ["COUNTER"]); assert.equal(drawn()[0], "T.O. COUNTER");
+type("bar"); assert.deepEqual(rows(), ["BAR"]); press("Enter"); await serve();
+assert.deepEqual(names(), ["COUNTER", "BAR", ""]); assert.deepEqual(chosen(), ["BAR"]);
+''', "locked")
+
+    def test_before_it_offers_only_what_the_label_is_there_with(self):
+        self.run_page(r'''
+await control("lock_with_two_ways");
+await open();
+assert.deepEqual(prefixes(), ["T.O.", "B.O."], "not Nothing");
+assert.equal($("prefix").style["--n"], "2"); assert.equal($("prefix").style["--i"], "0");
+tap(prefix("B.O.")); await serve();
+assert.equal(drawn()[0], "B.O. COUNTER"); assert.equal($("prefix").style["--i"], "1"); assert.equal(newLine(), "");
+tap(chip("")); await serve(); assert.deepEqual(prefixes(), []);
+''')
+
+    def test_without_a_suggestion_that_it_has_nothing_is_chosen(self):
+        self.run_page(r'''
+await control("lock_without_counter");
+await open();
+assert.deepEqual(names(), [""]); assert.deepEqual(chosen(), []); assert.equal(focus(), "search");
+assert.equal(problem(), "Choose a label, or No label."); assert.ok(locked(run()));
+assert.equal(last("preview").kwargs.label, "");
+''')
+
+    def test_an_enter_for_a_label_that_it_turns_out_not_to_have_places_nothing(self):
+        self.run_page(r'''
+await control("lock");
+await flush(); await serve("init_data");
+assert.equal(focus(), "chip FINISH CEILING");
+press("Enter");
+await settle();
+assert.deepEqual(names(), ["SOFFIT", ""]); assert.deepEqual(chosen(), ["SOFFIT"]); assert.equal(focus(), "chip SOFFIT");
+assert.equal(sent("execute").length, 0, "the press was for another label");
+press("Enter"); assert.equal(last("execute").kwargs.label, "SOFFIT");
+''', "ceiling")
+
+    def test_a_symbol_that_revit_doesnt_open_leaves_only_the_number(self):
+        self.run_page(r'''
+await open();
+const why = "Revit doesn't open the symbol Level Target: The family is not editable. So nobody knows its labels.";
+assert.ok(shown("closed")); assert.equal($("closed").textContent, why);
+assert.deepEqual(names(), []); assert.ok(!shown("combo") && !shown("field-name") && !shown("prefix-row"));
+assert.equal(focus(), "btn-place"); assert.ok(bare()); assert.deepEqual(drawn(), ["", "3'-0\""]);
+assert.equal(problem(), ""); assert.ok(!locked(run())); assert.equal(label(), "Place it");
+assert.equal(spoken[0], "Ready. 3'-0\". " + why);
+// Another type under More brings back what there is for it, and what was chosen.
+tap($("more")); choose($("type"), option("type", "No Symbol (no label)")); await settle();
+assert.ok(shown("chips") && shown("combo") && !shown("closed")); assert.deepEqual(chosen(), ["COUNTER"]);
+assert.match(problem(), /^This type has no symbol/);
+choose($("type"), option("type", "Target")); await settle();
+assert.ok(!shown("chips") && shown("closed")); assert.equal(problem(), "");
+moveFocus(document.body); press("Enter");
+assert.equal(last("execute").kwargs.label, "");
+await serve("execute"); assert.equal(sent("close_window").length, 1);
+''', "unread")
+
+    def test_a_label_that_cant_be_a_name_stays_in_the_field_and_says_why(self):
+        self.run_page(r'''
+await open();
+const NAMES = "Revit takes none of these in the name of a label: \\ : { } [ ] | ; < > ? ` ~";
+const why = () => shown("search-why") ? $("search-why").textContent : "";
+for (const [words, reason] of [["a/b:c", NAMES], ["shelf {1}", NAMES], ["x".repeat(95), "A label can have up to 60 letters."]]) {
+  type(words); press("Enter");
+  press("Enter");                                  // a second one does nothing while Revit is asked
+  assert.equal(sent("preview").filter(m => !m.answered).length, 1);
+  await serve();
+  assert.deepEqual(names(), ["COUNTER", "BACKSPLASH", "CABINET", ""], "it is no button");
+  assert.deepEqual(chosen(), ["COUNTER"]); assert.equal($("search").value, words); assert.equal(focus(), "search");
+  assert.equal(why(), reason); assert.equal(spoken[spoken.length - 1], reason);
+  assert.equal($("search").getAttribute("aria-invalid"), "true"); assert.equal($("search").getAttribute("aria-describedby"), "search-why");
+  assert.ok(!shown("matches"), "nothing to use"); assert.ok(locked(run()));
+  press("Enter"); nothingWaits("execute"); nothingWaits("preview"); assert.equal(spoken[spoken.length - 1], reason);
+  moveFocus(chip("COUNTER")); assert.equal(why(), reason); moveFocus($("search")); assert.ok(!shown("matches"));
+}
+type("shelf"); assert.equal(why(), ""); assert.equal($("search").getAttribute("aria-invalid"), null);
+assert.deepEqual(rows(), ["Use SHELF"]);
+press("Enter"); await serve(); assert.deepEqual(chosen(), ["SHELF"]); assert.equal(why(), "");
+''')
+
+    def test_an_answer_about_a_label_that_has_been_typed_over_is_dropped(self):
+        self.run_page(r'''
+await open();
+type("ledge"); press("Enter");
+type("ledger");
+await serve();
+assert.deepEqual(names(), ["COUNTER", "BACKSPLASH", "CABINET", ""]); assert.equal($("search").value, "ledger");
+nothingWaits("preview");
+''')
+
+
+@unittest.skipUnless(NODE, "Node required")
 class SmallWindowTests(NodeCase):
     ONE_COLUMN = "window.matchMedia = query => ({matches: query === '(max-width: 760px)', addEventListener() {}});"
 
-    def test_in_one_column_the_list_ends_above_the_foot(self):
+    def test_in_one_column_the_page_scrolls_only_when_the_list_doesnt_fit(self):
         self.run_page(r'''
 await open();
-window.innerHeight = 341; window.scrollY = 300; document.documentElement = {scrollHeight: 900};
-$("foot").rect = {top: 300}; $("matches").rect = {top: 150, height: 232};
+const went = []; window.scrollTo = (x, y) => { went.push(y); window.scrollY = y; };
+window.innerHeight = 682; window.scrollY = 0;
+$("foot").rect = {top: 620}; $("matches").rect = {top: 150, height: 232};
+type("zz");
+assert.equal($("combo").scrolled, undefined, "it fits, so nothing moves"); assert.ok(!$("room").style.height);
+press("Escape"); assert.deepEqual(went, []);
+// A little too long: the list is shorter and scrolls itself, and the page stays.
+$("foot").rect = {top: 360};
 type("ba");
+assert.equal($("combo").scrolled, undefined); assert.equal($("matches").style.maxHeight, "202px");
+press("Escape"); assert.deepEqual(went, []);
+window.innerHeight = 341; $("foot").rect = {top: 300};
+window.scrollY = 40; type("ba"); window.scrollY = 300;
 assert.deepEqual($("combo").scrolled, {block: "start"}, "the field goes to the top");
 assert.equal($("room").style.height, "341px", "so that the page can scroll that far");
 assert.equal($("matches").style.maxHeight, "142px");
 $("foot").rect = {top: 500}; windowEvent("resize");
 assert.equal($("matches").style.maxHeight, "", "it fits, so the style sheet's height stands");
-// Closing the list takes back only what is out of sight, so that nothing moves under the pointer.
 press("Escape");
-assert.equal($("room").style.height, "82px");
-window.scrollY = 0; document.documentElement.scrollHeight = 641; windowEvent("scroll");
-assert.equal($("room").style.height, "", "scrolled up, all of it is out of sight");
-// With a label from the list the page goes back to where it was, where the drawing shows it.
-const went = []; window.scrollTo = (x, y) => went.push(y);
-window.scrollY = 40; type("bar"); window.scrollY = 300; press("Enter");
-assert.deepEqual(went, [40]); assert.equal(focus(), "chip BAR");
+assert.deepEqual(went, [40]); assert.equal($("room").style.height, "");
+''', before=self.ONE_COLUMN)
+
+    def test_where_the_page_was_is_kept_until_the_field_is_left(self):
+        self.run_page(r'''
+await open();
+const went = []; window.scrollTo = (x, y) => { went.push(y); window.scrollY = y; };
+window.innerHeight = 341; $("foot").rect = {top: 300}; $("matches").rect = {top: 150, height: 232};
+const scrolled = () => { moveFocus(document.body); went.length = 0; window.scrollY = 40; moveFocus($("search")); type("ba"); window.scrollY = 300; };
+// After a choice, also when the list was gone for a moment while typing.
+scrolled(); type("b.o. "); assert.ok(!shown("matches")); type("b.o. shelf"); assert.deepEqual(went, []);
+press("Enter"); await serve();
+assert.deepEqual(went, [40]); assert.equal(focus(), "chip SHELF");
+// When the keyboard goes elsewhere.
+scrolled(); moveFocus($("more"));
+assert.deepEqual(went, [40]); assert.equal($("room").style.height, "");
+// With the mouse, not before the click is over: the page would move what is being clicked.
+scrolled(); dispatch($("more"), "pointerdown"); moveFocus($("more"));
+assert.deepEqual(went, []); assert.equal($("room").style.height, "341px");
+dispatch($("more"), "pointerup"); assert.deepEqual(went, []);
+await wait(0); assert.deepEqual(went, [40]);
+// A click in the field itself leaves the page.
+scrolled(); tap($("search")); await wait(0); assert.deepEqual(went, []);
 ''', before=self.ONE_COLUMN)
 
     def test_in_a_wide_window_the_page_stays_where_it_is(self):
@@ -765,6 +923,26 @@ assert.equal(problem(), "It is placed. Close this window.", "it never says that 
 tap($("btn-cancel")); assert.equal(sent("close_window").length, 6);
 ''')
 
+    def test_a_window_that_cannot_close_says_so(self):
+        self.run_page(r'''
+await open();
+const STUCK = "This window didn't close. Use the X in its corner.";
+tap($("btn-cancel")); await answer(waiting("close_window"), null, "Busy");
+assert.equal(problem(), STUCK); assert.ok(danger()); assert.equal(spoken[spoken.length - 1], STUCK);
+assert.ok(!locked(run()));
+// Those words stood where the line about a new label stands, so a press shows that line first.
+tap(run()); nothingWaits("execute"); assert.equal(newLine(), notThere("FINISH CEILING"));
+tap(run()); waiting("execute");
+''', "ceiling")
+
+    def test_a_broken_page_that_cannot_close_says_so(self):
+        self.run_page(r'''
+await open();
+windowEvent("error", {message: "boom", error: new Error("boom")});
+tap($("btn-cancel")); await answer(waiting("close_window"), null, "Busy");
+assert.match(problem(), /^The page stopped working.* This window didn't close\. Use the X in its corner\.$/);
+''')
+
     def test_a_spot_that_revit_refuses(self):
         self.run_page(r'''
 await open();
@@ -803,7 +981,7 @@ tap(chip("CABINET")); await serve();
 assert.equal(label(), "Try again"); assert.ok(!locked(run()) && danger());
 await control("close_project", false);
 press("Enter"); await settle();
-assert.equal(label(), "Place it"); assert.equal(problem(), ""); assert.match(newLine(), /^CABINET/);
+assert.equal(label(), "Add label and place it"); assert.match(newLine(), /^CABINET/);
 nothingWaits("execute"); assert.equal(sent("execute").length, 0);
 ''')
 
