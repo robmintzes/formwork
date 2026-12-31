@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-3d-by-selection] {{ tab_display }} 3D view of a selection
+
+## [TB-{{ tab_id }}-3d-by-selection-views] Views Panel
+
+```yaml
+tools:
+  - id: 3d-by-selection
+    display_name: 3D by Selection
+    type: PushButton
+    category: views
+    risk: Low
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Make a 3D view with a section box around the selected elements or rooms, also in loaded links, in a folder of the Project Browser that the user picks, and open it. One undoable step.
+    source_path: {{ button_path }}
+```

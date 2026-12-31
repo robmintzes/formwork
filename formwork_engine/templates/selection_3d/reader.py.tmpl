@@ -1,0 +1,208 @@
+# -*- coding: utf-8 -*-
+"""3D by Selection: what was picked, where it is, and where the project keeps its 3D views. Nothing here writes."""
+from __future__ import absolute_import, division, print_function
+import clr
+
+from pyrevit import DB
+from System import Double
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_select3d_rules as rules
+
+__author__ = {{ author_literal }}
+
+NOWHERE = 1e-6                  # square feet. A room that isn't placed or not enclosed has no area
+CEILING = 10.0                  # feet: how high a room is when Revit doesn't say
+
+
+# -- what can be shown -----------------------------------------------------------------------------------
+
+def may_show(element):
+    """Whether an element can be meant: something that was built or modeled. A whole link, a grid, a level, an area, a tag or a line that is drawn on a view isn't."""
+    if element is None or isinstance(element, (DB.RevitLinkInstance, DB.Area)) or element.ViewSpecific:
+        return False
+    return element.Category is None or element.Category.CategoryType != DB.CategoryType.Annotation
+
+
+def has_links(doc):
+    return any(link.GetLinkDocument() is not None for link in DB.FilteredElementCollector(doc).OfClass(DB.RevitLinkInstance))
+
+
+def _shell(room):
+    """Points on the edges of a room's shell, which can reach further than its edge in plan: under a slanted wall, for example."""
+    try:
+        return [point for solid in room.ClosedShell if isinstance(solid, DB.Solid) for edge in solid.Edges for point in edge.Tessellate()]
+    except Exception as error:                              # some rooms have none
+        log(u"3D by Selection: room {} has no shell: {}", eid_int(room.Id), error)
+        return []
+
+
+def _heights(room, shell):
+    """(lowest, highest) of a room. Its box doesn't always reach to where the room does, and neither does its shell."""
+    box = room.get_BoundingBox(None)
+    ends = [point.Z for point in shell] + ([box.Min.Z, box.Max.Z] if box is not None else [])
+    if ends and max(ends) - min(ends) > rules.LEAST:
+        return min(ends), max(ends)
+    low = (room.Level.ProjectElevation if room.Level is not None else 0.0) + getattr(room, "BaseOffset", 0.0)
+    return low, low + (getattr(room, "UnboundedHeight", 0.0) or CEILING)
+
+
+def _points_of_room(room):
+    """Points on a room's edge, below and above. The box around it would be larger when the room is in a link that is turned."""
+    if room.Location is None or room.Area <= NOWHERE:
+        return []
+    shell = _shell(room)
+    low, high = _heights(room, shell)
+    edge = [point for loop in room.GetBoundarySegments(DB.SpatialElementBoundaryOptions()) or [] for segment in loop for point in segment.GetCurve().Tessellate()]
+    return shell + [DB.XYZ(point.X, point.Y, z) for point in edge for z in (low, high)]
+
+
+def _points_of(element):
+    if isinstance(element, DB.SpatialElement):
+        return _points_of_room(element)
+    if isinstance(element, (DB.Group, DB.AssemblyInstance)):            # its own box can be missing, or reach around the notes in it
+        members = [each for each in [element.Document.GetElement(key) for key in element.GetMemberIds()] if may_show(each)]
+        points = [point for each in members for point in _points_of(each)]
+        if points:
+            return points
+    box = element.get_BoundingBox(None)
+    if box is None:
+        return []
+    return [box.Transform.OfPoint(DB.XYZ(*corner)) for corner in rules.corners(*[(point.X, point.Y, point.Z) for point in (box.Min, box.Max)])]
+
+
+def _item(element, link):
+    is_room = isinstance(element, DB.Architecture.Room)
+    name = element.get_Parameter(DB.BuiltInParameter.ROOM_NAME) if is_room else None
+    return {"room": is_room, "number": (element.Number or u"") if is_room else u"", "name": (name.AsString() if name is not None else element.Name) or u"",
+            "category": element.Category.Name if element.Category is not None else u"", "link": link.GetLinkDocument().Title if link is not None else u""}
+
+
+class Picked(object):
+    """What was picked, in the project and in its links. It is looked up again each time: something can be gone by then."""
+
+    def __init__(self, doc):
+        self.doc, self.keys = doc, []               # [(id of the element or of the link, id of the element in it, or None)]
+        self.unknown = 0                            # how many nobody can look up, such as something in a link of a link
+
+    def add(self, references):
+        for reference in references:
+            linked = reference.LinkedElementId != DB.ElementId.InvalidElementId
+            key = eid_int(reference.ElementId), eid_int(reference.LinkedElementId) if linked else None
+            if key in [known for known, _ in self.keys]:
+                continue
+            ids = reference.ElementId, reference.LinkedElementId if linked else None
+            if self._find(*ids)[0] is None:
+                self.unknown += 1
+            else:
+                self.keys.append((key, ids))
+
+    def _find(self, key, linked):
+        """(an element or None, the link that it is in or None)"""
+        element = self.doc.GetElement(key)
+        if linked is None or element is None:
+            return element, None
+        source = element.GetLinkDocument()
+        return source.GetElement(linked) if source is not None else None, element
+
+    def _there(self):
+        """[(element, the link that it is in, or None)]"""
+        return [(element, link) for element, link in [self._find(*ids) for _, ids in self.keys] if may_show(element)]
+
+    def look(self):
+        """([items] as rules.py describes them, the box around them or None, how many have no shape in 3D)"""
+        items, points, without = [], [], self.unknown
+        for element, link in self._there():
+            try:
+                found = _points_of(element)
+            except Exception as error:
+                log(u"3D by Selection: nobody can tell where {} is: {}", eid_int(element.Id), error)
+                found = []
+            if not found:
+                without += 1
+                continue
+            frame = link.GetTotalTransform() if link is not None else DB.Transform.Identity
+            points += [(point.X, point.Y, point.Z) for point in [frame.OfPoint(point) for point in found]]
+            items.append(_item(element, link))
+        return items, rules.around(points), without
+
+
+# -- the project's 3D views --------------------------------------------------------------------------------
+
+def names_of_views(doc):
+    """In small letters. A view's name only has to differ from those of its own kind, but two that are called the same are of no use to anybody."""
+    return set(view.Name.lower() for view in DB.FilteredElementCollector(doc).OfClass(DB.View))
+
+
+def types_of(doc):
+    """The project's types of 3D views, by name."""
+    found = [kind for kind in DB.FilteredElementCollector(doc).OfClass(DB.ViewFamilyType) if kind.ViewFamily == DB.ViewFamily.ThreeDimensional]
+    return sorted(found, key=lambda kind: name_of(kind).lower())
+
+
+def name_of(kind):
+    """IronPython doesn't find the name of a type by itself."""
+    return DB.Element.Name.GetValue(kind) or u""
+
+
+def _key_of(folder):
+    """The id of the parameter of a view that a folder goes by, or None when it is one of something else. Since Revit 2026, that can be the sheet that the view is on."""
+    if not hasattr(folder, "GetGroupingParameterIdPath"):
+        return folder.ElementId
+    path = list(folder.GetGroupingParameterIdPath())
+    return path[0] if len(path) == 1 else None
+
+
+def folders_of(doc, view):
+    """[(id of a parameter of the view, or None, name of the folder)]: where the Project Browser shows a view, from the top."""
+    browser = DB.BrowserOrganization.GetCurrentBrowserOrganizationForViews(doc)
+    return [(_key_of(folder), folder.Name or u"") for folder in browser.GetFolderItems(view.Id)] if browser is not None else []
+
+
+def where_is(doc, view):
+    """[names of folders] of a view, or None when Revit doesn't tell. The browser has nothing to say about some views."""
+    try:
+        return [name for _, name in folders_of(doc, view)]
+    except Exception as error:
+        log(u"3D by Selection: nobody can tell where {} is in the browser: {}", view.Name, error)
+        return None
+
+
+def is_shown(doc, view):
+    """Whether the Project Browser shows a view, or leaves it out with a filter of its own."""
+    browser = DB.BrowserOrganization.GetCurrentBrowserOrganizationForViews(doc)
+    try:
+        return browser is None or browser.AreFiltersSatisfied(view.Id)
+    except Exception as error:
+        log(u"3D by Selection: nobody can tell whether the browser shows {}: {}", view.Name, error)
+        return True
+
+
+def places_of(doc):
+    """rules.places of the project's 3D views, or one place for each type when there is no view yet. Views that the browser leaves out only count when it shows none."""
+    known, views = [(eid_int(kind.Id), name_of(kind)) for kind in types_of(doc)], []
+    types = dict(known)
+    for view in DB.FilteredElementCollector(doc).OfClass(DB.View3D):
+        kind = eid_int(view.GetTypeId())
+        path = where_is(doc, view) if not view.IsTemplate and kind in types else None
+        if path is not None:
+            views.append({"id": eid_int(view.Id), "path": path, "type": kind, "type_name": types[kind], "shown": is_shown(doc, view)})
+    return rules.places([view for view in views if view["shown"]] or views) or [{"key": u"|" + name, "name": name, "view": None, "type": kind, "of": 0} for kind, name in known]
+
+
+# -- lengths -------------------------------------------------------------------------------------------------
+
+class Lengths(object):
+    """As the project writes them."""
+
+    def __init__(self, doc):
+        self.units, self.first = doc.GetUnits(), rules.OFFSETS[doc.DisplayUnitSystem == DB.DisplayUnit.METRIC]
+
+    def text(self, feet):
+        return DB.UnitFormatUtils.Format(self.units, DB.SpecTypeId.Length, feet, True)
+
+    def read(self, text):
+        """Feet, or None when it is no length, or none that a box can grow by."""
+        value = clr.Reference[Double]()
+        feet = float(value.Value) if DB.UnitFormatUtils.TryParse(self.units, DB.SpecTypeId.Length, text, value) else None
+        return feet if rules.is_offset(feet) else None

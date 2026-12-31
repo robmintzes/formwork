@@ -1192,9 +1192,25 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   clicks is not taken.
 - **Verification:** `tests/test_align_boxes.py` on a stand-in for Revit; the Python on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 
+## R32 - 3D by Selection (2026-12-30)
+
+- **Authorization:** Rob, 2026-12-30. MIT: no third-party code in it, and nothing from 3D by Workset and 3D by Scope Box, which are under the GPL (ADR 0011).
+- **Source checkout:** `design-technology`, commit `bcaee468d7272f648b5eba4f0c9ec17fa614f541`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R32). SHA-256:
+  - `script.py`: `ef6739bc4e040c539cdc2fbb700991b83517e9b78e4c861e6146acae7f52d85f`
+  - `selection3d_core.py`: `ec963af33d6e03eb4823cde0d586f60156e3aa055273ee20df6717aa15b589a4`
+  - `selection3d_revit.py`: `527b2e7db1e348fe70bb70454433133a98e7cb4cb604784366efdee96cbee1bb`
+- **Kept:** what is selected already, or a selection with Esc to go on to the links; adding more from the window; the names that rooms and users give; the offset in the project's units; a box that is nowhere flat; how high a room
+  really is; no view template; the view opens, with all of it in sight.
+- **Changed, for other firms:** the source has two purposes, Working and Coordination, which stand for two values of two of Rockwell's browser parameters and for words in the names of view types. The port reads the folders that
+  the project's own 3D views are in, and makes the new view like the ones there. It needs no settings.
+- **Changed:** grids, levels, tags and lines on a view are left out. In the source, a grid in the selection makes the box as large as the building. A tag or a line without a shape in 3D isn't given the flat box that it has in the
+  open view.
+- **Verification:** `tests/test_selection_3d.py` on a stand-in for Revit; `tests/test_selection_3d_page.py`; its Python on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R29 and R31, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R29 and R31 to R32, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.
