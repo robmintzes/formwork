@@ -15,6 +15,7 @@ except ImportError:         # on IronPython, with this folder on the path
     import revit_links
 
 plain, ElementId, XYZ, NONE = revit_links.plain, revit_links.ElementId, revit_links.XYZ, revit_links.NONE
+VIEW_TEMPLATE = -1005150          # the number of the built-in parameter, whatever it is in Revit
 Refusal, BadArgument, Element, ScopeBox = revit_links.Refusal, revit_links.BadArgument, revit_links.Element, revit_links.ScopeBox
 VIEW_TYPE = ElementId(-1007400)         # one of Revit's own parameters, that views can be sorted by
 
