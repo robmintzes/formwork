@@ -11,9 +11,12 @@
 //     frame,              // set the camera to show everything
 //     click(x, y),        // a stationary left click, in surface pixels      (optional)
 //     hover(x, y), leave(),  // the pointer moved with no button down         (optional)
-//     key(event)          // true when the tool used the key itself          (optional)
+//     key(event),         // true when the tool used the key itself          (optional)
+//     wheelToPage(),      // true: the wheel without Ctrl scrolls the page    (optional)
+//     limits()            // [smallest, largest] scale that a zoom goes to   (optional)
 //   });
 //   nav.fit();            // for a Fit view button
+//   nav.zoom(factor, x, y);  // about a point of the surface, for zoom buttons
 (function (root) {
   "use strict";
 
@@ -71,6 +74,12 @@
     }
     function pan(dx, dy) { camera.tx += dx; camera.ty += dy; options.render(); }
     function zoom(factor, x, y) {
+      if (options.limits) {
+        // An end stops the way toward it. A view that is past it already, after a resize, stays where it is.
+        var ends = options.limits(), now = camera.scale;
+        factor = factor > 1 ? Math.min(factor, Math.max(now, ends[1]) / now) : Math.max(factor, Math.min(now, ends[0]) / now);
+        if (factor === 1) return;
+      }
       camera.tx = x - (x - camera.tx) * factor;
       camera.ty = y - (y - camera.ty) * factor;
       camera.scale *= factor;
@@ -102,6 +111,7 @@
     root.addEventListener("blur", release);
     root.addEventListener("pointercancel", release);
     surface.addEventListener("wheel", function (event) {
+      if (!event.ctrlKey && options.wheelToPage && options.wheelToPage()) return;
       event.preventDefault();
       var at = local(event);
       zoom(wheelFactor(event, camera.scale), at[0], at[1]);
@@ -126,7 +136,7 @@
       else return;
       event.preventDefault();
     });
-    return { fit: fit };
+    return { fit: fit, zoom: zoom };
   }
 
   root.CanvasNavigation = Object.freeze({ isPan: isPan, wheelFactor: wheelFactor, attachFit: attachFit, attach: attach });

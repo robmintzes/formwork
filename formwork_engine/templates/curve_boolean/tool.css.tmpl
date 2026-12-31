@@ -36,7 +36,7 @@
 .cb .cb-zoom { min-width: 30px; font-size: var(--fs-text); line-height: 1; }
 
 /* The drawing. Every line keeps its width on screen at any zoom. The curves are thin and quiet, what will be made is
-   drawn strongly over them, and a region that is in is filled and has a check mark. */
+   drawn strongly over them, and an area that is in is filled and has a check mark, or dots when it is small. */
 .cb-stage { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .cb-stage .ws-canvas { user-select: none; }
 .cb-over { cursor: pointer; }
@@ -56,7 +56,9 @@ svg:not(.cb-only) .cb-shape { fill: none; }
 .cb-shape { stroke: var(--ink); stroke-width: 3; }
 .cb-hotline { stroke: var(--accent); stroke-width: 3; stroke-dasharray: 6 4; }
 .cb-cursor { stroke: {{ color_focus_ring }}; stroke-width: 6; }
-.cb-mark { pointer-events: none; }
+.cb-mark, .cb-stipple { pointer-events: none; }
+.cb-off { display: none; }
+.cb-dot { fill: var(--ink); }
 .cb-mark circle { fill: var(--card); stroke: var(--ink); stroke-width: 1.5; }
 .cb-mark path { fill: none; stroke: var(--ink); stroke-width: 2.2; }
 .cb-number { fill: var(--ink); stroke: var(--card); stroke-width: 4; paint-order: stroke; font: {{ font_weight_strong }} 13px var(--mono); pointer-events: none; }
@@ -67,6 +69,8 @@ svg:not(.cb-only) .cb-shape { fill: none; }
 .cb-stale > svg { opacity: .45; }
 /* Why nothing was made or read, over the drawing. */
 .cb-why { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 2; margin: 0; padding: 8px 12px; border-left: 3px solid {{ color_status_danger_fg }}; background: {{ color_status_danger_bg }}; color: {{ color_status_danger_fg }}; font-size: var(--fs-mono); line-height: 1.45; pointer-events: none; }
+/* What to do first, inside the margin that the fitted drawing leaves free. A click goes through it. */
+.cb-hint { position: absolute; right: 0; bottom: 4px; left: 0; z-index: 1; width: fit-content; max-width: calc(100% - 16px); margin: 0 auto; padding: 2px 8px; background: var(--card); color: var(--ink); font-size: var(--fs-mono); line-height: 1.4; text-align: center; pointer-events: none; }
 .cb .ws-caption span { white-space: normal; }
 /* The kit drops a caption's last part in a short window. This one is the keys, which the drawing is described by. */
 .cb .ws-caption span:last-child { display: inline; }
@@ -91,6 +95,7 @@ svg:not(.cb-only) .cb-shape { fill: none; }
   .cb-shape__core, .cb-number { stroke: Canvas; }
   .cb-number { fill: CanvasText; }
   .cb-mark circle { fill: Canvas; }
+  .cb-dot { fill: CanvasText; }
   .cb-hotline, .cb-cursor { stroke: Highlight; }
   .cb .btn--secondary { border-color: ButtonText; }
   .cb .btn--secondary[aria-disabled="true"] { border-color: GrayText; color: GrayText; }
@@ -145,7 +150,8 @@ svg:not(.cb-only) .cb-shape { fill: none; }
   .cb .ws-preview__head .ws-kicker { display: none; }
   .cb .ws-preview__tools { flex: 1 0 100%; }
 }
-/* A short window, or 200% zoom: a slim foot stays in view with the two buttons; the note is in the page above it. */
+/* A short window, or 200% zoom: a slim foot stays in view with the two buttons. The note is in the page above it,
+   unless it is a problem: that stands in the foot, above the buttons. */
 @media (max-width: 760px) and (max-height: 560px) {
   html:has(body.cb) { scroll-padding-bottom: 72px; }
   .cb .ws-actions { display: contents; }
@@ -154,4 +160,8 @@ svg:not(.cb-only) .cb-shape { fill: none; }
   /* The primary's corner marks and the focus rings stay inside the foot. */
   .cb .cb-buttons .btn--primary::before { inset: -4px; }
   .cb .cb-buttons .btn:focus-visible { outline-offset: 2px; }
+  html:has(body.cb .ws-actions__note.problem) { scroll-padding-bottom: 180px; }
+  .cb .ws-actions:has(.problem) { display: flex; gap: 0; padding: 0; }
+  .cb .ws-actions:has(.problem) .ws-actions__note { order: -1; flex: 0 0 100%; max-height: 30vh; overflow-y: auto; }
+  .cb .ws-actions:has(.problem) .cb-buttons { position: static; flex: 1 0 100%; border-top: 0; }
 }

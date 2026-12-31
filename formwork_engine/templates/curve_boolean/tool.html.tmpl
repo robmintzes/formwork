@@ -24,13 +24,13 @@
   <img class="ws-wordmark" src="https://{{ assets_host }}/wordmark-light.svg" alt="{{ logo_alt }}">
 </header>
 <main class="ws-body" id="main-body">
-  <aside class="ws-rail" id="control-rail" aria-label="Regions and what to make of them">
+  <aside class="ws-rail" id="control-rail" aria-label="Areas and what to make of them">
     <div class="ws-rail__scroll" id="rail-scroll">
 
       <section class="ws-step" id="step-regions" aria-labelledby="title-regions">
-        <h2 id="title-regions"><span class="ws-step__index" aria-hidden="true">01</span> Regions</h2>
+        <h2 id="title-regions"><span class="ws-step__index" aria-hidden="true">01</span> Areas</h2>
         <p class="cb-count" id="count-words"></p>
-        <label class="ws-check"><input type="checkbox" id="chk-combine" checked aria-describedby="combine-words"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Combine regions next to each other</span></label>
+        <label class="ws-check"><input type="checkbox" id="chk-combine" checked aria-describedby="combine-words"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Combine areas next to each other</span></label>
         <p class="ws-note cb-under" id="combine-words"></p>
         <button class="btn btn--secondary cb-pick" id="btn-pick" type="button" aria-describedby="pick-note">Pick other curves</button>
         <p class="ws-note" id="pick-note">The window hides while you pick.</p>
@@ -52,13 +52,13 @@
             <label for="sel-fill">Fill type</label>
             <div class="cb-type"><svg class="cb-swatch" id="swatch-fill" viewBox="0 0 28 16" aria-hidden="true"></svg><select id="sel-fill"></select></div>
           </div>
-          <label class="ws-check" id="chk-another-row"><input type="checkbox" id="chk-another"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Give single regions another type</span></label>
+          <label class="ws-check" id="chk-another-row"><input type="checkbox" id="chk-another"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Give some areas another fill type</span></label>
           <div class="cb-under" id="another-block" hidden>
             <div class="ws-field">
               <label for="sel-other">Other type</label>
               <div class="cb-type"><svg class="cb-swatch" id="swatch-other" viewBox="0 0 28 16" aria-hidden="true"></svg><select id="sel-other" aria-describedby="other-words"></select></div>
             </div>
-            <p class="ws-note" id="other-words">Click a region to give it this type.</p>
+            <p class="ws-note" id="other-words">Click an area to give it this type. Uncheck the box above to take areas out again.</p>
           </div>
           <div class="cb-types" id="types-block" hidden>
             <p class="cb-types__title" id="types-title">Types in use</p>
@@ -91,20 +91,21 @@
       <p class="ws-kicker">Drawing</p>
       <label class="ws-check cb-only-check"><input type="checkbox" id="chk-only"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Show the result only</span></label>
       <div class="ws-preview__tools">
-        <button class="ws-tool" id="btn-all" type="button" aria-label="All regions">All</button>
-        <button class="ws-tool" id="btn-none" type="button" aria-label="None of the regions">None</button>
+        <button class="ws-tool" id="btn-all" type="button" aria-label="All areas">All</button>
+        <button class="ws-tool" id="btn-none" type="button" aria-label="None of the areas">None</button>
         <button class="ws-tool cb-zoom" id="btn-zoom-out" type="button" aria-label="Zoom out">−</button>
         <button class="ws-tool cb-zoom" id="btn-zoom-in" type="button" aria-label="Zoom in">+</button>
         <button class="ws-tool" id="btn-fit" type="button" aria-label="Fit everything in view">Fit</button>
       </div>
     </div>
     <div class="cb-stage">
-      <div class="ws-canvas" id="canvas-wrap" role="listbox" aria-multiselectable="true" tabindex="0" aria-label="Regions" aria-describedby="canvas-keys">
+      <div class="ws-canvas" id="canvas-wrap" role="listbox" aria-multiselectable="true" tabindex="0" aria-label="Areas" aria-describedby="canvas-keys">
         <svg id="drawing" xmlns="http://www.w3.org/2000/svg" role="presentation"></svg>
       </div>
       <p class="cb-why" id="why" hidden></p>
+      <p class="cb-hint" id="hint" aria-hidden="true" hidden>Click the areas you want to use</p>
     </div>
-    <p class="ws-caption"><span id="canvas-keys">Click a region or drag across several; click outside for all. Keys: arrows go from region to region, Space takes one in or out. Zoom: wheel, + or -. Pan: middle-drag or Shift and arrows.</span></p>
+    <p class="ws-caption"><span id="canvas-keys"><span id="click-words">Click an area to use it, or drag across several.</span> <span class="sr-only" id="key-words">Keys: arrows go from area to area, <span id="space-words">Space takes one in or out</span>. Zoom: wheel, + or -. Pan: middle-drag or Shift and arrows.</span></span></p>
   </section>
 </main>
 <footer class="ws-actions" id="actions">
