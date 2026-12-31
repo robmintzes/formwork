@@ -149,7 +149,7 @@ class Run(object):
             self.combined["why"] = u"The PDFs were not combined, because {}.".format(u"the export was stopped" if good else u"none of them was made")
         else:
             try:
-                self.combined["path"] = self.outside.finish_set(bool(missing))
+                self.combined["path"] = self.outside.finish_set([each["number"] for each in good], bool(missing))
             except Exception as error:
                 self.combined["why"] = self.outside.words(error)
         if not self.combined["path"]:

@@ -468,6 +468,45 @@ class RunTests(ExportCase):
         self.assertEqual(self.export("A-201", formats=["dwg"], one_dwg=False)["status"], "done")
         self.assertEqual((self.files(), [says(issue / name) for name in names[:3]], self.working()), (names, ["Lobby - East", "Lobby 3D", "A-201 AIA"], []))
 
+    def test_the_dwg_of_a_view_isnt_the_one_of_the_sheet(self) -> None:
+        issue, name = self.out / "Issue", "A-201 - Lobby Elevations"
+        issue.mkdir()
+        (issue / (name + ".dwg")).write_text("issued")
+
+        def only(kept):
+            def export(folder, *rest):
+                real(folder, *rest)
+                for path in list(Path(folder).iterdir()):
+                    if path.name != kept:
+                        path.unlink()
+                return True
+            return export
+        real = self.doc.Export
+        self.doc.Export = only(name + "-Lobby 3D.dwg")
+        self.assertEqual(self.export("A-201", formats=["dwg"], one_dwg=False)["status"], "failed")
+        self.assertEqual((says(issue / (name + ".dwg")), self.working()), ("issued", []))
+
+        def other_name(folder, *rest):
+            real(folder, *rest)
+            Path(folder, name + ".dwg").rename(Path(folder, "A-201 Lobby.dwg"))
+            return True
+        self.doc.Export = other_name
+        self.assertEqual(self.export("A-201", formats=["dwg"])["status"], "done", "with everything in one there is no doubt")
+
+    def test_a_file_beside_a_dwg_that_is_empty(self) -> None:
+        issue, real = self.out / "Issue", self.doc.Export
+        issue.mkdir()
+        (issue / "A-9 - Schedules.pcp").write_text("issued")
+
+        def export(folder, *rest):
+            real(folder, *rest)
+            Path(folder, "A-9 - Schedules.pcp").write_text("")
+            return True
+        self.doc.Export = export
+        self.export("A-9", formats=["dwg"])
+        self.assertEqual(self.heard("export_file")[0]["note"], "Revit said that it had exported the sheet, but A-9 - Schedules.pcp is empty.")
+        self.assertEqual((self.files(), (issue / "A-9 - Schedules.pcp").read_text()), (["A-9 - Schedules.pcp"], "issued"))
+
     def test_what_cant_go_back_is_told(self) -> None:
         issue = self.out / "Issue"
         issue.mkdir()
@@ -824,7 +863,31 @@ class CombinedTests(ExportCase):
         self.assertEqual((done["status"], done["combined"]["why"]), ("partly", "The combined PDF did not arrive in {} as it was made.".format(self.out / "Issue")))
         self.assertEqual((self.files(), self.working(), self.sets()), (["A-10 - Details.pdf", "A-9 - Schedules.pdf"], [], []))
 
-    def test_one_that_a_frozen_revit_left_goes_the_next_day(self) -> None:
+    def test_a_page_that_doesnt_get_into_it(self) -> None:
+        combining, choices = self.script.writer.combining, {"combine": True, "delete_singles": True}
+        real = combining.read
+        with mock.patch.object(combining, "read", lambda path: "" if self.doc.calls[-1][0] == "A-9" else real(path)):
+            done = self.export("A-9", "A-10", **choices)
+        self.assertEqual((done["status"], done["combined"]["why"]), ("partly", "The PDFs were not combined, because these didn't get into it: A-9."))
+        self.assertEqual((self.files(), self.sets(), done["deleted"]), (["A-10 - Details.pdf", "A-9 - Schedules.pdf"], [], []))
+        add = combining.Combined.add
+        with mock.patch.object(combining.Combined, "add", lambda whole, text: add(whole, text) + 1):
+            self.assertEqual(self.export("A-9", **choices)["combined"]["why"], "A-9 can't be combined: it has 2 pages.")
+
+    def test_a_page_is_never_in_it_twice(self) -> None:
+        """What can go wrong for a sheet goes wrong before its page is in there: it is tried again as raster."""
+        checked, tries = self.script.files.checked, []
+
+        def full(data, before=0):
+            tries.append(1)
+            if len(tries) == 1:
+                raise MemoryError("There is no memory left.")
+            return checked(data, before)
+        with mock.patch.object(self.script.files, "checked", full):
+            done = self.export("A-9", "A-10", combine=True, delete_singles=True)
+        self.assertEqual((self.pages("Tower Combined.pdf"), done["status"], self.files()), (["A-9 raster", "A-10"], "done", ["Tower Combined.pdf"]))
+
+    def test_one_that_a_frozen_revit_left_goes_a_week_later(self) -> None:
         folder = Path(self.script.records.FOLDER)
         folder.mkdir()
         old, young, other = [folder / name for name in ("set-000000000001.pdf", "set-000000000002.pdf", "settled.pdf")]
@@ -1060,6 +1123,11 @@ class FreezeTests(ExportCase):
                          {"number": "A-201", "format": "pdf", "how": "raster", "index": 1, "of": 1, "year": "2026", "title": "Tower", "views": ["Lobby - East", "Lobby 3D"], "looked": True, "process": 4242, "started": "77"})
         self.assertEqual(Path(self.script.records.FOLDER, "note-4242.json").read_text(encoding="utf-8"), "{}")
         self.assertEqual(self.open().init_data()["unfinished"], [])
+
+    def test_two_that_froze_in_the_same_minute_have_a_report_each(self) -> None:
+        note = self.freeze("A-201", "pdf")
+        reports = [self.script.records._report(note, {"sentence": sentence, "more": [], "journal": "", "lines": []}) for sentence in ("The first.", "The second.")]
+        self.assertEqual([("The first." in Path(path).read_text(encoding="utf-8"), "The second." in Path(path).read_text(encoding="utf-8")) for path in reports], [(True, False), (False, True)])
 
     def test_the_next_time_it_is_told(self) -> None:
         self.freeze("A-201", "pdf")

@@ -56,6 +56,7 @@ class Outside(object):
         self.beside = {}                            # {path of a file that Revit wrote beside a DWG, in small letters: the sheet's number}
         self.own = set(each["path"].lower() for row in plan["rows"] for each in row["files"].values())
         self.set, self.set_why = None, ""           # the combined PDF while it is made, and why there won't be one
+        self.in_set = []                            # the numbers of the sheets that are in it
 
     words = staticmethod(words)
 
@@ -135,12 +136,13 @@ class Outside(object):
                 raise RuntimeError(u"Revit could not export the sheet, and gives no reason.")
             made = files.the_pdf(working)
             text = self._text_for_set(sheet.SheetNumber, made)
+            content = (len(text), files.checked(text.encode("latin-1"))) if text and self.choices["delete_singles"] else None
             files.put([(made, target)], self.may_replace)
         finally:
             self._put_away(working)
         if text:
             self._add_to_set(sheet.SheetNumber, text)
-        return (len(text), files.checked(text.encode("latin-1"))) if self.choices["delete_singles"] else None
+        return content
 
     def pdf(self, row):
         """Write a sheet's PDF: ("vector" or "raster", what there is to say about it, the files.content_of it if it is to be deleted later)"""
@@ -182,7 +184,7 @@ class Outside(object):
         try:
             if not self.doc.Export(working, os.path.splitext(name)[0], List[DB.ElementId]([sheet.Id]), options):
                 raise files.NotWritten(u"Revit could not export the sheet, and gives no reason.")
-            made, others = files.the_dwg(working, name)
+            made, others = files.the_dwg(working, name, options.MergedViews)
             beside = [os.path.join(folder, os.path.basename(other)) for other in others]
             new = [(other, place) for other, place in zip(others, beside) if place.lower() in self.own or not files.are_same(other, place)]
             own = [place.lower() for _, place in new if self._is_of(name, place)]
@@ -225,13 +227,20 @@ class Outside(object):
         def work():
             if self.set is None:
                 self.set = combining.Combined(self.records.new_set())
-            return self.set.add(text)
+            pages = self.set.add(text)
+            if pages != 1:
+                raise combining.NotCombined("it has {} pages".format(pages))
+            self.in_set.append(number)
         self._for_set(number, work)
 
-    def finish_set(self, is_part):
-        """Put the combined PDF in its place: its path. One that ``is_part`` of the sheets gets another name that is free, so that it never takes the place of any other."""
+    def finish_set(self, numbers, is_part):
+        """Put the combined PDF in its place: its path. ``numbers`` are those of the sheets that have to be in it. One that ``is_part`` of the sheets gets another name that is free, so that it never takes the place of
+        any other."""
         if self.set_why:
             raise files.NotWritten(self.set_why)
+        if self.in_set != numbers:
+            self.give_up_set()
+            raise files.NotWritten(u"The PDFs were not combined, because these didn't get into it: {}.".format(u", ".join([each for each in numbers if each not in self.in_set]) or u"nobody knows which"))
         target, working = files.free(self.plan["combined"]["part"]) if is_part else self.plan["combined"]["path"], ""
         try:
             self.set.finish("Sheet Export")

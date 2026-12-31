@@ -25,7 +25,7 @@ PDF_END = 1024                  # bytes at the end of a PDF in which its last wo
 LEAST_DWG = 4096                # bytes. That of an empty sheet has more
 WAITS = 0.1, 0.3, 0.6           # seconds between two tries
 PIECE = 1024 * 1024
-DAY = 24 * 3600.0
+WEEK = 7 * 24 * 3600.0
 
 
 class NotWritten(Exception):
@@ -141,13 +141,13 @@ def why_not(folder):
 # -- the combined PDF while it is made -----------------------------------------------------------------
 
 def new_set(folder):
-    """A path in this computer's own folder of the tool. One that a frozen Revit has left there goes a day after something was last written to it."""
+    """A path in this computer's own folder of the tool. One that a frozen Revit has left there goes a week after something was last written to it."""
     if not os.path.isdir(folder):
         os.makedirs(folder)
     for name in os.listdir(folder):
         path = os.path.join(folder, name)
         try:
-            if SET.match(name) and os.path.getmtime(path) < time.time() - DAY:
+            if SET.match(name) and os.path.getmtime(path) < time.time() - WEEK:
                 delete_set(path)
         except Exception:               # another Revit has just deleted it
             continue
@@ -194,13 +194,17 @@ def _is_dwg(path):
         return re.match(b"AC10[0-9][0-9]", stream.read(6)) is not None and os.path.getsize(path) >= LEAST_DWG
 
 
-def the_dwg(working, name):
-    """(the DWG that Revit has written into a working folder, [the other files that it wrote with it]). Raises NotWritten when one of its DWGs isn't one, or when nobody can tell which is the sheet's."""
+def the_dwg(working, name, is_one):
+    """(the DWG that Revit has written into a working folder, [the other files that it wrote with it]). ``is_one`` is whether views and links are in the sheet's DWG. Raises NotWritten when one of its files isn't
+    complete, or when nobody can tell which is the sheet's."""
     made = sorted(os.listdir(working), key=lambda each: each.lower())
     drawings = [each for each in made if each.lower().endswith(".dwg")]
-    found = [each for each in drawings if each.lower() == name.lower()] or (drawings if len(drawings) == 1 else [])
+    found = [each for each in drawings if each.lower() == name.lower()] or (drawings if is_one and len(drawings) == 1 else [])           # a single one of others can be a view's
     if not found or not all(_is_dwg(os.path.join(working, each)) for each in drawings):
         raise NotWritten(u"Revit said that it had exported the sheet, but there is no usable DWG.")
+    empty = [each for each in made if not os.path.getsize(os.path.join(working, each))]
+    if empty:
+        raise NotWritten(u"Revit said that it had exported the sheet, but {} is empty.".format(empty[0]))
     return os.path.join(working, found[0]), [os.path.join(working, each) for each in made if each != found[0]]
 
 

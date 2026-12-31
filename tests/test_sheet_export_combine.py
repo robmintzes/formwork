@@ -306,8 +306,7 @@ class CombineTests(unittest.TestCase):
         with unittest.mock.patch.object(combine, "LARGEST", 100), self.assertRaisesRegex(combine.NotCombined, "^it is too large$"):
             combine.read(str(path))
         whole = combine.Combined(str(self.folder / "all.pdf"))
-        whole.at = combine.FARTHEST + 1
-        with self.assertRaisesRegex(combine.NotCombined, "^together they are larger than a PDF can be$"):
+        with unittest.mock.patch.object(combine, "FARTHEST", 10), self.assertRaisesRegex(combine.NotCombined, "^together they are larger than a PDF can be$"):
             whole.add(combine.read(str(path)))
 
     def test_an_object_that_was_taken_out_is_nothing(self) -> None:
@@ -387,6 +386,21 @@ class CombineTests(unittest.TestCase):
         whole = combine.Combined(str(target))
         whole.add(table(sheet("x")))
         target.rename(self.folder / "moved.pdf")
+
+    def test_a_file_that_something_else_was_at(self) -> None:
+        """A page that is gone would be gone without a word."""
+        target = self.folder / "all.pdf"
+        for go_on in (lambda whole: whole.add(table(sheet("y"))), lambda whole: whole.finish("x")):
+            whole = combine.Combined(str(target))
+            whole.add(table(sheet("x")))
+            with target.open("ab") as stream:
+                stream.write(b"more")
+            with self.assertRaisesRegex(combine.NotCombined, "changed by something else"):
+                go_on(whole)
+            target.unlink()
+            with self.assertRaises(IOError):
+                go_on(whole)
+            self.assertFalse(target.exists(), "it isn't begun again in the middle")
 
     @unittest.skipUnless(os.environ.get("FORMWORK_PDFS"), "FORMWORK_PDFS names no folder of PDFs")
     def test_real_files(self) -> None:

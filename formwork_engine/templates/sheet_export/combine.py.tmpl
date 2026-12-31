@@ -352,6 +352,15 @@ class Combined(object):
         with io.open(path, "wb") as self.stream:
             self._write("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
 
+    def _more(self):
+        """The file, to go on at its end. Raises NotCombined when it isn't as long as it was: then something else has been at it, and pages could be missing."""
+        stream = io.open(self.path, "r+b")          # and never a new one
+        stream.seek(0, 2)
+        if stream.tell() != self.at:
+            stream.close()
+            raise NotCombined("the file that all go into was changed by something else")
+        return stream
+
     def _write(self, text):
         self.stream.write(text.encode("latin-1"))
         self.at += len(text)
@@ -371,7 +380,7 @@ class Combined(object):
 
     def add(self, text):
         """Copy the pages of a PDF, as ``read`` gives it, with all that they name. Returns how many there are. After an error this file is of no use anymore."""
-        with io.open(self.path, "ab") as self.stream:
+        with self._more() as self.stream:
             return self._add(Source(text))
 
     def _add(self, source):
@@ -411,7 +420,7 @@ class Combined(object):
 
     def finish(self, maker):
         """Write what stands at the end: the catalog, the list of pages, and where each object is."""
-        with io.open(self.path, "ab") as self.stream:
+        with self._more() as self.stream:
             self._finish(maker)
 
     def _finish(self, maker):

@@ -233,7 +233,7 @@ def _report(note, made):
     for folder in (note.get("reports"), os.path.join(FOLDER, "reports")):
         try:
             if folder and (os.path.isdir(folder) or folder.startswith(FOLDER)):
-                path = os.path.join(folder, name)
+                path = files.free(os.path.join(folder, name))
                 _write(path, u"\n".join(lines) + u"\n")
                 return path
         except Exception as error:
