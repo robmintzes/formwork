@@ -44,6 +44,8 @@ class Parameter(object):
     AsDouble = AsString = AsElementId = AsInteger
 
     def Set(self, value):
+        if self.IsReadOnly:
+            raise BadArgument("The parameter is read-only.")
         self.value = value
         return True
 
