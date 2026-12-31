@@ -130,7 +130,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((made["rows"][0]["problems"], made["problems"], made["approved"], made["ready"]), (["There is a folder named A-103 - Details.pdf."], ["There is a folder named Tower Combined.pdf."], {}, False))
 
     def test_what_belongs_to_a_dwg_that_is_there(self) -> None:
-        names_there = ["A-101 - Finish Plan-Level 1.dwg", "a-101 - finish plan.PCP", "A-101 - Finish Plan.pdf", "A-101 - Finish Plan 2.dwg", "A-101 - Finish Planning.dwg", "A-103 - Details-Logo.png", "Logo.png"]
+        names_there = ["A-101 - Finish Plan-Level 1.dwg", "a-101 - finish plan.PCP", "A-101 - Finish Plan.pdf", "A-101 - Finish Plan 2.dwg", "A-101 - Finish Planning.dwg", "A-103 - Details-Logo.png", "Logo.png", "A-101 - Finish Plan-old/"]
         there = [("D:\\Out", name) for name in names_there]
         made = plan(there=there, formats=["dwg"], one_dwg=False)
         self.assertEqual([row["files"]["dwg"]["beside"] for row in made["rows"]], [["A-101 - Finish Plan-Level 1.dwg", "a-101 - finish plan.PCP"], [], ["A-103 - Details-Logo.png"]])

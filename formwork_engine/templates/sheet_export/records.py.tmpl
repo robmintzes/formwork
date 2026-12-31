@@ -109,7 +109,6 @@ class Records(object):
             return
         if self.run:
             self.begin(title=note.get("title"), year=note.get("year"), reports=note.get("reports"), between=True)
-            self.note = None
         else:
             _empty(self._path())
 
@@ -219,7 +218,7 @@ def whereabouts(moves):
         else:
             (old if before is not None and list(now) == list(before) else new).append(name)
     said = []
-    if lost or new and (gone or old) or away and old:
+    if lost or new and (gone or old):
         said = [u"It ended while files were taking their places."] + ([u"New already: {}.".format(u", ".join(new))] if new else []) + ([u"As before: {}.".format(u", ".join(old))] if old else []) + (
             [u"Missing: {}.".format(u", ".join(gone))] if gone else [])
         said += [u"In {}, from before: {}. Put them back by hand if you need them.".format(os.path.dirname([kept for _, kept, _, _ in moves if kept][0]), u", ".join(away))] if away else []

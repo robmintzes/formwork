@@ -297,7 +297,7 @@ class Outside(object):
         why = files.delete_singles(self.singles)
         if why:
             log(u"Sheet Export: {} is still there: {}", self.singles, why)
-        self.records.run.pop("singles", None)
+        self.records.tell(singles="")
 
     def singles_folder(self):
         """A new folder beside where the combined one belongs, for the single PDFs that are there without it."""
