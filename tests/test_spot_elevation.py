@@ -191,7 +191,7 @@ class WindowTests(SpotCase):
         found = self.window().labels(self.target)
         self.assertEqual((found["closed"], [each["label"] for each in found["labels"]]), ("The symbol Level Target takes no new labels.", ["BAR", "COUNTER", "SOFFIT"]))
         self.doc.symbol.IsEditable = False
-        self.assertEqual(self.window().labels(self.target), {"labels": [], "closed": "Revit doesn't open the symbol Level Target: The family is not editable. So nobody knows its labels."})
+        self.assertEqual(self.window().labels(self.target), {"labels": [], "closed": "Revit doesn't open the symbol Level Target: The family is not editable. So its labels can't be read."})
 
     def switched(self, *texts):
         """More texts in the symbol that a Yes/No parameter of the type shows, in all types."""
@@ -241,7 +241,7 @@ class WindowTests(SpotCase):
         window = self.window()
         self.assertEqual({each["label"] for each in window.labels(self.target)["labels"] if each["there"]}, set(), "a type can be called something else than what it shows")
         for label in ("bar", "ledge"):
-            self.assertEqual(window.preview(self.target, self.level_1, label)["problem"], "Revit doesn't open the symbol Level Target: The family is not editable. So nobody knows its labels. Choose another type under More, or no label.")
+            self.assertEqual(window.preview(self.target, self.level_1, label)["problem"], "Revit doesn't open the symbol Level Target: The family is not editable. So its labels can't be read. Choose another type under More, or no label.")
         self.assertEqual((window.execute(self.target, self.level_1)["made"], self.spots()[0].kind.get_Parameter(PARAMETERS.SPOT_ELEV_SYMBOL).value), ("3'-0\"", revit_curves.NONE))
 
     def test_texts_that_go_by_each_other(self) -> None:

@@ -698,7 +698,7 @@ press("Enter"); assert.equal(last("execute").kwargs.label, "SOFFIT");
     def test_a_symbol_that_revit_doesnt_open_leaves_only_the_number(self):
         self.run_page(r'''
 await open();
-const why = "Revit doesn't open the symbol Level Target: The family is not editable. So nobody knows its labels.";
+const why = "Revit doesn't open the symbol Level Target: The family is not editable. So its labels can't be read.";
 assert.ok(shown("closed")); assert.equal($("closed").textContent, why);
 assert.deepEqual(names(), []); assert.ok(!shown("combo") && !shown("field-name") && !shown("prefix-row"));
 assert.equal(focus(), "btn-place"); assert.ok(bare()); assert.deepEqual(drawn(), ["", "3'-0\""]);
@@ -720,7 +720,7 @@ await serve("execute"); assert.equal(sent("close_window").length, 1);
 await open();
 const NAMES = "Revit takes none of these in the name of a label: \\ : { } [ ] | ; < > ? ` ~";
 const why = () => shown("search-why") ? $("search-why").textContent : "";
-for (const [words, reason] of [["a/b:c", NAMES], ["shelf {1}", NAMES], ["x".repeat(95), "A label can have up to 60 letters."]]) {
+for (const [words, reason] of [["a/b:c", NAMES], ["shelf {1}", NAMES], ["x".repeat(95), "A label can have up to 60 letters, with what stands before it."]]) {
   type(words); press("Enter");
   press("Enter");                                  // a second one does nothing while Revit is asked
   assert.equal(sent("preview").filter(m => !m.answered).length, 1);

@@ -117,7 +117,7 @@ def suggested(vocabulary, family, kind, category):
 def why_no_name(label):
     """Why a new label can't be this, in a sentence, or ""."""
     if len(label) > LONGEST:
-        return u"A label can have up to {} letters.".format(LONGEST)
+        return u"A label can have up to {} letters, with what stands before it.".format(LONGEST)
     if any(letter in FORBIDDEN for letter in label):
         return u"Revit takes none of these in the name of a label: \\ : { } [ ] | ; < > ? ` ~"
     return u"" if label.strip(u"- .") and not any(ord(letter) < 32 for letter in label) else u"A label needs a letter or a number."
