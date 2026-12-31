@@ -39,11 +39,11 @@
       <p class="sp-slow" id="slow" aria-hidden="true" hidden>Trying it in Revit…</p>
     </div>
 
-    <section class="sp-labels">
+    <section class="sp-labels" id="labels">
       <p class="sp-head" id="label-head">Label</p>
       <div class="sp-chips" id="chips" role="radiogroup" aria-labelledby="label-head"></div>
       <label class="sp-field-name" for="search">Another label</label>
-      <div class="sp-combo">
+      <div class="sp-combo" id="combo">
         <div class="ws-search">
           <svg class="ws-search__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
           <input class="ws-search__input" id="search" type="search" role="combobox" aria-expanded="false" aria-controls="matches" aria-autocomplete="list" placeholder="Search or type one" autocomplete="off" spellcheck="false">
@@ -51,6 +51,8 @@
         <div class="ws-search__results sp-matches" id="matches" role="listbox" aria-label="Labels that fit" hidden></div>
       </div>
     </section>
+
+    <p class="ws-note" id="no-symbols" hidden>The spot elevations of this project have no symbol, so they can't carry a label.</p>
 
     <div class="sp-prefix" id="prefix-row" hidden>
       <span class="sp-head" id="prefix-head">Before it</span>
@@ -73,9 +75,10 @@
         <p class="ws-note sp-level-note" id="level-note" hidden></p>
       </div>
     </div>
+    <div id="room" aria-hidden="true"></div>
   </div>
 </main>
-<footer class="ws-actions">
+<footer class="ws-actions" id="foot">
   <p class="ws-actions__note sp-problem" id="problem" hidden></p>
   <button class="btn btn--secondary" id="btn-cancel" type="button">Cancel</button>
   <button class="btn btn--primary ws-primary" id="btn-place" type="button" aria-disabled="true"><span class="ws-primary__icon" aria-hidden="true">↗</span><span id="place-label">Place it</span></button>

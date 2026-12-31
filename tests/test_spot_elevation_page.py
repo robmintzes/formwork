@@ -50,7 +50,12 @@ def close_project(host, yes):
     host.doc.IsValidObject = not yes
 
 
-CONTROLS = {function.__name__: function for function in (have_label, refuse, close_project)}
+def start_without_symbol(host):
+    """The window opens with the one type that has no symbol, in a project that has others."""
+    host.window.kind = host.doc.kinds[3].Id.Value
+
+
+CONTROLS = {function.__name__: function for function in (have_label, refuse, close_project, start_without_symbol)}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -153,6 +158,8 @@ const rows = () => shown("matches") ? $("matches").children.map(row => row.textC
 const activeRow = () => $("matches").children.filter(row => row.getAttribute("aria-selected") === "true").map(row => row.textContent).join();
 const drawn = () => [$("draw-label").textContent, $("draw-value").textContent];
 const newLine = () => shown("new-line") ? $("new-line").textContent : "";
+const notThere = (label, symbol = "Level Target") => label + " isn't in the symbol " + symbol + " yet. Place it adds it, for everybody who works in this project.";
+const bare = () => $("drawing").classList.contains("sp-bare");
 const option = (menu, words) => $(menu).children.find(o => o.textContent === words).value;
 const focus = () => document.activeElement.getAttribute("data-label") !== null ? "chip " + document.activeElement.getAttribute("data-label") : document.activeElement.id;
 '''
@@ -308,7 +315,7 @@ assert.ok(shown("prefix-row")); assert.ok(prefix("T.O.").checked);
 assert.equal($("more-summary").textContent, "Target, from Level 1");
 assert.ok(!shown("more-panel")); assert.equal($("more").getAttribute("aria-expanded"), "false");
 assert.ok(!locked(run())); assert.equal(problem(), ""); assert.equal(label(), "Place it");
-assert.equal(state(), "Nothing placed yet");
+assert.equal(state(), "");
 assert.deepEqual(spoken, ["Ready. T.O. COUNTER, 3'-0\"."]);
 assert.equal($("matches").hidden, true);
 ''')
@@ -319,7 +326,7 @@ await open();
 assert.deepEqual(names(), ["FINISH CEILING", "SOFFIT", ""]); assert.deepEqual(chosen(), ["FINISH CEILING"]);
 assert.ok(!shown("prefix-row"), "it takes none");
 assert.deepEqual(drawn(), ["FINISH CEILING", "9'-0\""]);
-assert.match(newLine(), /^FINISH CEILING is new\./);
+assert.equal(newLine(), notThere("FINISH CEILING"));
 tap(chip("SOFFIT")); await serve();
 assert.ok(shown("prefix-row")); assert.equal(newLine(), "", "the symbol has it");
 ''', "ceiling")
@@ -341,35 +348,96 @@ nothingWaits("preview");                      // without a label it is what is s
 
     def test_a_type_without_a_symbol_starts_without_a_label(self):
         self.run_page(r'''
+await control("start_without_symbol");
 await open();
+assert.ok(shown("labels") && !shown("no-symbols"), "other types can have a label");
 assert.deepEqual(chosen(), [""]); assert.ok(!locked(run())); assert.equal(newLine(), ""); assert.ok(!shown("prefix-row"));
 assert.equal($("type").children[0].textContent, "No Symbol (no label)");
 tap(chip("COUNTER")); await serve();
 assert.match(problem(), /^This type has no symbol/); assert.ok(danger() && locked(run()));
+assert.ok(bare()); assert.deepEqual(drawn(), ["", "3'-0\""], "only the number stays");
 tap(run()); nothingWaits("execute"); assert.equal(focus(), "type"); assert.ok(shown("more-panel"));
+''')
+
+    def test_a_project_without_any_symbol_offers_no_labels(self):
+        self.run_page(r'''
+await open();
+assert.ok(!shown("labels"), "no buttons and no search"); assert.ok(!shown("prefix-row"));
+assert.ok(shown("no-symbols"));
+assert.equal($("no-symbols").textContent, "The spot elevations of this project have no symbol, so they can't carry a label.");
+assert.equal(focus(), "btn-place"); assert.ok(!locked(run())); assert.equal(problem(), ""); assert.equal(newLine(), "");
+assert.ok(bare()); assert.deepEqual(drawn(), ["", "3'-0\""]);
+press("Enter"); assert.equal(last("execute").kwargs.label, "");
+await serve("execute"); assert.equal(sent("close_window").length, 1);
 ''', "plain")
+
+    def test_the_drawing_has_a_target_only_with_a_symbol(self):
+        self.run_page(r'''
+await open();
+assert.ok(!bare());
+tap(chip("")); await serve();
+assert.ok(bare(), "this type shows nothing without a label");
+assert.deepEqual(drawn(), ["", "3'-0\""]);
+assert.equal($("drawing").getAttribute("aria-label"), "What it will look like: no label, 3'-0\"");
+tap(chip("COUNTER")); assert.ok(!bare(), "a label needs one"); assert.equal(drawn()[0], "T.O. COUNTER");
+await serve(); assert.ok(!bare());
+''')
+        css = rendered()["tool.css"]
+        self.assertRegex(css, r"\.sp-bare \.sp-spot__label, \.sp-bare \.sp-target \{ display: none; \}")
+        self.assertRegex(css, r"\.sp-bare \.sp-spot__value \{ order: -1;")
 
     def test_a_symbol_with_many_labels_offers_six_at_most(self):
         self.run_page(r'''
 await open();
 type("label number");
-assert.equal(rows().length, 7, "six, and what was typed");
+assert.equal(rows().length, 8, "six, what was typed, and that more fit");
 assert.equal(rows()[0], "T.O. LABEL NUMBER 1"); assert.equal(rows()[6], "Use LABEL NUMBER");
-type("label number 2");
-assert.equal(rows().length, 6, "it is there, so nothing is offered"); assert.equal(rows()[0], "T.O. LABEL NUMBER 2");
+assert.equal(rows()[7], "More fit. Type more letters.");
+const more = $("matches").children[7];
+assert.equal(more.getAttribute("role"), "presentation", "not an option");
+for (let i = 0; i < 9; i++) press("ArrowDown");
+assert.equal(activeRow(), "Use LABEL NUMBER"); assert.equal($("search").getAttribute("aria-activedescendant"), "match-6");
+assert.equal(more.getAttribute("aria-selected"), null);
+dispatch(more, "click"); assert.equal($("search").value, "label number"); assert.ok(shown("matches"), "it can't be chosen");
+await wait(600);
+assert.equal(spoken[spoken.length - 1], "More than 6 labels fit.");
+assert.ok(!spoken.some(w => / to choose\.$/.test(w)));
+type("label number 200"); await wait(600);
+assert.deepEqual(rows(), ["T.O. LABEL NUMBER 200"], "it is there, so nothing is offered");
+assert.equal(spoken[spoken.length - 1], "1 label to choose.");
 ''', "long")
 
-    def test_a_symbol_that_takes_no_new_label_says_so_when_pressed(self):
+    def test_six_labels_that_fit_are_all_of_them(self):
+        self.run_page(r'''
+await open();
+type("r");
+assert.equal(rows().length, 7, "six, and what was typed"); assert.equal(rows()[6], "Use R");
+type("s");
+assert.equal(rows()[rows().length - 1], "More fit. Type more letters.");
+''')
+
+    def test_a_label_that_the_symbol_takes_no_more_of_cant_be_placed(self):
         self.run_page(r'''
 await open();
 tap(prefix("")); await serve();
-assert.equal(newLine(), "COUNTER is new. It is added to the symbol Level Target once, for everybody in this project.");
-tap(chip("COUNTER"));
-tap(run()); await serve("execute");
-assert.match(problem(), /no label can be added to it/); assert.ok(danger()); assert.equal(state(), "Not placed");
-assert.equal(focus(), "chip COUNTER"); assert.equal(label(), "Place it"); assert.ok(!$("main-body").inert);
-assert.equal(sent("close_window").length, 0);
+assert.equal(problem(), "COUNTER isn't in the symbol Level Target, and this symbol takes no new labels. Choose one that it has, or another type under More.");
+assert.ok(danger() && locked(run())); assert.equal(newLine(), "", "nothing about adding it");
+assert.equal(spoken[spoken.length - 1], problem());
+tap(run()); nothingWaits("execute"); assert.equal(focus(), "chip COUNTER");
 ''', "locked")
+
+    def test_a_refusal_is_never_beside_the_line_about_a_new_label(self):
+        self.run_page(r'''
+await open();
+tap(chip("CABINET")); await serve();
+assert.equal(newLine(), notThere("CABINET"));
+tap(run()); await answer(waiting("execute"), {made: "", why: "Revit didn't add the label."});
+await settle();
+assert.equal(problem(), "Revit didn't add the label."); assert.ok(danger());
+assert.equal(newLine(), "");
+tap(chip("BACKSPLASH")); await serve();
+assert.equal(newLine(), notThere("BACKSPLASH"), "back with the next choice");
+''')
 
 
 @unittest.skipUnless(NODE, "Node required")
@@ -392,7 +460,7 @@ assert.equal(sent("close_window").length, 1);
         self.run_page(r'''
 await flush(); await serve("init_data");
 tap(prefix("B.O.")); press("Enter"); await serve("labels"); await serve();
-nothingWaits("execute"); assert.match(newLine(), /^B\.O\. COUNTER is new\./);
+nothingWaits("execute"); assert.equal(newLine(), notThere("B.O. COUNTER"));
 press("Enter"); waiting("execute");
 ''')
 
@@ -412,7 +480,7 @@ await open();
 tap(chip("CABINET"));
 assert.deepEqual(chosen(), ["CABINET"]); assert.equal(drawn()[0], "CABINET", "drawn at once");
 await serve();
-assert.match(newLine(), /^CABINET is new/);
+assert.equal(newLine(), notThere("CABINET"));
 tap(chip("")); await serve();
 assert.deepEqual(chosen(), [""]); assert.deepEqual(drawn(), ["", "3'-0\""]); assert.equal(newLine(), "");
 assert.ok(!shown("prefix-row")); assert.ok(!locked(run()));
@@ -472,7 +540,7 @@ type("  ledge ");
 assert.deepEqual(rows(), ["Use LEDGE"]);
 press("Enter"); await serve();
 assert.deepEqual(chosen(), ["LEDGE"]); assert.equal(drawn()[0], "LEDGE");
-assert.equal(newLine(), "LEDGE is new. It is added to the symbol Level Target once, for everybody in this project.");
+assert.equal(newLine(), notThere("LEDGE"));
 assert.equal(chip("LEDGE").parentNode.textContent, "LEDGE");
 press("Enter"); await serve("execute");
 assert.equal(sent("close_window").length, 1);
@@ -486,7 +554,7 @@ assert.deepEqual(rows(), ["Use T.O. LEDGE"]);
 press("Enter"); await serve();
 assert.ok(prefix("T.O.").checked); assert.deepEqual(chosen(), ["LEDGE"]);
 assert.deepEqual([last("preview").kwargs.label, last("preview").kwargs.prefix], ["LEDGE", "T.O."]);
-assert.equal(drawn()[0], "T.O. LEDGE"); assert.match(newLine(), /^T\.O\. LEDGE is new/);
+assert.equal(drawn()[0], "T.O. LEDGE"); assert.equal(newLine(), notThere("T.O. LEDGE"));
 type("b.o. cou");
 assert.deepEqual(rows(), ["B.O. COUNTER", "Use B.O. COU"]);
 press("Enter"); await serve();
@@ -516,7 +584,7 @@ type("coun"); assert.deepEqual(rows(), ["B.O. COUNTER", "Use B.O. COUN"]);
         self.run_page(r'''
 await open();
 tap(prefix("")); await serve();
-assert.equal(drawn()[0], "COUNTER"); assert.match(newLine(), /^COUNTER is new/);
+assert.equal(drawn()[0], "COUNTER"); assert.equal(newLine(), notThere("COUNTER"));
 tap(prefix("T.O.")); await serve();
 assert.equal(drawn()[0], "T.O. COUNTER"); assert.equal(newLine(), "", "the symbol has T.O. Counter");
 assert.equal($("prefix").style["--i"], "1");
@@ -549,6 +617,41 @@ moveFocus($("search")); press("Enter"); waiting("execute");
 
 
 @unittest.skipUnless(NODE, "Node required")
+class SmallWindowTests(NodeCase):
+    ONE_COLUMN = "window.matchMedia = query => ({matches: query === '(max-width: 760px)', addEventListener() {}});"
+
+    def test_in_one_column_the_list_ends_above_the_foot(self):
+        self.run_page(r'''
+await open();
+window.innerHeight = 341; window.scrollY = 300; document.documentElement = {scrollHeight: 900};
+$("foot").rect = {top: 300}; $("matches").rect = {top: 150, height: 232};
+type("ba");
+assert.deepEqual($("combo").scrolled, {block: "start"}, "the field goes to the top");
+assert.equal($("room").style.height, "341px", "so that the page can scroll that far");
+assert.equal($("matches").style.maxHeight, "142px");
+$("foot").rect = {top: 500}; windowEvent("resize");
+assert.equal($("matches").style.maxHeight, "", "it fits, so the style sheet's height stands");
+// Closing the list takes back only what is out of sight, so that nothing moves under the pointer.
+press("Escape");
+assert.equal($("room").style.height, "82px");
+window.scrollY = 0; document.documentElement.scrollHeight = 641; windowEvent("scroll");
+assert.equal($("room").style.height, "", "scrolled up, all of it is out of sight");
+// With a label from the list the page goes back to where it was, where the drawing shows it.
+const went = []; window.scrollTo = (x, y) => went.push(y);
+window.scrollY = 40; type("bar"); window.scrollY = 300; press("Enter");
+assert.deepEqual(went, [40]); assert.equal(focus(), "chip BAR");
+''', before=self.ONE_COLUMN)
+
+    def test_in_a_wide_window_the_page_stays_where_it_is(self):
+        self.run_page(r'''
+await open();
+$("foot").rect = {top: 300}; $("matches").rect = {top: 150, height: 232};
+type("ba");
+assert.equal($("combo").scrolled, undefined); assert.ok(!$("matches").style.maxHeight); assert.ok(!$("room").style.height);
+''')
+
+
+@unittest.skipUnless(NODE, "Node required")
 class TypeAndLevelTests(NodeCase):
     def test_another_level_and_another_type(self):
         self.run_page(r'''
@@ -565,7 +668,7 @@ assert.equal(last("labels").kwargs.kind, Number($("type").value), "labels of the
 nothingWaits("preview");
 await serve("labels"); await serve();
 assert.ok(!shown("level-row")); assert.match($("level-note").textContent, /not from a level\.$/);
-assert.equal(drawn()[1], ""); assert.equal($("more-summary").textContent, "Project");
+assert.equal(drawn()[1], "3'-0\""); assert.equal($("more-summary").textContent, "Project");
 assert.deepEqual(chosen(), ["COUNTER"], "the choice stays");
 choose($("type"), option("type", "No Symbol (no label)")); await serve("labels"); await serve();
 assert.match(problem(), /^This type has no symbol/); assert.ok(locked(run()));
@@ -594,12 +697,12 @@ await serve();
 assert.deepEqual(chosen(), ["BACKSPLASH"]); assert.equal(newLine(), "", "nothing from the old answer");
 assert.equal(open_calls().length, 1); assert.equal(last("preview").kwargs.label, "BACKSPLASH");
 await serve();
-assert.match(newLine(), /^BACKSPLASH is new/);
+assert.equal(newLine(), notThere("BACKSPLASH"));
 tap(chip("CABINET")); tap(chip("BACKSPLASH"));
 await wait(600); assert.ok(shown("slow"));
 await serve();
 assert.equal(open_calls().length, 0, "back at what is shown");
-assert.ok(!shown("slow")); assert.match(newLine(), /^BACKSPLASH is new/);
+assert.ok(!shown("slow")); assert.equal(newLine(), notThere("BACKSPLASH"));
 ''')
 
     def test_a_slow_first_look_is_shown_but_not_said(self):
@@ -627,7 +730,7 @@ class PlacingTests(NodeCase):
 await open();
 tap(run());
 assert.deepEqual(last("execute").kwargs, {kind: last("preview").kwargs.kind, level: last("preview").kwargs.level, label: "COUNTER", prefix: "T.O."});
-assert.equal(label(), "Placing it…"); assert.equal(state(), "Placing…");
+assert.equal(label(), "Placing it…"); assert.equal(state(), "");
 assert.ok(locked(run()) && locked($("btn-cancel")) && $("main-body").inert);
 assert.equal(spoken[spoken.length - 1], "Placing it.");
 tap(run()); tap($("btn-cancel")); press("Enter");
@@ -640,6 +743,28 @@ assert.equal(sent("close_window").length, 1); assert.equal(spoken.length, said, 
 assert.equal(label(), "Placing it…");
 ''')
 
+    def test_a_window_that_cannot_close_after_placing_doesnt_trap_anybody(self):
+        self.run_page(r'''
+await open();
+tap(prefix("")); await serve();
+assert.equal(newLine(), notThere("COUNTER"));
+tap(run()); await serve("execute");
+await answer(waiting("close_window"), null, "Busy");
+assert.equal(label(), "Place it"); assert.equal(problem(), "It is placed. Close this window."); assert.ok(!danger());
+assert.equal(spoken[spoken.length - 1], problem()); assert.equal(newLine(), ""); assert.equal(state(), "");
+assert.ok(locked(run()) && !locked($("btn-cancel"))); assert.equal($("btn-cancel").textContent, "Close");
+assert.equal(focus(), "btn-cancel"); assert.equal(sent("client_error").length, 1);
+tap(run()); moveFocus(document.body); press("Enter");
+assert.equal(sent("execute").length, 1); assert.equal(open_calls().length, 0);
+tap($("btn-cancel")); assert.equal(sent("close_window").length, 2);
+windowEvent(NS + ":escape", {cancelable: true}); assert.equal(sent("close_window").length, 3);
+windowEvent(NS + ":close-request", {cancelable: true}); assert.equal(sent("close_window").length, 4);
+press("Escape"); assert.equal(sent("close_window").length, 5);
+windowEvent("error", {message: "boom", error: new Error("boom")});
+assert.equal(problem(), "It is placed. Close this window.", "it never says that nothing is placed");
+tap($("btn-cancel")); assert.equal(sent("close_window").length, 6);
+''')
+
     def test_a_spot_that_revit_refuses(self):
         self.run_page(r'''
 await open();
@@ -648,7 +773,7 @@ tap(chip("BACKSPLASH")); await serve();
 tap(run()); await serve("execute");
 assert.match(problem(), /^Revit can't put a spot elevation there:/); assert.ok(danger());
 assert.equal(spoken[spoken.length - 1], problem());
-assert.equal(focus(), "chip BACKSPLASH"); assert.equal(label(), "Place it"); assert.equal(state(), "Not placed");
+assert.equal(focus(), "chip BACKSPLASH"); assert.equal(label(), "Place it"); assert.equal(state(), "");
 assert.ok(!$("main-body").inert && !locked($("btn-cancel")));
 assert.equal(sent("close_window").length, 0);
 await settle();
@@ -740,7 +865,7 @@ class SpokenTests(NodeCase):
         self.run_page(r'''
 await open();
 tap(prefix("")); await serve();
-assert.match(spoken[spoken.length - 1], /^COUNTER is new/);
+assert.equal(spoken[spoken.length - 1], notThere("COUNTER"));
 const before = spoken.length;
 tap(prefix("T.O.")); await serve();
 assert.equal(spoken.length, before, "the button says it, and the height is the same");

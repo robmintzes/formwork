@@ -6,9 +6,10 @@
   var bridge = window.{{ ns }}, ui = window.{{ ns }}ui;
   var $ = function (id) { return document.getElementById(id); };
 
-  var SLOW_MS = 500, SAY_MS = 500, MOST = 6;
+  var SLOW_MS = 500, SAY_MS = 500, MOST = 6, ONE_COLUMN = "(max-width: 760px)";
   var NONE_WORDS = "No label", CHOOSE = "Choose a label, or No label.";
   var SEARCHING = "Choose a label from the list, or clear the field.";
+  var PLACED = "It is placed. Close this window.", MORE_FIT = "More fit. Type more letters.";
   var WAITING = "Revit is still trying it. Press Place it when the drawing shows it.";
   var BROKEN = "The page stopped working, so nothing is placed. Close this window and run the tool again.";
   var BROKEN_PLACING = "The page stopped working while Revit was placing it. Check the view, then close this window and run the tool again.";
@@ -16,8 +17,8 @@
   var S = {
     data: null, kind: null, level: null, label: null, prefix: "", prefixChosen: false,
     labels: [], labelsFor: undefined, shown: null, shownKey: "", shownPlace: "", firstPlace: "",
-    busy: false, placing: false, early: false, failed: "", failedIn: "", why: "", broken: "",
-    open: false, options: [], active: 0, said: null, countSaid: "", slowTimer: null, sayTimer: null, slow: false
+    busy: false, placing: false, made: false, early: false, failed: "", failedIn: "", why: "", broken: "",
+    open: false, options: [], more: false, from: null, active: 0, said: null, countSaid: "", slowTimer: null, sayTimer: null, slow: false
   };
 
   function reasonOf(error) { return (error && error.message) || String(error); }
@@ -46,7 +47,7 @@
   }
   // Nothing on the page can be trusted now, so only Cancel is left.
   function stop(message) {
-    if (S.broken) return;
+    if (S.broken || S.made) return;                   // a spot elevation that is placed stays placed, and Close still works
     if (S.placing && message === BROKEN) message = BROKEN_PLACING;
     S.broken = message;
     S.placing = S.early = false;
@@ -90,9 +91,11 @@
   function written() { return S.label ? (sentPrefix() ? sentPrefix() + " " : "") + S.label : ""; }
   function pending() { return !!tidy($("search").value); }
   function typeOf() { return byId(S.data.types, S.kind); }
+  function anySymbol() { return S.data.types.some(function (type) { return type.labels; }); }
 
   // Why the button can't be pressed, or what to say of the last press: {words, hint} or null.
   function problem() {
+    if (S.made) return S.placing ? null : { words: PLACED, hint: true };
     if (S.failed) {
       return { words: (S.failedIn === "execute" ? "Revit didn't place it. " : "Revit couldn't show this. ") + sentence(S.failed) + " Press Try again." };
     }
@@ -104,7 +107,7 @@
     return null;
   }
   function locked() {
-    if (S.broken || S.placing) return true;
+    if (S.broken || S.placing || S.made) return true;
     if (S.failed) return false;                       // pressing asks again
     if (!S.data) return true;
     return pending() || S.label === null || (current() && !!S.shown.problem);
@@ -116,6 +119,10 @@
   function paintDrawing() {
     var answered = current(), label = answered && S.shown.label ? S.shown.label : written();
     var value = S.shown && S.shownPlace === place() ? S.shown.value : "";
+    // Without a symbol there is no target and no label, only the number on the line. Until Revit answers, the last look stands.
+    var symbol = answered ? S.shown.symbol : typeOf().labels && (!!label || !S.shown || S.shown.symbol);
+    if (!symbol) label = "";
+    $("drawing").classList[symbol ? "remove" : "add"]("sp-bare");
     text($("draw-label"), label);
     text($("draw-value"), value);
     var words = [label, value].filter(Boolean).join(", ");
@@ -123,9 +130,10 @@
     if ($("drawing").getAttribute("aria-label") !== name) $("drawing").setAttribute("aria-label", name);
     show($("slow"), S.slow);
   }
+  // Never beside a refusal, and not once the spot elevation is placed.
   function newLine() {
-    return current() && S.shown["new"] && !S.shown.problem ?
-      S.shown.label + " is new. It is added to the symbol " + S.shown["new"] + " once, for everybody in this project." : "";
+    if (S.made || S.failed || S.why || !current() || S.shown.problem || !S.shown["new"]) return "";
+    return S.shown.label + " isn't in the symbol " + S.shown["new"] + " yet. Place it adds it, for everybody who works in this project.";
   }
   // A level note belongs to a type, so it stays while another level or label is being tried.
   function levelNote() { return S.shown && S.shownPlace.indexOf(S.kind + "|") === 0 ? S.shown.note : ""; }
@@ -162,9 +170,9 @@
     else run.removeAttribute("aria-describedby");
     lock(run, locked());
     lock($("btn-cancel"), S.placing);
+    text($("btn-cancel"), S.made && !S.placing ? "Close" : "Cancel");
     text($("place-label"), S.placing ? "Placing it…" : S.failed ? "Try again" : "Place it");
-    text($("tool-state"), S.placing ? "Placing…" : !S.data ? (S.failed ? "Project not read" : "Reading the project…") :
-      S.failed || S.why ? "Not placed" : "Nothing placed yet");
+    text($("tool-state"), S.data ? "" : S.failed ? "Project not read" : "Reading the project…");
   }
   function paint() {
     if (S.broken) return;
@@ -229,7 +237,7 @@
     sayProblem();
   }
   function pump() {
-    if (S.broken || S.busy || S.placing || S.failed || !S.data) return;
+    if (S.broken || S.busy || S.placing || S.made || S.failed || !S.data) return;
     var kind = S.kind, asked = key(), at = place();
     if (S.labelsFor !== kind) {
       call("labels", { kind: kind }, function (labels) {
@@ -277,7 +285,7 @@
   }
   // A choice that was made. What was said of the last one no longer holds.
   function change() {
-    if (S.broken || S.placing || !S.data) return;
+    if (S.broken || S.placing || S.made || !S.data) return;
     S.why = S.failed = "";
     S.early = false;
     paint();
@@ -316,6 +324,8 @@
     clear(chips);
     data.suggested.forEach(function (label) { makeChip(label, label); });
     makeChip("", NONE_WORDS);
+    show($("labels"), anySymbol());
+    show($("no-symbols"), !anySymbol());
     var box = $("prefix");
     clear(box);
     make("span", "ws-segment__indicator", "", box).setAttribute("aria-hidden", "true");
@@ -360,7 +370,8 @@
       build(data);
       $("main-body").inert = false;
       paint();
-      if (S.label === null) $("search").focus({ preventScroll: true });
+      if (!anySymbol()) $("btn-place").focus({ preventScroll: true });
+      else if (S.label === null) $("search").focus({ preventScroll: true });
       else chipFor(S.label).focus({ preventScroll: true });
       pump();
     }, function (reason) { fail("init_data", reason); });
@@ -381,6 +392,7 @@
   }
   // Up to six labels that fit, those that the symbol has first, and what was typed when none of them is it.
   function optionsFor(words) {
+    S.more = false;
     if (!S.data || !tidy(words)) return [];
     var typed = split(words);
     function option(label, takes, before, usual) {
@@ -391,6 +403,7 @@
       return each.label.indexOf(typed.all) >= 0 || (!!typed.rest && !!typed.prefix && each.takes && each.label.indexOf(typed.rest) >= 0);
     });
     var sorted = found.filter(function (each) { return each.there.length; }).concat(found.filter(function (each) { return !each.there.length; }));
+    S.more = sorted.length > MOST;
     var options = sorted.slice(0, MOST).map(function (each) {
       return option(each.label, each.takes, "", usualPrefix(each));
     });
@@ -404,17 +417,42 @@
   }
   function closeList() {
     S.open = false;
+    S.from = null;
     show($("matches"), false);
     $("search").setAttribute("aria-expanded", "false");
     $("search").removeAttribute("aria-activedescendant");
+    giveRoomBack();
+  }
+  // Takes back the room that was made under the page, but only what is out of sight: a page that moved now would move
+  // what is being clicked. The rest goes as the page is scrolled.
+  function giveRoomBack() {
+    var room = $("room"), height = parseFloat(room.style.height) || 0;
+    if (S.open || !height) return;
+    var spare = document.documentElement.scrollHeight - window.innerHeight - window.scrollY;
+    if (!(spare > 0)) return;
+    room.style.height = height > spare ? height - spare + "px" : "";
   }
   function markList() {
-    Array.prototype.forEach.call($("matches").children, function (row, index) {
+    var list = $("matches");
+    Array.prototype.slice.call(list.children, 0, S.options.length).forEach(function (row, index) {
       row.setAttribute("aria-selected", index === S.active ? "true" : "false");
       if (index !== S.active) return;
       $("search").setAttribute("aria-activedescendant", row.id);
-      row.scrollIntoView({ block: "nearest" });
+      // Only the list scrolls to it, so that the field stays where it is.
+      if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
+      else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
     });
+  }
+  // In one column the page scrolls: the field goes to the top, and the list is no higher than what is left above the foot.
+  function fitList() {
+    var list = $("matches");
+    list.style.maxHeight = "";
+    if (!S.open || !window.matchMedia(ONE_COLUMN).matches) return;
+    if (S.from === null) S.from = window.scrollY;       // where the page was, to go back to with a label
+    $("room").style.height = window.innerHeight + "px";       // so that the page can scroll that far
+    $("combo").scrollIntoView({ block: "start" });
+    var box = list.getBoundingClientRect(), room = $("foot").getBoundingClientRect().top - box.top - 8;
+    if (box.height > room) list.style.maxHeight = Math.max(room, 40) + "px";
   }
   // Shows what fits what is in the field, when the field has the keyboard.
   function openList() {
@@ -431,16 +469,19 @@
       make("span", "ws-search__label", option.words, row);
       row.addEventListener("click", function () { take(option); });
     });
+    // Not one of the options: it can't be chosen.
+    if (S.more) make("div", "sp-matches__more", MORE_FIT, list).setAttribute("role", "presentation");
     S.open = true;
     show(list, true);
     $("search").setAttribute("aria-expanded", "true");
+    fitList();
     markList();
   }
   function sayCount() {
     clearTimeout(S.sayTimer);
     S.sayTimer = setTimeout(function () {
       var number = S.options.length;
-      var words = !S.open ? "" : number === 1 ? "1 label to choose." : number + " labels to choose.";
+      var words = !S.open ? "" : S.more ? "More than " + MOST + " labels fit." : number === 1 ? "1 label to choose." : number + " labels to choose.";
       if (words && words !== S.countSaid) ui.announce(words);
       S.countSaid = words;
     }, SAY_MS);
@@ -459,8 +500,10 @@
     S.label = option.label;
     $("search").value = "";
     S.countSaid = "";
+    var from = S.from;
     closeList();
     paintChips();
+    if (from !== null) window.scrollTo(0, from);     // the drawing shows the label that was just taken
     chipFor(option.label).focus();
     change();
   }
@@ -494,7 +537,7 @@
      ================================================================ */
   function fix() {
     var type = typeOf();
-    if (type && !type.labels && S.label) {
+    if (!anySymbol() || (type && !type.labels && S.label)) {
       openMore(true);
       $("type").focus();
     } else if (S.label === null || !chipFor(S.label)) $("search").focus();
@@ -502,6 +545,7 @@
   }
   // A press that runs nothing says why, and goes to what can be changed.
   function press() {
+    if (S.made) return;
     if (S.broken || S.placing || !S.data) {
       if (S.failed && !S.data) read();
       return;
@@ -516,8 +560,8 @@
     }
     if (pending()) {
       $("search").focus();
-      openList();
       paint();
+      openList();
       ui.announce(SEARCHING);
       return;
     }
@@ -552,6 +596,7 @@
     paint();
     call("execute", { kind: S.kind, level: S.level, label: S.label, prefix: sentPrefix() }, function (result) {
       if (result && result.made) {
+        S.made = true;
         close(true);                              // the page closes the window, and says nothing more
         return;
       }
@@ -581,7 +626,18 @@
      ================================================================ */
   function close(made) {
     if (!made && S.placing && !S.broken) return;
-    bridge.close().catch(function (error) { report("close failed: " + reasonOf(error), error.stack); });
+    bridge.close().catch(function (error) {
+      report("close failed: " + reasonOf(error), error.stack);
+      if (S.made) stayOpen();
+    });
+  }
+  // The spot elevation is placed and the window is still there: only closing it is left.
+  function stayOpen() {
+    S.placing = false;
+    ui.setState("done");
+    paint();
+    ui.announce(PLACED);
+    $("btn-cancel").focus();
   }
   function openMore(on) {
     $("more").setAttribute("aria-expanded", String(on));
@@ -611,13 +667,15 @@
   function on(id, name, handler) { $(id).addEventListener(name, handler); }
   function wire() {
     on("search", "input", function () {
+      paint();
       openList();
       sayCount();
-      paint();
     });
-    on("search", "focusin", function () { openList(); paint(); });
+    on("search", "focusin", function () { paint(); openList(); });
     on("search", "blur", function () { closeList(); paint(); });
     on("search", "keydown", searchKeys);
+    window.addEventListener("resize", fitList);
+    window.addEventListener("scroll", giveRoomBack);
     // A press on the list leaves focus in the field.
     on("matches", "mousedown", function (event) { event.preventDefault(); });
     on("type", "change", function () {

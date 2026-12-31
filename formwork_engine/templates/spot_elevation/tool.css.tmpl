@@ -20,6 +20,12 @@ html:has(body.sp) { scroll-padding-bottom: 120px; }
 .sp-target circle { fill: var(--card); stroke: var(--ink); stroke-width: 1.5; }
 .sp-target path { fill: var(--ink); }
 .sp-spot__rule { flex: 1 1 0; margin-left: -14px; border-top: 2px solid var(--ink); }
+/* Without a symbol there is no target: only the number, standing on the line. The drawing keeps its height. */
+.sp-bare .sp-spot { display: flex; flex-direction: column; }
+.sp-bare .sp-spot__label, .sp-bare .sp-target { display: none; }
+.sp-bare .sp-spot__value { order: -1; min-height: 30px; line-height: 30px; }
+.sp-bare .sp-spot__line { margin-bottom: 24px; }
+.sp-bare .sp-spot__rule { margin-left: 0; }
 .sp-slow { position: absolute; right: 8px; bottom: 2px; margin: 0; font-size: var(--fs-label); line-height: 1.4; color: var(--muted); }
 
 /* The labels. */
@@ -27,17 +33,18 @@ html:has(body.sp) { scroll-padding-bottom: 120px; }
 .sp-head { display: block; margin: 0 0 6px; font: {{ font_weight_label }} var(--fs-label)/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .sp-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .sp-chip { position: relative; display: flex; min-width: 0; max-width: 100%; cursor: pointer; }
-.sp-chip input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.sp-chip input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; scroll-margin-top: 8px; }
 .sp-chip span { display: flex; align-items: center; min-height: {{ control_height }}; padding: 2px 14px; border: {{ stroke_control }} solid var(--line-strong); border-radius: {{ field_radius }}; background: var(--card); color: var(--ink); font-size: var(--fs-text); line-height: 1.35; overflow-wrap: anywhere; pointer-events: none; }
 .sp-chip:hover span { background: var(--accent-soft); }
 .sp-chip input:checked + span { border-color: var(--ink); background: var(--ink); color: var(--card); }
 .sp-chip input:focus-visible + span { outline: {{ stroke_focus }} solid {{ color_focus_ring }}; outline-offset: 3px; }
 .sp-field-name { display: block; margin: 10px 0 4px; font-size: var(--fs-mono); line-height: 1.4; color: var(--ink); }
-.sp-combo { position: relative; }
+.sp-combo { position: relative; scroll-margin-top: 6px; }
 .sp-combo .ws-search__input::placeholder { color: var(--muted); font-style: italic; opacity: 1; }
 .sp-combo .sp-matches { top: calc(100% + 4px); min-width: 0; max-height: min(232px, 45vh); }
 .sp-matches .ws-search__option { padding: 6px 12px 6px 9px; border-left: 3px solid transparent; overflow-wrap: anywhere; }
 .sp-matches .ws-search__option[aria-selected="true"] { border-left-color: var(--ink); }
+.sp-matches__more { padding: 6px 12px; font-size: var(--fs-label); line-height: 1.4; color: var(--muted); }
 
 /* Before it. */
 .sp-prefix { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 12px; }
